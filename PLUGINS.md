@@ -364,3 +364,27 @@ wait runs when the next control is missing, hidden, disabled, or aria-disabled.
 The script-pagination extension also honors `behavior` and waits for a configured
 selector only when its continuation script returns true. Child steps retain their
 own timeout budgets.
+
+## Define a website plugin
+
+A website plugin is a reusable JSON definition. An integration pairs that definition
+with a vendor account and its settings. Choose a stable, unique `id` and a human-readable
+`name`, then define three arrays of steps.
+
+| Step list | Purpose |
+|---|---|
+| `checkAuth` | Check whether the browser is already signed in. |
+| `startAuth` | Open the sign-in page and wait for sign-in to finish when needed. |
+| `getDocuments` | Find invoices and download or save them. |
+
+Each step has an `action` and the fields it needs. For example, `navigate` takes a
+`url`, `click` takes a `selector`, and `downloadPdf` takes a `url` and uses invoice
+metadata from the step. An `if` can run nested `then` and `else` arrays. An
+`extractAll` can run a `forEach` array for each result. Start with the example in
+the plugin editor or a definition from the
+[public collection](https://github.com/invoiceradar/plugins).
+
+When you save or import a plugin, BillCraft checks the step structure and points to
+the invalid field, for example `getDocuments[0].forEach[1].url`. Indexes start at
+zero. Run an integration against the target portal to check selectors, scripts,
+and sign-in behavior.
