@@ -1,0 +1,507 @@
+//! SQLite storage for invoice records and the application configuration.
+use crate::model::{Document, State};
+use crate::pdf_text::{Extraction, PdfText, TextStatus, EXTRACTOR_VERSION};
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::path::Path;
+
+const SCHEMA_VERSION: u32 = 3;
+
+pub fn open(dir: &Path) -> Result<(Connection, State)> {
+    let path = dir.join("billcraft.sqlite3");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)?;
+    }
+    let mut db = Connection::open(path)?;
+    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
+    let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    ensure!(
+        version <= SCHEMA_VERSION,
+        "This database requires a newer version of BillCraft"
+    );
+    if version == 0 {
+        let path = dir.join("state.json");
+        let mut state = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).context("Could not import state.json")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Err(error) => return Err(error.into()),
+        };
+        crate::store::migrate(&mut state);
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE app_state (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
+             CREATE TABLE documents (
+                id TEXT PRIMARY KEY NOT NULL,
+                data TEXT NOT NULL,
+                org_id TEXT GENERATED ALWAYS AS (json_extract(data, '$.org_id')) VIRTUAL,
+                status TEXT GENERATED ALWAYS AS (json_extract(data, '$.status')) VIRTUAL,
+                deleted_at TEXT GENERATED ALWAYS AS (json_extract(data, '$.deleted_at')) VIRTUAL,
+                date TEXT GENERATED ALWAYS AS (json_extract(data, '$.date')) VIRTUAL,
+                period TEXT GENERATED ALWAYS AS (substr(date, 1, 7)) VIRTUAL,
+                session_day TEXT GENERATED ALWAYS AS (substr(json_extract(data, '$.created_at'), 1, 10)) VIRTUAL,
+                vendor_id TEXT GENERATED ALWAYS AS (json_extract(data, '$.vendor_id')) VIRTUAL,
+                integration_id TEXT GENERATED ALWAYS AS (json_extract(data, '$.integration_id')) VIRTUAL,
+                pdf_hash TEXT GENERATED ALWAYS AS (json_extract(data, '$.pdf_sha256')) VIRTUAL,
+                invoice_id TEXT GENERATED ALWAYS AS (json_extract(data, '$.invoice_id')) VIRTUAL,
+                search_fields TEXT NOT NULL
+             );
+             CREATE INDEX docs_date ON documents(org_id, date DESC, id DESC)
+                WHERE status = 'accepted' AND deleted_at IS NULL;
+             CREATE INDEX docs_session ON documents(org_id, session_day DESC, date DESC, id DESC)
+                WHERE status = 'accepted' AND deleted_at IS NULL;
+             CREATE INDEX docs_period ON documents(org_id, period DESC)
+                WHERE status = 'accepted' AND deleted_at IS NULL;
+             CREATE INDEX docs_vendor ON documents(org_id, vendor_id, date DESC, id DESC)
+                WHERE status = 'accepted' AND deleted_at IS NULL;
+             CREATE INDEX docs_integration ON documents(org_id, integration_id, date DESC, id DESC)
+                WHERE status = 'accepted' AND deleted_at IS NULL;
+             CREATE INDEX docs_hash ON documents(org_id, pdf_hash);
+             CREATE INDEX docs_invoice ON documents(integration_id, invoice_id);
+             CREATE INDEX docs_duplicate ON documents(org_id, invoice_id, integration_id);
+             PRAGMA user_version = 1;",
+        )?;
+        save_state(&tx, &mut state)?;
+        for doc in &mut state.documents {
+            crate::store::validate_pdf_name(&doc.pdf_file)?;
+            ensure!(
+                dir.join("documents").join(&doc.pdf_file).is_file(),
+                "Cannot migrate invoice {}: PDF {} is missing",
+                doc.id,
+                doc.pdf_file
+            );
+            fill_checksum(dir, doc);
+            write_document(&tx, doc, false)?;
+        }
+        let count: i64 = tx.query_row("SELECT count(*) FROM documents", [], |row| row.get(0))?;
+        ensure!(
+            usize::try_from(count)? == state.documents.len(),
+            "Invoice import count mismatch"
+        );
+        tx.commit()?;
+        migrate(&mut db)?;
+        return Ok((db, state));
+    }
+
+    if version < SCHEMA_VERSION {
+        fill_checksums(&mut db, dir)?;
+    }
+    migrate(&mut db)?;
+    let data: String = db.query_row("SELECT data FROM app_state WHERE id = 1", [], |r| r.get(0))?;
+    let mut state: State = serde_json::from_str(&data)?;
+    {
+        let mut stmt = db.prepare("SELECT data FROM documents ORDER BY rowid")?;
+        for row in stmt.query_map([], |row| row.get::<_, String>(0))? {
+            state.documents.push(serde_json::from_str(&row?)?);
+        }
+    }
+    Ok((db, state))
+}
+
+pub fn save_state(db: &Connection, state: &mut State) -> Result<()> {
+    let documents = std::mem::take(&mut state.documents);
+    let encoded = serde_json::to_string(state);
+    state.documents = documents;
+    db.execute(
+        "INSERT INTO app_state VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        [encoded?],
+    )?;
+    Ok(())
+}
+
+pub fn write_document(db: &Connection, doc: &Document, replace: bool) -> Result<()> {
+    let search = serde_json::to_string(&[
+        doc.vendor.to_lowercase(),
+        doc.invoice_id.to_lowercase(),
+        doc.note.to_lowercase(),
+        doc.email
+            .as_ref()
+            .map(|e| e.subject.to_lowercase())
+            .unwrap_or_default(),
+        doc.amount.map(|a| a.to_string()).unwrap_or_default(),
+    ])?;
+    let sql = if replace {
+        "INSERT INTO documents(id, data, search_fields) VALUES (?1, ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data, search_fields = excluded.search_fields"
+    } else {
+        "INSERT INTO documents(id, data, search_fields) VALUES (?1, ?2, ?3)"
+    };
+    db.execute(sql, params![doc.id, serde_json::to_string(doc)?, search])?;
+    Ok(())
+}
+
+pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> Result<()> {
+    let tx = db.transaction()?;
+    save_state(&tx, after)?;
+    let mut old: HashMap<_, _> = before.documents.iter().map(|doc| (&doc.id, doc)).collect();
+    for doc in &after.documents {
+        if old.remove(&doc.id) != Some(doc) {
+            write_document(&tx, doc, true)?;
+        }
+    }
+    for id in old.keys() {
+        tx.execute("DELETE FROM documents WHERE id = ?1", [id])?;
+    }
+    if !old.is_empty() {
+        drop_unused_texts(&tx)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn duplicate(db: &Connection, doc: &Document, hash: &str) -> Result<Option<Document>> {
+    let found: Option<String> = db
+        .query_row(
+            "SELECT data FROM documents WHERE rowid = (
+               SELECT min(candidate) FROM (
+                 SELECT rowid AS candidate FROM documents WHERE org_id = ?1 AND pdf_hash = ?2
+                 UNION ALL
+                 SELECT rowid FROM documents WHERE org_id = ?1 AND ?3 <> '' AND ?4 <> 'scan'
+                   AND invoice_id = ?3 AND integration_id IS ?5 AND json_extract(data, '$.provider') = ?4
+               )
+             )",
+            params![
+                doc.org_id,
+                hash,
+                doc.invoice_id,
+                doc.provider,
+                doc.integration_id
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.map(|data| serde_json::from_str(&data)).transpose()?)
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+pub struct InvoiceQuery {
+    pub search: String,
+    pub period: String,
+    pub vendor: String,
+    pub integration: String,
+    pub session: bool,
+    pub offset: usize,
+    pub ids_only: bool,
+    pub group: Option<String>,
+    /// Effective tags to filter by: a comma-separated list or, in a JSON body, an array.
+    #[serde(deserialize_with = "list")]
+    pub tags: Vec<String>,
+    pub tag_mode: crate::tags::TagMode,
+    /// A tag group the invoices have no effective tag from.
+    pub missing: String,
+    /// Invoices without any effective tag.
+    pub untagged: bool,
+    /// Only these invoices: a comma-separated list or an array.
+    #[serde(deserialize_with = "optional_list")]
+    pub ids: Option<Vec<String>>,
+    /// The invoices the tag filter allows, worked out from the in-memory state by the caller.
+    #[serde(skip)]
+    pub restrict: Option<Vec<String>>,
+}
+
+impl InvoiceQuery {
+    pub fn tag_filter(&self) -> crate::tags::TagFilter {
+        crate::tags::TagFilter {
+            tags: self.tags.clone(),
+            mode: self.tag_mode,
+            missing_group: Some(self.missing.clone()).filter(|g| !g.is_empty()),
+            untagged: self.untagged,
+            ids: self.ids.clone(),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum List {
+    Joined(String),
+    Items(Vec<String>),
+}
+
+impl From<List> for Vec<String> {
+    fn from(list: List) -> Self {
+        match list {
+            List::Joined(s) => s
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect(),
+            List::Items(items) => items,
+        }
+    }
+}
+
+fn list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(<List as serde::Deserialize>::deserialize(d)?.into())
+}
+
+fn optional_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    Ok(<Option<List> as serde::Deserialize>::deserialize(d)?.map(Into::into))
+}
+
+pub fn invoices(db: &Connection, org: &str, query: &InvoiceQuery) -> Result<serde_json::Value> {
+    let mut filters = String::from("org_id = ? AND status = 'accepted' AND deleted_at IS NULL");
+    let search = query.search.to_lowercase();
+    let mut values = vec![org];
+    for (value, condition) in [
+        (query.period.as_str(), "period = ?"),
+        (query.vendor.as_str(), "vendor_id = ?"),
+        (query.integration.as_str(), "integration_id = ?"),
+        (
+            search.as_str(),
+            "EXISTS (SELECT 1 FROM json_each(search_fields) WHERE instr(value, ?) > 0)",
+        ),
+    ] {
+        if !value.is_empty() {
+            filters.push_str(" AND ");
+            filters.push_str(condition);
+            values.push(value);
+        }
+    }
+    let restrict = query
+        .restrict
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    if let Some(ids) = &restrict {
+        filters.push_str(" AND id IN (SELECT value FROM json_each(?))");
+        values.push(ids);
+    }
+    if let Some(group) = &query.group {
+        filters.push_str(if query.session {
+            " AND session_day = ?"
+        } else {
+            " AND period = ?"
+        });
+        values.push(group);
+    }
+    let order = if query.session {
+        "session_day DESC, date DESC, id DESC"
+    } else {
+        "date DESC, id DESC"
+    };
+    if query.ids_only {
+        let mut stmt = db.prepare(&format!(
+            "SELECT id FROM documents WHERE {filters} ORDER BY {order}"
+        ))?;
+        let ids = stmt
+            .query_map(rusqlite::params_from_iter(values), |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        return Ok(serde_json::json!(ids));
+    }
+
+    const PAGE_SIZE: usize = 100;
+    let total: i64 = db.query_row(
+        &format!("SELECT count(*) FROM documents WHERE {filters}"),
+        rusqlite::params_from_iter(&values),
+        |row| row.get(0),
+    )?;
+    let total = usize::try_from(total)?;
+    let offset = query
+        .offset
+        .min(total.saturating_sub(1) / PAGE_SIZE * PAGE_SIZE);
+    let mut stmt = db.prepare(&format!(
+        "SELECT data FROM documents WHERE {filters} ORDER BY {order} LIMIT {PAGE_SIZE} OFFSET {offset}"
+    ))?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
+    let mut docs = Vec::new();
+    while let Some(row) = rows.next()? {
+        docs.push(serde_json::from_str::<Document>(&row.get::<_, String>(0)?)?);
+    }
+    let mut stmt = db.prepare(
+        "SELECT DISTINCT period FROM documents
+         WHERE org_id = ?1 AND status = 'accepted' AND deleted_at IS NULL AND period <> ''
+         ORDER BY period DESC",
+    )?;
+    let periods = stmt
+        .query_map([org], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(
+        serde_json::json!({ "docs": docs, "total": total, "offset": offset, "limit": PAGE_SIZE, "periods": periods }),
+    )
+}
+
+/// Older records may lack the PDF checksum, which PDF text and duplicate detection are keyed
+/// by. A PDF that can't be read keeps the record as it is.
+fn fill_checksum(dir: &Path, doc: &mut Document) {
+    use sha2::{Digest, Sha256};
+    if !doc.pdf_sha256.is_empty() || crate::store::validate_pdf_name(&doc.pdf_file).is_err() {
+        return;
+    }
+    if let Ok(pdf) = std::fs::read(dir.join("documents").join(&doc.pdf_file)) {
+        doc.pdf_sha256 = crate::store::hex(&Sha256::digest(&pdf));
+    }
+}
+
+fn fill_checksums(db: &mut Connection, dir: &Path) -> Result<()> {
+    let tx = db.transaction()?;
+    let records: Vec<String> = tx
+        .prepare("SELECT data FROM documents WHERE coalesce(pdf_hash, '') = ''")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for data in records {
+        let mut doc: Document = serde_json::from_str(&data)?;
+        fill_checksum(dir, &mut doc);
+        if !doc.pdf_sha256.is_empty() {
+            write_document(&tx, &doc, true)?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Tables added after the first version. Each step is idempotent.
+fn migrate(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction()?;
+    tx.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS api_credentials (
+            id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL, org_id TEXT NOT NULL,
+            scopes TEXT NOT NULL, digest TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL,
+            revoked_at TEXT
+         );
+         CREATE TABLE IF NOT EXISTS document_text (
+            org_id TEXT NOT NULL, pdf_sha256 TEXT NOT NULL, status TEXT NOT NULL,
+            text TEXT NOT NULL, pages INTEGER NOT NULL, ocr_pages INTEGER NOT NULL,
+            unread_pages INTEGER NOT NULL, missing_tool INTEGER NOT NULL, error TEXT,
+            version INTEGER NOT NULL, updated_at TEXT NOT NULL,
+            PRIMARY KEY (org_id, pdf_sha256)
+         );
+         PRAGMA user_version = {SCHEMA_VERSION};"
+    ))?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// A PDF whose text is missing or was read by an older extractor.
+#[derive(Debug, PartialEq)]
+pub struct TextJob {
+    pub org_id: String,
+    pub pdf_sha256: String,
+    pub pdf_file: String,
+}
+
+/// PDFs of invoices outside the trash that need text, newest invoice first.
+pub fn missing_texts(db: &Connection, limit: usize) -> Result<Vec<TextJob>> {
+    let mut stmt = db.prepare(
+        "SELECT org_id, pdf_hash, json_extract(data, '$.pdf_file') FROM documents d
+         WHERE deleted_at IS NULL AND coalesce(pdf_hash, '') <> ''
+           AND NOT EXISTS (SELECT 1 FROM document_text t
+                           WHERE t.org_id = d.org_id AND t.pdf_sha256 = d.pdf_hash AND t.version >= ?1)
+         GROUP BY org_id, pdf_hash
+         ORDER BY max(d.rowid) DESC LIMIT ?2",
+    )?;
+    let jobs = stmt
+        .query_map(params![EXTRACTOR_VERSION, limit as i64], |row| {
+            Ok(TextJob {
+                org_id: row.get(0)?,
+                pdf_sha256: row.get(1)?,
+                pdf_file: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(jobs)
+}
+
+/// Store the text of a PDF while an invoice of the organization still uses it.
+pub fn save_text(db: &Connection, org_id: &str, hash: &str, text: &Extraction) -> Result<()> {
+    db.execute(
+        "INSERT INTO document_text
+           (org_id, pdf_sha256, status, text, pages, ocr_pages, unread_pages, missing_tool,
+            error, version, updated_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+         WHERE EXISTS (SELECT 1 FROM documents WHERE org_id = ?1 AND pdf_hash = ?2)
+         ON CONFLICT(org_id, pdf_sha256) DO UPDATE SET
+           status = excluded.status, text = excluded.text, pages = excluded.pages,
+           ocr_pages = excluded.ocr_pages, unread_pages = excluded.unread_pages,
+           missing_tool = excluded.missing_tool, error = excluded.error,
+           version = excluded.version, updated_at = excluded.updated_at",
+        params![
+            org_id,
+            hash,
+            text.status.as_str(),
+            text.text,
+            text.pages,
+            text.ocr_pages,
+            text.unread_pages,
+            text.missing_tool,
+            text.error,
+            EXTRACTOR_VERSION,
+            chrono::Utc::now().to_rfc3339(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn pdf_text(db: &Connection, org_id: &str, hash: &str) -> Result<PdfText> {
+    let row = db
+        .query_row(
+            "SELECT status, text, pages, ocr_pages, unread_pages, missing_tool, error
+             FROM document_text WHERE org_id = ?1 AND pdf_sha256 = ?2 AND version >= ?3",
+            params![org_id, hash, EXTRACTOR_VERSION],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    Extraction {
+                        status: TextStatus::Failed,
+                        text: row.get(1)?,
+                        pages: row.get(2)?,
+                        ocr_pages: row.get(3)?,
+                        unread_pages: row.get(4)?,
+                        missing_tool: row.get(5)?,
+                        error: row.get(6)?,
+                    },
+                ))
+            },
+        )
+        .optional()?;
+    let Some((status, mut extraction)) = row else {
+        return Ok(PdfText::Pending);
+    };
+    extraction.status =
+        TextStatus::parse(&status).with_context(|| format!("Unknown PDF text status {status}"))?;
+    Ok(PdfText::Read(extraction))
+}
+
+/// How many invoices outside the trash have each text status, "pending" for none yet.
+pub fn text_counts(db: &Connection, org: &str) -> Result<serde_json::Value> {
+    let mut stmt = db.prepare(
+        "SELECT coalesce(t.status, 'pending'), count(*) FROM documents d
+         LEFT JOIN document_text t
+           ON t.org_id = d.org_id AND t.pdf_sha256 = d.pdf_hash AND t.version >= ?2
+         WHERE d.org_id = ?1 AND d.deleted_at IS NULL
+         GROUP BY 1",
+    )?;
+    let counts = stmt
+        .query_map(params![org, EXTRACTOR_VERSION], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.into()))
+        })?
+        .collect::<rusqlite::Result<serde_json::Map<_, _>>>()?;
+    Ok(counts.into())
+}
+
+/// Forget results that a missing tool caused, so they are extracted again.
+pub fn retry_missing_tools(db: &Connection) -> Result<usize> {
+    Ok(db.execute("DELETE FROM document_text WHERE missing_tool", [])?)
+}
+
+/// Drop text no invoice of its organization uses any more.
+fn drop_unused_texts(db: &Connection) -> Result<()> {
+    db.execute(
+        "DELETE FROM document_text WHERE NOT EXISTS (
+           SELECT 1 FROM documents d
+           WHERE d.org_id = document_text.org_id AND d.pdf_hash = document_text.pdf_sha256)",
+        [],
+    )?;
+    Ok(())
+}

@@ -1,0 +1,268 @@
+//! Drive the automation CLI against a real BillCraft server with managed, scoped credentials.
+mod common;
+use common::{command, Server, PASSWORD};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    process::Output,
+};
+
+/// Sign in as administrator; returns the session cookie and the first organization's ID.
+async fn admin(server: &Server) -> (String, String) {
+    let http = reqwest::Client::new();
+    let login = http
+        .post(format!("{}/api/login", server.url))
+        .json(&json!({"password": PASSWORD}))
+        .send()
+        .await
+        .unwrap();
+    assert!(login.status().is_success());
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let orgs: Value = http
+        .get(format!("{}/api/orgs", server.url))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    (cookie, orgs[0]["id"].as_str().unwrap().to_owned())
+}
+
+/// Download a credential with these scopes for the first organization.
+async fn provision(server: &Server, scopes: &[&str]) -> (String, String) {
+    let (cookie, org) = admin(server).await;
+    let token = reqwest::Client::new()
+        .post(format!("{}/api/credentials", server.url))
+        .header("cookie", &cookie)
+        .header("X-BillCraft-Admin", "1")
+        .json(&json!({"label": "cli test", "org_id": org, "scopes": scopes}))
+        .send()
+        .await
+        .unwrap();
+    assert!(token.status().is_success());
+    (org, token.text().await.unwrap())
+}
+
+struct Cli {
+    dir: tempfile::TempDir,
+    token: String,
+}
+impl Cli {
+    fn new(token: &str) -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            token: token.into(),
+        }
+    }
+    fn config(&self) -> PathBuf {
+        self.dir.path().join("profiles.json")
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        command()
+            .env("BC_CLI_CONFIG", self.config())
+            .env("BC_DATA_DIR", self.dir.path().join("not-a-data-folder"))
+            .env("BC_API_TOKEN", &self.token)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    /// Run with `--json`, check the exit code, and parse the single stdout document.
+    fn json(&self, args: &[&str], exit: i32) -> Value {
+        let mut args = args.to_vec();
+        args.push("--json");
+        let output = self.run(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(exit), "{args:?}: {stderr}");
+        let value: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{args:?} stdout is not one JSON document"));
+        assert_eq!(value["ok"], exit == 0, "{args:?}");
+        if exit != 0 {
+            // Human-readable diagnostics stay on stderr in JSON mode.
+            assert!(stderr.starts_with("billcraft: "), "{args:?}: {stderr}");
+        }
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&self.token));
+        assert!(!stderr.contains(&self.token));
+        value
+    }
+    /// Assert a failure with this exit code and JSON error code.
+    fn fails(&self, args: &[&str], exit: i32, code: &str) {
+        assert_eq!(self.json(args, exit)["error"]["code"], code, "{args:?}");
+    }
+    fn add_profile(&self, name: &str, url: &str, org: &str) {
+        self.json(&["profile", "add", name, "--url", url, "--org", org], 0);
+    }
+    /// `invoices upload` through profile "test", with optional metadata and export opt-in.
+    fn upload(&self, pdf: &str, metadata: Option<&str>, auto_export: bool) -> Value {
+        let mut args = vec!["--profile", "test", "invoices", "upload", pdf];
+        if let Some(metadata) = metadata {
+            args.extend(["--metadata", metadata]);
+        }
+        if auto_export {
+            args.push("--auto-export");
+        }
+        self.json(&args, 0)
+    }
+    fn file(&self, name: &str, contents: &str) -> String {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, contents).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+    fn untouched_local_storage(&self) -> bool {
+        !Path::new(&self.dir.path().join("not-a-data-folder")).exists()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn intake_and_collection_commands_work_against_a_real_server() {
+    let server = Server::start("serve", "127.0.0.1", 0);
+    let (org, token) = provision(&server, &["read", "upload", "collect"]).await;
+    let cli = Cli::new(&token);
+    cli.add_profile("test", &server.url, &org);
+
+    // No --profile and no default: the CLI refuses to guess a server or organization.
+    cli.fails(&["status"], 3, "config");
+
+    let status = cli.json(&["--profile", "test", "status"], 0);
+    assert_eq!(
+        status,
+        json!({"ok": true, "target": {"profile": "test", "url": server.url, "org": org},
+            "running": false, "run": null})
+    );
+    let list = cli.json(&["--profile", "test", "invoices", "list"], 0);
+    assert_eq!(list["total"], 0);
+
+    // Complete metadata with explicit opt-in: accepted and queued for export.
+    let pdf = cli.file("one.pdf", "%PDF-1.4\n% invoice one\n");
+    let metadata = cli.file(
+        "one.json",
+        r#"{"vendor":"Acme","invoice_id":"INV-1","date":"2026-12-01","amount":12.5,"currency":"EUR"}"#,
+    );
+    let uploaded = cli.upload(&pdf, Some(&metadata), true);
+    let id = uploaded["document_id"].as_str().unwrap().to_owned();
+    assert_eq!(uploaded["duplicate"], false);
+    assert_eq!(uploaded["review"], "accepted");
+    assert_eq!(uploaded["export"], "queued");
+    assert_eq!(uploaded["target"]["org"], org);
+
+    // The same PDF again is reported as a duplicate, not as a failure.
+    let duplicate = cli.upload(&pdf, Some(&metadata), true);
+    assert_eq!(duplicate["document_id"], id.as_str());
+    assert_eq!(duplicate["duplicate"], true);
+    assert_eq!(duplicate["export"], "not_eligible");
+
+    // Without --auto-export nothing is exported; without metadata the scan waits for review.
+    let pdf = cli.file("two.pdf", "%PDF-1.4\n% invoice two\n");
+    let pending = cli.upload(&pdf, None, false);
+    assert_eq!(pending["review"], "needs_review");
+    assert_eq!(pending["export"], "not_requested");
+
+    // Opting in with incomplete metadata still holds the scan for review.
+    let pdf = cli.file("three.pdf", "%PDF-1.4\n% invoice three\n");
+    let partial = cli.file("three.json", r#"{"vendor":"Acme"}"#);
+    let held = cli.upload(&pdf, Some(&partial), true);
+    assert_eq!(held["review"], "needs_review");
+    assert_eq!(held["export"], "not_eligible");
+
+    // The deprecated alias still works and says so on stderr.
+    let output = cli.run(&["--profile", "test", "upload", &pdf, "--json"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("deprecated"));
+
+    // Only accepted invoices are listed.
+    let list = cli.json(&["--profile", "test", "invoices", "list"], 0);
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["invoices"][0]["id"], id.as_str());
+    let human = cli.run(&["--profile", "test", "invoices", "list"]);
+    assert!(human.status.success());
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("1 invoice"), "{text}");
+    assert!(text.contains("Acme"), "{text}");
+
+    let collect = cli.json(&["--profile", "test", "collect"], 0);
+    let run = collect["run_id"].as_str().unwrap().to_owned();
+    assert_eq!(collect["mode"], "ready");
+    // Status follows the submitted collection for this organization.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let status = cli.json(&["--profile", "test", "status"], 0);
+        if status["run"]["id"] == run.as_str() && status["running"] == false {
+            assert_eq!(status["run"]["mode"], "ready");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{status}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(cli.untouched_local_storage());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failures_have_meaningful_exit_codes() {
+    let server = Server::start("serve", "127.0.0.1", 0);
+    let (org, token) = provision(&server, &["upload"]).await;
+    let cli = Cli::new(&token);
+    cli.add_profile("upload", &server.url, &org);
+    cli.json(&["profile", "default", "upload"], 0);
+    cli.add_profile("offline", "http://127.0.0.1:1", &org);
+
+    // Upload-only credentials cannot read status or start collection (403).
+    cli.fails(&["status"], 4, "auth");
+    cli.fails(&["collect"], 4, "auth");
+    // Invalid input fails locally, before any request.
+    cli.fails(&["invoices", "frobnicate"], 2, "usage");
+    let not_pdf = cli.file("note.txt", "not a pdf");
+    cli.fails(&["invoices", "upload", &not_pdf], 2, "usage");
+    cli.fails(&["--profile", "missing", "status"], 3, "config");
+    cli.fails(&["--profile", "offline", "status"], 7, "network");
+
+    // A revoked or unknown credential is rejected (401).
+    let stranger = Cli::new("not-a-real-token");
+    stranger.add_profile("test", &server.url, &org);
+    stranger.fails(&["--profile", "test", "status"], 4, "auth");
+
+    // Unknown integrations in a collection request are not found (404).
+    let (_, collector) = provision(&server, &["collect"]).await;
+    let collect = Cli::new(&collector);
+    collect.add_profile("test", &server.url, &org);
+    collect.fails(
+        &["--profile", "test", "collect", "--only", "x"],
+        5,
+        "not_found",
+    );
+    assert!(cli.untouched_local_storage());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opted_in_scans_missing_a_required_tag_are_held_not_exported() {
+    let server = Server::start("serve", "127.0.0.1", 0);
+    let (token_org, token) = provision(&server, &["upload"]).await;
+    let (cookie, org) = admin(&server).await;
+    assert_eq!(org, token_org);
+    // An "error" group with no tag assigned blocks every automatic export in the organization.
+    let group = reqwest::Client::new()
+        .post(format!("{}/api/tag-groups", server.url))
+        .header("cookie", &cookie)
+        .header("X-Org", &org)
+        .json(&json!({"name": "Cost center", "requirement": "error"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(group.status().is_success(), "{}", group.status());
+    let cli = Cli::new(&token);
+    cli.add_profile("test", &server.url, &org);
+    let pdf = cli.file("tagged.pdf", "%PDF-1.4\n% needs a cost center\n");
+    let metadata = cli.file(
+        "tagged.json",
+        r#"{"vendor":"Acme","invoice_id":"INV-9","date":"2026-12-01","amount":1,"currency":"EUR"}"#,
+    );
+    let held = cli.upload(&pdf, Some(&metadata), true);
+    assert_eq!(held["review"], "accepted");
+    assert_eq!(held["export"], "held_for_tag");
+}

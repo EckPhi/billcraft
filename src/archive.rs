@@ -1,0 +1,614 @@
+//! Portable, versioned backups. Restore builds a new data directory before publishing it.
+use crate::model::{Credentials, Settings, State};
+use crate::store::{hex, validate_pdf_name, Store};
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
+
+const MANIFEST: &str = "billcraft-backup.json";
+const VERSION: u32 = 1;
+const MAX_MANIFEST: u64 = 512 * 1024 * 1024;
+
+#[derive(Clone, Copy, Deserialize)]
+pub(crate) struct Contents {
+    pub documents: bool,
+    pub settings: bool,
+    pub credentials: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    version: u32,
+    state: State,
+}
+
+pub fn run_cli() -> Result<bool> {
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args = argv.iter().cloned();
+    let command = args.next();
+    let Some(command @ ("backup" | "restore" | "migrate")) =
+        command.as_ref().and_then(|arg| arg.to_str())
+    else {
+        return Ok(false);
+    };
+    if args.clone().any(|arg| arg == "--help" || arg == "-h") {
+        println!(
+            "billcraft migrate [--data DIR]\n\
+             billcraft backup FILE.zip [--data DIR] [--documents-only | --settings-only] [--include-credentials]\n\
+             billcraft restore FILE.zip --data NEW_DIR"
+        );
+        return Ok(true);
+    }
+    let file = if command == "migrate" {
+        None
+    } else {
+        let path = args.next().context("Specify the backup ZIP path")?;
+        ensure!(
+            !path.to_string_lossy().starts_with("--"),
+            "Specify the backup ZIP path first"
+        );
+        Some(PathBuf::from(path))
+    };
+    let mut dir = None;
+    let mut contents = Contents {
+        documents: true,
+        settings: true,
+        credentials: false,
+    };
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--data" | "--data-dir") => {
+                let path = args.next().context("Specify a path after --data")?;
+                ensure!(
+                    !path.to_string_lossy().starts_with("--"),
+                    "Specify a path after --data"
+                );
+                dir = Some(PathBuf::from(path));
+            }
+            Some("--documents-only") if command == "backup" => contents.settings = false,
+            Some("--settings-only") if command == "backup" => contents.documents = false,
+            Some("--include-credentials") if command == "backup" => contents.credentials = true,
+            _ => bail!("Unknown option: {}", arg.to_string_lossy()),
+        }
+    }
+    if command == "restore" {
+        let dir = dir.context("Specify a new destination folder with --data")?;
+        restore(&file.unwrap(), &dir)?;
+        println!(
+            "Restored to {}. Start BillCraft with --data pointing to that folder.",
+            dir.display()
+        );
+        return Ok(true);
+    }
+    let dir = dir.unwrap_or_else(|| crate::default_data_dir(!cfg!(feature = "desktop")));
+    ensure!(
+        dir.join("state.json").is_file() || dir.join("billcraft.sqlite3").is_file(),
+        "No BillCraft archive in {}",
+        dir.display()
+    );
+    let store = Store::open(&dir)?;
+    if let Some(file) = file {
+        backup(&store, &file, contents)?;
+        println!("Saved backup to {}", file.display());
+    } else {
+        println!("SQLite storage is ready in {}", dir.display());
+    }
+    Ok(true)
+}
+
+fn selected_state(mut state: State, contents: Contents) -> State {
+    if !contents.documents {
+        state.documents.clear();
+        state.runs.clear();
+        state.last_scheduled_run = None;
+        for integration in &mut state.integrations {
+            integration.processed.clear();
+            integration.last_run = Default::default();
+        }
+    }
+    if !contents.settings {
+        state.settings = Settings::default();
+        state.integrations.clear();
+        state.plugins.clear();
+        state.destinations.clear();
+        state.tagging_rules.clear();
+        for doc in &mut state.documents {
+            // These classifications are detached from their rules in an invoice-only backup.
+            doc.tags.awaiting_text = false;
+            doc.tags.retry_text = None;
+        }
+        state.runs.clear();
+        state.last_scheduled_run = None;
+        state
+            .organizations
+            .retain(|org| state.documents.iter().any(|doc| doc.org_id == org.id));
+        state.vendors.retain(|vendor| {
+            state
+                .documents
+                .iter()
+                .any(|doc| doc.vendor_id.as_ref() == Some(&vendor.id))
+        });
+        // Keep the tags (and their groups) that included invoices still use.
+        let used: std::collections::HashSet<&String> = state
+            .documents
+            .iter()
+            .flat_map(|doc| {
+                let a = &doc.tags;
+                a.automatic.iter().chain(&a.manual).chain(&a.excluded)
+            })
+            .collect();
+        state.tags.retain(|tag| used.contains(&tag.id));
+        let groups: std::collections::HashSet<String> = state
+            .tags
+            .iter()
+            .filter_map(|tag| tag.group_id.clone())
+            .chain(
+                state
+                    .documents
+                    .iter()
+                    .flat_map(|doc| doc.tags.cleared_groups.iter().cloned()),
+            )
+            .collect();
+        state.tag_groups.retain(|group| {
+            groups.contains(&group.id)
+                || (group.requirement != crate::model::Requirement::Optional
+                    && state.organizations.iter().any(|o| o.id == group.org_id))
+        });
+        for org in &mut state.organizations {
+            org.vat_number.clear();
+            org.skip_before.clear();
+            org.export_pattern = Default::default();
+        }
+    }
+    if !contents.credentials {
+        state.settings.smtp.username.clear();
+        state.settings.smtp.password.clear();
+        // These URLs may contain credentials. Arbitrary plugin scripts and configuration
+        // can also contain secrets, so export them only alongside saved credentials.
+        state.settings.plugin_sources.clear();
+        state.settings.desktop_instances.clear();
+        state.settings.remote_instance_url.clear();
+        state.settings.desktop_default_instance = None;
+        state.plugins.clear();
+        for integration in &mut state.integrations {
+            integration.credentials = Credentials::default();
+            integration.config.clear();
+            if let Some(email) = &mut integration.email {
+                email.username.clear();
+                email.password.clear();
+            }
+        }
+        for destination in &mut state.destinations {
+            destination.fields.retain(|field, _| {
+                matches!(
+                    field.as_str(),
+                    "directoryPath"
+                        | "patternMode"
+                        | "subPathPattern"
+                        | "filePattern"
+                        | "recipientEmail"
+                        | "subject"
+                        | "body"
+                        | "sendAllDocumentsInSingleEmail"
+                        | "defaultTaxRate"
+                        | "defaultCurrency"
+                )
+            });
+            if !matches!(destination.kind.as_str(), "filesystem" | "email") {
+                destination.enabled = false;
+            }
+        }
+    }
+    if !contents.settings {
+        for doc in &mut state.documents {
+            doc.exports.clear();
+        }
+    }
+    state
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+// Stream originals, hashing while copying to detect missing or damaged files.
+fn copy_pdf(mut from: impl Read, mut to: impl Write, expected: &str) -> Result<()> {
+    let mut header = [0; 5];
+    from.read_exact(&mut header)?;
+    ensure!(&header == b"%PDF-", "Invalid PDF header");
+    let mut hash = Sha256::new();
+    hash.update(header);
+    to.write_all(&header)?;
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let count = from.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+        to.write_all(&buffer[..count])?;
+    }
+    ensure!(
+        expected.is_empty() || hex(&hash.finalize()) == expected,
+        "PDF checksum mismatch"
+    );
+    Ok(())
+}
+
+fn backup(store: &Store, path: &Path, contents: Contents) -> Result<()> {
+    backup_file(store, parent(path), contents)?.persist_noclobber(path)?;
+    Ok(())
+}
+
+pub(crate) fn backup_file(
+    store: &Store,
+    dir: &Path,
+    contents: Contents,
+) -> Result<tempfile::NamedTempFile> {
+    ensure!(
+        contents.documents || contents.settings,
+        "Choose documents, settings, or both"
+    );
+    ensure!(
+        !contents.credentials || contents.settings,
+        "Credentials require settings"
+    );
+    store.read(|state| write_backup(store, selected_state(state.clone(), contents), dir))
+}
+
+fn write_backup(store: &Store, state: State, dir: &Path) -> Result<tempfile::NamedTempFile> {
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut zip = ZipWriter::new(tmp.as_file_mut());
+    let stored = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .large_file(true);
+    let mut written = BTreeSet::new();
+    for doc in &state.documents {
+        validate_pdf_name(&doc.pdf_file)?;
+        if written.insert(&doc.pdf_file) {
+            zip.start_file(format!("documents/{}", doc.pdf_file), stored)?;
+            let pdf = File::open(store.pdf_path(&doc.pdf_file))
+                .with_context(|| format!("Cannot open {}", doc.pdf_file))?;
+            copy_pdf(pdf, &mut zip, &doc.pdf_sha256)
+                .with_context(|| format!("Cannot back up {}", doc.pdf_file))?;
+        }
+    }
+    zip.start_file(
+        MANIFEST,
+        stored.compression_method(CompressionMethod::Deflated),
+    )?;
+    serde_json::to_writer(
+        &mut zip,
+        &Manifest {
+            version: VERSION,
+            state,
+        },
+    )?;
+    zip.finish()?;
+    tmp.as_file().sync_all()?;
+    Ok(tmp)
+}
+
+pub(crate) fn restore(path: &Path, dir: &Path) -> Result<()> {
+    ensure!(
+        fs::symlink_metadata(dir).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "Restore requires a new data folder. Move the existing folder aside or choose a new path."
+    );
+    let mut zip = ZipArchive::new(File::open(path)?)?;
+    let manifest: Manifest = {
+        let mut entry = zip.by_name(MANIFEST)?;
+        ensure!(entry.size() <= MAX_MANIFEST, "Backup metadata is too large");
+        let mut data = Vec::new();
+        entry
+            .by_ref()
+            .take(MAX_MANIFEST + 1)
+            .read_to_end(&mut data)?;
+        ensure!(
+            data.len() as u64 <= MAX_MANIFEST,
+            "Backup metadata is too large"
+        );
+        serde_json::from_slice(&data)?
+    };
+    ensure!(
+        manifest.version == VERSION,
+        "Unsupported backup version {}",
+        manifest.version
+    );
+    let stage = tempfile::tempdir_in(parent(dir))?;
+    let documents = stage.path().join("documents");
+    fs::create_dir(&documents)?;
+    let mut restored = BTreeSet::new();
+    for doc in &manifest.state.documents {
+        validate_pdf_name(&doc.pdf_file)?;
+        if restored.insert(&doc.pdf_file) {
+            let entry = zip.by_name(&format!("documents/{}", doc.pdf_file))?;
+            let file = File::options()
+                .write(true)
+                .create_new(true)
+                .open(documents.join(&doc.pdf_file))?;
+            copy_pdf(entry, &file, &doc.pdf_sha256)
+                .with_context(|| format!("Cannot restore {}", doc.pdf_file))?;
+            file.sync_all()?;
+        }
+    }
+    let legacy = stage.path().join("state.json");
+    serde_json::to_writer(File::create(&legacy)?, &manifest.state)?;
+    drop(Store::open(stage.path())?);
+    fs::remove_file(legacy)?;
+    fs::rename(stage.path(), dir)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::InvoiceQuery;
+    use crate::model::{DocStatus, Document, Integration};
+    use serde_json::json;
+
+    #[test]
+    fn migrates_pages_and_round_trips_a_selective_backup() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let source = scratch.path().join("source");
+        fs::create_dir_all(source.join("documents"))?;
+        let pdf = b"%PDF-1.7\noriginal invoice bytes";
+        fs::write(source.join("documents/shared.pdf"), pdf)?;
+        let legacy = source.join("state.json");
+        let docs: Vec<Document> = (0..105)
+            .map(|n| {
+                serde_json::from_value(json!({
+                    "id": format!("invoice-{n:03}"), "type": "invoice", "date": "2026-11-17",
+                    "vendor": "Müller", "provider": "plugin", "integration_id": "integration",
+                    "pdf_file": "shared.pdf", "pdf_sha256": hex(&Sha256::digest(pdf)),
+                    "created_at": "2026-11-17T12:00:00Z"
+                }))
+                .unwrap()
+            })
+            .collect();
+        let integration: Integration = serde_json::from_value(json!({
+            "id": "integration", "name": "Vendor", "kind": "plugin",
+            "credentials": {"password": "test-secret"}, "config": {"custom": "test-secret"},
+            "created_at": "2026-11-17T12:00:00Z"
+        }))?;
+        let original = serde_json::to_vec(&State {
+            documents: docs,
+            integrations: vec![integration],
+            ..State::default()
+        })?;
+        fs::write(&legacy, &original)?;
+
+        let store = Store::open(&source)?;
+        assert!(Store::open(&source).is_err());
+        assert_eq!(fs::read(&legacy)?, original);
+        let org = store.org("");
+        let query = InvoiceQuery {
+            search: "ÜLL".into(),
+            offset: 100,
+            ..Default::default()
+        };
+        let page = store.invoices(&org.id, &query)?;
+        assert_eq!(page["total"], 105);
+        assert_eq!(page["docs"].as_array().unwrap().len(), 5);
+        assert_eq!(store.invoices("other-org", &query)?["total"], 0);
+        store.update_documents(|state| state.documents[0].status = DocStatus::Pending)?;
+        assert_eq!(store.invoices(&org.id, &query)?["total"], 104);
+
+        let redacted = scratch.path().join("redacted.zip");
+        backup(
+            &store,
+            &redacted,
+            Contents {
+                documents: true,
+                settings: true,
+                credentials: false,
+            },
+        )?;
+        let redacted_data = scratch.path().join("redacted");
+        restore(&redacted, &redacted_data)?;
+        let restored = Store::open(&redacted_data)?;
+        assert_eq!(restored.org("").id, org.id);
+        restored.read(|state| {
+            assert_eq!(state.documents.len(), 105);
+            assert_eq!(state.documents[0].status, DocStatus::Pending);
+            assert!(state.integrations[0].credentials.password.is_empty());
+            assert!(state.integrations[0].config.is_empty());
+            assert_eq!(restored.read_pdf(&state.documents[0]).unwrap(), pdf);
+        });
+        assert!(restore(&redacted, &redacted_data).is_err());
+
+        let settings = scratch.path().join("settings.zip");
+        backup(
+            &store,
+            &settings,
+            Contents {
+                documents: false,
+                settings: true,
+                credentials: true,
+            },
+        )?;
+        let settings_data = scratch.path().join("settings");
+        restore(&settings, &settings_data)?;
+        Store::open(&settings_data)?.read(|state| {
+            assert!(state.documents.is_empty());
+            assert_eq!(state.integrations[0].credentials.password, "test-secret");
+        });
+        drop(store);
+        assert_eq!(
+            Store::open(&source)?.invoices(&org.id, &query)?["total"],
+            104
+        );
+        assert_eq!(fs::read(legacy)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn classification_backup_modes_preserve_relationships_and_safe_patterns() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("source"))?;
+        let org = store.org("").id;
+        let doc: Document = serde_json::from_value(json!({
+            "id":"inv", "org_id":org, "type":"invoice", "date":"2026-12-01", "provider":"local",
+            "pdf_file":"", "created_at":"2026-12-01T00:00:00Z"
+        }))?;
+        store.store_document(doc, b"%PDF-1.7\nunique").ok().unwrap();
+        store.update_documents(|s| {
+            let g = crate::tags::create_group(s, &org, "Cost center", crate::model::Requirement::Error).unwrap();
+            let empty = crate::tags::create_group(s, &org, "Required empty", crate::model::Requirement::Warning).unwrap();
+            let a = crate::tags::create_tag(s, &org, "Auto", Some(&g.id)).unwrap();
+            let m = crate::tags::create_tag(s, &org, "Manual", Some(&g.id)).unwrap();
+            let u = crate::tags::create_tag(s, &org, "Excluded", None).unwrap();
+            s.documents[0].tags.automatic = vec![a.id.clone(), u.id.clone()];
+            s.documents[0].tags.manual = vec![m.id];
+            s.documents[0].tags.excluded = vec![u.id];
+            s.documents[0].tags.cleared_groups = vec![empty.id];
+            s.documents[0].tags.automatic_sources.insert(a.id, "rule".into());
+            // Another required group has no assignment or explicit override at all.
+            crate::tags::create_group(s, &org, "Never assigned", crate::model::Requirement::Error).unwrap();
+            s.destinations.push(serde_json::from_value(json!({
+                "id":"folder", "org_id":org, "type":"filesystem", "enabled":true,
+                "fields":{"patternMode":"custom","subPathPattern":format!("{{{{groups.{}}}}}",g.id),"filePattern":"{{invoiceId}}","apiKey":"secret"},
+                "created_at":"2026-12-01T00:00:00Z"
+            })).unwrap());
+        })?;
+        let original = store.read(|s| {
+            serde_json::to_value(crate::classification::Classification::of(
+                crate::tags::Catalog::of(s),
+                &s.documents[0],
+            ))
+            .unwrap()
+        });
+        let assignments = store.read(|s| s.documents[0].tags.clone());
+        for (name, contents) in [
+            (
+                "full",
+                Contents {
+                    documents: true,
+                    settings: true,
+                    credentials: true,
+                },
+            ),
+            (
+                "redacted",
+                Contents {
+                    documents: true,
+                    settings: true,
+                    credentials: false,
+                },
+            ),
+            (
+                "invoices",
+                Contents {
+                    documents: true,
+                    settings: false,
+                    credentials: false,
+                },
+            ),
+            (
+                "settings",
+                Contents {
+                    documents: false,
+                    settings: true,
+                    credentials: false,
+                },
+            ),
+        ] {
+            let file = dir.path().join(format!("{name}.zip"));
+            backup(&store, &file, contents)?;
+            let target = dir.path().join(name);
+            restore(&file, &target)?;
+            let restored = Store::open(&target)?;
+            restored.read(|s| {
+                if contents.documents {
+                    let c = serde_json::to_value(crate::classification::Classification::of(
+                        crate::tags::Catalog::of(s),
+                        &s.documents[0],
+                    ))
+                    .unwrap();
+                    assert_eq!(c, original, "{name}");
+                    assert_eq!(s.documents[0].tags, assignments, "{name}");
+                } else {
+                    assert!(s.documents.is_empty());
+                }
+                if contents.settings {
+                    assert_eq!(s.destinations[0].fields["patternMode"], "custom", "{name}");
+                    assert_eq!(
+                        s.destinations[0].fields["filePattern"], "{{invoiceId}}",
+                        "{name}"
+                    );
+                    if !contents.credentials {
+                        assert!(!s.destinations[0].fields.contains_key("apiKey"));
+                    }
+                }
+            });
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invoice_only_backups_keep_the_tags_invoices_use() {
+        let mut state = State::default();
+        let used = crate::tags::create_group(
+            &mut state,
+            "org",
+            "Cost center",
+            crate::model::Requirement::Error,
+        )
+        .unwrap();
+        crate::tags::create_group(&mut state, "org", "Unused", Default::default()).unwrap();
+        let tag = crate::tags::create_tag(&mut state, "org", "CC-1", Some(&used.id)).unwrap();
+        crate::tags::create_tag(&mut state, "org", "Spare", None).unwrap();
+        let mut doc: Document = serde_json::from_value(json!({
+            "id": "invoice", "org_id": "org", "type": "invoice", "date": "2026-12-01",
+            "provider": "local", "pdf_file": "x.pdf", "created_at": "2026-12-01T00:00:00Z"
+        }))
+        .unwrap();
+        doc.tags.automatic.push(tag.id.clone());
+        doc.tags.retry_text = Some("unavailable".into());
+        doc.tags.awaiting_text = true;
+        state.documents.push(doc);
+        let mut state = selected_state(
+            state,
+            Contents {
+                documents: true,
+                settings: false,
+                credentials: false,
+            },
+        );
+        assert_eq!(state.tags.len(), 1);
+        assert_eq!(state.tags[0].id, tag.id);
+        assert_eq!(state.tag_groups.len(), 1);
+        assert_eq!(state.tag_groups[0].id, used.id);
+        // A backup that excludes rules keeps invoice classifications when workers resume.
+        crate::rules::settle(&mut state, &|_| crate::pdf_text::PdfText::Pending);
+        assert_eq!(state.documents[0].tags.automatic, [tag.id]);
+    }
+
+    #[test]
+    fn refuses_missing_legacy_pdfs_without_switching_storage() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let legacy = scratch.path().join("state.json");
+        let state = json!({"documents": [{
+            "id": "invoice", "type": "invoice", "date": "2026-11-17", "provider": "local",
+            "pdf_file": "missing.pdf", "created_at": "2026-11-17T12:00:00Z"
+        }]});
+        fs::write(&legacy, serde_json::to_vec(&state)?)?;
+        assert!(Store::open(scratch.path()).is_err());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(legacy)?)?,
+            state
+        );
+        fs::write(scratch.path().join("documents/missing.pdf"), b"%PDF-1.7\n")?;
+        assert_eq!(
+            Store::open(scratch.path())?.read(|state| state.documents.len()),
+            1
+        );
+        Ok(())
+    }
+}

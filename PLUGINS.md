@@ -1,0 +1,366 @@
+# BillCraft plugins
+
+## Overview
+BillCraft collects invoices from websites with plugins: JSON step definitions that it runs in a browser (Chromium, through the DevTools protocol). Plugins use the same format as Invoice Radar's public [plugin collection](https://github.com/invoiceradar/plugins), which you can install from in **Settings → Plugins**, and you can write your own.
+
+## Plugin System
+
+### What Each Plugin Contains
+- `id`: Unique identifier (e.g., `amazon`, `google-ads`)
+- `name`: Display name  
+- `description`: Purpose
+- `homepage`: Link to service
+- `configSchema`: Settings users can configure (email, account ID, etc.)
+- `startAuth`: Steps to log in (navigate, click, type, waitForElement, etc.)
+- `checkAuth`: Steps to verify logged-in state
+- `getConfigOptions`: Optional steps that find the values a config field can take (accounts,
+  teams, workspaces) on the site, with `exposeOption` and `promptOptionSelection`
+- `getDocuments`: Steps to extract invoices with metadata (date, amount, type)
+
+### Supported Actions
+- **Navigation**: `navigate`, `click`, `type`, `checkURL`, `waitForURL`
+- **Element interaction**: `waitForElement`, `checkElementExists`, `click`, `type`, `select`
+- **Data extraction**: `extract`, `extractAll`, `extractNetworkResponse`, `runJs`
+- **Document handling**: `downloadPdf`, `printPdf`, `waitForPdfDownload`
+- **Control flow**: `if`, `waitForCondition`, `sleep`
+- **Advanced**: `forEach` pagination, `runJs` custom scripts
+
+- **Configuration choices** (only in `getConfigOptions`): `exposeOption`, `promptOptionSelection`
+
+### Configuration choices (`getConfigOptions`)
+Some settings, such as a team or workspace ID, are only known once the person is signed in.
+`getConfigOptions` finds them on the site; each `exposeOption` step offers one choice for the
+`configSchema` field named by `config`. `option` is text (used as value and label) or
+`{"value", "label"}`; a number is taken as text, a missing label falls back to the value, and an
+empty or invalid choice is logged and left out. Repeated values are kept once; past 500 choices
+for a field the rest are left out (logged once).
+
+The steps run after sign-in:
+- from **Load choices** on the integration's Configuration tab (sign in, load, no collecting);
+- during a collection, before `getDocuments`, when a field they offer choices for has no value
+  and no default.
+
+The choices found are saved on the integration (an empty list when none were found) and the
+Configuration tab offers them as a dropdown. They are saved before each `promptOptionSelection`
+and when the steps end. Fields the steps did not reach (the run stopped at an earlier prompt)
+keep the choices saved before. Then each field is settled, at its
+`promptOptionSelection` step or at the end of `getConfigOptions`:
+- the saved value is one of the choices: it is kept;
+- exactly one choice: it is selected and saved;
+- several choices: a run started by hand asks the person in a dialog; the chosen value is
+  saved and used by the rest of the run. Cancelling (or stopping the run) leaves that field
+  unchanged and ends the run before collecting; choices loaded and values already settled
+  earlier in the run stay saved. Scheduled and API runs stop with "Choose a value for … in the
+  integration's Configuration";
+- no choices: a value entered by hand is kept; otherwise an optional field stays empty and a
+  `required` one stops the run with "No choices found for …; enter it in the integration's
+  Configuration" (shown like a needed choice, not as a failure).
+
+The validator rejects `exposeOption` and `promptOptionSelection` outside `getConfigOptions`, and a
+`config` that `configSchema` does not define.
+
+### Document Types
+Each extracted invoice is classified as:
+- `invoice`: Standard vendor invoice
+- `refund`: Credit/refund note
+- `receipt`: Purchase receipt
+- `outgoing_invoice`: Invoice sent to customer
+- `outgoing_credit_note`: Outgoing credit/refund
+- `other`: Miscellaneous document
+
+### Selecting network responses
+
+`extractNetworkResponse` waits for a response whose URL contains (or `*`-matches)
+`url`. Without `findResponse` it takes the newest such response. With
+`findResponse`, a JavaScript function chooses among every matching response whose
+body has loaded, oldest first. Each entry has `requestId`, `url`, `method`,
+`postData`, `requestHeaders`, `status`, `mimeType`, `responseHeaders` and `body`
+(parsed JSON when possible, else text).
+
+The function is called with the whole list and may return one entry
+(`list => list.find(...)`) or an array, whose last entry is used
+(`list => list.filter(...)`). If it returns anything else, or throws, it is used
+as a per-entry predicate instead (`r => r.body.page === 2`; the last entry that
+passes wins). Returning an object that is not one of the entries (such as an
+entry's `body`) is an error. When nothing is chosen the step keeps polling until
+its `timeout` (default 15 s) and the selector runs again only when the list
+changes, so it should depend on the entries alone. A selector that throws as a
+predicate too fails the step at once.
+The chosen body then goes through `transform` as before. `findResponse` supports
+BillCraft templates.
+
+### Iframe targeting
+
+`runJs`, `click`, `type`, `waitForElement`, `dropdownSelect`, `extract`, and
+`extractAll` accept `iframe`. Omit it or use `false` for the main document;
+`true` selects the first iframe in DOM order. A string selects the first iframe
+whose resolved `src` contains that string, case-sensitively. Strings support
+BillCraft templates; they are substring matches, not wildcards or CSS selectors.
+An empty string matches the first iframe. Other JSON types are rejected.
+
+Same-origin and cross-origin frames are supported. Scripts run in the selected
+frame's normal page context, including its application globals. Frame lookup
+shares the step's timeout; a missing frame fails rather than falling back to the
+main page. Existing optional-step rules still apply. The sign-in default for a
+missing click element does not skip a missing iframe.
+
+Targeting is explicit on each step. An `extractAll.forEach` child that operates
+on iframe rows must repeat `iframe`; an omitted/false target still uses the main
+page. Row selectors use the active row in the selected frame, while
+`scopeSelector: false` uses the whole selected document. Extraction transforms
+and pagination run in the extraction frame. BillCraft also supports `iframe` on
+script-based extraction variants, where upstream schema support varies.
+
+Targets are resolved again for later evaluations after a frame navigates or is
+replaced. Source matching uses the iframe element's `src`, which can differ
+from its current URL after navigation. `waitForNavigation` still observes the
+main page only. There is no nested-frame path syntax or implicit frame switch.
+
+### New tabs
+
+When a step's page opens a tab (`window.open`, a `target="_blank"` link), the following steps
+act on that tab: waits, extraction, `printPdf` and the live view all use it. A tab opened by the
+tab being followed is followed in turn. For an initially empty `about:blank` tab, BillCraft
+waits up to two seconds for a URL navigation or document content before continuing. If the
+page takes longer to populate, add an explicit `waitForURL` or `waitForElement` before extraction
+or `printPdf`.
+
+The tab stays in use until the step list that opened it ends — a `forEach` iteration, an `if`
+branch, a snippet or the whole section — whether the list succeeds, stops or fails. Then
+BillCraft closes it, together with any tabs it opened that no step picked up, and the page that
+opened it, which was left as it was, is in use again. So `click` → `waitForElement` → `printPdf`
+inside `forEach` handles one invoice tab per row. A tab that closes itself returns to its opener at
+once. Switching to the tab counts as a navigation for a `waitForNavigation` right after the step
+that opened it.
+
+New tabs are picked up after each step. A tab that appears later, for example from a timer after
+a click returns, is picked up after the next step of the same list ends. If several tabs are
+waiting, the newest is used and the others are closed. At the outermost list, a tab created
+after the final step returns may remain open until the browser exits. Add a final wait step if
+a delayed tab needs to be followed.
+
+Any step accepts `newTab: "ignore"` to leave a tab it opens alone, as before; `"follow"` is the
+default. In `startAuth` tabs are left to the person signing in unless the step says
+`newTab: "follow"`; any tab still in use when the sign-in steps end is closed. Network responses
+the tab received before it was picked up are not available to `extractNetworkResponse`.
+
+### Clicking and typing wait until the target is usable
+
+`click` and `type` wait until their target can actually be used, within the step's own
+timeout. The element must be present and connected, visible (a non-zero box, not
+`display:none`, `visibility:hidden` or `visibility:collapse`) and enabled (not `disabled`,
+not inside a disabled `<fieldset>`, not `aria-disabled="true"`). `type` also requires a field
+that is not `readOnly`. A button that appears while still disabled or hidden is therefore no
+longer clicked before it can react; the wait re-checks about every 250 ms.
+For iframe steps, the owning iframe must also be visible, including when its content is
+cross-origin. A visible child box alone does not prove that the frame can receive input.
+
+When the timeout expires the error names the condition that was not met. A target that never
+appeared still reports "did not appear", so the sign-in skip below keeps its meaning; a target
+that stayed unusable reports `stayed hidden`, `stayed disabled` or `stayed read only` together
+with the selector and the elapsed budget. Selector and browser errors are reported unchanged.
+
+`force: true` on `click` or `type` skips that wait and only requires the element to exist. It
+is a BillCraft extension for a target a plugin knows is clickable while hidden.
+
+`waitForElement`, `checkElementExists` and `dropdownSelect` keep checking existence only: a
+placeholder may come and go, and a native `<select>` often sits behind a styled control.
+
+### Optional steps and timeouts
+
+`runJs`, `click`, `type`, `waitForElement`, `waitForNavigation`, and
+`waitForNetworkIdle` accept `optional: true`. An execution error or timeout is logged
+and the next step runs. Without that flag, failures stop the flow, including inside
+`if`, snippets, and `extractAll.forEach`. Other actions do not gain optional behavior
+from an `optional` flag. `stop` still stops the flow.
+
+Navigation has a 10 s deadline covering the browser command and page loading.
+A page that never finishes loading fails the operation before later extraction
+or saving steps run. Load and navigation errors include the URL, wait, and deadline;
+URL diagnostics use the last observed browser events so an unresponsive page cannot
+hold up the error message. `waitForNavigation` observes main-page navigation from
+before the preceding step, including same-URL reloads and history/hash changes.
+
+Explicit `waitForNavigation` and `waitForNetworkIdle` steps are required unless
+`optional: true`. Automatic network-idle settling after `navigate` or pagination
+logs a warning and continues when its deadline expires; browser errors still fail.
+`navigate.waitForNetworkIdle: false` skips this settling. The idle heuristic still
+accepts 500 ms without requests, or 3 s without network activity for long polling.
+Load readiness before printing or after pagination remains required.
+
+During sign-in, a click with no `optional` setting may skip a missing target.
+`optional: false` makes that click required. This sign-in default does not suppress
+errors while clicking an existing target.
+
+Timeouts are in integer milliseconds. Existing defaults are preserved: 10 seconds for
+element/click/navigation waits, 30 seconds for network idle, and 15 seconds for
+scripts, extraction, typing, PDF retrieval, and PDF-download waits. Zero expires
+immediately. `runJs` also accepts an explicit timeout as a BillCraft extension.
+
+Navigation detection and loading share one budget. A navigation wait is armed before
+its preceding step, so it observes a click/script navigation even if loading completes
+before that step returns. Each wait starts fresh; consecutive waits require distinct
+main-frame navigation events. Reloads and same-document changes count; iframe changes
+do not. Network idle retains the compatibility allowance for long-polling connections
+on an otherwise quiet page.
+An `if` timeout governs condition evaluation; an `extractAll` timeout governs each
+page evaluation and transform, with a separate budget for its pagination script.
+Selector pagination lookup, clicking, and settling share one extraction timeout budget.
+Missing or disabled next-page controls finish pagination; selector/browser errors fail
+extraction. These budgets do not cover the `forEach` workflow.
+Pagination condition waits also fail on script errors or expiry (the explicit extraction
+timeout, or 10 seconds by default). Click budgets include the settling delay.
+Nested steps retain their own budgets. A false condition selects `else`; a failed
+or timed-out condition fails the step.
+
+`downloadPdf` shares one budget across its HTTP request and browser-fetch fallback.
+`waitForPdfDownload` includes the file-stability check in its budget. A timed-out
+download is not saved. Cancelling a wait does not undo browser actions or terminate
+JavaScript already running in the page.
+
+Browser regression tests require Chromium (or `CHROME_PATH`) and a local listener:
+
+```sh
+cargo test --no-default-features -- --ignored --test-threads=1
+```
+
+These tests run explicitly in Linux CI; ordinary `cargo test` skips them.
+
+## Upstream schema compatibility
+
+BillCraft reads plugins written against Invoice Radar's schema
+([`invoiceradar/plugins/schema.json`](https://github.com/invoiceradar/plugins/blob/main/schema.json)).
+So that a change there does not go unnoticed, a scheduled check compares that schema with what
+BillCraft supports.
+
+**What it measures.** `scripts/upstream_schema_check.py` reduces the schema to its surface — plugin
+fields, sections, step actions and their fields with types, enums, required lists and defaults — and
+compares it with `compat/plugin-capabilities.json`. Every upstream action and field is mapped to
+`supported`, `differs`, `ignored` or `extension`, with a note where the status needs explaining.
+The result therefore covers the schema only. It says nothing about whether a given upstream *plugin*
+works: that needs the plugin's own steps to be run against the site.
+
+**Triggers.** The `Upstream schema` workflow runs daily at 04:17 UTC, on demand from the Actions
+tab, and on pushes to `main` that touch `compat/`, the checker, its tests, or `src/plugin.rs`. The
+daily run is what catches upstream changes while BillCraft itself has no commits. `ci.yml` runs only
+the offline parts — the unit tests and `verify-lock` — so an upstream change never turns an unrelated
+pull request red.
+
+**What a result means.**
+
+| Step | Exit code | Meaning |
+|---|---|---|
+| Fetch | non-zero | The schema could not be downloaded. Infrastructure, not compatibility. |
+| Check | 0 | The schema matches the mapped surface and the last reviewed revision. |
+| Check | 1 | Review needed: unmapped actions or fields, new enum values or types, or structural changes since the last review. |
+| Check | 2 | The schema could not be parsed, is not a plugin schema, or the checker failed unexpectedly (for example an invalid capability map). Not an incompatibility. |
+
+A review finding lists the JSON path and what changed. It does not mean plugins are broken: the
+upstream schema describes behaviour in prose, and BillCraft sometimes follows Invoice Radar's actual
+behaviour where the two disagree (see [Known differences](#known-differences)). Assess each item, map it in `compat/plugin-capabilities.json`, then record the review:
+
+```sh
+python3 scripts/upstream_schema_check.py check       # compares with the upstream schema
+python3 scripts/upstream_schema_check.py update-lock # records the revision as reviewed
+```
+
+`update-lock` refuses to record a revision while items are unmapped, so accepting an upstream
+change is always a deliberate step. Both commands accept `--schema FILE` to work offline against a
+saved copy. `compat/upstream-schema.lock.json` holds the reviewed surface together with the upstream
+commit and blob SHA, so any past result can be reproduced. When review is needed the workflow also
+opens a single issue, *Upstream plugin schema needs review*. Later runs comment on it only when the
+upstream commit or the findings change, and the first passing run closes it. A run that could not
+fetch or parse the schema leaves the issue as it is.
+
+**Badge.** The README badge is this workflow's status, linked to its runs. It reports the latest
+schema comparison on `main`; it is not a claim that every upstream plugin was tested end to end, and
+on a private repository only people with access see it.
+
+### Known differences
+
+Where BillCraft knowingly departs from the upstream schema, the departure is recorded in
+`compat/plugin-capabilities.json`. The map records deliberate extensions and differences, not every
+field the runner happens to tolerate.
+
+- Actions upstream does not define: `stop` (ends the flow with `message`) and `waitForCondition`
+  (`script`, `interval`, `timeout`).
+- Fields upstream does not define: `newTab` (on every step);
+  `runJs.timeout`; `scopeSelector` on `waitForElement` and
+  `checkElementExists`; `runSnippet.steps`; `pagination.script` and `pagination.waitForCondition`
+  on `extractAll`; `force` on `click` and `type`.
+- `runSnippet` without `steps` runs the built-in recipes: `getInvoiceFromStripeUrl`,
+  `getInvoicesFromStripeBillingPortal` and (BillCraft only) `getInvoicesFromChargebeePortal`.
+- `document.type` accepts the upstream values plus `outgoing_credit_note`; an unknown value falls
+  back to `refund` or `invoice` by the amount's sign.
+- Default waits: `waitForElement`, `waitForURL` and `waitForNavigation` 10 s and
+  `waitForNetworkIdle` 30 s, where the schema text says 15 s for all four. Invoice Radar itself uses
+  the same defaults as BillCraft.
+- `exposeOption` and `promptOptionSelection` are rejected outside `getConfigOptions` (as the schema
+  allows them only there), and so is a `config` that `configSchema` does not define. A stored plugin
+  that breaks this keeps running, but saving it or updating it from its source fails until it is
+  fixed.
+- `configSchema.<field>.required` only marks the field in the integration form; it is not enforced.
+- During sign-in a click without `optional` skips a missing target; `optional: false` requires it.
+- `click` and `type` wait for visible, enabled targets; `type` also requires a writable field.
+  `force: true` retains existence-only waiting (see [Clicking and typing](#clicking-and-typing-wait-until-the-target-is-usable)).
+- A tab a step opens is followed and closed when its step list ends (see [New tabs](#new-tabs)).
+  Invoice Radar loads such a tab in the same view instead; either way the steps after the click act
+  on the new content, but BillCraft keeps the opening page for the next row.
+- The final sign-in step has no time limit while someone can sign in; unattended server runs stop
+  after 90 s.
+
+## Plugin stores
+
+Open **Settings → Plugins** in the web interface or **Plugins** in the desktop sidebar.
+
+- **All** shows installed definitions across all stores.
+- **Official** browses the public Invoice Radar collection.
+- **Manage sources** in the web interface or **Add source** in the desktop app adds a named store.
+  A local source is an absolute folder on the machine running BillCraft, with JSON files directly
+  inside it. A Git source is an HTTPS repository with JSON definitions in the default branch's
+  `plugins/` directory. Git sources require the `git` executable on the BillCraft server. The Docker
+  image includes it. Mount local source folders into the container before configuring their paths.
+
+Installed entries show the file location. Each source and file has its own installation, so
+definitions with matching names or IDs can coexist. Existing integrations stay attached to their
+installed entry.
+
+Use **Check for update** on an installed entry to compare it with its source. Definitions can declare
+a string `version`. Changes within the same declared version do not offer an update. For definitions
+without a version, BillCraft compares a fingerprint of the parsed JSON. **Reset** restores the
+definition from the last install or update and discards local edits. Both actions show a diff before
+you confirm. Catalogs identify incompatible files and explain why they cannot be installed. Edits are saved in BillCraft's
+data folder and do not write back to source files.
+
+`runSnippet` supports `getInvoiceFromStripeUrl`, `getInvoicesFromStripeBillingPortal`, and
+`getInvoicesFromChargebeePortal`. Pass the invoice or portal URL in `args.url`. Calls can appear
+inside `forEach`, where arguments are resolved from the current item. An explicit `steps` array
+provides the steps for that call and can read its arguments through `{{args.*}}`.
+
+### Extraction pagination
+
+`extractAll.pagination.behavior` defaults to `processThenPaginate`: extract the
+current page, run `forEach` for its items, then advance. For selector extraction
+without a whole-list `transform`, each child step uses its current row as its
+selector scope, including on later pages. Script results and transformed lists do
+not infer a mapping to DOM rows. Child failures and `stop` end the flow before
+advancing again; enclosing row scope and the item variable are restored.
+
+Set `behavior: "paginateThenProcess"` to collect all pages before running
+`forEach`. This is useful when children navigate away from the listing, as in the
+built-in Stripe portal snippet. Items from earlier pages cannot target live rows
+on those pages in this mode. With the default mode, children that navigate away
+must return to the listing before pagination can continue.
+
+After a successful next-page click, `pagination.waitForSelector` waits for that
+selector in the extracting document, including a targeted iframe, even inside a
+nested extraction. The selector supports template values and uses the extraction's
+explicit `timeout`, or 10 seconds by default. A missing selector, invalid selector, or browser error fails
+extraction. Choose a selector that identifies the new page's readiness: an element
+already present satisfies the wait immediately. If `waitForCondition` is also
+configured, both waits must succeed before extraction continues. Without either
+explicit readiness wait, the existing load/network settling applies. No readiness
+wait runs when the next control is missing, hidden, disabled, or aria-disabled.
+The script-pagination extension also honors `behavior` and waits for a configured
+selector only when its continuation script returns true. Child steps retain their
+own timeout budgets.

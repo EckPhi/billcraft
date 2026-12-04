@@ -1,0 +1,2088 @@
+"use strict";
+// BillCraft web interface: a small single-page app on top of the JSON API.
+// Layout: sidebar (organization, integrations) | invoice list | preview,
+// a separate settings area, and an organization overview.
+
+// ---------- helpers ----------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "style") el.setAttribute("style", v);
+    else if (k === "value") el.value = v;
+    else if (k === "checked") el.checked = !!v;
+    else if (k === "html") el.innerHTML = v;
+    else el.setAttribute(k, v === true ? "" : (k === "href" || k === "src" ? instancePath(v) : v));
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const $ = (sel, root = document) => root.querySelector(sel);
+
+const ICONS = {
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  updown: '<path d="m7 15 5 5 5-5M7 9l5-5 5 5"/>',
+  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13l3.5 7v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/>',
+  stack: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
+  radar: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><path d="M12 12 19 5"/>',
+  back: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-1"/>',
+  upload: '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  box: '<path d="M21 16V8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7l7 4a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.7z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/>',
+  tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
+  users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+  server: '<rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+  mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 6-10 7L2 6"/>',
+  doc: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h4"/>',
+  play: '<path d="m6 3 14 9-14 9z"/>',
+  grid: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
+  building: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M9 22v-4h6v4M8 6h.01M16 6h.01M12 6h.01M12 10h.01M12 14h.01M16 10h.01M16 14h.01M8 10h.01M8 14h.01"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  hook: '<path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>',
+  leaf: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6"/>',
+  calc: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"/>',
+  key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>',
+  code: '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>',
+  sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8"/>',
+  pencil: '<path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>',
+  pointer: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m10 12 5 2-2 1-1 2z"/>',
+};
+function icon(name, cls) { return h("span", { class: cls || "ico", html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ""}</svg>` }); }
+
+let currentOrg = localStorage.getItem("billcraft-org") || "";
+async function api(method, path, body) {
+  const opts = { method, headers: { "X-Org": currentOrg } };
+  if (body instanceof FormData) opts.body = body;
+  else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
+  const r = await fetch(instancePath(path), opts);
+  if (r.status === 401) { showLogin(); throw new Error("Please sign in"); }
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (r.status === 404 && data && data.error === "Unknown organization" && currentOrg) {
+    // The selected organization was deleted elsewhere: switch to the default and refresh.
+    currentOrg = ""; localStorage.removeItem("billcraft-org");
+    reload().then(() => { applyHash(); render(); }).catch(fail);
+    throw new Error("This organization no longer exists. Switched to another organization; please try again.");
+  }
+  if (!r.ok) throw new Error((data && data.error) || `Request failed (${r.status})`);
+  return data;
+}
+
+function toast(msg, isError) {
+  const t = h("div", { class: "toast" + (isError ? " error" : "") }, msg);
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), isError ? 7000 : 3500);
+}
+const fail = (e) => toast(e.message || String(e), true);
+
+function modal(title, body, actions, wide, dismiss) {
+  const back = h("div", { class: "modal-back" });
+  const close = () => back.remove();
+  const footer = h("footer", {}, (actions || []).map((a) =>
+    h("button", { class: "btn " + (a.class || ""), onclick: async (ev) => {
+      ev.target.disabled = true;
+      try { await a.onclick(close); close(); } catch (e) { fail(e); } finally { ev.target.disabled = false; }
+    } }, a.label)));
+  footer.prepend(h("button", { class: "btn ghost", onclick: close }, dismiss || (actions && actions.length ? "Cancel" : "Close")));
+  back.append(h("div", { class: "modal" + (wide ? " wide" : "") }, h("header", {}, title), h("div", { class: "body" }, body), footer));
+  back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
+  document.body.append(back);
+  const first = back.querySelector("input,textarea,select");
+  if (first) first.focus();
+  return close;
+}
+function confirmBox(title, text, label, fn) { modal(title, h("p", {}, text), [{ label, class: "primary", onclick: fn }]); }
+
+// A small popup menu below an element; closes on outside click.
+function popup(anchor, content) {
+  document.querySelectorAll(".menu").forEach((m) => m.remove());
+  const r = anchor.getBoundingClientRect();
+  const m = h("div", { class: "menu", style: `left:${Math.min(r.left, innerWidth - 300)}px;top:${r.bottom + 6}px` }, content);
+  document.body.append(m);
+  const off = (e) => { if (!m.contains(e.target) && e.target !== anchor) { m.remove(); document.removeEventListener("mousedown", off); } };
+  setTimeout(() => document.addEventListener("mousedown", off), 0);
+  const first = m.querySelector("input"); if (first) first.focus();
+  return () => m.remove();
+}
+
+function field(label, input, hint) { return h("div", { class: "field" }, h("label", {}, label), input, hint ? h("div", { class: "hint" }, hint) : null); }
+function inp(value, attrs = {}) { return h("input", { type: "text", value: value ?? "", ...attrs }); }
+function sel(value, options, attrs = {}) { const s = h("select", attrs, options.map(([v, l]) => h("option", { value: v }, l))); s.value = value ?? ""; return s; }
+function checkbox(label, checked, hint) {
+  const c = h("input", { type: "checkbox", checked });
+  const el = h("label", { class: "check" }, c, h("div", {}, h("div", {}, label), hint ? h("div", { class: "muted small" }, hint) : null));
+  el.input = c;
+  return el;
+}
+// Loaded when shown: counting reads every invoice, so it is not part of the polled state.
+function pdfTextSummary() {
+  const tools = S.state.pdfTools ? "Poppler and Tesseract found" : "Install Poppler and Tesseract, or set BC_PDF_TOOLS_DIR (the Docker image includes them)";
+  const line = h("span", {}, tools);
+  api("GET", "/api/pdf-text").then(({ counts = {} }) => {
+    const parts = [["extracted", "read"], ["partial", "partly read"], ["empty", "without text"], ["pending", "waiting"], ["failed", "failed"], ["unavailable", "need the PDF tools"]]
+      .filter(([k]) => counts[k]).map(([k, label]) => `${counts[k]} ${label}`);
+    if (parts.length) line.textContent = `${tools}. Invoices: ${parts.join(", ")}`;
+  }).catch(() => {});
+  return line;
+}
+
+function rowItem(title, desc, control) { return h("div", { class: "rowi" }, h("div", { class: "t" }, h("div", {}, title), desc ? h("div", { class: "d" }, desc) : null), control); }
+
+const TYPE_LABELS = { invoice: "Invoice", receipt: "Receipt", refund: "Refund", outgoing_invoice: "Outgoing Invoice", outgoing_credit_note: "Outgoing Credit Note", other: "Other" };
+function money(d) {
+  if (d.amount == null) return "";
+  try { return new Intl.NumberFormat(undefined, { style: d.currency ? "currency" : "decimal", currency: d.currency || undefined, minimumFractionDigits: 2 }).format(d.amount); }
+  catch { return d.amount.toFixed(2) + " " + (d.currency || ""); }
+}
+const fmtDate = (s) => { if (!s) return "–"; const d = new Date(s.length === 10 ? s + "T00:00:00" : s); return isNaN(d) ? s : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }); };
+const fmtTime = (s) => s ? new Date(s).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Never";
+function ago(s) {
+  if (!s) return "never";
+  const m = Math.round((Date.now() - new Date(s)) / 60000);
+  if (m < 1) return "just now"; if (m < 60) return `${m} min ago`;
+  const hrs = Math.round(m / 60); if (hrs < 48) return `${hrs} h ago`;
+  return `${Math.round(hrs / 24)} days ago`;
+}
+const providerLabel = (d) => d.provider === "email" ? "Email Invoice" : d.provider === "local" ? "Imported Document" : d.provider === "scan" ? "Scanned invoice" : (S.plugins.find((p) => p.id === d.provider)?.name || d.provider);
+const AV_COLORS = ["#f97316", "#0ea5e9", "#8b5cf6", "#ef4444", "#14b8a6", "#eab308", "#ec4899", "#22c55e"];
+const missingFavicons = new Set();
+function avatar(name, cls, website) {
+  const n = (name || "").trim() || "?";
+  let hsh = 0; for (const c of n) hsh = (hsh * 31 + c.charCodeAt(0)) >>> 0;
+  const col = AV_COLORS[hsh % AV_COLORS.length];
+  const badge = h("span", { class: cls || "mini-avatar", style: `background:${col}22;color:${col}` }, n[0].toUpperCase());
+  if (!website) return badge;
+  let site;
+  try { site = new URL(website); } catch { return badge; }
+  if (site.protocol !== "https:" && site.protocol !== "http:") return badge;
+  const src = `https://${site.hostname}/favicon.ico`;
+  if (missingFavicons.has(src)) return badge;
+  const img = h("img", { class: "avatar-icon", alt: "", loading: "lazy", referrerpolicy: "no-referrer" });
+  img.addEventListener("load", () => { badge.replaceChildren(img); }, { once: true });
+  img.addEventListener("error", () => { missingFavicons.add(src); img.remove(); }, { once: true });
+  badge.append(img);
+  img.src = src;
+  return badge;
+}
+function integrationAvatar(integration, cls) {
+  const plugin = S.plugins.find((p) => p.id === integration.plugin_id);
+  return avatar(integration.name, cls, plugin?.homepage);
+}
+function vendorWebsite(vendor) {
+  const domain = vendor?.domains?.[0]?.trim();
+  return domain ? `https://${domain}` : undefined;
+}
+function invoiceAvatar(doc) {
+  const plugin = S.plugins.find((p) => p.id === doc.provider);
+  const vendor = S.vendors.find((v) => v.id === doc.vendor_id);
+  return avatar(doc.vendor, undefined, plugin?.homepage || vendorWebsite(vendor));
+}
+
+// ---------- state ----------
+const S = { state: null, docs: [], vendors: [], integrations: [], plugins: [], pluginSources: [], destinations: [], tags: { groups: [], tags: [] }, tagCounts: { groups: [] }, rules: [], settings: null, orgs: [], run: null, ui: {
+  search: "", period: "all", group: "session", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "", scope: null, dropped: null, selected: null, checked: new Set(), inboxSelected: null, liveFor: null, pluginTab: "all", integTab: "autofill",
+} };
+const SOURCES = { state: "/api/state", docs: "/api/documents", vendors: "/api/vendors", integrations: "/api/integrations", plugins: "/api/plugins", pluginSources: "/api/plugin-sources", destinations: "/api/destinations", tags: "/api/tags", tagCounts: "/api/tag-groups", rules: "/api/tagging-rules", settings: "/api/settings", orgs: "/api/orgs", run: "/api/run" };
+async function reload(...what) {
+  const keys = what.length ? what : Object.keys(SOURCES);
+  const org = currentOrg;
+  const requested = keys.filter((key) => key !== "docs" || usesFullDocumentList());
+  // Counts change with tags and the listed invoice population (upload, accept, delete, restore).
+  // Refresh even when this page skips the full document list; state-only polling stays cheap.
+  if ((keys.includes("docs") || keys.includes("tags")) && !requested.includes("tagCounts")) requested.push("tagCounts");
+  const vals = await Promise.all(requested.map((key) => api("GET", SOURCES[key])));
+  if (org !== currentOrg) return;
+  if (keys.includes("docs")) invoiceResults = null;
+  requested.forEach((key, i) => (S[key] = vals[i]));
+  if (S.state && S.state.orgId !== currentOrg) { currentOrg = S.state.orgId; localStorage.setItem("billcraft-org", currentOrg); }
+  if (keys.includes("settings")) applyTheme(S.settings.theme);
+}
+async function switchOrg(id) {
+  currentOrg = id; localStorage.setItem("billcraft-org", id);
+  S.ui.selected = null; S.ui.checked.clear(); S.ui.invoiceOffset = 0; S.ui.scope = null;
+  // Tags, groups, vendors and integrations belong to one organization, so their filters go; the
+  // search and the period can apply to any.
+  applyFilters({ ...currentFilters(), vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
+  await reload();
+  const target = hashFromFilters(S.ui);
+  if (location.hash === target) render(); else location.hash = target;
+}
+function applyTheme(t) {
+  const dark = t === "dark" || (t !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const link = document.querySelector("link[rel=icon]");
+  if (link) link.href = instancePath(iconUrl());
+}
+// The app icon: green, or grey / purple in their dark or light version to match the theme.
+function iconUrl(choice) {
+  const icon = choice || S.settings?.app_icon || S.state?.appIcon || "green";
+  if (icon === "green") return "/icon/green.png";
+  const dark = document.documentElement.dataset.theme === "dark";
+  return `/icon/${icon}-${dark ? "dark" : "light"}.png`;
+}
+
+// ---------- routing ----------
+// The invoice list carries its filters as a query in the hash (#/invoices?tags=...), so the page
+// part stops at the question mark.
+const parts = () => location.hash.replace(/^#\/?/, "").split("?")[0].split("/");
+function usesFullDocumentList() {
+  const [page, section] = parts();
+  return page === "inbox" || page === "deleted" || (page === "settings" && ["vendors", "export"].includes(section));
+}
+window.addEventListener("hashchange", async () => {
+  try {
+    if (usesFullDocumentList()) await reload("docs");
+    applyHash();
+    render();
+  } catch (error) { fail(error); }
+});
+
+// ---------- invoice filters in the URL ----------
+// The filters live in the hash, so a reload, a copied link and the Back button restore the same
+// list. The export check's invoice ids stay in memory: they are too long for a URL and only
+// meaningful right after an export.
+const FILTER_KEYS = ["q", "period", "view", "vendor", "integration", "tags", "tag_mode", "missing", "untagged"];
+const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+
+function parseFilterQuery(hash) {
+  const out = {};
+  for (const part of ((hash || "").split("?")[1] || "").split("&")) {
+    const at = part.indexOf("=");
+    if (at <= 0) continue;
+    const key = decode(part.slice(0, at));
+    if (FILTER_KEYS.includes(key)) out[key] = decode(part.slice(at + 1));
+  }
+  return out;
+}
+
+// URL filters to the invoice list's state. Tags, groups, vendors and integrations that no longer
+// exist (or belong to another organization) are dropped and reported, never silently widened.
+function filtersFromHash(hash, catalog) {
+  const p = parseFilterQuery(hash);
+  const dropped = { tags: 0, groups: 0, vendors: 0, integrations: 0, period: 0 };
+  const known = (items, id) => !!id && (items || []).some((x) => x.id === id);
+  const tagIds = [...new Set((p.tags || "").split(",").map((s) => s.trim()).filter(Boolean))];
+  const tags = tagIds.filter((id) => known(catalog.tags, id));
+  dropped.tags = tagIds.length - tags.length;
+  const group = known(catalog.groups, p.missing) ? p.missing : "";
+  if (p.missing && !group) dropped.groups = 1;
+  const period = p.period && /^\d{4}-\d{2}$/.test(p.period) ? p.period : "all";
+  if (p.period && period === "all") dropped.period = 1;
+  const vendor = known(catalog.vendors, p.vendor) ? p.vendor : "";
+  if (p.vendor && !vendor) dropped.vendors = 1;
+  const integration = known(catalog.integrations, p.integration) ? p.integration : "";
+  if (p.integration && !integration) dropped.integrations = 1;
+  return {
+    filters: {
+      search: p.q || "", period, group: p.view === "date" ? "date" : "session",
+      vendor, integration, tagFilter: tags, tagMode: p.tag_mode === "any" ? "any" : "all",
+      missing: group ? "group:" + group : (p.untagged === "1" ? "untagged" : ""),
+    },
+    dropped,
+  };
+}
+
+function hashFromFilters(f) {
+  const query = [];
+  const add = (key, value) => { if (value) query.push(`${key}=${encodeURIComponent(value)}`); };
+  add("q", f.search);
+  add("period", f.period === "all" ? "" : f.period);
+  add("view", f.group === "date" ? "date" : "");
+  add("vendor", f.vendor);
+  add("integration", f.integration);
+  add("tags", f.tagFilter.join(","));
+  add("tag_mode", f.tagFilter.length > 1 && f.tagMode === "any" ? "any" : "");
+  add("missing", f.missing.startsWith("group:") ? f.missing.slice(6) : "");
+  add("untagged", f.missing === "untagged" ? "1" : "");
+  return "#/invoices" + (query.length ? "?" + query.join("&") : "");
+}
+
+function droppedNote(dropped) {
+  const parts = [["tags", "tag"], ["groups", "group"], ["vendors", "vendor"], ["integrations", "integration"], ["period", "period"]]
+    .filter(([key]) => dropped[key])
+    .map(([key, one]) => (key === "period" ? "a period" : `${dropped[key]} ${dropped[key] === 1 ? one : one + "s"}`));
+  return parts.length ? `Removed filters from this link that no longer exist: ${parts.join(", ")}.` : null;
+}
+
+// ---------- invoice filters in the app ----------
+function currentFilters() {
+  const u = S.ui;
+  return { search: u.search, period: u.period, group: u.group, vendor: u.vendor, integration: u.integration, tagFilter: u.tagFilter, tagMode: u.tagMode, missing: u.missing };
+}
+function filterCatalog() {
+  return { tags: S.tags.tags, groups: S.tags.groups, vendors: S.vendors || [], integrations: S.integrations || [] };
+}
+function applyFilters(f) {
+  const u = S.ui;
+  u.search = f.search; u.period = f.period; u.group = f.group; u.vendor = f.vendor;
+  u.integration = f.integration; u.tagFilter = f.tagFilter; u.tagMode = f.tagMode; u.missing = f.missing;
+}
+// Adopt the filters in the hash; a reload, a shared link and the Back button all land here.
+function applyHash() {
+  if (!S.state) return;
+  const [page] = parts();
+  if (page && page !== "invoices") return;
+  const { filters, dropped } = filtersFromHash(location.hash, filterCatalog());
+  applyFilters(filters);
+  S.ui.invoiceOffset = 0;
+  S.ui.checked.clear();
+  S.ui.dropped = droppedNote(dropped);
+  // Write back without the ids that no longer exist, so the URL stops carrying them.
+  const normalized = hashFromFilters(S.ui);
+  if (normalized !== location.hash) history.replaceState(null, "", normalized);
+}
+// A control changed a filter. A changed hash renders through the hashchange handler; typing
+// replaces the current history entry instead of filling it up.
+function setFilters(patch, opts = {}) {
+  applyFilters({ ...currentFilters(), ...patch });
+  S.ui.invoiceOffset = 0; S.ui.checked.clear(); S.ui.dropped = null;
+  const target = hashFromFilters(S.ui);
+  if (target === location.hash) { renderWithSearchFocus(); return; }
+  if (opts.replace) { history.replaceState(null, "", target); renderWithSearchFocus(); }
+  else location.hash = target;
+}
+// Open the invoice list on a whole new set of filters, for example an integration's invoices.
+function goToInvoices(filters) {
+  applyFilters({ ...currentFilters(), ...filters });
+  S.ui.invoiceOffset = 0; S.ui.checked.clear(); S.ui.dropped = null;
+  const target = hashFromFilters(S.ui);
+  if (location.hash === target) render(); else location.hash = target;
+}
+
+function render() {
+  const [a, b, c] = parts();
+  document.querySelectorAll(".menu").forEach((m) => m.remove());
+  let view;
+  try {
+    if (a === "orgs") view = orgsPage();
+    else if (a === "settings") view = settingsShell(b || "general", c);
+    else if (a === "inbox") view = mainShell(inboxPage());
+    else if (a === "collect") view = mainShell(collectPage());
+    else if (a === "deleted") view = mainShell(deletedPage());
+    else if (a === "integration") view = settingsShell("integration", b);
+    else view = invoicesView();
+  } catch (e) {
+    console.error(e);
+    view = h("div", { class: "boot" }, "Something went wrong: " + e.message);
+  }
+  $("#root").replaceChildren(view);
+  document.title = "BillCraft";
+}
+
+// ---------- main sidebar ----------
+function sideNavLink(href, ic, label, active, badge, onclick) {
+  return h("a", { href, class: active ? "active" : "", onclick }, ic, h("span", { class: "label" }, label), badge);
+}
+function integrationDot(i) {
+  const st = i.last_run?.status;
+  const running = S.run?.running && S.run.run?.items?.some((x) => x.integration_id === i.id && ["checking", "collecting", "sign_in", "options", "choosing"].includes(x.status));
+  const color = running ? "var(--green)" : st === "failed" ? "var(--red)" : ["needs_sign_in", "needs_choice"].includes(st) ? "var(--amber)" : "transparent";
+  return h("span", { class: "status-dot" + (running ? " pulse" : ""), style: `background:${color}` });
+}
+// Required tag groups come with a shortcut to the invoices still missing their tag, with how
+// many there are. Optional groups stay reachable through "Missing tag in…".
+function missingGroupLinks(a) {
+  const groups = (S.tagCounts?.groups || []).filter((g) => g.requirement !== "optional");
+  if (!groups.length) return null;
+  const missing = parseFilterQuery(location.hash).missing;
+  return [
+    h("div", { class: "side-head" }, h("span", {}, "Missing tags")),
+    groups.map((g) => sideNavLink("#/invoices?missing=" + encodeURIComponent(g.id), icon("tag"), `Missing ${g.name}`,
+      missing === g.id && (!a || a === "invoices"),
+      h("span", { class: "badge" + (g.missing ? " amber" : ""), title: `${g.missing} ${g.missing === 1 ? "invoice is" : "invoices are"} missing a ${g.name} tag` }, g.missing),
+      (e) => {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        // This shortcut covers the whole organization, even after an export check.
+        S.ui.scope = null;
+        if (location.hash === "#/invoices?missing=" + encodeURIComponent(g.id)) render();
+      })),
+  ];
+}
+function mainSidebar() {
+  const c = S.state?.counts || {};
+  const [a] = parts();
+  const addBtn = h("button", { class: "icon-btn", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus", "ico"));
+  const orgBtn = h("button", { class: "org-switch", onclick: (e) => orgMenu(e.currentTarget) }, h("span", { class: "label" }, S.state?.organization || ""), icon("updown"));
+  return h("aside", { class: "side" },
+    h("div", { class: "side-top" }, addBtn, h("button", { class: "icon-btn", title: "Settings", onclick: () => (location.hash = "#/settings/general") }, icon("gear", "ico"))),
+    orgBtn,
+    h("nav", { class: "side-nav" },
+      sideNavLink("#/invoices", icon("stack"), "All Invoices", (!a || a === "invoices") && !S.ui.integration),
+      sideNavLink("#/inbox", icon("inbox"), "Inbox", a === "inbox", c.inbox ? h("span", { class: "badge amber" }, c.inbox) : null),
+      sideNavLink("#/collect", icon("radar"), "Collect", a === "collect", S.state?.running ? h("span", { class: "badge green" }, "Running") : null),
+      missingGroupLinks(a),
+      h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
+      S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: S.ui.integration === i.id ? "active" : "" },
+        i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
+      S.integrations.length ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, "Start syncing your email account, or add a web portal."),
+    ),
+    h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), "Recently Deleted", a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
+    h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
+      S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: async () => { await api("POST", "/api/logout"); location.reload(); } }, "Sign out") : null));
+}
+function mainShell(content) { return h("div", { class: "shell" }, mainSidebar(), content); }
+
+function orgMenu(anchor) {
+  popup(anchor, [
+    h("div", { class: "mh" }, "Your organizations"),
+    S.orgs.map((o) => h("div", { class: "mi" + (o.id === currentOrg ? " on" : ""), onclick: () => switchOrg(o.id) }, avatar(o.name), h("span", { style: "flex:1" }, o.name), h("span", { class: "muted small" }, o.invoices))),
+    h("hr"),
+    h("div", { class: "mi", onclick: () => { location.hash = "#/orgs"; } }, icon("grid"), "Manage organizations"),
+    h("div", { class: "mi", onclick: () => newOrgDialog() }, icon("plus"), "Create New Organization"),
+  ]);
+}
+
+function addIntegrationMenu(anchor) {
+  const search = inp("", { placeholder: "Search plugins..." });
+  const list = h("div");
+  let close;
+  const draw = () => {
+    const q = search.value.toLowerCase();
+    const plugins = S.plugins.filter((p) => (p.name + p.id).toLowerCase().includes(q));
+    const rows = [h("div", { class: "mh" }, "Popular")];
+    if ("email".includes(q)) {
+      rows.push(h("div", { class: "mi", onclick: () => { close(); newEmailIntegration(); } }, h("span", { class: "mini-avatar" }, icon("mail")), "Email"));
+    }
+    list.replaceChildren(
+      ...rows,
+      ...plugins.map((p) => h("div", { class: "mi", onclick: () => { close(); newPluginIntegration(p); } }, avatar(p.name, undefined, p.homepage), h("div", {}, p.name, h("div", { class: "muted small" }, p.file_path)))),
+      h("hr"),
+      h("div", { class: "mi muted", onclick: () => { close(); location.hash = "#/settings/plugins"; S.ui.pluginTab = "official"; } }, icon("box"), "Find more plugins"),
+    );
+  };
+  search.addEventListener("input", draw);
+  draw();
+  close = popup(anchor, [search, list]);
+}
+
+// ---------- invoices (three columns) ----------
+function periodKey(d) { return (d.date || "").slice(0, 7); }
+function periodLabel(k) { const [y, m] = k.split("-"); return new Date(+y, +m - 1, 1).toLocaleDateString(undefined, { month: "long", year: "numeric" }); }
+
+let invoiceResults = null;
+// The invoice shown before the list changed, and the page it was on, so classifying an invoice
+// that then leaves a filtered list moves on to the next one.
+let shownInvoices = { key: "", ids: [] };
+
+// Tag filters: tags the invoices have, a group they have no tag from ("group:<id>") or no tags
+// at all ("untagged"), and the invoices an export check reported. Deleted tags and groups drop out.
+function tagFilterState() {
+  const u = S.ui;
+  const tags = u.tagFilter.filter((id) => tagById(id));
+  const group = u.missing.startsWith("group:") ? S.tags.groups.find((g) => "group:" + g.id === u.missing) : null;
+  if (u.missing.startsWith("group:") && !group) u.missing = "";
+  return { tags, group, untagged: u.missing === "untagged", scope: u.scope };
+}
+
+function invoiceQuery() {
+  const u = S.ui;
+  const f = tagFilterState();
+  return {
+    search: u.search, period: u.period === "all" ? "" : u.period,
+    vendor: u.vendor, integration: u.integration, session: u.group === "session",
+    offset: u.invoiceOffset || 0,
+    tags: f.tags, tag_mode: u.tagMode, missing: f.group?.id || "", untagged: f.untagged,
+    ids: f.scope ? f.scope.ids : null,
+  };
+}
+
+function renderWithSearchFocus() {
+  const active = document.activeElement;
+  const searching = active?.placeholder === "Search invoices";
+  const draft = searching ? active.value : null;
+  const start = active?.selectionStart, end = active?.selectionEnd;
+  render();
+  if (searching) {
+    const search = $("input[placeholder='Search invoices']");
+    if (search) {
+      search.value = draft;
+      search.focus();
+      search.setSelectionRange(start, end);
+    }
+  }
+}
+
+function invoicePage() {
+  const query = invoiceQuery();
+  const key = currentOrg + "\n" + JSON.stringify(query);
+  if (invoiceResults?.key === key) return invoiceResults;
+  const request = { key };
+  invoiceResults = request;
+  api("POST", "/api/invoices", query).then((data) => { request.data = data; }).catch((error) => {
+    request.error = error.message;
+  }).finally(() => {
+    const [page] = parts();
+    if (invoiceResults === request && (page === "" || page === "invoices")) renderWithSearchFocus();
+  });
+  return request;
+}
+
+function invoicesView() {
+  const u = S.ui;
+  const request = invoicePage();
+  const {docs: list = [], periods = [], total = 0, limit = 100, offset = 0} = request.data || {};
+  const checkedIds = [...u.checked];
+  const session = u.group === "session";
+  const groupKey = (d) => session ? d.created_at.slice(0, 10) : periodKey(d);
+  const groups = new Map();
+  for (const doc of list) {
+    const group = groupKey(doc);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(doc.id);
+  }
+  const selectMatching = async (checked, group) => {
+    const query = { ...invoiceQuery(), ids_only: true };
+    const key = invoiceResults?.key;
+    if (group !== undefined) query.group = group;
+    try {
+      const ids = await api("POST", "/api/invoices", query);
+      if (invoiceResults?.key !== key) return;
+      for (const id of ids) checked ? u.checked.add(id) : u.checked.delete(id);
+      render();
+    } catch (error) { fail(error); }
+  };
+
+  const fileInput = h("input", { type: "file", accept: "application/pdf,.pdf", multiple: true, style: "display:none", onchange: async () => {
+    if (!fileInput.files.length) return;
+    const fd = new FormData();
+    for (const f of fileInput.files) fd.append("file", f, f.name);
+    try { const r = await api("POST", "/api/documents/upload", fd); toast(`${r.added} ${r.added === 1 ? "document" : "documents"} added` + (r.skipped ? `, ${r.skipped} skipped` : "")); await reload("docs", "state"); render(); } catch (e) { fail(e); }
+  } });
+
+  const search = inp(u.search, { placeholder: "Search invoices", oninput: (e) => {
+    clearTimeout(window.__st);
+    const value = e.target.value;
+    window.__st = setTimeout(() => setFilters({ search: value }, { replace: true }), 250);
+  } });
+  const allBox = h("input", { type: "checkbox", title: "Select all matching invoices", disabled: !total, checked: total > 0 && checkedIds.length === total, onchange: (e) => selectMatching(e.target.checked) });
+
+  const filters = tagFilterState();
+  const tagFiltered = filters.tags.length || filters.group || filters.untagged || filters.scope;
+  if (request.data) {
+    const ids = list.map((d) => d.id);
+    // The open invoice left the same filtered list on refresh, for example after it got the
+    // missing tag: open the next one.
+    if (tagFiltered && u.selected && !ids.includes(u.selected) && shownInvoices.key === request.key) {
+      const at = shownInvoices.ids.indexOf(u.selected);
+      if (at >= 0) u.selected = shownInvoices.ids.slice(at + 1).find((id) => ids.includes(id)) || ids[0] || null;
+    }
+    shownInvoices = { key: request.key, ids };
+  }
+
+  const body = h("div", { class: "col-body" });
+  if (filters.scope) body.append(exportScopeNotice(filters.scope, request.data ? total : null));
+  if (u.dropped) body.append(h("div", { class: "notice", style: "margin:10px 14px" }, u.dropped, " ",
+    h("a", { href: "#", onclick: (e) => { e.preventDefault(); u.dropped = null; render(); } }, "Dismiss")));
+  if (S.state.counts.inbox) body.append(h("div", { class: "notice", style: "margin:10px 14px" }, h("b", {}, "Review incoming invoices. "), "Review incoming documents before they appear in All Invoices. ", h("a", { href: "#/inbox" }, "Go to Inbox")));
+  if (request.error) {
+    body.append(h("div", { class: "empty" }, request.error, " ",
+      h("button", { class: "btn sm", onclick: () => { invoiceResults = null; render(); } }, "Retry")));
+  } else if (!request.data) {
+    body.append(h("div", { class: "empty" }, "Loading invoices…"));
+  } else if (!total) {
+    body.append(h("div", { class: "empty" }, S.state.counts.invoices ? "No matching invoices." :
+      [h("h3", {}, "No invoices found."), h("div", {}, "Add an integration and press Collect all, or import PDFs.")]));
+  }
+  let lastGroup = null;
+  for (const d of list) {
+    const group = groupKey(d);
+    if (group !== lastGroup) {
+      lastGroup = group;
+      const label = session ? "Added on " + new Date(group).toLocaleDateString(undefined, {
+        weekday: "short", year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC",
+      }) : periodLabel(group);
+      const ids = groups.get(group);
+      body.append(h("div", { class: "group-row" }, h("input", {
+        type: "checkbox", checked: ids.every((id) => u.checked.has(id)),
+        onchange: (e) => selectMatching(e.target.checked, group),
+      }), label));
+    }
+    const exp = Object.values(d.exports || {});
+    const expMark = exp.some((e) => e.status === "failed") ? h("span", { class: "badge red", title: exp.map((e) => e.error).filter(Boolean).join("\n") }, "!") : null;
+    const tagMark = missingTagsBadge(d);
+    body.append(h("div", { class: "inv-row" + (u.selected === d.id ? " on" : ""), onclick: (e) => { if (e.target.type === "checkbox") return; u.selected = d.id; render(); } },
+      h("input", { type: "checkbox", checked: u.checked.has(d.id), onchange: (e) => { e.target.checked ? u.checked.add(d.id) : u.checked.delete(d.id); render(); } }),
+      h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", expMark, tagMark), h("div", { class: "sub" }, d.invoice_id || "Unknown ID", tagNames(d))),
+      h("div", { class: "r" }, h("div", { class: "amt" }, money(d)), h("div", { class: "sub" }, fmtDate(d.date)))));
+  }
+  const filterLabel = u.integration ? S.integrations.find((i) => i.id === u.integration)?.name : u.vendor ? S.vendors.find((v) => v.id === u.vendor)?.name : null;
+  const listCol = h("section", { class: "col" },
+    h("div", { class: "col-head" }, "Invoices", filterLabel ? h("span", { class: "pill" }, filterLabel, " ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); setFilters({ vendor: "", integration: "" }); } }, "×")) : null, h("span", { class: "spacer" }),
+      fileInput, h("button", { class: "icon-btn", title: "Import PDF", onclick: () => fileInput.click() }, icon("upload", "ico")),
+      h("button", { class: "btn sm primary", disabled: S.state.running, onclick: () => startRun("smart") }, S.state.running ? "Collecting…" : "Collect all")),
+    tagFilterTools(),
+    h("div", { class: "col-tools" }, allBox, search,
+      sel(u.period, [["all", "All"], ...periods.map((p) => [p, periodLabel(p)])], { title: "Period", disabled: !request.data, onchange: (e) => setFilters({ period: e.target.value }) }),
+      sel(u.group, [["session", "By Session"], ["date", "By Date"]], { title: "View Mode", onchange: (e) => setFilters({ group: e.target.value }) })),
+    checkedIds.length ? h("div", { class: "col-tools", style: "background:var(--muted)" }, h("b", { class: "small" }, `${checkedIds.length} selected`), h("span", { class: "spacer" }),
+      h("button", { class: "btn sm", onclick: () => downloadInvoices(checkedIds).catch(fail) }, "ZIP"),
+      h("button", { class: "btn sm", onclick: () => bulkTagDialog(checkedIds) }, icon("tag"), "Tags"),
+      h("button", { class: "btn sm", onclick: () => exportDialog(checkedIds) }, "Export"),
+      h("button", { class: "btn sm danger", onclick: async () => { await api("POST", "/api/documents/delete", { ids: checkedIds }); u.checked.clear(); toast("Moved to Recently Deleted"); await reload("docs", "state"); render(); } }, "Delete")) : null,
+    total > limit ? h("div", { class: "col-tools" },
+      h("button", { class: "btn sm", disabled: offset === 0, onclick: () => { u.invoiceOffset = offset - limit; render(); } }, "Previous"),
+      h("span", { class: "small muted" }, `${offset + 1}–${offset + list.length} of ${total}`),
+      h("button", { class: "btn sm", disabled: offset + limit >= total, onclick: () => { u.invoiceOffset = offset + limit; render(); } }, "Next")) : null,
+    body);
+  return h("div", { class: "shell three" }, mainSidebar(), listCol, docPane(list.find((d) => d.id === u.selected)));
+}
+
+// Filter the list by tags, by a group the invoices have no tag from, or to untagged invoices.
+function tagFilterTools() {
+  const u = S.ui;
+  const { tags: active } = tagFilterState();
+  if (!S.tags.tags.length && !S.tags.groups.length) return null;
+  const groupName = (t) => S.tags.groups.find((g) => g.id === t.group_id)?.name;
+  const label = (t) => (t.group_id ? `${groupName(t)}: ${t.name}` : t.name);
+  const addable = S.tags.tags.filter((t) => !active.includes(t.id));
+  const add = sel("", [["", "Has tag…"], ...addable.map((t) => [t.id, label(t)])], {
+    title: "Show invoices with this tag", "aria-label": "Filter by tag",
+    onchange: (e) => { if (e.target.value) setFilters({ tagFilter: [...active, e.target.value] }); },
+  });
+  const missing = sel(u.missing, [["", "Missing tag in…"], ...S.tags.groups.map((g) => ["group:" + g.id, `No ${g.name}`]), ["untagged", "No tags at all"]], {
+    title: "Show invoices without a tag from a group", "aria-label": "Filter by missing tag",
+    onchange: (e) => setFilters({ missing: e.target.value }),
+  });
+  const pills = active.map((id) => h("span", { class: "pill" }, label(tagById(id)), " ",
+    h("a", { href: "#", title: "Remove filter", onclick: (e) => { e.preventDefault(); setFilters({ tagFilter: active.filter((x) => x !== id) }); } }, "×")));
+  const mode = active.length > 1 ? sel(u.tagMode, [["all", "Match all"], ["any", "Match any"]], {
+    title: "How the selected tags combine", "aria-label": "Tag match mode",
+    onchange: (e) => setFilters({ tagMode: e.target.value }),
+  }) : null;
+  return h("div", { class: "col-tools", style: "flex-wrap:wrap" }, icon("tag"), add, mode, pills, h("span", { class: "spacer" }), missing);
+}
+
+// The invoices an export check reported, and the groups they miss: choosing a group narrows
+// the list to the invoices still missing it.
+function exportScopeNotice(scope, shown) {
+  const u = S.ui;
+  const n = scope.ids.length;
+  const count = shown === null || shown === n ? `${n} ${n === 1 ? "invoice" : "invoices"}` : `${shown} of ${n} invoices`;
+  const groups = scope.groups.filter((g) => S.tags.groups.some((x) => x.id === g.id));
+  return h("div", { class: "notice", style: "margin:10px 14px" },
+    h("b", {}, `Export check: ${count} shown. `),
+    groups.length ? ["Missing: ", groups.map((g, i) => [i ? ", " : "",
+      h("a", { href: "#", title: `Show the invoices without ${g.name}`, style: u.missing === "group:" + g.id ? "font-weight:600" : "",
+        onclick: (e) => { e.preventDefault(); setFilters({ missing: "group:" + g.id }); } }, g.name)]), ". "] : null,
+    h("a", { href: "#", onclick: (e) => { e.preventDefault(); u.scope = null; setFilters({ tagFilter: [], tagMode: "all", missing: "" }); } }, "Show all invoices"));
+}
+
+// What tagging rules can read of an invoice's PDF. Loaded separately: the text is not part of the list.
+function pdfTextLine(d) {
+  const line = h("div", { class: "muted small", style: "margin:-6px 0 10px" });
+  api("GET", `/api/documents/${d.id}/text`).then((t) => { line.textContent = pdfTextLabel(t); }).catch(() => {});
+  return line;
+}
+
+function pdfTextLabel(t) {
+  const pages = t.pages === 1 ? "1 page" : `${t.pages} pages`;
+  const ocr = t.ocr_pages ? `, ${t.ocr_pages} with OCR` : "";
+  const why = t.error ? ` (${t.error})` : "";
+  switch (t.status) {
+    case "pending": return "PDF text: waiting to be read";
+    case "extracted": return `PDF text: read (${pages}${ocr})`;
+    case "empty": return `PDF text: none found (${pages})`;
+    case "partial": return `PDF text: ${t.unread_pages} of ${pages} not read${why}`;
+    case "unavailable": return `PDF text: not read${why}`;
+    default: return `PDF text: could not be read${why}`;
+  }
+}
+
+function docPane(d, extra) {
+  if (!d) {
+    return h("section", { class: "pane" }, h("div", { class: "pane-empty" }, h("div", {}, icon("pointer", "big"), h("div", { style: "margin:10px 0 14px" }, "Choose an invoice to preview"),
+      h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), "Add Integration"))));
+  }
+  const f = {
+    vendor: inp(d.vendor, { list: "vendor-list" }), invoice_id: inp(d.invoice_id), date: h("input", { type: "date", value: d.date }),
+    amount: h("input", { type: "number", step: "0.01", value: d.amount ?? "" }), currency: inp(d.currency || "", { maxlength: 3, placeholder: "EUR", style: "text-transform:uppercase" }),
+    type: sel(d.type || d.doc_type, Object.entries(TYPE_LABELS)), note: h("textarea", { placeholder: "Add a note...", style: "min-height:50px" }, d.note || ""),
+  };
+  const save = async () => {
+    try {
+      await api("PATCH", `/api/documents/${d.id}`, { vendor: f.vendor.value, invoice_id: f.invoice_id.value, date: d.provider === "scan" && !f.date.value && !d.date ? undefined : f.date.value, amount: f.amount.value === "" ? null : Number(f.amount.value), currency: f.currency.value.toUpperCase(), type: f.type.value, note: f.note.value });
+      toast("Saved"); await reload("docs", "vendors"); render();
+    } catch (e) { fail(e); }
+  };
+  const exports = Object.entries(d.exports || {}).map(([id, e]) => {
+    const dest = S.destinations.find((x) => x.id === id);
+    return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, e.status), " ", dest ? dest.name || dest.type : "Removed destination", " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, e.error) : null, e.warnings?.length ? h("div", { class: "muted" }, "Missing recommended tags: " + e.warnings.map((g) => g.name).join(", ")) : null);
+  });
+  return h("section", { class: "pane" },
+    h("div", { class: "col-head" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", h("span", { class: "muted", style: "font-weight:400" }, d.invoice_id), h("span", { class: "spacer" }),
+      h("span", { class: "amount-big", style: "font-size:17px" }, money(d)),
+      h("a", { class: "icon-btn", title: "Download", href: `/api/documents/${d.id}/pdf?download=1` }, icon("download", "ico"))),
+    h("iframe", { src: `/api/documents/${d.id}/pdf#toolbar=0&view=FitH`, title: "Invoice viewer" }),
+    h("div", { class: "meta" },
+      h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
+      pdfTextLine(d),
+      h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
+      h("div", { class: "grid2" }, field("Vendor", f.vendor), field("Invoice ID", f.invoice_id), field("Date", f.date), field("Type", f.type), field("Amount", f.amount), field("Currency", f.currency)),
+      field("Note", f.note),
+      field("Tags", tagEditor(d)),
+      exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null,
+      h("div", { class: "row" }, extra, h("span", { class: "spacer" }),
+        h("button", { class: "btn sm", onclick: () => exportDialog([d.id]) }, "Export"),
+        h("button", { class: "btn sm danger", onclick: async () => { await api("POST", "/api/documents/delete", { ids: [d.id] }); toast("Moved to Recently Deleted"); await reload("docs", "state"); render(); } }, "Delete"),
+        h("button", { class: "btn sm primary", onclick: save }, "Save"))));
+}
+
+function exportDialog(ids, destinationId = null) {
+  const enabled = S.destinations.filter((d) => d.enabled);
+  if (!enabled.length) { toast("Add an export destination first", true); location.hash = "#/settings/export"; return; }
+  const s = sel(destinationId || "", [["", "All destinations"], ...enabled.map((d) => [d.id, d.name || d.type])]);
+  modal(`Export ${ids.length} ${ids.length === 1 ? "document" : "documents"}`, [field("Send to", s, "Explicit exports send documents again. Current tags and names are used; older exported files stay where they are.")],
+    [{ label: "Export", class: "primary", onclick: () => runInvoiceExport({ ids, destination_id: s.value || null }) }]);
+}
+
+// Validate without side effects. Confirmation acknowledges this precise report; execution checks again.
+async function runInvoiceExport(request, confirmation = null) {
+  if (!confirmation) {
+    const report = await api("POST", "/api/documents/export-validation", request);
+    if (report.validation_required || !report.eligible_ids?.length) { exportReport(report, request); return; }
+  }
+  const body = { ...request, confirmation };
+  if (request.for_zip) {
+    const response = await fetch(instancePath("/api/documents/zip"), {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Org": currentOrg }, body: JSON.stringify(body),
+    });
+    if (response.status === 409) { exportReport(await response.json(), request); return; }
+    if (!response.ok) { const r = await response.json(); throw new Error(r.error || "Could not create ZIP"); }
+    const skipped = (response.headers.get("X-Billcraft-Skipped") || "").split(",").filter(Boolean);
+    const url = URL.createObjectURL(await response.blob());
+    h("a", { href: url, download: "invoices.zip" }).click();
+    if (skipped.length) toast(`${skipped.length} ${skipped.length === 1 ? "invoice was" : "invoices were"} left out: the PDF file is missing`, true);
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return;
+  }
+  const report = await api("POST", "/api/documents/export", body);
+  if (report.validation_required || !report.queued) { exportReport(report, request); return; }
+  toast("Export started");
+  setTimeout(async () => { await reload("docs"); render(); }, 2500);
+}
+
+function exportReport(report, request) {
+  const blocked = report.blocked || [], warnings = report.warnings || [];
+  const line = (x) => h("li", {}, h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_id || fmtDate(x.date), h("span", { class: "muted" }, " · missing " + x.groups.join(", ")));
+  const actions = [];
+  if (report.eligible_ids?.length) actions.push({
+    label: blocked.length ? "Export eligible invoices" : "Export with warnings", class: "primary",
+    onclick: () => runInvoiceExport(request, report.validation_token),
+  });
+  if (blocked.length || warnings.length) actions.push({ label: "Open invoices to fix tags", onclick: () => showExportScope([...blocked, ...warnings]) });
+  modal("Export check", [
+    blocked.length ? [h("p", {}, `${blocked.length} ${blocked.length === 1 ? "invoice is" : "invoices are"} blocked until these tags are added:`), h("ul", {}, blocked.map(line))] : null,
+    warnings.length ? [h("p", {}, "Missing recommended tags (export is allowed):"), h("ul", {}, warnings.map(line))] : null,
+    !report.eligible_ids?.length ? h("p", {}, "No eligible invoices to export.") : h("p", {}, `${report.eligible_ids.length} ${report.eligible_ids.length === 1 ? "invoice" : "invoices"} can be exported. Nothing has been sent yet.`),
+  ], actions);
+}
+
+// Open the invoice list on the invoices an export check reported, ready to add the missing tags.
+function showExportScope(entries) {
+  const u = S.ui;
+  const groups = new Map();
+  for (const x of entries) (x.group_ids || []).forEach((id, i) => groups.set(id, { id, name: x.groups[i] }));
+  u.scope = { ids: [...new Set(entries.map((x) => x.id))], groups: [...groups.values()] };
+  u.selected = entries[0]?.id || null;
+  goToInvoices({ search: "", period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: groups.size === 1 ? "group:" + [...groups.keys()][0] : "" });
+}
+
+// ---------- tags ----------
+const REQUIREMENTS = [["optional", "Optional"], ["warning", "Required (warn on export)"], ["error", "Required (block export)"]];
+const tagById = (id) => S.tags.tags.find((t) => t.id === id);
+function tagNames(d) {
+  const names = (d.effective_tags || []).map((id) => tagById(id)?.name).filter(Boolean);
+  return names.length ? h("span", { class: "muted" }, " · " + names.join(", ")) : null;
+}
+function missingTagsBadge(d) {
+  const missing = d.missing_groups || [];
+  if (!missing.length) return null;
+  const error = missing.some((g) => g.requirement === "error");
+  return h("span", { class: "badge " + (error ? "red" : "amber"), title: "Missing tag: " + missing.map((g) => g.name).join(", ") }, icon("tag"));
+}
+async function changeDocTag(d, method, path, body) {
+  try {
+    await api(method, `/api/documents/${d.id}/${path}`, body);
+    await reload("docs", "tags"); render();
+  } catch (e) { fail(e); }
+}
+const addDocTag = (d, tagId) => changeDocTag(d, "POST", "tags", { tag_id: tagId });
+const removeDocTag = (d, tagId) => changeDocTag(d, "DELETE", `tags/${tagId}`);
+const resetDocTag = (d, tagId) => changeDocTag(d, "POST", `tags/${tagId}/reset`);
+const resetDocGroup = (d, groupId) => changeDocTag(d, "POST", `tag-groups/${groupId}/reset`);
+const clearDocGroup = (d, groupId) => changeDocTag(d, "POST", `tag-groups/${groupId}/clear`);
+const LEAVE_EMPTY = "__empty__";
+const resetLink = (title, onclick) => h("a", { href: "#", class: "small", title, onclick: (e) => { e.preventDefault(); onclick(); } }, "Reset");
+// One choice per group (a group holds at most one tag) plus any number of ungrouped tags. Each
+// assignment shows whether a rule or a person made it; a person's choice can be reset to the
+// rule's, and the rule's result stays visible while a manual choice hides it.
+function tagEditor(d) {
+  const effective = new Set(d.effective_tags || []);
+  const missing = new Map((d.missing_groups || []).map((g) => [g.id, g]));
+  const details = d.tag_details || { groups: [], ungrouped: [] };
+  const groupInfo = new Map(details.groups.map((g) => [g.group_id, g]));
+  const rows = S.tags.groups.map((g) => {
+    const tags = S.tags.tags.filter((t) => t.group_id === g.id);
+    const info = groupInfo.get(g.id) || {};
+    const rule = tagById(info.automatic_tag_id)?.name;
+    const ruleName = ruleById(info.rule_id)?.name;
+    const overridden = info.source === "manual" || info.source === "cleared";
+    const value = info.source === "manual" ? info.tag_id : info.source === "cleared" ? LEAVE_EMPTY : "";
+    const select = sel(value, [["", rule ? `${rule} (rule)` : "—"], [LEAVE_EMPTY, "Leave empty"], ...tags.map((t) => [t.id, t.name])], {
+      onchange: (e) => {
+        const v = e.target.value;
+        if (v === LEAVE_EMPTY) clearDocGroup(d, g.id);
+        else if (v) addDocTag(d, v);
+        else resetDocGroup(d, g.id);
+      },
+    });
+    const m = missing.get(g.id);
+    const origin = overridden
+      ? h("span", { class: "small muted", title: rule ? `The rule chose ${rule}` : "No rule chose a tag" },
+        h("span", { class: "badge" }, info.source === "cleared" ? "Left empty" : "Manual"), rule && rule !== tagById(info.tag_id)?.name ? ` · Rule: ${rule} · ` : " · ",
+        resetLink("Use the rule's result again", () => resetDocGroup(d, g.id)))
+      : info.source === "automatic" ? h("span", { class: "badge", style: "justify-self:start", title: ruleName ? `Chosen by the rule ${ruleName}` : "Chosen by a tagging rule" }, ruleName ? `Rule: ${ruleName}` : "Rule") : null;
+    return h("div", { style: "display:grid;grid-template-columns:120px minmax(0,1fr) auto;gap:4px 8px;align-items:center" }, h("span", { class: "small" }, g.name), select,
+      m ? h("span", { class: "badge " + (m.requirement === "error" ? "red" : "amber") }, m.requirement === "error" ? "Required before export" : "Recommended") : h("span"),
+      origin ? h("span") : null, origin);
+  });
+  const ungrouped = S.tags.tags.filter((t) => !t.group_id);
+  const info = new Map(details.ungrouped.map((u) => [u.tag_id, u]));
+  const chips = [];
+  for (const t of ungrouped) {
+    const u = info.get(t.id);
+    if (effective.has(t.id)) {
+      const manual = u?.manual, automatic = u?.automatic;
+      const ruleName = ruleById(u?.rule_id)?.name;
+      chips.push(h("span", { class: "pill", title: manual ? (automatic ? "Added manually; a rule also chose it" : "Added manually") : ruleName ? `Chosen by the rule ${ruleName}` : "Chosen by a tagging rule" },
+        t.name, " ", h("span", { class: "small" }, manual ? "· manual" : "· rule"), " ",
+        manual && automatic ? [h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "↺"), " "] : null,
+        h("a", { href: "#", title: "Remove", onclick: (e) => { e.preventDefault(); removeDocTag(d, t.id); } }, "×")));
+    } else if (u?.excluded) {
+      chips.push(h("span", { class: "pill", title: "A rule chose this tag; it was removed manually" },
+        h("s", {}, t.name), " ", h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "Undo")));
+    }
+  }
+  const addable = ungrouped.filter((t) => !effective.has(t.id));
+  if (addable.length) chips.push(sel("", [["", "Add tag…"], ...addable.map((t) => [t.id, t.name])], { style: "width:auto;min-width:140px", onchange: (e) => e.target.value && addDocTag(d, e.target.value) }));
+  if (!rows.length && !ungrouped.length) return h("div", { class: "muted small" }, "No tags yet. ", h("a", { href: "#/settings/tags" }, "Create tags"));
+  const waiting = d.awaiting_text ? h("div", { class: "hint" }, "Tagging rules are waiting for the PDF text; automatic export waits too.") : null;
+  return h("div", { style: "display:grid;gap:6px" }, rows, ungrouped.length ? h("div", { class: "chips", style: "align-items:center" }, chips) : null, waiting);
+}
+
+// Change the tags of many invoices: preview what changes (including tags replaced within a
+// group), then apply.
+function bulkTagDialog(ids) {
+  if (!S.tags.tags.length) { toast("Create tags first", true); location.hash = "#/settings/tags"; return; }
+  const ACTIONS = [["add", "Set tag"], ["remove", "Remove tag"], ...(S.tags.groups.length ? [["reset", "Reset group to rules"], ["clear", "Leave group empty"]] : [])];
+  const action = sel("add", ACTIONS);
+  const target = sel("", []);
+  const hint = h("div", { class: "hint" });
+  const fill = () => {
+    const groups = action.value === "reset" || action.value === "clear";
+    const options = groups ? S.tags.groups.map((g) => [g.id, g.name])
+      : S.tags.tags.map((t) => [t.id, t.group_id ? `${S.tags.groups.find((g) => g.id === t.group_id)?.name}: ${t.name}` : t.name]);
+    target.replaceChildren(...options.map(([v, l]) => h("option", { value: v }, l)));
+    hint.textContent = {
+      add: "Set manually: the tag stays when tagging rules change. A tag from a group replaces the group's current tag.",
+      remove: "A tag chosen by a rule stays removed until it is reset.",
+      reset: "Drops manual choices in the group so the rules' result applies again.",
+      clear: "The group stays empty even when a rule chooses a tag. Required groups are still reported as missing.",
+    }[action.value];
+  };
+  action.onchange = fill; fill();
+  const body = () => {
+    const key = { add: "add", remove: "remove", reset: "reset_groups", clear: "clear_groups" }[action.value];
+    return { ids, [key]: [target.value] };
+  };
+  modal(`Tags for ${ids.length} ${ids.length === 1 ? "invoice" : "invoices"}`, [field("Change", action), field("Tag or group", target), hint],
+    [{ label: "Continue", class: "primary", onclick: async () => {
+      if (!target.value) throw new Error("Choose a tag or group");
+      const request = body();
+      const preview = await api("POST", "/api/documents/tags", { ...request, dry_run: true });
+      if (!preview.changed) { toast("Nothing to change"); return; }
+      setTimeout(() => bulkTagConfirm(request, preview), 0);
+    } }]);
+}
+function bulkTagSummary(r) {
+  const n = (count) => `${count} ${count === 1 ? "invoice" : "invoices"}`;
+  const name = (id) => tagById(id)?.name || "a removed tag";
+  const lines = [];
+  for (const a of r.added || []) {
+    if (a.added) lines.push(`${n(a.added)} get ${name(a.tag_id)}.`);
+    for (const x of a.replaced) lines.push(`Replaces ${name(x.tag_id)} on ${n(x.invoices)}${x.from_rule ? " (chosen by a rule)" : ""}.`);
+    if (a.already) lines.push(`${n(a.already)} already ${a.already === 1 ? "has" : "have"} it (kept as a manual choice).`);
+  }
+  for (const x of r.removed || []) lines.push(`${n(x.invoices)} lose ${name(x.tag_id)}.`);
+  lines.push(`${n(r.changed)} of ${r.invoices} change.`);
+  return lines;
+}
+function bulkTagConfirm(request, preview) {
+  modal("Change tags?", h("ul", {}, bulkTagSummary(preview).map((l) => h("li", {}, l))),
+    [{ label: "Apply", class: "primary", onclick: async () => {
+      const r = await api("POST", "/api/documents/tags", request);
+      toast(`Tags changed on ${r.changed} ${r.changed === 1 ? "invoice" : "invoices"}`);
+      await reload("docs", "tags"); render();
+    } }]);
+}
+
+function nameDialog(title, value, save) {
+  const n = inp(value);
+  modal(title, [field("Name", n)], [{ label: "Save", class: "primary", onclick: async () => { await save(n.value); await reload("tags"); render(); } }]);
+}
+function newTagDialog(groupId) {
+  const n = inp("");
+  const g = sel(groupId || "", [["", "No group"], ...S.tags.groups.map((x) => [x.id, x.name])]);
+  modal("Add tag", [field("Name", n), field("Group", g, "An invoice has at most one tag from each group. Ungrouped tags can be combined freely. The group can't be changed later.")],
+    [{ label: "Add", class: "primary", onclick: async () => { await api("POST", "/api/tags", { name: n.value, group_id: g.value || null }); await reload("tags"); render(); } }]);
+}
+function newGroupDialog() {
+  const n = inp("");
+  const r = sel("optional", REQUIREMENTS);
+  modal("Add tag group", [field("Name", n, "For example Cost center or Project."), field("Requirement", r, "Required groups are checked when invoices are exported.")],
+    [{ label: "Add", class: "primary", onclick: async () => { await api("POST", "/api/tag-groups", { name: n.value, requirement: r.value }); await reload("tags"); render(); } }]);
+}
+function tagsSettings() {
+  const tagRow = (t) => rowItem(t.name, `${t.invoices} ${t.invoices === 1 ? "invoice" : "invoices"}`,
+    h("div", { class: "row", style: "flex-wrap:nowrap" },
+      h("button", { class: "btn sm ghost", onclick: () => nameDialog("Rename tag", t.name, (name) => api("PATCH", `/api/tags/${t.id}`, { name })) }, "Rename"),
+      h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete tag", t.invoices ? `Delete ${t.name}? It is removed from ${t.invoices} ${t.invoices === 1 ? "invoice" : "invoices"}.` : `Delete ${t.name}?`, "Delete",
+        async () => { const r = await api("DELETE", `/api/tags/${t.id}`); const note = disabledRulesNote(r); if (note) toast(`${t.name} has been deleted${note}`); await reload("tags", "docs", "rules"); render(); }) }, "Delete")));
+  const section = (head, tags, empty) => h("div", { class: "rows", style: "margin-bottom:14px" }, head, tags.length ? tags.map(tagRow) : h("div", { class: "rowi muted small" }, empty));
+  const groups = S.tags.groups.map((g) => section(
+    h("div", { class: "rowi", style: "background:var(--muted)" }, icon("tag"), h("div", { class: "t" }, h("div", {}, h("b", {}, g.name)), h("div", { class: "d" }, "Group · one tag per invoice")),
+      sel(g.requirement, REQUIREMENTS, { title: "Requirement", style: "width:auto", onchange: async (e) => { try { await api("PATCH", `/api/tag-groups/${g.id}`, { requirement: e.target.value }); toast("Group updated"); } catch (err) { fail(err); } await reload("tags", "docs"); render(); } }),
+      h("button", { class: "btn sm", onclick: () => newTagDialog(g.id) }, icon("plus"), "Tag"),
+      h("button", { class: "btn sm ghost", onclick: () => nameDialog("Rename group", g.name, (name) => api("PATCH", `/api/tag-groups/${g.id}`, { name })) }, "Rename"),
+      h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete group", `Delete the group ${g.name}? Its tags stay on their invoices without a group.`, "Delete",
+        async () => { await api("DELETE", `/api/tag-groups/${g.id}`); await reload("tags", "docs"); render(); }) }, "Delete")),
+    S.tags.tags.filter((t) => t.group_id === g.id), "No tags in this group yet."));
+  const ungrouped = section(h("div", { class: "rowi", style: "background:var(--muted)" }, h("div", { class: "t" }, h("div", {}, h("b", {}, "Ungrouped tags")), h("div", { class: "d" }, "Any number per invoice"))),
+    S.tags.tags.filter((t) => !t.group_id), "No ungrouped tags.");
+  return h("div", { class: "content", style: "max-width:900px" },
+    h("div", { class: "row", style: "margin-bottom:16px;flex-wrap:nowrap" }, h("div", { style: "flex:1;min-width:0" }, h("h2", { style: "margin:0" }, "Tags"), h("div", { class: "muted" }, "Classify invoices. Each group allows one tag per invoice; mark a group as required to check it on export.")),
+      h("button", { class: "btn", onclick: newGroupDialog }, icon("plus"), "Add group"), h("button", { class: "btn primary", onclick: () => newTagDialog() }, icon("plus"), "Add tag")),
+    groups, ungrouped, rulesSection());
+}
+
+// ---------- tagging rules ----------
+const ruleById = (id) => id ? S.rules.find((r) => r.id === id) : undefined;
+const CONDITION_FIELDS = [["vendor", "Vendor is"], ["subject_contains", "Email subject contains"], ["pdf_contains", "PDF text contains"]];
+function disabledRulesNote(r) {
+  const names = r?.disabled_rules || [];
+  return names.length ? `. Disabled ${names.length === 1 ? "rule" : "rules"}: ${names.join(", ")}` : "";
+}
+function conditionText(c) {
+  if (c.field === "vendor") return `vendor is ${S.vendors.find((v) => v.id === c.vendor_id)?.name || "a deleted vendor"}`;
+  return `${c.field === "pdf_contains" ? "PDF text" : "email subject"} contains “${c.text}”`;
+}
+function ruleSummary(r) {
+  const tags = r.tags.map((id) => tagById(id)?.name).filter(Boolean);
+  return `If ${r.conditions.map(conditionText).join(" and ")} → ${tags.length ? tags.join(", ") : "no tags"}`;
+}
+async function saveRuleOrder(ids) {
+  try { await api("POST", "/api/tagging-rules/order", { ids }); } catch (e) { fail(e); }
+  await reload("rules"); render();
+}
+function rulesSection() {
+  const rules = S.rules;
+  const move = (i, by) => { const ids = rules.map((r) => r.id); [ids[i], ids[i + by]] = [ids[i + by], ids[i]]; saveRuleOrder(ids); };
+  const rows = rules.map((r, i) => h("div", { class: "rowi" },
+    h("span", { class: "muted small", style: "width:22px;text-align:right" }, `${i + 1}.`),
+    h("div", { class: "t" }, h("div", {}, h("b", {}, r.name), r.enabled ? null : [" ", h("span", { class: "badge" }, "Disabled")]), h("div", { class: "d" }, ruleSummary(r))),
+    h("div", { class: "row", style: "flex-wrap:nowrap" },
+      h("input", { type: "checkbox", checked: r.enabled, title: "Enabled", onchange: async (e) => {
+        try { await api("PATCH", `/api/tagging-rules/${r.id}`, { enabled: e.target.checked }); toast(e.target.checked ? "Rule enabled" : "Rule disabled"); } catch (err) { fail(err); }
+        await reload("rules"); render();
+      } }),
+      h("button", { class: "btn sm ghost", title: "Higher priority", disabled: i === 0, onclick: () => move(i, -1) }, "↑"),
+      h("button", { class: "btn sm ghost", title: "Lower priority", disabled: i === rules.length - 1, onclick: () => move(i, 1) }, "↓"),
+      h("button", { class: "btn sm ghost", onclick: () => ruleDialog(r) }, "Edit"),
+      h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete rule", `Delete the rule ${r.name}? Invoices keep their tags until they are re-evaluated.`, "Delete",
+        async () => { await api("DELETE", `/api/tagging-rules/${r.id}`); await reload("rules"); render(); }) }, "Delete"))));
+  return h("div", { style: "margin-top:24px" },
+    h("div", { class: "row", style: "margin-bottom:10px;flex-wrap:nowrap" },
+      h("div", { style: "flex:1;min-width:0" }, h("h3", { style: "margin:0" }, "Tagging rules"),
+        h("div", { class: "muted small" }, "Rules tag new invoices automatically. A rule applies when all its conditions hold. Higher rules win a group; manual choices always win. Changing a rule doesn't change existing invoices until you re-evaluate them.")),
+      h("button", { class: "btn", onclick: reevaluateDialog }, "Re-evaluate invoice tags"),
+      h("button", { class: "btn primary", disabled: !S.tags.tags.length, title: S.tags.tags.length ? null : "Create tags first", onclick: () => ruleDialog() }, icon("plus"), "Add rule")),
+    h("div", { class: "rows" }, rows.length ? rows : h("div", { class: "rowi muted small" }, "No tagging rules yet.")));
+}
+
+// Create or edit a rule: conditions (all must hold) and the tags it assigns, one per group.
+function ruleDialog(rule) {
+  const name = inp(rule?.name || "", { placeholder: "For example Acme hosting" });
+  const enabled = checkbox("Enabled", rule ? rule.enabled : true);
+  const list = h("div", { style: "display:grid;gap:6px" });
+  const conditions = [];
+  const addCondition = (c = { field: "vendor" }) => {
+    const kind = sel(c.field, CONDITION_FIELDS, { style: "width:auto" });
+    const vendor = sel(c.vendor_id || "", [["", "Choose a vendor…"], ...S.vendors.map((v) => [v.id, v.name])]);
+    const text = inp(c.text || "", { placeholder: "Text, case doesn't matter" });
+    const value = h("div", { style: "flex:1;min-width:0" });
+    const show = () => value.replaceChildren(kind.value === "vendor" ? vendor : text);
+    kind.onchange = show; show();
+    const entry = { read: () => kind.value === "vendor" ? { field: "vendor", vendor_id: vendor.value } : { field: kind.value, text: text.value } };
+    const row = h("div", { class: "row", style: "flex-wrap:nowrap" }, kind, value,
+      h("button", { class: "btn sm ghost", title: "Remove condition", onclick: () => { conditions.splice(conditions.indexOf(entry), 1); row.remove(); } }, "×"));
+    conditions.push(entry); list.append(row);
+  };
+  (rule?.conditions?.length ? rule.conditions : [{ field: "vendor" }]).forEach(addCondition);
+  const chosen = new Set(rule?.tags || []);
+  const groupSelects = S.tags.groups.map((g) => {
+    const tags = S.tags.tags.filter((t) => t.group_id === g.id);
+    const current = tags.find((t) => chosen.has(t.id))?.id || "";
+    return [g, sel(current, [["", "—"], ...tags.map((t) => [t.id, t.name])])];
+  });
+  const boxes = S.tags.tags.filter((t) => !t.group_id).map((t) => [t, h("input", { type: "checkbox", checked: chosen.has(t.id), style: "width:auto;margin:0" })]);
+  const tagFields = h("div", { style: "display:grid;gap:6px" },
+    groupSelects.map(([g, s]) => h("div", { style: "display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px;align-items:center" }, h("span", { class: "small" }, g.name), s)),
+    boxes.length ? h("div", { class: "chips" }, boxes.map(([t, b]) => h("label", { class: "pill", style: "display:inline-flex;gap:6px;align-items:center;font-weight:normal;font-size:13px;padding:3px 10px;cursor:pointer" }, b, t.name))) : null);
+  modal(rule ? "Edit tagging rule" : "Add tagging rule", [
+    field("Name", name),
+    field("Conditions", [list, h("div", {}, h("button", { class: "btn sm", style: "margin-top:6px", onclick: () => addCondition({ field: "subject_contains" }) }, icon("plus"), "Condition"))],
+      "All conditions must hold. Text is matched ignoring case and spacing; an invoice without an email subject or readable PDF text doesn't match a text condition."),
+    field("Assign tags", tagFields, "At most one tag per group. A higher rule that also matches wins the group."),
+    enabled,
+  ], [{ label: rule ? "Save" : "Add", class: "primary", onclick: async () => {
+    const body = {
+      name: name.value, enabled: enabled.input.checked,
+      conditions: conditions.map((c) => c.read()),
+      tags: [...groupSelects.map(([, s]) => s.value).filter(Boolean), ...boxes.filter(([, b]) => b.checked).map(([t]) => t.id)],
+    };
+    if (rule) await api("PATCH", `/api/tagging-rules/${rule.id}`, body); else await api("POST", "/api/tagging-rules", body);
+    toast(rule ? "Rule saved" : "Rule added");
+    await reload("rules"); render();
+  } }], true);
+}
+
+// Re-evaluate invoice tags: choose the scope, preview what changes, then apply.
+function reevaluateDialog() {
+  const since = h("input", { type: "date" });
+  const undated = checkbox("Include invoices without an invoice date", true);
+  modal("Re-evaluate invoice tags", [
+    h("p", {}, "Runs all current enabled tagging rules again for every invoice in the scope, including invoices that already have tags. Tags chosen by rules that no longer apply are removed; manual choices stay in place. Nothing changes until you apply the preview."),
+    field("Invoices dated from", since, "Inclusive invoice date. Leave empty for all dates. Invoices in Recently Deleted are left out."),
+    undated,
+  ], [{ label: "Preview", class: "primary", onclick: async () => {
+    const scope = { since: since.value || null, include_undated: undated.input.checked };
+    const report = await api("POST", "/api/tagging-rules/reevaluate", { ...scope, dry_run: true });
+    setTimeout(() => reevaluatePreview(scope, report), 0);
+  } }]);
+}
+function reevaluatePreview(scope, r) {
+  const n = (count, one = "invoice", many = "invoices") => `${count} ${count === 1 ? one : many}`;
+  const tag = (id) => tagById(id)?.name || "a removed tag";
+  const rule = (id) => ruleById(id)?.name;
+  const by = (id) => rule(id) ? ` (${rule(id)})` : "";
+  const textLabels = { pending: "not read yet", failed: "failed", unavailable: "PDF tools missing", partial: "partly read", empty: "no text", extracted: "read" };
+  const summary = [
+    `${n(r.invoices)} in scope (${scope.since ? `from ${fmtDate(scope.since)}` : "all dates"}${scope.include_undated ? ", including undated" : ", without undated"}).`,
+    `${n(r.affected)} ${r.affected === 1 ? "changes its" : "change their"} rule results: ${r.automatic.added} added, ${r.automatic.removed} removed, ${r.automatic.replaced} replaced.`,
+    `${n(r.effective_changed)} ${r.effective_changed === 1 ? "changes the tags it shows" : "change the tags they show"}.`,
+    r.overrides_kept ? `${n(r.overrides_kept)} ${r.overrides_kept === 1 ? "keeps" : "keep"} a manual choice that hides a changed rule result.` : null,
+    r.undecided ? `${n(r.undecided)} could not be fully evaluated because the PDF text is ${Object.entries(r.text).map(([k, c]) => `${textLabels[k] || k} (${c})`).join(", ")}; PDF conditions don't match them.` : null,
+  ].filter(Boolean);
+  const entry = (e) => {
+    const changes = [
+      ...e.automatic.added.map((x) => `+ ${tag(x.tag_id)}${by(x.rule_id)}`),
+      ...e.automatic.removed.map((x) => `− ${tag(x.tag_id)}`),
+      ...e.automatic.replaced.map((x) => `${tag(x.from)} → ${tag(x.to)}${by(x.rule_id)}`),
+    ];
+    const kept = e.overrides_kept.map((o) => o.kind === "manual" ? `manual ${tag(o.tag_id)} stays` : o.kind === "cleared" ? "group left empty stays" : `removed ${tag(o.tag_id)} stays removed`);
+    return h("li", {}, h("b", {}, e.vendor || "Unknown Vendor"), " ", e.invoice_id || "", h("span", { class: "muted" }, ` · ${e.date ? fmtDate(e.date) : "no date"}`),
+      changes.length ? h("div", { class: "small" }, changes.join(" · ")) : null,
+      kept.length ? h("div", { class: "small muted" }, "Manual: " + kept.join(" · ")) : null,
+      e.undecided_rules.length ? h("div", { class: "small muted" }, `PDF text ${textLabels[e.text_status] || e.text_status}: ${e.undecided_rules.map((id) => rule(id) || "a rule").join(", ")} undecided`) : null);
+  };
+  const list = r.listed.length ? [h("ul", { style: "max-height:320px;overflow:auto" }, r.listed.map(entry)), r.unlisted ? h("div", { class: "hint" }, `And ${n(r.unlisted)} more.`) : null] : null;
+  modal("Re-evaluate invoice tags?", [h("ul", {}, summary.map((l) => h("li", {}, l))), list],
+    r.changed ? [{ label: "Apply", class: "primary", onclick: async () => {
+      const done = await api("POST", "/api/tagging-rules/reevaluate", { ...scope, token: r.token });
+      toast(`Tags re-evaluated on ${n(done.changed)}`);
+      await reload("docs", "tags"); render();
+    } }] : [], true);
+}
+
+function pageHead(title, sub, ...actions) {
+  return h("div", { class: "page-head" }, h("div", {}, h("h1", {}, title), sub ? h("div", { class: "sub" }, sub) : null), h("div", { class: "row" }, actions));
+}
+
+// ---------- inbox ----------
+function inboxPage() {
+  const pending = S.docs.filter((d) => !d.deleted_at && d.status === "pending");
+  const main = h("main", { class: "main" });
+  main.append(pageHead("Inbox", "Vendors need to be reviewed before their invoices appear here.",
+    h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast("Connect an email integration first", true); return; } startRun("force", ids); } }, "Run email integrations")));
+  const body = h("div", { class: "page-body" });
+  main.append(body);
+  if (!pending.length) {
+    const hasEmail = S.integrations.some((i) => i.kind === "email");
+    body.append(h("div", { class: "card empty" }, h("h3", {}, "Inbox is empty"), h("div", {}, hasEmail ? "Run your email integrations to check for new documents." : "Connect an email integration to collect documents from your inbox."),
+      hasEmail ? null : h("div", { style: "margin-top:12px" }, h("button", { class: "btn primary", onclick: newEmailIntegration }, "Add email integration"))));
+    return main;
+  }
+  const groups = Object.create(null);
+  for (const d of pending) (groups[d.vendor_id || d.vendor] ||= []).push(d);
+  const split = h("div", { class: "split" }), left = h("div");
+  split.append(left); body.append(split);
+  for (const [vid, docs] of Object.entries(groups)) {
+    const vendor = S.vendors.find((v) => v.id === vid);
+    const name = vendor?.name || docs[0].vendor || "Unknown Vendor";
+    const setMode = async (mode, msg) => { if (!vendor) return; await api("PATCH", `/api/vendors/${vendor.id}`, { acceptance: mode }); toast(msg); await reload("docs", "vendors", "state"); render(); };
+    const block = h("div", { class: "vendor-block" },
+      h("div", { class: "head" }, avatar(name, "avatar", vendorWebsite(vendor)), h("div", {}, h("b", {}, name), h("div", { class: "small muted" }, (vendor?.domains || []).join(", ") || docs[0].email?.from_address || "")), h("span", { class: "spacer" }),
+        vendor && docs.some((d) => d.provider === "email") ? h("button", { class: "btn sm", onclick: () => setMode("auto_accepted", `${name}: invoices are accepted automatically from now on`) }, "Enable Auto Accept") : null,
+        vendor && docs.some((d) => d.provider === "email") ? h("button", { class: "btn sm danger", onclick: () => setMode("ignored", `${name} will be ignored`) }, "Always Ignore") : null));
+    for (const d of docs) {
+      const on = S.ui.inboxSelected === d.id;
+      block.append(h("div", { class: "row", style: "padding:10px 14px;border-top:1px solid var(--border);cursor:pointer" + (on ? ";background:var(--green-soft)" : ""), onclick: () => { S.ui.inboxSelected = d.id; render(); } },
+        h("div", {}, h("div", {}, d.email?.subject || (d.provider === "scan" ? "Scanned invoice" : "No subject")), h("div", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id)), h("span", { class: "spacer" }),
+        h("button", { class: "btn sm", onclick: async (e) => { e.stopPropagation(); await api("POST", "/api/documents/status", { ids: [d.id], status: "ignored" }); await reload("docs", "state"); render(); } }, "Ignore"),
+        h("button", { class: "btn sm primary", onclick: async (e) => { e.stopPropagation(); await api("POST", "/api/documents/status", { ids: [d.id], status: "accepted" }); toast("Accepted"); await reload("docs", "state"); render(); } }, "Accept")));
+    }
+    left.append(block);
+  }
+  const sel = pending.find((d) => d.id === S.ui.inboxSelected);
+  split.append(sel ? h("div", { class: "preview" }, sel.provider === "scan" ? docPane(sel) : h("iframe", { src: `/api/documents/${sel.id}/pdf#toolbar=0&view=FitH` })) : h("div", { class: "preview" }, h("div", { class: "placeholder" }, "Choose an invoice to preview")));
+  return main;
+}
+
+// ---------- collect ----------
+async function startRun(mode, only) {
+  S.ui.vncHidden = false;
+  try {
+    await api("POST", "/api/run", { mode, only: only || null });
+    toast(mode === "ready" ? "Collecting from integrations that are ready" : "Collecting started");
+    await reload("state", "run");
+    if (!(only && only.length === 1 && parts()[0] === "integration")) location.hash = "#/collect";
+    render();
+  } catch (e) { fail(e); }
+}
+const STATUS_TEXT = {
+  sign_in: ["amber pulse", "Waiting for you to sign in"], checking: ["green pulse", "Checking sign-in"], collecting: ["green pulse", "Collecting invoices"],
+  options: ["green pulse", "Loading choices"], choosing: ["amber pulse", "Waiting for you to choose"],
+  queued: ["", "Up next"], done: ["green", "Done"], failed: ["red", "Failed"], stopped: ["", "Stopped"], skipped: ["", "Skipped"],
+};
+function itemText(it) {
+  if (it.status === "choosing" && it.prompt) return `Waiting for you to choose a value for ${it.prompt.title}`;
+  if (it.status === "collecting") return it.found ? `${it.found} ${it.found === 1 ? "invoice" : "invoices"} found` : "Collecting invoices";
+  if (it.status === "done" && it.reason) return it.reason;
+  if (it.status === "done") return it.new ? `${it.new} new ${it.new === 1 ? "invoice" : "invoices"}` : "No new invoices";
+  if (it.status === "failed") return "Failed: " + (it.reason || "");
+  if (it.status === "skipped") return it.reason || "Skipped";
+  return (STATUS_TEXT[it.status] || ["", it.status])[1];
+}
+
+function collectPage() {
+  const data = S.run || {};
+  const run = data.run, running = !!data.running;
+  const main = h("main", { class: "main" });
+  main.append(pageHead("Collect", running ? "Sign-ins show up here when an integration needs you. You can leave this view, collecting continues." : "Run all checks each integration, asks you to sign in where needed, and collects new invoices in the background.",
+    running ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop all") : null));
+  const body = h("div", { class: "page-body" });
+  main.append(body);
+  if (!running) {
+    body.append(h("div", { class: "cards", style: "margin-bottom:16px" },
+      modeCard("Run all", "Skips integrations that already collected today.", "smart", true),
+      modeCard("Only ready ones", "You won’t be asked to sign in, handy when you are short on time.", "ready"),
+      modeCard("Run every integration", "Runs every integration, even ones that are up to date.", "force")));
+  }
+  if (!S.integrations.length && !run) {
+    body.append(h("div", { class: "card empty" }, h("h3", {}, "Add your first integration"), h("div", {}, "Start syncing your email account, or add a web portal.")));
+    return main;
+  }
+  if (!run) { body.append(h("div", { class: "muted" }, "Never run")); return main; }
+  const items = run.items || [];
+  const finished = items.filter((i) => !["queued", "checking", "sign_in", "options", "choosing", "collecting"].includes(i.status)).length;
+  const newCount = items.reduce((a, i) => a + i.new, 0);
+  const headline = run.mode === "options" ? (running ? "Loading choices" : items[0]?.status === "done" ? items[0].reason || "Choices loaded" : "Loading choices: " + (items[0]?.reason || items[0]?.status || "not finished")) : run.mode === "sign-in" ? (running ? "Testing the sign-in" : items.every((i) => i.status === "done") ? "Sign-in works" : "Sign-in test: " + (items[0]?.reason || "not finished")) : running ? `Collecting from ${items.filter((i) => i.status !== "skipped").length} integrations` : newCount ? `${newCount} new ${newCount === 1 ? "invoice" : "invoices"} collected` : items.some((i) => i.status === "failed" || i.reason === "Needs sign-in") ? "Needs your attention" : "You are up to date";
+  body.append(h("div", { class: "card" },
+    h("div", { class: "row" }, h("b", {}, headline), h("span", { class: "spacer" }), h("span", { class: "muted small" }, `${running ? "Started" : "Last run"} ${fmtTime(run.started_at)} · ${run.trigger === "schedule" ? "automatic" : "started by you"}`)),
+    h("div", { class: "progress" }, h("div", { style: `width:${items.length ? (finished / items.length) * 100 : 0}%` })),
+    h("div", { class: "muted small" }, `${finished} of ${items.length} done`)));
+  if (!running && items.length && items.every((i) => i.status === "skipped" && i.reason === "Up to date")) {
+    body.append(h("div", { class: "card" }, h("h2", {}, "Everything is up to date"), h("div", { class: "desc" }, "Every integration collected invoices within the last day. Run them anyway to check for new ones."), h("button", { class: "btn primary", onclick: () => startRun("force") }, "Run anyway")));
+  }
+  const live = data.live || [];
+  const signIn = items.find((i) => i.status === "sign_in");
+  const watch = S.ui.liveFor && live.includes(S.ui.liveFor) ? S.ui.liveFor : signIn && live.includes(signIn.integration_id) ? signIn.integration_id : null;
+  if (watch) body.append(liveView(watch, items.find((i) => i.integration_id === watch)));
+  else if (S.state.vnc && running && live.length && !S.ui.vncHidden) body.append(vncView(live[0], items.find((i) => i.integration_id === live[0])));
+  for (const [title, sts] of [["Needs you", ["sign_in", "choosing"]], ["In progress", ["checking", "options", "collecting"]], ["Up next", ["queued"]], ["Done", ["done", "failed", "stopped"]], ["Skipped", ["skipped"]]]) {
+    const g = items.filter((i) => sts.includes(i.status));
+    if (!g.length) continue;
+    body.append(h("div", { class: "group-title" }, title));
+    for (const it of g) body.append(runItem(it, live.includes(it.integration_id), running));
+  }
+  body.append(runHistory());
+  return main;
+}
+function modeCard(title, text, mode, primary) { return h("div", { class: "card" }, h("h2", {}, title), h("div", { class: "desc" }, text), h("button", { class: "btn " + (primary ? "primary" : ""), onclick: () => startRun(mode) }, title)); }
+
+const openLogs = new Set();
+function runItem(it, hasLive, running) {
+  const [dot] = STATUS_TEXT[it.status] || [""];
+  const shown = openLogs.has(it.integration_id);
+  const logBox = h("div", { class: "log mono", style: (shown ? "" : "display:none;") + "margin-top:-4px;margin-bottom:8px" }, (it.log || []).join("\n") || "Nothing yet");
+  const multiOrg = S.orgs.length > 1;
+  return h("div", {},
+    h("div", { class: "run-item" }, h("span", { class: "dot " + dot }), h("div", { style: "flex:1" }, h("b", {}, it.name), multiOrg && it.org_name ? h("span", { class: "pill", style: "margin-left:8px" }, it.org_name) : null, h("div", { class: "small muted" }, itemText(it))),
+      hasLive ? h("button", { class: "btn sm" + (it.status === "sign_in" ? " primary" : ""), onclick: () => { S.ui.liveFor = it.integration_id; render(); } }, it.status === "sign_in" ? "Sign in" : "Watch") : null,
+      it.status === "choosing" && it.prompt ? h("button", { class: "btn sm primary", onclick: () => choiceDialog(it, true) }, "Choose") : null,
+      it.reason === "Needs sign-in" && !running ? h("button", { class: "btn sm primary", onclick: () => startRun("force", [it.integration_id]) }, "Sign in") : null,
+      it.status === "failed" && !running ? h("button", { class: "btn sm", onclick: () => startRun("force", [it.integration_id]) }, "Try again") : null,
+      h("button", { class: "btn sm ghost", onclick: () => { if (openLogs.has(it.integration_id)) openLogs.delete(it.integration_id); else openLogs.add(it.integration_id); logBox.style.display = openLogs.has(it.integration_id) ? "block" : "none"; } }, "Details")),
+    logBox);
+}
+
+function liveView(id, item) {
+  if (S.state?.vnc) return vncView(id, item);
+  const img = h("img", { alt: "Browser", title: "Click to click in the page" });
+  const refresh = () => { img.src = instancePath(`/api/live/${id}/screen?t=${Date.now()}`); };
+  const again = (ms) => { clearTimeout(window.__lv); window.__lv = setTimeout(() => { if (document.body.contains(img)) refresh(); }, ms); };
+  img.onload = () => again(900);
+  img.onerror = () => again(2000);
+  const pos = (e) => { const r = img.getBoundingClientRect(); return { x: (e.clientX - r.left) * (1280 / r.width), y: (e.clientY - r.top) * (900 / r.height) }; };
+  img.addEventListener("click", async (e) => { try { await api("POST", `/api/live/${id}/input`, { kind: "click", ...pos(e) }); again(300); } catch (er) { fail(er); } });
+  img.addEventListener("wheel", (e) => { e.preventDefault(); api("POST", `/api/live/${id}/input`, { kind: "scroll", ...pos(e), text: String(e.deltaY * 2) }).catch(() => {}); }, { passive: false });
+  const text = inp("", { placeholder: "Type here, then Send (goes into the field you clicked)", style: "flex:1;min-width:200px" });
+  const send = async (kind, t) => { try { await api("POST", `/api/live/${id}/input`, { kind, text: t }); again(300); } catch (e) { fail(e); } };
+  text.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (text.value) { send("text", text.value); text.value = ""; } else send("key", "Enter"); } });
+  refresh();
+  return h("div", { class: "live" },
+    h("div", { class: "bar" }, h("b", {}, item ? item.name : "Browser"), h("span", { class: "muted small" }, item?.status === "sign_in" ? "Sign in below. Saved passwords and one-time codes are filled in automatically." : "Live view of the browser"), h("span", { class: "spacer" }),
+      ...pageButtons(id),
+      h("button", { class: "btn sm primary", onclick: async () => { await api("POST", `/api/live/${id}/signed-in`); toast("Checking sign-in…"); } }, "I'm signed in"),
+      h("button", { class: "btn sm ghost", onclick: () => { S.ui.liveFor = null; render(); } }, "Hide")),
+    img,
+    h("div", { class: "bar" }, text, h("button", { class: "btn sm", onclick: () => { if (text.value) { send("text", text.value); text.value = ""; } } }, "Send"),
+      ...["Enter", "Tab", "Backspace"].map((k) => h("button", { class: "btn sm", onclick: () => send("key", k) }, k))));
+}
+
+// The real browser window on the server's screen, through noVNC: click, type, scroll and paste as
+// on your own computer (pop-ups, captchas and two-factor prompts included).
+function vncView(id, item) {
+  const src = "/vnc/vnc_lite.html?scale=true&path=" + encodeURIComponent(instancePath("/vnc/ws").slice(1));
+  return h("div", { class: "live" },
+    h("div", { class: "bar" }, h("b", {}, item ? item.name : "Browser"),
+      h("span", { class: "muted small" }, item?.status === "sign_in" ? "Sign in in the browser below. Saved passwords and one-time codes are filled in automatically." : "The browser on the server, live"),
+      h("span", { class: "spacer" }),
+      h("a", { class: "btn sm", href: src, target: "_blank" }, "Open in new tab"),
+      ...(id ? pageButtons(id) : []),
+      id ? h("button", { class: "btn sm primary", onclick: async () => { await api("POST", `/api/live/${id}/signed-in`); toast("Checking sign-in…"); } }, "I'm signed in") : null,
+      h("button", { class: "btn sm ghost", onclick: () => { S.ui.liveFor = null; S.ui.vncHidden = true; render(); } }, "Hide")),
+    h("iframe", { class: "vnc-frame", src, title: "Live browser", allow: "clipboard-read; clipboard-write" }));
+}
+
+// Buttons for the live browser: load the page again, or forget this site's cookies and sign-in.
+function pageButtons(id) {
+  const act = async (kind, msg) => { try { await api("POST", `/api/live/${id}/input`, { kind }); toast(msg); } catch (e) { fail(e); } };
+  return [
+    h("button", { class: "btn sm", title: "Load the page again", onclick: () => act("reload", "Page refreshed") }, "↻ Refresh page"),
+    h("button", { class: "btn sm", title: "Forget this browser's cookies and the site's stored data, then reload", onclick: () => confirmBox("Clear cookies", "Sign this browser out by forgetting its cookies and the site's stored data? The page loads again afterwards.", "Clear cookies", () => act("clear-cookies", "Cookies cleared")) }, "Clear cookies"),
+  ];
+}
+
+async function testSignIn(id) {
+  try {
+    S.ui.vncHidden = false;
+    await api("POST", `/api/integrations/${id}/test-sign-in`);
+    toast("Testing the sign-in…");
+    await reload("state", "run");
+    render();
+  } catch (e) { fail(e); }
+}
+
+function runHistory() {
+  const wrap = h("div", { style: "margin-top:24px" }, h("div", { class: "group-title" }, "Earlier runs"));
+  api("GET", "/api/runs").then((runs) => {
+    if (!runs.length) { wrap.append(h("div", { class: "muted" }, "Never run")); return; }
+    const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Started"), h("th", {}, "How"), h("th", {}, "Integrations"), h("th", { style: "text-align:right" }, "New invoices"))));
+    const tb = h("tbody");
+    for (const r of runs.slice(0, 15)) tb.append(h("tr", {}, h("td", { style: "white-space:nowrap" }, fmtTime(r.started_at)), h("td", { class: "muted" }, r.trigger === "schedule" ? "Automatic" : "By you", " · ", { smart: "Run all", ready: "Only ready", force: "Every integration" }[r.mode] || r.mode),
+      h("td", { class: "small" }, r.items.map((i) => `${i.name}: ${i.status === "done" ? i.new + " new" : i.reason || i.status}`).join(" · ") || "Nothing to run"), h("td", { class: "num" }, r.new_documents)));
+    tbl.append(tb);
+    wrap.append(h("div", { class: "card", style: "padding:0" }, tbl));
+  }).catch(() => {});
+  return wrap;
+}
+
+// ---------- recently deleted ----------
+function deletedPage() {
+  const del = S.docs.filter((d) => d.deleted_at).sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
+  const main = h("main", { class: "main" });
+  main.append(pageHead("Recently Deleted", "Documents you delete will appear here",
+    del.length ? h("button", { class: "btn danger", onclick: () => confirmBox("Permanently Delete Documents", `Delete ${del.length} documents for good?`, "Delete Permanently", async () => { await api("POST", "/api/documents/purge", { ids: del.map((d) => d.id) }); await reload("docs", "state"); render(); }) }, "Empty") : null));
+  const body = h("div", { class: "page-body" });
+  main.append(body);
+  if (!del.length) { body.append(h("div", { class: "card empty" }, h("h3", {}, "No deleted documents"), h("div", {}, "Documents you delete will appear here"))); return main; }
+  const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Date"), h("th", {}, "Vendor"), h("th", {}, "Invoice ID"), h("th", { style: "text-align:right" }, "Amount"), h("th", {}, "Deleted"), h("th", {}, ""))));
+  const tb = h("tbody");
+  for (const d of del) tb.append(h("tr", {}, h("td", {}, fmtDate(d.date)), h("td", {}, d.vendor), h("td", { class: "mono" }, d.invoice_id), h("td", { class: "num" }, money(d)), h("td", { class: "muted" }, ago(d.deleted_at)),
+    h("td", {}, h("div", { class: "row", style: "justify-content:flex-end" },
+      h("button", { class: "btn sm", onclick: async () => { await api("POST", "/api/documents/restore", { ids: [d.id] }); toast("Restored"); await reload("docs", "state"); render(); } }, "Restore"),
+      h("button", { class: "btn sm ghost danger", onclick: async () => { await api("POST", "/api/documents/purge", { ids: [d.id] }); await reload("docs", "state"); render(); } }, "Delete Permanently")))));
+  tbl.append(tb);
+  body.append(h("div", { class: "card", style: "padding:0" }, tbl));
+  return main;
+}
+
+// ---------- organizations ----------
+function orgsPage() {
+  const grid = h("div", { class: "cards", style: "grid-template-columns:repeat(auto-fill,minmax(360px,1fr))" }, S.orgs.map((o) => h("div", { class: "org-card" },
+    h("h3", {}, o.name), h("div", { class: "muted" }, `${o.invoices} ${o.invoices === 1 ? "invoice" : "invoices"} · ${o.integrations} ${o.integrations === 1 ? "integration" : "integrations"}`),
+    h("div", { class: "row", style: "margin-top:16px" },
+      h("button", { class: "btn " + (o.id === currentOrg ? "primary" : ""), onclick: () => switchOrg(o.id) }, o.id === currentOrg ? "Selected" : "Select Organization"),
+      h("button", { class: "btn", onclick: async () => { if (o.id !== currentOrg) { currentOrg = o.id; localStorage.setItem("billcraft-org", o.id); await reload(); } location.hash = "#/settings/general"; } }, "Settings")))));
+  return h("div", { class: "page", style: "height:100vh" },
+    h("div", { class: "page-head" }, h("div", { class: "row" }, h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico")), h("h1", {}, "Overview"))),
+    h("div", { class: "page-body", style: "padding-bottom:90px" }, grid),
+    h("div", { class: "bottom-bar" }, h("button", { class: "btn primary", onclick: newOrgDialog }, icon("plus"), "Create New Organization")));
+}
+function newOrgDialog() {
+  document.querySelectorAll(".menu").forEach((m) => m.remove());
+  const name = inp("", { placeholder: "My Company" }), vat = inp("", { placeholder: "optional" }), start = h("input", { type: "date" });
+  modal("New Organization", [field("Company Name", name), field("VAT Number (optional)", vat, "It is used to detect if an invoice includes your VAT number."), field("Start Date", start, "Only invoices from this date and newer will be downloaded.")],
+    [{ label: "Create Organization", class: "primary", onclick: async () => {
+      const o = await api("POST", "/api/orgs", { name: name.value, vat_number: vat.value, skip_before: start.value });
+      toast("Organization created"); await switchOrg(o.id);
+    } }]);
+}
+
+// ---------- settings area ----------
+function settingsShell(page, arg) {
+  const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p);
+  const side = h("aside", { class: "side" },
+    h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
+    h("nav", { class: "side-nav" },
+      h("div", { class: "side-head" }, "General"),
+      link("general", "sliders", "Settings"), link("plugins", "box", "Plugins"), link("vendors", "users", "Vendors"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
+      h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
+      S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i)))),
+    h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
+  const pages = { general: generalSettings, plugins: pluginsSettings, vendors: vendorsSettings, tags: tagsSettings, export: exportSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, "Settings")), (pages[page] || generalSettings)()));
+}
+
+function backupSettings() {
+  const documents = checkbox("Documents", true, "Invoice records and original PDFs.");
+  const settings = checkbox("Settings", true, "Organizations, integrations, and export settings.");
+  const credentials = checkbox("Saved credentials and custom plugins", false, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP.");
+  const download = h("a", { class: "btn primary", target: "_blank", rel: "noopener" }, "Download backup");
+  const updateDownload = () => {
+    credentials.input.disabled = !settings.input.checked;
+    if (!settings.input.checked) credentials.input.checked = false;
+    const enabled = documents.input.checked || settings.input.checked;
+    download.setAttribute("aria-disabled", String(!enabled));
+    if (enabled) {
+      download.href = instancePath("/api/backup?" + new URLSearchParams({
+        documents: documents.input.checked,
+        settings: settings.input.checked,
+        credentials: credentials.input.checked,
+      }));
+    } else {
+      download.removeAttribute("href");
+    }
+  };
+  [documents, settings, credentials].forEach((option) => option.input.addEventListener("change", updateDownload));
+  updateDownload();
+
+  const file = h("input", { type: "file", accept: ".zip,application/zip", "aria-label": "BillCraft backup ZIP" });
+  const result = h("div", { role: "status", class: "small muted" });
+  const restore = h("button", { class: "btn primary", disabled: true, onclick: async () => {
+    const archive = file.files[0];
+    if (!archive) return;
+    restore.disabled = true;
+    file.disabled = true;
+    result.textContent = "Uploading and verifying backup…";
+    try {
+      const response = await fetch(instancePath("/api/backup/restore"), {
+        method: "POST", headers: { "Content-Type": "application/zip" }, body: archive,
+      });
+      if (response.status === 401) { showLogin(); return; }
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not restore the backup.");
+      file.value = "";
+      result.replaceChildren(
+        h("p", {}, "Backup restored to ", h("code", {}, data.dataDir), "."),
+        h("p", {}, "Start BillCraft with ", h("code", {}, "--data"), " pointing to this folder, or set ", h("code", {}, "BC_DATA_DIR"), " on your server."));
+    } catch (error) {
+      result.textContent = error.message;
+    } finally {
+      file.disabled = false;
+      restore.disabled = !file.files.length;
+    }
+  } }, "Restore to new folder");
+  file.addEventListener("change", () => { restore.disabled = !file.files.length; result.textContent = ""; });
+
+  return h("div", { class: "content", style: "max-width:820px" },
+    h("div", { class: "section-title" }, icon("download"), "Backup"),
+    h("div", { class: "rows" }, h("div", { class: "card" },
+      h("p", {}, "Download one ZIP for this installation, including every organization."),
+      documents, settings, credentials,
+      h("div", { style: "margin-top:12px" }, download))),
+    h("div", { class: "section-title" }, icon("upload"), "Restore"),
+    h("div", { class: "rows" }, h("div", { class: "card" },
+      h("p", {}, "Restore a trusted BillCraft ZIP to a separate data folder. This installation stays active."),
+      h("div", { class: "row" }, file, restore), result)));
+}
+
+function generalSettings() {
+  const org = S.orgs.find((o) => o.id === currentOrg) || {};
+  const name = inp(org.name), vat = inp(org.vat_number, { placeholder: "Enter your VAT number (optional)" }), skip = h("input", { type: "date", value: org.skip_before || "" });
+  const theme = sel(S.settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { onchange: async (e) => { await api("PUT", "/api/settings", { ...S.settings, theme: e.target.value }); await reload("settings"); } });
+  const saveOrg = async () => { try { await api("PATCH", `/api/orgs/${org.id}`, { name: name.value, vat_number: vat.value, skip_before: skip.value }); toast("Saved"); await reload("orgs", "state"); render(); } catch (e) { fail(e); } };
+  [name, vat, skip].forEach((el) => el.addEventListener("change", saveOrg));
+  return h("div", { class: "content", style: "max-width:820px" },
+    h("div", { class: "section-title" }, icon("building"), "Organization"),
+    h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("VAT Number", "It is used to detect if an invoice includes your VAT number.", vat)),
+    h("div", { class: "section-title" }, icon("download"), "Download Settings"),
+    h("div", { class: "rows" }, rowItem("Skip documents before this date", "Documents older than this date will not be downloaded", skip)),
+    h("div", { class: "section-title" }, icon("sparkle"), "Appearance"),
+    h("div", { class: "rows" }, rowItem("Theme", "Choose your preferred color theme", theme),
+      rowItem("App icon", "Grey and purple switch between their dark and light version with the theme.", h("div", { class: "row" },
+        [["green", "Green"], ["grey", "Grey"], ["purple", "Purple"]].map(([k, l]) => h("button", {
+          class: "tile" + ((S.settings.app_icon || "green") === k ? " on" : ""), style: "flex-direction:column;gap:6px;padding:8px 12px",
+          onclick: async () => { await api("PUT", "/api/settings", { ...S.settings, app_icon: k }); await reload("settings", "state"); render(); toast("App icon changed"); },
+        }, h("img", { src: iconUrl(k), alt: "", style: "width:44px;height:44px" }), h("span", { class: "small" }, l)))))),
+    h("div", { class: "section-title" }, icon("trash"), "Danger Zone"),
+    h("div", { class: "rows" }, rowItem("Delete organization", "Permanently delete this organization with its invoices, vendors, integrations and export destinations.",
+      h("button", { class: "btn danger", disabled: S.orgs.length < 2, title: S.orgs.length < 2 ? "The last organization can't be removed" : "", onclick: () => confirmBox("Delete organization", `Delete ${org.name} and everything in it? This can't be undone.`, "Delete", async () => {
+        await api("DELETE", `/api/orgs/${org.id}`); toast(`${org.name} has been deleted`); currentOrg = ""; localStorage.removeItem("billcraft-org"); await reload(); location.hash = "#/orgs"; render();
+      }) }, "Delete"))),
+  );
+}
+
+function apiCredentialsSettings() {
+  const section = h("section", {}, h("div", { class: "section-title" }, icon("key"), "Automation credentials"));
+  if (!S.state.passwordProtected) {
+    section.append(h("p", { class: "muted" }, "Set BC_PASSWORD and sign in to create organization-scoped automation credentials."));
+    return section;
+  }
+  const name = inp("", { placeholder: "Credential name", "aria-label": "Credential name", maxlength: 100 });
+  const org = sel(currentOrg, S.orgs.map((o) => [o.id, o.name]), { "aria-label": "Credential organization" });
+  const scopes = ["read", "upload", "collect"].map((scope) => [scope, checkbox(scope, false)]);
+  const list = h("div", { class: "rows", "aria-live": "polite" });
+  const refresh = async () => {
+    const credentials = await api("GET", "/api/credentials");
+    list.replaceChildren(...credentials.map((credential) => rowItem(credential.label,
+      `${S.orgs.find((o) => o.id === credential.org_id)?.name || "Deleted organization"} (${credential.org_id}) · ${credential.scopes.join(", ")}`,
+      credential.revoked_at ? h("span", { class: "muted" }, "Revoked") : h("button", { class: "btn danger", onclick: () => confirmBox("Revoke credential", "Clients using this credential will lose access immediately.", "Revoke", async () => {
+        const response = await fetch(`/api/credentials/${encodeURIComponent(credential.id)}`, { method: "DELETE", headers: { "X-BillCraft-Admin": "1" } });
+        if (!response.ok) throw new Error("Could not revoke credential");
+        await refresh();
+      }) }, "Revoke"))));
+    if (!credentials.length) list.append(h("p", { class: "muted" }, "No automation credentials yet."));
+  };
+  const create = h("button", { class: "btn primary", onclick: async () => {
+    create.disabled = true;
+    try {
+      const selected = scopes.filter(([, option]) => option.input.checked).map(([scope]) => scope);
+      if (!name.value.trim() || !selected.length) throw new Error("Enter a name and choose at least one scope");
+      const response = await fetch("/api/credentials", { method: "POST", headers: { "Content-Type": "application/json", "X-BillCraft-Admin": "1" }, body: JSON.stringify({ label: name.value.trim(), org_id: org.value, scopes: selected }) });
+      if (!response.ok) throw new Error("Could not create credential; sign in and check the organization and scopes");
+      const url = URL.createObjectURL(await response.blob());
+      h("a", { href: url, download: "billcraft-token.txt" }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      name.value = "";
+      await refresh();
+      toast("Credential downloaded once. Protect the file with chmod 600 before using it.");
+    } catch (error) { fail(error); } finally { create.disabled = false; }
+  } }, "Create and download");
+  section.append(h("p", { class: "muted" }, "Each credential belongs to one organization. Scopes are independent. The secret downloads once and is excluded from backups. Protect the downloaded file with chmod 600, or inject it through BC_API_TOKEN."),
+    h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("Organization", null, org), rowItem("Scopes", null, h("div", { class: "row" }, scopes.map(([, option]) => option)))),
+    h("div", { class: "row", style: "margin:14px 0" }, create), list);
+  refresh().catch((error) => { list.textContent = error.message; });
+  return section;
+}
+
+function serverSettings() {
+  const s = JSON.parse(JSON.stringify(S.settings));
+  const schedOn = h("input", { type: "checkbox", checked: s.schedule.enabled });
+  const every = h("input", { type: "number", min: 1, max: 168, value: s.schedule.every_hours });
+  const mode = sel(s.schedule.mode, [["smart", "Run all (skip ones that collected today)"], ["ready", "Only ready ones (never wait for a sign-in)"], ["force", "Every integration"]]);
+  const sm = s.smtp;
+  const smtp = { host: inp(sm.host, { placeholder: "smtp.example.com" }), port: h("input", { type: "number", value: sm.port || "", placeholder: "465" }), user: inp(sm.username), pass: h("input", { type: "password", value: sm.password || "" }), from: inp(sm.from, { placeholder: "invoices@example.com" }), sec: sel(sm.security || "tls", [["tls", "TLS (port 465)"], ["starttls", "STARTTLS (port 587)"], ["none", "None"]]) };
+  const save = async () => {
+    const next = { ...s, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value },
+      smtp: { host: smtp.host.value.trim(), port: Number(smtp.port.value) || 0, username: smtp.user.value, password: smtp.pass.value, from: smtp.from.value, security: smtp.sec.value } };
+    try { await api("PUT", "/api/settings", next); toast("Settings saved"); await reload("settings", "state"); render(); } catch (e) { fail(e); }
+  };
+  return h("div", { class: "content", style: "max-width:820px" },
+    h("div", { class: "section-title" }, icon("radar"), "Automatic collecting"),
+    h("div", { class: "rows" },
+      rowItem("Collect automatically", "Keeps collecting for all organizations while this server runs, also when nobody has the page open.", schedOn),
+      rowItem("Every (hours)", null, every), rowItem("Mode", "Website integrations without a saved password are skipped until you sign in once in the Collect view.", mode)),
+    h("div", { class: "section-title" }, icon("mail"), "Outgoing email (SMTP)"),
+    h("div", { class: "rows" }, rowItem("Server", "Needed for Email export destinations.", smtp.host), rowItem("Port", null, smtp.port), rowItem("Username", null, smtp.user), rowItem("Password", null, smtp.pass), rowItem("From address", null, smtp.from), rowItem("Security", null, smtp.sec)),
+    h("div", { class: "row", style: "margin-top:14px" }, h("button", { class: "btn primary", onclick: save }, "Save")),
+    h("div", { class: "section-title" }, icon("server"), "About this server"),
+    h("div", { class: "rows" },
+      rowItem("Browser for website integrations", S.state.browserFound ? "Found" : "Not found: install Chromium or set CHROME_PATH (the Docker image includes it)", h("span", { class: "badge " + (S.state.browserFound ? "green" : "red") }, S.state.browserFound ? "Ready" : "Missing")),
+      rowItem("PDF text for tagging rules", pdfTextSummary(), h("span", { class: "badge " + (S.state.pdfTools ? "green" : "amber") }, S.state.pdfTools ? "Ready" : "Missing")),
+      rowItem("Web interface password", S.state.passwordProtected ? "Protected with BC_PASSWORD" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
+      rowItem("Version", null, h("span", { class: "muted" }, S.state.version))), apiCredentialsSettings());
+}
+
+// ---------- plugins ----------
+const pluginCatalogs = new Map();
+const pluginPath = (p) => `/api/plugins/${encodeURIComponent(p.id)}`;
+const displayVersion = (version) => version.startsWith("sha256:") ? version.slice(7, 19) : version;
+
+async function refreshPlugins(message) {
+  await reload("plugins", "state");
+  render();
+  toast(message);
+}
+
+function pluginsSettings() {
+  const tab = S.ui.pluginTab;
+  const hasCatalog = S.pluginSources.some((s) => s.id === tab);
+  const search = inp(S.ui.pluginSearch || "", { placeholder: "Search name or location" });
+  const list = h("div");
+  const button = (label, action, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: async (event) => {
+    const target = event.currentTarget;
+    target.disabled = true;
+    try { await action(); } catch (e) { fail(e); } finally { target.disabled = false; }
+  } }, label);
+  const matches = (...values) => values.join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
+  const draw = () => {
+    const plugins = S.plugins.filter((p) => (tab === "all" || p.source_category === tab) && matches(p.name, p.file_path, p.description));
+    const rows = plugins.map((p) => {
+      const path = pluginPath(p);
+      const checkable = p.source_file || (p.source_url && p.source_url !== "demo");
+      return h("div", { class: "rowi plugin-row" }, avatar(p.name, "avatar", p.homepage),
+        h("div", { class: "t" }, h("b", {}, p.name), h("div", { class: "d" }, p.file_path),
+          h("div", { class: "d" }, [displayVersion(p.version), p.is_modified ? "Locally edited" : ""].filter(Boolean).join(" · "))),
+        h("div", { class: "row plugin-actions" },
+          button("Add integration", () => newPluginIntegration(p), "primary"),
+          button("Edit", () => editPlugin(p.definition, p)),
+          checkable ? button("Check for update", async () => {
+            const result = await api("POST", path + "/check");
+            await refreshPlugins(result.latest_version ? `Version ${displayVersion(result.latest_version)} available` : "Plugin is up to date");
+          }) : null,
+          p.latest_version ? button("Update", () => previewPlugin(p, "update")) : null,
+          p.is_modified ? button("Reset", () => previewPlugin(p, "reset")) : null,
+          button("Delete", () => confirmBox("Delete plugin", `Delete ${p.name}?`, "Delete", async () => {
+            await api("DELETE", path);
+            await refreshPlugins("Plugin deleted");
+          }), "danger")));
+    });
+    list.replaceChildren(h("h3", {}, "Installed"), rows.length ? h("div", { class: "rows" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
+    if (!hasCatalog) return;
+    const catalog = pluginCatalogs.get(tab);
+    list.append(h("div", { class: "row", style: "margin-top:16px" }, h("h3", {}, "Available"),
+      button("Refresh catalog", () => { pluginCatalogs.delete(tab); draw(); })));
+    if (!catalog) {
+      const request = { loading: true };
+      pluginCatalogs.set(tab, request);
+      api("GET", `/api/plugins/catalog?source=${encodeURIComponent(tab)}`).then((result) => {
+        if (pluginCatalogs.get(tab) === request) pluginCatalogs.set(tab, result);
+      }).catch((error) => {
+        if (pluginCatalogs.get(tab) === request) pluginCatalogs.set(tab, { error: error.message });
+      }).finally(() => { if (S.ui.pluginTab === tab) { if (list.isConnected) draw(); else if (location.hash === "#/settings/plugins") render(); } });
+    }
+    if (!catalog || catalog.loading) {
+      list.append(h("p", { class: "muted" }, "Loading catalog…"));
+      return;
+    }
+    if (catalog.error) {
+      list.append(h("p", { class: "notice" }, catalog.error));
+      return;
+    }
+    const installedFiles = new Set(S.plugins.filter((p) => p.source_category === tab).map((p) => p.source_file));
+    const available = catalog.plugins.filter((p) => !installedFiles.has(p.file) && matches(p.file, p.location));
+    list.append(available.length ? h("div", { class: "rows" }, available.map((p) => rowItem(p.file, h("div", {}, p.location, p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
+      p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : button("Install", async () => {
+        await api("POST", "/api/plugins/install", { source: tab, file: p.file });
+        await refreshPlugins("Plugin installed");
+      }, "primary")))) : h("p", { class: "muted" }, "No matching plugins available"));
+  };
+  search.addEventListener("input", () => { S.ui.pluginSearch = search.value; draw(); });
+  const stores = [["all", "All"], ...S.pluginSources.map((s) => [s.id, s.name])];
+  const wrap = h("div", { class: "content", style: "max-width:1100px" },
+    h("div", { class: "rows", style: "margin-bottom:16px" },
+      rowItem("Email integration", "Collect invoices from an IMAP inbox.", button("Set up", newEmailIntegration))),
+    h("div", { class: "row plugin-actions", style: "margin-bottom:12px" },
+      field("Store", sel(tab, stores, { onchange: (e) => { S.ui.pluginTab = e.target.value; render(); } })),
+      field("Search", search),
+      h("span", { class: "spacer" }),
+      button("Manage sources", managePluginSources),
+      button("Import URL", () => {
+        const url = inp("", { placeholder: "https://…" });
+        modal("Import plugin", field("Plugin JSON URL", url), [{ label: "Import", class: "primary", onclick: async () => {
+          await api("POST", "/api/plugins/import", { url: url.value });
+          S.ui.pluginTab = "all";
+          await refreshPlugins("Plugin imported");
+        } }]);
+      }),
+      button("New plugin", async () => editPlugin(await api("GET", "/api/plugins/example")))),
+    list);
+  draw();
+  return wrap;
+}
+
+async function previewPlugin(plugin, operation) {
+  const path = pluginPath(plugin);
+  const preview = await api("GET", path + "/preview?operation=" + operation);
+  const updating = operation === "update";
+  const title = updating ? `Update ${plugin.name} to ${displayVersion(preview.version)}` : `Reset ${plugin.name}`;
+  const diff = h("pre", { class: "log mono plugin-diff" }, preview.diff.split("\n").map((line) =>
+    h("span", { class: line.startsWith("+ ") ? "plugin-added" : line.startsWith("- ") ? "plugin-removed" : "" }, line + "\n")));
+  modal(title, [
+    h("p", { class: "muted" }, updating && !plugin.is_modified
+      ? "Review the changes to the installed definition."
+      : "Applying this change replaces your local edits."),
+    diff,
+  ], [{ label: updating ? "Update" : "Reset", class: "primary", onclick: async () => {
+    if (updating) await api("POST", path + "/update", { version: preview.version, token: preview.token });
+    else await api("POST", path + "/reset?token=" + encodeURIComponent(preview.token));
+    await refreshPlugins(updating ? "Plugin updated" : "Plugin reset");
+  } }], true);
+}
+
+function managePluginSources() {
+  const name = inp("");
+  const type = sel("local", [["local", "Local folder"], ["git", "Git repository"]]);
+  const location = inp("");
+  const refresh = async () => { await reload("pluginSources"); render(); };
+  const close = modal("Plugin sources", [
+    h("div", { class: "rows" }, S.pluginSources.map((s) => rowItem(s.name, s.location,
+      s.id === "official" ? null : h("button", { class: "btn sm danger", onclick: async () => {
+        try {
+          await api("DELETE", `/api/plugin-sources/${encodeURIComponent(s.id)}`);
+          pluginCatalogs.delete(s.id);
+          if (S.ui.pluginTab === s.id) S.ui.pluginTab = "all";
+          await refresh();
+          close();
+        } catch (e) { fail(e); }
+      } }, "Remove")))),
+    field("Name", name), field("Source type", type),
+    field("Location", location, "Enter an absolute folder path on the BillCraft server or an HTTPS Git repository with a plugins/ directory."),
+  ], [{ label: "Add source", class: "primary", onclick: async () => {
+    const source = await api("POST", "/api/plugin-sources", { name: name.value, source_type: type.value, location: location.value });
+    S.ui.pluginTab = source.id;
+    await refresh();
+  } }]);
+}
+
+function editPlugin(def, plugin) {
+  const ta = h("textarea", { class: "mono", style: "min-height:55vh", spellcheck: "false" }, JSON.stringify(def, null, 2));
+  modal(plugin ? `Edit ${plugin.name}` : "New plugin", ta, [{ label: "Save plugin", class: "primary", onclick: async () => {
+    await api(plugin ? "PUT" : "POST", plugin ? pluginPath(plugin) : "/api/plugins", { definition: ta.value });
+    await refreshPlugins("Plugin saved");
+  } }], true);
+}
+
+// ---------- vendors ----------
+function vendorsSettings() {
+  const search = inp("", { placeholder: "Search vendors", style: "width:300px" });
+  const table = h("div");
+  const draw = () => {
+    const q = search.value.toLowerCase();
+    const vs = S.vendors.filter((v) => !q || v.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+    const docsByVendor = new Map();
+    for (const doc of S.docs) {
+      if (!doc.vendor_id || doc.deleted_at) continue;
+      if (!docsByVendor.has(doc.vendor_id)) docsByVendor.set(doc.vendor_id, []);
+      docsByVendor.get(doc.vendor_id).push(doc);
+    }
+    const groups = new Map([
+      ["Integration Vendors", []],
+      ["Email Vendors", []],
+      ["Email and Integration Vendors", []],
+      ["Other Vendors", []],
+    ]);
+    for (const vendor of vs) {
+      const docs = docsByVendor.get(vendor.id) || [];
+      const email = docs.some((doc) => doc.provider === "email");
+      const integration = docs.some((doc) => doc.provider !== "email" && doc.integration_id);
+      const channels = [];
+      if (email) channels.push("Email");
+      if (integration) channels.push("Integration");
+      const group = channels.length ? `${channels.join(" and ")} Vendors` : "Other Vendors";
+      groups.get(group).push({ vendor, count: docs.length, channels });
+    }
+    const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Vendor"), h("th", {}, "Channel"), h("th", {}, "Acceptance"), h("th", { style: "text-align:right" }, "Invoices"), h("th", { style: "text-align:right" }, "Actions"))));
+    const tb = h("tbody");
+    for (const [title, list] of groups) {
+      if (!list.length) continue;
+      tb.append(h("tr", {}, h("td", { colspan: 5, class: "small muted", style: "text-transform:uppercase;letter-spacing:.04em;font-weight:600" }, title)));
+      for (const { vendor: v, count, channels } of list) {
+        const canSetEmailAcceptance = channels.includes("Email") || (v.domains || []).length > 0;
+        const acc = canSetEmailAcceptance ? sel(v.acceptance, [["manual_review", "Manual review"], ["auto_accepted", "Auto accepted"], ["ignored", "Ignored"]], { onchange: async (e) => { await api("PATCH", `/api/vendors/${v.id}`, { acceptance: e.target.value }); toast("Vendor updated"); await reload("vendors", "docs", "state"); } }) : h("span", { class: "muted" }, "—");
+        tb.append(h("tr", {}, h("td", {}, h("div", { class: "row" }, avatar(v.name, undefined, vendorWebsite(v)), h("div", {}, h("b", {}, v.name), (v.domains || []).length ? h("div", { class: "small muted" }, v.domains.join(", ")) : null))),
+          h("td", {}, channels.length ? h("div", { class: "row" }, channels.map((channel) => h("span", { class: "pill" }, channel))) : h("span", { class: "muted" }, "—")), h("td", {}, acc), h("td", { class: "num" }, count),
+          h("td", {}, h("div", { class: "row", style: "justify-content:flex-end;flex-wrap:nowrap" },
+            h("button", { class: "btn sm", onclick: () => goToInvoices({ vendor: v.id, integration: "" }) }, "Open ↗"),
+            h("button", { class: "btn sm ghost", onclick: () => {
+              const n = inp(v.name), d = inp((v.domains || []).join(", "));
+              modal("Edit vendor", [field("Name", n), field("Email domains", d, "Invoices from these domains belong to this vendor.")], [{ label: "Save", class: "primary", onclick: async () => { await api("PATCH", `/api/vendors/${v.id}`, { name: n.value, domains: d.value.split(",").map((s) => s.trim()).filter(Boolean) }); toast("Vendor updated"); await reload("vendors", "docs"); render(); } }]);
+            } }, "Edit"),
+            h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete vendor", `Delete ${v.name}? Its invoices stay.`, "Delete", async () => { const r = await api("DELETE", `/api/vendors/${v.id}`); toast(`${v.name} has been deleted${disabledRulesNote(r)}`); await reload("vendors", "docs", "rules"); render(); }) }, "Delete")))));
+      }
+    }
+    tbl.append(tb);
+    table.replaceChildren(vs.length ? h("div", { class: "rows", style: "padding:0;overflow:auto" }, tbl) : h("div", { class: "card empty" }, h("h3", {}, "No vendors found"), h("div", {}, "Vendors are created as invoices come in.")));
+  };
+  search.addEventListener("input", draw); draw();
+  return h("div", { class: "content" }, h("div", { class: "row", style: "margin-bottom:16px" }, h("div", {}, h("h2", { style: "margin:0" }, "Vendors"), h("div", { class: "muted" }, "Manage matching rules, acceptance modes, and integrations.")), h("span", { class: "spacer" }), search), table);
+}
+
+// ---------- export ----------
+const DEST_FIELDS = {
+  filesystem: [["directoryPath", "Folder", "text", "Inside Docker, use a folder under /data or a mounted volume. Empty: the data folder's exports/."]],
+  webhook: [["url", "Webhook address", "url", "Documents are sent as JSON with the PDF in pdfBase64."], ["headers", "Extra headers", "headers", "One per line, like  Authorization: Bearer abc"]],
+  paperless: [["url", "Paperless address", "url", "For example https://paperless.example.com"], ["apiToken", "API token", "password", "Paperless → Settings → API token"]],
+  sevdesk: [["apiKey", "API token", "password", "sevdesk → Settings → Users → API token"], ["defaultTaxRate", "Default tax rate (%)", "number", "Used for vouchers when no tax amount is known."]],
+  lexware: [["apiKey", "API key", "password", "Create one at app.lexware.de/addons/public-api"]],
+  email: [["recipientEmail", "Send to", "email", "For example the upload address of your accountant or bookkeeping tool."], ["subject", "Subject", "text", "Available variables: {{vendor}}, {{invoiceId}}, {{year}}, {{month}}, {{day}}, {{amount}}, {{currency}}, {{documentCount}}"], ["sendAllDocumentsInSingleEmail", "Send all documents in one email", "bool", "Exportable documents are attached as a single ZIP file."]],
+};
+const DEST_META = {
+  filesystem: ["folder", "Folder", "Automatic export to a folder on this server"],
+  email: ["mail", "Email", "Forward documents to an email address"],
+  webhook: ["hook", "Webhook", "Send documents to a custom webhook endpoint"],
+  sevdesk: ["calc", "sevdesk", "Upload documents to sevdesk"],
+  lexware: ["calc", "Lexware Office", "Upload documents to Lexware"],
+  paperless: ["leaf", "Paperless-ngx", "Upload documents to your Paperless-ngx instance"],
+};
+function exportSettings() {
+  const wrap = h("div", { class: "content", style: "max-width:900px" });
+  wrap.append(h("h2", { style: "margin:0 0 4px" }, "One-time export"), h("div", { class: "muted", style: "margin-bottom:12px" }, "Download invoices as a ZIP and choose how files are named and organized."),
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", onclick: oneTimeExport }, icon("upload"), "Export"),
+      h("button", { class: "btn", onclick: patternDialog }, icon("gear"), "Configure pattern")),
+    h("hr", { style: "border:0;border-top:1px dashed var(--border);margin:26px 0" }),
+    h("h2", { style: "margin:0 0 4px" }, "Automatic export"), h("div", { class: "muted", style: "margin-bottom:12px" }, "Automatically export documents to a folder or accounting software."));
+  const box = h("div", { style: "display:grid;gap:10px" });
+  for (const [kind, [ic, title, desc]] of Object.entries(DEST_META)) {
+    const mine = S.destinations.filter((d) => d.type === kind);
+    box.append(h("div", { class: "rows" },
+      h("div", { class: "rowi" }, icon(ic), h("div", { class: "t" }, h("div", {}, h("b", {}, title)), h("div", { class: "d" }, desc)),
+        h("button", { class: "btn", onclick: () => editDestination({ type: kind, name: title, enabled: true, manual_only: false, start_date: "", document_types: [], fields: {} }, true) }, icon("plus"), "Add destination")),
+      mine.map((d) => {
+        const sent = S.docs.filter((x) => x.exports?.[d.id]?.status === "completed").length;
+        const failedIds = S.docs.filter((x) => x.exports?.[d.id]?.status === "failed").map((x) => x.id);
+        const tog = h("input", { type: "checkbox", checked: d.enabled, title: "On", onchange: async (e) => { await api("PATCH", `/api/destinations/${d.id}`, { enabled: e.target.checked }); await reload("destinations"); } });
+        return h("div", { class: "rowi", style: "background:var(--muted)" }, h("span", { style: "width:18px" }),
+          h("div", { class: "t" }, h("div", {}, d.name || title, d.manual_only ? h("span", { class: "pill", style: "margin-left:6px" }, "only when asked") : null),
+            h("div", { class: "d" }, `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : "")),
+          h("label", { class: "row small" }, tog, "On"),
+          h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(r.message); } catch (e) { fail(e); } } }, "Test"),
+          failedIds.length ? h("button", { class: "btn sm", onclick: () => exportDialog(failedIds, d.id) }, "Retry failed") : null,
+          h("button", { class: "btn sm", onclick: () => editDestination(d) }, "Settings"),
+          h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Remove destination", "Remove this destination?", "Remove", async () => { await api("DELETE", `/api/destinations/${d.id}`); await reload("destinations", "state"); render(); }) }, "Remove"));
+      })));
+  }
+  wrap.append(box);
+  return wrap;
+}
+async function downloadInvoices(ids) {
+  await runInvoiceExport({ ids, for_zip: true });
+}
+
+function oneTimeExport() {
+  const docs = S.docs.filter((d) => !d.deleted_at && d.status === "accepted");
+  const periods = [...new Set(docs.map(periodKey))].filter(Boolean).sort().reverse();
+  const p = sel("all", [["all", "All invoices"], ...periods.map((x) => [x, periodLabel(x)])]);
+  modal("One-time export", [field("Invoices", p, "Files are named with the export pattern.")], [{ label: "Download ZIP", class: "primary", onclick: async () => {
+    const ids = docs.filter((d) => p.value === "all" || periodKey(d) === p.value).map((d) => d.id);
+    if (!ids.length) throw new Error("No invoices found for selected period.");
+    await downloadInvoices(ids);
+  } }]);
+}
+// Organization and custom folder patterns use the same group picker and server preview.
+function patternEditor(sub, file) {
+  const preview = h("div", { class: "mono", style: "padding:8px 10px;background:var(--muted);border-radius:6px;border:1px solid var(--border);overflow-wrap:anywhere" }, "…");
+  const sample = h("div", { class: "small muted" });
+  let revision = 0;
+  const update = async () => {
+    const current = ++revision;
+    try {
+      const result = await api("POST", "/api/export/preview", { sub_path_pattern: sub.value, file_pattern: file.value });
+      if (current !== revision) return;
+      preview.textContent = result.path;
+      sample.textContent = result.sample_invoice ? "Preview uses an existing invoice and its effective tags." : "Example invoice. Unassigned groups use the Unassigned folder.";
+    } catch (e) { if (current === revision) { preview.textContent = e.message; sample.textContent = ""; } }
+  };
+  sub.addEventListener("input", update); file.addEventListener("input", update); update();
+  const group = sel("", [["", "Choose a tag group…"], ...S.tags.groups.map((g) => [g.id, g.name])], { "aria-label": "Tag group for folder" });
+  group.addEventListener("change", () => {
+    if (!group.value) return;
+    sub.value = (sub.value ? sub.value.replace(/\/$/, "") + "/" : "") + `{{groups.${group.value}}}`;
+    group.value = ""; update(); sub.focus();
+  });
+  return [h("div", { class: "grid2" }, field("Folder pattern", sub), field("File name pattern", file)),
+    S.tags.groups.length ? field("Add a group folder", group, "Uses the invoice's effective tag. Missing permitted assignments use Unassigned. Existing exported files stay in place.") : h("p", { class: "muted small" }, "Create tag groups in Settings → Tags to file invoices by classification."),
+    h("div", { class: "small muted", style: "margin-bottom:10px" }, "Available variables: {{vendor}}, {{invoiceId}}, {{documentId}}, {{year}}, {{month}}, {{day}}, {{quarter}}, {{amount}}, {{currency}}, {{type}}"),
+    field("Example", preview), sample];
+}
+
+function patternDialog() {
+  const org = S.orgs.find((o) => o.id === currentOrg) || { export_pattern: {} };
+  const p = org.export_pattern || {};
+  const sub = inp(p.sub_path_pattern, { placeholder: "{{vendor}}" }), file = inp(p.file_pattern, { placeholder: "{{invoiceId}}" });
+  modal("Export pattern", patternEditor(sub, file),
+    [{ label: "Save Export Pattern", class: "primary", onclick: async () => { await api("PATCH", `/api/orgs/${org.id}`, { export_pattern: { sub_path_pattern: sub.value, file_pattern: file.value } }); toast("Export pattern saved"); await reload("orgs"); } }]);
+}
+function editDestination(d, isNew) {
+  const name = inp(d.name);
+  const inputs = {};
+  const fieldEls = (DEST_FIELDS[d.type] || []).map(([k, label, type, hint]) => {
+    const v = d.fields?.[k];
+    if (type === "bool") { const c = checkbox(label, !!v, hint); inputs[k] = () => c.input.checked; return c; }
+    if (type === "headers") {
+      const ta = h("textarea", { style: "min-height:60px", class: "mono" }, Object.entries(v || {}).map(([a, b]) => `${a}: ${b}`).join("\n"));
+      inputs[k] = () => Object.fromEntries(ta.value.split("\n").map((l) => { const i = l.indexOf(":"); return i > 0 ? [l.slice(0, i).trim(), l.slice(i + 1).trim()] : null; }).filter(Boolean));
+      return field(label, ta, hint);
+    }
+    const el = h("input", { type: type === "password" ? "password" : type === "number" ? "number" : "text", value: v ?? "", autocomplete: "off" });
+    inputs[k] = () => (type === "number" ? (el.value === "" ? null : Number(el.value)) : el.value);
+    return field(label, el, hint);
+  });
+  let patternEls = [];
+  if (d.type === "filesystem") {
+    const mode = sel(d.fields?.patternMode || "inherit", [["inherit", "Same as organization default"], ["custom", "Custom pattern"]]);
+    const sp = inp(d.fields?.subPathPattern || "", { placeholder: "{{year}}/{{month}}" }), fp = inp(d.fields?.filePattern || "", { placeholder: "{{vendor}}-{{invoiceId}}" });
+    inputs.patternMode = () => mode.value; inputs.subPathPattern = () => sp.value; inputs.filePattern = () => fp.value;
+    const custom = h("div", {}, patternEditor(sp, fp));
+    custom.hidden = mode.value !== "custom";
+    mode.addEventListener("change", () => { custom.hidden = mode.value !== "custom"; });
+    patternEls = [field("Export pattern", mode), custom];
+  }
+  const manual = checkbox("Only export when I ask", d.manual_only, "Otherwise every new accepted invoice is sent automatically.");
+  const start = h("input", { type: "date", value: d.start_date || "" });
+  const types = Object.entries(TYPE_LABELS).map(([k, l]) => { const c = checkbox(l, (d.document_types || []).includes(k)); c.key = k; return c; });
+  modal(isNew ? `Add ${d.name}` : `${d.name || d.type} settings`, [field("Name", name), fieldEls, patternEls, manual, field("Only documents from", start, "Empty: all documents."), field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
+    [{ label: "Save", class: "primary", onclick: async () => {
+      const body = { type: d.type, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), fields: Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()])) };
+      if (isNew) await api("POST", "/api/destinations", { ...body, enabled: true }); else await api("PATCH", `/api/destinations/${d.id}`, body);
+      toast("Saved"); await reload("destinations", "state"); render();
+    } }], true);
+}
+
+// ---------- integrations ----------
+function newEmailIntegration() {
+  document.querySelectorAll(".menu").forEach((m) => m.remove());
+  integrationDialog({ kind: "email", name: "Email", in_run_all: true, email: { imap_server: "", imap_port: 993, tls: true, username: "", password: "", mailboxes: ["INBOX"], start_date: "", recipients: [] }, credentials: {}, config: {} });
+}
+function newPluginIntegration(p) {
+  document.querySelectorAll(".menu").forEach((m) => m.remove());
+  integrationDialog({ kind: "plugin", plugin_id: p.id, name: p.name, in_run_all: true, credentials: {}, config: {} });
+}
+// Form parts for an integration; returns [elements, collect()].
+function integrationForm(i, section) {
+  const plugin = S.plugins.find((p) => p.id === i.plugin_id);
+  const def = plugin?.definition || {};
+  if (i.kind === "email") {
+    const e = i.email || {};
+    const f = {
+      server: inp(e.imap_server, { placeholder: "imap.example.com" }), port: h("input", { type: "number", value: e.imap_port || 993 }),
+      tls: checkbox("Secure connection (TLS)", e.tls !== false), user: inp(e.username, { placeholder: "you@example.com" }),
+      pass: h("input", { type: "password", value: e.password || "", placeholder: "Password or app password" }),
+      boxes: inp((e.mailboxes || ["INBOX"]).join(", ")), start: h("input", { type: "date", value: e.start_date || "" }), rcpt: inp((e.recipients || []).join(", "), { placeholder: "optional" }),
+    };
+    const collect = () => ({ email: { imap_server: f.server.value.trim(), imap_port: Number(f.port.value) || 993, tls: f.tls.input.checked, username: f.user.value.trim(), password: f.pass.value,
+      mailboxes: f.boxes.value.split(",").map((s) => s.trim()).filter(Boolean), start_date: f.start.value, recipients: f.rcpt.value.split(",").map((s) => s.trim()).filter(Boolean) } });
+    const preset = (server) => { f.server.value = server; f.port.value = 993; f.tls.input.checked = true; };
+    return [[
+      h("div", { class: "row", style: "margin-bottom:12px" }, h("span", { class: "muted small" }, "Presets:"),
+        ...[["Gmail", "imap.gmail.com"], ["Outlook", "outlook.office365.com"], ["iCloud", "imap.mail.me.com"], ["GMX", "imap.gmx.net"]].map(([l, s]) => h("button", { class: "btn sm", onclick: () => preset(s) }, l))),
+      h("div", { class: "grid2" }, field("Mail server (IMAP)", f.server), field("Port", f.port)), f.tls,
+      h("div", { class: "grid2" }, field("Username", f.user), field("Password", f.pass, "Gmail and Outlook need an app password.")),
+      field("Mailboxes", f.boxes, "Folders to look through, separated by commas."),
+      h("div", { class: "grid2" }, field("Only emails since", f.start, "Empty: the organization's Skip-before date, else the last 90 days."), field("Only emails to", f.rcpt, "Addresses, separated by commas.")),
+      h("button", { class: "btn sm", onclick: async (ev) => { ev.target.disabled = true; try { const body = collect().email; if (body.password === "********") throw new Error("Enter the password again to test the connection"); const r = await api("POST", "/api/email/test", body); toast(`Connected. Mailboxes: ${r.mailboxes.slice(0, 8).join(", ")}`); } catch (er) { fail(er); } ev.target.disabled = false; } }, "Test connection"),
+    ], collect];
+  }
+  const c = i.credentials || {};
+  const user = inp(c.username, { autocomplete: "off" }), pass = h("input", { type: "password", value: c.password || "", autocomplete: "new-password" }), otp = inp(c.otp_secret || "", { placeholder: "Enter your TOTP secret" });
+  const cfgInputs = {};
+  const loadable = new Set(plugin?.option_keys || []);
+  const cfgFields = Object.entries(def.configSchema || {}).filter(([, s]) => !s.hidden).map(([k, s]) => {
+    const v = (i.config || {})[k] ?? s.default ?? "";
+    if (s.type === "boolean") { const el = checkbox(s.title || k, !!v, s.description); cfgInputs[k] = () => el.input.checked; return el; }
+    const found = (i.config_options || {})[k];
+    const choices = found?.length ? configChoices(v, found) : s.options ? s.options.map((o) => [o.value, o.label]) : null;
+    const el = choices ? sel(v, choices) : h("input", { type: s.type === "password" ? "password" : s.type === "number" ? "number" : "text", value: v, placeholder: s.example || "" });
+    // Choices from the site are text (an ID like "t1" is not a number), so they are sent as is.
+    cfgInputs[k] = () => (s.type === "number" && !found?.length ? Number(el.value) : el.value);
+    let hint = s.description;
+    if (loadable.has(k)) {
+      const note = !i.id ? "The choices are loaded from the site after the first sign-in." : !found ? "Use “Load choices” to pick from your accounts on the site." : !found.length ? `No choices were found on the site (${ago(i.config_options_at)}); enter the value yourself.` : `${found.length} ${found.length === 1 ? "choice" : "choices"} loaded from the site ${ago(i.config_options_at)}.`;
+      hint = [s.description, note].filter(Boolean).join(" ");
+    }
+    return field((s.title || k) + (s.required ? " *" : ""), el, hint);
+  });
+  if (i.id && loadable.size && cfgFields.length) {
+    cfgFields.push(h("div", { class: "row", style: "margin-top:4px" }, h("button", { class: "btn sm", disabled: !!S.state?.running, title: "Open the site, sign in and list the values you can choose from", onclick: () => loadChoices(i.id) }, icon("play"), "Load choices")));
+  }
+  const autofill = [h("div", { class: "grid2" }, field("Username or email", user), field("Password", pass)),
+    field("One-time code secret (2FA)", otp, "Long alphanumeric string from your password manager, not the 6-digit code."),
+    h("div", { class: "muted small" }, "🔒 Stored on this server and filled in automatically when the site asks for it.")];
+  const config = cfgFields.length ? cfgFields : [h("div", { class: "muted" }, "This plugin has no settings.")];
+  const els = section === "autofill" ? autofill : section === "config" ? config : [h("div", { class: "section-title" }, icon("key"), "Set up autofill"), autofill, cfgFields.length ? [h("div", { class: "section-title" }, icon("gear"), "Configuration"), cfgFields] : null];
+  const collect = () => ({ credentials: { username: user.value, password: pass.value, otp_secret: otp.value }, config: Object.fromEntries(Object.entries(cfgInputs).map(([k, fn]) => [k, fn()])) });
+  return [els, collect];
+}
+// Select options for loaded choices; keeps a saved value that is not among them.
+function configChoices(value, found) {
+  const list = found.map((o) => [o.value, o.label === o.value ? o.label : `${o.label} (${o.value})`]);
+  const v = value === undefined || value === null ? "" : String(value);
+  if (v && !found.some((o) => o.value === v)) list.unshift([v, `${v} (current, not found on the site)`]);
+  if (!v) list.unshift(["", "Choose…"]);
+  return list;
+}
+async function loadChoices(id) {
+  try {
+    S.ui.vncHidden = false;
+    await api("POST", `/api/integrations/${id}/load-options`);
+    toast("Loading choices from the site…");
+    await reload("state", "run");
+    render();
+  } catch (e) { fail(e); }
+}
+// A running plugin asks to choose a config value; closing the dialog cancels.
+const shownPrompts = new Set();
+function choiceDialog(it, again) {
+  const p = it.prompt;
+  if (!p || (!again && shownPrompts.has(p.id))) return;
+  // Another question's dialog is open: try again on a later poll.
+  if ($(".modal-back[data-prompt]")) return;
+  shownPrompts.add(p.id);
+  const answer = async (body) => { await api("POST", `/api/integrations/${it.integration_id}/choose`, { prompt: p.id, ...body }); await reload("state", "run", "integrations"); render(); };
+  const pick = sel("", [["", "Choose…"], ...p.options.map((o) => [o.value, o.label === o.value ? o.label : `${o.label} (${o.value})`])]);
+  const close = modal(`Choose ${p.title}`, [
+    h("p", {}, `${it.name} found ${p.options.length} values for ${p.title}. Choose the one to use; it is saved in the integration's Configuration.`),
+    field(p.title, pick),
+  ], [{ label: "Save", class: "primary", onclick: async () => { if (!pick.value) throw new Error("Choose a value"); await answer({ value: pick.value }); back.dataset.done = "1"; } }], false, "Cancel");
+  const back = [...document.querySelectorAll(".modal-back")].pop();
+  back.dataset.prompt = p.id;
+  // Cancel, a click outside or a closed dialog: tell the run nothing was chosen.
+  new MutationObserver((_, obs) => { if (!back.isConnected) { obs.disconnect(); if (!back.dataset.done) answer({ cancel: true }).then(() => toast("No value chosen")).catch(() => {}); } }).observe(document.body, { childList: true });
+  return close;
+}
+function integrationDialog(i) {
+  const name = inp(i.name);
+  const [els, collect] = integrationForm(i, "all");
+  const body = () => ({ kind: i.kind, plugin_id: i.plugin_id, name: name.value, in_run_all: true, ...collect() });
+  modal(`Add ${i.name}`, [field("Name", name), els], [
+    { label: "Save and run", onclick: async () => { const r = await api("POST", "/api/integrations", body()); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; startRun("force", [r.id]); } },
+    { label: "Save", class: "primary", onclick: async () => { const r = await api("POST", "/api/integrations", body()); toast("Saved"); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; render(); } },
+  ], true);
+}
+
+function integrationPage(id) {
+  const i = S.integrations.find((x) => x.id === id);
+  if (!i) return h("div", { class: "content" }, h("div", { class: "card empty" }, "Plugin Instance Not Loaded"));
+  const tab = S.ui.integTab;
+  const plugin = S.plugins.find((p) => p.id === i.plugin_id);
+  const runItemNow = S.run?.run?.items?.find((x) => x.integration_id === i.id);
+  const runningThis = S.run?.running && runItemNow && ["queued", "checking", "sign_in", "options", "choosing", "collecting"].includes(runItemNow.status);
+  const lr = i.last_run || {};
+  const tabs = i.kind === "email" ? [["autofill", "key", "Mailbox"], ["advanced", "doc", "Advanced"]] : [["autofill", "key", "Autofill"], ["config", "gear", "Configuration"], ["advanced", "doc", "Advanced"]];
+  const [els, collect] = integrationForm(i, tab === "config" ? "config" : "autofill");
+  const save = async () => { try { await api("PATCH", `/api/integrations/${i.id}`, collect()); toast("Saved"); await reload("integrations"); render(); } catch (e) { fail(e); } };
+  let tabBody;
+  if (tab === "advanced") {
+    const inRun = h("input", { type: "checkbox", checked: i.in_run_all, onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { in_run_all: e.target.checked }); toast("Saved"); await reload("integrations"); } });
+    tabBody = h("div", {},
+      h("div", { class: "rows" },
+        rowItem("Part of Run all", "Run all and automatic collecting start this integration when it is its turn.", inRun),
+        i.kind === "plugin" ? rowItem("Fresh browser for every run", "Off (recommended): the browser keeps its cookies, so the site remembers the sign-in and collecting can run on its own at night. On: every run starts signed out; that needs the saved password (and one-time code secret) or you signing in each time.",
+          h("input", { type: "checkbox", checked: !!i.fresh_session, onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { fresh_session: e.target.checked }); toast("Saved"); await reload("integrations"); } })) : null,
+        rowItem("Show invoices", "Only this integration's invoices in the invoice list.", h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, "Open ↗")),
+        i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : rowItem("Read emails again", "Look at all emails since the start date again on the next run.", h("button", { class: "btn sm", onclick: async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Done"); } }, "Reset")),
+        rowItem("Remove integration", "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
+      plugin ? h("div", {}, h("div", { class: "section-title" }, icon("code"), "Plugin steps"), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, "Edit plugin")) : null);
+  } else {
+    tabBody = h("div", { class: "card", style: "background:var(--muted)" }, els, h("div", { class: "row", style: "margin-top:12px" }, h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: save }, "Save")));
+  }
+  const testDone = !runningThis && runItemNow && S.run?.run?.mode === "sign-in";
+  const optionsDone = !runningThis && runItemNow && S.run?.run?.mode === "options";
+  const statusText = runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? runItemNow.reason || "Choices loaded" : "Loading choices: " + (runItemNow.reason || runItemNow.status)) : testDone ? (runItemNow.status === "done" ? runItemNow.reason || "Sign-in works" : "Sign-in test: " + (runItemNow.reason || runItemNow.status)) : lr.status === "success" ? `Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? `Last run failed: ${lr.message}` : lr.status === "needs_sign_in" ? "Needs sign-in" : lr.status === "needs_choice" ? lr.message || "Needs a choice in Configuration" : lr.status ? `Last run ${ago(lr.at)}` : "Ready to run";
+  const live = (S.run?.live || []).includes(i.id);
+  return h("div", { class: "content", style: "max-width:900px" },
+    h("div", { class: "card", style: "padding:0;overflow:hidden" },
+      h("div", { class: "row", style: "padding:18px 20px 6px" }, i.kind === "email" ? h("span", { class: "mini-avatar", style: "width:30px;height:30px" }, icon("mail")) : integrationAvatar(i, "avatar"),
+        h("b", { style: "font-size:17px;cursor:pointer", title: "Rename", onclick: () => { const n = inp(i.name); modal("Rename", [field("Name", n)], [{ label: "Save", class: "primary", onclick: async () => { await api("PATCH", `/api/integrations/${i.id}`, { name: n.value }); await reload("integrations"); render(); } }]); } }, i.name, " ", icon("pencil")),
+        plugin?.homepage ? h("a", { class: "muted small", href: plugin.homepage, target: "_blank" }, plugin.homepage.replace(/^https?:\/\//, "")) : null),
+      h("div", { class: "tabs", style: "padding:0 16px;margin-bottom:0" }, tabs.map(([k, ic, l]) => h("button", { class: tab === k ? "active" : "", onclick: () => { S.ui.integTab = k; render(); } }, l))),
+      h("div", { style: "padding:18px 20px" }, tabBody),
+      h("div", { class: "row", style: "padding:14px 20px;border-top:1px solid var(--border)" },
+        h("span", { class: "dot " + (runningThis ? "green pulse" : lr.status === "failed" ? "red" : ["needs_sign_in", "needs_choice"].includes(lr.status) ? "amber" : "") }), h("span", {}, statusText), h("span", { class: "spacer" }),
+        runningThis ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop Run")
+          : h("div", { class: "row" },
+            h("button", { class: "btn", disabled: S.state.running, title: "Open the site and sign in, without collecting", onclick: () => testSignIn(i.id) }, icon("key"), "Test sign-in"),
+            h("button", { class: "btn primary", disabled: S.state.running, onclick: () => startRun("force", [i.id]) }, icon("play"), "Start")))),
+    runningThis && runItemNow.status === "choosing" && runItemNow.prompt ? h("div", { class: "card row", style: "margin-top:12px" }, h("span", {}, itemText(runItemNow)), h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => choiceDialog(runItemNow, true) }, "Choose")) : null,
+    live ? liveView(i.id, runItemNow) : null,
+    runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, "Run log"), h("div", { class: "log mono" }, (runItemNow.log || []).join("\n") || "Nothing yet")) : null);
+}
+
+// ---------- login & start ----------
+function showLogin() {
+  const pw = h("input", { type: "password", placeholder: "Password", style: "width:100%;margin:12px 0" });
+  const go = async () => {
+    try {
+      const r = await fetch(instancePath("/api/login"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw.value }) });
+      if (!r.ok) throw new Error((await r.json()).error || "Login Failed");
+      start();
+    } catch (e) { fail(e); }
+  };
+  pw.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), h("div", { class: "muted small" }, "Enter the password of this server."), pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"))));
+  pw.focus();
+}
+
+let pollTimer = null;
+async function poll() {
+  clearTimeout(pollTimer);
+  try {
+    const wasRunning = S.state?.running;
+    await reload("state", "run");
+    const [a, section] = parts();
+    const changed = wasRunning !== S.state.running;
+    if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); toast("Collecting finished"); }
+    else if (S.state.running) await reload("docs", "integrations");
+    const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt);
+    // A question that is over (answered elsewhere, run stopped) closes its dialog.
+    document.querySelectorAll(".modal-back[data-prompt]").forEach((b) => { if (!prompts.some((it) => it.prompt.id === b.dataset.prompt)) { b.dataset.done = "1"; b.remove(); } });
+    prompts.forEach((it) => choiceDialog(it));
+    const typing = document.activeElement && ["INPUT", "TEXTAREA", "SELECT", "IFRAME"].includes(document.activeElement.tagName);
+    const sig = JSON.stringify([S.state.running, (S.run?.run?.items || []).map((i) => i.status), S.run?.live || []]);
+    const vncOpen = !!$(".vnc-frame") && sig === window.__lastSig;
+    window.__lastSig = sig;
+    const busy = !!$(".modal-back") || !!$(".menu") || vncOpen;
+    if (!typing && !busy && !(a === "settings" && section === "backup") && (a === "collect" || a === "integration" || changed)) {
+      const scrollers = [...document.querySelectorAll(".main,.page,.col-body,.pane")].map((el) => el.scrollTop);
+      render();
+      [...document.querySelectorAll(".main,.page,.col-body,.pane")].forEach((el, k) => { if (scrollers[k]) el.scrollTop = scrollers[k]; });
+    }
+  } catch (e) { /* offline or signed out */ }
+  pollTimer = setTimeout(poll, S.state?.running ? 2500 : 6000);
+}
+
+async function start() {
+  try {
+    const auth = await fetch(instancePath("/api/auth")).then((r) => r.json());
+    if (auth.required && !auth.signedIn) return showLogin();
+    await reload();
+    applyHash();
+    render();
+    poll();
+  } catch (e) {
+    if (e.message !== "Please sign in") $("#root").replaceChildren(h("div", { class: "boot" }, "Could not load: " + e.message));
+  }
+}
+start();

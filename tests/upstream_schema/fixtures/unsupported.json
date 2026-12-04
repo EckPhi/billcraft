@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/plugin-schema/supported.json",
+  "title": "Plugin (compatibility fixture: unsupported changes)",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "startAuth",
+    "checkAuth",
+    "getDocuments"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "homepage": {
+      "type": "string"
+    },
+    "userAgentOverride": {
+      "type": [
+        "boolean",
+        "string"
+      ]
+    },
+    "configSchema": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "string",
+              "number",
+              "boolean",
+              "password"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "default": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        }
+      }
+    },
+    "startAuth": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Step"
+      }
+    },
+    "checkAuth": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Step"
+      }
+    },
+    "getDocuments": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Step"
+      }
+    }
+  },
+  "$defs": {
+    "StepList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Step"
+      }
+    },
+    "Document": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "date"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "date": {
+              "type": "string"
+            },
+            "total": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "auto",
+                "invoice",
+                "receipt",
+                "refund",
+                "outgoing_invoice",
+                "outgoing_credit_note",
+                "other"
+              ],
+              "default": "auto"
+            }
+          }
+        }
+      ]
+    },
+    "Step": {
+      "anyOf": [
+        {
+          "title": "navigate",
+          "type": "object",
+          "required": [
+            "action",
+            "url"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "navigate"
+            },
+            "url": {
+              "type": "string"
+            },
+            "waitForNetworkIdle": {
+              "type": "boolean",
+              "default": true
+            },
+            "waitForNothing": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "title": "hijack",
+          "type": "object",
+          "required": [
+            "action",
+            "reason"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "hijack"
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "title": "waitForElement",
+          "type": "object",
+          "required": [
+            "action",
+            "selector"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "waitForElement"
+            },
+            "selector": {
+              "type": "string"
+            },
+            "optional": {
+              "type": "boolean"
+            },
+            "timeout": {
+              "type": "number",
+              "default": 15000
+            },
+            "description": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "title": "extractAll",
+          "type": "object",
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "extractAll"
+            },
+            "selector": {
+              "type": "string"
+            },
+            "variable": {
+              "type": "string",
+              "default": "item"
+            },
+            "timeout": {
+              "type": "number",
+              "default": 15000
+            },
+            "fields": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "selector"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "selector": {
+                        "type": "string"
+                      },
+                      "attribute": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "pagination": {
+              "type": "object",
+              "required": [
+                "selector"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "next"
+                },
+                "selector": {
+                  "type": "string"
+                },
+                "behavior": {
+                  "enum": [
+                    "processThenPaginate",
+                    "paginateThenProcess"
+                  ],
+                  "default": "processThenPaginate"
+                }
+              }
+            },
+            "forEach": {
+              "$ref": "#/$defs/StepList"
+            }
+          }
+        },
+        {
+          "title": "downloadPdf",
+          "type": "object",
+          "required": [
+            "action",
+            "url"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "downloadPdf"
+            },
+            "url": {
+              "type": "string"
+            },
+            "document": {
+              "$ref": "#/$defs/Document"
+            },
+            "timeout": {
+              "type": "number",
+              "default": 15000
+            }
+          }
+        },
+        {
+          "title": "runSnippet",
+          "type": "object",
+          "required": [
+            "action",
+            "snippet",
+            "args"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "runSnippet"
+            },
+            "snippet": {
+              "enum": [
+                "getInvoiceFromStripeUrl",
+                "getInvoicesFromStripeBillingPortal"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "required": [
+                "url"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "url": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "title": "if",
+          "type": "object",
+          "required": [
+            "action",
+            "then"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "if"
+            },
+            "selector": {
+              "type": "string"
+            },
+            "script": {
+              "type": "string"
+            },
+            "then": {
+              "$ref": "#/$defs/StepList"
+            },
+            "else": {
+              "$ref": "#/$defs/StepList"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="BillCraft collects invoices from websites and email, organizes them by company, and sends them to the tools you already use.">
+  <title>BillCraft — Automated invoice collection</title>
+  <link rel="icon" href="assets/billcraft.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="wrap header">
+    <a class="brand" href="./"><img src="assets/billcraft.png" width="36" height="36" alt="">BillCraft</a>
+    <nav aria-label="Main navigation">
+      <a href="#workflow">How it works</a>
+      <a class="nav-action" href="#setup">Get started <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <h1 id="hero-title">Invoices, <em>collected.</em></h1>
+        <p>BillCraft gathers invoices from vendor portals and email, keeps them organized by company, and sends them where they need to go.</p>
+        <a class="button primary" href="#setup">Set up BillCraft <span aria-hidden="true">↘</span></a>
+      </div>
+      <figure class="product">
+        <img src="assets/invoices.jpg" alt="BillCraft’s invoice list and document preview for a sample company">
+        <figcaption>BillCraft desktop app · sample data</figcaption>
+      </figure>
+    </section>
+
+    <section class="workflow wrap" id="workflow" aria-labelledby="workflow-title">
+      <h2 id="workflow-title">From portal to bookkeeping</h2>
+      <div class="workflow-grid">
+        <article>
+          <h3>Collect automatically</h3>
+          <p>Connect website plugins and email inboxes, then run collection on a schedule. Sign in through the live browser view when a portal needs your help.</p>
+        </article>
+        <article>
+          <h3>Keep companies separate</h3>
+          <p>Give each organization its own invoices, vendors, integrations, and export settings. Review documents in one searchable list per company.</p>
+        </article>
+        <article>
+          <h3>Send invoices onward</h3>
+          <p>Export to a folder, webhook, email address, Paperless-ngx, sevdesk, or Lexware Office.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="setup" id="setup" aria-labelledby="setup-title">
+      <div class="wrap setup-inner">
+        <h2 id="setup-title">Run it where you work</h2>
+        <div class="setup-grid">
+          <article>
+            <h3>On your Mac</h3>
+            <p>Download the Apple silicon DMG from a successful CI run. Open the disk image and drag BillCraft to Applications.</p>
+            <a class="button secondary" href="https://github.com/EckPhi/billcraft/actions/workflows/ci.yml?query=is%3Asuccess">Find the macOS build <span aria-hidden="true">↗</span></a>
+          </article>
+          <article>
+            <h3>On your server</h3>
+            <p>Run BillCraft with Docker Compose and manage collection from the browser. Follow the setup guide to configure access.</p>
+            <a class="button secondary" href="https://github.com/EckPhi/billcraft#run-it-on-a-vps-with-docker">Docker setup <span aria-hidden="true">↗</span></a>
+          </article>
+        </div>
+        <p class="access-note">GitHub downloads and setup files require access to the BillCraft repository.</p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap footer">
+    <a class="brand" href="./"><img src="assets/billcraft.png" width="28" height="28" alt="">BillCraft</a>
+    <a href="https://github.com/EckPhi/billcraft">Project on GitHub <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-src 'none'; connect-src 'none'">
+<title>BillCraft instances</title>
+<style>
+:root { color-scheme: light dark; font: 13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background: #fafaf9; color: #1c1917; --border: #e7e5e4; --bg: #fff; --muted: #78716c; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { height: 48px; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+strong { font-size: 13px; margin-right: 6px; }
+button, input, select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; }
+button { cursor: pointer; white-space: nowrap; }
+button:hover { border-color: #34a86e; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #34a86e; outline-offset: 2px; }
+select { max-width: 220px; }
+#status { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; min-width: 0; }
+#manage { padding: 16px; height: 312px; overflow: auto; }
+#manage[hidden] { display: none; }
+h1 { font-size: 16px; margin: 0 0 12px; }
+.row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+label { display: grid; gap: 5px; }
+form { display: grid; grid-template-columns: minmax(100px,1fr) minmax(180px,2fr) auto; gap: 10px; align-items: end; margin-top: 16px; }
+.list { max-height: 105px; overflow: auto; }
+.url { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.hint { color: var(--muted); margin: 8px 0; }
+@media (prefers-color-scheme: dark) { :root { background: #151312; color: #fafaf9; --border: #292524; --bg: #1c1917; --muted: #a8a29e; } }
+</style>
+</head>
+<body>
+<header>
+<strong>BillCraft</strong>
+<select id="instances" aria-label="Active instance"><option value="">Local</option></select>
+<button id="reload" title="Reload the current instance">Reload</button>
+<span id="status" role="status" aria-live="polite"></span>
+<button id="manage-toggle" aria-expanded="false" aria-controls="manage">Instances</button>
+</header>
+<section id="manage" hidden aria-label="Instance settings">
+<h1>Instances</h1>
+<div class="row"><label for="default">Open at startup</label><select id="default"><option value="">Local</option></select></div>
+<div id="servers" class="list"></div>
+<form id="server-form">
+<label>Server name<input id="name" required maxlength="100" placeholder="My server"></label>
+<label>Address<input id="url" type="url" required placeholder="https://billcraft.example.com"></label>
+<button type="submit" id="save">Add server</button>
+</form>
+<p class="hint">Servers open in this window. Sign in using their usual login page.</p>
+</section>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const send = command => window.ipc.postMessage(JSON.stringify(command));
+let editing = null;
+let state = { instances: [], active: null, default_instance: null };
+function option(value, text) { const el = document.createElement("option"); el.value = value || ""; el.textContent = text; return el; }
+function button(text, fn) { const el = document.createElement("button"); el.type = "button"; el.textContent = text; el.onclick = fn; return el; }
+window.updateState = next => {
+  state = next;
+  for (const [id, value] of [["instances", state.active], ["default", state.default_instance]]) {
+    const select = $(id);
+    select.replaceChildren(option("", "Local"), ...state.instances.map(p => option(p.id, p.name)));
+    select.value = value || "";
+  }
+  $("status").textContent = state.message;
+  $("status").title = state.message;
+  $("servers").replaceChildren(...state.instances.map(p => {
+    const row = document.createElement("div"); row.className = "row";
+    const name = document.createElement("b"); name.textContent = p.name;
+    const url = document.createElement("span"); url.className = "url"; url.textContent = p.url; url.title = p.url;
+    row.append(name, url, button("Edit", () => { editing = p.id; $("name").value = p.name; $("url").value = p.url; $("save").textContent = "Save server"; $("name").focus(); }), button("Remove", () => send({ action: "remove", id: p.id })));
+    return row;
+  }));
+};
+$("instances").onchange = e => send({ action: "select", id: e.target.value || null });
+$("default").onchange = e => send({ action: "default", id: e.target.value || null });
+$("reload").onclick = () => send({ action: "reload" });
+$("manage-toggle").onclick = () => {
+  const open = $("manage").hidden;
+  $("manage").hidden = !open;
+  $("manage-toggle").setAttribute("aria-expanded", String(open));
+  send({ action: "manage", open });
+};
+$("server-form").onsubmit = e => {
+  e.preventDefault();
+  send({ action: "save", id: editing, name: $("name").value, url: $("url").value });
+  editing = null; e.target.reset(); $("save").textContent = "Add server";
+};
+send({ action: "ready" });
+</script>
+</body>
+</html>

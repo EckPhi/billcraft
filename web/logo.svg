@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- BillCraft: stacked invoices with a sweep, modern flat design -->
+  <defs>
+    <linearGradient id="grad1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#34a86e;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#1e7a4e;stop-opacity:1" />
+    </linearGradient>
+    <style>
+      @keyframes sweep { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+      .radar-ring { animation: sweep 3s linear infinite; transform-origin: 128px 128px; }
+    </style>
+  </defs>
+
+  <!-- Background rounded square -->
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#grad1)"/>
+
+  <!-- Stacked document sheets -->
+  <g transform="translate(80, 60)">
+    <!-- Back sheet (darkest) -->
+    <rect x="0" y="20" width="96" height="120" rx="4" fill="#2a7a4f" opacity="0.6" stroke="none"/>
+
+    <!-- Middle sheet -->
+    <rect x="8" y="12" width="96" height="120" rx="4" fill="#34a86e" opacity="0.8" stroke="none"/>
+
+    <!-- Front sheet (lightest, most prominent) -->
+    <rect x="16" y="4" width="96" height="120" rx="4" fill="#ffffff" stroke="#34a86e" stroke-width="2.5"/>
+
+    <!-- Document lines on front sheet -->
+    <g stroke="#999999" stroke-width="2" stroke-linecap="round">
+      <line x1="26" y1="20" x2="102" y2="20"/>
+      <line x1="26" y1="32" x2="94" y2="32"/>
+      <line x1="26" y1="44" x2="94" y2="44"/>
+      <line x1="26" y1="56" x2="82" y2="56"/>
+      <line x1="26" y1="72" x2="102" y2="72"/>
+      <line x1="26" y1="84" x2="102" y2="84"/>
+      <line x1="26" y1="96" x2="94" y2="96"/>
+      <line x1="26" y1="108" x2="82" y2="108"/>
+    </g>
+  </g>
+
+  <!-- Radar sweep in center -->
+  <g class="radar-ring" opacity="0.9">
+    <!-- Radar rings -->
+    <circle cx="128" cy="128" r="20" fill="none" stroke="#ffffff" stroke-width="1.5" opacity="0.4"/>
+    <circle cx="128" cy="128" r="40" fill="none" stroke="#ffffff" stroke-width="1.5" opacity="0.3"/>
+    <circle cx="128" cy="128" r="60" fill="none" stroke="#ffffff" stroke-width="1.5" opacity="0.2"/>
+
+    <!-- Radar sweep line -->
+    <line x1="128" y1="128" x2="128" y2="80" stroke="#ffffff" stroke-width="2.5" opacity="0.9"/>
+    <line x1="128" y1="128" x2="135" y2="82" stroke="#ffffff" stroke-width="1.5" opacity="0.6"/>
+  </g>
+
+  <!-- Center dot -->
+  <circle cx="128" cy="128" r="5" fill="#ffffff" opacity="0.95"/>
+</svg>

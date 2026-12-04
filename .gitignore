@@ -1,0 +1,36 @@
+# Rust/Cargo
+target/
+Cargo.lock
+*.rlib
+*.rmeta
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# IDE/Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+.classpath
+
+# Runtime/Temporary
+*.log
+shots/
+cobertura.xml
+
+# Local development notes
+docs/superpowers/

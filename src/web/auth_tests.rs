@@ -1,0 +1,789 @@
+use super::*;
+use axum::http::Request;
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn upload_bearer_cannot_read_settings_on_an_open_server() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let (app, _) = App::new(store, true);
+    let router = router_with_credentials(app, None, Some("upload-secret".into()));
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .header(header::AUTHORIZATION, "Bearer upload-secret")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+#[tokio::test]
+async fn credentials_are_scoped_revocable_and_bound_to_one_organization() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let (meta, secret) = store.create_api_credential("reader", &org, vec!["read".into()])?;
+    let token = format!("Bearer {}", secret.expose());
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    for (path, method, selected_org, expected) in [
+        ("/api/documents", "GET", org.as_str(), StatusCode::OK),
+        ("/api/run", "GET", "", StatusCode::OK),
+        ("/api/settings", "GET", "", StatusCode::FORBIDDEN),
+        ("/api/run", "POST", "", StatusCode::FORBIDDEN),
+        (
+            "/api/documents",
+            "GET",
+            "another-org",
+            StatusCode::FORBIDDEN,
+        ),
+        ("/api/credentials", "GET", "", StatusCode::FORBIDDEN),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::AUTHORIZATION, &token)
+                    .header("X-Org", selected_org)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected, "{method} {path}");
+    }
+    assert!(store.revoke_api_credential(&meta.id)?);
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/documents")
+                .header(header::AUTHORIZATION, token)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+async fn body_json(response: Response) -> anyhow::Result<Value> {
+    Ok(serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 1 << 20).await?,
+    )?)
+}
+
+#[tokio::test]
+async fn object_ids_batches_and_run_details_cannot_cross_organizations() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let own = store.org("").id;
+    let mut foreign = store.org("");
+    foreign.id = "foreign-org".into();
+    foreign.name = "Foreign".into();
+    let foreign_id = foreign.id.clone();
+    store.update(|s| s.organizations.push(foreign));
+    for (id, org) in [
+        ("own-doc", own.as_str()),
+        ("foreign-doc", foreign_id.as_str()),
+    ] {
+        let doc = serde_json::from_value(
+            json!({"id": id, "org_id": org, "type": "invoice", "date": "2026-11-17", "vendor": id, "provider": "scan", "pdf_file": "", "created_at": "2026-11-17T12:00:00Z"}),
+        )?;
+        store
+            .store_document(doc, format!("%PDF-1.7\n{id}").as_bytes())
+            .map_err(|_| anyhow::anyhow!("fixture intake failed"))?;
+    }
+    let integration: Integration = serde_json::from_value(
+        json!({"id": "foreign-integration", "org_id": foreign_id, "name": "Foreign integration", "kind": "plugin", "created_at": "2026-11-17T12:00:00Z"}),
+    )?;
+    let make_run = |id: &str, org: &str| -> anyhow::Result<RunRecord> {
+        Ok(serde_json::from_value(
+            json!({"id": id, "org_id": org, "started_at": "2026-11-17T12:00:00Z", "mode": "ready", "trigger": "manual", "new_documents": 0, "items": []}),
+        )?)
+    };
+    store.update(|s| {
+        s.integrations.push(integration);
+        s.runs = vec![
+            make_run("global-run", "").unwrap(),
+            make_run("foreign-run", &foreign_id).unwrap(),
+            make_run("own-run", &own).unwrap(),
+        ];
+    });
+    let (_, secret) =
+        store.create_api_credential("robot", &own, vec!["read".into(), "collect".into()])?;
+    let token = format!("Bearer {}", secret.expose());
+    let (app, _) = App::new(store.clone(), true);
+    *app.current.lock().unwrap() = Some(make_run("active-foreign", &foreign_id)?);
+    let router = router_with_credentials(app.clone(), Some("password".into()), None);
+    for (method, path, body, expected) in [
+        (
+            "GET",
+            "/api/documents/foreign-doc/pdf",
+            "",
+            StatusCode::NOT_FOUND,
+        ),
+        ("GET", "/api/documents/own-doc/pdf", "", StatusCode::OK),
+        (
+            "GET",
+            "/api/documents/zip?ids=own-doc,foreign-doc",
+            "",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "POST",
+            "/api/documents/zip",
+            r#"{"ids":["own-doc","foreign-doc"]}"#,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "POST",
+            "/api/integrations/foreign-integration/run",
+            "",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "POST",
+            "/api/run",
+            r#"{"only":["foreign-integration"]}"#,
+            StatusCode::NOT_FOUND,
+        ),
+        ("POST", "/api/run/stop", "", StatusCode::NOT_FOUND),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::AUTHORIZATION, &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected, "{method} {path}");
+    }
+    assert!(!app.stopping());
+    for path in [
+        "/api/documents",
+        "/api/integrations",
+        "/api/runs",
+        "/api/run",
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::AUTHORIZATION, &token)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let body = body_json(response).await?;
+        let text = body.to_string();
+        assert!(!text.contains("foreign"), "{path}: {text}");
+        assert!(!text.contains("global-run"));
+        if path == "/api/run" {
+            assert_eq!(body["run"]["id"], "own-run");
+            assert_eq!(body["running"], false);
+        }
+    }
+    let mut own_run = make_run("active-own", &own)?;
+    own_run.items.push(serde_json::from_value(json!({"integration_id": "own", "org_name": "own", "name": "own", "status": "running", "reason": "private-secret", "found": 0, "new": 0, "log": ["private-secret"]}))?);
+    *app.current.lock().unwrap() = Some(own_run);
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/run")
+                .header(header::AUTHORIZATION, &token)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert!(!body_json(response)
+        .await?
+        .to_string()
+        .contains("private-secret"));
+    let response = router
+        .oneshot(
+            Request::post("/api/run/stop")
+                .header(header::AUTHORIZATION, &token)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(app.stopping());
+    Ok(())
+}
+
+#[tokio::test]
+async fn credential_management_requires_an_actual_admin_session_and_custom_header(
+) -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    let login = router
+        .clone()
+        .oneshot(
+            Request::post("/api/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"password":"password"}"#))?,
+        )
+        .await?;
+    let cookie = login.headers()[header::SET_COOKIE]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let create = || {
+        Request::post("/api/credentials")
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+    };
+    let payload = json!({"label": "ci", "org_id": org, "scopes": ["upload"]}).to_string();
+    let denied = router
+        .clone()
+        .oneshot(create().body(Body::from(payload.clone()))?)
+        .await?;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let created = router
+        .clone()
+        .oneshot(
+            create()
+                .header("X-BillCraft-Admin", "1")
+                .body(Body::from(payload))?,
+        )
+        .await?;
+    assert_eq!(created.status(), StatusCode::OK);
+    assert_eq!(created.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        created.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    let secret = String::from_utf8(
+        axum::body::to_bytes(created.into_body(), 4096)
+            .await?
+            .to_vec(),
+    )?;
+    assert!(store.authenticate_api(&secret)?.is_some());
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/credentials")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    let list = body_json(response).await?;
+    assert!(!list.to_string().contains(&secret));
+    assert!(!list.to_string().contains("digest"));
+    let id = list[0]["id"].as_str().unwrap();
+    let response = router
+        .oneshot(
+            Request::delete(format!("/api/credentials/{id}"))
+                .header(header::COOKIE, &cookie)
+                .header("X-BillCraft-Admin", "1")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(store.authenticate_api(&secret)?.is_none());
+    let (app, _) = App::new(store, true);
+    let open = router_with_credentials(app, None, None);
+    let response = open
+        .oneshot(
+            Request::builder()
+                .uri("/api/credentials")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn upload_tokens_cannot_collect_or_read_and_invalid_bearers_never_fall_back(
+) -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let (_, upload) = store.create_api_credential("upload", &org, vec!["upload".into()])?;
+    let (_, collect) = store.create_api_credential("collect", &org, vec!["collect".into()])?;
+    let (app, _) = App::new(store, true);
+    let router = router_with_credentials(app, None, Some("legacy-upload".into()));
+    for token in [upload.expose(), "legacy-upload"] {
+        for (method, path, expected) in [
+            ("GET", "/api/documents", StatusCode::FORBIDDEN),
+            ("POST", "/api/run", StatusCode::FORBIDDEN),
+            (
+                "POST",
+                "/api/documents/upload?mode=scan",
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(response.status(), expected);
+        }
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/api/documents/upload")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header("X-Org", "unknown")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(
+            response.status(),
+            if token == "legacy-upload" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+    }
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/run")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", collect.expose()),
+                )
+                .body(Body::empty())?,
+        )
+        .await?;
+    // Collectors may follow their own (sanitised, org-limited) runs.
+    assert_eq!(response.status(), StatusCode::OK);
+    // Basic is not a BillCraft credential (it carries no scope), so on this open server it is
+    // treated like a request without credentials; only bearers are checked strictly.
+    for authorization in [
+        "Bearer revoked-or-invalid",
+        "bearer revoked-or-invalid",
+        "Bearer ",
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/documents")
+                    .header(header::AUTHORIZATION, authorization)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn managed_upload_reuses_scan_intake_auto_export_and_duplicate_handling() -> anyhow::Result<()>
+{
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let (_, secret) = store.create_api_credential("scanner", &org, vec!["upload".into()])?;
+    let (app, _rx) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    let multipart = concat!("--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"scan.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.7\nminimal\r\n",
+        "--boundary\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n{\"vendor\":\"Example\",\"invoice_id\":\"I-1\",\"date\":\"2026-11-17\",\"amount\":12,\"currency\":\"EUR\"}\r\n--boundary--\r\n");
+    let request = || {
+        Request::post("/api/documents/upload?mode=scan&auto_export=true")
+            .header(header::AUTHORIZATION, format!("Bearer {}", secret.expose()))
+            .header(
+                header::CONTENT_TYPE,
+                "multipart/form-data; boundary=boundary",
+            )
+            .body(Body::from(multipart))
+    };
+    let response = router.clone().oneshot(request()?).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first = body_json(response).await?;
+    assert_eq!(first["status"], "accepted");
+    assert_eq!(first["export_queued"], true);
+    assert_eq!(first["duplicate"], false);
+    assert_eq!(store.read(|s| s.documents[0].org_id.clone()), org);
+    let response = router.oneshot(request()?).await?;
+    let duplicate = body_json(response).await?;
+    assert_eq!(duplicate["id"], first["id"]);
+    assert_eq!(duplicate["duplicate"], true);
+    assert_eq!(duplicate["status"], "accepted");
+    assert_eq!(store.read(|s| s.documents.len()), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_the_bound_organization_during_body_extraction_never_collects_another_org(
+) -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let mut bound = store.org("");
+    bound.id = "bound-org".into();
+    store.update(|s| s.organizations.push(bound));
+    let (_, secret) =
+        store.create_api_credential("collector", "bound-org", vec!["collect".into()])?;
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app.clone(), None, None);
+    let deleting_store = store.clone();
+    let stream = futures_util::stream::once(async move {
+        deleting_store.update(|s| s.organizations.retain(|o| o.id != "bound-org"));
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"{}"))
+    });
+    let response = router
+        .oneshot(
+            Request::post("/api/run")
+                .header(header::AUTHORIZATION, format!("Bearer {}", secret.expose()))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from_stream(stream))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(app.current.lock().unwrap().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn bearer_invoice_lists_exclude_export_errors_references_and_provider_metadata(
+) -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let doc: Document = serde_json::from_value(json!({
+        "id": "invoice", "org_id": org, "type": "invoice", "date": "2026-11-17",
+        "vendor": "Example", "provider": "scan", "status": "accepted", "pdf_file": "",
+        "created_at": "2026-11-17T12:00:00Z", "metadata": {"provider_token": "provider-secret"},
+        "exports": {"webhook": {"status": "failed", "timestamp": "2026-11-17T12:00:00Z", "error": "https://webhook.example?key=destination-secret", "reference": "destination-secret"}}
+    }))?;
+    store
+        .store_document(doc, b"%PDF-1.7\nminimal")
+        .map_err(|_| anyhow::anyhow!("fixture intake failed"))?;
+    let (_, secret) = store.create_api_credential("reader", &org, vec!["read".into()])?;
+    let (app, _) = App::new(store, true);
+    let router = router_with_credentials(app, None, None);
+    for path in ["/api/documents", "/api/invoices"] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::AUTHORIZATION, format!("Bearer {}", secret.expose()))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let value = body_json(response).await?;
+        let text = value.to_string();
+        assert!(text.contains("invoice"));
+        assert!(!text.contains("destination-secret"), "{path}: {text}");
+        assert!(!text.contains("provider-secret"), "{path}: {text}");
+        // Tags are invoice data: automation sees assignments and their effective result.
+        let doc = if path == "/api/documents" {
+            &value[0]
+        } else {
+            &value["docs"][0]
+        };
+        for key in ["tags", "effective_tags", "missing_groups"] {
+            assert!(doc.get(key).is_some(), "{path}: missing {key} in {doc}");
+        }
+        let browser = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("X-Org", &org)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert!(body_json(browser)
+            .await?
+            .to_string()
+            .contains("destination-secret"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reader_accepts_ids_only_invoice_pages() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let (_, secret) = store.create_api_credential("reader", &org, vec!["read".into()])?;
+    let (app, _) = App::new(store, true);
+    let router = router_with_credentials(app, None, None);
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/invoices?ids_only=true")
+                .header(header::AUTHORIZATION, format!("Bearer {}", secret.expose()))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await?, json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxy_basic_auth_and_stale_orgs_keep_browser_sessions_working() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    let login = router
+        .clone()
+        .oneshot(
+            Request::post("/api/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"password":"password"}"#))?,
+        )
+        .await?;
+    let cookie = login.headers()[header::SET_COOKIE]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    // A reverse proxy forwarding Basic credentials must not displace the session cookie,
+    // and an organization deleted elsewhere falls back instead of breaking the interface.
+    for (path, authorization) in [
+        ("/api/state", "Basic dXNlcjpwYXNz"),
+        ("/api/credentials", "Basic dXNlcjpwYXNz"),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header(header::COOKIE, &cookie)
+                    .header(header::AUTHORIZATION, authorization)
+                    .header("X-Org", "deleted-org")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        if path == "/api/state" {
+            assert_eq!(body_json(response).await?["orgId"], org);
+        }
+    }
+    // Without a session, a Basic header alone is still not a sign-in.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::get("/api/state")
+                .header(header::AUTHORIZATION, "Basic dXNlcjpwYXNz")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    // Bearer requests stay strict about unknown organizations.
+    let (_, secret) = store.create_api_credential("reader", &org, vec!["read".into()])?;
+    let response = router
+        .oneshot(
+            Request::get("/api/documents")
+                .header(header::AUTHORIZATION, format!("Bearer {}", secret.expose()))
+                .header("X-Org", "deleted-org")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bearer_scheme_is_case_insensitive_and_collectors_can_follow_runs() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let (_, secret) = store.create_api_credential("collector", &org, vec!["collect".into()])?;
+    let (app, _) = App::new(store, true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    for (path, expected) in [
+        ("/api/run", StatusCode::OK),
+        ("/api/runs", StatusCode::OK),
+        ("/api/invoices", StatusCode::FORBIDDEN),
+        ("/api/documents", StatusCode::FORBIDDEN),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header(header::AUTHORIZATION, format!("bearer {}", secret.expose()))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected, "{path}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_session_orgs_never_create_data_or_runs_in_another_org() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let (app, _) = App::new(store.clone(), true);
+    // Open server: requests are sessions without a bearer.
+    let router = router_with_credentials(app, None, None);
+    let send = |method: &str, uri: &str, org: Option<&str>, body: Value| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(org) = org {
+            request = request.header("X-Org", org);
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        router.clone().oneshot(request)
+    };
+    for (uri, body) in [
+        ("/api/vendors", json!({"name": "Stale vendor"})),
+        ("/api/tags", json!({"name": "stale-tag"})),
+        ("/api/tag-groups", json!({"name": "Stale group"})),
+        ("/api/run", json!({"mode": "ready"})),
+    ] {
+        let response = send("POST", uri, Some("deleted-org"), body).await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    store.read(|s| {
+        assert!(s.vendors.iter().all(|v| v.name != "Stale vendor"));
+        assert!(s.tags.iter().all(|t| t.name != "stale-tag"));
+        assert!(s.tag_groups.iter().all(|g| g.name != "Stale group"));
+    });
+    // Reads still fall back so the interface can recover, and a missing header means the
+    // first organization for writes too.
+    let state = send("GET", "/api/state", Some("deleted-org"), Value::Null).await?;
+    assert_eq!(body_json(state).await?["orgId"], org);
+    let created = send(
+        "POST",
+        "/api/vendors",
+        None,
+        json!({"name": "Default vendor"}),
+    )
+    .await?;
+    assert_eq!(created.status(), StatusCode::OK);
+    assert!(store.read(|s| s
+        .vendors
+        .iter()
+        .any(|v| v.name == "Default vendor" && v.org_id == org)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn readers_can_resolve_tag_names_for_their_own_organization_only() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let mut other = store.org("");
+    other.id = "other-org".into();
+    other.name = "Other".into();
+    store.update(|s| {
+        s.organizations.push(other);
+        crate::tags::create_tag(s, &org, "mine", None).unwrap();
+        crate::tags::create_tag(s, "other-org", "theirs", None).unwrap();
+    });
+    let (_, reader) = store.create_api_credential("reader", &org, vec!["read".into()])?;
+    let (_, collector) = store.create_api_credential("collector", &org, vec!["collect".into()])?;
+    let (app, _) = App::new(store, true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    let get = |token: String, org: &str| {
+        Request::get("/api/tags")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header("X-Org", org)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = router
+        .clone()
+        .oneshot(get(reader.expose().into(), ""))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = body_json(response).await?.to_string();
+    assert!(text.contains("mine") && !text.contains("theirs"), "{text}");
+    let response = router
+        .clone()
+        .oneshot(get(reader.expose().into(), "other-org"))
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = router.oneshot(get(collector.expose().into(), "")).await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+#[tokio::test]
+async fn readers_get_pdf_text_of_their_own_organization_only() -> anyhow::Result<()> {
+    use crate::pdf_text::{Extraction, TextStatus};
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let mut other = store.org("");
+    other.id = "other-org".into();
+    store.update(|s| s.organizations.push(other));
+    for (id, org, pdf) in [
+        ("mine", org.as_str(), &b"%PDF-1.7 mine"[..]),
+        ("waiting", org.as_str(), b"%PDF-1.7 waiting"),
+        ("theirs", "other-org", b"%PDF-1.7 theirs"),
+    ] {
+        let doc: Document = serde_json::from_value(json!({
+            "id": id, "org_id": org, "type": "invoice", "date": "2026-12-01",
+            "provider": "local", "pdf_file": "", "created_at": "2026-12-01T00:00:00Z"
+        }))?;
+        let doc = store.add_document(doc, pdf).unwrap();
+        if id != "waiting" {
+            let read = Extraction {
+                status: TextStatus::Extracted,
+                text: format!("Text of {id}"),
+                pages: 1,
+                ocr_pages: 0,
+                unread_pages: 0,
+                missing_tool: false,
+                error: None,
+            };
+            store.save_text(org, &doc.pdf_sha256, &read)?;
+        }
+    }
+    let (_, reader) = store.create_api_credential("reader", &org, vec!["read".into()])?;
+    let (_, collector) = store.create_api_credential("collector", &org, vec!["collect".into()])?;
+    let (app, _) = App::new(store, true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    let get = |token: &str, id: &str| {
+        Request::get(format!("/api/documents/{id}/text"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = router.clone().oneshot(get(reader.expose(), "mine")).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await?;
+    assert_eq!(body["status"], "extracted");
+    assert_eq!(body["text"], "Text of mine");
+    assert_eq!(body["pages"], 1);
+
+    let response = router
+        .clone()
+        .oneshot(get(reader.expose(), "waiting"))
+        .await?;
+    assert_eq!(body_json(response).await?, json!({"status": "pending"}));
+
+    let response = router
+        .clone()
+        .oneshot(get(reader.expose(), "theirs"))
+        .await?;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = router.oneshot(get(collector.expose(), "mine")).await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    Ok(())
+}

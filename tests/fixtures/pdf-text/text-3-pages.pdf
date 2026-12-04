@@ -1,0 +1,78 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+2 0 obj
+<< /Length 222 >>
+stream
+BT
+/F1 14 Tf
+16 TL
+60 780 Td
+(Müller Bürobedarf GmbH) Tj T*
+(Rechnung Nr. RE-2026-0042) Tj T*
+(Rechnungsdatum: 15.11.2026) Tj T*
+() Tj T*
+(Position: Druckerpapier A4, 10 Kartons) Tj T*
+(Gesamtbetrag: 1.234,56 EUR) Tj T*
+ET
+endstream
+endobj
+3 0 obj
+<< /Length 161 >>
+stream
+BT
+/F1 14 Tf
+16 TL
+60 780 Td
+(Seite 2) Tj T*
+(Allgemeine Geschäftsbedingungen gelten wie vereinbart.) Tj T*
+(Zahlbar innerhalb von 14 Tagen ohne Abzug.) Tj T*
+ET
+endstream
+endobj
+4 0 obj
+<< /Length 123 >>
+stream
+BT
+/F1 14 Tf
+16 TL
+60 780 Td
+(Seite 3) Tj T*
+(Kostenstelle: Projekt Apollo) Tj T*
+(Vielen Dank für Ihren Auftrag.) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 8 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 1 0 R >> >> /Contents 2 0 R >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 8 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 1 0 R >> >> /Contents 3 0 R >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 8 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 1 0 R >> >> /Contents 4 0 R >>
+endobj
+8 0 obj
+<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R] /Count 3 >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 8 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000106 00000 n 
+0000000379 00000 n 
+0000000591 00000 n 
+0000000765 00000 n 
+0000000891 00000 n 
+0000001017 00000 n 
+0000001143 00000 n 
+0000001212 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+1261
+%%EOF

@@ -1,0 +1,9 @@
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E501",  # line length is handled by ruff format
+    "UP031", # %-formatting reads better than .format() for the "{{%s}}" templates in plugins/generate.py
+]

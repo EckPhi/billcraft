@@ -1,0 +1,139 @@
+name: Upstream schema
+
+# Checks Invoice Radar's plugin schema against BillCraft's capability map.
+# Runs daily so upstream changes are seen without a BillCraft commit, on demand, and on
+# pushes that change the map, the checker or the plugin validator. See PLUGINS.md.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - compat/**
+      - scripts/upstream_schema_check.py
+      - tests/upstream_schema/**
+      - src/plugin.rs
+      - src/plugin/tests.rs
+      - .github/workflows/upstream-schema.yml
+
+# Queue rather than cancel: a cancelled run could stop half way through updating the issue.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    name: Compare upstream schema
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Fetch the upstream schema
+        id: fetch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          python3 scripts/upstream_schema_check.py fetch --out upstream
+          echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Compare with BillCraft's capability map
+        id: check
+        if: steps.fetch.outputs.exit-code == '0'
+        run: |
+          set +e
+          python3 scripts/upstream_schema_check.py check \
+            --schema upstream/schema.json \
+            --source upstream/source.json \
+            --report-md upstream/report.md \
+            --report-json upstream/report.json
+          echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Write the job summary
+        if: always()
+        run: |
+          {
+            if [ -f upstream/report.md ]; then
+              cat upstream/report.md
+            else
+              echo "## Upstream plugin schema: check could not run"
+              echo
+              echo "The check did not produce a report: fetching the upstream schema failed or"
+              echo "the checker stopped early. See this run's log. This is not an incompatibility."
+            fi
+            echo
+            echo "The JSON report is in the \`upstream-schema-report\` artifact of this run."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: upstream-schema-report
+          path: upstream/
+          if-no-files-found: warn
+          retention-days: 30
+
+      # One open issue while review is needed. It is only commented on when the upstream
+      # revision or the findings change (not on every daily run), and closed once the check
+      # passes again. A run that could not fetch or parse the schema leaves it alone.
+      - name: Open, update or close the review issue
+        if: steps.check.outputs.exit-code == '0' || steps.check.outputs.exit-code == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ steps.check.outputs.exit-code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          export TITLE="Upstream plugin schema needs review"
+          existing="$(gh issue list --state open --search "$TITLE in:title" \
+            --json number,title --jq '.[] | select(.title == env.TITLE) | .number' | head -n 1)"
+          if [ "$RESULT" = "0" ]; then
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --comment \
+                "The upstream schema check passes again in [this run]($RUN_URL)."
+            fi
+            exit 0
+          fi
+          # Same upstream commit and same findings -> same key -> nothing new to say.
+          key="$(python3 -c 'import hashlib, json, sys
+          r = json.load(open(sys.argv[1]))
+          f = sorted((x["level"], x["kind"], x["path"], x["message"]) for x in r["findings"])
+          print(hashlib.sha256(json.dumps([r["source"].get("commit"), f]).encode()).hexdigest()[:16])
+          ' upstream/report.json)"
+          marker="<!-- upstream-schema-key: $key -->"
+          body="$(cat upstream/report.md)"$'\n\n'"Checked in [this run]($RUN_URL)."$'\n'"$marker"
+          if [ -z "$existing" ]; then
+            gh issue create --title "$TITLE" --body "$body"
+          elif gh issue view "$existing" --json body,comments \
+              --jq '[.body, .comments[].body] | join("\n")' | grep -Fq "$marker"; then
+            echo "Issue #$existing already reports these findings; not commenting again."
+          else
+            gh issue comment "$existing" --body "$body"
+          fi
+
+      - name: Fail when review is needed
+        if: steps.check.outputs.exit-code == '1'
+        run: |
+          echo "::error::The upstream plugin schema has changes that need review."
+          exit 1
+
+      - name: Fail when the check could not run
+        # Any outcome other than compatible (0) or review needed (1), including a check step
+        # that never recorded its exit code.
+        if: >-
+          always() && (steps.fetch.outputs.exit-code != '0' ||
+          (steps.check.outputs.exit-code != '0' && steps.check.outputs.exit-code != '1'))
+        run: |
+          echo "::error::The upstream schema check could not run (fetch, parse or internal failure)."
+          echo "::error::This is not an incompatibility."
+          exit 1

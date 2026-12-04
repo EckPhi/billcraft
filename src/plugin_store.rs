@@ -1,0 +1,832 @@
+use crate::model::{new_id, PluginEntry, PluginSource, Settings};
+use crate::plugin::validate;
+use crate::store::Store;
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::Utc;
+use futures_util::{stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::process::Command;
+
+pub const OFFICIAL: &str = "official";
+
+#[derive(Serialize)]
+pub struct CatalogFile {
+    pub file: String,
+    pub location: String,
+    pub incompatibility: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SourceInput {
+    pub name: String,
+    pub source_type: String,
+    pub location: String,
+}
+
+pub fn sources(settings: &Settings) -> Vec<PluginSource> {
+    let repo = settings.plugin_repo.trim();
+    let repo = if repo.is_empty() {
+        "invoiceradar/plugins"
+    } else {
+        repo
+    };
+    let mut stores = vec![PluginSource {
+        id: OFFICIAL.into(),
+        name: "Official".into(),
+        source_type: "git".into(),
+        location: format!("https://github.com/{repo}.git"),
+    }];
+    stores.extend(settings.plugin_sources.clone());
+    stores
+}
+
+fn get_source(settings: &Settings, id: &str) -> Result<PluginSource> {
+    sources(settings)
+        .into_iter()
+        .find(|source| source.id == id)
+        .ok_or_else(|| anyhow!("Plugin source is no longer configured"))
+}
+
+pub fn add_source(store: &Store, input: SourceInput) -> Result<PluginSource> {
+    let name = input.name.trim();
+    let location = input.location.trim();
+    if name.is_empty()
+        || ["All", "Official"]
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name))
+    {
+        bail!("Enter a distinct source name");
+    }
+    let location = match input.source_type.as_str() {
+        "local" => {
+            let path = Path::new(location);
+            if !path.is_absolute() || !path.is_dir() {
+                bail!("Enter an existing absolute folder path on the BillCraft server");
+            }
+            path.canonicalize()?.display().to_string()
+        }
+        "git" => {
+            let url = reqwest::Url::parse(location).context("Enter an HTTPS Git repository URL")?;
+            if url.scheme() != "https"
+                || url.host_str().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                bail!("Enter an HTTPS Git repository URL without credentials");
+            }
+            url.to_string()
+        }
+        _ => bail!("Choose a local folder or Git repository"),
+    };
+    store.update(|state| {
+        if sources(&state.settings)
+            .iter()
+            .any(|s| s.name.eq_ignore_ascii_case(name) || s.location == location)
+        {
+            bail!("This plugin source already exists");
+        }
+        let source = PluginSource {
+            id: new_id(),
+            name: name.into(),
+            source_type: input.source_type,
+            location,
+        };
+        state.settings.plugin_sources.push(source.clone());
+        Ok(source)
+    })
+}
+
+pub fn remove_source(store: &Store, id: &str) -> Result<()> {
+    store.update(|state| {
+        if state.plugins.iter().any(|p| p.source_category == id) {
+            bail!("Remove the installed plugins from this source first");
+        }
+        state
+            .settings
+            .plugin_sources
+            .retain(|source| source.id != id);
+        Ok(())
+    })
+}
+
+fn version(def: &Value) -> String {
+    def["version"]
+        .as_str()
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("sha256:{:x}", Sha256::digest(def.to_string())))
+}
+
+fn entry(
+    id: String,
+    def: Value,
+    source: &str,
+    file: &str,
+    location: String,
+    url: String,
+) -> Result<PluginEntry> {
+    let (_, name) = validate(&def)?;
+    Ok(PluginEntry {
+        id,
+        name,
+        description: def["description"].as_str().unwrap_or("").into(),
+        homepage: def["homepage"].as_str().unwrap_or("").into(),
+        version: version(&def),
+        definition: def,
+        latest_version: None,
+        file_path: location,
+        is_modified: false,
+        updated_at: Utc::now(),
+        source_url: url,
+        source_category: source.into(),
+        source_file: file.into(),
+        original_definition: None,
+    })
+}
+
+pub fn seed(store: &Store) {
+    store.update(|state| {
+        for p in &mut state.plugins {
+            if p.source_url == "builtin" {
+                // BillCraft no longer bundles plugins; keep earlier installs as saved definitions.
+                p.source_url.clear();
+                p.source_file.clear();
+                p.source_category = "local".into();
+                p.file_path.clear();
+            } else if p.source_url.starts_with("https://") && p.source_file.is_empty() {
+                migrate_url(p, &state.settings);
+            }
+        }
+        for p in &mut state.plugins {
+            if p.version.is_empty() {
+                p.version = version(&p.definition);
+            }
+            if p.source_category.is_empty() || p.source_category == "other" {
+                p.source_category = "local".into();
+            }
+            if p.file_path.is_empty() {
+                p.file_path = if p.source_url.starts_with("https://") {
+                    p.source_url.clone()
+                } else {
+                    format!("Saved definition ({})", p.id)
+                };
+            }
+        }
+        state.plugins.sort_by_cached_key(|p| p.name.to_lowercase());
+    });
+}
+
+fn migrate_url(p: &mut PluginEntry, settings: &Settings) {
+    let official = sources(settings).remove(0);
+    let repo = official
+        .location
+        .trim_start_matches("https://github.com/")
+        .trim_end_matches(".git");
+    p.file_path = p.source_url.clone();
+    p.source_category = "local".into();
+    if let Some(rest) = p
+        .source_url
+        .strip_prefix(&format!("https://raw.githubusercontent.com/{repo}/"))
+    {
+        if let Some(file) = rest.strip_prefix("main/plugins/") {
+            if valid_file(file) {
+                p.source_category = OFFICIAL.into();
+                p.source_file = file.into();
+            }
+        }
+    }
+}
+
+fn valid_file(file: &str) -> bool {
+    !file.contains(['/', '\\', ':']) && file.ends_with(".json")
+}
+
+async fn git(args: &[&str]) -> Result<Vec<u8>> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(45),
+        Command::new("git")
+            .env_clear()
+            .envs(std::env::vars_os().filter(|(key, _)| {
+                matches!(
+                    key.to_str(),
+                    Some("PATH" | "SYSTEMROOT" | "TMPDIR" | "TEMP" | "TMP")
+                )
+            }))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_ALLOW_PROTOCOL", "https")
+            .kill_on_drop(true)
+            .args(args)
+            .output(),
+    )
+    .await
+    .context("Git request timed out")?
+    .context("Could not run Git; install git on the BillCraft server")?;
+    if !output.status.success() {
+        bail!(
+            "Git request failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output.stdout)
+}
+
+async fn clone_source(source: &PluginSource) -> Result<tempfile::TempDir> {
+    // Validate again because older settings can populate the official URL.
+    let url = reqwest::Url::parse(&source.location)?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        bail!("Enter an HTTPS Git repository URL without credentials");
+    }
+    let dir = tempfile::tempdir()?;
+    git(&[
+        "clone",
+        "--quiet",
+        "--bare",
+        "--depth=1",
+        "--no-tags",
+        "--",
+        url.as_str(),
+        dir.path().to_str().context("Invalid temporary directory")?,
+    ])
+    .await?;
+    Ok(dir)
+}
+
+fn display_location(source: &PluginSource, file: &str) -> String {
+    if source.source_type == "local" {
+        Path::new(&source.location).join(file).display().to_string()
+    } else {
+        format!("{}/plugins/{file}", source.location)
+    }
+}
+
+pub async fn catalog(store: &Store, id: &str) -> Result<Vec<CatalogFile>> {
+    let source = store.read(|state| get_source(&state.settings, id))?;
+    let checkout = if source.source_type == "git" {
+        Some(clone_source(&source).await?)
+    } else {
+        None
+    };
+    let git_dir = checkout
+        .as_ref()
+        .map(|dir| dir.path().to_str().context("Invalid temporary directory"))
+        .transpose()?;
+    let files: Vec<String> = if let Some(path) = git_dir {
+        let output = git(&["--git-dir", path, "ls-tree", "-z", "HEAD:plugins"]).await?;
+        std::str::from_utf8(&output)?
+            .split('\0')
+            .filter_map(|line| {
+                let (meta, file) = line.split_once('\t')?;
+                (meta.starts_with("100") && valid_file(file)).then(|| file.to_owned())
+            })
+            .collect()
+    } else {
+        let mut files = Vec::new();
+        let mut entries = tokio::fs::read_dir(&source.location).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            if entry.file_type().await?.is_file() {
+                if let Ok(file) = entry.file_name().into_string() {
+                    if valid_file(&file) {
+                        files.push(file);
+                    }
+                }
+            }
+        }
+        files
+    };
+    let source = &source;
+    let mut items: Vec<_> = stream::iter(files)
+        .map(|file| async move {
+            let incompatibility = match source_bytes(source, &file, git_dir).await {
+                Ok(bytes) => compatibility(&bytes),
+                Err(error) => Some(error.to_string()),
+            };
+            CatalogFile {
+                location: display_location(source, &file),
+                file,
+                incompatibility,
+            }
+        })
+        .buffered(8)
+        .collect()
+        .await;
+    items.sort_by_cached_key(|item| item.file.to_lowercase());
+    Ok(items)
+}
+
+fn compatibility(bytes: &[u8]) -> Option<String> {
+    serde_json::from_slice(bytes)
+        .context("Invalid plugin JSON")
+        .and_then(|definition| validate(&definition))
+        .err()
+        .map(|error| format!("{error:#}"))
+}
+
+async fn read_source(source: &PluginSource, file: &str) -> Result<Value> {
+    let checkout = if source.source_type == "git" {
+        Some(clone_source(source).await?)
+    } else {
+        None
+    };
+    let git_dir = checkout
+        .as_ref()
+        .map(|dir| dir.path().to_str().context("Invalid temporary directory"))
+        .transpose()?;
+    let bytes = source_bytes(source, file, git_dir).await?;
+    serde_json::from_slice(&bytes).context("Invalid plugin JSON")
+}
+
+async fn source_bytes(source: &PluginSource, file: &str, git_dir: Option<&str>) -> Result<Vec<u8>> {
+    if !valid_file(file) {
+        bail!("Choose a plugin JSON file from this source");
+    }
+    if let Some(path) = git_dir {
+        return git(&["--git-dir", path, "show", &format!("HEAD:plugins/{file}")]).await;
+    }
+    let path: PathBuf = Path::new(&source.location).join(file);
+    if !tokio::fs::symlink_metadata(&path).await?.is_file() {
+        bail!("Choose a regular plugin file");
+    }
+    Ok(tokio::fs::read(path).await?)
+}
+
+fn normalized_url(url: &str) -> Result<reqwest::Url> {
+    let url = url.trim();
+    let raw = if let Some(rest) = url.strip_prefix("https://github.com/") {
+        format!(
+            "https://raw.githubusercontent.com/{}",
+            rest.replacen("/blob/", "/", 1)
+        )
+    } else {
+        url.into()
+    };
+    let url = reqwest::Url::parse(&raw).context("Enter an HTTPS plugin JSON address")?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        bail!("Enter an HTTPS plugin JSON address without credentials");
+    }
+    Ok(url)
+}
+
+async fn read_url(url: &str) -> Result<Value> {
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    Ok(client
+        .get(normalized_url(url)?)
+        .header("User-Agent", "billcraft")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+fn insert(plugins: &mut Vec<PluginEntry>, mut plugin: PluginEntry) -> PluginEntry {
+    if plugins.iter().any(|p| p.id == plugin.id) {
+        plugin.id = new_id();
+    }
+    plugins.push(plugin.clone());
+    plugin
+}
+
+pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<PluginEntry> {
+    let source = store.read(|state| get_source(&state.settings, source_id))?;
+    let def = read_source(&source, file).await?;
+    let (id, _) = validate(&def)?;
+    let plugin = entry(
+        id,
+        def,
+        source_id,
+        file,
+        display_location(&source, file),
+        String::new(),
+    )?;
+    store.update(|state| {
+        if get_source(&state.settings, source_id)? != source {
+            bail!("Plugin source changed; refresh the catalog");
+        }
+        if state
+            .plugins
+            .iter()
+            .any(|p| p.source_category == source_id && p.source_file == file)
+        {
+            bail!("This plugin is already installed. Check it for updates from the installed list");
+        }
+        Ok(insert(&mut state.plugins, plugin))
+    })
+}
+
+pub async fn import(store: &Store, url: &str) -> Result<PluginEntry> {
+    let url = normalized_url(url)?.to_string();
+    let def = read_url(&url).await?;
+    let (id, _) = validate(&def)?;
+    let mut plugin = entry(id, def, "local", "", url.clone(), url.clone())?;
+    store.update(|state| {
+        migrate_url(&mut plugin, &state.settings);
+        if state.plugins.iter().any(|p| {
+            p.source_url == url
+                || (plugin.source_category == OFFICIAL
+                    && p.source_category == OFFICIAL
+                    && p.source_file == plugin.source_file)
+        }) {
+            bail!("This plugin is already installed. Check it for updates from the installed list");
+        }
+        Ok(insert(&mut state.plugins, plugin))
+    })
+}
+
+pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<PluginEntry> {
+    let def = match definition {
+        Value::String(s) => serde_json::from_str(&s).context("Invalid plugin JSON")?,
+        v => v,
+    };
+    let (definition_id, _) = validate(&def)?;
+    store.update(|state| {
+        if let Some(id) = id {
+            let previous = find_mut(&mut state.plugins, id)?;
+            if previous.definition["id"] != def["id"] {
+                bail!("The plugin definition ID cannot change during an edit");
+            }
+            let original = previous
+                .original_definition
+                .as_ref()
+                .unwrap_or(&previous.definition);
+            let mut updated = replace(previous, def)?;
+            updated.version.clone_from(&previous.version);
+            updated.latest_version.clone_from(&previous.latest_version);
+            updated.is_modified = updated.definition != *original;
+            updated.original_definition = updated.is_modified.then(|| original.clone());
+            *previous = updated.clone();
+            Ok(updated)
+        } else {
+            if state.plugins.iter().any(|p| {
+                p.source_category == "local"
+                    && p.source_url.is_empty()
+                    && p.definition["id"] == def["id"]
+            }) {
+                bail!("A plugin with this definition ID already exists. Open it to edit");
+            }
+            let location = format!("Saved definition ({definition_id})");
+            Ok(insert(
+                &mut state.plugins,
+                entry(definition_id, def, "local", "", location, String::new())?,
+            ))
+        }
+    })
+}
+
+fn find_mut<'a>(plugins: &'a mut [PluginEntry], id: &str) -> Result<&'a mut PluginEntry> {
+    plugins
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or_else(|| anyhow!("Plugin no longer exists"))
+}
+
+fn replace(p: &PluginEntry, def: Value) -> Result<PluginEntry> {
+    entry(
+        p.id.clone(),
+        def,
+        &p.source_category,
+        &p.source_file,
+        p.file_path.clone(),
+        p.source_url.clone(),
+    )
+}
+
+pub fn reset(store: &Store, id: &str, token: Option<&str>) -> Result<PluginEntry> {
+    store.update(|state| {
+        let current = find_mut(&mut state.plugins, id)?;
+        let original = current
+            .original_definition
+            .clone()
+            .context("This plugin has no local changes")?;
+        verify_preview(current, &original, token)?;
+        let mut reset = replace(current, original)?;
+        reset.version.clone_from(&current.version);
+        reset.latest_version.clone_from(&current.latest_version);
+        *current = reset.clone();
+        Ok(reset)
+    })
+}
+
+pub fn delete(store: &Store, id: &str) -> Result<()> {
+    store.update(|state| {
+        find_mut(&mut state.plugins, id)?;
+        if state.integrations.iter().any(|i| i.plugin_id == id) {
+            bail!("Remove the integrations that use this plugin first");
+        }
+        state.plugins.retain(|p| p.id != id);
+        Ok(())
+    })
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Preview {
+    pub token: String,
+    pub version: String,
+    pub diff: String,
+}
+
+fn preview_token(installed: &PluginEntry, target: &Value) -> String {
+    let content = (
+        &installed.id,
+        installed.updated_at,
+        &installed.definition,
+        target,
+    );
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&content).expect("serializable preview"))
+    )
+}
+
+fn verify_preview(installed: &PluginEntry, target: &Value, token: Option<&str>) -> Result<()> {
+    if token.is_some_and(|value| value != preview_token(installed, target)) {
+        bail!("The plugin changed since the preview. Open a new preview");
+    }
+    Ok(())
+}
+
+fn append_diff(path: &str, before: Option<&Value>, after: Option<&Value>, diff: &mut String) {
+    if before == after {
+        return;
+    }
+    if let (Some(Value::Object(old)), Some(Value::Object(new))) = (before, after) {
+        let keys: std::collections::BTreeSet<_> = old.keys().chain(new.keys()).collect();
+        for key in keys {
+            append_diff(
+                &format!("{path}/{}", key.replace('~', "~0").replace('/', "~1")),
+                old.get(key),
+                new.get(key),
+                diff,
+            );
+        }
+        return;
+    }
+    diff.push_str(&format!("@@ {path} @@\n"));
+    for (prefix, value) in [("-", before), ("+", after)] {
+        if let Some(value) = value {
+            for line in serde_json::to_string_pretty(value)
+                .expect("serializable value")
+                .lines()
+            {
+                diff.push_str(&format!("{prefix} {line}\n"));
+            }
+        }
+    }
+}
+
+pub async fn preview(store: &Store, id: &str, update: bool) -> Result<Preview> {
+    let (installed, source) = update_context(store, id)?;
+    let def = if update {
+        upstream(&installed, source.as_ref()).await?
+    } else {
+        installed
+            .original_definition
+            .clone()
+            .context("This plugin has no local changes")?
+    };
+    let version = if update {
+        version(&def)
+    } else {
+        installed.version.clone()
+    };
+    if update && version == installed.version {
+        bail!("The plugin is up to date");
+    }
+    let mut diff = String::new();
+    append_diff("", Some(&installed.definition), Some(&def), &mut diff);
+    Ok(Preview {
+        token: preview_token(&installed, &def),
+        version,
+        diff,
+    })
+}
+
+async fn upstream(installed: &PluginEntry, source: Option<&PluginSource>) -> Result<Value> {
+    let def = if let Some(source) = source {
+        read_source(source, &installed.source_file).await?
+    } else if !installed.source_url.is_empty() && installed.source_url != "demo" {
+        read_url(&installed.source_url).await?
+    } else {
+        bail!("This plugin has no update source");
+    };
+    validate(&def)?;
+    if def["id"] != installed.definition["id"] {
+        bail!("The source file now defines a different plugin ID");
+    }
+    Ok(def)
+}
+
+fn update_context(store: &Store, id: &str) -> Result<(PluginEntry, Option<PluginSource>)> {
+    let (installed, settings) = store.read(|state| {
+        (
+            state.plugins.iter().find(|p| p.id == id).cloned(),
+            state.settings.clone(),
+        )
+    });
+    let installed = installed.context("Plugin no longer exists")?;
+    let source = if !installed.source_file.is_empty() {
+        Some(get_source(&settings, &installed.source_category)?)
+    } else {
+        None
+    };
+    Ok((installed, source))
+}
+
+pub async fn check(
+    store: &Store,
+    id: &str,
+    apply_version: Option<&str>,
+    token: Option<&str>,
+) -> Result<PluginEntry> {
+    let (installed, source) = update_context(store, id)?;
+    let def = upstream(&installed, source.as_ref()).await?;
+    let latest = version(&def);
+    store.update(|state| {
+        if let Some(source) = &source {
+            if get_source(&state.settings, &source.id)? != *source {
+                bail!("Plugin source changed; check again");
+            }
+        }
+        let current = find_mut(&mut state.plugins, id)?;
+        if current.updated_at != installed.updated_at || current.version != installed.version {
+            bail!("The installed plugin changed; check again");
+        }
+        current.latest_version = (current.version != latest).then_some(latest);
+        if let Some(expected) = apply_version {
+            if current.latest_version.as_deref() != Some(expected) {
+                bail!("The available version changed; check again");
+            }
+            verify_preview(current, &def, token)?;
+            *current = replace(current, def)?;
+        }
+        Ok(current.clone())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn versions_edits_and_reset_stay_bound_to_the_installed_source() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let folder = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let source = add_source(
+            &store,
+            SourceInput {
+                name: "Test folder".into(),
+                source_type: "local".into(),
+                location: folder.path().display().to_string(),
+            },
+        )?;
+        let mut original = crate::plugin::example_plugin();
+        original["version"] = json!("1.0.0");
+        let file = folder.path().join("first.json");
+        std::fs::write(&file, original.to_string())?;
+        std::fs::write(folder.path().join("second.json"), original.to_string())?;
+
+        let invalid = folder.path().join("unsupported.json");
+        let mut unsupported = original.clone();
+        unsupported["startAuth"] = json!([{ "action": "runSnippet" }]);
+        std::fs::write(&invalid, unsupported.to_string())?;
+
+        let files = catalog(&store, &source.id).await?;
+        assert_eq!(files[0].file, "first.json");
+        assert!(files[0].incompatibility.is_none());
+        assert_eq!(files[1].file, "second.json");
+        assert!(files[2]
+            .incompatibility
+            .as_deref()
+            .unwrap()
+            .contains("runSnippet"));
+        assert!(install(&store, &source.id, "unsupported.json")
+            .await
+            .is_err());
+        let first = install(&store, &source.id, &files[0].file).await?;
+        let second = install(&store, &source.id, &files[1].file).await?;
+        assert_ne!(first.id, second.id);
+        assert_eq!(first.name, second.name);
+        assert_ne!(first.file_path, second.file_path);
+        assert!(remove_source(&store, &source.id).is_err());
+
+        let mut edited = original.clone();
+        edited["name"] = json!("Local edit");
+        assert!(save(&store, Some(&first.id), edited)?.is_modified);
+        drop(store);
+        let store = Store::open(data.path())?;
+        seed(&store);
+        assert!(check(&store, &first.id, None, None)
+            .await?
+            .latest_version
+            .is_none());
+
+        let mut upstream = original.clone();
+        upstream["description"] = json!("Changed upstream");
+        std::fs::write(&file, upstream.to_string())?;
+        assert!(check(&store, &first.id, None, None)
+            .await?
+            .latest_version
+            .is_none());
+        let reset_preview = preview(&store, &first.id, false).await?;
+        assert!(reset_preview.diff.contains("- \"Local edit\""));
+        assert!(reset_preview.diff.contains("+ \"Example Portal\""));
+        let mut edited_again = original.clone();
+        edited_again["name"] = json!("Another local edit");
+        save(&store, Some(&first.id), edited_again)?;
+        assert!(reset(&store, &first.id, Some(&reset_preview.token)).is_err());
+        let reset_preview = preview(&store, &first.id, false).await?;
+        assert_eq!(
+            reset(&store, &first.id, Some(&reset_preview.token))?.definition,
+            original
+        );
+
+        upstream["version"] = json!("2.0.0");
+        std::fs::write(&file, upstream.to_string())?;
+        assert_eq!(
+            check(&store, &first.id, None, None)
+                .await?
+                .latest_version
+                .as_deref(),
+            Some("2.0.0")
+        );
+        assert!(check(&store, &first.id, Some("1.9.0"), None).await.is_err());
+        let update_preview = preview(&store, &first.id, true).await?;
+        assert!(update_preview.diff.contains("@@ /version @@"));
+        upstream["description"] = json!("Changed since preview without a version bump");
+        std::fs::write(&file, upstream.to_string())?;
+        assert!(check(
+            &store,
+            &first.id,
+            Some("2.0.0"),
+            Some(&update_preview.token)
+        )
+        .await
+        .is_err());
+        let update_preview = preview(&store, &first.id, true).await?;
+        let updated = check(
+            &store,
+            &first.id,
+            Some(&update_preview.version),
+            Some(&update_preview.token),
+        )
+        .await?;
+        assert_eq!(updated.id, first.id);
+        assert_eq!(updated.definition, upstream);
+        assert!(updated.latest_version.is_none());
+        assert_eq!(
+            check(&store, &second.id, None, None).await?.definition,
+            original
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn formerly_bundled_plugins_become_local_definitions() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let mut def = crate::plugin::example_plugin();
+        def["version"] = json!("1.0.0");
+        let mut builtin = entry(
+            "netcup".into(),
+            def.clone(),
+            "internal",
+            "netcup.json",
+            "plugins/netcup.json".into(),
+            "builtin".into(),
+        )?;
+        builtin.definition["name"] = json!("Local edit");
+        builtin.is_modified = true;
+        builtin.original_definition = Some(def);
+        store.update(|state| state.plugins.push(builtin));
+        seed(&store);
+
+        let migrated = store.read(|s| s.plugins.iter().find(|p| p.id == "netcup").unwrap().clone());
+        assert_eq!(migrated.source_category, "local");
+        assert!(migrated.source_url.is_empty() && migrated.source_file.is_empty());
+        assert_eq!(migrated.file_path, "Saved definition (netcup)");
+        assert_eq!(migrated.definition["name"], "Local edit");
+        assert!(check(&store, "netcup", None, None).await.is_err());
+        delete(&store, "netcup")?;
+        assert!(store.read(|s| s.plugins.is_empty()));
+        Ok(())
+    }
+}

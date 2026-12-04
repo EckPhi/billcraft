@@ -1,0 +1,1605 @@
+{
+  "version": 1,
+  "source": {
+    "repo": "invoiceradar/plugins",
+    "path": "schema.json",
+    "ref": "main",
+    "commit": "a6a74142430444a4622f55da2ffc7106f2d3e3fd",
+    "commit_date": "2025-05-31T13:39:10Z",
+    "blob_sha": "1952b1f958e09b986492242a3f41682ca469e51f",
+    "url": "https://raw.githubusercontent.com/invoiceradar/plugins/a6a74142430444a4622f55da2ffc7106f2d3e3fd/schema.json"
+  },
+  "surface": {
+    "action.checkElementExists": {
+      "variants": [
+        [
+          "selector"
+        ]
+      ],
+      "additional": false
+    },
+    "action.checkElementExists.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.checkElementExists.selector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.checkURL": {
+      "variants": [
+        [
+          "url"
+        ]
+      ],
+      "additional": false
+    },
+    "action.checkURL.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.checkURL.url": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The URL to check against"
+      ]
+    },
+    "action.click": {
+      "variants": [
+        [
+          "selector"
+        ]
+      ],
+      "additional": false
+    },
+    "action.click.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.click.iframe": {
+      "types": [
+        "boolean",
+        "string"
+      ]
+    },
+    "action.click.optional": {
+      "types": [
+        "boolean"
+      ],
+      "description": [
+        "Whether or not the flow should continue if this step fails"
+      ]
+    },
+    "action.click.scopeSelector": {
+      "types": [
+        "boolean",
+        "null"
+      ],
+      "description": [
+        "Defaults to true. If set, the selector will be scoped to the parent element"
+      ],
+      "default": true
+    },
+    "action.click.selector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.downloadBase64Pdf": {
+      "variants": [
+        [
+          "base64",
+          "document"
+        ]
+      ],
+      "additional": false
+    },
+    "action.downloadBase64Pdf.base64": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The base64 encoded PDF content"
+      ]
+    },
+    "action.downloadBase64Pdf.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.downloadBase64Pdf.document": {
+      "types": [
+        "object",
+        "string"
+      ],
+      "description": [
+        "Shorthand to pass a variable that contains the document data, e.g. `{{invoice}}`. Needs to include required fields `id`, `date`, and `total`"
+      ],
+      "required": [
+        "date",
+        "id"
+      ],
+      "additional": false
+    },
+    "action.downloadBase64Pdf.document.date": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The date of the document"
+      ]
+    },
+    "action.downloadBase64Pdf.document.id": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The ID of the document"
+      ]
+    },
+    "action.downloadBase64Pdf.document.total": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The amount of the document, including the currency symbol or code."
+      ]
+    },
+    "action.downloadBase64Pdf.document.type": {
+      "types": [
+        "string"
+      ],
+      "enum": [
+        "auto",
+        "invoice",
+        "other",
+        "outgoing_invoice",
+        "receipt",
+        "refund"
+      ],
+      "description": [
+        "The type of the document"
+      ],
+      "default": "auto"
+    },
+    "action.downloadBase64Pdf.metadata": {
+      "types": [
+        "object"
+      ],
+      "description": [
+        "Additional metadata to include in the exported invoice"
+      ]
+    },
+    "action.downloadBase64Pdf.metadata.*": {
+      "types": [
+        "string"
+      ]
+    },
+    "action.downloadPdf": {
+      "variants": [
+        [
+          "document",
+          "url"
+        ]
+      ],
+      "additional": false
+    },
+    "action.downloadPdf.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.downloadPdf.document": {
+      "types": [
+        "object",
+        "string"
+      ],
+      "description": [
+        "Shorthand to pass a variable that contains the document data, e.g. `{{invoice}}`. Needs to include required fields `id`, `date`, and `total`"
+      ],
+      "required": [
+        "date",
+        "id"
+      ],
+      "additional": false
+    },
+    "action.downloadPdf.document.date": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The date of the document"
+      ]
+    },
+    "action.downloadPdf.document.id": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The ID of the document"
+      ]
+    },
+    "action.downloadPdf.document.total": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The amount of the document, including the currency symbol or code."
+      ]
+    },
+    "action.downloadPdf.document.type": {
+      "types": [
+        "string"
+      ],
+      "enum": [
+        "auto",
+        "invoice",
+        "other",
+        "outgoing_invoice",
+        "receipt",
+        "refund"
+      ],
+      "description": [
+        "The type of the document"
+      ],
+      "default": "auto"
+    },
+    "action.downloadPdf.metadata": {
+      "types": [
+        "object"
+      ],
+      "description": [
+        "Additional metadata to include in the exported invoice"
+      ]
+    },
+    "action.downloadPdf.metadata.*": {
+      "types": [
+        "string"
+      ]
+    },
+    "action.downloadPdf.timeout": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for. Defaults to 15s."
+      ],
+      "default": 15000
+    },
+    "action.downloadPdf.url": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The URL to download the PDF from"
+      ]
+    },
+    "action.dropdownSelect": {
+      "variants": [
+        [
+          "selector",
+          "value"
+        ]
+      ],
+      "additional": false
+    },
+    "action.dropdownSelect.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.dropdownSelect.iframe": {
+      "types": [
+        "boolean",
+        "string"
+      ]
+    },
+    "action.dropdownSelect.scopeSelector": {
+      "types": [
+        "boolean",
+        "null"
+      ],
+      "description": [
+        "Defaults to true. If set, the selector will be scoped to the parent element"
+      ],
+      "default": true
+    },
+    "action.dropdownSelect.selector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.dropdownSelect.value": {
+      "types": [
+        "string"
+      ]
+    },
+    "action.exposeOption": {
+      "variants": [
+        [
+          "config",
+          "option"
+        ]
+      ],
+      "additional": false,
+      "description": [
+        "Exposes the given configuration option to the user"
+      ]
+    },
+    "action.exposeOption.config": {
+      "types": [
+        "string"
+      ]
+    },
+    "action.exposeOption.option": {
+      "types": [
+        "object",
+        "string"
+      ]
+    },
+    "action.exposeOption.option.*": {
+      "types": [
+        "string"
+      ]
+    },
+    "action.extract": {
+      "variants": [
+        [
+          "fields",
+          "variable"
+        ],
+        [
+          "script",
+          "variable"
+        ]
+      ],
+      "additional": false
+    },
+    "action.extract.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.extract.fields": {
+      "types": [
+        "object"
+      ]
+    },
+    "action.extract.fields.*": {
+      "types": [
+        "object",
+        "string"
+      ],
+      "required": [
+        "selector"
+      ],
+      "additional": false
+    },
+    "action.extract.fields.*.attribute": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The attribute to get from the element. If not specified, the inner text will be used"
+      ]
+    },
+    "action.extract.fields.*.selector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.extract.fields.*.transform": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A JavaScript function to transform the value"
+      ]
+    },
+    "action.extract.iframe": {
+      "types": [
+        "boolean",
+        "string"
+      ]
+    },
+    "action.extract.scopeSelector": {
+      "types": [
+        "boolean",
+        "null"
+      ],
+      "description": [
+        "Defaults to true. If set, the selector will be scoped to the parent element"
+      ],
+      "default": true
+    },
+    "action.extract.script": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A JavaScript script to run in the page context"
+      ]
+    },
+    "action.extract.timeout": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for. Defaults to 15s."
+      ],
+      "default": 15000
+    },
+    "action.extract.variable": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The name of the variable to store the extracted value in. Defaults to `item`"
+      ]
+    },
+    "action.extractAll": {
+      "variants": [
+        [
+          "forEach",
+          "script"
+        ],
+        [
+          "forEach",
+          "selector"
+        ]
+      ],
+      "additional": false
+    },
+    "action.extractAll.fields": {
+      "types": [
+        "object"
+      ]
+    },
+    "action.extractAll.fields.*": {
+      "types": [
+        "object",
+        "string"
+      ],
+      "required": [
+        "selector"
+      ],
+      "additional": false
+    },
+    "action.extractAll.fields.*.attribute": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The attribute to get from the element. If not specified, the inner text will be used"
+      ]
+    },
+    "action.extractAll.fields.*.selector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.extractAll.fields.*.transform": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A JavaScript function to transform the value"
+      ]
+    },
+    "action.extractAll.forEach": {
+      "types": [
+        "steps"
+      ]
+    },
+    "action.extractAll.iframe": {
+      "types": [
+        "boolean",
+        "string"
+      ]
+    },
+    "action.extractAll.pagination": {
+      "types": [
+        "object"
+      ],
+      "description": [
+        "Defines how to paginate through the results"
+      ],
+      "required": [
+        "selector"
+      ],
+      "additional": false
+    },
+    "action.extractAll.pagination.behavior": {
+      "types": [
+        "string"
+      ],
+      "enum": [
+        "paginateThenProcess",
+        "processThenPaginate"
+      ],
+      "description": [
+        "Defines when forEach is processed during pagination. `processThenPaginate` process all items on the current page, and then paginates. `paginateThenProcess` paginates through all pages, then process all items at once. Defaults to `processThenPaginate`."
+      ],
+      "default": "processThenPaginate"
+    },
+    "action.extractAll.pagination.selector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.extractAll.pagination.type": {
+      "types": [
+        "string"
+      ],
+      "enum": [
+        "next"
+      ]
+    },
+    "action.extractAll.pagination.waitForSelector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.extractAll.script": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A JavaScript script to run in the page context"
+      ]
+    },
+    "action.extractAll.selector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.extractAll.timeout": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for. Defaults to 15s."
+      ],
+      "default": 15000
+    },
+    "action.extractAll.variable": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The name of the variable to store the extracted value in. This is only available inside the forEach step, and represents a single item. Defaults to `item`"
+      ],
+      "default": "item"
+    },
+    "action.extractNetworkResponse": {
+      "variants": [
+        [
+          "url",
+          "variable"
+        ]
+      ],
+      "additional": false
+    },
+    "action.extractNetworkResponse.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.extractNetworkResponse.findResponse": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "You get a list of all requests & responses. If you want to find a specific response, you can use this to filter the list"
+      ]
+    },
+    "action.extractNetworkResponse.timeout": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for. Defaults to 15s."
+      ],
+      "default": 15000
+    },
+    "action.extractNetworkResponse.transform": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A JavaScript function to transform the response"
+      ]
+    },
+    "action.extractNetworkResponse.url": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The URL to wait for"
+      ]
+    },
+    "action.extractNetworkResponse.variable": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The name of the variable to store the response in"
+      ]
+    },
+    "action.if": {
+      "variants": [
+        [
+          "script",
+          "then"
+        ],
+        [
+          "selector",
+          "then"
+        ]
+      ],
+      "additional": false
+    },
+    "action.if.else": {
+      "types": [
+        "steps"
+      ]
+    },
+    "action.if.scopeSelector": {
+      "types": [
+        "boolean",
+        "null"
+      ],
+      "description": [
+        "Defaults to true. If set, the selector will be scoped to the parent element"
+      ],
+      "default": true
+    },
+    "action.if.script": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A JavaScript script to run in the page context"
+      ]
+    },
+    "action.if.selector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.if.then": {
+      "types": [
+        "steps"
+      ]
+    },
+    "action.if.timeout": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for. Defaults to 15s."
+      ],
+      "default": 15000
+    },
+    "action.navigate": {
+      "variants": [
+        [
+          "url"
+        ]
+      ],
+      "additional": false
+    },
+    "action.navigate.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.navigate.url": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The URL to navigate to"
+      ]
+    },
+    "action.navigate.waitForNetworkIdle": {
+      "types": [
+        "boolean"
+      ],
+      "description": [
+        "Whether or not to wait for the network to be idle after navigation"
+      ],
+      "default": true
+    },
+    "action.printPdf": {
+      "variants": [
+        [
+          "document"
+        ]
+      ],
+      "additional": false
+    },
+    "action.printPdf.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.printPdf.document": {
+      "types": [
+        "object",
+        "string"
+      ],
+      "description": [
+        "Shorthand to pass a variable that contains the document data, e.g. `{{invoice}}`. Needs to include required fields `id`, `date`, and `total`"
+      ],
+      "required": [
+        "date",
+        "id"
+      ],
+      "additional": false
+    },
+    "action.printPdf.document.date": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The date of the document"
+      ]
+    },
+    "action.printPdf.document.id": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The ID of the document"
+      ]
+    },
+    "action.printPdf.document.total": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The amount of the document, including the currency symbol or code."
+      ]
+    },
+    "action.printPdf.document.type": {
+      "types": [
+        "string"
+      ],
+      "enum": [
+        "auto",
+        "invoice",
+        "other",
+        "outgoing_invoice",
+        "receipt",
+        "refund"
+      ],
+      "description": [
+        "The type of the document"
+      ],
+      "default": "auto"
+    },
+    "action.printPdf.metadata": {
+      "types": [
+        "object"
+      ],
+      "description": [
+        "Additional metadata to include in the exported invoice"
+      ]
+    },
+    "action.printPdf.metadata.*": {
+      "types": [
+        "string"
+      ]
+    },
+    "action.promptOptionSelection": {
+      "variants": [
+        [
+          "config"
+        ]
+      ],
+      "additional": false
+    },
+    "action.promptOptionSelection.config": {
+      "types": [
+        "string"
+      ]
+    },
+    "action.runJs": {
+      "variants": [
+        [
+          "script"
+        ]
+      ],
+      "additional": false
+    },
+    "action.runJs.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.runJs.iframe": {
+      "types": [
+        "boolean",
+        "string"
+      ]
+    },
+    "action.runJs.optional": {
+      "types": [
+        "boolean"
+      ],
+      "description": [
+        "Whether or not the flow should continue if this step fails"
+      ]
+    },
+    "action.runJs.script": {
+      "types": [
+        "string"
+      ]
+    },
+    "action.runSnippet": {
+      "variants": [
+        [
+          "args",
+          "snippet"
+        ]
+      ],
+      "additional": false,
+      "description": [
+        "Runs a predefined snippet with the given configuration"
+      ]
+    },
+    "action.runSnippet.args": {
+      "types": [
+        "object"
+      ],
+      "required": [
+        "url"
+      ],
+      "additional": false
+    },
+    "action.runSnippet.args.url": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The URL to use in the snippet"
+      ]
+    },
+    "action.runSnippet.snippet": {
+      "types": [
+        "string"
+      ],
+      "enum": [
+        "getInvoiceFromStripeUrl",
+        "getInvoicesFromStripeBillingPortal"
+      ]
+    },
+    "action.sleep": {
+      "variants": [
+        [
+          "duration"
+        ]
+      ],
+      "additional": false
+    },
+    "action.sleep.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.sleep.duration": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for"
+      ]
+    },
+    "action.type": {
+      "variants": [
+        [
+          "selector",
+          "value"
+        ]
+      ],
+      "additional": false
+    },
+    "action.type.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.type.iframe": {
+      "types": [
+        "boolean",
+        "string"
+      ]
+    },
+    "action.type.optional": {
+      "types": [
+        "boolean"
+      ],
+      "description": [
+        "Whether or not the flow should continue if this step fails"
+      ]
+    },
+    "action.type.scopeSelector": {
+      "types": [
+        "boolean",
+        "null"
+      ],
+      "description": [
+        "Defaults to true. If set, the selector will be scoped to the parent element"
+      ],
+      "default": true
+    },
+    "action.type.selector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.type.value": {
+      "types": [
+        "string"
+      ]
+    },
+    "action.waitForElement": {
+      "variants": [
+        [
+          "selector"
+        ]
+      ],
+      "additional": false
+    },
+    "action.waitForElement.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.waitForElement.iframe": {
+      "types": [
+        "boolean",
+        "string"
+      ]
+    },
+    "action.waitForElement.optional": {
+      "types": [
+        "boolean"
+      ],
+      "description": [
+        "Whether or not the flow should continue if this step fails"
+      ]
+    },
+    "action.waitForElement.selector": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The CSS selector to use to find the element"
+      ]
+    },
+    "action.waitForElement.timeout": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for. Defaults to 15s."
+      ],
+      "default": 15000
+    },
+    "action.waitForNavigation": {
+      "variants": [
+        []
+      ],
+      "additional": false
+    },
+    "action.waitForNavigation.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.waitForNavigation.optional": {
+      "types": [
+        "boolean"
+      ],
+      "description": [
+        "Whether or not the flow should continue if this step fails"
+      ]
+    },
+    "action.waitForNavigation.timeout": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for. Defaults to 15s."
+      ],
+      "default": 15000
+    },
+    "action.waitForNetworkIdle": {
+      "variants": [
+        []
+      ],
+      "additional": false
+    },
+    "action.waitForNetworkIdle.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.waitForNetworkIdle.optional": {
+      "types": [
+        "boolean"
+      ],
+      "description": [
+        "Whether or not the flow should continue if this step fails"
+      ]
+    },
+    "action.waitForNetworkIdle.timeout": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for. Defaults to 15s."
+      ],
+      "default": 15000
+    },
+    "action.waitForPdfDownload": {
+      "variants": [
+        [
+          "document"
+        ]
+      ],
+      "additional": false
+    },
+    "action.waitForPdfDownload.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.waitForPdfDownload.document": {
+      "types": [
+        "object",
+        "string"
+      ],
+      "description": [
+        "Shorthand to pass a variable that contains the document data, e.g. `{{invoice}}`. Needs to include required fields `id`, `date`, and `total`"
+      ],
+      "required": [
+        "date",
+        "id"
+      ],
+      "additional": false
+    },
+    "action.waitForPdfDownload.document.date": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The date of the document"
+      ]
+    },
+    "action.waitForPdfDownload.document.id": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The ID of the document"
+      ]
+    },
+    "action.waitForPdfDownload.document.total": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The amount of the document, including the currency symbol or code."
+      ]
+    },
+    "action.waitForPdfDownload.document.type": {
+      "types": [
+        "string"
+      ],
+      "enum": [
+        "auto",
+        "invoice",
+        "other",
+        "outgoing_invoice",
+        "receipt",
+        "refund"
+      ],
+      "description": [
+        "The type of the document"
+      ],
+      "default": "auto"
+    },
+    "action.waitForPdfDownload.metadata": {
+      "types": [
+        "object"
+      ],
+      "description": [
+        "Additional metadata to include in the exported invoice"
+      ]
+    },
+    "action.waitForPdfDownload.metadata.*": {
+      "types": [
+        "string"
+      ]
+    },
+    "action.waitForPdfDownload.timeout": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for. Defaults to 15s."
+      ],
+      "default": 15000
+    },
+    "action.waitForURL": {
+      "variants": [
+        [
+          "url"
+        ]
+      ],
+      "additional": false
+    },
+    "action.waitForURL.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A human-readable description of what this step does"
+      ]
+    },
+    "action.waitForURL.timeout": {
+      "types": [
+        "number"
+      ],
+      "description": [
+        "The number of milliseconds to wait for. Defaults to 15s."
+      ],
+      "default": 15000
+    },
+    "action.waitForURL.url": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The URL to wait for"
+      ]
+    },
+    "plugin.$schema": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The URL of the JSON schema used to validate the plugin"
+      ],
+      "mandatory": false
+    },
+    "plugin.autofill": {
+      "types": [
+        "boolean",
+        "object"
+      ],
+      "additional": false,
+      "mandatory": false
+    },
+    "plugin.autofill.otp": {
+      "types": [
+        "boolean",
+        "object"
+      ],
+      "additional": false
+    },
+    "plugin.autofill.otp.selector": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.autofill.otp.title": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.autofill.password": {
+      "types": [
+        "boolean",
+        "object"
+      ],
+      "additional": false
+    },
+    "plugin.autofill.password.selector": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.autofill.password.title": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.autofill.submit": {
+      "types": [
+        "boolean",
+        "object"
+      ],
+      "additional": false
+    },
+    "plugin.autofill.submit.selector": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.autofill.submit.title": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.autofill.username": {
+      "types": [
+        "boolean",
+        "object"
+      ],
+      "additional": false
+    },
+    "plugin.autofill.username.selector": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.autofill.username.title": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.configSchema": {
+      "types": [
+        "object"
+      ],
+      "description": [
+        "A list of properties that can be configured for the plugin"
+      ],
+      "mandatory": false
+    },
+    "plugin.configSchema.*": {
+      "types": [
+        "object"
+      ],
+      "description": [
+        "Defines a single property in the plugin configuration schema"
+      ],
+      "required": [
+        "type"
+      ],
+      "additional": false
+    },
+    "plugin.configSchema.*.default": {
+      "types": [
+        "boolean",
+        "number",
+        "string"
+      ]
+    },
+    "plugin.configSchema.*.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A brief description of what this property is used for"
+      ]
+    },
+    "plugin.configSchema.*.example": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "An example value for this property"
+      ]
+    },
+    "plugin.configSchema.*.hidden": {
+      "types": [
+        "boolean"
+      ],
+      "description": [
+        "Whether or not this property is hidden from the user"
+      ]
+    },
+    "plugin.configSchema.*.options": {
+      "types": [
+        "array"
+      ],
+      "description": [
+        "A list of options for the property. Only available for dropdowns."
+      ]
+    },
+    "plugin.configSchema.*.options.[]": {
+      "types": [
+        "object"
+      ],
+      "required": [
+        "label",
+        "value"
+      ],
+      "additional": false
+    },
+    "plugin.configSchema.*.options.[].label": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.configSchema.*.options.[].value": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.configSchema.*.required": {
+      "types": [
+        "boolean"
+      ],
+      "description": [
+        "Whether or not this property is required for the plugin to function"
+      ]
+    },
+    "plugin.configSchema.*.title": {
+      "types": [
+        "string"
+      ]
+    },
+    "plugin.configSchema.*.type": {
+      "types": [
+        "string"
+      ],
+      "enum": [
+        "boolean",
+        "number",
+        "password",
+        "string"
+      ],
+      "description": [
+        "The type of the property."
+      ]
+    },
+    "plugin.description": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "A short summary describing what the plugin does"
+      ],
+      "mandatory": false
+    },
+    "plugin.homepage": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The URL of the service the plugin is for. Used for linking to the service and for the plugin logo."
+      ],
+      "mandatory": false
+    },
+    "plugin.id": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The unique ID of the plugin"
+      ],
+      "mandatory": true
+    },
+    "plugin.name": {
+      "types": [
+        "string"
+      ],
+      "description": [
+        "The unique name of the plugin"
+      ],
+      "mandatory": true
+    },
+    "plugin.userAgentOverride": {
+      "types": [
+        "boolean",
+        "string"
+      ],
+      "mandatory": false
+    },
+    "section.checkAuth": {
+      "actions": [
+        "checkElementExists",
+        "checkURL",
+        "click",
+        "downloadBase64Pdf",
+        "downloadPdf",
+        "dropdownSelect",
+        "exposeOption",
+        "extract",
+        "extractAll",
+        "extractNetworkResponse",
+        "if",
+        "navigate",
+        "printPdf",
+        "promptOptionSelection",
+        "runJs",
+        "runSnippet",
+        "sleep",
+        "type",
+        "waitForElement",
+        "waitForNavigation",
+        "waitForNetworkIdle",
+        "waitForPdfDownload",
+        "waitForURL"
+      ],
+      "mandatory": true
+    },
+    "section.getConfigOptions": {
+      "actions": [
+        "checkElementExists",
+        "checkURL",
+        "click",
+        "downloadBase64Pdf",
+        "downloadPdf",
+        "dropdownSelect",
+        "exposeOption",
+        "extract",
+        "extractAll",
+        "extractNetworkResponse",
+        "if",
+        "navigate",
+        "printPdf",
+        "promptOptionSelection",
+        "runJs",
+        "runSnippet",
+        "sleep",
+        "type",
+        "waitForElement",
+        "waitForNavigation",
+        "waitForNetworkIdle",
+        "waitForPdfDownload",
+        "waitForURL"
+      ],
+      "mandatory": false
+    },
+    "section.getDocuments": {
+      "actions": [
+        "checkElementExists",
+        "checkURL",
+        "click",
+        "downloadBase64Pdf",
+        "downloadPdf",
+        "dropdownSelect",
+        "exposeOption",
+        "extract",
+        "extractAll",
+        "extractNetworkResponse",
+        "if",
+        "navigate",
+        "printPdf",
+        "promptOptionSelection",
+        "runJs",
+        "runSnippet",
+        "sleep",
+        "type",
+        "waitForElement",
+        "waitForNavigation",
+        "waitForNetworkIdle",
+        "waitForPdfDownload",
+        "waitForURL"
+      ],
+      "mandatory": true
+    },
+    "section.startAuth": {
+      "actions": [
+        "checkElementExists",
+        "checkURL",
+        "click",
+        "downloadBase64Pdf",
+        "downloadPdf",
+        "dropdownSelect",
+        "exposeOption",
+        "extract",
+        "extractAll",
+        "extractNetworkResponse",
+        "if",
+        "navigate",
+        "printPdf",
+        "promptOptionSelection",
+        "runJs",
+        "runSnippet",
+        "sleep",
+        "type",
+        "waitForElement",
+        "waitForNavigation",
+        "waitForNetworkIdle",
+        "waitForPdfDownload",
+        "waitForURL"
+      ],
+      "mandatory": true
+    }
+  }
+}

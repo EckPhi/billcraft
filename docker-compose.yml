@@ -1,0 +1,21 @@
+services:
+  billcraft:
+    build: .
+    image: billcraft
+    container_name: billcraft
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Password for the web interface. Change it!
+      BC_PASSWORD: "change-me"
+      BC_UPLOAD_TOKEN: "${BC_UPLOAD_TOKEN:-}"
+      BC_OCR_LANGUAGES: "${BC_OCR_LANGUAGES:-eng}"
+      TZ: "UTC"
+    volumes:
+      - billcraft-data:/data
+    # Chromium needs a bit of shared memory for big pages.
+    shm_size: "512mb"
+
+volumes:
+  billcraft-data:

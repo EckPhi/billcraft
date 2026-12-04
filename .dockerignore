@@ -1,0 +1,5 @@
+target
+shots
+data
+*.png
+!assets/icons/*.png

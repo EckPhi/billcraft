@@ -1,0 +1,368 @@
+//! Email integrations: look through IMAP mailboxes for messages with PDF attachments since the
+//! start date, 200 messages at a time.
+use crate::model::*;
+use crate::plugin::Outcome;
+use crate::runner::App;
+use anyhow::{anyhow, Context, Result};
+use chrono::Utc;
+use futures_util::StreamExt;
+use mail_parser::{MessageParser, MimeHeaders};
+use std::collections::HashSet;
+use std::sync::Arc;
+use tokio::io::{AsyncRead, AsyncWrite};
+
+/// How many messages are fetched at once.
+pub const CHUNK: usize = 200;
+
+pub fn tls_config() -> Arc<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    Arc::new(
+        rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("tls versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth(),
+    )
+}
+
+pub async fn run(app: Arc<App>, integration: Integration, run_id: String) -> Outcome {
+    match run_inner(app.clone(), &integration, &run_id).await {
+        Ok((found, new)) => Outcome {
+            status: "success".into(),
+            message: String::new(),
+            found,
+            new,
+        },
+        Err(e) => Outcome {
+            status: "failed".into(),
+            message: format!("{e:#}"),
+            found: 0,
+            new: 0,
+        },
+    }
+}
+
+/// Try to sign in to the mailbox; used by "Test connection".
+pub async fn test(settings: &EmailSettings) -> Result<Vec<String>> {
+    let host = settings.imap_server.trim().to_string();
+    let tcp = tokio::net::TcpStream::connect((host.as_str(), settings.imap_port))
+        .await
+        .context("Could not reach the mail server")?;
+    if settings.tls {
+        let connector = tokio_rustls::TlsConnector::from(tls_config());
+        let name = rustls::pki_types::ServerName::try_from(host.clone())
+            .map_err(|_| anyhow!("Bad server name"))?;
+        let stream = connector
+            .connect(name, tcp)
+            .await
+            .context("Secure connection failed")?;
+        list(stream, settings).await
+    } else {
+        list(tcp, settings).await
+    }
+}
+
+async fn list<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+    stream: S,
+    s: &EmailSettings,
+) -> Result<Vec<String>> {
+    let client = async_imap::Client::new(stream);
+    let mut session = client
+        .login(&s.username, &s.password)
+        .await
+        .map_err(|e| anyhow!("Sign-in failed: {}", e.0))?;
+    let mut names = Vec::new();
+    {
+        let mut boxes = session.list(Some(""), Some("*")).await?;
+        while let Some(Ok(b)) = boxes.next().await {
+            names.push(b.name().to_string());
+        }
+    }
+    let _ = session.logout().await;
+    Ok(names)
+}
+
+async fn run_inner(
+    app: Arc<App>,
+    integration: &Integration,
+    run_id: &str,
+) -> Result<(usize, usize)> {
+    let settings = integration
+        .email
+        .clone()
+        .ok_or_else(|| anyhow!("The email integration has no mailbox settings"))?;
+    app.item_update(&integration.id, |i| i.status = "collecting".into());
+    app.item_log(
+        &integration.id,
+        format!("Connecting to {}", settings.imap_server),
+    );
+    let host = settings.imap_server.trim().to_string();
+    let tcp = tokio::net::TcpStream::connect((host.as_str(), settings.imap_port))
+        .await
+        .context("Could not reach the mail server")?;
+    if settings.tls {
+        let connector = tokio_rustls::TlsConnector::from(tls_config());
+        let name = rustls::pki_types::ServerName::try_from(host.clone())
+            .map_err(|_| anyhow!("Bad server name"))?;
+        let stream = connector
+            .connect(name, tcp)
+            .await
+            .context("Secure connection failed")?;
+        scan(stream, app, integration, &settings, run_id).await
+    } else {
+        scan(tcp, app, integration, &settings, run_id).await
+    }
+}
+
+fn imap_date(ymd: &str) -> String {
+    let d = chrono::NaiveDate::parse_from_str(ymd, "%Y-%m-%d")
+        .unwrap_or_else(|_| (Utc::now() - chrono::Duration::days(90)).date_naive());
+    d.format("%d-%b-%Y").to_string()
+}
+
+async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+    stream: S,
+    app: Arc<App>,
+    integration: &Integration,
+    s: &EmailSettings,
+    run_id: &str,
+) -> Result<(usize, usize)> {
+    let client = async_imap::Client::new(stream);
+    let mut session = client
+        .login(&s.username, &s.password)
+        .await
+        .map_err(|e| anyhow!("Sign-in failed: {}", e.0))?;
+    let processed: HashSet<String> = integration.processed.iter().cloned().collect();
+    let mut newly_processed: Vec<String> = Vec::new();
+    let (mut found, mut new) = (0usize, 0usize);
+    let skip_before = app.store.org(&integration.org_id).skip_before;
+    let since = if s.start_date.is_empty() {
+        skip_before.clone()
+    } else {
+        s.start_date.clone()
+    };
+    for mailbox in &s.mailboxes {
+        if app.stopping() {
+            break;
+        }
+        let mb = match session.select(mailbox).await {
+            Ok(m) => m,
+            Err(e) => {
+                app.item_log(&integration.id, format!("Could not open {mailbox}: {e}"));
+                continue;
+            }
+        };
+        let validity = mb.uid_validity.unwrap_or(0);
+        let mut query = format!("SINCE {}", imap_date(&since));
+        if !s.recipients.is_empty() {
+            let ors: Vec<String> = s
+                .recipients
+                .iter()
+                .map(|r| format!("TO \"{}\"", r.replace('"', "")))
+                .collect();
+            let mut q = ors[0].clone();
+            for o in &ors[1..] {
+                q = format!("OR {q} {o}");
+            }
+            query = format!("{query} {q}");
+        }
+        let mut uids: Vec<u32> = session.uid_search(&query).await?.into_iter().collect();
+        uids.sort_unstable();
+        app.item_log(
+            &integration.id,
+            format!(
+                "{mailbox}: {} message(s) since {}",
+                uids.len(),
+                imap_date(&since)
+            ),
+        );
+        let todo: Vec<u32> = uids
+            .into_iter()
+            .filter(|u| !processed.contains(&format!("{mailbox}:{validity}:{u}")))
+            .collect();
+        for chunk in todo.chunks(CHUNK) {
+            if app.stopping() {
+                break;
+            }
+            let set = chunk
+                .iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut candidates: Vec<u32> = Vec::new();
+            {
+                let mut fetches = session.uid_fetch(&set, "(UID BODYSTRUCTURE)").await?;
+                while let Some(item) = fetches.next().await {
+                    let Ok(f) = item else { continue };
+                    let Some(uid) = f.uid else { continue };
+                    let structure = f
+                        .bodystructure()
+                        .map(|b| format!("{b:?}").to_lowercase())
+                        .unwrap_or_default();
+                    if structure.contains("pdf") {
+                        candidates.push(uid);
+                    }
+                }
+            }
+            for uid in chunk {
+                newly_processed.push(format!("{mailbox}:{validity}:{uid}"));
+            }
+            for uid in candidates {
+                let mut bodies = session.uid_fetch(uid.to_string(), "BODY.PEEK[]").await?;
+                let mut raw: Option<Vec<u8>> = None;
+                while let Some(item) = bodies.next().await {
+                    if let Ok(f) = item {
+                        if let Some(b) = f.body() {
+                            raw = Some(b.to_vec());
+                        }
+                    }
+                }
+                drop(bodies);
+                let Some(raw) = raw else { continue };
+                let (f, n) = save_message(&app, integration, &raw, run_id);
+                found += f;
+                new += n;
+                app.item_update(&integration.id, |i| {
+                    i.found += f;
+                    i.new += n;
+                });
+            }
+        }
+    }
+    let _ = session.logout().await;
+    let id = integration.id.clone();
+    app.store.update(|st| {
+        if let Some(i) = st.integrations.iter_mut().find(|i| i.id == id) {
+            i.processed.extend(newly_processed);
+            let len = i.processed.len();
+            if len > 50_000 {
+                i.processed.drain(0..len - 50_000);
+            }
+        }
+    });
+    Ok((found, new))
+}
+
+fn is_pdf_type(ct: &str) -> bool {
+    matches!(
+        ct,
+        "application/pdf" | "application/x-pdf" | "application/acrobat" | "application/vnd.pdf"
+    )
+}
+
+/// Turn every PDF attachment of a message into a document. Returns (found, new).
+fn save_message(
+    app: &Arc<App>,
+    integration: &Integration,
+    raw: &[u8],
+    run_id: &str,
+) -> (usize, usize) {
+    let Some(msg) = MessageParser::default().parse(raw) else {
+        return (0, 0);
+    };
+    let from = msg.from().and_then(|a| a.first());
+    let from_name = from.and_then(|a| a.name()).unwrap_or("").to_string();
+    let from_address = from.and_then(|a| a.address()).unwrap_or("").to_lowercase();
+    let to = msg
+        .to()
+        .and_then(|a| a.first())
+        .and_then(|a| a.address())
+        .unwrap_or("")
+        .to_string();
+    let subject = msg.subject().unwrap_or("").to_string();
+    let message_id = msg.message_id().unwrap_or("").to_string();
+    let date = msg
+        .date()
+        .and_then(|d| chrono::DateTime::parse_from_rfc3339(&d.to_rfc3339()).ok())
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
+    let skip_before = app.store.org(&integration.org_id).skip_before;
+    if !skip_before.is_empty() && date < skip_before {
+        return (0, 0);
+    }
+    let domain = from_address.split('@').nth(1).map(|d| d.to_string());
+    let vendor_name = if from_name.trim().is_empty() {
+        domain.clone().unwrap_or_else(|| "Unknown Vendor".into())
+    } else {
+        from_name.trim().trim_matches('"').to_string()
+    };
+    let (mut found, mut new) = (0, 0);
+    for (n, part) in msg.attachments().enumerate() {
+        let ct = part
+            .content_type()
+            .map(|c| format!("{}/{}", c.ctype(), c.subtype().unwrap_or("")).to_lowercase())
+            .unwrap_or_default();
+        let name = part.attachment_name().unwrap_or("").to_string();
+        if !is_pdf_type(&ct) && !name.to_lowercase().ends_with(".pdf") {
+            continue;
+        }
+        let bytes = part.contents();
+        if !bytes.starts_with(b"%PDF") {
+            continue;
+        }
+        found += 1;
+        let vendor = app
+            .store
+            .vendor_for(&integration.org_id, &vendor_name, domain.as_deref());
+        let status = match vendor.acceptance {
+            Acceptance::ManualReview => DocStatus::Pending,
+            Acceptance::AutoAccepted => DocStatus::Accepted,
+            Acceptance::Ignored => DocStatus::Ignored,
+        };
+        let stem = name
+            .trim_end_matches(".pdf")
+            .trim_end_matches(".PDF")
+            .to_string();
+        let invoice_id = if stem.is_empty() {
+            format!("{}-{}", message_id, n + 1)
+        } else {
+            stem
+        };
+        let doc = Document {
+            id: new_id(),
+            org_id: integration.org_id.clone(),
+            doc_type: "invoice".into(),
+            date: date.clone(),
+            vendor: vendor.name.clone(),
+            vendor_id: Some(vendor.id.clone()),
+            invoice_id,
+            amount: None,
+            currency: None,
+            note: String::new(),
+            provider: "email".into(),
+            integration_id: Some(integration.id.clone()),
+            status: status.clone(),
+            created_at: Utc::now(),
+            deleted_at: None,
+            exported_at: None,
+            pdf_file: String::new(),
+            pdf_sha256: String::new(),
+            email: Some(EmailMeta {
+                from_name: from_name.clone(),
+                from_address: from_address.clone(),
+                to: to.clone(),
+                subject: subject.clone(),
+                message_id: message_id.clone(),
+                forwarded_by: None,
+            }),
+            metadata: Default::default(),
+            exports: Default::default(),
+            run_id: Some(run_id.to_string()),
+            tags: Default::default(),
+        };
+        if let Some(saved) = app.store.add_document(doc, bytes) {
+            new += 1;
+            app.item_log(
+                &integration.id,
+                format!("New PDF from {} ({})", vendor.name, subject),
+            );
+            if status == DocStatus::Accepted {
+                app.auto_export(saved.id);
+            }
+        }
+    }
+    (found, new)
+}

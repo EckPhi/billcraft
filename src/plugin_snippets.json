@@ -1,0 +1,112 @@
+{
+  "getInvoiceFromStripeUrl": [
+    {
+      "action": "navigate",
+      "url": "{{args.url}}"
+    },
+    {
+      "action": "if",
+      "script": "location.hostname === 'pay.stripe.com' && location.pathname.startsWith('/receipts/')",
+      "then": [
+        {
+          "action": "waitForElement",
+          "selector": "a[href*=\"invoice.stripe.com/i/\"], a[href*=\"pay.stripe.com/invoice/\"]"
+        },
+        {
+          "action": "extract",
+          "variable": "stripeInvoiceUrl",
+          "selector": "a[href*=\"invoice.stripe.com/i/\"], a[href*=\"pay.stripe.com/invoice/\"]",
+          "attribute": "href",
+          "transform": "(href) => { const url = new URL(href); url.pathname = url.pathname.replace(/\\/pdf$/, ''); return url.href; }"
+        },
+        {
+          "action": "navigate",
+          "url": "{{stripeInvoiceUrl}}"
+        }
+      ]
+    },
+    {
+      "action": "waitForElement",
+      "selector": ".InvoiceSummary, a[href*=\"/pdf\"]"
+    },
+    {
+      "action": "extract",
+      "variable": "stripeInvoice",
+      "script": "(() => {\n  const url = new URL(location.href);\n  const pdf = [...document.querySelectorAll('a[href*=\"/pdf\"]')]\n    .find(link => !link.href.includes('/receipts/') && !/receipt/i.test(link.textContent));\n  if (url.hostname === 'invoice.stripe.com' && url.pathname.startsWith('/i/')) {\n    url.hostname = 'pay.stripe.com';\n    url.pathname = '/invoice/' + url.pathname.slice(3);\n  }\n  if (url.hostname !== 'pay.stripe.com' || !url.pathname.startsWith('/invoice/')) {\n    if (!pdf) throw new Error('Stripe invoice PDF link not found');\n  }\n  const path = url.pathname.replace(/\\/pdf$/, '').replace(/\\/$/, '');\n  url.pathname = path + '/pdf';\n  const field = (label) => [...document.querySelectorAll('tr')].find(row =>\n    row.cells[0]?.textContent.trim().toLowerCase() === label)?.cells.item(1)?.textContent.trim();\n  return {\n    id: field('invoice number') || path.split('/').pop(),\n    date: field('invoice date') || field('date of issue') || field('payment date'),\n    total: document.querySelector('.CurrencyAmount')?.textContent.trim(),\n    url: pdf?.href || url.href,\n  };\n})()"
+    },
+    {
+      "action": "downloadPdf",
+      "url": "{{stripeInvoice.url}}",
+      "document": "{{stripeInvoice}}"
+    }
+  ],
+  "getInvoicesFromStripeBillingPortal": [
+    {
+      "action": "navigate",
+      "url": "{{args.url}}"
+    },
+    {
+      "action": "extractAll",
+      "selector": "a[href*=\"invoice.stripe.com/i/\"], a[href*=\"pay.stripe.com/invoice/\"], a[href*=\"pay.stripe.com/receipts/\"]",
+      "fields": {
+        "url": {
+          "attribute": "href"
+        }
+      },
+      "variable": "stripePortalInvoice",
+      "pagination": {
+        "behavior": "paginateThenProcess",
+        "selector": "button[data-testid=\"invoice-history-show-more\"], button[data-testid=\"invoice-history-next-page\"]"
+      },
+      "forEach": [
+        {
+          "action": "runSnippet",
+          "snippet": "getInvoiceFromStripeUrl",
+          "args": {
+            "url": "{{stripePortalInvoice.url}}"
+          }
+        }
+      ]
+    }
+  ],
+  "getInvoicesFromChargebeePortal": [
+    {
+      "action": "navigate",
+      "url": "{{args.url}}",
+      "waitForNetworkIdle": true
+    },
+    {
+      "action": "extract",
+      "variable": "chargebeeBillingHistoryUrl",
+      "script": "(() => { const token = localStorage.getItem('cbt'); const customerId = localStorage.getItem('ch'); if (!token || !customerId) throw new Error('Chargebee portal session was not initialized'); return new URL('/portal/v2/billing_history', location.origin).toString(); })()",
+      "scopeSelector": true
+    },
+    {
+      "action": "navigate",
+      "url": "{{chargebeeBillingHistoryUrl}}",
+      "waitForNetworkIdle": true
+    },
+    {
+      "action": "extractAll",
+      "variable": "invoice",
+      "script": "async (prev) => { const token = localStorage.getItem('cbt'); const customerId = localStorage.getItem('ch'); if (!token || !customerId) throw new Error('Chargebee portal token/customer not found'); const offset = prev?.next_offset ? `&offset=${encodeURIComponent(prev.next_offset)}` : ''; const url = `${location.origin}/api/v2/invoices?customer_id[is]=${encodeURIComponent(customerId)}&limit=100&sort_by[desc]=date&locale=en${offset}`; const res = await fetch(url, { headers: { accept: 'application/json, text/plain, */*', authorization: `Bearer ${token}`, cbsource: 'viaCp' } }); if (!res.ok) throw new Error(`Failed to load Chargebee invoices (${res.status})`); return res.json(); }",
+      "transform": "(data) => (data.list || []).map(({ invoice }) => ({ id: invoice.id, invoiceId: invoice.id, date: new Date(invoice.date * 1000).toISOString(), total: invoice.total / 100, currency: invoice.currency_code, status: invoice.status }))",
+      "pagination": {
+        "script": "(data) => Boolean(data.next_offset)"
+      },
+      "forEach": [
+        {
+          "action": "extract",
+          "variable": "invoicePdfUrl",
+          "script": "(async () => { const token = localStorage.getItem('cbt'); if (!token) throw new Error('Chargebee portal token not found'); const res = await fetch(`${location.origin}/api/v2/invoices/{{invoice.id}}/pdf`, { method: 'POST', headers: { accept: 'application/json, text/plain, */*', authorization: `Bearer ${token}`, cbsource: 'viaCp' } }); if (!res.ok) throw new Error(`Failed to create Chargebee invoice PDF for {{invoice.id}} (${res.status})`); const data = await res.json(); const url = data?.download?.download_url; if (!url) throw new Error('Chargebee invoice PDF URL not found for {{invoice.id}}'); return url; })()",
+          "scopeSelector": true
+        },
+        {
+          "action": "downloadPdf",
+          "url": "{{invoicePdfUrl}}",
+          "document": "{{invoice}}"
+        }
+      ]
+    }
+  ]
+}

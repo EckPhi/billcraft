@@ -1,0 +1,419 @@
+//! A small native shell around the same web interface used by headless servers.
+use crate::desktop_shell::Profiles;
+use crate::instances::{instance_url, internal_url};
+use crate::store::Store;
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+#[cfg(not(target_os = "linux"))]
+use tao::dpi::LogicalPosition;
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::run_return::EventLoopExtRunReturn;
+use tao::window::{Icon, Window, WindowBuilder};
+#[cfg(not(target_os = "linux"))]
+use wry::Rect;
+use wry::{WebContext, WebView, WebViewBuilder};
+
+#[derive(Debug)]
+enum DesktopEvent {
+    Command(String),
+    Connected {
+        generation: u64,
+        id: String,
+        url: String,
+        result: std::result::Result<(), String>,
+        fallback: bool,
+    },
+    Navigate(String),
+    Download(bool),
+    Stop,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Command {
+    Ready,
+    Select {
+        id: Option<String>,
+    },
+    Save {
+        id: Option<String>,
+        name: String,
+        url: String,
+    },
+    Remove {
+        id: String,
+    },
+    Default {
+        id: Option<String>,
+    },
+    Manage {
+        open: bool,
+    },
+    Reload,
+}
+
+const TOOLBAR_HEIGHT: f64 = 48.0;
+
+#[cfg(not(target_os = "linux"))]
+fn bounds(y: f64, width: f64, height: f64) -> Rect {
+    Rect {
+        position: LogicalPosition::new(0.0, y).into(),
+        size: LogicalSize::new(width, height.max(1.0)).into(),
+    }
+}
+
+fn open_external(url: &str) {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return;
+    };
+    if !matches!(parsed.scheme(), "http" | "https" | "mailto") {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "linux")]
+    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    if let Err(error) = result {
+        eprintln!("Could not open link: {error}");
+    }
+}
+
+fn within_instance(base: &str, url: &str) -> bool {
+    if let Some(inner) = url.strip_prefix("blob:") {
+        return reqwest::Url::parse(base)
+            .ok()
+            .zip(reqwest::Url::parse(inner).ok())
+            .is_some_and(|(a, b)| a.origin() == b.origin());
+    }
+    internal_url(base, url)
+}
+
+fn update_toolbar(toolbar: &WebView, profiles: &Profiles) {
+    if let Ok(state) = serde_json::to_string(profiles) {
+        if let Err(error) = toolbar.evaluate_script(&format!("window.updateState({state})")) {
+            eprintln!("Could not update instance toolbar: {error}");
+        }
+    }
+}
+
+fn connect(
+    rt: &tokio::runtime::Handle,
+    proxy: EventLoopProxy<DesktopEvent>,
+    generation: u64,
+    id: String,
+    url: String,
+    fallback: bool,
+) {
+    rt.spawn(async move {
+        let result = async {
+            let url = instance_url(&url)?;
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()?;
+            #[derive(Deserialize)]
+            struct Auth {
+                required: bool,
+                #[serde(rename = "signedIn")]
+                signed_in: bool,
+            }
+            let response = client
+                .get(format!("{url}/api/auth"))
+                .send()
+                .await?
+                .error_for_status()?;
+            let auth = response.json::<Auth>().await?;
+            let _ = (auth.required, auth.signed_in);
+            Ok::<_, anyhow::Error>(())
+        }
+        .await
+        .map_err(|error| error.to_string());
+        let _ = proxy.send_event(DesktopEvent::Connected {
+            generation,
+            id,
+            url,
+            result,
+            fallback,
+        });
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn app_menu() -> Result<muda::Menu> {
+    use muda::{Menu, PredefinedMenuItem as Item, Submenu};
+    let menu = Menu::new();
+    menu.append(&Submenu::with_items(
+        "BillCraft",
+        true,
+        &[
+            &Item::hide(None),
+            &Item::hide_others(None),
+            &Item::show_all(None),
+            &Item::separator(),
+            &Item::quit(None),
+        ],
+    )?)?;
+    menu.append(&Submenu::with_items(
+        "Edit",
+        true,
+        &[
+            &Item::undo(None),
+            &Item::redo(None),
+            &Item::separator(),
+            &Item::cut(None),
+            &Item::copy(None),
+            &Item::paste(None),
+            &Item::select_all(None),
+        ],
+    )?)?;
+    menu.append(&Submenu::with_items(
+        "Window",
+        true,
+        &[&Item::minimize(None), &Item::close_window(None)],
+    )?)?;
+    menu.init_for_nsapp();
+    Ok(menu)
+}
+
+pub fn run(
+    store: Arc<Store>,
+    rt: tokio::runtime::Handle,
+    startup_url: Option<String>,
+    mut start_local: impl FnMut() -> Result<String>,
+) -> Result<()> {
+    let fallback = startup_url.is_none();
+    let mut profiles = Profiles::new(store.clone());
+    let startup = profiles.startup(startup_url)?;
+    let mut local_url = None;
+    let initial_url = if startup.is_none() {
+        let url = start_local()?;
+        local_url = Some(url.clone());
+        Some(url)
+    } else {
+        None
+    };
+    let mut event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let image = image::load_from_memory(include_bytes!("../assets/icons/green.png"))?.into_rgba8();
+    let (width, height) = image.dimensions();
+    let window = WindowBuilder::new()
+        .with_title("BillCraft")
+        .with_inner_size(LogicalSize::new(1280.0, 860.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 520.0))
+        .with_window_icon(Some(Icon::from_rgba(image.into_raw(), width, height)?))
+        .build(&event_loop)?;
+    #[cfg(target_os = "macos")]
+    let _menu = app_menu()?;
+
+    let active_url = Rc::new(RefCell::new(initial_url.clone().unwrap_or_default()));
+    let navigation_base = active_url.clone();
+    let popup_base = active_url.clone();
+    let popup_proxy = proxy.clone();
+    let download_proxy = proxy.clone();
+    let context_dir = store.dir.join("desktop-webview");
+    std::fs::create_dir_all(&context_dir)?;
+    let mut context = WebContext::new(Some(context_dir));
+    let content_builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_navigation_handler(move |url| {
+            if url == "about:blank" || within_instance(&navigation_base.borrow(), &url) {
+                true
+            } else {
+                open_external(&url);
+                false
+            }
+        })
+        .with_new_window_req_handler(move |url, _| {
+            if within_instance(&popup_base.borrow(), &url) {
+                let _ = popup_proxy.send_event(DesktopEvent::Navigate(url));
+            } else {
+                open_external(&url);
+            }
+            wry::NewWindowResponse::Deny
+        })
+        .with_download_started_handler(|_, destination| {
+            let name = destination
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("billcraft-download");
+            match rfd::FileDialog::new().set_file_name(name).save_file() {
+                Some(path) => {
+                    *destination = path;
+                    true
+                }
+                None => false,
+            }
+        })
+        .with_download_completed_handler(move |_, _, success| {
+            let _ = download_proxy.send_event(DesktopEvent::Download(success));
+        });
+    let content_builder = if let Some(url) = &initial_url {
+        content_builder.with_url(format!("{url}/"))
+    } else {
+        content_builder.with_html("<!doctype html><meta charset=utf-8><p style='font:14px system-ui;padding:24px'>Connecting to BillCraft…</p>")
+    };
+
+    // Only this bundled toolbar has IPC. Instance pages cannot read local preferences or invoke native commands.
+    let shell_proxy = proxy.clone();
+    let toolbar_builder = WebViewBuilder::new()
+        .with_html(include_str!("../web/desktop.html"))
+        .with_navigation_handler(|url| url == "about:blank")
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_ipc_handler(move |request| {
+            let _ = shell_proxy.send_event(DesktopEvent::Command(request.body().clone()));
+        });
+
+    #[cfg(not(target_os = "linux"))]
+    let (toolbar, content) = {
+        let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+        let toolbar = toolbar_builder
+            .with_bounds(bounds(0.0, size.width, TOOLBAR_HEIGHT))
+            .build_as_child(&window)?;
+        let content = content_builder
+            .with_bounds(bounds(
+                TOOLBAR_HEIGHT,
+                size.width,
+                size.height - TOOLBAR_HEIGHT,
+            ))
+            .build_as_child(&window)?;
+        (toolbar, content)
+    };
+    #[cfg(target_os = "linux")]
+    let (toolbar, content, toolbar_box) = {
+        use gtk::prelude::*;
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let container = window
+            .default_vbox()
+            .context("Desktop GTK container is missing")?;
+        let toolbar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        toolbar_box.set_size_request(-1, TOOLBAR_HEIGHT as i32);
+        let content_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        container.pack_start(&toolbar_box, false, false, 0);
+        container.pack_start(&content_box, true, true, 0);
+        let toolbar = toolbar_builder.build_gtk(&toolbar_box)?;
+        let content = content_builder.build_gtk(&content_box)?;
+        container.show_all();
+        (toolbar, content, toolbar_box)
+    };
+    let mut expanded = false;
+    let mut generation = 0;
+    if let Some(id) = startup {
+        let profile = profiles.find(&id)?.clone();
+        profiles.message = format!("Connecting to {}…", profile.name);
+        connect(&rt, proxy.clone(), generation, id, profile.url, fallback);
+    }
+    let stop_proxy = proxy.clone();
+    rt.spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            let _ = stop_proxy.send_event(DesktopEvent::Stop);
+        }
+    });
+    event_loop.run_return(|event, _, flow| {
+        *flow = ControlFlow::Wait;
+        let result = (|| -> Result<()> {
+            match event {
+                Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(DesktopEvent::Stop) => *flow = ControlFlow::Exit,
+                Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => {
+                    resize(&window, &toolbar, &content, expanded)?;
+                }
+                Event::UserEvent(DesktopEvent::Command(body)) => {
+                    let command: Command = serde_json::from_str(&body).context("Invalid desktop command")?;
+                    match command {
+                        Command::Ready => {},
+                        Command::Select { id } => {
+                            profiles.message.clear();
+                            generation += 1;
+                            if let Some(id) = id {
+                                let profile = profiles.find(&id)?.clone();
+                                profiles.message = format!("Connecting to {}…", profile.name);
+                                connect(&rt, proxy.clone(), generation, id, profile.url, false);
+                            } else {
+                                if local_url.is_none() { local_url = Some(start_local()?); }
+                                *active_url.borrow_mut() = local_url.clone().unwrap();
+                                content.load_url(&format!("{}/", active_url.borrow()))?;
+                                profiles.active = None;
+                            }
+                        }
+                        Command::Save { id, name, url } => { profiles.save(id, &name, &url)?; }
+                        Command::Remove { id } => profiles.remove(&id)?,
+                        Command::Default { id } => profiles.set_default(id)?,
+                        Command::Manage { open } => {
+                            expanded = open;
+                            #[cfg(target_os = "linux")]
+                            { use gtk::prelude::*; toolbar_box.set_size_request(-1, if open { 360 } else { TOOLBAR_HEIGHT as i32 }); }
+                            resize(&window, &toolbar, &content, expanded)?;
+                        }
+                        Command::Reload => {
+                            if let Some(id) = profiles.active.clone() {
+                                let profile = profiles.find(&id)?.clone();
+                                generation += 1;
+                                profiles.message = format!("Connecting to {}…", profile.name);
+                                connect(&rt, proxy.clone(), generation, id, profile.url, false);
+                            } else { content.reload()?; }
+                        }
+                    }
+                }
+                Event::UserEvent(DesktopEvent::Connected { generation: reply, id, url, result, fallback }) if reply == generation && profiles.accepts_connection(&id, &url) => {
+                    match result {
+                        Ok(()) => {
+                            *active_url.borrow_mut() = url;
+                            content.load_url(&format!("{}/", active_url.borrow()))?;
+                            profiles.active = Some(id);
+                            profiles.message.clear();
+                        }
+                        Err(error) => {
+                            let name = &profiles.find(&id)?.name;
+                            profiles.message = format!("{name} is unavailable: {error}. {}", if active_url.borrow().is_empty() { "Use Reload to retry, or choose Local." } else { "Select it again to retry." });
+                            if fallback {
+                                if local_url.is_none() { local_url = Some(start_local()?); }
+                                *active_url.borrow_mut() = local_url.clone().unwrap();
+                                content.load_url(&format!("{}/", active_url.borrow()))?;
+                                profiles.active = None;
+                                profiles.message.push_str(" Opened Local instead.");
+                            } else if active_url.borrow().is_empty() {
+                                content.load_html("<!doctype html><meta charset=utf-8><p style='font:14px system-ui;padding:24px'>The server is unavailable. Use Reload to retry, or choose Local.</p>")?;
+                            }
+                        }
+                    }
+                }
+                Event::UserEvent(DesktopEvent::Navigate(url)) => { content.load_url(&url)?; }
+                Event::UserEvent(DesktopEvent::Download(success)) => { profiles.message = if success { "Download saved." } else { "Download failed or was cancelled." }.into(); }
+                Event::LoopDestroyed => {},
+                _ => return Ok(()),
+            }
+            update_toolbar(&toolbar, &profiles);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            profiles.message = error.to_string();
+            update_toolbar(&toolbar, &profiles);
+            eprintln!("Desktop: {error:#}");
+        }
+    });
+    drop(content);
+    drop(toolbar);
+    Ok(())
+}
+
+fn resize(window: &Window, toolbar: &WebView, content: &WebView, expanded: bool) -> Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+        let top = if expanded { 360.0 } else { TOOLBAR_HEIGHT };
+        toolbar.set_bounds(bounds(0.0, size.width, top))?;
+        content.set_bounds(bounds(top, size.width, size.height - top))?;
+    }
+    #[cfg(target_os = "linux")]
+    let _ = (window, toolbar, content, expanded);
+    Ok(())
+}

@@ -1,0 +1,608 @@
+//! Data the app keeps: documents, vendors, integrations, plugins, export destinations, settings.
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Document types, as in Invoice Radar's plugin schema (`invoice`, `refund`, `receipt`, `other`,
+/// `outgoing_invoice`, `outgoing_credit_note`).
+pub const DOC_TYPES: &[&str] = &[
+    "invoice",
+    "receipt",
+    "refund",
+    "outgoing_invoice",
+    "outgoing_credit_note",
+    "other",
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DocStatus {
+    /// Shown in "All invoices".
+    #[default]
+    Accepted,
+    /// Waiting in the Inbox for review (email documents from vendors in manual review).
+    Pending,
+    /// Ignored in the Inbox.
+    Ignored,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+pub struct EmailMeta {
+    pub from_name: String,
+    pub from_address: String,
+    pub to: String,
+    pub subject: String,
+    pub message_id: String,
+    #[serde(default)]
+    pub forwarded_by: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ExportRecord {
+    /// pending | in-progress | completed | failed
+    pub status: String,
+    pub timestamp: DateTime<Utc>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<crate::classification::MissingGroup>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Document {
+    pub id: String,
+    #[serde(default)]
+    pub org_id: String,
+    #[serde(rename = "type")]
+    pub doc_type: String,
+    /// YYYY-MM-DD
+    pub date: String,
+    #[serde(default)]
+    pub vendor: String,
+    #[serde(default)]
+    pub vendor_id: Option<String>,
+    /// The invoice number as the vendor wrote it.
+    #[serde(default)]
+    pub invoice_id: String,
+    #[serde(default)]
+    pub amount: Option<f64>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub note: String,
+    /// Where it came from: a plugin id, "email" "local", or "scan".
+    pub provider: String,
+    #[serde(default)]
+    pub integration_id: Option<String>,
+    #[serde(default)]
+    pub status: DocStatus,
+    pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub exported_at: Option<DateTime<Utc>>,
+    /// The PDF file name inside the data folder's `documents/`.
+    pub pdf_file: String,
+    #[serde(default)]
+    pub pdf_sha256: String,
+    #[serde(default)]
+    pub email: Option<EmailMeta>,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub exports: BTreeMap<String, ExportRecord>,
+    /// Which run collected it (for the "by session" view).
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// Tag assignments; see `crate::tags::effective` for the tags that apply.
+    #[serde(default, skip_serializing_if = "TagAssignments::is_empty")]
+    pub tags: TagAssignments,
+}
+
+/// The tag layers of one invoice. Rules fill `automatic`; people change the other fields.
+/// Overrides are kept by tag id, so a tag that moves to another group takes them along.
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct TagAssignments {
+    /// Tags from tagging rules.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub automatic: Vec<String>,
+    /// Tags chosen by a person; a grouped one replaces the automatic choice in its group.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub manual: Vec<String>,
+    /// Groups a person deliberately left empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cleared_groups: Vec<String>,
+    /// Ungrouped automatic tags a person removed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
+    /// The rule that chose each automatic tag (tag id to rule id).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub automatic_sources: BTreeMap<String, String>,
+    /// A new invoice whose tagging rules wait for its PDF text: automatic export holds it
+    /// back until the text is read and the rules have run again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_text: bool,
+    /// Last PDF text seen by an undecided rule. Revisit it when extraction changes, even
+    /// after a missing-tool or partial result has released the automatic export hold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_text: Option<String>,
+}
+
+impl TagAssignments {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// What happens when an invoice has no tag from a group.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Requirement {
+    /// A tag is not needed.
+    #[default]
+    Optional,
+    /// Exports go ahead and report the missing group.
+    Warning,
+    /// The invoice is not exported until it has a tag from the group.
+    Error,
+}
+
+/// A set of tags of which an invoice has at most one (for example cost centers).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TagGroup {
+    pub id: String,
+    pub org_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub requirement: Requirement,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A label for invoices, in a group or ungrouped.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Tag {
+    pub id: String,
+    pub org_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// One test of a tagging rule. Text tests ignore case and differences in spacing; text that
+/// is not there (no email subject, unread PDF) never contains anything.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "field", rename_all = "snake_case")]
+pub enum Condition {
+    /// The invoice belongs to this vendor.
+    Vendor { vendor_id: String },
+    /// The subject of the email the invoice came with contains the text.
+    SubjectContains { text: String },
+    /// The text read from the invoice PDF contains the text.
+    PdfContains { text: String },
+}
+
+/// Gives invoices tags when all its conditions hold. An organization's rules are ordered:
+/// an earlier rule wins a group over a later one.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TaggingRule {
+    pub id: String,
+    pub org_id: String,
+    pub name: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    pub conditions: Vec<Condition>,
+    /// Tags to assign, at most one per group.
+    pub tags: Vec<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Acceptance {
+    #[default]
+    ManualReview,
+    AutoAccepted,
+    Ignored,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Vendor {
+    pub id: String,
+    #[serde(default)]
+    pub org_id: String,
+    pub name: String,
+    /// Email domains whose invoices belong to this vendor.
+    #[serde(default)]
+    pub domains: Vec<String>,
+    #[serde(default)]
+    pub acceptance: Acceptance,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct Credentials {
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    /// TOTP secret (base32), not the 6-digit code.
+    #[serde(default)]
+    pub otp_secret: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct EmailSettings {
+    pub imap_server: String,
+    pub imap_port: u16,
+    pub username: String,
+    pub password: String,
+    #[serde(default = "default_tls")]
+    pub tls: bool,
+    #[serde(default = "default_mailboxes")]
+    pub mailboxes: Vec<String>,
+    /// Only messages since this date (YYYY-MM-DD).
+    #[serde(default)]
+    pub start_date: String,
+    /// Only messages addressed to these recipients (empty: all).
+    #[serde(default)]
+    pub recipients: Vec<String>,
+}
+fn default_tls() -> bool {
+    true
+}
+fn default_mailboxes() -> Vec<String> {
+    vec!["INBOX".into()]
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct LastRun {
+    pub at: Option<DateTime<Utc>>,
+    /// success | failed | stopped | needs_sign_in | needs_choice
+    pub status: String,
+    pub new_documents: usize,
+    pub found_documents: usize,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Integration {
+    pub id: String,
+    #[serde(default)]
+    pub org_id: String,
+    pub name: String,
+    /// "plugin" or "email"
+    pub kind: String,
+    #[serde(default)]
+    pub plugin_id: String,
+    #[serde(default)]
+    pub config: BTreeMap<String, Value>,
+    /// Choices the plugin's "getConfigOptions" steps found, by config key (empty list: none found).
+    #[serde(default)]
+    pub config_options: BTreeMap<String, Vec<ConfigOption>>,
+    /// When the choices were last loaded.
+    #[serde(default)]
+    pub config_options_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub credentials: Credentials,
+    #[serde(default)]
+    pub email: Option<EmailSettings>,
+    #[serde(default = "yes")]
+    pub in_run_all: bool,
+    /// Start every run with a fresh browser (no saved cookies or sign-in).
+    #[serde(default)]
+    pub fresh_session: bool,
+    #[serde(default)]
+    pub last_run: LastRun,
+    /// Email: message keys already looked at, so they are not read again.
+    #[serde(default)]
+    pub processed: Vec<String>,
+    pub created_at: DateTime<Utc>,
+}
+fn yes() -> bool {
+    true
+}
+
+/// One choice for a config value, found on the site by "exposeOption".
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConfigOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// A running plugin asks the person to choose a config value ("promptOptionSelection").
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OptionPrompt {
+    pub id: String,
+    pub config: String,
+    pub title: String,
+    pub options: Vec<ConfigOption>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginSource {
+    pub id: String,
+    pub name: String,
+    /// "git" or "local"; the official store is a built-in git source.
+    pub source_type: String,
+    pub location: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PluginEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub homepage: String,
+    /// The plugin definition (JSON plugin format).
+    pub definition: Value,
+    /// Declared version or fingerprint of the last installed source definition.
+    #[serde(default)]
+    pub version: String,
+    /// Latest available version (checked on plugin source).
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    /// Filesystem path or location where this plugin is stored.
+    #[serde(default)]
+    pub file_path: String,
+    /// Whether this plugin is locally modified vs. the source version.
+    #[serde(default)]
+    pub is_modified: bool,
+    pub updated_at: DateTime<Utc>,
+    /// Built-in marker or original URL for direct imports.
+    #[serde(default)]
+    pub source_url: String,
+    /// Stable store identifier.
+    #[serde(default)]
+    pub source_category: String,
+    #[serde(default)]
+    pub source_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_definition: Option<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Destination {
+    pub id: String,
+    #[serde(default)]
+    pub org_id: String,
+    /// email | sevdesk | lexware | filesystem | webhook | paperless
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub name: String,
+    pub enabled: bool,
+    /// Only export when asked.
+    #[serde(default)]
+    pub manual_only: bool,
+    /// Only documents on or after this date (YYYY-MM-DD).
+    #[serde(default)]
+    pub start_date: String,
+    /// Only these document types (empty: all but "other").
+    #[serde(default)]
+    pub document_types: Vec<String>,
+    /// Kind-specific fields (apiKey, url, headers, directoryPath, recipientEmail...).
+    #[serde(default)]
+    pub fields: BTreeMap<String, Value>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ExportPattern {
+    #[serde(default)]
+    pub sub_path_pattern: String,
+    #[serde(default)]
+    pub file_pattern: String,
+}
+impl Default for ExportPattern {
+    fn default() -> Self {
+        // Same default as Invoice Radar: "{{vendor}}/{{invoiceId}}".
+        Self {
+            sub_path_pattern: "{{vendor}}".into(),
+            file_pattern: "{{invoiceId}}".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct SmtpSettings {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub from: String,
+    /// "tls" (implicit, 465), "starttls" (587) or "none".
+    #[serde(default)]
+    pub security: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Schedule {
+    pub enabled: bool,
+    /// Run every this many hours.
+    pub every_hours: u32,
+    /// smart | ready | force
+    pub mode: String,
+}
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            every_hours: 24,
+            mode: "smart".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InstanceProfile {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Settings {
+    pub organization_name: String,
+    #[serde(default)]
+    pub vat_number: String,
+    /// Skip documents before this date (YYYY-MM-DD).
+    #[serde(default)]
+    pub skip_before: String,
+    #[serde(default)]
+    pub export_pattern: ExportPattern,
+    #[serde(default)]
+    pub schedule: Schedule,
+    #[serde(default)]
+    pub smtp: SmtpSettings,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// App icon: green (default), grey or purple; grey and purple follow the light/dark theme.
+    #[serde(default = "default_icon")]
+    pub app_icon: String,
+    /// GitHub plugin collection: owner/repo (default invoiceradar/plugins).
+    #[serde(default = "default_plugin_repo")]
+    pub plugin_repo: String,
+    /// Configured plugin sources (git repos, local folders).
+    #[serde(default)]
+    pub plugin_sources: Vec<PluginSource>,
+    /// Whether to use local web browser for desktop app UI (default true).
+    #[serde(default = "default_use_local_browser")]
+    pub use_local_browser: bool,
+    /// Remote instance URL for desktop app (empty: use local web server).
+    #[serde(default)]
+    pub remote_instance_url: String,
+    #[serde(default)]
+    pub desktop_instances: Vec<InstanceProfile>,
+    #[serde(default)]
+    pub desktop_default_instance: Option<String>,
+}
+
+fn default_plugin_repo() -> String {
+    "invoiceradar/plugins".into()
+}
+fn default_theme() -> String {
+    "system".into()
+}
+fn default_icon() -> String {
+    "green".into()
+}
+fn default_use_local_browser() -> bool {
+    true
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            organization_name: "My Company".into(),
+            vat_number: String::new(),
+            skip_before: String::new(),
+            export_pattern: ExportPattern::default(),
+            schedule: Schedule::default(),
+            smtp: SmtpSettings::default(),
+            theme: default_theme(),
+            app_icon: default_icon(),
+            plugin_repo: default_plugin_repo(),
+            plugin_sources: vec![],
+            use_local_browser: default_use_local_browser(),
+            remote_instance_url: String::new(),
+            desktop_instances: vec![],
+            desktop_default_instance: None,
+        }
+    }
+}
+
+/// An organization: its own invoices, vendors, integrations and export destinations.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Organization {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub vat_number: String,
+    /// Skip documents before this date (YYYY-MM-DD).
+    #[serde(default)]
+    pub skip_before: String,
+    #[serde(default)]
+    pub export_pattern: ExportPattern,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct State {
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub organizations: Vec<Organization>,
+    #[serde(default)]
+    pub documents: Vec<Document>,
+    #[serde(default)]
+    pub vendors: Vec<Vendor>,
+    #[serde(default)]
+    pub integrations: Vec<Integration>,
+    #[serde(default)]
+    pub plugins: Vec<PluginEntry>,
+    #[serde(default)]
+    pub destinations: Vec<Destination>,
+    #[serde(default)]
+    pub tag_groups: Vec<TagGroup>,
+    #[serde(default)]
+    pub tags: Vec<Tag>,
+    /// Tagging rules of every organization; per organization in priority order.
+    #[serde(default)]
+    pub tagging_rules: Vec<TaggingRule>,
+    #[serde(default)]
+    pub runs: Vec<RunRecord>,
+    #[serde(default)]
+    pub last_scheduled_run: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunRecord {
+    pub id: String,
+    /// The organization it ran for; empty: all of them.
+    #[serde(default)]
+    pub org_id: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub mode: String,
+    pub trigger: String,
+    pub new_documents: usize,
+    pub items: Vec<RunItem>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunItem {
+    pub integration_id: String,
+    #[serde(default)]
+    pub org_name: String,
+    pub name: String,
+    /// queued | checking | sign_in | options | choosing | collecting | done | failed | stopped | skipped
+    pub status: String,
+    #[serde(default)]
+    pub reason: String,
+    pub found: usize,
+    pub new: usize,
+    #[serde(default)]
+    pub log: Vec<String>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub finished_at: Option<DateTime<Utc>>,
+    /// Set while the plugin waits for the person to choose a config value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<OptionPrompt>,
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..16].to_string()
+}

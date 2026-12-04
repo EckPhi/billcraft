@@ -1,0 +1,267 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, develop ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  BILLCRAFT_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-26
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Run tests
+        # Reuse release dependencies and skip optimizing the BillCraft test harness.
+        run: cargo test --release --config 'profile.release.package.billcraft.opt-level=0'
+
+      - name: Test headless CLI and API
+        run: cargo test --no-default-features
+
+      - name: Test plugin browser execution
+        if: runner.os == 'Linux'
+        # GitHub's Ubuntu image includes Google Chrome. Fail if it is unavailable
+        # rather than silently skipping the browser regressions.
+        run: |
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          cargo test --no-default-features -- --ignored --test-threads=1
+
+      - name: Verify binary exists
+        run: |
+          ls -lh target/release/billcraft
+          file target/release/billcraft
+
+      - name: Package macOS app
+        if: runner.os == 'macOS'
+        env:
+          BILLCRAFT_REQUIRE_COMPOSER_ICON: '1'
+        run: |
+          lipo target/release/billcraft -verify_arch arm64
+          bash scripts/package-macos.sh target/release/billcraft dist/BillCraft-macOS-arm64.dmg
+
+      - name: Upload macOS app
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/BillCraft-macOS-arm64.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Linux binary
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: billcraft-ubuntu-latest
+          path: target/release/billcraft
+          if-no-files-found: error
+          retention-days: 7
+
+  docker:
+    name: Build and push Docker image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      # Push only for pushes to main and version tags, not for pull requests.
+      DOCKER_PUSH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to Docker Hub
+        if: env.DOCKER_PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/billcraft
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
+            type=ref,event=branch
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          push: ${{ env.DOCKER_PUSH }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: BILLCRAFT_RELEASE_TAG=${{ env.BILLCRAFT_RELEASE_TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  lint:
+    name: Lint and format check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Test web URL handling
+        run: node --test tests/web/*.test.cjs
+
+      - name: Test the upstream schema check
+        # Offline only: the daily "Upstream schema" workflow runs the live comparison.
+        run: python3 -m unittest discover -s tests/upstream_schema -p 'test_*.py'
+
+      - name: Check the reviewed upstream schema surface
+        run: python3 scripts/upstream_schema_check.py verify-lock
+
+      - name: Check formatting
+        run: cargo fmt -- --check
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
+
+      - name: Cache Clippy dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run clippy
+        run: cargo clippy --release -- -D warnings
+
+      - name: Check headless CLI and API
+        run: cargo clippy --no-default-features --all-targets -- -D warnings
+
+  coverage:
+    name: Code coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
+
+      - name: Install prebuilt Tarpaulin
+        env:
+          TARPAULIN_VERSION: "0.37.6"
+          TARPAULIN_SHA256: 8bf3b2e9ce5109fa4c7fec6c567f98572e1414397a0abfec75e0c557aa342ed6
+        run: |
+          archive="$RUNNER_TEMP/cargo-tarpaulin.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/xd009642/tarpaulin/releases/download/${TARPAULIN_VERSION}/cargo-tarpaulin-x86_64-unknown-linux-gnu.tar.gz" \
+            --output "$archive"
+          printf '%s  %s\n' "$TARPAULIN_SHA256" "$archive" | sha256sum --check
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          mkdir -p "$cargo_bin"
+          tar -xzf "$archive" -C "$cargo_bin" cargo-tarpaulin
+          cargo tarpaulin --version
+
+      - name: Generate coverage
+        run: cargo tarpaulin --out Xml --timeout 120
+
+      - name: Upload to codecov
+        uses: codecov/codecov-action@v6
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./cobertura.xml
+          fail_ci_if_error: false
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, docker, lint, coverage]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS app
+        uses: actions/download-artifact@v8
+        with:
+          name: BillCraft-macOS-arm64.dmg
+          path: release-assets
+
+      - name: Download Linux binary
+        uses: actions/download-artifact@v8
+        with:
+          name: billcraft-ubuntu-latest
+          path: linux-build
+
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          chmod +x linux-build/billcraft
+          tar -czf release-assets/BillCraft-Linux-x86_64.tar.gz -C linux-build billcraft
+          assets=(release-assets/BillCraft-macOS-arm64.dmg release-assets/BillCraft-Linux-x86_64.tar.gz)
+          for asset in "${assets[@]}"; do
+            test -s "$asset"
+          done
+
+          tag="$GITHUB_REF_NAME"
+          if existing_assets=$(gh release view "$tag" --json assets --jq '.assets[].name'); then
+            for asset in "${assets[@]}"; do
+              if ! printf '%s\n' "$existing_assets" | grep -Fxq "${asset##*/}"; then
+                gh release upload "$tag" "$asset"
+              fi
+            done
+          else
+            flags=(--verify-tag --generate-notes)
+            if [[ "${tag%%+*}" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$tag" "${flags[@]}" "${assets[@]}"
+          fi

@@ -1,0 +1,4598 @@
+//! The web interface: a small JSON API plus the single-page app in `web/`.
+use crate::api_auth::Credential;
+use crate::model::*;
+use crate::runner::App;
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, patch, post};
+use axum::{Extension, Json, Router};
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+const INDEX: &str = include_str!("../web/index.html");
+const APP_JS: &str = include_str!("../web/app.js");
+const STYLE: &str = include_str!("../web/style.css");
+const LOGO: &str = include_str!("../web/logo.svg");
+/// The app icons (256 px; full-size originals in assets/icons/original).
+pub const ICONS: &[(&str, &[u8])] = &[
+    ("green", include_bytes!("../assets/icons/green.png")),
+    ("grey-dark", include_bytes!("../assets/icons/grey-dark.png")),
+    (
+        "grey-light",
+        include_bytes!("../assets/icons/grey-light.png"),
+    ),
+    (
+        "purple-dark",
+        include_bytes!("../assets/icons/purple-dark.png"),
+    ),
+    (
+        "purple-light",
+        include_bytes!("../assets/icons/purple-light.png"),
+    ),
+];
+pub const MASK: &str = "********";
+
+pub struct Web {
+    pub app: Arc<App>,
+    sessions: Mutex<HashSet<String>>,
+    password: Option<String>,
+    upload_token: Option<String>,
+}
+
+type S = State<Arc<Web>>;
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn err(code: StatusCode, msg: impl ToString) -> (StatusCode, Json<Value>) {
+    (code, Json(json!({"error": msg.to_string()})))
+}
+fn bad(msg: impl ToString) -> (StatusCode, Json<Value>) {
+    err(StatusCode::BAD_REQUEST, msg)
+}
+fn storage_failure(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+    err(StatusCode::INTERNAL_SERVER_ERROR, error)
+}
+/// A busy collection worker is a conflict (409), so clients can retry instead of fixing input.
+fn run_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+    if error.is::<crate::runner::RunBusy>() {
+        err(StatusCode::CONFLICT, error)
+    } else {
+        bad(error)
+    }
+}
+fn ok() -> ApiResult {
+    Ok(Json(json!({"ok": true})))
+}
+
+/// The organization a request reads (header X-Org). Browser sessions fall back to the first
+/// organization when the header is missing or stale (for example, an organization deleted in
+/// another browser), so the web interface can recover on its next reload. Bearer requests never
+/// fall back, including if their organization is deleted after authentication.
+fn org_of(web: &Web, headers: &HeaderMap) -> Result<Organization, (StatusCode, Json<Value>)> {
+    org_lookup(web, headers, uses_bearer(headers))
+}
+
+/// The organization a request creates data in or starts work for. An explicit but unknown
+/// X-Org is rejected for every caller, so a stale browser never writes into another
+/// organization; a missing header still means the first organization.
+fn org_for_write(
+    web: &Web,
+    headers: &HeaderMap,
+) -> Result<Organization, (StatusCode, Json<Value>)> {
+    org_lookup(web, headers, true)
+}
+
+fn org_lookup(
+    web: &Web,
+    headers: &HeaderMap,
+    strict: bool,
+) -> Result<Organization, (StatusCode, Json<Value>)> {
+    web.app.store.read(|s| {
+        let org = match headers.get("x-org").filter(|id| !id.as_bytes().is_empty()) {
+            Some(id) => s
+                .organizations
+                .iter()
+                .find(|o| Some(o.id.as_str()) == id.to_str().ok())
+                .or_else(|| (!strict).then(|| s.organizations.first()).flatten()),
+            None => s.organizations.first(),
+        };
+        org.cloned()
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown organization"))
+    })
+}
+
+/// One of the app icons as PNG ("green", "grey-dark", ...); unknown names give the green one.
+async fn icon(Path(name): Path<String>) -> Response {
+    let name = name.trim_end_matches(".png");
+    let bytes = ICONS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or(&ICONS[0])
+        .1;
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+pub fn password_from_env() -> Option<String> {
+    if let Ok(p) = std::env::var("BC_PASSWORD") {
+        if !p.is_empty() {
+            return Some(p);
+        }
+    }
+    if let Ok(f) = std::env::var("BC_PASSWORD_FILE") {
+        if let Ok(p) = std::fs::read_to_string(f) {
+            let p = p.trim().to_string();
+            if !p.is_empty() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    router_with_credentials(
+        app,
+        password_from_env(),
+        std::env::var("BC_UPLOAD_TOKEN")
+            .ok()
+            .filter(|token| !token.trim().is_empty()),
+    )
+}
+
+fn router_with_credentials(
+    app: Arc<App>,
+    password: Option<String>,
+    upload_token: Option<String>,
+) -> Router {
+    let web = Arc::new(Web {
+        app,
+        sessions: Mutex::new(HashSet::new()),
+        password,
+        upload_token,
+    });
+    let api = Router::new()
+        .route(
+            "/api/credentials",
+            get(credentials_list).post(credentials_create),
+        )
+        .route("/api/credentials/{id}", delete(credentials_revoke))
+        .route("/api/state", get(state))
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/backup", get(download_backup))
+        .route("/api/backup/restore", post(restore_backup))
+        .route("/api/orgs", get(orgs).post(org_create))
+        .route("/api/orgs/{id}", patch(org_patch).delete(org_delete))
+        .route("/api/documents", get(documents))
+        .route("/api/invoices", get(invoice_page).post(invoice_query))
+        .route("/api/documents/upload", post(upload))
+        .route("/api/documents/delete", post(docs_delete))
+        .route("/api/documents/restore", post(docs_restore))
+        .route("/api/documents/purge", post(docs_purge))
+        .route("/api/documents/status", post(docs_status))
+        .route("/api/documents/export", post(docs_export))
+        .route(
+            "/api/documents/export-validation",
+            post(docs_export_validation),
+        )
+        .route("/api/documents/zip", get(docs_zip).post(docs_zip_post))
+        .route("/api/documents/{id}", patch(doc_patch))
+        .route("/api/documents/tags", post(docs_tags_bulk))
+        .route("/api/documents/{id}/tags", post(doc_tag_add))
+        .route("/api/documents/{id}/tags/{tag_id}", delete(doc_tag_remove))
+        .route(
+            "/api/documents/{id}/tags/{tag_id}/reset",
+            post(doc_tag_reset),
+        )
+        .route(
+            "/api/documents/{id}/tag-groups/{group_id}/reset",
+            post(doc_group_reset),
+        )
+        .route(
+            "/api/documents/{id}/tag-groups/{group_id}/clear",
+            post(doc_group_clear),
+        )
+        .route("/api/tags", get(tags_get).post(tag_create))
+        .route("/api/tags/{id}", patch(tag_patch).delete(tag_delete))
+        .route(
+            "/api/tag-groups",
+            get(tag_groups_get).post(tag_group_create),
+        )
+        .route("/api/tagging-rules", get(rules_get).post(rule_create))
+        .route("/api/tagging-rules/order", post(rules_order))
+        .route("/api/tagging-rules/reevaluate", post(rules_reevaluate))
+        .route(
+            "/api/tagging-rules/{id}",
+            patch(rule_patch).delete(rule_delete),
+        )
+        .route(
+            "/api/tag-groups/{id}",
+            patch(tag_group_patch).delete(tag_group_delete),
+        )
+        .route("/api/documents/{id}/pdf", get(doc_pdf))
+        .route("/api/documents/{id}/text", get(doc_text))
+        .route("/api/pdf-text", get(pdf_text_summary))
+        .route("/api/vendors", get(vendors).post(vendor_create))
+        .route(
+            "/api/vendors/{id}",
+            patch(vendor_patch).delete(vendor_delete),
+        )
+        .route(
+            "/api/integrations",
+            get(integrations).post(integration_create),
+        )
+        .route(
+            "/api/integrations/{id}",
+            patch(integration_patch).delete(integration_delete),
+        )
+        .route("/api/integrations/{id}/run", post(integration_run))
+        .route(
+            "/api/integrations/{id}/test-sign-in",
+            post(integration_test_sign_in),
+        )
+        .route(
+            "/api/integrations/{id}/forget-session",
+            post(integration_forget),
+        )
+        .route(
+            "/api/integrations/{id}/load-options",
+            post(integration_load_options),
+        )
+        .route("/api/integrations/{id}/choose", post(integration_choose))
+        .route("/api/email/test", post(email_test))
+        .route("/api/plugins", get(plugins).post(plugin_save))
+        .route("/api/plugins/example", get(plugin_example))
+        .route("/api/plugins/catalog", get(plugin_catalog))
+        .route("/api/plugins/import", post(plugin_import))
+        .route("/api/plugins/install", post(plugin_install))
+        .route("/api/plugins/{id}", delete(plugin_delete).put(plugin_edit))
+        .route("/api/plugins/{id}/preview", get(plugin_preview))
+        .route("/api/plugins/{id}/check", post(plugin_check))
+        .route("/api/plugins/{id}/update", post(plugin_update))
+        .route("/api/plugins/{id}/reset", post(plugin_reset))
+        .route(
+            "/api/plugin-sources",
+            get(plugin_sources).post(plugin_source_add),
+        )
+        .route("/api/plugin-sources/{id}", delete(plugin_source_delete))
+        .route(
+            "/api/destinations",
+            get(destinations).post(destination_create),
+        )
+        .route(
+            "/api/destinations/{id}",
+            patch(destination_patch).delete(destination_delete),
+        )
+        .route("/api/destinations/{id}/test", post(destination_test))
+        .route("/api/export/preview", post(export_preview))
+        .route("/api/run", get(run_get).post(run_start))
+        .route("/api/run/stop", post(run_stop))
+        .route("/api/runs", get(runs))
+        .route("/api/live/{id}/screen", get(live_screen))
+        .route("/api/live/{id}/input", post(live_input))
+        .route("/api/live/{id}/signed-in", post(live_signed_in))
+        .route("/vnc/ws", get(vnc_ws))
+        .route("/vnc/{*path}", get(vnc_file))
+        .layer(middleware::from_fn_with_state(web.clone(), require_login));
+    Router::new()
+        .route(
+            "/",
+            get(|| async { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], INDEX) }),
+        )
+        .route(
+            "/paths.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/paths.js"),
+                )
+            }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    APP_JS,
+                )
+            }),
+        )
+        .route(
+            "/style.css",
+            get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE) }),
+        )
+        .route(
+            "/logo.svg",
+            get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], LOGO) }),
+        )
+        .route("/icon/{name}", get(icon))
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/auth", get(auth_status))
+        .merge(api)
+        .layer(DefaultBodyLimit::max(100 << 20))
+        .with_state(web)
+}
+
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .find_map(|c| {
+            let c = c.trim();
+            c.strip_prefix("ir_session=").map(String::from)
+        })
+}
+
+fn logged_in(web: &Web, headers: &HeaderMap) -> bool {
+    web.password.is_none()
+        || session_cookie(headers)
+            .map(|s| web.sessions.lock().unwrap().contains(&s))
+            .unwrap_or(false)
+}
+
+/// Whether the request uses the Bearer scheme (case-insensitive, RFC 7235). Other schemes,
+/// such as Basic credentials forwarded by a reverse proxy, are left to cookie sign-in.
+fn uses_bearer(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.as_bytes().get(..7))
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"bearer "))
+}
+
+/// The Bearer token, if the request sends one that is valid header text.
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    if !uses_bearer(headers) {
+        return None;
+    }
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value[7..].trim_start())
+}
+
+fn has_upload_token(web: &Web, headers: &HeaderMap) -> bool {
+    web.upload_token.as_ref().is_some_and(|expected| {
+        bearer_token(headers)
+            .is_some_and(|token| constant_eq(expected.as_bytes(), token.as_bytes()))
+    })
+}
+
+/// The scopes that each permit a bearer request; empty when bearers may not call it.
+fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static str] {
+    use axum::http::Method;
+    let parts: Vec<_> = path.split('/').collect();
+    match (method, parts.as_slice()) {
+        // Collectors may follow their own runs; run data is sanitised and limited to one org.
+        (&Method::GET, ["", "api", "run" | "runs"]) => &["read", "collect"],
+        (
+            &Method::GET,
+            ["", "api", "documents" | "invoices" | "integrations" | "tags" | "tagging-rules"],
+        ) => &["read"],
+        (&Method::GET, ["", "api", "documents", "zip"]) => &["read"],
+        (&Method::POST, ["", "api", "documents", "zip" | "export-validation"]) => &["read"],
+        (&Method::POST, ["", "api", "invoices"]) => &["read"],
+        (&Method::GET, ["", "api", "documents", _, "pdf" | "text"]) => &["read"],
+        (&Method::POST, ["", "api", "documents", "upload"]) => &["upload"],
+        (&Method::POST, ["", "api", "run"]) => &["collect"],
+        (&Method::POST, ["", "api", "run", "stop"]) => &["collect"],
+        (&Method::POST, ["", "api", "integrations", _, "run"]) => &["collect"],
+        _ => &[],
+    }
+}
+
+async fn require_login(State(web): S, mut req: Request, next: Next) -> Response {
+    // A supplied bearer is authoritative even when a session cookie or open-server access exists.
+    if uses_bearer(req.headers()) {
+        let token = bearer_token(req.headers());
+        let Some(token) = token.filter(|t| !t.is_empty() && t.len() <= 4096) else {
+            return err(StatusCode::UNAUTHORIZED, "Invalid credential").into_response();
+        };
+        let legacy = has_upload_token(&web, req.headers());
+        let credential = if legacy {
+            None
+        } else {
+            match web.app.store.authenticate_api(token) {
+                Ok(Some(c)) => Some(c),
+                Ok(None) => {
+                    return err(StatusCode::UNAUTHORIZED, "Invalid credential").into_response()
+                }
+                Err(_) => {
+                    return err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Credential storage unavailable",
+                    )
+                    .into_response()
+                }
+            }
+        };
+        let scopes = bearer_scopes(req.method(), req.uri().path());
+        let allowed = match &credential {
+            Some(c) => scopes
+                .iter()
+                .any(|scope| c.scopes.iter().any(|s| s == scope)),
+            None => scopes == ["upload"],
+        };
+        if !allowed {
+            return err(
+                StatusCode::FORBIDDEN,
+                "Credential does not permit this operation",
+            )
+            .into_response();
+        }
+        if let Some(c) = credential {
+            if let Some(org) = req.headers().get("X-Org") {
+                if org.to_str().ok() != Some(c.org_id.as_str()) && !org.as_bytes().is_empty() {
+                    return err(
+                        StatusCode::FORBIDDEN,
+                        "Credential does not permit this organization",
+                    )
+                    .into_response();
+                }
+            }
+            let Ok(org) = c.org_id.parse() else {
+                return err(StatusCode::UNAUTHORIZED, "Invalid organization").into_response();
+            };
+            req.headers_mut().insert("X-Org", org);
+            req.extensions_mut().insert(c);
+        }
+        // Both upload formats and the legacy credential reject unknown explicit organizations.
+        if let Some(id) = req.headers().get("X-Org") {
+            if !web.app.store.read(|s| {
+                s.organizations
+                    .iter()
+                    .any(|o| Some(o.id.as_str()) == id.to_str().ok())
+            }) {
+                return err(StatusCode::NOT_FOUND, "Unknown organization").into_response();
+            }
+        }
+        return next.run(req).await;
+    }
+    if logged_in(&web, req.headers()) {
+        next.run(req).await
+    } else {
+        err(StatusCode::UNAUTHORIZED, "Please sign in").into_response()
+    }
+}
+
+fn credential_admin(
+    web: &Web,
+    headers: &HeaderMap,
+    mutation: bool,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if web.password.is_none() || !logged_in(web, headers) || uses_bearer(headers) {
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to a password-protected server to manage credentials",
+        ));
+    }
+    // Requiring a custom header blocks cross-origin form submissions; CORS is not enabled.
+    if mutation
+        && headers
+            .get("X-BillCraft-Admin")
+            .and_then(|v| v.to_str().ok())
+            != Some("1")
+    {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Missing administrator request header",
+        ));
+    }
+    Ok(())
+}
+
+async fn credentials_list(State(web): S, headers: HeaderMap) -> ApiResult {
+    credential_admin(&web, &headers, false)?;
+    web.app
+        .store
+        .api_credentials()
+        .map(|list| Json(json!(list)))
+        .map_err(|_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Credential storage unavailable",
+            )
+        })
+}
+
+#[derive(Deserialize)]
+struct CredentialBody {
+    label: String,
+    org_id: String,
+    scopes: Vec<String>,
+}
+async fn credentials_create(
+    State(web): S,
+    headers: HeaderMap,
+    Json(body): Json<CredentialBody>,
+) -> Response {
+    if let Err(e) = credential_admin(&web, &headers, true) {
+        return e.into_response();
+    }
+    match web
+        .app
+        .store
+        .create_api_credential(&body.label, &body.org_id, body.scopes)
+    {
+        Ok((_, token)) => (
+            [
+                (header::CONTENT_TYPE, "application/octet-stream"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"billcraft-token.txt\"",
+                ),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            token.expose().to_owned(),
+        )
+            .into_response(),
+        Err(_) => bad("Could not create credential; check the name, organization and scopes")
+            .into_response(),
+    }
+}
+async fn credentials_revoke(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    credential_admin(&web, &headers, true)?;
+    match web.app.store.revoke_api_credential(&id) {
+        Ok(true) => ok(),
+        Ok(false) => Err(err(StatusCode::NOT_FOUND, "Credential not found")),
+        Err(_) => Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not revoke credential",
+        )),
+    }
+}
+
+async fn auth_status(State(web): S, headers: HeaderMap) -> Json<Value> {
+    Json(json!({"required": web.password.is_some(), "signedIn": logged_in(&web, &headers)}))
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    password: String,
+}
+
+async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
+    match &web.password {
+        Some(p) if constant_eq(p.as_bytes(), b.password.as_bytes()) => {
+            let token = format!("{}{}", new_id(), new_id());
+            web.sessions.lock().unwrap().insert(token.clone());
+            (
+                [(
+                    header::SET_COOKIE,
+                    format!("ir_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000"),
+                )],
+                Json(json!({"ok": true})),
+            )
+                .into_response()
+        }
+        None => Json(json!({"ok": true})).into_response(),
+        _ => {
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "Wrong password"})),
+            )
+                .into_response()
+        }
+    }
+}
+
+fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+async fn logout(State(web): S, headers: HeaderMap) -> Response {
+    if let Some(s) = session_cookie(&headers) {
+        web.sessions.lock().unwrap().remove(&s);
+    }
+    (
+        [(
+            header::SET_COOKIE,
+            "ir_session=; Path=/; Max-Age=0".to_string(),
+        )],
+        Json(json!({"ok": true})),
+    )
+        .into_response()
+}
+
+async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
+    let app = &web.app;
+    let org = org_of(&web, &headers)?;
+    let s = app.store.read(|s| {
+        let all: Vec<&Document> = s.documents.iter().filter(|d| d.org_id == org.id).collect();
+        let live: Vec<&Document> = all.iter().copied().filter(|d| d.deleted_at.is_none()).collect();
+        json!({
+            "organization": org.name,
+            "orgId": org.id,
+            "organizations": s.organizations.iter().map(|o| json!({"id": o.id, "name": o.name})).collect::<Vec<_>>(),
+            "theme": s.settings.theme,
+            "appIcon": s.settings.app_icon,
+            "counts": {
+                "invoices": live.iter().filter(|d| d.status == DocStatus::Accepted).count(),
+                "inbox": live.iter().filter(|d| d.status == DocStatus::Pending).count(),
+                "deleted": all.len() - live.len(),
+                "integrations": s.integrations.iter().filter(|i| i.org_id == org.id).count(),
+                "plugins": s.plugins.len(),
+                "destinations": s.destinations.iter().filter(|d| d.org_id == org.id).count(),
+            },
+            "schedule": s.settings.schedule,
+            "lastScheduledRun": s.last_scheduled_run,
+        })
+    });
+    let mut s = s;
+    s["running"] = json!(app.is_running());
+    s["browserFound"] = json!(crate::cdp::find_chrome().is_some());
+    s["pdfTools"] = json!(crate::pdf_text::Tools::from_env().complete());
+    s["version"] = json!(env!("BILLCRAFT_VERSION"));
+    s["passwordProtected"] = json!(web.password.is_some());
+    s["vnc"] = json!(app.vnc.get().is_some());
+    s["docTypes"] = json!(DOC_TYPES);
+    s["destinationKinds"] = json!(crate::export::KINDS
+        .iter()
+        .map(|(k, n)| json!({"type": k, "name": n}))
+        .collect::<Vec<_>>());
+    Ok(Json(s))
+}
+
+async fn download_backup(
+    State(web): S,
+    Query(contents): Query<crate::archive::Contents>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    if !contents.settings && (!contents.documents || contents.credentials) {
+        return Err(bad(
+            "Choose documents or settings. Credentials require settings.",
+        ));
+    }
+    let store = web.app.store.clone();
+    let tmp = tokio::task::spawn_blocking(move || {
+        crate::archive::backup_file(&store, &std::env::temp_dir(), contents)
+    })
+    .await
+    .map_err(|error| storage_failure(error.into()))?
+    .map_err(storage_failure)?;
+    let len = tmp
+        .as_file()
+        .metadata()
+        .map_err(|error| storage_failure(error.into()))?
+        .len();
+    // Reopen from offset zero and remove the temporary path once the stream closes.
+    let file = tokio::fs::File::from_std(
+        tmp.reopen()
+            .map_err(|error| storage_failure(error.into()))?,
+    );
+    let stream = futures_util::stream::try_unfold((file, tmp), |(mut file, tmp)| async move {
+        use tokio::io::AsyncReadExt;
+        let mut chunk = vec![0; 64 * 1024];
+        let count = file.read(&mut chunk).await?;
+        chunk.truncate(count);
+        Ok::<_, std::io::Error>((count > 0).then_some((chunk, (file, tmp))))
+    });
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".into()),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"billcraft-backup.zip\"".into(),
+            ),
+            (header::CACHE_CONTROL, "no-store".into()),
+            (header::CONTENT_LENGTH, len.to_string()),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response())
+}
+
+async fn restore_backup(State(web): S, req: Request) -> ApiResult {
+    use futures_util::TryStreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    // A browser cannot send this content type from another origin without a CORS preflight.
+    if req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        != Some("application/zip")
+    {
+        return Err(err(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Choose a BillCraft ZIP backup",
+        ));
+    }
+    let root = web.app.store.dir.join("restores");
+    tokio::fs::create_dir_all(&root)
+        .await
+        .map_err(|error| storage_failure(error.into()))?;
+    let tmp =
+        tempfile::NamedTempFile::new_in(&root).map_err(|error| storage_failure(error.into()))?;
+    let mut upload = tokio::fs::File::from_std(
+        tmp.reopen()
+            .map_err(|error| storage_failure(error.into()))?,
+    );
+    let mut body = req.into_body().into_data_stream();
+    while let Some(chunk) = body.try_next().await.map_err(bad)? {
+        upload
+            .write_all(&chunk)
+            .await
+            .map_err(|error| storage_failure(error.into()))?;
+    }
+    upload
+        .flush()
+        .await
+        .map_err(|error| storage_failure(error.into()))?;
+    drop(upload);
+
+    let target = root.join(new_id());
+    let path = tokio::task::spawn_blocking(move || {
+        crate::archive::restore(tmp.path(), &target)?;
+        Ok::<_, anyhow::Error>(target)
+    })
+    .await
+    .map_err(|error| storage_failure(error.into()))?
+    .map_err(bad)?;
+    Ok(Json(json!({"dataDir": path})))
+}
+
+async fn get_settings(State(web): S) -> Json<Value> {
+    let mut s =
+        serde_json::to_value(web.app.store.read(|s| s.settings.clone())).unwrap_or_default();
+    if s["smtp"]["password"]
+        .as_str()
+        .map(|p| !p.is_empty())
+        .unwrap_or(false)
+    {
+        s["smtp"]["password"] = json!(MASK);
+    }
+    Json(s)
+}
+
+async fn put_settings(State(web): S, Json(mut v): Json<Value>) -> ApiResult {
+    web.app.store.update(|s| {
+        if v["smtp"]["password"] == json!(MASK) {
+            v["smtp"]["password"] = json!(s.settings.smtp.password);
+        }
+        let mut new: Settings = serde_json::from_value(v).map_err(bad)?;
+        new.plugin_sources = std::mem::take(&mut s.settings.plugin_sources);
+        new.remote_instance_url = std::mem::take(&mut s.settings.remote_instance_url);
+        new.use_local_browser = s.settings.use_local_browser;
+        new.desktop_instances = std::mem::take(&mut s.settings.desktop_instances);
+        new.desktop_default_instance = s.settings.desktop_default_instance.take();
+        s.settings = new;
+        Ok(())
+    })?;
+    ok()
+}
+
+// ---------- organizations ----------
+
+async fn orgs(State(web): S) -> Json<Value> {
+    Json(web.app.store.read(|s| {
+        json!(s
+            .organizations
+            .iter()
+            .map(|o| {
+                let mut v = serde_json::to_value(o).unwrap_or_default();
+                v["invoices"] = json!(s
+                    .documents
+                    .iter()
+                    .filter(|d| d.org_id == o.id
+                        && d.deleted_at.is_none()
+                        && d.status == DocStatus::Accepted)
+                    .count());
+                v["integrations"] =
+                    json!(s.integrations.iter().filter(|i| i.org_id == o.id).count());
+                v
+            })
+            .collect::<Vec<_>>())
+    }))
+}
+
+fn apply_org(o: &mut Organization, v: &Value) -> Result<(), String> {
+    if let Some(n) = v.get("name").and_then(|x| x.as_str()) {
+        if n.trim().is_empty() {
+            return Err("Enter organization name".into());
+        }
+        o.name = n.trim().into();
+    }
+    if let Some(x) = v.get("vat_number").and_then(|x| x.as_str()) {
+        o.vat_number = x.trim().into();
+    }
+    if let Some(x) = v.get("skip_before").and_then(|x| x.as_str()) {
+        if !x.is_empty() && chrono::NaiveDate::parse_from_str(x, "%Y-%m-%d").is_err() {
+            return Err("Dates must look like 2025-01-31".into());
+        }
+        o.skip_before = x.into();
+    }
+    if let Some(p) = v.get("export_pattern") {
+        o.export_pattern = serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+async fn org_create(State(web): S, Json(v): Json<Value>) -> ApiResult {
+    let mut o = Organization {
+        id: new_id(),
+        name: String::new(),
+        vat_number: String::new(),
+        skip_before: String::new(),
+        export_pattern: ExportPattern::default(),
+        created_at: Utc::now(),
+    };
+    if v.get("name")
+        .and_then(|x| x.as_str())
+        .map(|n| n.trim().is_empty())
+        .unwrap_or(true)
+    {
+        return Err(bad("Enter organization name"));
+    }
+    apply_org(&mut o, &v).map_err(bad)?;
+    web.app
+        .store
+        .read(|s| validate_org_pattern(s, &o.id, &o.export_pattern))
+        .map_err(bad)?;
+    let out = json!(o);
+    web.app.store.update(|s| s.organizations.push(o));
+    Ok(Json(out))
+}
+
+fn validate_org_pattern(
+    s: &crate::model::State,
+    org: &str,
+    p: &ExportPattern,
+) -> Result<(), String> {
+    let groups: Vec<_> = s
+        .tag_groups
+        .iter()
+        .filter(|g| g.org_id == org)
+        .map(|g| g.id.as_str())
+        .collect();
+    crate::template::validate_group_ids(p, &groups).map_err(|e| e.to_string())
+}
+
+async fn org_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
+    web.app
+        .store
+        .update(|s| {
+            let index = s
+                .organizations
+                .iter()
+                .position(|o| o.id == id)
+                .ok_or("Not found")?;
+            let mut org = s.organizations[index].clone();
+            apply_org(&mut org, &v)?;
+            // Only a changed pattern is checked, so unrelated edits never fail on an old one.
+            if org.export_pattern != s.organizations[index].export_pattern {
+                validate_org_pattern(s, &id, &org.export_pattern)?;
+            }
+            s.organizations[index] = org.clone();
+            Ok::<_, String>(json!(org))
+        })
+        .map(Json)
+        .map_err(bad)
+}
+
+/// Remove an organization with everything in it (not the last one).
+async fn org_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+    if web.app.is_running() {
+        return Err(bad("Wait until collecting has finished"));
+    }
+    let (files, profiles) = web
+        .app
+        .store
+        .update_documents(|s| {
+            if s.organizations.len() <= 1 || !s.organizations.iter().any(|o| o.id == id) {
+                return Err("The last organization can't be removed".to_string());
+            }
+            let files: Vec<String> = s
+                .documents
+                .iter()
+                .filter(|d| d.org_id == id)
+                .map(|d| d.pdf_file.clone())
+                .collect();
+            let profiles: Vec<String> = s
+                .integrations
+                .iter()
+                .filter(|i| i.org_id == id)
+                .map(|i| i.id.clone())
+                .collect();
+            s.organizations.retain(|o| o.id != id);
+            s.documents.retain(|d| d.org_id != id);
+            s.vendors.retain(|v| v.org_id != id);
+            s.integrations.retain(|i| i.org_id != id);
+            s.destinations.retain(|d| d.org_id != id);
+            s.tags.retain(|t| t.org_id != id);
+            s.tag_groups.retain(|g| g.org_id != id);
+            s.tagging_rules.retain(|r| r.org_id != id);
+            Ok((files, profiles))
+        })
+        .map_err(storage_failure)?
+        .map_err(bad)?;
+    for f in files {
+        let _ = std::fs::remove_file(web.app.store.pdf_path(&f));
+    }
+    for p in profiles {
+        let _ = std::fs::remove_dir_all(web.app.store.profile_dir(&p));
+    }
+    ok()
+}
+
+// ---------- documents ----------
+
+async fn documents(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    Ok(Json(web.app.store.read(|s| {
+        let catalog = crate::tags::Catalog::of(s);
+        json!(s
+            .documents
+            .iter()
+            .filter(|d| d.org_id == org.id)
+            .map(|d| {
+                let mut v = if credential.is_some() {
+                    safe_document(d)
+                } else {
+                    json!(d)
+                };
+                catalog.annotate(&mut v);
+                v
+            })
+            .collect::<Vec<_>>())
+    })))
+}
+
+async fn invoice_page(
+    State(web): S,
+    headers: HeaderMap,
+    Query(query): Query<crate::database::InvoiceQuery>,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
+    invoice_list(web, headers, query, credential).await
+}
+
+/// The same as `GET /api/invoices`, for filters too long for a URL such as many invoice ids.
+async fn invoice_query(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+    Json(query): Json<crate::database::InvoiceQuery>,
+) -> ApiResult {
+    invoice_list(web, headers, query, credential).await
+}
+
+/// One page of the organization's invoices. Tag filters are resolved on the in-memory state,
+/// where rules and manual overrides combine into the effective tags, and then narrow the
+/// database query so search, sorting and paging stay the same.
+async fn invoice_list(
+    web: Arc<Web>,
+    headers: HeaderMap,
+    mut query: crate::database::InvoiceQuery,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    let store = web.app.store.clone();
+    // Both steps walk many invoices, so they run off the async workers. The state lock is
+    // released before the database lock is taken.
+    let mut page = tokio::task::spawn_blocking(move || {
+        let filter = query.tag_filter();
+        query.restrict = store.read(|s| filter.matching(s, &org.id)).map_err(bad)?;
+        store.invoices(&org.id, &query).map_err(storage_failure)
+    })
+    .await
+    .map_err(|error| storage_failure(error.into()))??;
+    if let Some(docs) = page.get_mut("docs").and_then(Value::as_array_mut) {
+        if credential.is_some() {
+            for doc in docs.iter_mut() {
+                let typed: Document = serde_json::from_value(doc.take())
+                    .map_err(|error| storage_failure(error.into()))?;
+                *doc = safe_document(&typed);
+            }
+        }
+        web.app.store.read(|s| {
+            let catalog = crate::tags::Catalog::of(s);
+            docs.iter_mut().for_each(|d| catalog.annotate(d));
+        });
+    }
+    Ok(Json(page))
+}
+
+/// Automation receives invoice data and its tags, never exporter responses or arbitrary
+/// provider fields. Callers add `effective_tags` / `missing_groups` with `Catalog::annotate`.
+fn safe_document(doc: &Document) -> Value {
+    json!({"id": doc.id, "org_id": doc.org_id, "type": doc.doc_type, "date": doc.date,
+        "vendor": doc.vendor, "vendor_id": doc.vendor_id, "invoice_id": doc.invoice_id,
+        "amount": doc.amount, "currency": doc.currency, "note": doc.note,
+        "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
+        "deleted_at": doc.deleted_at, "exported_at": doc.exported_at, "run_id": doc.run_id,
+        "tags": doc.tags})
+}
+
+#[derive(Deserialize)]
+struct Ids {
+    ids: Vec<String>,
+}
+
+async fn docs_delete(State(web): S, Json(b): Json<Ids>) -> ApiResult {
+    web.app
+        .store
+        .update_documents(|s| {
+            for d in s.documents.iter_mut().filter(|d| b.ids.contains(&d.id)) {
+                d.deleted_at = Some(Utc::now());
+            }
+        })
+        .map_err(storage_failure)?;
+    ok()
+}
+
+async fn docs_restore(State(web): S, Json(b): Json<Ids>) -> ApiResult {
+    web.app
+        .store
+        .update_documents(|s| {
+            for d in s.documents.iter_mut().filter(|d| b.ids.contains(&d.id)) {
+                d.deleted_at = None;
+            }
+        })
+        .map_err(storage_failure)?;
+    ok()
+}
+
+async fn docs_purge(State(web): S, Json(b): Json<Ids>) -> ApiResult {
+    let files: Vec<String> = web
+        .app
+        .store
+        .update_documents(|s| {
+            let files = s
+                .documents
+                .iter()
+                .filter(|d| b.ids.contains(&d.id))
+                .map(|d| d.pdf_file.clone())
+                .collect();
+            s.documents.retain(|d| !b.ids.contains(&d.id));
+            files
+        })
+        .map_err(storage_failure)?;
+    for f in files {
+        let _ = std::fs::remove_file(web.app.store.pdf_path(&f));
+    }
+    ok()
+}
+
+#[derive(Deserialize)]
+struct StatusBody {
+    ids: Vec<String>,
+    status: DocStatus,
+}
+
+/// Accept or ignore Inbox documents.
+async fn docs_status(State(web): S, Json(b): Json<StatusBody>) -> ApiResult {
+    web.app
+        .store
+        .update_documents(|s| {
+            for d in s.documents.iter_mut().filter(|d| b.ids.contains(&d.id)) {
+                d.status = b.status.clone();
+            }
+        })
+        .map_err(storage_failure)?;
+    if b.status == DocStatus::Accepted {
+        for id in b.ids {
+            web.app.auto_export(id);
+        }
+    }
+    ok()
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct ExportBody {
+    ids: Vec<String>,
+    #[serde(default)]
+    destination_id: Option<String>,
+    #[serde(default)]
+    for_zip: bool,
+    /// Acknowledges exactly the current validation result, never bypasses blockers.
+    #[serde(default)]
+    confirmation: Option<String>,
+}
+
+struct ExportSelection {
+    report: Value,
+    docs: Vec<Document>,
+    contexts: std::collections::HashMap<String, crate::classification::ExportContext>,
+}
+
+fn export_selection(
+    web: &Web,
+    org: &str,
+    b: &ExportBody,
+) -> Result<ExportSelection, (StatusCode, Json<Value>)> {
+    use sha2::{Digest, Sha256};
+    web.app.store.read(|s| {
+        let ids: HashSet<_> = b.ids.iter().collect();
+        if ids.iter().any(|id| !s.documents.iter().any(|d| &d.id == *id && d.org_id == org)) {
+            return Err(err(StatusCode::NOT_FOUND, "Unknown invoice"));
+        }
+        let dests: Vec<_> = s.destinations.iter().filter(|d| d.org_id == org && d.enabled
+            && b.destination_id.as_ref().is_none_or(|id| &d.id == id)).collect();
+        if !b.for_zip && dests.is_empty() {
+            return Err(bad("Add and turn on an export destination first"));
+        }
+        let mut blocked = vec![];
+        let mut warnings = vec![];
+        let mut docs = vec![];
+        let mut contexts = std::collections::HashMap::new();
+        for d in s.documents.iter().filter(|d| ids.contains(&d.id)) {
+            let eligible = if b.for_zip { d.status == DocStatus::Accepted && d.deleted_at.is_none() }
+                else { dests.iter().any(|dest| crate::export::applies(d, dest, true)) };
+            if !eligible { continue; }
+            let ctx = crate::classification::ExportContext::of(s, d);
+            let c = &ctx.classification;
+            let entry = |groups: Vec<&crate::classification::MissingGroup>| json!({
+                "id": d.id, "vendor": d.vendor, "invoice_id": d.invoice_id, "date": d.date,
+                "groups": groups.iter().map(|g| &g.name).collect::<Vec<_>>(),
+                "group_ids": groups.iter().map(|g| &g.id).collect::<Vec<_>>(),
+            });
+            let errors: Vec<_> = c.missing_groups.iter().filter(|g| g.requirement == Requirement::Error).collect();
+            let warns: Vec<_> = c.missing_groups.iter().filter(|g| g.requirement == Requirement::Warning).collect();
+            if !warns.is_empty() { warnings.push(entry(warns)); }
+            if !errors.is_empty() { blocked.push(entry(errors)); }
+            else { docs.push(d.clone()); }
+            contexts.insert(d.id.clone(), ctx);
+        }
+        let eligible_ids: Vec<_> = docs.iter().map(|d| &d.id).collect();
+        let mut report = json!({"ok":true, "blocked":blocked, "warnings":warnings, "eligible_ids":eligible_ids, "queued":false});
+        // Stable across hash-map ordering; include classification and destination changes.
+        // The token only acknowledges this exact report: it is an unkeyed hash of data the
+        // client already has, not an authorization. Blocked invoices are never in `docs`.
+        let snapshots: BTreeMap<_,_> = contexts.iter().map(|(id,c)| (id, json!({"classification":c.classification,"pattern":c.org.export_pattern}))).collect();
+        let token = crate::store::hex(&Sha256::digest(serde_json::to_vec(&json!({"report":report,"snapshots":snapshots,"destinations":dests,"zip":b.for_zip})).unwrap()));
+        report["validation_required"] = json!((!blocked.is_empty() || !warnings.is_empty()) && b.confirmation.as_deref() != Some(token.as_str()));
+        report["validation_token"] = json!(token);
+        Ok(ExportSelection { report, docs, contexts })
+    })
+}
+
+async fn docs_export_validation(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+    Json(b): Json<ExportBody>,
+) -> ApiResult {
+    if credential.is_some() && !b.for_zip {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Only ZIP validation is available to read credentials",
+        ));
+    }
+    let org = org_of(&web, &headers)?;
+    Ok(Json(export_selection(&web, &org.id, &b)?.report))
+}
+
+async fn docs_export(
+    State(web): S,
+    headers: HeaderMap,
+    Json(mut b): Json<ExportBody>,
+) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    b.for_zip = false;
+    let mut selection = export_selection(&web, &org.id, &b)?;
+    if selection.report["validation_required"] != true && !selection.docs.is_empty() {
+        web.app.manual_export(
+            selection.docs.iter().map(|d| d.id.clone()).collect(),
+            b.destination_id,
+        );
+        selection.report["queued"] = json!(true);
+    }
+    Ok(Json(selection.report))
+}
+
+#[derive(Deserialize)]
+struct ZipQuery {
+    ids: String,
+    confirmation: Option<String>,
+}
+
+async fn docs_zip(State(web): S, headers: HeaderMap, Query(q): Query<ZipQuery>) -> Response {
+    let org = match org_of(&web, &headers) {
+        Ok(o) => o,
+        Err(e) => return e.into_response(),
+    };
+    invoice_zip(
+        &web,
+        &org.id,
+        ExportBody {
+            ids: q.ids.split(',').map(String::from).collect(),
+            confirmation: q.confirmation,
+            for_zip: true,
+            ..Default::default()
+        },
+    )
+}
+
+async fn docs_zip_post(
+    State(web): S,
+    headers: HeaderMap,
+    Json(mut body): Json<ExportBody>,
+) -> Response {
+    let org = match org_of(&web, &headers) {
+        Ok(o) => o,
+        Err(e) => return e.into_response(),
+    };
+    body.for_zip = true;
+    invoice_zip(&web, &org.id, body)
+}
+
+fn invoice_zip(web: &Web, org: &str, b: ExportBody) -> Response {
+    let selection = match export_selection(web, org, &b) {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
+    if selection.report["validation_required"] == true || selection.docs.is_empty() {
+        return (StatusCode::CONFLICT, Json(selection.report)).into_response();
+    }
+    // Unreadable PDFs are left out and listed in a header, as before validation existed.
+    let mut skipped: Vec<String> = vec![];
+    let result = (|| -> anyhow::Result<Vec<u8>> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            let mut used = HashSet::new();
+            for d in &selection.docs {
+                let Ok(pdf) = web.app.store.read_pdf(d) else {
+                    skipped.push(d.id.clone());
+                    continue;
+                };
+                let ctx = &selection.contexts[&d.id];
+                let mut name =
+                    crate::template::export_path(d, &ctx.org.export_pattern, &ctx.classification)?;
+                let base = name.trim_end_matches(".pdf").to_string();
+                let mut n = 0;
+                while !used.insert(name.clone()) {
+                    n += 1;
+                    name = format!("{base}-{}-{n}.pdf", d.id);
+                }
+                zip.start_file(name, opts)?;
+                zip.write_all(&pdf)?;
+            }
+            zip.finish()?;
+        }
+        Ok(buf.into_inner())
+    })();
+    if skipped.len() == selection.docs.len() {
+        return bad("None of the selected invoice PDFs could be read").into_response();
+    }
+    match result {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, "application/zip".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"invoices.zip\"".to_string(),
+                ),
+                (
+                    header::HeaderName::from_static("x-billcraft-skipped"),
+                    skipped.join(","),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(e) => bad(e).into_response(),
+    }
+}
+
+/// Whether the PDF tools are installed and how many invoices have each text status. Kept out
+/// of the polled `/api/state`: counting reads every invoice of the organization.
+async fn pdf_text_summary(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    let counts = web
+        .app
+        .store
+        .text_counts(&org.id)
+        .map_err(storage_failure)?;
+    Ok(Json(json!({
+        "tools": crate::pdf_text::Tools::from_env().complete(),
+        "counts": counts,
+    })))
+}
+
+/// The text read from an invoice's PDF for tagging rules, or `{"status": "pending"}`.
+async fn doc_text(
+    State(web): S,
+    credential: Option<Extension<Credential>>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let doc = web
+        .app
+        .store
+        .read(|s| {
+            s.documents
+                .iter()
+                .find(|d| d.id == id && credential.as_ref().is_none_or(|c| d.org_id == c.org_id))
+                .cloned()
+        })
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown invoice"))?;
+    match web.app.store.pdf_text(&doc).map_err(storage_failure)? {
+        crate::pdf_text::PdfText::Pending => Ok(Json(json!({"status": "pending"}))),
+        crate::pdf_text::PdfText::Read(read) => Ok(Json(json!(read))),
+    }
+}
+
+async fn doc_pdf(
+    State(web): S,
+    credential: Option<Extension<Credential>>,
+    Path(id): Path<String>,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let Some(doc) = web.app.store.read(|s| {
+        s.documents
+            .iter()
+            .find(|d| d.id == id && credential.as_ref().is_none_or(|c| d.org_id == c.org_id))
+            .cloned()
+    }) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match web.app.store.read_pdf(&doc) {
+        Ok(bytes) => {
+            let name = crate::export::file_name(
+                &doc,
+                &web.app
+                    .store
+                    .read(|s| crate::classification::ExportContext::of(s, &doc)),
+            )
+            .replace('"', "");
+            let disp = if q.contains_key("download") {
+                "attachment"
+            } else {
+                "inline"
+            };
+            (
+                [
+                    (header::CONTENT_TYPE, "application/pdf".to_string()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("{disp}; filename=\"{name}\""),
+                    ),
+                ],
+                Body::from(bytes),
+            )
+                .into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn doc_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
+    if let Some(d) = v.get("date").and_then(|d| d.as_str()) {
+        if chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err() {
+            return Err(bad("The date must look like 2025-01-31"));
+        }
+    }
+    if let Some(c) = v.get("currency").and_then(|d| d.as_str()) {
+        if !c.is_empty() && !(c.len() == 3 && c.chars().all(|x| x.is_ascii_uppercase())) {
+            return Err(bad(
+                "Currency code must be a valid ISO currency code (3 uppercase letters)",
+            ));
+        }
+    }
+    let vendor_name = v
+        .get("vendor")
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim().to_string());
+    let doc_org = web
+        .app
+        .store
+        .read(|s| {
+            s.documents
+                .iter()
+                .find(|d| d.id == id)
+                .map(|d| d.org_id.clone())
+        })
+        .unwrap_or_default();
+    let vendor = vendor_name
+        .filter(|n| !n.is_empty())
+        .map(|n| web.app.store.vendor_for(&doc_org, &n, None));
+    let found = web
+        .app
+        .store
+        .update_documents(|s| {
+            let Some(d) = s.documents.iter_mut().find(|d| d.id == id) else {
+                return false;
+            };
+            if let Some(x) = v.get("type").and_then(|x| x.as_str()) {
+                if DOC_TYPES.contains(&x) {
+                    d.doc_type = x.into();
+                }
+            }
+            if let Some(x) = v.get("date").and_then(|x| x.as_str()) {
+                d.date = x.into();
+            }
+            if let Some(x) = v.get("invoice_id").and_then(|x| x.as_str()) {
+                d.invoice_id = x.trim().into();
+            }
+            if let Some(x) = v.get("note").and_then(|x| x.as_str()) {
+                d.note = x.into();
+            }
+            if let Some(x) = v.get("amount") {
+                d.amount = x.as_f64().or_else(|| {
+                    x.as_str()
+                        .and_then(|t| crate::template::parse_amount(t).map(|a| a.0))
+                });
+            }
+            if let Some(x) = v.get("currency").and_then(|x| x.as_str()) {
+                d.currency = if x.is_empty() { None } else { Some(x.into()) };
+            }
+            let mut vendor_changed = false;
+            if let Some(vd) = &vendor {
+                d.vendor = vd.name.clone();
+                vendor_changed = d.vendor_id.as_deref() != Some(vd.id.as_str());
+                d.vendor_id = Some(vd.id.clone());
+            }
+            if vendor_changed {
+                let doc = d.clone();
+                let index = s.documents.iter().position(|x| x.id == doc.id).unwrap();
+                crate::rules::refresh(s, index, &|| pdf_text_for_rules(&web.app.store, &doc));
+            }
+            true
+        })
+        .map_err(storage_failure)?;
+    if found {
+        if vendor.is_some() {
+            requeue_unblocked(&web.app);
+        }
+        ok()
+    } else {
+        Err(err(StatusCode::NOT_FOUND, "Not found"))
+    }
+}
+
+// ---------- tags ----------
+
+/// An invoice's PDF text for tagging rules; a storage error counts as not read yet.
+fn pdf_text_for_rules(store: &crate::store::Store, doc: &Document) -> crate::pdf_text::PdfText {
+    store.pdf_text(doc).unwrap_or_else(|error| {
+        eprintln!("Could not read PDF text for tagging rules: {error:#}");
+        crate::pdf_text::PdfText::Pending
+    })
+}
+
+/// Send automatic exports that waited for a tag once nothing blocks them any more.
+/// Returns how many invoices were queued.
+pub fn requeue_unblocked(app: &App) -> usize {
+    let ids: Vec<String> = app.store.read(|s| {
+        let catalog = crate::tags::Catalog::of(s);
+        s.documents
+            .iter()
+            .filter(|d| {
+                d.exports.iter().any(|(dest, e)| {
+                    e.status == crate::runner::BLOCKED
+                        && s.destinations.iter().any(|x| &x.id == dest && x.enabled)
+                })
+            })
+            .filter(|d| catalog.blocking(d).is_empty() && !d.tags.awaiting_text)
+            .map(|d| d.id.clone())
+            .collect()
+    });
+    let count = ids.len();
+    for id in ids {
+        app.auto_export(id);
+    }
+    count
+}
+
+/// The organization's tag groups and tags, with how many invoices use each tag.
+async fn tags_get(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    Ok(Json(web.app.store.read(|s| {
+        let usage = crate::tags::usage(s, &org.id);
+        let tags: Vec<Value> = s
+            .tags
+            .iter()
+            .filter(|t| t.org_id == org.id)
+            .map(|t| {
+                let mut v = json!(t);
+                v["invoices"] = json!(usage.get(&t.id).copied().unwrap_or(0));
+                v
+            })
+            .collect();
+        let groups: Vec<&TagGroup> = s.tag_groups.iter().filter(|g| g.org_id == org.id).collect();
+        json!({"groups": groups, "tags": tags})
+    })))
+}
+
+/// The organization's tag groups with how many listed invoices still miss their tag. Kept out of
+/// the polled `/api/state`: counting reads every invoice of the organization.
+async fn tag_groups_get(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    Ok(Json(web.app.store.read(|s| {
+        let counts = crate::tags::missing_counts(s, &org.id);
+        let groups: Vec<Value> = s
+            .tag_groups
+            .iter()
+            .filter(|g| g.org_id == org.id)
+            .map(|g| {
+                let mut v = json!(g);
+                v["missing"] = json!(counts.get(&g.id).copied().unwrap_or(0));
+                v
+            })
+            .collect();
+        json!({ "groups": groups })
+    })))
+}
+
+#[derive(Deserialize)]
+struct GroupBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    requirement: Option<Requirement>,
+}
+
+async fn tag_group_create(
+    State(web): S,
+    headers: HeaderMap,
+    Json(b): Json<GroupBody>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    web.app
+        .store
+        .update(|s| {
+            crate::tags::create_group(
+                s,
+                &org.id,
+                b.name.as_deref().unwrap_or_default(),
+                b.requirement.unwrap_or_default(),
+            )
+        })
+        .map(|g| Json(json!(g)))
+        .map_err(bad)
+}
+
+async fn tag_group_patch(
+    State(web): S,
+    Path(id): Path<String>,
+    Json(b): Json<GroupBody>,
+) -> ApiResult {
+    web.app
+        .store
+        .update(|s| crate::tags::update_group(s, &id, b.name.as_deref(), b.requirement))
+        .map(|g| Json(json!(g)))
+        .map_err(bad)
+        .inspect(|_| {
+            requeue_unblocked(&web.app);
+        })
+}
+
+/// Remove a group; its tags become ungrouped.
+async fn tag_group_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+    web.app
+        .store
+        .update_documents(|s| crate::tags::delete_group(s, &id))
+        .map_err(storage_failure)?
+        .map_err(bad)?;
+    requeue_unblocked(&web.app);
+    ok()
+}
+
+async fn tag_create(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let name = v["name"].as_str().unwrap_or_default();
+    let group = v["group_id"].as_str().filter(|g| !g.is_empty());
+    web.app
+        .store
+        .update(|s| crate::tags::create_tag(s, &org.id, name, group))
+        .map(|t| Json(json!(t)))
+        .map_err(bad)
+}
+
+/// Rename a tag: `{"name": …}`. A tag's group is chosen when it is created and can't change,
+/// so that invoices keep the overrides people made in that group.
+async fn tag_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
+    if v.get("group_id").is_some() {
+        return Err(bad(
+            "A tag's group can't be changed. Create a tag in the other group instead.",
+        ));
+    }
+    let name = v
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("Nothing to change"))?;
+    web.app
+        .store
+        .update(|s| crate::tags::rename_tag(s, &id, name))
+        .map(|t| Json(json!(t)))
+        .map_err(bad)
+}
+
+/// Remove a tag and take it off every invoice and rule. `disabled_rules` names the rules left
+/// without tags, which are disabled.
+async fn tag_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+    let disabled = web
+        .app
+        .store
+        .update_documents(|s| crate::tags::delete_tag(s, &id))
+        .map_err(storage_failure)?
+        .map_err(bad)?;
+    web.app.store.rules_wanted.notify_one();
+    Ok(Json(json!({"ok": true, "disabled_rules": disabled})))
+}
+
+#[derive(Deserialize)]
+struct TagBody {
+    tag_id: String,
+}
+
+/// Change one invoice of the request's organization with `op` and return it annotated.
+fn change_doc_tags(
+    web: &Web,
+    headers: &HeaderMap,
+    id: &str,
+    op: impl FnOnce(&crate::tags::Catalog, &mut Document) -> Result<(), String>,
+) -> ApiResult {
+    let org = org_for_write(web, headers)?;
+    let out = web
+        .app
+        .store
+        .update_documents(|s| {
+            let catalog = crate::tags::Catalog {
+                tags: &s.tags,
+                groups: &s.tag_groups,
+            };
+            let Some(d) = s
+                .documents
+                .iter_mut()
+                .find(|d| d.id == id && d.org_id == org.id)
+            else {
+                return Err(err(StatusCode::NOT_FOUND, "Not found"));
+            };
+            op(&catalog, d).map_err(bad)?;
+            let mut v = json!(d);
+            catalog.annotate(&mut v);
+            Ok(Json(v))
+        })
+        .map_err(storage_failure)??;
+    requeue_unblocked(&web.app);
+    Ok(out)
+}
+
+/// Give an invoice a tag; a tag from a group replaces the group's current tag. The tag stays
+/// (as a manual choice) even when it was already the rules' result and they change later.
+async fn doc_tag_add(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<TagBody>,
+) -> ApiResult {
+    change_doc_tags(&web, &headers, &id, |c, d| c.assign(d, &b.tag_id))
+}
+
+async fn doc_tag_remove(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, tag)): Path<(String, String)>,
+) -> ApiResult {
+    change_doc_tags(&web, &headers, &id, |c, d| c.unassign(d, &tag))
+}
+
+/// Let the rules decide a tag again (for a grouped tag: its whole group).
+async fn doc_tag_reset(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, tag)): Path<(String, String)>,
+) -> ApiResult {
+    change_doc_tags(&web, &headers, &id, |c, d| c.reset_tag(d, &tag))
+}
+
+/// Drop a group's manual override so the current rule result shows again.
+async fn doc_group_reset(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, group)): Path<(String, String)>,
+) -> ApiResult {
+    change_doc_tags(&web, &headers, &id, |c, d| c.reset_group(d, &group))
+}
+
+/// Leave a group empty on purpose; rules don't fill it until it is reset.
+async fn doc_group_clear(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, group)): Path<(String, String)>,
+) -> ApiResult {
+    change_doc_tags(&web, &headers, &id, |c, d| c.clear_group(d, &group))
+}
+
+// ---------- tagging rules ----------
+
+/// The organization's tagging rules in priority order (first wins a group).
+async fn rules_get(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    Ok(Json(web.app.store.read(|s| {
+        json!(s
+            .tagging_rules
+            .iter()
+            .filter(|r| r.org_id == org.id)
+            .collect::<Vec<_>>())
+    })))
+}
+
+/// Changing rules only affects new invoices (and those still waiting for their PDF text);
+/// older ones change through `rules_reevaluate`.
+fn rules_changed(web: &Web) {
+    web.app.store.rules_wanted.notify_one();
+}
+
+/// Add a rule with the lowest priority:
+/// `{"name", "enabled"?, "conditions": [{"field": "vendor", "vendor_id"} |
+/// {"field": "subject_contains" | "pdf_contains", "text"}], "tags": [...]}`.
+async fn rule_create(
+    State(web): S,
+    headers: HeaderMap,
+    Json(b): Json<crate::rules::RuleInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let rule = web
+        .app
+        .store
+        .update(|s| crate::rules::create_rule(s, &org.id, b))
+        .map_err(bad)?;
+    rules_changed(&web);
+    Ok(Json(json!(rule)))
+}
+
+async fn rule_patch(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<crate::rules::RuleInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let rule = web
+        .app
+        .store
+        .update(|s| crate::rules::update_rule(s, &org.id, &id, b))
+        .map_err(|e| {
+            if e == "Not found" {
+                err(StatusCode::NOT_FOUND, e)
+            } else {
+                bad(e)
+            }
+        })?;
+    rules_changed(&web);
+    Ok(Json(json!(rule)))
+}
+
+async fn rule_delete(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    web.app
+        .store
+        .update(|s| crate::rules::delete_rule(s, &org.id, &id))
+        .map_err(|e| err(StatusCode::NOT_FOUND, e))?;
+    rules_changed(&web);
+    ok()
+}
+
+#[derive(Deserialize)]
+struct RuleOrder {
+    ids: Vec<String>,
+}
+
+/// Set the priority of the organization's rules: `{"ids": [...]}` lists every rule once.
+async fn rules_order(State(web): S, headers: HeaderMap, Json(b): Json<RuleOrder>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    web.app
+        .store
+        .update(|s| crate::rules::reorder(s, &org.id, &b.ids))
+        .map_err(bad)?;
+    rules_changed(&web);
+    ok()
+}
+
+#[derive(Deserialize)]
+struct Reevaluate {
+    #[serde(flatten)]
+    scope: crate::rules::Scope,
+    /// Only report what would change; the report's `token` names that result.
+    #[serde(default)]
+    dry_run: bool,
+    /// The token of the preview being applied.
+    #[serde(default)]
+    token: Option<String>,
+}
+
+/// Re-evaluate invoice tags: run all current enabled rules again for every invoice of the
+/// organization in scope (`since`, an inclusive invoice date, and `include_undated`), also
+/// for invoices that already have tags. The automatic layer is rebuilt; manual overrides stay.
+/// A `dry_run` previews; applying needs the preview's `token` and fails with 409 when the
+/// result would differ from that preview.
+async fn rules_reevaluate(
+    State(web): S,
+    headers: HeaderMap,
+    Json(mut b): Json<Reevaluate>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    b.scope.check().map_err(bad)?;
+    let store = &web.app.store;
+    let text = |d: &Document| pdf_text_for_rules(store, d);
+    if b.dry_run {
+        let plan = store.read(|s| crate::rules::plan_reevaluation(s, &org.id, &b.scope, &text));
+        return Ok(Json(plan.report));
+    }
+    let token = b
+        .token
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| bad("Preview the re-evaluation before applying it"))?;
+    let report = store
+        .update_documents(|s| {
+            let plan = crate::rules::plan_reevaluation(s, &org.id, &b.scope, &text);
+            if plan.token != token {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    "Invoices, tags or rules changed since the preview. Preview again before applying.",
+                ));
+            }
+            Ok(plan.apply(s))
+        })
+        .map_err(storage_failure)??;
+    requeue_unblocked(&web.app);
+    Ok(Json(report))
+}
+
+#[derive(Deserialize)]
+struct BulkTags {
+    ids: Vec<String>,
+    #[serde(flatten)]
+    change: crate::tags::BulkChange,
+    /// Only report what would change.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// Add, remove, reset or empty tags on many invoices of the organization at once. With
+/// `dry_run` nothing is saved; the report counts, per added tag, the invoices that get it, that
+/// already have it and the tags it replaces in its group.
+async fn docs_tags_bulk(State(web): S, headers: HeaderMap, Json(b): Json<BulkTags>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let report = if b.dry_run {
+        web.app
+            .store
+            .read(|s| crate::tags::plan_bulk(s, &org.id, &b.ids, &b.change))
+            .map_err(bad)?
+            .report
+    } else {
+        let report = web
+            .app
+            .store
+            .update_documents(|s| {
+                crate::tags::plan_bulk(s, &org.id, &b.ids, &b.change).map(|plan| plan.apply(s))
+            })
+            .map_err(storage_failure)?
+            .map_err(bad)?;
+        requeue_unblocked(&web.app);
+        report
+    };
+    Ok(Json(report))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum UploadMode {
+    #[default]
+    Import,
+    Scan,
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    #[serde(default)]
+    mode: UploadMode,
+    #[serde(default)]
+    auto_export: bool,
+}
+
+async fn upload(
+    State(web): S,
+    headers: HeaderMap,
+    Query(query): Query<UploadQuery>,
+    credential: Option<Extension<Credential>>,
+    mut mp: Multipart,
+) -> ApiResult {
+    // Both modes reject an explicit unknown X-Org: upload_scan itself, and org_for_write below.
+    if matches!(query.mode, UploadMode::Scan) {
+        return upload_scan(&web, &headers, credential.as_deref(), mp, query.auto_export).await;
+    }
+    if query.auto_export {
+        return Err(bad("auto_export is available in scan mode"));
+    }
+    let org = org_for_write(&web, &headers)?;
+    let mut added = 0;
+    let mut skipped = 0;
+    while let Ok(Some(field)) = mp.next_field().await {
+        let name = field.file_name().unwrap_or("document.pdf").to_string();
+        let Ok(bytes) = field.bytes().await else {
+            continue;
+        };
+        if !bytes.starts_with(b"%PDF") {
+            skipped += 1;
+            continue;
+        }
+        let doc = Document {
+            id: new_id(),
+            org_id: org.id.clone(),
+            doc_type: "invoice".into(),
+            date: Utc::now().format("%Y-%m-%d").to_string(),
+            vendor: String::new(),
+            vendor_id: None,
+            invoice_id: name
+                .trim_end_matches(".pdf")
+                .trim_end_matches(".PDF")
+                .to_string(),
+            amount: None,
+            currency: None,
+            note: String::new(),
+            provider: "local".into(),
+            integration_id: None,
+            status: DocStatus::Accepted,
+            created_at: Utc::now(),
+            deleted_at: None,
+            exported_at: None,
+            pdf_file: String::new(),
+            pdf_sha256: String::new(),
+            email: None,
+            metadata: Default::default(),
+            exports: Default::default(),
+            run_id: None,
+            tags: Default::default(),
+        };
+        if web.app.store.add_document(doc, &bytes).is_some() {
+            added += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    Ok(Json(json!({"added": added, "skipped": skipped})))
+}
+
+async fn upload_scan(
+    web: &Web,
+    headers: &HeaderMap,
+    credential: Option<&Credential>,
+    mut mp: Multipart,
+    auto_export: bool,
+) -> ApiResult {
+    use crate::store::IntakeError;
+    if auto_export
+        && !has_upload_token(web, headers)
+        // require_login already authenticated the bearer and checked its upload scope.
+        && credential.is_none_or(|c| !c.scopes.iter().any(|s| s == "upload"))
+        && !(web.password.is_some() && logged_in(web, headers))
+    {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Automatic export requires an upload token or signed-in session",
+        ));
+    }
+    let org = if let Some(header) = headers.get("x-org") {
+        let id = header.to_str().map_err(bad)?;
+        web.app
+            .store
+            .read(|state| state.organizations.iter().find(|org| org.id == id).cloned())
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown organization"))?
+    } else {
+        org_of(web, headers)?
+    };
+    let mut pdf = None;
+    let mut metadata = None;
+    while let Some(mut field) = mp.next_field().await.map_err(|e| err(e.status(), e))? {
+        match field.name() {
+            Some("file") if pdf.is_none() => {
+                let mut bytes = Vec::new();
+                while let Some(chunk) = field.chunk().await.map_err(|e| err(e.status(), e))? {
+                    if bytes.len() + chunk.len() > 20 << 20 {
+                        return Err(err(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "Scan PDFs may be up to 20 MiB",
+                        ));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                if !bytes.starts_with(b"%PDF-") {
+                    return Err(err(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Send a PDF scan"));
+                }
+                pdf = Some(bytes);
+            }
+            Some("metadata") if metadata.is_none() => {
+                let mut bytes = Vec::new();
+                while let Some(chunk) = field.chunk().await.map_err(|e| err(e.status(), e))? {
+                    if bytes.len() + chunk.len() > 16 << 10 {
+                        return Err(err(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "Scan metadata may be up to 16 KiB",
+                        ));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                metadata =
+                    Some(serde_json::from_slice::<crate::scan::Metadata>(&bytes).map_err(bad)?);
+            }
+            _ => return Err(bad("Send one file field and at most one metadata field")),
+        }
+    }
+    let pdf = pdf.ok_or_else(|| bad("Send a PDF in the file field"))?;
+    let mut metadata = metadata.unwrap_or_default();
+    metadata.validate().map_err(bad)?;
+    let accepted = auto_export && metadata.complete();
+    if !metadata.complete() {
+        if let Some(text) = crate::scan::recognize(&pdf).await {
+            metadata.fill_missing(&text);
+        }
+    }
+    let vendor = metadata
+        .vendor
+        .as_deref()
+        .map(|name| web.app.store.vendor_for(&org.id, name, None));
+    let doc = Document {
+        id: new_id(),
+        org_id: org.id,
+        doc_type: "invoice".into(),
+        date: metadata.date.unwrap_or_default(),
+        vendor: vendor.as_ref().map(|v| v.name.clone()).unwrap_or_default(),
+        vendor_id: vendor.map(|v| v.id),
+        invoice_id: metadata.invoice_id.unwrap_or_default(),
+        amount: metadata.amount,
+        currency: metadata.currency,
+        note: String::new(),
+        provider: "scan".into(),
+        integration_id: None,
+        status: if accepted {
+            DocStatus::Accepted
+        } else {
+            DocStatus::Pending
+        },
+        created_at: Utc::now(),
+        deleted_at: None,
+        exported_at: None,
+        pdf_file: String::new(),
+        pdf_sha256: String::new(),
+        email: None,
+        metadata: Default::default(),
+        exports: Default::default(),
+        run_id: None,
+        tags: Default::default(),
+    };
+    let (id, status, duplicate, export_queued, awaiting_text) =
+        match web.app.store.store_document(doc, &pdf) {
+            Ok(saved) => {
+                // A scan held back by a required tag group waits for its tag (status
+                // "blocked"); one whose tagging rules need its PDF text waits for that first.
+                let held = web
+                    .app
+                    .store
+                    .read(|s| !crate::tags::Catalog::of(s).blocking(&saved).is_empty());
+                let awaiting = saved.tags.awaiting_text;
+                if accepted {
+                    web.app.auto_export(saved.id.clone());
+                }
+                (
+                    saved.id,
+                    saved.status,
+                    false,
+                    accepted && !held && !awaiting,
+                    awaiting,
+                )
+            }
+            Err(IntakeError::Duplicate { id, status }) => (id, status, true, false, false),
+            Err(IntakeError::Storage(error)) => {
+                eprintln!("Could not store scan: {error}");
+                return Err(err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not store the scanned PDF",
+                ));
+            }
+        };
+    // Export stays opt-in: only an explicit auto_export with complete metadata is sent on.
+    let export = if !auto_export {
+        "not_requested"
+    } else if export_queued {
+        "queued"
+    } else if accepted && awaiting_text {
+        "held_for_text"
+    } else if accepted && !duplicate {
+        "held_for_tag"
+    } else {
+        "not_eligible"
+    };
+    Ok(Json(json!({
+        "added": usize::from(!duplicate), "skipped": usize::from(duplicate),
+        "id": id, "status": status, "duplicate": duplicate, "export_queued": export_queued,
+        "export": export,
+    })))
+}
+
+// ---------- vendors ----------
+
+async fn vendors(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    Ok(Json(json!(web.app.store.read(|s| s
+        .vendors
+        .iter()
+        .filter(|v| v.org_id == org.id)
+        .cloned()
+        .collect::<Vec<_>>()))))
+}
+
+#[derive(Deserialize)]
+struct NameBody {
+    name: String,
+}
+
+async fn vendor_create(State(web): S, headers: HeaderMap, Json(b): Json<NameBody>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    if b.name.trim().is_empty() {
+        return Err(bad("Enter a name"));
+    }
+    Ok(Json(json!(web
+        .app
+        .store
+        .vendor_for(&org.id, &b.name, None))))
+}
+
+async fn vendor_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
+    let acceptance: Option<Acceptance> = v
+        .get("acceptance")
+        .and_then(|a| serde_json::from_value(a.clone()).ok());
+    let accepted: Vec<String> = web
+        .app
+        .store
+        .update_documents(|s| {
+            let mut name_change = None;
+            if let Some(vd) = s.vendors.iter_mut().find(|x| x.id == id) {
+                if let Some(n) = v
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .filter(|n| !n.trim().is_empty())
+                {
+                    vd.name = n.trim().into();
+                    name_change = Some(vd.name.clone());
+                }
+                if let Some(d) = v.get("domains").and_then(|d| d.as_array()) {
+                    vd.domains = d
+                        .iter()
+                        .filter_map(|x| x.as_str().map(|s| s.trim().to_lowercase()))
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                if let Some(a) = &acceptance {
+                    vd.acceptance = a.clone();
+                }
+            }
+            let mut accepted = vec![];
+            for d in s
+                .documents
+                .iter_mut()
+                .filter(|d| d.vendor_id.as_deref() == Some(&id))
+            {
+                if let Some(n) = &name_change {
+                    d.vendor = n.clone();
+                }
+                match acceptance {
+                    Some(Acceptance::AutoAccepted) if d.status == DocStatus::Pending => {
+                        d.status = DocStatus::Accepted;
+                        accepted.push(d.id.clone());
+                    }
+                    Some(Acceptance::Ignored) if d.status == DocStatus::Pending => {
+                        d.status = DocStatus::Ignored
+                    }
+                    _ => {}
+                }
+            }
+            accepted
+        })
+        .map_err(storage_failure)?;
+    for a in accepted {
+        web.app.auto_export(a);
+    }
+    ok()
+}
+
+/// Remove a vendor. Tagging rules that test for it are disabled (`disabled_rules`).
+async fn vendor_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+    let disabled = web
+        .app
+        .store
+        .update_documents(|s| {
+            s.vendors.retain(|v| v.id != id);
+            for d in s
+                .documents
+                .iter_mut()
+                .filter(|d| d.vendor_id.as_deref() == Some(&id))
+            {
+                d.vendor_id = None;
+            }
+            crate::rules::disable_for_vendor(s, &id)
+        })
+        .map_err(storage_failure)?;
+    web.app.store.rules_wanted.notify_one();
+    Ok(Json(json!({"ok": true, "disabled_rules": disabled})))
+}
+
+// ---------- integrations ----------
+
+fn mask_integration(i: &Integration) -> Value {
+    let mut v = serde_json::to_value(i).unwrap_or_default();
+    for k in ["password", "otp_secret"] {
+        let p = &mut v["credentials"][k];
+        if p.as_str().map(|s| !s.is_empty()).unwrap_or(false) {
+            *p = json!(MASK);
+        }
+    }
+    if v["email"]["password"]
+        .as_str()
+        .map(|s| !s.is_empty())
+        .unwrap_or(false)
+    {
+        v["email"]["password"] = json!(MASK);
+    }
+    if let Some(o) = v.as_object_mut() {
+        let n = i.processed.len();
+        o.remove("processed");
+        o.insert("processedCount".into(), json!(n));
+    }
+    v
+}
+
+async fn integrations(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    let list = web.app.store.read(|s| {
+        s.integrations
+            .iter()
+            .filter(|i| i.org_id == org.id)
+            .map(|i| {
+                if credential.is_some() {
+                    json!({"id": i.id, "name": i.name, "kind": i.kind, "org_id": i.org_id})
+                } else {
+                    mask_integration(i)
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+    Ok(Json(json!(list)))
+}
+
+fn apply_integration(i: &mut Integration, v: &Value) -> Result<(), String> {
+    if let Some(n) = v.get("name").and_then(|n| n.as_str()) {
+        if n.trim().is_empty() {
+            return Err("Enter a name".into());
+        }
+        i.name = n.trim().into();
+    }
+    if let Some(b) = v.get("in_run_all").and_then(|b| b.as_bool()) {
+        i.in_run_all = b;
+    }
+    if let Some(b) = v.get("fresh_session").and_then(|b| b.as_bool()) {
+        i.fresh_session = b;
+    }
+    if let Some(c) = v.get("config").and_then(|c| c.as_object()) {
+        i.config = c.iter().map(|(k, x)| (k.clone(), x.clone())).collect();
+    }
+    if let Some(c) = v.get("credentials") {
+        if let Some(u) = c.get("username").and_then(|x| x.as_str()) {
+            i.credentials.username = u.into();
+        }
+        if let Some(p) = c.get("password").and_then(|x| x.as_str()) {
+            if p != MASK {
+                i.credentials.password = p.into();
+            }
+        }
+        if let Some(p) = c.get("otp_secret").and_then(|x| x.as_str()) {
+            if p != MASK {
+                let clean: String = p.chars().filter(|c| !c.is_whitespace()).collect();
+                if !clean.is_empty()
+                    && (clean.len() <= 8 && clean.chars().all(|c| c.is_ascii_digit()))
+                {
+                    return Err(
+                        "Enter the secret key from your password manager, not the 6-digit code"
+                            .into(),
+                    );
+                }
+                if !clean.is_empty() && crate::totp::now_code(&clean).is_none() {
+                    return Err(
+                        "That one-time code secret is not valid (it should be a long base32 key)"
+                            .into(),
+                    );
+                }
+                i.credentials.otp_secret = clean;
+            }
+        }
+    }
+    if let Some(e) = v.get("email").filter(|e| e.is_object()) {
+        let mut e = e.clone();
+        if e["password"] == json!(MASK) {
+            e["password"] = json!(i
+                .email
+                .as_ref()
+                .map(|x| x.password.clone())
+                .unwrap_or_default());
+        }
+        let mut s: EmailSettings = serde_json::from_value(e).map_err(|x| x.to_string())?;
+        s.mailboxes.retain(|m| !m.trim().is_empty());
+        if s.mailboxes.is_empty() {
+            s.mailboxes = vec!["INBOX".into()];
+        }
+        if s.imap_port == 0 {
+            s.imap_port = if s.tls { 993 } else { 143 };
+        }
+        i.email = Some(s);
+    }
+    Ok(())
+}
+
+async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let kind = v["kind"].as_str().unwrap_or("plugin").to_string();
+    let plugin_id = v["plugin_id"].as_str().unwrap_or("").to_string();
+    let plugin_name = web.app.store.read(|s| {
+        s.plugins
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .map(|p| p.name.clone())
+    });
+    if kind == "plugin" && plugin_name.is_none() {
+        return Err(bad("Choose a plugin"));
+    }
+    let mut i = Integration {
+        id: new_id(),
+        org_id: org.id.clone(),
+        name: plugin_name.unwrap_or_else(|| "Email".into()),
+        kind: kind.clone(),
+        plugin_id,
+        config: Default::default(),
+        config_options: Default::default(),
+        config_options_at: None,
+        credentials: Default::default(),
+        email: if kind == "email" {
+            Some(EmailSettings {
+                imap_port: 993,
+                tls: true,
+                mailboxes: vec!["INBOX".into()],
+                ..Default::default()
+            })
+        } else {
+            None
+        },
+        in_run_all: true,
+        fresh_session: false,
+        last_run: Default::default(),
+        processed: vec![],
+        created_at: Utc::now(),
+    };
+    apply_integration(&mut i, &v).map_err(bad)?;
+    let out = mask_integration(&i);
+    web.app.store.update(|s| {
+        if i.kind == "plugin" && !s.plugins.iter().any(|p| p.id == i.plugin_id) {
+            return Err(bad("Choose a plugin"));
+        }
+        s.integrations.push(i);
+        Ok(())
+    })?;
+    Ok(Json(out))
+}
+
+async fn integration_patch(
+    State(web): S,
+    Path(id): Path<String>,
+    Json(v): Json<Value>,
+) -> ApiResult {
+    let r = web
+        .app
+        .store
+        .update(|s| match s.integrations.iter_mut().find(|i| i.id == id) {
+            Some(i) => apply_integration(i, &v).map(|_| mask_integration(i)),
+            None => Err("Not found".into()),
+        });
+    r.map(Json).map_err(bad)
+}
+
+async fn integration_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+    web.app
+        .store
+        .update(|s| s.integrations.retain(|i| i.id != id));
+    let _ = std::fs::remove_dir_all(web.app.store.profile_dir(&id));
+    ok()
+}
+
+async fn integration_forget(State(web): S, Path(id): Path<String>) -> ApiResult {
+    if web.app.live.lock().unwrap().contains_key(&id) {
+        return Err(bad("Wait until this integration has finished running"));
+    }
+    let _ = std::fs::remove_dir_all(web.app.store.profile_dir(&id));
+    web.app.store.update(|s| {
+        if let Some(i) = s.integrations.iter_mut().find(|i| i.id == id) {
+            i.processed.clear();
+        }
+    });
+    ok()
+}
+
+async fn integration_run(
+    State(web): S,
+    credential: Option<Extension<Credential>>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    if credential.as_ref().is_some_and(|c| {
+        !web.app.store.read(|s| {
+            s.integrations
+                .iter()
+                .any(|i| i.id == id && i.org_id == c.org_id)
+        })
+    }) {
+        return Err(err(StatusCode::NOT_FOUND, "Integration not found"));
+    }
+    let org = credential.as_ref().map(|c| c.org_id.clone());
+    let run = web
+        .app
+        .start_run("force", "manual", Some(vec![id]), credential.is_none(), org)
+        .map_err(run_error)?;
+    Ok(Json(json!({"run": run})))
+}
+
+/// "Test sign-in": open the site, sign in (with the saved sign-in or by hand in the live view) and
+/// stop there, without collecting.
+async fn integration_test_sign_in(State(web): S, Path(id): Path<String>) -> ApiResult {
+    let run = web
+        .app
+        .start_run("sign-in", "manual", Some(vec![id]), true, None)
+        .map_err(run_error)?;
+    Ok(Json(json!({"run": run})))
+}
+
+/// "Load choices": sign in and run the plugin's "getConfigOptions" steps, without collecting.
+async fn integration_load_options(State(web): S, Path(id): Path<String>) -> ApiResult {
+    let problem = web.app.store.read(|s| {
+        let Some(i) = s.integrations.iter().find(|i| i.id == id) else {
+            return Some(err(StatusCode::NOT_FOUND, "Integration not found"));
+        };
+        if i.kind != "plugin" {
+            return Some(bad("Only website integrations have choices to load"));
+        }
+        let has_steps = s.plugins.iter().any(|p| {
+            p.id == i.plugin_id
+                && p.definition["getConfigOptions"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+        });
+        (!has_steps).then(|| bad("This plugin has no choices to load"))
+    });
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
+    let run = web
+        .app
+        .start_run("options", "manual", Some(vec![id]), true, None)
+        .map_err(run_error)?;
+    Ok(Json(json!({"run": run})))
+}
+
+#[derive(Deserialize)]
+struct ChooseBody {
+    prompt: String,
+    #[serde(default)]
+    value: Option<String>,
+    #[serde(default)]
+    cancel: bool,
+}
+
+/// The person answered a running plugin's question (promptOptionSelection): a value, or cancel.
+async fn integration_choose(
+    State(web): S,
+    Path(id): Path<String>,
+    Json(b): Json<ChooseBody>,
+) -> ApiResult {
+    let value = if b.cancel {
+        None
+    } else {
+        Some(b.value.ok_or_else(|| bad("Choose a value"))?)
+    };
+    web.app
+        .answer_choice(&id, &b.prompt, value)
+        .map_err(|e| err(StatusCode::CONFLICT, e))?;
+    ok()
+}
+
+async fn email_test(Json(v): Json<Value>) -> ApiResult {
+    let s: EmailSettings = serde_json::from_value(v).map_err(bad)?;
+    match crate::email::test(&s).await {
+        Ok(boxes) => Ok(Json(json!({"ok": true, "mailboxes": boxes}))),
+        Err(e) => Err(bad(format!("{e:#}"))),
+    }
+}
+
+// ---------- plugins ----------
+
+async fn plugins(State(web): S) -> Json<Value> {
+    Json(json!(web.app.store.read(|s| s
+        .plugins
+        .iter()
+        .cloned()
+        .map(|mut p| {
+            p.original_definition = None;
+            // The config fields "getConfigOptions" offers choices for, so the settings form
+            // doesn't repeat the walk.
+            let keys = crate::plugin::option_keys(&p.definition["getConfigOptions"]);
+            let mut v = json!(p);
+            v["option_keys"] = json!(keys);
+            v
+        })
+        .collect::<Vec<_>>())))
+}
+
+async fn plugin_example() -> Json<Value> {
+    Json(crate::plugin::example_plugin())
+}
+
+async fn plugin_sources(State(web): S) -> Json<Value> {
+    Json(json!(web
+        .app
+        .store
+        .read(|s| crate::plugin_store::sources(&s.settings))))
+}
+
+async fn plugin_source_add(
+    State(web): S,
+    Json(input): Json<crate::plugin_store::SourceInput>,
+) -> ApiResult {
+    let source = crate::plugin_store::add_source(&web.app.store, input).map_err(bad)?;
+    Ok(Json(json!(source)))
+}
+
+async fn plugin_source_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+    crate::plugin_store::remove_source(&web.app.store, &id).map_err(bad)?;
+    ok()
+}
+
+async fn plugin_catalog(State(web): S, Query(query): Query<CatalogQuery>) -> ApiResult {
+    let plugins = crate::plugin_store::catalog(
+        &web.app.store,
+        query.source.as_deref().unwrap_or("official"),
+    )
+    .await
+    .map_err(bad)?;
+    Ok(Json(json!({ "plugins": plugins })))
+}
+
+#[derive(Deserialize)]
+struct CatalogQuery {
+    source: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct InstallBody {
+    source: String,
+    file: String,
+}
+
+async fn plugin_install(State(web): S, Json(body): Json<InstallBody>) -> ApiResult {
+    let plugin = crate::plugin_store::install(&web.app.store, &body.source, &body.file)
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!(plugin)))
+}
+
+#[derive(Deserialize)]
+struct ImportBody {
+    url: String,
+}
+
+async fn plugin_import(State(web): S, Json(body): Json<ImportBody>) -> ApiResult {
+    let plugin = crate::plugin_store::import(&web.app.store, &body.url)
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!(plugin)))
+}
+
+#[derive(Deserialize)]
+struct PluginBody {
+    definition: Value,
+}
+
+async fn plugin_save(State(web): S, Json(body): Json<PluginBody>) -> ApiResult {
+    let plugin = crate::plugin_store::save(&web.app.store, None, body.definition).map_err(bad)?;
+    Ok(Json(json!(plugin)))
+}
+
+async fn plugin_edit(
+    State(web): S,
+    Path(id): Path<String>,
+    Json(body): Json<PluginBody>,
+) -> ApiResult {
+    let plugin =
+        crate::plugin_store::save(&web.app.store, Some(&id), body.definition).map_err(bad)?;
+    Ok(Json(json!(plugin)))
+}
+
+#[derive(Deserialize)]
+struct PluginPreviewQuery {
+    operation: String,
+}
+
+async fn plugin_preview(
+    State(web): S,
+    Path(id): Path<String>,
+    Query(query): Query<PluginPreviewQuery>,
+) -> ApiResult {
+    let update = match query.operation.as_str() {
+        "update" => true,
+        "reset" => false,
+        _ => return Err(bad("Choose update or reset")),
+    };
+    let preview = crate::plugin_store::preview(&web.app.store, &id, update)
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!(preview)))
+}
+
+#[derive(Deserialize)]
+struct ResetQuery {
+    token: Option<String>,
+}
+
+async fn plugin_reset(
+    State(web): S,
+    Path(id): Path<String>,
+    Query(query): Query<ResetQuery>,
+) -> ApiResult {
+    let plugin =
+        crate::plugin_store::reset(&web.app.store, &id, query.token.as_deref()).map_err(bad)?;
+    Ok(Json(json!(plugin)))
+}
+
+async fn plugin_check(State(web): S, Path(id): Path<String>) -> ApiResult {
+    let plugin = crate::plugin_store::check(&web.app.store, &id, None, None)
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!(plugin)))
+}
+
+#[derive(Deserialize)]
+struct UpdateBody {
+    version: String,
+    token: Option<String>,
+}
+
+async fn plugin_update(
+    State(web): S,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateBody>,
+) -> ApiResult {
+    let plugin = crate::plugin_store::check(
+        &web.app.store,
+        &id,
+        Some(&body.version),
+        body.token.as_deref(),
+    )
+    .await
+    .map_err(bad)?;
+    Ok(Json(json!(plugin)))
+}
+
+async fn plugin_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+    crate::plugin_store::delete(&web.app.store, &id).map_err(bad)?;
+    ok()
+}
+
+// ---------- destinations ----------
+
+fn mask_destination(d: &Destination) -> Value {
+    let mut v = serde_json::to_value(d).unwrap_or_default();
+    for k in ["apiKey", "apiToken"] {
+        if v["fields"][k]
+            .as_str()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+        {
+            v["fields"][k] = json!(MASK);
+        }
+    }
+    v
+}
+
+async fn destinations(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    Ok(Json(json!(web.app.store.read(|s| s
+        .destinations
+        .iter()
+        .filter(|d| d.org_id == org.id)
+        .map(mask_destination)
+        .collect::<Vec<_>>()))))
+}
+
+fn apply_destination(d: &mut Destination, v: &Value) -> Result<(), String> {
+    if let Some(n) = v.get("name").and_then(|x| x.as_str()) {
+        d.name = n.trim().into();
+    }
+    if let Some(b) = v.get("enabled").and_then(|x| x.as_bool()) {
+        d.enabled = b;
+    }
+    if let Some(b) = v.get("manual_only").and_then(|x| x.as_bool()) {
+        d.manual_only = b;
+    }
+    if let Some(s) = v.get("start_date").and_then(|x| x.as_str()) {
+        if !s.is_empty() && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_err() {
+            return Err("The start date must look like 2025-01-31".into());
+        }
+        d.start_date = s.into();
+    }
+    if let Some(t) = v.get("document_types").and_then(|x| x.as_array()) {
+        d.document_types = t
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect();
+    }
+    if let Some(f) = v.get("fields").and_then(|x| x.as_object()) {
+        for (k, x) in f {
+            if x == &json!(MASK) {
+                continue;
+            }
+            d.fields.insert(k.clone(), x.clone());
+        }
+    }
+    let field = |k: &str| {
+        d.fields
+            .get(k)
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    match d.kind.as_str() {
+        "webhook" if !field("url").starts_with("http") => {
+            return Err("Enter the webhook address (https://...)".into())
+        }
+        "paperless" if !field("url").starts_with("http") => {
+            return Err("Enter your Paperless address (https://...)".into())
+        }
+        "email" if !field("recipientEmail").contains('@') => {
+            return Err("Enter the address documents are sent to".into())
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn destination_create(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let kind = v["type"].as_str().unwrap_or("").to_string();
+    if !crate::export::KINDS.iter().any(|(k, _)| *k == kind) {
+        return Err(bad("Unknown destination type"));
+    }
+    let mut d = Destination {
+        id: new_id(),
+        org_id: org.id.clone(),
+        kind: kind.clone(),
+        name: crate::export::KINDS
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|x| x.1.to_string())
+            .unwrap_or_default(),
+        enabled: true,
+        manual_only: false,
+        start_date: String::new(),
+        document_types: vec![],
+        fields: Default::default(),
+        created_at: Utc::now(),
+    };
+    apply_destination(&mut d, &v).map_err(bad)?;
+    if d.kind == "filesystem" {
+        web.app
+            .store
+            .read(|s| validate_org_pattern(s, &org.id, &crate::export::pattern_for(&d, &org)))
+            .map_err(bad)?;
+    }
+    let out = mask_destination(&d);
+    web.app.store.update(|s| s.destinations.push(d));
+    Ok(Json(out))
+}
+
+async fn destination_patch(
+    State(web): S,
+    Path(id): Path<String>,
+    Json(v): Json<Value>,
+) -> ApiResult {
+    web.app
+        .store
+        .update(|s| {
+            let index = s
+                .destinations
+                .iter()
+                .position(|d| d.id == id)
+                .ok_or("Not found")?;
+            let mut dest = s.destinations[index].clone();
+            apply_destination(&mut dest, &v)?;
+            if dest.kind == "filesystem" {
+                let org = s
+                    .organizations
+                    .iter()
+                    .find(|o| o.id == dest.org_id)
+                    .ok_or("Unknown organization")?;
+                let pattern = crate::export::pattern_for(&dest, org);
+                // Toggling or renaming a destination must not fail on an unchanged pattern.
+                if pattern != crate::export::pattern_for(&s.destinations[index], org) {
+                    validate_org_pattern(s, &org.id, &pattern)?;
+                }
+            }
+            let out = mask_destination(&dest);
+            s.destinations[index] = dest;
+            Ok::<_, String>(out)
+        })
+        .map(Json)
+        .map_err(bad)
+}
+
+async fn destination_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+    web.app
+        .store
+        .update(|s| s.destinations.retain(|d| d.id != id));
+    ok()
+}
+
+async fn destination_test(State(web): S, Path(id): Path<String>) -> ApiResult {
+    let d = web
+        .app
+        .store
+        .read(|s| s.destinations.iter().find(|d| d.id == id).cloned())
+        .ok_or_else(|| bad("Not found"))?;
+    match crate::export::test(&d, &web.app.store).await {
+        Ok(m) => Ok(Json(json!({"ok": true, "message": m}))),
+        Err(e) => Err(bad(format!("{e:#}"))),
+    }
+}
+
+async fn export_preview(
+    State(web): S,
+    headers: HeaderMap,
+    Json(p): Json<ExportPattern>,
+) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    let sample = web.app.store.read(|s| {
+        s.documents
+            .iter()
+            .rev()
+            .find(|d| d.deleted_at.is_none() && d.org_id == org.id)
+            .cloned()
+    });
+    let sample_invoice = sample.is_some();
+    let doc = sample.unwrap_or_else(|| Document {
+        id: "a1b2c3".into(),
+        org_id: org.id.clone(),
+        doc_type: "invoice".into(),
+        date: Utc::now().format("%Y-%m-%d").to_string(),
+        vendor: "Acme Hosting".into(),
+        vendor_id: None,
+        invoice_id: "INV-2026-0042".into(),
+        amount: Some(19.99),
+        currency: Some("EUR".into()),
+        note: String::new(),
+        provider: "local".into(),
+        integration_id: None,
+        status: DocStatus::Accepted,
+        created_at: Utc::now(),
+        deleted_at: None,
+        exported_at: None,
+        pdf_file: String::new(),
+        pdf_sha256: String::new(),
+        email: None,
+        metadata: Default::default(),
+        exports: Default::default(),
+        run_id: None,
+        tags: Default::default(),
+    });
+    let path = crate::template::export_path(
+        &doc,
+        &p,
+        &web.app
+            .store
+            .read(|s| crate::classification::Classification::of(crate::tags::Catalog::of(s), &doc)),
+    )
+    .map_err(bad)?;
+    let _ = &org;
+    Ok(Json(
+        json!({"path": path, "sample_invoice": sample_invoice}),
+    ))
+}
+
+// ---------- runs ----------
+
+async fn run_get(State(web): S, credential: Option<Extension<Credential>>) -> Json<Value> {
+    if let Some(c) = credential {
+        return Json(match web.app.latest_run_for_org(&c.org_id) {
+            Some((r, running)) => json!({"run": safe_run(&r), "running": running}),
+            None => json!({"run": null, "running": false}),
+        });
+    }
+    match web.app.latest_run() {
+        Some((r, running)) => {
+            let live: Vec<String> = web.app.live.lock().unwrap().keys().cloned().collect();
+            Json(json!({"run": r, "running": running, "live": live}))
+        }
+        None => Json(json!({"run": null, "running": false, "live": []})),
+    }
+}
+
+#[derive(Deserialize)]
+struct RunBody {
+    #[serde(default = "smart")]
+    mode: String,
+    #[serde(default)]
+    only: Option<Vec<String>>,
+}
+fn smart() -> String {
+    "smart".into()
+}
+
+async fn run_start(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+    Json(b): Json<RunBody>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let mode = if ["smart", "ready", "force"].contains(&b.mode.as_str()) {
+        b.mode
+    } else {
+        "smart".into()
+    };
+    if credential.is_some()
+        && b.only.as_ref().is_some_and(|ids| {
+            !web.app.store.read(|s| {
+                ids.iter().all(|id| {
+                    s.integrations
+                        .iter()
+                        .any(|i| i.id == *id && i.org_id == org.id)
+                })
+            })
+        })
+    {
+        return Err(err(StatusCode::NOT_FOUND, "Integration not found"));
+    }
+    let interactive = credential.is_none() && mode != "ready";
+    let id = web
+        .app
+        .start_run(&mode, "manual", b.only, interactive, Some(org.id))
+        .map_err(run_error)?;
+    Ok(Json(json!({"run": id})))
+}
+
+async fn run_stop(State(web): S, credential: Option<Extension<Credential>>) -> ApiResult {
+    if let Some(c) = credential {
+        if !web.app.request_stop_for_org(&c.org_id) {
+            return Err(err(
+                StatusCode::NOT_FOUND,
+                "No collection for this organization",
+            ));
+        }
+    } else {
+        web.app.request_stop();
+    }
+    ok()
+}
+
+fn safe_run(r: &RunRecord) -> Value {
+    json!({"id": r.id, "org_id": r.org_id, "started_at": r.started_at, "finished_at": r.finished_at, "mode": r.mode, "new_documents": r.new_documents,
+        "items": r.items.iter().map(|i| json!({"integration_id": i.integration_id, "name": i.name, "status": i.status, "found": i.found, "new": i.new})).collect::<Vec<_>>()})
+}
+async fn runs(State(web): S, credential: Option<Extension<Credential>>) -> Json<Value> {
+    Json(web.app.store.read(|s| match credential {
+        Some(c) => {
+            json!(s
+                .runs
+                .iter()
+                .filter(|r| r.org_id == c.org_id)
+                .map(safe_run)
+                .collect::<Vec<_>>())
+        }
+        None => json!(s.runs),
+    }))
+}
+
+// ---------- live browser (sign in from the web interface) ----------
+
+async fn live_screen(State(web): S, Path(id): Path<String>) -> Response {
+    let b = web.app.live.lock().unwrap().get(&id).cloned();
+    let Some(b) = b else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    web.app.touch_viewer(&id);
+    match b.screenshot_jpeg().await {
+        Ok(img) => (
+            [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            img,
+        )
+            .into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct InputBody {
+    kind: String,
+    #[serde(default)]
+    x: f64,
+    #[serde(default)]
+    y: f64,
+    #[serde(default)]
+    text: String,
+}
+
+async fn live_input(State(web): S, Path(id): Path<String>, Json(b): Json<InputBody>) -> ApiResult {
+    let browser = web.app.live.lock().unwrap().get(&id).cloned();
+    let Some(browser) = browser else {
+        return Err(bad("This integration isn't running"));
+    };
+    web.app.touch_viewer(&id);
+    let r = match b.kind.as_str() {
+        "click" => browser.mouse_click(b.x, b.y).await,
+        "text" => browser.insert_text(&b.text).await,
+        "key" => browser.press_key(&b.text).await,
+        "navigate" => browser.navigate(&b.text).await,
+        "reload" => browser.reload().await,
+        "clear-cookies" => browser.clear_site_data().await,
+        "scroll" => browser
+            .call("Input.dispatchMouseEvent", json!({"type": "mouseWheel", "x": b.x, "y": b.y, "deltaX": 0, "deltaY": b.text.parse::<f64>().unwrap_or(300.0)}))
+            .await
+            .map(|_| ()),
+        _ => return Err(bad("Unknown input")),
+    };
+    r.map_err(bad)?;
+    ok()
+}
+
+/// noVNC's connection to the live browser screen (signed-in users only).
+async fn vnc_ws(State(web): S, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+    let Some(port) = web.app.vnc.get().map(|v| v.port) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    ws.protocols(["binary"])
+        .on_upgrade(move |socket| crate::vnc::bridge(socket, port))
+}
+
+/// noVNC's own web files.
+async fn vnc_file(State(web): S, Path(path): Path<String>) -> Response {
+    let Some(v) = web.app.vnc.get() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match crate::vnc::read_web_file(v, &path) {
+        Some((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn live_signed_in(State(web): S, Path(id): Path<String>) -> ApiResult {
+    web.app.hint_signed_in(&id);
+    ok()
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn backup_routes_require_login_and_restore_to_separate_storage() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, Some("test-password".into()), None);
+        let backup_url = "/api/backup?documents=true&settings=true&credentials=false";
+
+        let unauthorized = router
+            .clone()
+            .oneshot(Request::builder().uri(backup_url).body(Body::empty())?)
+            .await?;
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let login = router
+            .clone()
+            .oneshot(
+                Request::post("/api/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"password":"test-password"}"#))?,
+            )
+            .await?;
+        let cookie = login.headers()[header::SET_COOKIE]
+            .to_str()?
+            .split(';')
+            .next()
+            .unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(backup_url)
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let zip = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        assert!(zip.starts_with(b"PK"));
+
+        let upload = |body| {
+            Request::post("/api/backup/restore")
+                .header(header::CONTENT_TYPE, "application/zip")
+                .header(header::COOKIE, cookie)
+                .body(body)
+        };
+        let invalid = router
+            .clone()
+            .oneshot(upload(Body::from("invalid zip"))?)
+            .await?;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            std::fs::read_dir(directory.path().join("restores"))?.count(),
+            0
+        );
+
+        let response = router.oneshot(upload(Body::from(zip))?).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let result: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 4096).await?)?;
+        let path = std::path::Path::new(result["dataDir"].as_str().unwrap());
+        assert!(path.starts_with(directory.path().join("restores")));
+        assert_eq!(
+            crate::store::Store::open(path)?.org("").id,
+            store.org("").id
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod config_option_tests {
+    use super::*;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    async fn call(router: &Router, path: &str, body: Value) -> anyhow::Result<(StatusCode, Value)> {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    }
+
+    #[tokio::test]
+    async fn load_options_needs_a_plugin_with_get_config_options() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _) = App::new(store, true);
+        let router = router_with_credentials(app.clone(), None, None);
+        let mut def = crate::plugin::example_plugin();
+        def["id"] = json!("plain");
+        assert_eq!(
+            call(&router, "/api/plugins", json!({"definition": def}))
+                .await?
+                .0,
+            StatusCode::OK
+        );
+        def["id"] = json!("teams");
+        def["configSchema"] = json!({"teamId": {"type": "string"}});
+        def["getConfigOptions"] =
+            json!([{"action": "exposeOption", "config": "teamId", "option": "t1"}]);
+        assert_eq!(
+            call(&router, "/api/plugins", json!({"definition": def}))
+                .await?
+                .0,
+            StatusCode::OK
+        );
+
+        let response = router
+            .clone()
+            .oneshot(Request::get("/api/plugins").body(Body::empty())?)
+            .await?;
+        let list: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await?)?;
+        let keys = |id: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == id)
+                .unwrap()["option_keys"]
+                .clone()
+        };
+        assert_eq!(keys("teams"), json!(["teamId"]));
+        assert_eq!(keys("plain"), json!([]));
+
+        let create = |body: Value| call(&router, "/api/integrations", body);
+        let plain = create(json!({"kind": "plugin", "plugin_id": "plain"}))
+            .await?
+            .1["id"]
+            .clone();
+        let email = create(json!({"kind": "email"})).await?.1["id"].clone();
+        let teams = create(json!({"kind": "plugin", "plugin_id": "teams"}))
+            .await?
+            .1["id"]
+            .clone();
+        let load = |id: &Value| format!("/api/integrations/{}/load-options", id.as_str().unwrap());
+        assert_eq!(
+            call(&router, "/api/integrations/missing/load-options", json!({}))
+                .await?
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        let (status, body) = call(&router, &load(&plain), json!({})).await?;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (
+                StatusCode::BAD_REQUEST,
+                Some("This plugin has no choices to load")
+            )
+        );
+        let (status, body) = call(&router, &load(&email), json!({})).await?;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (
+                StatusCode::BAD_REQUEST,
+                Some("Only website integrations have choices to load")
+            )
+        );
+        let (status, body) = call(&router, &load(&teams), json!({})).await?;
+        assert_eq!(status, StatusCode::OK);
+        let run = app.current.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            (run.id.as_str(), run.mode.as_str()),
+            (body["run"].as_str().unwrap(), "options")
+        );
+        app.request_stop();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn choose_answers_only_the_waiting_question() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _) = App::new(store, true);
+        let router = router_with_credentials(app.clone(), None, None);
+        let path = "/api/integrations/i1/choose";
+        assert_eq!(
+            call(&router, path, json!({"prompt": "p1", "value": "a"}))
+                .await?
+                .0,
+            StatusCode::CONFLICT
+        );
+        *app.current.lock().unwrap() = Some(serde_json::from_value(json!({
+            "id": "run", "started_at": "2026-12-03T00:00:00Z", "finished_at": null,
+            "mode": "options", "trigger": "manual", "new_documents": 0,
+            "items": [{"integration_id": "i1", "name": "Portal", "status": "options",
+                       "found": 0, "new": 0}]
+        }))?);
+        let prompt = OptionPrompt {
+            id: "p1".into(),
+            config: "teamId".into(),
+            title: "Team".into(),
+            options: vec![ConfigOption {
+                value: "a".into(),
+                label: "A".into(),
+            }],
+        };
+        let rx = app.ask_choice("i1", prompt.clone());
+        assert_eq!(
+            call(&router, path, json!({"prompt": "p1"})).await?.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(&router, path, json!({"prompt": "p1", "value": "zzz"}))
+                .await?
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            call(&router, path, json!({"prompt": "old", "value": "a"}))
+                .await?
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            call(&router, path, json!({"prompt": "p1", "value": "a"}))
+                .await?
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(rx.await?, Some("a".to_string()));
+        app.end_choice("i1");
+
+        let rx = app.ask_choice("i1", prompt);
+        assert_eq!(
+            call(&router, path, json!({"prompt": "p1", "cancel": true}))
+                .await?
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(rx.await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bearer_tokens_cannot_load_or_choose() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let org = store.org("").id;
+        let scopes = ["read", "upload", "collect"].map(String::from).to_vec();
+        let (_, secret) = store.create_api_credential("all", &org, scopes)?;
+        let (app, _) = App::new(store, true);
+        let router = router_with_credentials(app, None, Some("legacy-upload".into()));
+        for token in [secret.expose(), "legacy-upload"] {
+            for path in [
+                "/api/integrations/i1/load-options",
+                "/api/integrations/i1/choose",
+            ] {
+                let response = router
+                    .clone()
+                    .oneshot(
+                        Request::post(path)
+                            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(r#"{"prompt":"p1","cancel":true}"#))?,
+                    )
+                    .await?;
+                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    async fn call(
+        router: &Router,
+        method: &str,
+        uri: &str,
+        org: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("x-org", org)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn pdf_text_summary_is_separate_from_the_polled_state() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        let doc: Document = serde_json::from_value(json!({
+            "id": "inv", "org_id": org, "type": "invoice", "date": "2026-12-01",
+            "provider": "local", "pdf_file": "", "created_at": "2026-12-01T00:00:00Z"
+        }))?;
+        store.store_document(doc, b"%PDF").ok().unwrap();
+
+        let (status, summary) = call(&router, "GET", "/api/pdf-text", &org, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(summary["counts"], json!({"pending": 1}));
+        assert!(summary["tools"].is_boolean());
+
+        // The polled state neither counts nor depends on the text table.
+        store
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE document_text")?;
+        let (status, state) = call(&router, "GET", "/api/state", &org, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(state.get("pdfText").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scan_vendor_rules_apply_at_intake_and_on_reevaluation() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let org = store.org("").id;
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, Some("scanner".into()));
+        let (_, other) = call(&router, "POST", "/api/orgs", "", json!({"name": "Other"})).await;
+        store.vendor_for(other["id"].as_str().unwrap(), "Acme", None);
+        let vendor = store.vendor_for(&org, "Acme", None);
+        let first = store.update(|s| crate::tags::create_tag(s, &org, "First", None).unwrap());
+        let second = store.update(|s| crate::tags::create_tag(s, &org, "Second", None).unwrap());
+        let (status, rule) = call(
+            &router,
+            "POST",
+            "/api/tagging-rules",
+            &org,
+            json!({
+                "name": "Acme", "tags": [first.id],
+                "conditions": [{"field": "vendor", "vendor_id": vendor.id}],
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let multipart = concat!(
+            "--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"scan.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.7\nminimal\r\n",
+            "--boundary\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n{\"vendor\":\"acme\",\"invoice_id\":\"I-1\",\"date\":\"2026-12-01\",\"amount\":12,\"currency\":\"EUR\"}\r\n--boundary--\r\n"
+        );
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/api/documents/upload?mode=scan&auto_export=true")
+                    .header(header::AUTHORIZATION, "Bearer scanner")
+                    .header("x-org", &org)
+                    .header(
+                        header::CONTENT_TYPE,
+                        "multipart/form-data; boundary=boundary",
+                    )
+                    .body(Body::from(multipart))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, docs) = call(&router, "GET", "/api/documents", &org, Value::Null).await;
+        assert_eq!(docs[0]["vendor_id"], vendor.id);
+        assert_eq!(docs[0]["effective_tags"], json!([first.id]));
+
+        // Editing the rule leaves the scan alone until explicit re-evaluation.
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            &format!("/api/tagging-rules/{}", rule["id"].as_str().unwrap()),
+            &org,
+            json!({"tags": [second.id]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, preview) = call(
+            &router,
+            "POST",
+            "/api/tagging-rules/reevaluate",
+            &org,
+            json!({"dry_run": true}),
+        )
+        .await;
+        assert_eq!(preview["affected"], 1);
+        let (status, _) = call(
+            &router,
+            "POST",
+            "/api/tagging-rules/reevaluate",
+            &org,
+            json!({"token": preview["token"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, docs) = call(&router, "GET", "/api/documents", &org, Value::Null).await;
+        assert_eq!(docs[0]["effective_tags"], json!([second.id]));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vendor_change_requeues_export_unblocked_by_a_rule() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let org = store.org("").id;
+        store.update(|s| {
+            let group =
+                crate::tags::create_group(s, &org, "Cost center", Requirement::Error).unwrap();
+            let tag = crate::tags::create_tag(s, &org, "Hosting", Some(&group.id)).unwrap();
+            s.destinations.push(
+                serde_json::from_value(json!({
+                    "id": "folder", "org_id": org, "type": "filesystem", "enabled": true,
+                    "fields": {"directoryPath": directory.path().join("out")},
+                    "created_at": "2026-12-01T00:00:00Z"
+                }))
+                .unwrap(),
+            );
+            tag
+        });
+        let vendor = store.vendor_for(&org, "Acme", None);
+        store.update(|s| {
+            crate::rules::create_rule(
+                s,
+                &org,
+                serde_json::from_value(json!({
+                    "name": "Acme", "tags": [s.tags[0].id],
+                    "conditions": [{"field": "vendor", "vendor_id": vendor.id}]
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+        });
+        let doc = serde_json::from_value(json!({
+            "id": "inv", "org_id": org, "type": "invoice", "date": "2026-12-01",
+            "provider": "local", "pdf_file": "", "created_at": "2026-12-01T00:00:00Z"
+        }))?;
+        store.store_document(doc, b"%PDF").ok().unwrap();
+        store.update_documents(|s| {
+            s.documents[0].exports.insert("folder".into(), serde_json::from_value(json!({
+                "status": "blocked", "error": "Missing tag: Cost center", "timestamp": "2026-12-01T00:00:00Z"
+            })).unwrap());
+        })?;
+        let (app, mut rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            "/api/documents/inv",
+            &org,
+            json!({"vendor": "Acme"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(matches!(rx.try_recv(), Ok(crate::runner::ExportJob::Auto(id)) if id == "inv"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tagging_rules_are_scoped_and_reevaluated_explicitly() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        let (_, other) = call(&router, "POST", "/api/orgs", "", json!({"name": "Other"})).await;
+        let other = other["id"].as_str().unwrap().to_string();
+        let (_, acme) = call(
+            &router,
+            "POST",
+            "/api/vendors",
+            &org,
+            json!({"name": "Acme"}),
+        )
+        .await;
+        let acme = acme["id"].as_str().unwrap().to_string();
+        let (_, beta) = call(
+            &router,
+            "POST",
+            "/api/vendors",
+            &org,
+            json!({"name": "Beta"}),
+        )
+        .await;
+        let beta = beta["id"].as_str().unwrap().to_string();
+        let (_, hosting) = call(
+            &router,
+            "POST",
+            "/api/tags",
+            &org,
+            json!({"name": "Hosting"}),
+        )
+        .await;
+        let hosting = hosting["id"].as_str().unwrap().to_string();
+        let add = |id: &str, vendor: &str, subject: &str| {
+            let doc: Document = serde_json::from_value(json!({
+                "id": id, "org_id": org, "type": "invoice", "date": "2026-12-01",
+                "vendor": "Acme", "vendor_id": vendor, "provider": "email", "pdf_file": "",
+                "email": {"from_name": "", "from_address": "", "to": "", "subject": subject,
+                          "message_id": id},
+                "created_at": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap();
+            store.store_document(doc, id.as_bytes()).ok().unwrap()
+        };
+        // Collected before the rule existed.
+        add("old", &acme, "Your hosting invoice");
+
+        let rule = json!({
+            "name": "Acme hosting", "tags": [hosting],
+            "conditions": [{"field": "vendor", "vendor_id": acme},
+                           {"field": "subject_contains", "text": "HOSTING"}],
+        });
+        // Vendors and tags must belong to the rule's organization.
+        let (status, _) = call(&router, "POST", "/api/tagging-rules", &other, rule.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, created) = call(&router, "POST", "/api/tagging-rules", &org, rule).await;
+        assert_eq!(status, StatusCode::OK);
+        let id = created["id"].as_str().unwrap().to_string();
+        let (_, listed) = call(&router, "GET", "/api/tagging-rules", &other, Value::Null).await;
+        assert_eq!(listed, json!([]));
+        let uri = format!("/api/tagging-rules/{id}");
+        let (status, _) = call(&router, "PATCH", &uri, &other, json!({"enabled": false})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&router, "DELETE", &uri, &other, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // New invoices get the rule's tags; the older one keeps its tags until re-evaluated.
+        let new = add("new", &acme, "Hosting for December");
+        assert_eq!(new.tags.automatic, vec![hosting.clone()]);
+        assert_eq!(new.tags.automatic_sources[&hosting], id);
+        let unchanged = add("beta", &beta, "Hosting");
+        assert!(unchanged.tags.is_empty());
+        assert!(store.read(|s| s.documents[0].tags.is_empty()));
+
+        let reevaluate = "/api/tagging-rules/reevaluate";
+        let (status, preview) =
+            call(&router, "POST", reevaluate, &org, json!({"dry_run": true})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(preview["invoices"], 3);
+        assert_eq!(preview["affected"], 1);
+        assert_eq!(preview["listed"][0]["id"], "old");
+        assert!(store.read(|s| s.documents[0].tags.is_empty()));
+        let (status, _) = call(&router, "POST", reevaluate, &org, json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "applying needs a preview");
+
+        // Changing an invoice's vendor runs the rules for it. The preview's result is the
+        // same, so it can still be applied.
+        let stale = preview["token"].clone();
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            "/api/documents/new",
+            &org,
+            json!({"vendor": "Beta"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(store.read(|s| s.documents[1].tags.automatic.is_empty()));
+        let (_, same) = call(&router, "POST", reevaluate, &org, json!({"dry_run": true})).await;
+        assert_eq!(same["token"], stale);
+        // A new rule changes the result: the old preview can't be applied.
+        let beta_rule = json!({
+            "name": "Beta", "tags": [hosting],
+            "conditions": [{"field": "vendor", "vendor_id": beta}],
+        });
+        let (status, _) = call(&router, "POST", "/api/tagging-rules", &org, beta_rule).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(&router, "POST", reevaluate, &org, json!({"token": stale})).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(store.read(|s| s.documents[0].tags.is_empty()));
+        let (_, preview) = call(&router, "POST", reevaluate, &org, json!({"dry_run": true})).await;
+        let (status, applied) = call(
+            &router,
+            "POST",
+            reevaluate,
+            &org,
+            json!({"token": preview["token"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(applied["applied"], true);
+        assert_eq!(applied["affected"], 3);
+        store.read(|s| {
+            for d in &s.documents {
+                assert_eq!(d.tags.automatic, vec![hosting.clone()], "{}", d.id);
+            }
+        });
+        // Running again changes nothing.
+        let (_, again) = call(&router, "POST", reevaluate, &org, json!({"dry_run": true})).await;
+        assert_eq!(again["changed"], 0);
+        // A scope with a later start date leaves older invoices out.
+        let (_, later) = call(
+            &router,
+            "POST",
+            reevaluate,
+            &org,
+            json!({"dry_run": true, "since": "2027-01-01", "include_undated": false}),
+        )
+        .await;
+        assert_eq!(later["invoices"], 0);
+
+        // Deleting the vendor disables the rule instead of widening it.
+        let (status, deleted) = call(
+            &router,
+            "DELETE",
+            &format!("/api/vendors/{acme}"),
+            &org,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(deleted["disabled_rules"], json!(["Acme hosting"]));
+        let (_, listed) = call(&router, "GET", "/api/tagging-rules", &org, Value::Null).await;
+        assert_eq!(listed[0]["enabled"], false);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn organization_creation_rejects_foreign_or_missing_pattern_groups() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(dir.path())?);
+        let org = store.org("").id;
+        let group = store.update(|s| {
+            crate::tags::create_group(s, &org, "Foreign", Requirement::Optional)
+                .unwrap()
+                .id
+        });
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        for id in [group.as_str(), "nonexistent"] {
+            let (status, _) = call(&router, "POST", "/api/orgs", &org, json!({
+                "name":"New organization", "export_pattern":{"sub_path_pattern":format!("{{{{groups.{id}}}}}"),"file_pattern":"{{invoiceId}}"}
+            })).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(store.read(|s| s.organizations.len()), 1);
+        }
+        let (status, _) = call(
+            &router,
+            "POST",
+            "/api/orgs",
+            &org,
+            json!({"name":"New organization"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn export_patterns_reject_foreign_groups_on_save_and_preview() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(dir.path())?);
+        let org = store.org("").id;
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let pattern =
+            json!({"sub_path_pattern":"{{groups.foreign}}", "file_pattern":"{{invoiceId}}"});
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            &format!("/api/orgs/{org}"),
+            &org,
+            json!({"export_pattern":pattern}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            store.org(&org).export_pattern.sub_path_pattern,
+            "{{vendor}}"
+        );
+        let (status, _) = call(&router, "POST", "/api/export/preview", &org, pattern).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call(&router, "POST", "/api/destinations", &org, json!({"type":"filesystem", "fields":{"patternMode":"custom", "subPathPattern":"{{groups.foreign}}"}})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(store.read(|s| s.destinations.is_empty()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn zip_leaves_out_unreadable_pdfs_and_reports_them() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(dir.path())?);
+        let org = store.org("").id;
+        for id in ["kept", "lost"] {
+            let doc: Document = serde_json::from_value(json!({
+                "id":id, "org_id":org, "type":"invoice", "date":"2026-12-01", "status":"accepted",
+                "vendor":"Acme", "invoice_id":id, "provider":"local", "pdf_file":"", "created_at":"2026-12-01T00:00:00Z"
+            }))?;
+            store
+                .store_document(doc, format!("%PDF-1.7\n{id}").as_bytes())
+                .ok()
+                .unwrap();
+        }
+        store.update_documents(|s| {
+            for d in &mut s.documents {
+                d.status = DocStatus::Accepted;
+            }
+            s.documents[1].pdf_file = "missing.pdf".into();
+        })?;
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let zip_request = |ids: Value| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/documents/zip")
+                .header("x-org", org.as_str())
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "ids": ids }).to_string()))
+                .unwrap()
+        };
+        let response = router
+            .clone()
+            .oneshot(zip_request(json!(["kept", "lost"])))
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-billcraft-skipped"], "lost");
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))?;
+        assert_eq!(zip.len(), 1);
+        assert!(zip.by_index(0)?.name().ends_with("kept.pdf"));
+        let response = router.clone().oneshot(zip_request(json!(["lost"]))).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn referenced_groups_cannot_be_deleted_and_stale_patterns_do_not_lock_settings(
+    ) -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(dir.path())?);
+        let org = store.org("").id;
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let (_, g) = call(
+            &router,
+            "POST",
+            "/api/tag-groups",
+            &org,
+            json!({"name":"Cost center"}),
+        )
+        .await;
+        let gid = g["id"].as_str().unwrap().to_string();
+        let pattern = json!({"sub_path_pattern": format!("{{{{groups.{gid}}}}}"), "file_pattern":"{{invoiceId}}"});
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            &format!("/api/orgs/{org}"),
+            &org,
+            json!({"export_pattern":pattern}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, r) = call(
+            &router,
+            "DELETE",
+            &format!("/api/tag-groups/{gid}"),
+            &org,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap()
+                .contains("organization export pattern"),
+            "{r}"
+        );
+        assert!(store.read(|s| s.tag_groups.iter().any(|g| g.id == gid)));
+        // A folder destination with its own pattern is named in the refusal too.
+        store.update(|s| {
+            s.organizations[0].export_pattern.sub_path_pattern = "{{vendor}}".into();
+            s.destinations.push(serde_json::from_value(json!({
+                "id":"folder", "org_id":org, "type":"filesystem", "name":"Archive", "enabled":true,
+                "fields":{"patternMode":"custom","subPathPattern":format!("{{{{groups.{gid}}}}}")},
+                "created_at":"2026-12-01T00:00:00Z"
+            })).unwrap());
+        });
+        let (status, r) = call(
+            &router,
+            "DELETE",
+            &format!("/api/tag-groups/{gid}"),
+            &org,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(r["error"].as_str().unwrap().contains("Archive"), "{r}");
+        // Patterns made stale some other way (an old backup, a hand edit) don't block unrelated edits.
+        store.update(|s| {
+            s.organizations[0].export_pattern.sub_path_pattern = "{{groups.gone}}".into();
+            s.destinations[0]
+                .fields
+                .insert("subPathPattern".into(), json!("{{groups.gone}}"));
+        });
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            &format!("/api/orgs/{org}"),
+            &org,
+            json!({"name":"Renamed"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            "/api/destinations/folder",
+            &org,
+            json!({"enabled":false}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        // Saving the stale pattern itself is still rejected.
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            &format!("/api/orgs/{org}"),
+            &org,
+            json!({"export_pattern":{"sub_path_pattern":"{{groups.other}}","file_pattern":""}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn manual_exports_wait_for_confirmation_and_revalidate() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(dir.path())?);
+        let org = store.org("").id;
+        for id in ["blocked", "warned", "clean"] {
+            let doc: Document = serde_json::from_value(json!({
+                "id":id, "org_id":org, "type":"invoice", "date":"2026-12-01",
+                "vendor":"Acme", "provider":"local", "pdf_file":"", "created_at":"2026-12-01T00:00:00Z"
+            }))?;
+            store
+                .store_document(doc, format!("%PDF-1.7\n{id}").as_bytes())
+                .ok()
+                .unwrap();
+        }
+        store.update_documents(|s| {
+            let e = crate::tags::create_group(s, &org, "Cost center", Requirement::Error).unwrap();
+            let w = crate::tags::create_group(s, &org, "Project", Requirement::Warning).unwrap();
+            let t = crate::tags::create_tag(s, &org, "CC", Some(&e.id)).unwrap();
+            let p = crate::tags::create_tag(s, &org, "P", Some(&w.id)).unwrap();
+            s.documents[1].tags.manual.push(t.id.clone());
+            s.documents[2].tags.manual = vec![t.id, p.id];
+            s.destinations.push(
+                serde_json::from_value(json!({
+                    "id":"folder", "org_id":org, "type":"filesystem", "enabled":true,
+                    "created_at":"2026-12-01T00:00:00Z"
+                }))
+                .unwrap(),
+            );
+        })?;
+        let (app, mut rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let body = json!({"ids":["blocked","warned","clean"], "destination_id":"folder"});
+        let (_, r) = call(&router, "POST", "/api/documents/export", &org, body.clone()).await;
+        assert_eq!(r["validation_required"], true);
+        assert_eq!(r["queued"], false);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(r["blocked"][0]["groups"], json!(["Cost center"]));
+        assert_eq!(r["warnings"].as_array().unwrap().len(), 2);
+        let (_, preview) = call(
+            &router,
+            "POST",
+            "/api/documents/export-validation",
+            &org,
+            body.clone(),
+        )
+        .await;
+        assert_eq!(preview["validation_token"], r["validation_token"]);
+        assert!(rx.try_recv().is_err());
+        let mut confirmed = body.clone();
+        confirmed["confirmation"] = r["validation_token"].clone();
+        let (_, sent) = call(
+            &router,
+            "POST",
+            "/api/documents/export",
+            &org,
+            confirmed.clone(),
+        )
+        .await;
+        assert_eq!(sent["queued"], true);
+        match rx.try_recv().unwrap() {
+            crate::runner::ExportJob::Manual { doc_ids, .. } => {
+                assert_eq!(doc_ids, vec!["warned", "clean"])
+            }
+            _ => panic!("expected manual job"),
+        }
+        store.update_documents(|s| s.documents[2].tags.manual.clear())?;
+        let (_, changed) = call(&router, "POST", "/api/documents/export", &org, confirmed).await;
+        assert_eq!(changed["validation_required"], true);
+        assert!(rx.try_recv().is_err());
+        let (status, r) = call(
+            &router,
+            "POST",
+            "/api/documents/zip",
+            &org,
+            json!({"ids":["blocked"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(r["eligible_ids"], json!([]));
+        let (status, _) = call(
+            &router,
+            "GET",
+            "/api/documents/zip?ids=blocked",
+            &org,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (_, warning) = call(
+            &router,
+            "POST",
+            "/api/documents/export",
+            &org,
+            json!({"ids":["warned"]}),
+        )
+        .await;
+        assert_eq!(warning["validation_required"], true);
+        assert!(rx.try_recv().is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tags_are_managed_assigned_and_checked_before_export() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        let (_, other) = call(&router, "POST", "/api/orgs", "", json!({"name": "Other"})).await;
+        let other = other["id"].as_str().unwrap().to_string();
+        let doc: Document = serde_json::from_value(json!({
+            "id": "inv", "org_id": org, "type": "invoice", "date": "2026-12-01",
+            "vendor": "Acme", "provider": "local", "pdf_file": "",
+            "created_at": "2026-12-01T00:00:00Z"
+        }))?;
+        store.store_document(doc, b"%PDF").ok().unwrap();
+
+        let (status, group) = call(
+            &router,
+            "POST",
+            "/api/tag-groups",
+            &org,
+            json!({"name": "Cost center", "requirement": "error"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let group = group["id"].as_str().unwrap().to_string();
+        let mut ids = vec![];
+        for name in ["CC-1", "CC-2"] {
+            let (_, tag) = call(
+                &router,
+                "POST",
+                "/api/tags",
+                &org,
+                json!({"name": name, "group_id": group}),
+            )
+            .await;
+            ids.push(tag["id"].as_str().unwrap().to_string());
+        }
+        let (status, _) = call(&router, "POST", "/api/tags", &org, json!({"name": "cc-1"})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (_, foreign) = call(
+            &router,
+            "POST",
+            "/api/tags",
+            &other,
+            json!({"name": "Foreign"}),
+        )
+        .await;
+
+        call(
+            &router,
+            "POST",
+            "/api/destinations",
+            &org,
+            json!({"type": "filesystem", "name": "Folder", "enabled": true}),
+        )
+        .await;
+        let (_, report) = call(
+            &router,
+            "POST",
+            "/api/documents/export",
+            &org,
+            json!({"ids": ["inv"]}),
+        )
+        .await;
+        assert_eq!(report["blocked"][0]["groups"], json!(["Cost center"]));
+        assert_eq!(report["blocked"][0]["group_ids"], json!([group]));
+
+        let (status, doc) = call(
+            &router,
+            "POST",
+            "/api/documents/inv/tags",
+            &org,
+            json!({"tag_id": ids[0]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(doc["missing_groups"], json!([]));
+        let (_, doc) = call(
+            &router,
+            "POST",
+            "/api/documents/inv/tags",
+            &org,
+            json!({"tag_id": ids[1]}),
+        )
+        .await;
+        assert_eq!(doc["effective_tags"], json!([ids[1]]));
+        let (status, _) = call(
+            &router,
+            "POST",
+            "/api/documents/inv/tags",
+            &org,
+            json!({"tag_id": foreign["id"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (_, page) = call(&router, "GET", "/api/invoices", &org, Value::Null).await;
+        assert_eq!(page["docs"][0]["effective_tags"], json!([ids[1]]));
+        let (_, tags) = call(&router, "GET", "/api/tags", &org, Value::Null).await;
+        assert_eq!(tags["tags"][1]["invoices"], 1);
+        let (_, report) = call(
+            &router,
+            "POST",
+            "/api/documents/export",
+            &org,
+            json!({"ids": ["inv"]}),
+        )
+        .await;
+        assert_eq!(report["blocked"], json!([]));
+
+        let (_, renamed) = call(
+            &router,
+            "PATCH",
+            &format!("/api/tags/{}", ids[1]),
+            &org,
+            json!({"name": "CC-200"}),
+        )
+        .await;
+        assert_eq!(renamed["name"], "CC-200");
+        // A tag's group can't change, also not together with a rename.
+        let (_, travel) = call(
+            &router,
+            "POST",
+            "/api/tags",
+            &org,
+            json!({"name": "Travel"}),
+        )
+        .await;
+        let travel = travel["id"].as_str().unwrap().to_string();
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            &format!("/api/tags/{travel}"),
+            &org,
+            json!({"name": "Trip", "group_id": group}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (_, tags) = call(&router, "GET", "/api/tags", &org, Value::Null).await;
+        assert_eq!(tags["tags"][2]["name"], "Travel");
+        assert_eq!(tags["tags"][2]["group_id"], Value::Null);
+        call(
+            &router,
+            "DELETE",
+            &format!("/api/tags/{travel}"),
+            &org,
+            Value::Null,
+        )
+        .await;
+        let (_, doc) = call(
+            &router,
+            "DELETE",
+            &format!("/api/documents/inv/tags/{}", ids[1]),
+            &org,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(doc["missing_groups"][0]["name"], "Cost center");
+        let (status, _) = call(
+            &router,
+            "DELETE",
+            &format!("/api/tag-groups/{group}"),
+            &org,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, tags) = call(&router, "GET", "/api/tags", &org, Value::Null).await;
+        assert_eq!(tags["groups"], json!([]));
+        assert_eq!(tags["tags"][0]["group_id"], Value::Null);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn overrides_can_be_reset_cleared_and_changed_in_bulk() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        let (_, other) = call(&router, "POST", "/api/orgs", "", json!({"name": "Other"})).await;
+        let other = other["id"].as_str().unwrap().to_string();
+        for (id, pdf) in [("a", b"%PDF-a"), ("b", b"%PDF-b")] {
+            let doc: Document = serde_json::from_value(json!({
+                "id": id, "org_id": org, "type": "invoice", "date": "2026-12-01",
+                "vendor": "Acme", "invoice_id": id, "provider": "local", "pdf_file": "",
+                "created_at": "2026-12-01T00:00:00Z"
+            }))?;
+            store.store_document(doc, pdf).ok().unwrap();
+        }
+        let (_, group) = call(
+            &router,
+            "POST",
+            "/api/tag-groups",
+            &org,
+            json!({"name": "Cost center", "requirement": "warning"}),
+        )
+        .await;
+        let group = group["id"].as_str().unwrap().to_string();
+        let mut ids = vec![];
+        for name in ["CC-1", "CC-2"] {
+            let (_, tag) = call(
+                &router,
+                "POST",
+                "/api/tags",
+                &org,
+                json!({"name": name, "group_id": group}),
+            )
+            .await;
+            ids.push(tag["id"].as_str().unwrap().to_string());
+        }
+        // A rule chose CC-1 for invoice a.
+        store.update_documents(|s| {
+            let catalog = crate::tags::Catalog {
+                tags: &s.tags,
+                groups: &s.tag_groups,
+            };
+            let d = s.documents.iter_mut().find(|d| d.id == "a").unwrap();
+            catalog.set_automatic(d, std::slice::from_ref(&ids[0]));
+        })?;
+
+        let (_, doc) = call(
+            &router,
+            "POST",
+            "/api/documents/a/tags",
+            &org,
+            json!({"tag_id": ids[1]}),
+        )
+        .await;
+        assert_eq!(doc["effective_tags"], json!([ids[1]]));
+        assert_eq!(doc["tag_details"]["groups"][0]["source"], "manual");
+        assert_eq!(
+            doc["tag_details"]["groups"][0]["automatic_tag_id"],
+            json!(ids[0])
+        );
+        let reset = format!("/api/documents/a/tag-groups/{group}/reset");
+        let (_, doc) = call(&router, "POST", &reset, &org, Value::Null).await;
+        assert_eq!(doc["effective_tags"], json!([ids[0]]));
+        assert_eq!(doc["tag_details"]["groups"][0]["source"], "automatic");
+        let clear = format!("/api/documents/a/tag-groups/{group}/clear");
+        let (_, doc) = call(&router, "POST", &clear, &org, Value::Null).await;
+        assert_eq!(doc["effective_tags"], json!([]));
+        assert_eq!(doc["tag_details"]["groups"][0]["source"], "cleared");
+        assert_eq!(doc["missing_groups"][0]["name"], "Cost center");
+        let (_, doc) = call(
+            &router,
+            "POST",
+            &format!("/api/documents/a/tags/{}/reset", ids[1]),
+            &org,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(doc["effective_tags"], json!([ids[0]]));
+        // Invoices of another organization can't be changed through it.
+        let (status, _) = call(&router, "POST", &reset, &other, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let body = |dry_run: bool| json!({"ids": ["a", "b"], "add": [ids[1]], "dry_run": dry_run});
+        let (status, report) = call(&router, "POST", "/api/documents/tags", &org, body(true)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(report["changed"], 2);
+        assert_eq!(
+            report["added"][0]["replaced"],
+            json!([{"tag_id": ids[0], "from_rule": true, "invoices": 1}])
+        );
+        let (_, page) = call(&router, "GET", "/api/invoices", &org, Value::Null).await;
+        let effective = |page: &Value, id: &str| {
+            page["docs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["id"] == id)
+                .unwrap()["effective_tags"]
+                .clone()
+        };
+        assert_eq!(effective(&page, "b"), json!([]));
+        let (_, report) = call(&router, "POST", "/api/documents/tags", &org, body(false)).await;
+        assert_eq!(report["added"][0]["added"], 2);
+        let (_, page) = call(&router, "GET", "/api/invoices", &org, Value::Null).await;
+        assert_eq!(effective(&page, "a"), json!([ids[1]]));
+        assert_eq!(effective(&page, "b"), json!([ids[1]]));
+        // A stale organization header never falls back to another organization's invoices.
+        let (status, _) = call(&router, "POST", "/api/documents/tags", "gone", body(true)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&router, "POST", &reset, "gone", Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // Another organization can't use this organization's tags.
+        let (status, _) = call(&router, "POST", "/api/documents/tags", &other, body(true)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call(
+            &router,
+            "POST",
+            "/api/documents/tags",
+            &org,
+            json!({"ids": ["a"], "add": ids}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invoices_filter_by_tags_and_missing_groups_across_pages() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        let (_, other) = call(&router, "POST", "/api/orgs", "", json!({"name": "Other"})).await;
+        let other = other["id"].as_str().unwrap().to_string();
+        // 150 invoices: every third one is "Acme" and the rest "Globex", over two months.
+        for i in 0..150 {
+            let doc: Document = serde_json::from_value(json!({
+                "id": format!("d{i:03}"), "org_id": org, "type": "invoice",
+                "date": format!("2026-{:02}-01", 10 + i % 2),
+                "vendor": if i % 3 == 0 { "Acme" } else { "Globex" },
+                "invoice_id": format!("n{i}"), "provider": "local", "pdf_file": "",
+                "created_at": "2026-12-01T00:00:00Z"
+            }))?;
+            store
+                .store_document(doc, format!("%PDF-{i}").as_bytes())
+                .ok()
+                .unwrap();
+        }
+        let (_, group) = call(
+            &router,
+            "POST",
+            "/api/tag-groups",
+            &org,
+            json!({"name": "Cost center", "requirement": "warning"}),
+        )
+        .await;
+        let group = group["id"].as_str().unwrap().to_string();
+        let (_, cc) = call(
+            &router,
+            "POST",
+            "/api/tags",
+            &org,
+            json!({"name": "CC-1", "group_id": group}),
+        )
+        .await;
+        let cc = cc["id"].as_str().unwrap().to_string();
+        let (_, travel) = call(
+            &router,
+            "POST",
+            "/api/tags",
+            &org,
+            json!({"name": "Travel"}),
+        )
+        .await;
+        let travel = travel["id"].as_str().unwrap().to_string();
+        // A rule put CC-1 on the first 120 invoices; a person left the group empty on d000.
+        store.update_documents(|s| {
+            let catalog = crate::tags::Catalog {
+                tags: &s.tags,
+                groups: &s.tag_groups,
+            };
+            for d in s.documents.iter_mut().filter(|d| d.id.as_str() < "d120") {
+                catalog.set_automatic(d, std::slice::from_ref(&cc));
+            }
+            let d = s.documents.iter_mut().find(|d| d.id == "d000").unwrap();
+            catalog.clear_group(d, &group).unwrap();
+        })?;
+        call(
+            &router,
+            "POST",
+            "/api/documents/d001/tags",
+            &org,
+            json!({"tag_id": travel}),
+        )
+        .await;
+
+        let get = |query: String| {
+            let router = router.clone();
+            let org = org.clone();
+            async move {
+                call(
+                    &router,
+                    "GET",
+                    &format!("/api/invoices?{query}"),
+                    &org,
+                    Value::Null,
+                )
+                .await
+            }
+        };
+        let (status, page) = get(format!("tags={cc}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page["total"], 119);
+        assert_eq!(page["docs"].as_array().unwrap().len(), 100);
+        let (_, page) = get(format!("tags={cc}&offset=100")).await;
+        assert_eq!(page["docs"].as_array().unwrap().len(), 19);
+        let (_, page) = get(format!("tags={cc},{travel}")).await;
+        assert_eq!(page["total"], 1);
+        let (_, page) = get(format!("tags={cc},{travel}&tag_mode=any")).await;
+        assert_eq!(page["total"], 119);
+        // Missing: the empty override plus the invoices no rule reached, warning or not.
+        let (_, page) = get(format!("missing={group}")).await;
+        assert_eq!(page["total"], 31);
+        let (_, page) = get("untagged=true".into()).await;
+        assert_eq!(page["total"], 31);
+        // Filters combine with search, period and "select all".
+        let (_, page) = get(format!("missing={group}&search=acme&period=2026-10")).await;
+        let docs = page["docs"].as_array().unwrap();
+        assert!(docs
+            .iter()
+            .all(|d| d["vendor"] == "Acme" && d["date"] == "2026-10-01"));
+        assert_eq!(page["total"], 6);
+        let (_, ids) = get(format!("missing={group}&ids_only=true")).await;
+        assert_eq!(ids.as_array().unwrap().len(), 31);
+        // Classifying an invoice takes it out of the missing result.
+        call(
+            &router,
+            "POST",
+            "/api/documents/d149/tags",
+            &org,
+            json!({"tag_id": cc}),
+        )
+        .await;
+        let (_, page) = get(format!("missing={group}")).await;
+        assert_eq!(page["total"], 30);
+        // An invoice scope as a JSON body, as the export report sends it.
+        let (status, page) = call(
+            &router,
+            "POST",
+            "/api/invoices",
+            &org,
+            json!({"ids": ["d000", "d001", "d149"], "missing": group}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page["docs"][0]["id"], "d000");
+        assert_eq!(page["total"], 1);
+        // Another organization can't filter by this organization's tags or see its invoices.
+        let (status, _) = call(
+            &router,
+            "GET",
+            &format!("/api/invoices?tags={cc}"),
+            &other,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (_, page) = call(
+            &router,
+            "POST",
+            "/api/invoices",
+            &other,
+            json!({"ids": ["d000"]}),
+        )
+        .await;
+        assert_eq!(page["total"], 0);
+        Ok(())
+    }
+
+    /// The sidebar shortcuts read these counts: the invoice list's population per group, kept out
+    /// of the polled state.
+    #[tokio::test]
+    async fn tag_group_counts_match_the_invoice_list() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        let (_, other) = call(&router, "POST", "/api/orgs", "", json!({"name": "Other"})).await;
+        let other = other["id"].as_str().unwrap().to_string();
+        for i in 0..4 {
+            let doc: Document = serde_json::from_value(json!({
+                "id": format!("d{i:02}"), "org_id": org, "type": "invoice",
+                "date": "2026-10-01", "vendor": "Acme", "invoice_id": format!("n{i}"),
+                "provider": "local", "pdf_file": "", "created_at": "2026-12-01T00:00:00Z"
+            }))?;
+            store
+                .store_document(doc, format!("%PDF-{i}").as_bytes())
+                .ok()
+                .unwrap();
+        }
+        let (_, group) = call(
+            &router,
+            "POST",
+            "/api/tag-groups",
+            &org,
+            json!({"name": "Cost center", "requirement": "error"}),
+        )
+        .await;
+        let required = group["id"].as_str().unwrap().to_string();
+        let (_, group) = call(
+            &router,
+            "POST",
+            "/api/tag-groups",
+            &org,
+            json!({"name": "Project", "requirement": "optional"}),
+        )
+        .await;
+        let optional = group["id"].as_str().unwrap().to_string();
+        let (_, tag) = call(
+            &router,
+            "POST",
+            "/api/tags",
+            &org,
+            json!({"name": "CC-1", "group_id": required}),
+        )
+        .await;
+        let cc = tag["id"].as_str().unwrap().to_string();
+
+        let counts = |org: String| {
+            let router = router.clone();
+            async move {
+                let (status, body) =
+                    call(&router, "GET", "/api/tag-groups", &org, Value::Null).await;
+                assert_eq!(status, StatusCode::OK);
+                body["groups"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|g| {
+                        (
+                            g["id"].as_str().unwrap().to_string(),
+                            g["missing"].as_u64().unwrap(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        // Every listed invoice misses both groups; optional groups are counted too.
+        assert_eq!(
+            counts(org.clone()).await,
+            vec![(required.clone(), 4), (optional.clone(), 4)]
+        );
+        // Classifying an invoice lowers its group's count, and only that one.
+        call(
+            &router,
+            "POST",
+            "/api/documents/d00/tags",
+            &org,
+            json!({"tag_id": cc}),
+        )
+        .await;
+        assert_eq!(
+            counts(org.clone()).await,
+            vec![(required.clone(), 3), (optional.clone(), 4)]
+        );
+        // Another organization sees only its own groups.
+        assert!(counts(other).await.is_empty());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod auth_tests;

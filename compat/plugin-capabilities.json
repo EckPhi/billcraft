@@ -1,0 +1,1089 @@
+{
+  "version": 1,
+  "about": "BillCraft's supported surface of the Invoice Radar plugin schema: every path the upstream schema defines is mapped to supported, differs, ignored or extension. See PLUGINS.md, 'Upstream schema compatibility'. scripts/upstream_schema_check.py compares this map with the upstream schema; src/plugin/tests.rs validates every example step against BillCraft's validator.",
+  "plugin": {
+    "$schema": {
+      "status": "ignored",
+      "note": "Upstream JSON-Schema pointer; BillCraft validates plugins itself."
+    },
+    "autofill": {
+      "status": "supported",
+      "fields": {
+        "otp": {
+          "status": "supported",
+          "fields": {
+            "selector": {
+              "status": "supported"
+            },
+            "title": {
+              "status": "ignored",
+              "note": "Selector label; BillCraft shows its own fixed labels."
+            }
+          }
+        },
+        "password": {
+          "status": "supported",
+          "fields": {
+            "selector": {
+              "status": "supported"
+            },
+            "title": {
+              "status": "ignored",
+              "note": "Selector label; BillCraft shows its own fixed labels."
+            }
+          }
+        },
+        "submit": {
+          "status": "supported",
+          "fields": {
+            "selector": {
+              "status": "supported"
+            },
+            "title": {
+              "status": "ignored",
+              "note": "Selector label; BillCraft shows its own fixed labels."
+            }
+          }
+        },
+        "username": {
+          "status": "supported",
+          "fields": {
+            "selector": {
+              "status": "supported"
+            },
+            "title": {
+              "status": "ignored",
+              "note": "Selector label; BillCraft shows its own fixed labels."
+            }
+          }
+        }
+      }
+    },
+    "configSchema": {
+      "status": "supported",
+      "fields": {
+        "*": {
+          "status": "supported",
+          "fields": {
+            "default": {
+              "status": "supported"
+            },
+            "description": {
+              "status": "supported"
+            },
+            "example": {
+              "status": "supported"
+            },
+            "hidden": {
+              "status": "supported"
+            },
+            "options": {
+              "status": "supported",
+              "fields": {
+                "[]": {
+                  "status": "supported",
+                  "fields": {
+                    "label": {
+                      "status": "supported"
+                    },
+                    "value": {
+                      "status": "supported"
+                    }
+                  }
+                }
+              }
+            },
+            "required": {
+              "status": "differs",
+              "note": "Marks the field with * in the integration form; BillCraft does not enforce it before a run."
+            },
+            "title": {
+              "status": "supported"
+            },
+            "type": {
+              "status": "supported",
+              "enum": [
+                "boolean",
+                "number",
+                "password",
+                "string"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "description": {
+      "status": "supported"
+    },
+    "homepage": {
+      "status": "supported"
+    },
+    "id": {
+      "status": "supported"
+    },
+    "name": {
+      "status": "supported"
+    },
+    "userAgentOverride": {
+      "status": "supported"
+    }
+  },
+  "sections": {
+    "checkAuth": {
+      "status": "supported"
+    },
+    "getConfigOptions": {
+      "status": "supported"
+    },
+    "getDocuments": {
+      "status": "supported"
+    },
+    "startAuth": {
+      "status": "supported"
+    }
+  },
+  "actions": {
+    "checkElementExists": {
+      "status": "supported",
+      "example": {
+        "action": "checkElementExists",
+        "selector": "#invoices"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "scopeSelector": {
+          "status": "extension",
+          "note": "BillCraft honours row scoping on existence checks."
+        },
+        "selector": {
+          "status": "supported"
+        }
+      }
+    },
+    "checkURL": {
+      "status": "supported",
+      "example": {
+        "action": "checkURL",
+        "url": "https://example.com/account"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "url": {
+          "status": "supported"
+        }
+      }
+    },
+    "click": {
+      "status": "supported",
+      "example": {
+        "action": "click",
+        "selector": "#next"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "force": {
+          "status": "extension",
+          "note": "Skips the visible/enabled wait and only requires the element to exist."
+        },
+        "iframe": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "string"
+          ]
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "optional": {
+          "status": "differs",
+          "note": "During sign-in a click without an optional setting skips a missing target; optional: false makes it required."
+        },
+        "scopeSelector": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "null"
+          ]
+        },
+        "selector": {
+          "status": "supported"
+        }
+      }
+    },
+    "downloadBase64Pdf": {
+      "status": "supported",
+      "example": {
+        "action": "downloadBase64Pdf",
+        "base64": "{{invoice.base64}}",
+        "document": {
+          "id": "{{invoice.id}}",
+          "date": "{{invoice.date}}"
+        }
+      },
+      "fields": {
+        "base64": {
+          "status": "supported"
+        },
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "document": {
+          "status": "supported",
+          "fields": {
+            "date": {
+              "status": "supported"
+            },
+            "id": {
+              "status": "supported"
+            },
+            "total": {
+              "status": "supported"
+            },
+            "type": {
+              "status": "supported",
+              "enum": [
+                "auto",
+                "invoice",
+                "other",
+                "outgoing_invoice",
+                "receipt",
+                "refund"
+              ]
+            }
+          }
+        },
+        "metadata": {
+          "status": "supported",
+          "fields": {
+            "*": {
+              "status": "supported"
+            }
+          }
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        }
+      }
+    },
+    "downloadPdf": {
+      "status": "supported",
+      "example": {
+        "action": "downloadPdf",
+        "url": "{{invoice.url}}",
+        "document": {
+          "id": "{{invoice.id}}",
+          "date": "{{invoice.date}}"
+        }
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "document": {
+          "status": "supported",
+          "fields": {
+            "date": {
+              "status": "supported"
+            },
+            "id": {
+              "status": "supported"
+            },
+            "total": {
+              "status": "supported"
+            },
+            "type": {
+              "status": "supported",
+              "enum": [
+                "auto",
+                "invoice",
+                "other",
+                "outgoing_invoice",
+                "receipt",
+                "refund"
+              ]
+            }
+          }
+        },
+        "metadata": {
+          "status": "supported",
+          "fields": {
+            "*": {
+              "status": "supported"
+            }
+          }
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "timeout": {
+          "status": "supported"
+        },
+        "url": {
+          "status": "supported"
+        }
+      }
+    },
+    "dropdownSelect": {
+      "status": "supported",
+      "example": {
+        "action": "dropdownSelect",
+        "selector": "#account",
+        "value": "Main"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "iframe": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "string"
+          ]
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "scopeSelector": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "null"
+          ]
+        },
+        "selector": {
+          "status": "supported"
+        },
+        "value": {
+          "status": "supported"
+        }
+      }
+    },
+    "exposeOption": {
+      "status": "supported",
+      "example": {
+        "action": "exposeOption",
+        "config": "account",
+        "option": {
+          "label": "Main account",
+          "value": "main"
+        }
+      },
+      "fields": {
+        "config": {
+          "status": "supported"
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "option": {
+          "status": "supported",
+          "types": [
+            "object",
+            "string"
+          ],
+          "fields": {
+            "*": {
+              "status": "differs",
+              "note": "An object choice uses its value (required) and label (defaults to the value); other keys are ignored."
+            }
+          }
+        }
+      }
+    },
+    "extract": {
+      "status": "supported",
+      "example": {
+        "action": "extract",
+        "selector": "#total",
+        "variable": "total"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "fields": {
+          "status": "supported",
+          "fields": {
+            "*": {
+              "status": "supported",
+              "fields": {
+                "attribute": {
+                  "status": "supported"
+                },
+                "selector": {
+                  "status": "supported"
+                },
+                "transform": {
+                  "status": "supported"
+                }
+              }
+            }
+          }
+        },
+        "iframe": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "string"
+          ]
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "scopeSelector": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "null"
+          ]
+        },
+        "script": {
+          "status": "supported"
+        },
+        "timeout": {
+          "status": "supported"
+        },
+        "variable": {
+          "status": "supported"
+        }
+      }
+    },
+    "extractAll": {
+      "status": "supported",
+      "example": {
+        "action": "extractAll",
+        "selector": "table.invoices tbody tr",
+        "variable": "invoice",
+        "fields": {
+          "date": "td.date"
+        },
+        "forEach": [
+          {
+            "action": "extract",
+            "selector": "td.total",
+            "variable": "total"
+          }
+        ]
+      },
+      "fields": {
+        "fields": {
+          "status": "supported",
+          "fields": {
+            "*": {
+              "status": "supported",
+              "fields": {
+                "attribute": {
+                  "status": "supported"
+                },
+                "selector": {
+                  "status": "supported"
+                },
+                "transform": {
+                  "status": "supported"
+                }
+              }
+            }
+          }
+        },
+        "forEach": {
+          "status": "supported"
+        },
+        "iframe": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "string"
+          ]
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "pagination": {
+          "status": "supported",
+          "fields": {
+            "behavior": {
+              "status": "supported",
+              "enum": [
+                "paginateThenProcess",
+                "processThenPaginate"
+              ]
+            },
+            "script": {
+              "status": "extension",
+              "note": "BillCraft also paginates from a script result, not only a selector."
+            },
+            "selector": {
+              "status": "supported"
+            },
+            "type": {
+              "status": "ignored",
+              "note": "BillCraft pages with pagination.selector; upstream's only type is \"next\"."
+            },
+            "waitForCondition": {
+              "status": "extension",
+              "note": "BillCraft can wait for a script condition after paging."
+            },
+            "waitForSelector": {
+              "status": "supported"
+            }
+          }
+        },
+        "script": {
+          "status": "supported"
+        },
+        "selector": {
+          "status": "supported"
+        },
+        "timeout": {
+          "status": "supported"
+        },
+        "variable": {
+          "status": "supported"
+        }
+      }
+    },
+    "extractNetworkResponse": {
+      "status": "supported",
+      "example": {
+        "action": "extractNetworkResponse",
+        "url": "/api/invoices",
+        "variable": "invoices"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "findResponse": {
+          "status": "supported",
+          "ref": "PLUGINS.md#selecting-network-responses"
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "timeout": {
+          "status": "supported"
+        },
+        "transform": {
+          "status": "supported"
+        },
+        "url": {
+          "status": "supported"
+        },
+        "variable": {
+          "status": "supported"
+        }
+      }
+    },
+    "if": {
+      "status": "supported",
+      "example": {
+        "action": "if",
+        "selector": "#invoices",
+        "then": [
+          {
+            "action": "extract",
+            "selector": "#total",
+            "variable": "total"
+          }
+        ]
+      },
+      "fields": {
+        "else": {
+          "status": "supported"
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "scopeSelector": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "null"
+          ]
+        },
+        "script": {
+          "status": "supported"
+        },
+        "selector": {
+          "status": "supported"
+        },
+        "then": {
+          "status": "supported"
+        },
+        "timeout": {
+          "status": "supported"
+        }
+      }
+    },
+    "navigate": {
+      "status": "supported",
+      "example": {
+        "action": "navigate",
+        "url": "https://example.com/account"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "url": {
+          "status": "supported"
+        },
+        "waitForNetworkIdle": {
+          "status": "supported"
+        }
+      }
+    },
+    "printPdf": {
+      "status": "supported",
+      "example": {
+        "action": "printPdf",
+        "document": {
+          "id": "{{invoice.id}}",
+          "date": "{{invoice.date}}"
+        }
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "document": {
+          "status": "supported",
+          "fields": {
+            "date": {
+              "status": "supported"
+            },
+            "id": {
+              "status": "supported"
+            },
+            "total": {
+              "status": "supported"
+            },
+            "type": {
+              "status": "supported",
+              "enum": [
+                "auto",
+                "invoice",
+                "other",
+                "outgoing_invoice",
+                "receipt",
+                "refund"
+              ]
+            }
+          }
+        },
+        "metadata": {
+          "status": "supported",
+          "fields": {
+            "*": {
+              "status": "supported"
+            }
+          }
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        }
+      }
+    },
+    "promptOptionSelection": {
+      "status": "differs",
+      "note": "Asks only when the saved value is not one of the choices found: one choice is taken, several are shown to the person in an interactive run; unattended runs stop and ask for the value in the integration's Configuration.",
+      "example": {
+        "action": "promptOptionSelection",
+        "config": "account"
+      },
+      "fields": {
+        "config": {
+          "status": "supported"
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        }
+      }
+    },
+    "runJs": {
+      "status": "supported",
+      "example": {
+        "action": "runJs",
+        "script": "window.__ready = true"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "iframe": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "string"
+          ]
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "optional": {
+          "status": "supported"
+        },
+        "script": {
+          "status": "supported"
+        },
+        "timeout": {
+          "status": "extension",
+          "note": "An explicit timeout on runJs is a BillCraft extension."
+        }
+      }
+    },
+    "runSnippet": {
+      "status": "supported",
+      "example": {
+        "action": "runSnippet",
+        "snippet": "getInvoiceFromStripeUrl",
+        "args": {
+          "url": "{{invoice.url}}"
+        }
+      },
+      "fields": {
+        "args": {
+          "status": "supported",
+          "fields": {
+            "url": {
+              "status": "supported"
+            }
+          }
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "snippet": {
+          "status": "supported",
+          "enum": [
+            "getInvoiceFromStripeUrl",
+            "getInvoicesFromChargebeePortal",
+            "getInvoicesFromStripeBillingPortal"
+          ]
+        },
+        "steps": {
+          "status": "extension",
+          "note": "BillCraft runs inline steps instead of a built-in recipe."
+        }
+      }
+    },
+    "sleep": {
+      "status": "supported",
+      "example": {
+        "action": "sleep",
+        "duration": 500
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "duration": {
+          "status": "supported"
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        }
+      }
+    },
+    "stop": {
+      "status": "extension",
+      "note": "BillCraft ends a flow with a message; upstream has no stop action.",
+      "example": {
+        "action": "stop",
+        "message": "Signed out"
+      },
+      "fields": {
+        "message": {
+          "status": "extension",
+          "note": "Message reported when the flow stops."
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        }
+      }
+    },
+    "type": {
+      "status": "supported",
+      "example": {
+        "action": "type",
+        "selector": "#user",
+        "value": "{{credentials.username}}"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "force": {
+          "status": "extension",
+          "note": "Skips the visible/enabled wait and only requires the element to exist."
+        },
+        "iframe": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "string"
+          ]
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "optional": {
+          "status": "supported"
+        },
+        "scopeSelector": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "null"
+          ]
+        },
+        "selector": {
+          "status": "supported"
+        },
+        "value": {
+          "status": "supported"
+        }
+      }
+    },
+    "waitForCondition": {
+      "status": "extension",
+      "note": "BillCraft waits for a script condition; upstream has no such action.",
+      "example": {
+        "action": "waitForCondition",
+        "script": "document.querySelector('#invoices') !== null"
+      },
+      "fields": {
+        "interval": {
+          "status": "extension",
+          "note": "Poll interval in milliseconds."
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "script": {
+          "status": "extension",
+          "note": "Condition script, evaluated until it returns a truthy value."
+        },
+        "timeout": {
+          "status": "extension",
+          "note": "Condition budget in milliseconds."
+        }
+      }
+    },
+    "waitForElement": {
+      "status": "supported",
+      "example": {
+        "action": "waitForElement",
+        "selector": "#invoices"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "iframe": {
+          "status": "supported",
+          "types": [
+            "boolean",
+            "string"
+          ]
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "optional": {
+          "status": "supported"
+        },
+        "scopeSelector": {
+          "status": "extension",
+          "note": "BillCraft honours row scoping on element waits."
+        },
+        "selector": {
+          "status": "supported"
+        },
+        "timeout": {
+          "status": "differs",
+          "note": "BillCraft waits 10 s by default; the schema text says 15 s. Invoice Radar itself waits 10 s."
+        }
+      }
+    },
+    "waitForNavigation": {
+      "status": "supported",
+      "example": {
+        "action": "waitForNavigation"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "optional": {
+          "status": "supported"
+        },
+        "timeout": {
+          "status": "differs",
+          "note": "BillCraft waits 10 s by default; the schema text says 15 s. Invoice Radar itself waits 10 s."
+        }
+      }
+    },
+    "waitForNetworkIdle": {
+      "status": "supported",
+      "example": {
+        "action": "waitForNetworkIdle"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "optional": {
+          "status": "supported"
+        },
+        "timeout": {
+          "status": "differs",
+          "note": "BillCraft waits 30 s by default; the schema text says 15 s. Invoice Radar itself waits 30 s."
+        }
+      }
+    },
+    "waitForPdfDownload": {
+      "status": "supported",
+      "example": {
+        "action": "waitForPdfDownload",
+        "document": {
+          "id": "{{invoice.id}}",
+          "date": "{{invoice.date}}"
+        }
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "document": {
+          "status": "supported",
+          "fields": {
+            "date": {
+              "status": "supported"
+            },
+            "id": {
+              "status": "supported"
+            },
+            "total": {
+              "status": "supported"
+            },
+            "type": {
+              "status": "supported",
+              "enum": [
+                "auto",
+                "invoice",
+                "other",
+                "outgoing_invoice",
+                "receipt",
+                "refund"
+              ]
+            }
+          }
+        },
+        "metadata": {
+          "status": "supported",
+          "fields": {
+            "*": {
+              "status": "supported"
+            }
+          }
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "timeout": {
+          "status": "supported"
+        }
+      }
+    },
+    "waitForURL": {
+      "status": "supported",
+      "example": {
+        "action": "waitForURL",
+        "url": "https://example.com/account"
+      },
+      "fields": {
+        "description": {
+          "status": "ignored",
+          "note": "Free-text step description; BillCraft never reads it at runtime."
+        },
+        "newTab": {
+          "status": "extension",
+          "note": "BillCraft follows a tab the step opens until the step list ends (\"follow\": the default, except in startAuth where it must be set); \"ignore\" leaves the tab alone. Invoice Radar loads such tabs in the same view instead."
+        },
+        "timeout": {
+          "status": "differs",
+          "note": "BillCraft waits 10 s by default; the schema text says 15 s. Invoice Radar itself waits 10 s."
+        },
+        "url": {
+          "status": "supported"
+        }
+      }
+    }
+  }
+}

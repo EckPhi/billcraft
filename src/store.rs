@@ -1,0 +1,303 @@
+//! Stores application state in SQLite and original PDFs in the data folder.
+use crate::database;
+use crate::model::*;
+use chrono::Utc;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+pub enum IntakeError {
+    Duplicate { id: String, status: DocStatus },
+    Storage(std::io::Error),
+}
+
+pub struct Store {
+    pub dir: PathBuf,
+    state: Mutex<State>,
+    pub(crate) db: Mutex<rusqlite::Connection>,
+    /// Signals the PDF text worker that a new invoice may need its text read.
+    pub text_wanted: tokio::sync::Notify,
+    /// Signals the tagging rule worker that PDF text was read or rules changed.
+    pub rules_wanted: tokio::sync::Notify,
+    _lock_file: std::fs::File,
+}
+
+impl Store {
+    pub fn open(dir: &Path) -> anyhow::Result<Store> {
+        std::fs::create_dir_all(dir.join("documents"))?;
+        std::fs::create_dir_all(dir.join("profiles"))?;
+        std::fs::create_dir_all(dir.join("exports"))?;
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(".billcraft.lock"))?;
+        // A child process this process just started (PDF tools, the browser) shares the lock
+        // until it has started its program; wait that moment out before giving up.
+        let mut attempts = 0;
+        while let Err(error) = lock_file.try_lock() {
+            attempts += 1;
+            if attempts == 20 {
+                anyhow::bail!(
+                    "Cannot lock the data folder (close any running BillCraft instance): {error}"
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let (db, state) = database::open(dir)?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            state: Mutex::new(state),
+            db: Mutex::new(db),
+            text_wanted: tokio::sync::Notify::new(),
+            rules_wanted: tokio::sync::Notify::new(),
+            _lock_file: lock_file,
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn read<T>(&self, f: impl FnOnce(&State) -> T) -> T {
+        f(&self.lock())
+    }
+
+    // Configuration updates do not scan or serialize the invoice archive.
+    pub fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut state = self.lock();
+        let documents = std::mem::take(&mut state.documents);
+        let before = state.clone();
+        state.documents = documents;
+        let out = f(&mut state);
+        if let Err(error) = database::save_state(&self.db.lock().unwrap(), &mut state) {
+            let documents = std::mem::take(&mut state.documents);
+            *state = before;
+            state.documents = documents;
+            eprintln!("Could not save BillCraft settings: {error:#}");
+        }
+        out
+    }
+
+    pub fn update_documents<T>(&self, f: impl FnOnce(&mut State) -> T) -> anyhow::Result<T> {
+        let mut state = self.lock();
+        let before = state.clone();
+        let out = f(&mut state);
+        if let Err(error) =
+            database::save_changes(&mut self.db.lock().unwrap(), &before, &mut state)
+        {
+            *state = before;
+            return Err(error);
+        }
+        // A change can make an invoice need its text, such as restoring it from the trash.
+        self.text_wanted.notify_one();
+        Ok(out)
+    }
+
+    pub fn invoices(
+        &self,
+        org: &str,
+        query: &database::InvoiceQuery,
+    ) -> anyhow::Result<serde_json::Value> {
+        database::invoices(&self.db.lock().unwrap(), org, query)
+    }
+
+    pub fn pdf_path(&self, file: &str) -> PathBuf {
+        self.dir.join("documents").join(file)
+    }
+
+    pub fn profile_dir(&self, integration_id: &str) -> PathBuf {
+        self.dir.join("profiles").join(integration_id)
+    }
+
+    pub fn read_pdf(&self, doc: &Document) -> std::io::Result<Vec<u8>> {
+        std::fs::read(self.pdf_path(&doc.pdf_file))
+    }
+
+    /// Store a new document with its PDF. Returns None when the same document is already there
+    /// (same integration and invoice id, or the same PDF bytes).
+    pub fn add_document(&self, doc: Document, pdf: &[u8]) -> Option<Document> {
+        self.store_document(doc, pdf).ok()
+    }
+
+    pub fn store_document(&self, mut doc: Document, pdf: &[u8]) -> Result<Document, IntakeError> {
+        let hash = hex(&Sha256::digest(pdf));
+        {
+            let mut state = self.lock();
+            let db = self.db.lock().unwrap();
+            if let Some(prior) = database::duplicate(&db, &doc, &hash).map_err(storage_error)? {
+                return Err(IntakeError::Duplicate {
+                    id: prior.id,
+                    status: prior.status,
+                });
+            }
+            doc.pdf_sha256 = hash;
+            if doc.pdf_file.is_empty() {
+                doc.pdf_file = format!("{}.pdf", doc.id);
+            }
+            validate_pdf_name(&doc.pdf_file).map_err(storage_error)?;
+            // Tagging rules run before the invoice is saved, so its tags are there before any
+            // automatic export looks at it.
+            let (org, sha) = (doc.org_id.clone(), doc.pdf_sha256.clone());
+            crate::rules::at_intake(&state, &mut doc, &|| {
+                database::pdf_text(&db, &org, &sha).unwrap_or(crate::pdf_text::PdfText::Pending)
+            });
+            let path = self.pdf_path(&doc.pdf_file);
+            use std::io::Write;
+            let mut file = tempfile::NamedTempFile::new_in(self.dir.join("documents"))
+                .map_err(IntakeError::Storage)?;
+            file.write_all(pdf).map_err(IntakeError::Storage)?;
+            file.as_file().sync_all().map_err(IntakeError::Storage)?;
+            file.persist_noclobber(&path)
+                .map_err(|e| IntakeError::Storage(e.error))?;
+            if let Err(error) = database::write_document(&db, &doc, false) {
+                let _ = std::fs::remove_file(&path);
+                return Err(storage_error(error));
+            }
+            state.documents.push(doc.clone());
+        }
+        self.text_wanted.notify_one();
+        Ok(doc)
+    }
+
+    /// The extracted text of an invoice's PDF, scoped to the invoice's organization.
+    pub fn pdf_text(&self, doc: &Document) -> anyhow::Result<crate::pdf_text::PdfText> {
+        database::pdf_text(&self.db.lock().unwrap(), &doc.org_id, &doc.pdf_sha256)
+    }
+
+    pub fn save_text(
+        &self,
+        org_id: &str,
+        hash: &str,
+        text: &crate::pdf_text::Extraction,
+    ) -> anyhow::Result<()> {
+        database::save_text(&self.db.lock().unwrap(), org_id, hash, text)?;
+        self.rules_wanted.notify_one();
+        Ok(())
+    }
+
+    pub fn missing_texts(&self, limit: usize) -> anyhow::Result<Vec<database::TextJob>> {
+        database::missing_texts(&self.db.lock().unwrap(), limit)
+    }
+
+    pub fn text_counts(&self, org: &str) -> anyhow::Result<serde_json::Value> {
+        database::text_counts(&self.db.lock().unwrap(), org)
+    }
+
+    pub fn retry_missing_tools(&self) -> anyhow::Result<usize> {
+        database::retry_missing_tools(&self.db.lock().unwrap())
+    }
+
+    #[cfg(test)]
+    pub fn text_rows(&self) -> anyhow::Result<usize> {
+        let rows: i64 =
+            self.db
+                .lock()
+                .unwrap()
+                .query_row("SELECT count(*) FROM document_text", [], |row| row.get(0))?;
+        Ok(rows as usize)
+    }
+
+    /// Is a document with this invoice id already collected by this integration?
+    pub fn knows(&self, integration_id: &str, invoice_id: &str) -> bool {
+        if invoice_id.is_empty() {
+            return false;
+        }
+        self.db.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE integration_id = ?1 AND invoice_id = ?2)",
+            rusqlite::params![integration_id, invoice_id],
+            |row| row.get(0),
+        ).unwrap_or_else(|error| {
+            eprintln!("Could not look up invoice: {error}");
+            false
+        })
+    }
+
+    /// The organization with this id (the first one when unknown).
+    pub fn org(&self, id: &str) -> Organization {
+        self.read(|s| {
+            s.organizations
+                .iter()
+                .find(|o| o.id == id)
+                .or(s.organizations.first())
+                .cloned()
+        })
+        .expect("at least one organization")
+    }
+
+    /// Find or create the vendor for a name / email domain in an organization.
+    pub fn vendor_for(&self, org_id: &str, name: &str, domain: Option<&str>) -> Vendor {
+        let name = name.trim();
+        if let Some(v) = self.read(|s| {
+            s.vendors
+                .iter()
+                .filter(|v| v.org_id == org_id)
+                .find(|v| {
+                    domain
+                        .map(|d| v.domains.iter().any(|x| x.eq_ignore_ascii_case(d)))
+                        .unwrap_or(false)
+                        || (!name.is_empty() && v.name.eq_ignore_ascii_case(name))
+                })
+                .cloned()
+        }) {
+            return v;
+        }
+        let v = Vendor {
+            id: new_id(),
+            org_id: org_id.to_string(),
+            name: if name.is_empty() {
+                domain.unwrap_or("Unknown Vendor").to_string()
+            } else {
+                name.to_string()
+            },
+            domains: domain.map(|d| vec![d.to_lowercase()]).unwrap_or_default(),
+            acceptance: Acceptance::ManualReview,
+            created_at: Utc::now(),
+        };
+        self.update(|s| s.vendors.push(v.clone()));
+        v
+    }
+}
+
+/// Older data had one organization in the settings; give everything an organization.
+pub(crate) fn migrate(s: &mut State) {
+    if s.organizations.is_empty() {
+        s.organizations.push(Organization {
+            id: new_id(),
+            name: s.settings.organization_name.clone(),
+            vat_number: s.settings.vat_number.clone(),
+            skip_before: s.settings.skip_before.clone(),
+            export_pattern: s.settings.export_pattern.clone(),
+            created_at: Utc::now(),
+        });
+    }
+    let first = s.organizations[0].id.clone();
+    for d in s.documents.iter_mut().filter(|d| d.org_id.is_empty()) {
+        d.org_id = first.clone();
+    }
+    for v in s.vendors.iter_mut().filter(|v| v.org_id.is_empty()) {
+        v.org_id = first.clone();
+    }
+    for i in s.integrations.iter_mut().filter(|i| i.org_id.is_empty()) {
+        i.org_id = first.clone();
+    }
+    for d in s.destinations.iter_mut().filter(|d| d.org_id.is_empty()) {
+        d.org_id = first.clone();
+    }
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn storage_error(error: anyhow::Error) -> IntakeError {
+    IntakeError::Storage(std::io::Error::other(error))
+}
+
+pub(crate) fn validate_pdf_name(name: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0']),
+        "Invalid PDF filename in invoice record"
+    );
+    Ok(())
+}

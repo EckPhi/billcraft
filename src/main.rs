@@ -1,0 +1,149 @@
+//! BillCraft: collects invoices from websites and email.
+//!
+//! * `billcraft` on a computer: opens the desktop window; the web interface runs alongside.
+//! * `billcraft serve` (or in Docker): only the server with the web interface.
+//! * `billcraft --headless`: server and workers, without a desktop window.
+mod api_auth;
+mod api_client;
+mod archive;
+mod cdp;
+mod classification;
+mod cli;
+mod cli_commands;
+mod cli_credentials;
+mod cli_error;
+mod cli_profiles;
+mod database;
+#[cfg(feature = "desktop")]
+mod desktop;
+#[cfg(any(feature = "desktop", test))]
+mod desktop_shell;
+mod email;
+mod export;
+mod instances;
+mod model;
+mod pdf_text;
+mod plugin;
+mod plugin_store;
+mod rules;
+mod runner;
+mod scan;
+mod store;
+mod tags;
+mod template;
+mod totp;
+mod vnc;
+mod web;
+
+use cli::default_data_dir;
+use std::sync::Arc;
+
+/// Start the web server and the background workers; returns the address it listens on.
+async fn start_services(
+    app: Arc<runner::App>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<runner::ExportJob>,
+    host: &str,
+    port: u16,
+    schedule: bool,
+) -> anyhow::Result<String> {
+    let listener = match tokio::net::TcpListener::bind((host, port)).await {
+        Ok(l) => l,
+        Err(e) if port != 0 => {
+            eprintln!("Port {port} is busy ({e}); using a free one");
+            tokio::net::TcpListener::bind((host, 0)).await?
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let addr = listener.local_addr()?;
+    let shown_host = if addr.ip().is_unspecified() {
+        "localhost".to_string()
+    } else if addr.is_ipv6() {
+        format!("[{}]", addr.ip())
+    } else {
+        addr.ip().to_string()
+    };
+    let url = format!("http://{}:{}", shown_host, addr.port());
+    start_workers(&app, rx, schedule);
+    *app.web_url.lock().unwrap() = url.clone();
+    let router = web::router(app);
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, router).await {
+            eprintln!("Web server stopped: {e}");
+        }
+    });
+    Ok(url)
+}
+
+fn start_workers(
+    app: &Arc<runner::App>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<runner::ExportJob>,
+    schedule: bool,
+) {
+    tokio::spawn(runner::export_worker(app.clone(), rx));
+    tokio::spawn(pdf_text::worker(app.store.clone()));
+    tokio::spawn(rules::worker(app.clone()));
+    if schedule {
+        tokio::spawn(runner::scheduler(app.clone()));
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    if cli_commands::run_cli()? {
+        return Ok(());
+    }
+    if archive::run_cli()? {
+        return Ok(());
+    }
+    let opts = cli::parse_args()?;
+    let store = Arc::new(store::Store::open(&opts.data_dir)?);
+    let headless = std::env::var("BC_SHOW_BROWSER").as_deref() != Ok("1");
+
+    if opts.serve_only {
+        plugin_store::seed(&store);
+        let (app, rx) = runner::App::new(store.clone(), headless);
+        let rt = tokio::runtime::Runtime::new()?;
+        return rt.block_on(async move {
+            if let Some(v) = vnc::start() {
+                let _ = app.vnc.set(v);
+            }
+            let url = start_services(app.clone(), rx, &opts.host, opts.port, true).await?;
+            println!("BillCraft is running. Web interface: {url}  (listening on {}:{})", opts.host, url.rsplit(':').next().unwrap_or(""));
+            println!("Data folder: {}", opts.data_dir.display());
+            if web::password_from_env().is_none() {
+                println!("Warning: BC_PASSWORD is not set, so anyone who can reach this port can use the web interface.");
+            }
+            if cdp::find_chrome().is_none() {
+                println!("Warning: no Chromium found; website integrations need it (set CHROME_PATH).");
+            }
+            if !pdf_text::Tools::from_env().complete() {
+                println!("Warning: Poppler or Tesseract is missing; tagging rules can't read all invoice PDFs (set BC_PDF_TOOLS_DIR).");
+            }
+            tokio::signal::ctrl_c().await.ok();
+            println!("Stopping.");
+            Ok(())
+        });
+    }
+
+    #[cfg(feature = "desktop")]
+    {
+        let rt = tokio::runtime::Runtime::new()?;
+        let handle = rt.handle().clone();
+        let local_store = store.clone();
+        desktop::run(store, handle, opts.instance, move || {
+            plugin_store::seed(&local_store);
+            let (app, rx) = runner::App::new(local_store.clone(), headless);
+            rt.block_on(async {
+                let url = start_services(app.clone(), rx, &opts.host, opts.port, true).await?;
+                if let Some(v) = vnc::start() {
+                    let _ = app.vnc.set(v);
+                }
+                println!("Web interface: {url}");
+                Ok(url)
+            })
+        })
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        anyhow::bail!("This build has no desktop window; run `billcraft --headless`")
+    }
+}
