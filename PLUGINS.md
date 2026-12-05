@@ -320,6 +320,21 @@ Open **Settings → Plugins** in the web interface or **Plugins** in the desktop
   inside it. A Git source is an HTTPS repository with JSON definitions in the default branch's
   `plugins/` directory. Git sources require the `git` executable on the BillCraft server. The Docker
   image includes it. Mount local source folders into the container before configuring their paths.
+  An **HTTP(S) directory** source points directly at a browsable directory such as
+  `https://plugins.example.com/plugins/`. Enable an HTML directory index (for example Apache's
+  directory listing or Nginx `autoindex`) with direct links to the JSON files. BillCraft lists and
+  downloads those files over HTTP(S), without Git, a clone, or a checkout. Only JSON files directly
+  inside that directory are included; parent directories, subdirectories and links to other hosts
+  are ignored. A Git forge's repository browser page is not a raw directory index: use Git for
+  that repository, or expose its plugin JSON files through a directory index. URLs with credentials
+  or query strings are not supported.
+  **Manage sources** lists the current sources and lets you edit a custom source's name, type, or
+  location, or remove it. Remove its installed plugins before removing the source. The Official
+  source is built in and cannot be edited or removed.
+
+HTTP(S) sources use the same install, update-check, preview and update actions as other sources,
+fetching the installed plugin's JSON from that directory each time. The built-in Official store
+and existing Git sources continue using Git; adding an HTTP(S) source does not convert them.
 
 Installed entries show the file location. Each source and file has its own installation, so
 definitions with matching names or IDs can coexist. Existing integrations stay attached to their

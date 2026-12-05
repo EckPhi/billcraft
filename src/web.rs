@@ -266,7 +266,10 @@ fn router_with_credentials(
             "/api/plugin-sources",
             get(plugin_sources).post(plugin_source_add),
         )
-        .route("/api/plugin-sources/{id}", delete(plugin_source_delete))
+        .route(
+            "/api/plugin-sources/{id}",
+            patch(plugin_source_update).delete(plugin_source_delete),
+        )
         .route(
             "/api/destinations",
             get(destinations).post(destination_create),
@@ -2572,6 +2575,15 @@ async fn plugin_source_delete(State(web): S, Path(id): Path<String>) -> ApiResul
     ok()
 }
 
+async fn plugin_source_update(
+    State(web): S,
+    Path(id): Path<String>,
+    Json(input): Json<crate::plugin_store::SourceInput>,
+) -> ApiResult {
+    let source = crate::plugin_store::update_source(&web.app.store, &id, input).map_err(bad)?;
+    Ok(Json(json!(source)))
+}
+
 async fn plugin_catalog(State(web): S, Query(query): Query<CatalogQuery>) -> ApiResult {
     let plugins = crate::plugin_store::catalog(
         &web.app.store,
@@ -4596,3 +4608,6 @@ mod tag_tests {
 
 #[cfg(test)]
 mod auth_tests;
+
+#[cfg(test)]
+mod plugin_source_tests;

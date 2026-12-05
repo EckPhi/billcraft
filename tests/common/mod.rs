@@ -36,16 +36,19 @@ impl Drop for Server {
 
 impl Server {
     pub fn start(mode: &str, host: &str, port: u16) -> Self {
+        Self::start_with_command(mode, host, port, command())
+    }
+
+    pub fn start_with_command(mode: &str, host: &str, port: u16, mut cmd: Command) -> Self {
         use std::io::BufRead;
         let data = tempfile::tempdir().unwrap();
-        let mut child = command()
+        let mut child = cmd
             .args([mode, "--host", host, "--port", &port.to_string()])
             .env("BC_DATA_DIR", data.path())
             .env("BC_PASSWORD", PASSWORD)
             .env_remove("BC_PASSWORD_FILE")
             .env("BC_VNC", "0")
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
         let stdout = child.stdout.take().unwrap();

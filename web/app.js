@@ -1441,7 +1441,8 @@ function generalSettings() {
   const org = S.orgs.find((o) => o.id === currentOrg) || {};
   const name = inp(org.name), vat = inp(org.vat_number, { placeholder: "Enter your VAT number (optional)" }), skip = h("input", { type: "date", value: org.skip_before || "" });
   const theme = sel(S.settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { onchange: async (e) => { await api("PUT", "/api/settings", { ...S.settings, theme: e.target.value }); await reload("settings"); } });
-  const saveOrg = async () => { try { await api("PATCH", `/api/orgs/${org.id}`, { name: name.value, vat_number: vat.value, skip_before: skip.value }); toast("Saved"); await reload("orgs", "state"); render(); } catch (e) { fail(e); } };
+  // Keep the inputs mounted: native date controls can fire change for each year digit.
+  const saveOrg = async () => { try { await api("PATCH", `/api/orgs/${org.id}`, { name: name.value, vat_number: vat.value, skip_before: skip.value }); toast("Saved"); await reload("orgs", "state"); } catch (e) { fail(e); } };
   [name, vat, skip].forEach((el) => el.addEventListener("change", saveOrg));
   return h("div", { class: "content", style: "max-width:820px" },
     h("div", { class: "section-title" }, icon("building"), "Organization"),
@@ -1651,24 +1652,41 @@ async function previewPlugin(plugin, operation) {
   } }], true);
 }
 
-function managePluginSources() {
+async function managePluginSources() {
+  // Sources may have changed in another tab or since the settings page loaded.
+  await reload("pluginSources");
   const name = inp("");
-  const type = sel("local", [["local", "Local folder"], ["git", "Git repository"]]);
+  const sourceTypes = [["local", "Local folder"], ["http", "HTTP(S) directory"], ["git", "Git repository"]];
+  const type = sel("local", sourceTypes);
   const location = inp("");
   const refresh = async () => { await reload("pluginSources"); render(); };
+  const edit = (source) => {
+    const name = inp(source.name);
+    const type = sel(source.source_type, sourceTypes);
+    const location = inp(source.location);
+    modal("Edit plugin source", [field("Name", name), field("Source type", type), field("Location", location)],
+      [{ label: "Save source", class: "primary", onclick: async () => {
+        await api("PATCH", `/api/plugin-sources/${encodeURIComponent(source.id)}`, { name: name.value, source_type: type.value, location: location.value });
+        pluginCatalogs.delete(source.id);
+        await refresh();
+        close();
+      } }]);
+  };
   const close = modal("Plugin sources", [
     h("div", { class: "rows" }, S.pluginSources.map((s) => rowItem(s.name, s.location,
-      s.id === "official" ? null : h("button", { class: "btn sm danger", onclick: async () => {
-        try {
-          await api("DELETE", `/api/plugin-sources/${encodeURIComponent(s.id)}`);
-          pluginCatalogs.delete(s.id);
-          if (S.ui.pluginTab === s.id) S.ui.pluginTab = "all";
-          await refresh();
-          close();
-        } catch (e) { fail(e); }
-      } }, "Remove")))),
+      s.id === "official" ? null : h("div", { class: "row" },
+        h("button", { class: "btn sm", onclick: () => edit(s) }, "Edit"),
+        h("button", { class: "btn sm danger", onclick: async () => {
+          try {
+            await api("DELETE", `/api/plugin-sources/${encodeURIComponent(s.id)}`);
+            pluginCatalogs.delete(s.id);
+            if (S.ui.pluginTab === s.id) S.ui.pluginTab = "all";
+            await refresh();
+            close();
+          } catch (e) { fail(e); }
+        } }, "Remove"))))),
     field("Name", name), field("Source type", type),
-    field("Location", location, "Enter an absolute folder path on the BillCraft server or an HTTPS Git repository with a plugins/ directory."),
+    field("Location", location, "Local: an absolute server folder. HTTP(S): a directory URL listing plugin JSON files. Git: an HTTPS repository containing plugins/."),
   ], [{ label: "Add source", class: "primary", onclick: async () => {
     const source = await api("POST", "/api/plugin-sources", { name: name.value, source_type: type.value, location: location.value });
     S.ui.pluginTab = source.id;

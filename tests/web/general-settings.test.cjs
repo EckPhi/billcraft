@@ -1,0 +1,55 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+function harness() {
+  const inputs = [], calls = [], refreshes = [], errors = [];
+  let renders = 0;
+  const h = (tag, attrs = {}, ...children) => {
+    const listeners = {};
+    const el = { tag, value: attrs.value ?? '', children,
+      addEventListener(type, handler) { listeners[type] = handler; },
+      async change(value) { this.value = value; await listeners.change({ target: this }); },
+    };
+    if (tag === 'input') inputs.push(el);
+    return el;
+  };
+  const context = vm.createContext({
+    currentOrg: 'org1',
+    S: { orgs: [{ id: 'org1', name: 'Example', vat_number: 'AT123', skip_before: '' }], settings: {} },
+    h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: () => ({}),
+    icon: () => null, iconUrl: () => '', rowItem: (...args) => args,
+    api: async (method, path, body) => { calls.push({ method, path, body: JSON.parse(JSON.stringify(body)) }); },
+    reload: async (...keys) => { refreshes.push(keys); },
+    render: () => { renders++; }, toast: () => {}, fail: (error) => { errors.push(error); },
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('function generalSettings()'), source.indexOf('function apiCredentialsSettings()')), context);
+  context.generalSettings();
+  return { inputs, calls, refreshes, errors, get renders() { return renders; } };
+}
+
+test('autosaving each year digit keeps the settings inputs in place', async () => {
+  const app = harness();
+  const date = app.inputs[2];
+  // Native date controls can emit change for every digit of a valid year.
+  for (const value of ['0002-12-05', '0020-12-05', '0202-12-05', '2026-12-05', '']) {
+    await date.change(value);
+    assert.equal(app.renders, 0, 'autosave must not replace the input being edited');
+    assert.equal(app.calls.at(-1).body.skip_before, value);
+  }
+  assert.equal(app.calls.at(-1).method, 'PATCH');
+  assert.equal(app.calls.at(-1).path, '/api/orgs/org1');
+  assert.deepEqual(app.refreshes, Array(5).fill(['orgs', 'state']));
+  assert.deepEqual(app.errors, []);
+});
+
+test('saving another organization field does not interrupt the next field', async () => {
+  const app = harness();
+  await app.inputs[0].change('Renamed');
+  await app.inputs[1].change('AT456');
+  assert.deepEqual(app.calls.at(-1).body, { name: 'Renamed', vat_number: 'AT456', skip_before: '' });
+  assert.equal(app.renders, 0);
+  assert.deepEqual(app.errors, []);
+});

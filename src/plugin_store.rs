@@ -5,13 +5,18 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 
 pub const OFFICIAL: &str = "official";
+
+mod http_source;
+
+#[cfg(test)]
+mod http_tests;
 
 #[derive(Serialize)]
 pub struct CatalogFile {
@@ -52,6 +57,17 @@ fn get_source(settings: &Settings, id: &str) -> Result<PluginSource> {
 }
 
 pub fn add_source(store: &Store, input: SourceInput) -> Result<PluginSource> {
+    save_source(store, None, input)
+}
+
+pub fn update_source(store: &Store, id: &str, input: SourceInput) -> Result<PluginSource> {
+    if id == OFFICIAL {
+        bail!("The official plugin source cannot be edited");
+    }
+    save_source(store, Some(id), input)
+}
+
+fn save_source(store: &Store, id: Option<&str>, input: SourceInput) -> Result<PluginSource> {
     let name = input.name.trim();
     let location = input.location.trim();
     if name.is_empty()
@@ -82,27 +98,45 @@ pub fn add_source(store: &Store, input: SourceInput) -> Result<PluginSource> {
             }
             url.to_string()
         }
-        _ => bail!("Choose a local folder or Git repository"),
+        "http" => http_source::directory_url(location)?.to_string(),
+        _ => bail!("Choose a local folder, HTTP(S) directory, or Git repository"),
     };
     store.update(|state| {
-        if sources(&state.settings)
-            .iter()
-            .any(|s| s.name.eq_ignore_ascii_case(name) || s.location == location)
-        {
+        let index = id
+            .map(|id| {
+                state
+                    .settings
+                    .plugin_sources
+                    .iter()
+                    .position(|s| s.id == id)
+                    .ok_or_else(|| anyhow!("Plugin source is no longer configured"))
+            })
+            .transpose()?;
+        if sources(&state.settings).iter().any(|s| {
+            Some(s.id.as_str()) != id
+                && (s.name.eq_ignore_ascii_case(name) || s.location == location)
+        }) {
             bail!("This plugin source already exists");
         }
         let source = PluginSource {
-            id: new_id(),
+            id: id.map(str::to_owned).unwrap_or_else(new_id),
             name: name.into(),
             source_type: input.source_type,
             location,
         };
-        state.settings.plugin_sources.push(source.clone());
+        if let Some(index) = index {
+            state.settings.plugin_sources[index] = source.clone();
+        } else {
+            state.settings.plugin_sources.push(source.clone());
+        }
         Ok(source)
     })
 }
 
 pub fn remove_source(store: &Store, id: &str) -> Result<()> {
+    if id == OFFICIAL {
+        bail!("The official plugin source cannot be removed");
+    }
     store.update(|state| {
         if state.plugins.iter().any(|p| p.source_category == id) {
             bail!("Remove the installed plugins from this source first");
@@ -208,6 +242,11 @@ fn valid_file(file: &str) -> bool {
 }
 
 async fn git(args: &[&str]) -> Result<Vec<u8>> {
+    let operation = if args.first() == Some(&"clone") {
+        "clone"
+    } else {
+        args.get(2).copied().unwrap_or("command")
+    };
     let output = tokio::time::timeout(
         Duration::from_secs(45),
         Command::new("git")
@@ -230,11 +269,14 @@ async fn git(args: &[&str]) -> Result<Vec<u8>> {
             .output(),
     )
     .await
-    .context("Git request timed out")?
-    .context("Could not run Git; install git on the BillCraft server")?;
+    .with_context(|| format!("Git {operation} timed out after 45 seconds"))?
+    .with_context(|| {
+        format!("Could not run Git {operation}; install git on the BillCraft server")
+    })?;
     if !output.status.success() {
         bail!(
-            "Git request failed: {}",
+            "Git {operation} failed ({}): {}",
+            output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
@@ -269,15 +311,76 @@ async fn clone_source(source: &PluginSource) -> Result<tempfile::TempDir> {
 fn display_location(source: &PluginSource, file: &str) -> String {
     if source.source_type == "local" {
         Path::new(&source.location).join(file).display().to_string()
+    } else if source.source_type == "http" {
+        http_source::file_url(&source.location, file)
+            .map(|url| url.to_string())
+            .unwrap_or_else(|_| source.location.clone())
     } else {
         format!("{}/plugins/{file}", source.location)
     }
 }
 
 pub async fn catalog(store: &Store, id: &str) -> Result<Vec<CatalogFile>> {
-    let source = store.read(|state| get_source(&state.settings, id))?;
+    let started = Instant::now();
+    let source = store.read(|state| get_source(&state.settings, id));
+    let location = source.as_ref().ok().map(|s| {
+        if s.source_type == "local" {
+            return s.location.clone();
+        }
+        // Legacy configuration may contain credentials; never write those to logs.
+        reqwest::Url::parse(&s.location)
+            .map(|mut url| {
+                let _ = url.set_username("");
+                let _ = url.set_password(None);
+                url.set_query(None);
+                url.set_fragment(None);
+                url.to_string()
+            })
+            .unwrap_or_else(|_| "[invalid registry URL]".into())
+    });
+    eprintln!(
+        "{}",
+        json!({
+            "timestamp": Utc::now().to_rfc3339(), "level": "info",
+            "event": "plugin_catalog_started", "source_id": id, "location": location,
+        })
+    );
+    let result = match source {
+        Ok(source) => catalog_source(&source).await,
+        Err(error) => Err(error),
+    };
+    let mut record = json!({
+        "timestamp": Utc::now().to_rfc3339(), "source_id": id, "location": location,
+        "elapsed_ms": started.elapsed().as_millis(),
+    });
+    match &result {
+        Ok(items) => {
+            record["level"] = json!("info");
+            record["event"] = json!("plugin_catalog_completed");
+            record["plugins"] = json!(items.len());
+            record["incompatible"] = json!(items
+                .iter()
+                .filter(|item| item.incompatibility.is_some())
+                .count());
+        }
+        Err(error) => {
+            record["level"] = json!("error");
+            record["event"] = json!("plugin_catalog_failed");
+            record["error"] = json!(format!("{error:#}"));
+        }
+    }
+    eprintln!("{record}");
+    result
+}
+
+async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
+    let http = if source.source_type == "http" {
+        Some(http_source::Directory::new(&source.location)?)
+    } else {
+        None
+    };
     let checkout = if source.source_type == "git" {
-        Some(clone_source(&source).await?)
+        Some(clone_source(source).await?)
     } else {
         None
     };
@@ -285,7 +388,9 @@ pub async fn catalog(store: &Store, id: &str) -> Result<Vec<CatalogFile>> {
         .as_ref()
         .map(|dir| dir.path().to_str().context("Invalid temporary directory"))
         .transpose()?;
-    let files: Vec<String> = if let Some(path) = git_dir {
+    let files: Vec<String> = if let Some(directory) = &http {
+        directory.files().await?
+    } else if let Some(path) = git_dir {
         let output = git(&["--git-dir", path, "ls-tree", "-z", "HEAD:plugins"]).await?;
         std::str::from_utf8(&output)?
             .split('\0')
@@ -296,7 +401,9 @@ pub async fn catalog(store: &Store, id: &str) -> Result<Vec<CatalogFile>> {
             .collect()
     } else {
         let mut files = Vec::new();
-        let mut entries = tokio::fs::read_dir(&source.location).await?;
+        let mut entries = tokio::fs::read_dir(&source.location)
+            .await
+            .context("Could not read the local plugin source directory")?;
         while let Some(entry) = entries.next_entry().await? {
             if entry.file_type().await?.is_file() {
                 if let Ok(file) = entry.file_name().into_string() {
@@ -308,17 +415,34 @@ pub async fn catalog(store: &Store, id: &str) -> Result<Vec<CatalogFile>> {
         }
         files
     };
-    let source = &source;
     let mut items: Vec<_> = stream::iter(files)
-        .map(|file| async move {
-            let incompatibility = match source_bytes(source, &file, git_dir).await {
-                Ok(bytes) => compatibility(&bytes),
-                Err(error) => Some(error.to_string()),
-            };
-            CatalogFile {
-                location: display_location(source, &file),
-                file,
-                incompatibility,
+        .map(|file| {
+            let http = http.as_ref();
+            async move {
+                let bytes = if let Some(directory) = http {
+                    directory.read(&file).await
+                } else {
+                    source_bytes(source, &file, git_dir).await
+                };
+                let incompatibility = match bytes {
+                    Ok(bytes) => compatibility(&bytes),
+                    Err(error) => {
+                        eprintln!(
+                            "{}",
+                            json!({
+                                "timestamp": Utc::now().to_rfc3339(), "level": "error",
+                                "event": "plugin_catalog_file_failed", "source_id": source.id,
+                                "file": file, "error": format!("{error:#}"),
+                            })
+                        );
+                        Some(error.to_string())
+                    }
+                };
+                CatalogFile {
+                    location: display_location(source, &file),
+                    file,
+                    incompatibility,
+                }
             }
         })
         .buffered(8)
@@ -353,6 +477,11 @@ async fn read_source(source: &PluginSource, file: &str) -> Result<Value> {
 async fn source_bytes(source: &PluginSource, file: &str, git_dir: Option<&str>) -> Result<Vec<u8>> {
     if !valid_file(file) {
         bail!("Choose a plugin JSON file from this source");
+    }
+    if source.source_type == "http" {
+        return http_source::Directory::new(&source.location)?
+            .read(file)
+            .await;
     }
     if let Some(path) = git_dir {
         return git(&["--git-dir", path, "show", &format!("HEAD:plugins/{file}")]).await;

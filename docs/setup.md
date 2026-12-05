@@ -15,6 +15,36 @@
 Put it behind HTTPS (for example Caddy or Traefik) before using it over the internet.
 Everything is kept in the Docker volume `billcraft-data` (invoices, settings, browser sign-ins).
 
+### Container logs and plugin registries
+
+Follow the server logs while selecting a plugin store or clicking **Refresh catalog**:
+
+```sh
+docker compose logs --follow --tail=100 billcraft
+# For a container started without Compose:
+docker logs --follow --tail=100 billcraft
+```
+
+Registry fetches write JSON records to stderr, captured by Docker without extra logging settings.
+`plugin_catalog_started` identifies the source and registry URL. `plugin_catalog_completed` reports
+the plugin count, incompatible count, and elapsed milliseconds. `plugin_catalog_failed` includes
+the full error chain; `plugin_catalog_file_failed` identifies an individual plugin that could not
+be read. Git failures identify the operation (`clone`, `ls-tree`, or `show`), exit
+status and stderr; stalled Git operations time out after 45 seconds. These records distinguish
+missing Git, DNS/network or certificate errors, and repositories without a `plugins/` directory.
+
+The image includes Git and CA certificates. Check connectivity from the container itself when
+investigating hosted failures. Git registry fetching uses an isolated environment; host Git
+configuration and proxy/custom certificate environment variables are not inherited by its Git
+process. A successful fetch on your workstation therefore does not establish container connectivity.
+
+For directly hosted JSON files, choose **HTTP(S) directory** in **Settings → Plugins → Manage
+sources** and enter the directory-index URL, for example `https://plugins.example.com/plugins/`.
+That source uses ordinary HTTP(S) requests for listing, installation and updates, with a 20-second
+request timeout. Enable directory listing on the HTTP server and serve the plugin files directly;
+a Git repository's web interface is not a directory index. HTTP source failures use the same
+catalog log events above and include HTTP status codes or connection/timeout errors.
+
 ## Browser sign-in and organizations
 
 Signing in yourself: on the server the website browser runs as a real window on a virtual
