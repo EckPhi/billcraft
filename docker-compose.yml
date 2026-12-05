@@ -7,8 +7,8 @@ services:
     ports:
       - "8080:8080"
     environment:
-      # Password for the web interface. Change it!
-      BC_PASSWORD: "change-me"
+      # Password for the web interface. Change it! An empty value disables protection.
+      BC_PASSWORD: "${BC_PASSWORD-change-me}"
       BC_UPLOAD_TOKEN: "${BC_UPLOAD_TOKEN:-}"
       BC_OCR_LANGUAGES: "${BC_OCR_LANGUAGES:-eng}"
       TZ: "UTC"

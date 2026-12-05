@@ -114,6 +114,59 @@ async fn headless_and_serve_start_authenticated_web_interface_without_a_window()
 }
 
 #[tokio::test]
+async fn empty_web_password_disables_protection_and_unset_uses_the_password_file() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "file-password\n").unwrap();
+    for (password, use_file, required) in [
+        (Some(""), false, false),
+        (Some(""), true, false),
+        (None, true, true),
+        (Some("explicit-password"), true, true),
+        (None, false, false),
+    ] {
+        let mut cmd = command();
+        match password {
+            Some(value) => {
+                cmd.env("BC_PASSWORD", value);
+            }
+            None => {
+                cmd.env_remove("BC_PASSWORD");
+            }
+        }
+        if use_file {
+            cmd.env("BC_PASSWORD_FILE", file.path());
+        }
+        let server = Server::start_with_command("--headless", "127.0.0.1", 0, cmd);
+        let client = reqwest::Client::new();
+        let auth: serde_json::Value = client
+            .get(format!("{}/api/auth", server.url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            auth["required"], required,
+            "password={password:?}, file={use_file}"
+        );
+        let state = client
+            .get(format!("{}/api/state", server.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            state.status(),
+            if required {
+                reqwest::StatusCode::UNAUTHORIZED
+            } else {
+                reqwest::StatusCode::OK
+            }
+        );
+    }
+}
+
+#[tokio::test]
 async fn busy_port_reports_and_serves_the_actual_fallback_address() {
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = occupied.local_addr().unwrap().port();

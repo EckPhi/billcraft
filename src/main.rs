@@ -110,7 +110,7 @@ fn main() -> anyhow::Result<()> {
             println!("BillCraft is running. Web interface: {url}  (listening on {}:{})", opts.host, url.rsplit(':').next().unwrap_or(""));
             println!("Data folder: {}", opts.data_dir.display());
             if web::password_from_env().is_none() {
-                println!("Warning: BC_PASSWORD is not set, so anyone who can reach this port can use the web interface.");
+                println!("Warning: web password protection is off, so anyone who can reach this port can use the web interface.");
             }
             if cdp::find_chrome().is_none() {
                 println!("Warning: no Chromium found; website integrations need it (set CHROME_PATH).");

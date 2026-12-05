@@ -1,0 +1,104 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+function harness() {
+  const inputs = [], timers = new Map(), requests = [];
+  let timerId = 0;
+  const root = { replaceChildren(...children) { this.children = children; } };
+  const document = { activeElement: null, documentElement: { dataset: {} },
+    querySelector: (selector) => selector === '#root' ? root : null,
+    querySelectorAll: () => [],
+  };
+  const context = vm.createContext({
+    document, window: { addEventListener() {} }, console,
+    localStorage: { getItem: () => '', setItem() {}, removeItem() {} },
+    location: { hash: '#/collect' }, FormData: class {},
+    instancePath: (path) => path,
+    setTimeout: (callback) => { timers.set(++timerId, callback); return timerId; },
+    clearTimeout: (id) => timers.delete(id),
+    fetch: async (path) => { requests.push(path); return { status: 401 }; },
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(0, source.lastIndexOf('start();')), context);
+  context.h = (tag, attrs = {}, ...children) => {
+    const listeners = {};
+    const el = { tagName: tag.toUpperCase(), value: attrs.value || '', children,
+      addEventListener(type, handler) { listeners[type] = handler; },
+      focus() { document.activeElement = this; },
+      keydown(key) { return listeners.keydown({ key }); },
+    };
+    if (tag === 'input') inputs.push(el);
+    return el;
+  };
+  return { context, inputs, timers, requests, root };
+}
+
+test('concurrent unauthorized requests preserve the password and focus', async () => {
+  const app = harness();
+  await assert.rejects(app.context.api('GET', '/api/state'), /Please sign in/);
+  const password = app.inputs[0];
+  password.value = 'part of a long password';
+  const login = app.root.children[0];
+  await Promise.allSettled([
+    app.context.api('GET', '/api/run'), app.context.api('GET', '/api/settings'),
+  ]);
+  assert.equal(app.root.children[0], login);
+  assert.equal(app.context.document.activeElement, password);
+  assert.equal(password.value, 'part of a long password');
+  app.context.render();
+  assert.equal(app.root.children[0], login, 'navigation must preserve the login form');
+});
+
+test('an expired session stops polling until sign-in', async () => {
+  const app = harness();
+  await app.context.poll();
+  assert.equal(app.inputs.length, 1);
+  assert.equal(app.timers.size, 0, 'unauthorized polling must not schedule another refresh');
+  const count = app.requests.length;
+  await app.context.poll();
+  assert.equal(app.requests.length, count, 'polling stays paused on the login screen');
+});
+
+test('showing login cancels an already scheduled poll', () => {
+  const app = harness();
+  vm.runInContext('pollTimer = setTimeout(poll, 6000)', app.context);
+  app.context.showLogin();
+  assert.equal(app.timers.size, 0);
+});
+
+test('successful sign-in renders the app and resumes polling', async () => {
+  const app = harness();
+  app.context.showLogin();
+  let renders = 0;
+  app.context.fetch = async () => ({ json: async () => ({ required: true, signedIn: true }) });
+  app.context.reload = async () => vm.runInContext('S.state = { running: false }', app.context);
+  app.context.applyHash = () => {};
+  app.context.render = () => {
+    assert.equal(vm.runInContext('loginVisible', app.context), false);
+    renders++;
+  };
+  await app.context.start();
+  // start launches the first poll without waiting for it.
+  await new Promise(setImmediate);
+  assert.equal(renders, 1);
+  assert.equal(app.timers.size, 1);
+  app.context.showLogin();
+  assert.equal(app.inputs.length, 2, 'a later session expiry can show a fresh login');
+  assert.equal(app.timers.size, 0);
+});
+
+test('a successful poll already in flight cannot overwrite a new login screen', async () => {
+  const app = harness();
+  vm.runInContext('S.state = { running: false }', app.context);
+  let completeReload;
+  app.context.reload = () => new Promise((resolve) => { completeReload = resolve; });
+  const polling = app.context.poll();
+  app.context.showLogin();
+  const login = app.root.children[0];
+  completeReload();
+  await polling;
+  assert.equal(app.root.children[0], login);
+  assert.equal(app.timers.size, 0);
+});

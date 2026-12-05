@@ -19,6 +19,9 @@ pub fn command() -> Command {
         command.env_remove(key);
     }
     command
+        .env("BC_PASSWORD", PASSWORD)
+        .env_remove("BC_PASSWORD_FILE");
+    command
 }
 
 pub struct Server {
@@ -45,8 +48,6 @@ impl Server {
         let mut child = cmd
             .args([mode, "--host", host, "--port", &port.to_string()])
             .env("BC_DATA_DIR", data.path())
-            .env("BC_PASSWORD", PASSWORD)
-            .env_remove("BC_PASSWORD_FILE")
             .env("BC_VNC", "0")
             .stdout(Stdio::piped())
             .spawn()

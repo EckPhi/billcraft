@@ -156,9 +156,13 @@ folder available. Point the destination instance at the restored folder with `--
 
 ## Settings by environment variable
 
+To disable the web password, set `BC_PASSWORD` to an empty string (`BC_PASSWORD: ""`
+in Docker Compose) and recreate the container. Anyone who can reach the server can then
+use the web interface.
+
 | Variable | Meaning |
 |---|---|
-| `BC_PASSWORD` / `BC_PASSWORD_FILE` | Password for the web interface |
+| `BC_PASSWORD` / `BC_PASSWORD_FILE` | Password for the web interface. An explicitly empty `BC_PASSWORD` disables protection, even if `BC_PASSWORD_FILE` is set. When `BC_PASSWORD` is unset, the password file is used. Restart the server after changing this. |
 | `BC_PORT`, `BC_HOST` | Where the web interface listens (8080, 0.0.0.0 in Docker) |
 | `BC_DATA_DIR` | Data folder (`/data` in Docker) |
 | `CHROME_PATH` | Chromium for website integrations (included in the image) |

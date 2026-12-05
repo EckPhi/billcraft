@@ -127,9 +127,8 @@ async fn icon(Path(name): Path<String>) -> Response {
 
 pub fn password_from_env() -> Option<String> {
     if let Ok(p) = std::env::var("BC_PASSWORD") {
-        if !p.is_empty() {
-            return Some(p);
-        }
+        // An explicitly empty password disables protection, including a password file.
+        return (!p.is_empty()).then_some(p);
     }
     if let Ok(f) = std::env::var("BC_PASSWORD_FILE") {
         if let Ok(p) = std::fs::read_to_string(f) {

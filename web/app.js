@@ -359,6 +359,7 @@ function goToInvoices(filters) {
 }
 
 function render() {
+  if (loginVisible) return;
   const [a, b, c] = parts();
   document.querySelectorAll(".menu").forEach((m) => m.remove());
   let view;
@@ -2049,7 +2050,11 @@ function integrationPage(id) {
 }
 
 // ---------- login & start ----------
+let loginVisible = false;
 function showLogin() {
+  clearTimeout(pollTimer);
+  if (loginVisible) return;
+  loginVisible = true;
   const pw = h("input", { type: "password", placeholder: "Password", style: "width:100%;margin:12px 0" });
   const go = async () => {
     try {
@@ -2066,6 +2071,7 @@ function showLogin() {
 let pollTimer = null;
 async function poll() {
   clearTimeout(pollTimer);
+  if (loginVisible) return;
   try {
     const wasRunning = S.state?.running;
     await reload("state", "run");
@@ -2073,6 +2079,7 @@ async function poll() {
     const changed = wasRunning !== S.state.running;
     if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); toast("Collecting finished"); }
     else if (S.state.running) await reload("docs", "integrations");
+    if (loginVisible) return;
     const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt);
     // A question that is over (answered elsewhere, run stopped) closes its dialog.
     document.querySelectorAll(".modal-back[data-prompt]").forEach((b) => { if (!prompts.some((it) => it.prompt.id === b.dataset.prompt)) { b.dataset.done = "1"; b.remove(); } });
@@ -2088,7 +2095,7 @@ async function poll() {
       [...document.querySelectorAll(".main,.page,.col-body,.pane")].forEach((el, k) => { if (scrollers[k]) el.scrollTop = scrollers[k]; });
     }
   } catch (e) { /* offline or signed out */ }
-  pollTimer = setTimeout(poll, S.state?.running ? 2500 : 6000);
+  if (!loginVisible) pollTimer = setTimeout(poll, S.state?.running ? 2500 : 6000);
 }
 
 async function start() {
@@ -2096,6 +2103,7 @@ async function start() {
     const auth = await fetch(instancePath("/api/auth")).then((r) => r.json());
     if (auth.required && !auth.signedIn) return showLogin();
     await reload();
+    loginVisible = false;
     applyHash();
     render();
     poll();
