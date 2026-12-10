@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "invoice-radar": {
+      "commit": "85d3a451c99286591ed4327148cbece8c8d701f8",
+      "computedHash": "49e6fa001251ad9d935d44ed6b165acec8d56826ab938b16b32260775da0c9d6",
+      "skillPath": "skills/invoice-radar/SKILL.md",
+      "source": "invoiceradar/invoice-radar-skill",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
