@@ -1671,6 +1671,32 @@ async fn iframe_missing_and_delayed_frames_obey_step_deadlines() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires Chromium; run explicitly in browser CI"]
+async fn iframe_extract_all_timeout_reports_the_target_frame() -> Result<()> {
+    let mut f = Fixture::new().await?;
+    f.frames().await?;
+    for extraction in [
+        json!({"script":"new Promise(() => {})"}),
+        json!({"selector":".cell", "transform":"() => new Promise(() => {})"}),
+    ] {
+        let mut step = extraction;
+        step["action"] = json!("extractAll");
+        step["iframe"] = json!("second");
+        step["timeout"] = json!(80);
+        step["forEach"] = json!([]);
+        let (result, ctx) = f.execute(step).await;
+        let error = result.err().expect("extraction must time out").to_string();
+        assert!(error.contains("timed out"), "{error}");
+        assert!(
+            error.contains("iframe") && error.contains("second"),
+            "{error}"
+        );
+        assert!(ctx.get("sentinel").is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Chromium; run explicitly in browser CI"]
 async fn iframe_extract_all_keeps_rows_and_pagination_in_owning_document() -> Result<()> {
     let mut f = Fixture::new().await?;
     f.frames().await?;
@@ -2770,8 +2796,11 @@ async fn the_opener_still_works_after_it_navigated_while_its_tab_was_used() -> R
                 {"action":"click", "selector":"#open"},
                 {"action":"waitForElement", "selector":"#invoice-ready", "timeout":3000},
                 // The opener moves on (a portal refresh or redirect) while the tab is in use.
-                {"action":"runJs", "script":format!("opener.location.href = {moved:?}")},
-                {"action":"sleep", "duration":800},
+                {"action":"runJs", "script":format!("void setTimeout(() => opener.location.href = {moved:?}, 1200)")},
+                // Keep using the tab until its opener commits the cross-site navigation.
+                // Access to its document is then blocked by the same-origin policy.
+                {"action":"waitForCondition", "timeout":5000, "interval":50,
+                 "script":"() => { try { void opener.document; return false; } catch (error) { return error.name === 'SecurityError'; } }"},
             ]},
             {"action":"checkURL", "url":moved},
             {"action":"click", "selector":"#open"},

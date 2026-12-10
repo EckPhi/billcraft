@@ -930,6 +930,11 @@ impl PluginRun {
                     }
                 );
                 error.context(message)
+            } else if label != action {
+                // Composite steps have their own deadlines, which may expire before
+                // frame lookup does. Preserve the target regardless of which timer wins.
+                let message = format!("{label}: {error}");
+                error.context(message)
             } else {
                 error
             }
