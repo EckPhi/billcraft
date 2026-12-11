@@ -16,6 +16,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
+mod mcp_tests;
+
 const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const STYLE: &str = include_str!("../web/style.css");
@@ -753,7 +756,7 @@ async fn restore_backup(State(web): S, req: Request) -> ApiResult {
     Ok(Json(json!({"dataDir": path})))
 }
 
-async fn get_settings(State(web): S) -> Json<Value> {
+async fn get_settings(State(web): S) -> impl IntoResponse {
     let mut s =
         serde_json::to_value(web.app.store.read(|s| s.settings.clone())).unwrap_or_default();
     if s["smtp"]["password"]
@@ -763,10 +766,19 @@ async fn get_settings(State(web): S) -> Json<Value> {
     {
         s["smtp"]["password"] = json!(MASK);
     }
-    Json(s)
+    s["mcp"] = web.app.mcp.lock().await.status();
+    ([(header::CACHE_CONTROL, "no-store")], Json(s))
 }
 
 async fn put_settings(State(web): S, Json(mut v): Json<Value>) -> ApiResult {
+    // Reserve the new listener before persisting settings. A busy port must not stop
+    // the existing listener or leave the saved configuration claiming it is enabled.
+    let mut mcp = web.app.mcp.lock().await;
+    let requested: Settings = serde_json::from_value(v.clone()).map_err(bad)?;
+    let prepared = mcp
+        .prepare(&web.app, requested.mcp_enabled, requested.mcp_port)
+        .await
+        .map_err(bad)?;
     web.app.store.update(|s| {
         if v["smtp"]["password"] == json!(MASK) {
             v["smtp"]["password"] = json!(s.settings.smtp.password);
@@ -780,6 +792,15 @@ async fn put_settings(State(web): S, Json(mut v): Json<Value>) -> ApiResult {
         s.settings = new;
         Ok(())
     })?;
+    let saved = web.app.store.read(|s| s.settings.clone());
+    if saved.mcp_enabled != requested.mcp_enabled || saved.mcp_port != requested.mcp_port {
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not save MCP settings",
+        ));
+    }
+    mcp.apply(web.app.clone(), saved.mcp_enabled, saved.mcp_port, prepared)
+        .await;
     ok()
 }
 

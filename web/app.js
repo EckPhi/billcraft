@@ -1510,14 +1510,19 @@ function apiCredentialsSettings() {
 
 function serverSettings() {
   const s = JSON.parse(JSON.stringify(S.settings));
+  const mcpOn = h("input", { type: "checkbox", checked: !!s.mcp_enabled });
+  const mcpPort = h("input", { type: "number", min: 0, max: 65535, value: s.mcp_port ?? 8979 });
   const schedOn = h("input", { type: "checkbox", checked: s.schedule.enabled });
   const every = h("input", { type: "number", min: 1, max: 168, value: s.schedule.every_hours });
   const mode = sel(s.schedule.mode, [["smart", "Run all (skip ones that collected today)"], ["ready", "Only ready ones (never wait for a sign-in)"], ["force", "Every integration"]]);
   const sm = s.smtp;
   const smtp = { host: inp(sm.host, { placeholder: "smtp.example.com" }), port: h("input", { type: "number", value: sm.port || "", placeholder: "465" }), user: inp(sm.username), pass: h("input", { type: "password", value: sm.password || "" }), from: inp(sm.from, { placeholder: "invoices@example.com" }), sec: sel(sm.security || "tls", [["tls", "TLS (port 465)"], ["starttls", "STARTTLS (port 587)"], ["none", "None"]]) };
   const save = async () => {
-    const next = { ...s, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value },
+    const port = Number(mcpPort.value);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) { fail(new Error("MCP port must be between 0 and 65535")); return; }
+    const next = { ...s, mcp_enabled: mcpOn.checked, mcp_port: port, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value },
       smtp: { host: smtp.host.value.trim(), port: Number(smtp.port.value) || 0, username: smtp.user.value, password: smtp.pass.value, from: smtp.from.value, security: smtp.sec.value } };
+    delete next.mcp;
     try { await api("PUT", "/api/settings", next); toast("Settings saved"); await reload("settings", "state"); render(); } catch (e) { fail(e); }
   };
   return h("div", { class: "content", style: "max-width:820px" },
@@ -1527,6 +1532,14 @@ function serverSettings() {
       rowItem("Every (hours)", null, every), rowItem("Mode", "Website integrations without a saved password are skipped until you sign in once in the Collect view.", mode)),
     h("div", { class: "section-title" }, icon("mail"), "Outgoing email (SMTP)"),
     h("div", { class: "rows" }, rowItem("Server", "Needed for Email export destinations.", smtp.host), rowItem("Port", null, smtp.port), rowItem("Username", null, smtp.user), rowItem("Password", null, smtp.pass), rowItem("From address", null, smtp.from), rowItem("Security", null, smtp.sec)),
+    h("div", { class: "section-title" }, icon("code"), "Plugin development (MCP)"),
+    h("div", { class: "rows" },
+      rowItem("Enable MCP server", "Allow an MCP client on this computer to edit vendor plugins, run integrations, and control live signed-in browsers. Off by default. Save to start or stop the server.", mcpOn),
+      rowItem("Local port", "Listens on 127.0.0.1 only. Use 0 to choose an available port.", mcpPort),
+      rowItem("Status", null, h("span", { class: "badge " + (s.mcp?.running ? "green" : "") }, s.mcp?.running ? "Running" : "Stopped")),
+      s.mcp?.running ? rowItem("MCP URL", "Use Streamable HTTP in your MCP client.", inp(s.mcp.url, { readonly: true })) : null,
+      s.mcp?.running ? rowItem("Bearer token", "Treat this token like a password. It grants access to plugins, runs, and signed-in browser pages.", h("input", { type: "password", value: s.mcp.token, readonly: true, onclick: (event) => event.target.select() })) : null,
+      s.mcp?.running ? rowItem("Client configuration", "Copy into a client that supports mcpServers with HTTP headers.", h("textarea", { readonly: true, rows: 8, style: "width:100%;font-family:monospace", value: JSON.stringify({ mcpServers: { "billcraft-plugins": { url: s.mcp.url, headers: { Authorization: `Bearer ${s.mcp.token}` } } } }, null, 2), onclick: (event) => event.target.select() })) : null),
     h("div", { class: "row", style: "margin-top:14px" }, h("button", { class: "btn primary", onclick: save }, "Save")),
     h("div", { class: "section-title" }, icon("server"), "About this server"),
     h("div", { class: "rows" },

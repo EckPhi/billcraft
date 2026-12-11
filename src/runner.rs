@@ -20,6 +20,7 @@ pub const BLOCKED: &str = "blocked";
 pub const WAITING_FOR_TEXT: &str = "Waiting for the PDF text for tagging rules";
 
 pub struct App {
+    pub mcp: tokio::sync::Mutex<crate::mcp::Control>,
     pub store: Arc<Store>,
     pub headless: bool,
     pub live: Mutex<HashMap<String, Arc<Browser>>>,
@@ -60,6 +61,7 @@ impl App {
     ) -> (Arc<App>, mpsc::UnboundedReceiver<ExportJob>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let app = Arc::new(App {
+            mcp: tokio::sync::Mutex::new(crate::mcp::Control::default()),
             store,
             headless,
             live: Mutex::new(HashMap::new()),

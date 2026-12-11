@@ -21,6 +21,7 @@ mod desktop_shell;
 mod email;
 mod export;
 mod instances;
+mod mcp;
 mod model;
 mod pdf_text;
 mod plugin;
@@ -65,6 +66,9 @@ async fn start_services(
     let url = format!("http://{}:{}", shown_host, addr.port());
     start_workers(&app, rx, schedule);
     *app.web_url.lock().unwrap() = url.clone();
+    if let Err(error) = mcp::start(app.clone()).await {
+        eprintln!("Plugin development MCP server could not start: {error:#}");
+    }
     let router = web::router(app);
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, router).await {
