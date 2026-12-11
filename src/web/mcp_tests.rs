@@ -1,7 +1,154 @@
 use super::*;
 use tower::ServiceExt;
 
-async fn settings(router: &Router, body: Option<Value>) -> (StatusCode, Value) {
+struct TestWeb {
+    router: Router,
+    origin: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TestWeb {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn serve(router: Router) -> anyhow::Result<TestWeb> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let service = router.clone();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, service).await.unwrap();
+    });
+    Ok(TestWeb {
+        router,
+        origin,
+        task,
+    })
+}
+
+#[tokio::test]
+async fn mcp_requires_its_own_token_on_a_password_protected_web_server() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(dir.path())?);
+    store.update(|s| s.settings.mcp_enabled = true);
+    let (_, api_token) =
+        store.create_api_credential("reader", &store.org("").id, vec!["read".into()])?;
+    let (app, _rx) = App::new(store, true);
+    crate::mcp::initialize(app.clone()).await?;
+    let token = app.mcp.lock().await.status()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let web = serve(router_with_credentials(app, Some("password".into()), None)).await?;
+    let client = reqwest::Client::new();
+    let endpoint = format!("{}/mcp", web.origin);
+    let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth(&token)
+            .json(&ping)
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth(api_token.expose())
+            .json(&ping)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let login = client
+        .post(format!("{}/api/login", web.origin))
+        .json(&json!({"password":"password"}))
+        .send()
+        .await?;
+    let cookie = login.headers()[header::SET_COOKIE]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap();
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .header(header::COOKIE, cookie)
+            .json(&ping)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(format!("{}/api/settings", web.origin))
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    // The smaller MCP body limit must survive merging into the web router's 100 MiB limit.
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth(&token)
+            .body(vec![b'x'; (2 << 20) + 1])
+            .send()
+            .await?
+            .status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_uses_main_server_route_and_returns_404_while_disabled() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(dir.path())?);
+    let (app, _rx) = App::new(store, true);
+    let router = serve(router_with_credentials(app, None, None)).await?;
+    for method in ["POST", "GET", "DELETE"] {
+        let response = router
+            .router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri("/mcp")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    let (_, mut config) = settings(&router, None).await;
+    config["mcp_enabled"] = json!(true);
+    assert_eq!(settings(&router, Some(config)).await.0, StatusCode::OK);
+    let (_, config) = settings(&router, None).await;
+    let token = config["mcp"]["token"].as_str().unwrap();
+    let response = router
+        .router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::from(
+                    json!({"jsonrpc":"2.0","id":1,"method":"ping"}).to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    Ok(())
+}
+
+async fn settings(router: &TestWeb, body: Option<Value>) -> (StatusCode, Value) {
     let request = axum::http::Request::builder().uri("/api/settings");
     let request = match body {
         Some(body) => request
@@ -11,12 +158,16 @@ async fn settings(router: &Router, body: Option<Value>) -> (StatusCode, Value) {
             .unwrap(),
         None => request.body(Body::empty()).unwrap(),
     };
-    let response = router.clone().oneshot(request).await.unwrap();
+    let response = router.router.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+    if let Some(path) = value["mcp"]["url"].as_str().filter(|p| p.starts_with('/')) {
+        value["mcp"]["url"] = json!(format!("{}{}", router.origin, path));
+    }
+    (status, value)
 }
 
 #[tokio::test]
@@ -24,14 +175,14 @@ async fn mcp_is_opt_in_authenticated_and_stops_when_disabled() -> anyhow::Result
     let dir = tempfile::tempdir()?;
     let store = Arc::new(crate::store::Store::open(dir.path())?);
     let (app, _rx) = App::new(store, true);
-    let router = router_with_credentials(app, None, None);
+    let router = serve(router_with_credentials(app, None, None)).await?;
     let (_, mut config) = settings(&router, None).await;
     assert_eq!(config["mcp_enabled"], false);
     assert_eq!(config["mcp"]["running"], false);
     assert!(config["mcp"]["token"].is_null());
+    assert!(config.get("mcp_port").is_none());
     assert!(!dir.path().join("mcp-token").exists());
     config["mcp_enabled"] = json!(true);
-    config["mcp_port"] = json!(0);
     let response = settings(&router, Some(config)).await;
     assert_eq!(response.0, StatusCode::OK, "{}", response.1);
     let (_, mut config) = settings(&router, None).await;
@@ -115,33 +266,42 @@ async fn mcp_is_opt_in_authenticated_and_stops_when_disabled() -> anyhow::Result
         StatusCode::OK
     );
     assert_eq!(settings(&router, None).await.1["mcp"]["url"], url);
-    // A failed port change must leave both the old listener and saved settings intact.
-    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let mut invalid = config.clone();
-    invalid["mcp_port"] = json!(occupied.local_addr()?.port());
+    config["mcp_enabled"] = json!(false);
+    assert_eq!(settings(&router, Some(config)).await.0, StatusCode::OK);
+    assert_eq!(settings(&router, None).await.1["mcp"]["running"], false);
     assert_eq!(
-        settings(&router, Some(invalid)).await.0,
-        StatusCode::BAD_REQUEST
+        client
+            .post(&url)
+            .bearer_auth(&token)
+            .json(&init)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
     );
-    assert_eq!(settings(&router, None).await.1["mcp_port"], 0);
     assert!(client
-        .post(&url)
-        .bearer_auth(&token)
-        .json(&init)
+        .get(format!("{}/healthz", router.origin))
         .send()
         .await?
         .status()
         .is_success());
-    config["mcp_enabled"] = json!(false);
+    // Re-enabling retains the token and URL; no listener is restarted.
+    let (_, mut config) = settings(&router, None).await;
+    config["mcp_enabled"] = json!(true);
     assert_eq!(settings(&router, Some(config)).await.0, StatusCode::OK);
-    assert_eq!(settings(&router, None).await.1["mcp"]["running"], false);
-    assert!(client
-        .post(&url)
-        .bearer_auth(token)
-        .json(&init)
-        .send()
-        .await
-        .is_err());
+    let (_, config) = settings(&router, None).await;
+    assert_eq!(config["mcp"]["token"], token);
+    assert_eq!(config["mcp"]["url"], url);
+    assert_eq!(
+        client
+            .post(&url)
+            .bearer_auth(token)
+            .json(&init)
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
     Ok(())
 }
 
@@ -162,10 +322,9 @@ async fn mcp_plugin_edits_are_validated_and_persisted() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Arc::new(crate::store::Store::open(dir.path())?);
     let (app, _rx) = App::new(store.clone(), true);
-    let router = router_with_credentials(app.clone(), None, None);
+    let router = serve(router_with_credentials(app.clone(), None, None)).await?;
     let (_, mut config) = settings(&router, None).await;
     config["mcp_enabled"] = json!(true);
-    config["mcp_port"] = json!(0);
     assert_eq!(settings(&router, Some(config)).await.0, StatusCode::OK);
     let (_, config) = settings(&router, None).await;
     let client = reqwest::Client::new();
@@ -242,14 +401,18 @@ async fn mcp_startup_respects_persisted_enablement_and_reuses_private_token() ->
     let dir = tempfile::tempdir()?;
     let store = Arc::new(crate::store::Store::open(dir.path())?);
     let (app, _rx) = App::new(store.clone(), true);
-    crate::mcp::start(app.clone()).await?;
+    crate::mcp::initialize(app.clone()).await?;
     assert_eq!(app.mcp.lock().await.status()["running"], false);
     assert!(!dir.path().join("mcp-token").exists());
-    store.update(|s| {
-        s.settings.mcp_enabled = true;
-        s.settings.mcp_port = 0;
-    });
-    crate::mcp::start(app.clone()).await?;
+    // Existing settings may still contain the former separate port. It is ignored
+    // while enablement and the stable token survive an upgrade/restart.
+    let mut legacy = store.read(|s| json!(s.settings));
+    legacy["mcp_enabled"] = json!(true);
+    legacy["mcp_port"] = json!(8979);
+    let migrated: Settings = serde_json::from_value(legacy)?;
+    assert!(serde_json::to_value(&migrated)?.get("mcp_port").is_none());
+    store.update(|s| s.settings = migrated);
+    crate::mcp::initialize(app.clone()).await?;
     let token = app.mcp.lock().await.status()["token"].clone();
     #[cfg(unix)]
     {
@@ -266,7 +429,7 @@ async fn mcp_startup_respects_persisted_enablement_and_reuses_private_token() ->
     drop(store);
     let store = Arc::new(crate::store::Store::open(dir.path())?);
     let (app, _rx) = App::new(store, true);
-    crate::mcp::start(app.clone()).await?;
+    crate::mcp::initialize(app.clone()).await?;
     assert_eq!(app.mcp.lock().await.status()["running"], true);
     assert_eq!(app.mcp.lock().await.status()["token"], token);
     Ok(())
@@ -277,11 +440,10 @@ async fn mcp_bad_token_file_does_not_save_enabled_settings() -> anyhow::Result<(
     let dir = tempfile::tempdir()?;
     let store = Arc::new(crate::store::Store::open(dir.path())?);
     let (app, _rx) = App::new(store, true);
-    let router = router_with_credentials(app, None, None);
+    let router = serve(router_with_credentials(app, None, None)).await?;
     std::fs::write(dir.path().join("mcp-token"), "invalid")?;
     let (_, mut config) = settings(&router, None).await;
     config["mcp_enabled"] = json!(true);
-    config["mcp_port"] = json!(0);
     assert_eq!(
         settings(&router, Some(config)).await.0,
         StatusCode::BAD_REQUEST
@@ -305,10 +467,9 @@ async fn mcp_live_browser_evaluates_interacts_and_returns_images() -> anyhow::Re
         .lock()
         .unwrap()
         .insert("test-integration".into(), browser.clone());
-    let router = router_with_credentials(app.clone(), None, None);
+    let router = serve(router_with_credentials(app.clone(), None, None)).await?;
     let (_, mut config) = settings(&router, None).await;
     config["mcp_enabled"] = json!(true);
-    config["mcp_port"] = json!(0);
     assert_eq!(settings(&router, Some(config)).await.0, StatusCode::OK);
     let (_, config) = settings(&router, None).await;
     let client = reqwest::Client::new();
@@ -364,7 +525,7 @@ async fn mcp_live_browser_evaluates_interacts_and_returns_images() -> anyhow::Re
     Ok(())
 }
 
-async fn config_disabled(router: &Router, mut config: Value) {
+async fn config_disabled(router: &TestWeb, mut config: Value) {
     config["mcp_enabled"] = json!(false);
     assert_eq!(settings(router, Some(config)).await.0, StatusCode::OK);
 }

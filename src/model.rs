@@ -454,11 +454,9 @@ pub struct InstanceProfile {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
-    /// Local plugin development MCP listener; opt in explicitly.
+    /// Plugin development MCP endpoint on the main web server; opt in explicitly.
     #[serde(default)]
     pub mcp_enabled: bool,
-    #[serde(default = "default_mcp_port")]
-    pub mcp_port: u16,
     pub organization_name: String,
     #[serde(default)]
     pub vat_number: String,
@@ -497,9 +495,6 @@ pub struct Settings {
 fn default_plugin_repo() -> String {
     "invoiceradar/plugins".into()
 }
-fn default_mcp_port() -> u16 {
-    8979
-}
 fn default_theme() -> String {
     "system".into()
 }
@@ -513,7 +508,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mcp_enabled: false,
-            mcp_port: default_mcp_port(),
             organization_name: "My Company".into(),
             vat_number: String::new(),
             skip_before: String::new(),

@@ -327,6 +327,7 @@ fn router_with_credentials(
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/auth", get(auth_status))
+        .merge(crate::mcp::router(web.app.clone()))
         .merge(api)
         .layer(DefaultBodyLimit::max(100 << 20))
         .with_state(web)
@@ -757,6 +758,7 @@ async fn restore_backup(State(web): S, req: Request) -> ApiResult {
 }
 
 async fn get_settings(State(web): S) -> impl IntoResponse {
+    let mcp = web.app.mcp.lock().await;
     let mut s =
         serde_json::to_value(web.app.store.read(|s| s.settings.clone())).unwrap_or_default();
     if s["smtp"]["password"]
@@ -766,19 +768,15 @@ async fn get_settings(State(web): S) -> impl IntoResponse {
     {
         s["smtp"]["password"] = json!(MASK);
     }
-    s["mcp"] = web.app.mcp.lock().await.status();
+    s["mcp"] = mcp.status();
     ([(header::CACHE_CONTROL, "no-store")], Json(s))
 }
 
 async fn put_settings(State(web): S, Json(mut v): Json<Value>) -> ApiResult {
-    // Reserve the new listener before persisting settings. A busy port must not stop
-    // the existing listener or leave the saved configuration claiming it is enabled.
+    // Prepare the token before saving enablement; serialize toggles and activation.
     let mut mcp = web.app.mcp.lock().await;
     let requested: Settings = serde_json::from_value(v.clone()).map_err(bad)?;
-    let prepared = mcp
-        .prepare(&web.app, requested.mcp_enabled, requested.mcp_port)
-        .await
-        .map_err(bad)?;
+    let prepared = mcp.prepare(&web.app, requested.mcp_enabled).map_err(bad)?;
     web.app.store.update(|s| {
         if v["smtp"]["password"] == json!(MASK) {
             v["smtp"]["password"] = json!(s.settings.smtp.password);
@@ -793,14 +791,13 @@ async fn put_settings(State(web): S, Json(mut v): Json<Value>) -> ApiResult {
         Ok(())
     })?;
     let saved = web.app.store.read(|s| s.settings.clone());
-    if saved.mcp_enabled != requested.mcp_enabled || saved.mcp_port != requested.mcp_port {
+    if saved.mcp_enabled != requested.mcp_enabled {
         return Err(err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not save MCP settings",
         ));
     }
-    mcp.apply(web.app.clone(), saved.mcp_enabled, saved.mcp_port, prepared)
-        .await;
+    mcp.apply(saved.mcp_enabled, prepared);
     ok()
 }
 

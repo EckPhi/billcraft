@@ -1,5 +1,5 @@
-//! Opt-in, localhost-only Streamable HTTP MCP for vendor plugin development.
-//! No listener or background task exists while disabled. The bearer secret lives
+//! Opt-in Streamable HTTP MCP at /mcp on the main web server.
+//! No separate listener or background task is needed. The bearer secret lives
 //! outside serializable settings/backups, in a private file created on first enable.
 use crate::{cdp::Browser, runner::App};
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -9,7 +9,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::post,
-    Json, Router,
+    Extension, Json, Router,
 };
 use base64::Engine;
 use serde_json::{json, Value};
@@ -17,127 +17,73 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
-use tokio::{
-    net::TcpListener,
-    sync::{watch, Semaphore},
-    task::JoinHandle,
-};
+use tokio::sync::{watch, Semaphore};
 
 #[derive(Default)]
 pub struct Control {
-    running: Option<Running>,
+    enabled: Option<Enabled>,
 }
 
-pub struct Prepared {
-    listener: TcpListener,
-    url: String,
-    token: String,
-}
-
-struct Running {
-    port: u16,
-    url: String,
-    token: String,
+pub struct Enabled {
+    connection: Arc<Connection>,
     active: watch::Sender<bool>,
-    task: JoinHandle<()>,
 }
 
-impl Drop for Running {
+impl Drop for Enabled {
     fn drop(&mut self) {
         let _ = self.active.send(false);
-        self.task.abort();
     }
 }
 
 impl Control {
     pub fn status(&self) -> Value {
-        match self.running.as_ref().filter(|r| !r.task.is_finished()) {
-            Some(r) => json!({"running":true,"url":r.url,"token":r.token}),
+        match &self.enabled {
+            Some(r) => json!({"running":true,"url":"/mcp","token":r.connection.token}),
             None => json!({"running":false}),
         }
     }
 
-    pub async fn prepare(&self, app: &App, enabled: bool, port: u16) -> Result<Option<Prepared>> {
-        if !enabled
-            || self
-                .running
-                .as_ref()
-                .is_some_and(|r| r.port == port && !r.task.is_finished())
-        {
+    pub fn prepare(&self, app: &Arc<App>, enabled: bool) -> Result<Option<Enabled>> {
+        if !enabled || self.enabled.is_some() {
             return Ok(None);
         }
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
-            .await
-            .with_context(|| format!("Could not bind MCP port {port} on localhost"))?;
-        let url = format!("http://{}/mcp", listener.local_addr()?);
         let token = read_token(app)?;
-        Ok(Some(Prepared {
-            listener,
-            url,
-            token,
+        let (active, rx) = watch::channel(true);
+        Ok(Some(Enabled {
+            connection: Arc::new(Connection {
+                app: Arc::downgrade(app),
+                token,
+                active: rx,
+                requests: Semaphore::new(4),
+            }),
+            active,
         }))
     }
 
-    pub async fn apply(
-        &mut self,
-        app: Arc<App>,
-        enabled: bool,
-        port: u16,
-        prepared: Option<Prepared>,
-    ) {
-        if enabled && prepared.is_none() {
-            return;
-        }
-        if let Some(mut old) = self.running.take() {
-            let _ = old.active.send(false);
-            old.task.abort();
-            let _ = (&mut old.task).await;
-        }
-        if let Some(Prepared {
-            listener,
-            url,
-            token,
-        }) = prepared.filter(|_| enabled)
-        {
-            let (active, rx) = watch::channel(true);
-            let connection = Arc::new(Connection {
-                app: Arc::downgrade(&app),
-                token: token.clone(),
-                active: rx,
-                requests: Semaphore::new(4),
-            });
-            let router = Router::new()
-                .route("/mcp", post(message))
-                .layer(DefaultBodyLimit::max(2 << 20))
-                .layer(middleware::from_fn_with_state(
-                    connection.clone(),
-                    authorize,
-                ))
-                .with_state(connection);
-            let task = tokio::spawn(async move {
-                if let Err(error) = axum::serve(listener, router).await {
-                    eprintln!("Plugin development MCP server stopped: {error}");
-                }
-            });
-            self.running = Some(Running {
-                port,
-                url,
-                token,
-                active,
-                task,
-            });
+    pub fn apply(&mut self, enabled: bool, prepared: Option<Enabled>) {
+        if !enabled {
+            self.enabled = None;
+        } else if let Some(prepared) = prepared {
+            self.enabled = Some(prepared);
         }
     }
 }
 
-pub async fn start(app: Arc<App>) -> Result<()> {
+pub async fn initialize(app: Arc<App>) -> Result<()> {
     let mut control = app.mcp.lock().await;
-    let (enabled, port) = app
-        .store
-        .read(|s| (s.settings.mcp_enabled, s.settings.mcp_port));
-    let prepared = control.prepare(&app, enabled, port).await?;
-    control.apply(app.clone(), enabled, port, prepared).await;
+    let enabled = app.store.read(|s| s.settings.mcp_enabled);
+    let prepared = control.prepare(&app, enabled)?;
+    control.apply(enabled, prepared);
     Ok(())
+}
+
+/// This route intentionally sits outside the web-session/API credential middleware.
+/// Its dedicated bearer token is authoritative even on a password-protected server.
+pub fn router<S: Clone + Send + Sync + 'static>(app: Arc<App>) -> Router<S> {
+    Router::new()
+        .route("/mcp", post(message))
+        .layer(DefaultBodyLimit::max(2 << 20))
+        .route_layer(middleware::from_fn_with_state(app, authorize))
 }
 
 fn read_token(app: &App) -> Result<String> {
@@ -176,13 +122,19 @@ struct Connection {
     requests: Semaphore,
 }
 
-async fn authorize(
-    State(connection): State<Arc<Connection>>,
-    req: Request,
-    next: Next,
-) -> Response {
+async fn authorize(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
+    let connection = app
+        .mcp
+        .lock()
+        .await
+        .enabled
+        .as_ref()
+        .map(|r| r.connection.clone());
+    let Some(connection) = connection else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     if !*connection.active.borrow() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        return StatusCode::NOT_FOUND.into_response();
     }
     // Native MCP clients send no Origin. Browser-origin requests are deliberately
     // refused, including localhost pages, so no web page can control this browser.
@@ -215,6 +167,7 @@ async fn authorize(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let mut active = connection.active.clone();
+    req.extensions_mut().insert(connection.clone());
     tokio::select! {
         response = next.run(req) => response,
         _ = active.changed() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -225,7 +178,10 @@ fn rpc_error(id: Value, code: i64, message: impl ToString) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message.to_string()}})
 }
 
-async fn message(State(connection): State<Arc<Connection>>, body: axum::body::Bytes) -> Response {
+async fn message(
+    Extension(connection): Extension<Arc<Connection>>,
+    body: axum::body::Bytes,
+) -> Response {
     let request: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => return Json(rpc_error(Value::Null, -32700, "Parse error")).into_response(),

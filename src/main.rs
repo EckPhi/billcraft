@@ -66,8 +66,8 @@ async fn start_services(
     let url = format!("http://{}:{}", shown_host, addr.port());
     start_workers(&app, rx, schedule);
     *app.web_url.lock().unwrap() = url.clone();
-    if let Err(error) = mcp::start(app.clone()).await {
-        eprintln!("Plugin development MCP server could not start: {error:#}");
+    if let Err(error) = mcp::initialize(app.clone()).await {
+        eprintln!("Plugin development MCP endpoint could not be enabled: {error:#}");
     }
     let router = web::router(app);
     tokio::spawn(async move {

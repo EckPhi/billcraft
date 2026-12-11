@@ -2,7 +2,8 @@
 
 BillCraft includes an optional MCP server for developing and fixing vendor plugins.
 It is **disabled by default**, including when upgrading an existing data folder.
-While disabled, no MCP listener or MCP background task runs.
+MCP uses `/mcp` on the existing web server. While disabled, that endpoint returns
+HTTP 404; no MCP background task or separate listener runs.
 
 For coding assistants, use the repository's
 [BillCraft plugin development skill](../.agents/skills/billcraft-plugin-development/SKILL.md)
@@ -13,8 +14,7 @@ for authoring guidance and the edit, run, and browser-debugging workflow.
 ## Enable and connect
 
 1. Open **Settings → Server → Plugin development (MCP)**.
-2. Check **Enable MCP server**, choose a local port (default `8979`), and click **Save**.
-   Port `0` chooses an available port; use the URL shown after saving.
+2. Check **Enable MCP server** and click **Save**.
 3. Copy the displayed client configuration into your MCP client. The transport is
    [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports),
    with a bearer token in the `Authorization` header. For example:
@@ -23,7 +23,7 @@ for authoring guidance and the edit, run, and browser-debugging workflow.
    {
      "mcpServers": {
        "billcraft-plugins": {
-         "url": "http://127.0.0.1:8979/mcp",
+         "url": "http://localhost:8080/mcp",
          "headers": { "Authorization": "Bearer <token from settings>" }
        }
      }
@@ -34,16 +34,24 @@ Client configuration formats vary; use the displayed URL and header in your clie
 HTTP MCP configuration. The server negotiates MCP version `2025-06-18`, returns JSON
 responses, and does not provide an SSE stream or require session IDs.
 
-The server binds only to `127.0.0.1`, requires its token, and rejects browser-origin
-requests. It runs on the BillCraft instance selected in the desktop app, so a remote
-instance's MCP URL refers to that server's localhost. Docker's published web port
-does not expose the MCP listener. Keep access local or use a private tunnel.
+The endpoint shares the web interface's host and port. With Docker's existing
+`8080:8080` mapping, use `http://<docker-host>:8080/mcp`; no additional port mapping
+or bind-address option is needed. A reverse proxy serving BillCraft under
+`https://example.com/billcraft/` must forward `/billcraft/mcp` to `/mcp`, preserving
+the `Authorization` and `MCP-Protocol-Version` headers and the POST response.
+Settings builds the connection URL from the web address you are using, including
+any installation prefix. For remote clients, use HTTPS or a private tunnel.
 
-Uncheck **Enable MCP server** and save to close the listener and cancel outstanding
+MCP requires its dedicated bearer token even when the web interface is password
+protected or has password protection disabled. Web sign-in cookies and ordinary
+scoped API credentials cannot authorize MCP calls. Browser-origin requests are rejected.
+
+Uncheck **Enable MCP server** and save to deactivate the endpoint and cancel outstanding
 MCP requests. Existing collection runs continue normally. Enablement is saved, so an
-enabled server starts again with BillCraft. A busy port leaves a settings change
-unsaved and preserves an existing listener; startup failures are logged and shown as
-**Stopped** in settings.
+endpoint activates again with BillCraft. Token initialization failures are logged
+and shown as **Stopped** in settings. Existing installations retain their enabled
+setting and token; the old separate MCP port is ignored. Update previously configured
+MCP clients to use the main web server's `/mcp` URL.
 
 The token is generated on first enable and saved in `mcp-token` in the data folder
 (permissions `0600` on Unix). It stays stable across restarts and toggles. It is not

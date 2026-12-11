@@ -15,8 +15,10 @@ Discover the configured BillCraft MCP tools; their client-visible names may have
 namespace prefix. The server identifies itself as `billcraft-plugins`. If unavailable,
 explain **Settings → Server → Plugin development (MCP) → Enable MCP server → Save**
 and connect the client using the URL and bearer header displayed there. Use that
-instance's connection details, not an assumed port or your own localhost for a remote
-instance. Keep the token out of chat, source files, and logs.
+instance's displayed URL: MCP uses `/mcp` on the main web host and port, including
+Docker and reverse-proxy prefixes. Keep the token out of chat, source files, and logs.
+Use HTTPS or a private tunnel for remote connections; a web sign-in cookie or ordinary
+API credential cannot replace the MCP bearer token.
 
 MCP is off by default. Leave enablement to the user. If it is unavailable, continue
 any authorized source-file work and report live testing as unavailable. The upstream
