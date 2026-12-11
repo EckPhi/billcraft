@@ -13,7 +13,7 @@ FROM chef AS build
 COPY --from=planner /src/recipe.json ./recipe.json
 RUN cargo chef cook --locked --release --no-default-features --recipe-path recipe.json
 
-COPY Cargo.toml Cargo.lock build.rs ./
+COPY Cargo.toml Cargo.lock build.rs PLUGINS.md ./
 COPY src ./src
 COPY web ./web
 COPY assets ./assets

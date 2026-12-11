@@ -794,7 +794,7 @@ echo "Scanned page $(cat "$1") in $4""#
         let dir = tempfile::tempdir().unwrap();
         poppler(dir.path(), 3);
         let read = run(dir.path(), Limits::default()).await;
-        assert_eq!(read.status, TextStatus::Partial);
+        assert_eq!(read.status, TextStatus::Partial, "{read:?}");
         assert!(read.missing_tool);
         assert_eq!((read.ocr_pages, read.unread_pages), (0, 2));
         assert!(read.text.starts_with(LONG));
