@@ -1,5 +1,54 @@
 use super::*;
 
+#[tokio::test]
+#[ignore = "requires Chromium; run explicitly in browser CI"]
+async fn autofill_handles_a_delayed_second_factor_without_retrying_passwords() -> Result<()> {
+    delayed_second_factor(13).await
+}
+
+#[tokio::test]
+#[ignore = "requires Chromium; run explicitly in browser CI"]
+async fn autofill_otp_does_not_restart_password_retries_after_idle() -> Result<()> {
+    delayed_second_factor(5).await
+}
+
+async fn delayed_second_factor(delay_secs: u64) -> Result<()> {
+    let mut f = Fixture::new().await?;
+    f.run.integration.credentials = Credentials {
+        username: "fixture-user".into(),
+        password: "fixture-password".into(),
+        otp_secret: "JBSWY3DPEHPK3PXP".into(),
+    };
+    f.run.browser.eval(r#"document.body.innerHTML = '<form onsubmit="event.preventDefault(); window.passwordSubmitted = true; document.body.innerHTML = \'<p>Loading second factor</p>\';"><input autocomplete="username"><input type="password"><button type="submit">Sign in</button></form>'; true"#).await?;
+    let filler = f.run.start_autofill();
+    let result = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while f.run.browser.eval("window.passwordSubmitted === true").await? != json!(true) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        }).await??;
+        tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+        f.run.browser.eval(r#"document.body.innerHTML = '<form onsubmit="event.preventDefault(); window.otpSubmitted = document.querySelector(\'[autocomplete=one-time-code]\').value;"><input autocomplete="username"><input type="password"><input autocomplete="one-time-code"><button type="submit">Verify</button></form>'; true"#).await?;
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let code = f.run.browser.eval("window.otpSubmitted || ''").await?;
+                if code.as_str().is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit())) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        }).await.map_err(|_| anyhow!("delayed second-factor field was not filled and submitted"))??;
+        // Successful OTP filling must not reopen the password retry window.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(f.run.browser.eval("[...document.querySelectorAll('input')].slice(0, 2).map(el => el.value)").await?, json!(["", ""]));
+        Ok(())
+    }.await;
+    filler.abort();
+    result
+}
+
 #[test]
 fn reports_nested_plugin_errors_at_the_failing_step() {
     use serde_json::json;

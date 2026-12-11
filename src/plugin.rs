@@ -144,8 +144,8 @@ pub const WAIT_NETWORK_IDLE_MS: u64 = 30_000; // waitForNetworkIdle
 pub const WAIT_CONDITION_MS: u64 = 15_000; // waitForCondition
 pub const CONDITION_INTERVAL_MS: u64 = 500; // waitForCondition polling interval
 pub const PDF_DOWNLOAD_MS: u64 = 15_000; // waitForPdfDownload
-pub const AUTOFILL_IDLE_MS: u64 = 4_000; // autofill stops after this long without progress
-pub const AUTOFILL_CAP_MS: u64 = 12_000; // autofill runs at most this long
+pub const AUTOFILL_IDLE_MS: u64 = 4_000; // username/password filling stops after this long without progress
+pub const AUTOFILL_CAP_MS: u64 = 12_000; // username/password filling runs at most this long
 /// Start date when none is set.
 pub const DEFAULT_START_DATE: &str = "2010-01-01";
 /// Currency when a document gives none.
@@ -710,7 +710,7 @@ impl PluginRun {
         }
     }
 
-    /// Fill in the saved sign-in in the background (at most 4 times) while sign-in steps run.
+    /// Fill saved credentials briefly, then keep watching for a second factor until sign-in ends.
     fn start_autofill(&self) -> tokio::task::JoinHandle<()> {
         let (browser, plugin, creds, app, id) = (
             self.browser.clone(),
@@ -725,16 +725,27 @@ impl PluginRun {
             {
                 return;
             }
-            // Keep filling until 4 s pass without progress, at most 12 s in all.
+            // Limit password retries, but a second-factor page may appear much later.
+            // The caller aborts this task when sign-in finishes or times out.
+            let otp_creds = Credentials {
+                otp_secret: creds.otp_secret.clone(),
+                ..Credentials::default()
+            };
             let start = Instant::now();
             let mut progress = Instant::now();
-            while progress.elapsed() < Duration::from_millis(AUTOFILL_IDLE_MS)
-                && start.elapsed() < Duration::from_millis(AUTOFILL_CAP_MS)
-            {
+            while !app.stopping() {
                 tokio::time::sleep(Duration::from_millis(400)).await;
-                if let Ok(filled) = autofill(&browser, &plugin, &creds).await {
+                let initial = progress.elapsed() < Duration::from_millis(AUTOFILL_IDLE_MS)
+                    && start.elapsed() < Duration::from_millis(AUTOFILL_CAP_MS);
+                if !initial && otp_creds.otp_secret.is_empty() {
+                    break;
+                }
+                let active_creds = if initial { &creds } else { &otp_creds };
+                if let Ok(filled) = autofill(&browser, &plugin, active_creds).await {
                     if !filled.is_empty() {
-                        progress = Instant::now();
+                        if initial {
+                            progress = Instant::now();
+                        }
                         *last.lock().unwrap() = Some(Instant::now());
                         app.item_log(&id, format!("Filled in {}", filled.join(", ")));
                     }
