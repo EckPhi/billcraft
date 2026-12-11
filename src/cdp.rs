@@ -712,6 +712,13 @@ impl Browser {
         for m in ["Page.enable", "Runtime.enable", "Network.enable"] {
             send(m, json!({})).await?;
         }
+        // Native passkey dialogs can block collection without a usable authenticator.
+        // Install before navigation so sites can fall back to password/OTP sign-in.
+        send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": include_str!("browser_auth.js")}),
+        )
+        .await?;
         // Seed the frame ID for same-document navigations before the first full navigation.
         let tree = send("Page.getFrameTree", json!({})).await?;
         {
@@ -2070,6 +2077,75 @@ mod tests {
         }
         assert!(!context_lost(&anyhow!("Error: uniqueContextId not found")));
         assert!(!context_lost(&anyhow!("SyntaxError: invalid selector")));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Chromium; run explicitly in browser CI"]
+    async fn passkey_requests_fail_without_waiting_for_native_dialogs() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://localhost:{}", listener.local_addr()?.port());
+        let router = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                axum::response::Html("<h1>Sign in</h1><script>window.initialPasskeyCapability = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();</script>")
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = tempfile::tempdir()?;
+        let browser = Browser::launch(dir.path(), true, None, None).await?;
+        browser.navigate(&url).await?;
+        // A secure localhost origin exercises Chrome's real credential API. The page
+        // races the request so an unattended native dialog is a bounded test failure.
+        let request = r#"(async () => {
+            const controller = new AbortController();
+            try {
+                return await Promise.race([
+                    navigator.credentials.get({
+                        publicKey: { challenge: new Uint8Array(32), timeout: 60000 },
+                        signal: controller.signal
+                    }).then(() => 'unexpected credential', error => error.name),
+                    new Promise(resolve => setTimeout(() => resolve('still waiting for passkey'), 2000))
+                ]);
+            } finally { controller.abort(); }
+        })()"#;
+        let result = browser.eval(request).await?;
+        let capabilities = browser
+            .eval(
+                r#"(async () => ({
+            initial: await window.initialPasskeyCapability,
+            conditional: await PublicKeyCredential.isConditionalMediationAvailable(),
+            create: await navigator.credentials.create({publicKey: {
+                challenge: new Uint8Array(32), rp: {name: 'Fixture'},
+                user: {id: new Uint8Array([1]), name: 'user', displayName: 'User'},
+                pubKeyCredParams: [{type: 'public-key', alg: -7}]
+            }}).then(() => 'unexpected credential', error => error.name),
+            password: (await navigator.credentials.create({password: {
+                id: 'fixture-user', password: 'fixture-password'
+            }})).type
+        }))()"#,
+            )
+            .await?;
+        // Followed tabs receive the same policy for their subsequent navigations.
+        let tab = browser
+            .call_browser("Target.createTarget", json!({"url": "about:blank"}))
+            .await?;
+        browser
+            .follow_page(tab["targetId"].as_str().unwrap())
+            .await?;
+        browser.navigate(&url).await?;
+        let tab_result = browser.eval(request).await?;
+        browser.close().await;
+        server.abort();
+        assert_eq!(result, "NotAllowedError");
+        assert_eq!(tab_result, "NotAllowedError");
+        assert_eq!(
+            capabilities,
+            json!({
+                "initial": false, "conditional": false,
+                "create": "NotAllowedError", "password": "password"
+            })
+        );
+        Ok(())
     }
 
     #[tokio::test]

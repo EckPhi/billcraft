@@ -53,6 +53,10 @@ type, paste and scroll as on your own computer, also for pop-ups, captchas and t
 press **I'm signed in**. It only goes through BillCraft's own (password-protected) address; set
 `BC_VNC=0` to switch it off and use the simpler picture view.
 
+Use password sign-in and, when requested, a one-time code. The collection browser
+reports passkeys as unavailable and rejects passkey requests without opening a native
+dialog, so websites such as Amazon can offer their other sign-in methods.
+
 Several organizations: use the organization switcher at the top of the sidebar, or
 **Manage organizations**. Each one has its own invoices, vendors, integrations, tags and exports.
 
