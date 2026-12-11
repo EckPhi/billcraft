@@ -1,0 +1,3 @@
+interface:
+  display_name: "BillCraft Plugin Development"
+  short_description: "Develop and debug vendor plugins with BillCraft MCP"

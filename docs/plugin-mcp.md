@@ -4,6 +4,12 @@ BillCraft includes an optional MCP server for developing and fixing vendor plugi
 It is **disabled by default**, including when upgrading an existing data folder.
 While disabled, no MCP listener or MCP background task runs.
 
+For coding assistants, use the repository's
+[BillCraft plugin development skill](../.agents/skills/billcraft-plugin-development/SKILL.md)
+with `$billcraft-plugin-development`. To use it from a separate vendor repository,
+install that skill folder into your assistant's skills directory. The skill uses MCP
+for authoring guidance and the edit, run, and browser-debugging workflow.
+
 ## Enable and connect
 
 1. Open **Settings → Server → Plugin development (MCP)**.
