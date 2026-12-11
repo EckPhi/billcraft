@@ -864,9 +864,24 @@ impl Browser {
 
     /// Close a tab that is not followed (one a step opened besides the tab it follows).
     pub async fn close_tab(&self, target_id: &str) {
-        let _ = self
-            .call_browser("Target.closeTarget", json!({"targetId": target_id}))
-            .await;
+        // Chrome acknowledges the request before the target necessarily disappears.
+        // Wait for removal so list cleanup cannot leave a closing tab visible to callers.
+        // Keep cleanup bounded if Chrome stops answering or refuses to close a tab.
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            self.call_browser("Target.closeTarget", json!({"targetId": target_id}))
+                .await?;
+            loop {
+                let targets = self.call_browser("Target.getTargets", json!({})).await?;
+                let present = targets["targetInfos"]
+                    .as_array()
+                    .is_some_and(|targets| targets.iter().any(|t| t["targetId"] == target_id));
+                if !present {
+                    return Ok::<(), anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -1877,6 +1892,65 @@ pub(crate) fn context_lost(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn closing_a_tab_waits_for_the_target_to_disappear() -> Result<()> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let conn = Arc::new(Conn {
+            tx,
+            next_id: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
+            inflight: AtomicI64::new(0),
+            last_network: Mutex::new(Instant::now()),
+            navigation: Mutex::new(NavigationState::default()),
+            pages: Mutex::new(vec![Page {
+                target_id: "root".into(),
+                session: "main".into(),
+                main_frame: None,
+                url: String::new(),
+            }]),
+            opened: Mutex::new(Vec::new()),
+            opened_seq: AtomicU64::new(0),
+            contexts: Mutex::new(Vec::new()),
+            detached_sessions: Mutex::new(HashSet::new()),
+            responses: Mutex::new(Vec::new()),
+            requests: Mutex::new(HashMap::new()),
+        });
+        let mut child = tokio::process::Command::new("true").spawn()?;
+        child.wait().await?;
+        let browser = Browser {
+            child,
+            conn: conn.clone(),
+            download_dir: PathBuf::new(),
+        };
+        let peer = tokio::spawn(async move {
+            for (method, result) in [
+                ("Target.closeTarget", json!({"success": true})),
+                (
+                    "Target.getTargets",
+                    json!({"targetInfos": [{"targetId": "closing"}]}),
+                ),
+                ("Target.getTargets", json!({"targetInfos": []})),
+            ] {
+                let message = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                    .await
+                    .expect("tab cleanup must confirm target removal")
+                    .expect("protocol connection remains open");
+                let message: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                assert_eq!(message["method"], method);
+                if method == "Target.closeTarget" {
+                    assert_eq!(message["params"]["targetId"], "closing");
+                }
+                let id = message["id"].as_u64().unwrap();
+                let pending = conn.pending.lock().unwrap().remove(&id).unwrap();
+                let _ = pending.tx.send(Ok(result));
+            }
+        });
+        browser.close_tab("closing").await;
+        peer.await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn navigation_deadline_cancels_a_stalled_protocol_command() -> Result<()> {
