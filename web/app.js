@@ -1549,7 +1549,7 @@ async function refreshPlugins(message) {
 
 function pluginsSettings() {
   const tab = S.ui.pluginTab;
-  const hasCatalog = S.pluginSources.some((s) => s.id === tab);
+  const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
   const search = inp(S.ui.pluginSearch || "", { placeholder: "Search name or location" });
   const list = h("div");
   const button = (label, action, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: async (event) => {
@@ -1581,34 +1581,37 @@ function pluginsSettings() {
           }), "danger")));
     });
     list.replaceChildren(h("h3", {}, "Installed"), rows.length ? h("div", { class: "rows" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
-    if (!hasCatalog) return;
-    const catalog = pluginCatalogs.get(tab);
+    if (!sources.length) return;
     list.append(h("div", { class: "row", style: "margin-top:16px" }, h("h3", {}, "Available"),
-      button("Refresh catalog", () => { pluginCatalogs.delete(tab); draw(); })));
-    if (!catalog) {
-      const request = { loading: true };
-      pluginCatalogs.set(tab, request);
-      api("GET", `/api/plugins/catalog?source=${encodeURIComponent(tab)}`).then((result) => {
-        if (pluginCatalogs.get(tab) === request) pluginCatalogs.set(tab, result);
-      }).catch((error) => {
-        if (pluginCatalogs.get(tab) === request) pluginCatalogs.set(tab, { error: error.message });
-      }).finally(() => { if (S.ui.pluginTab === tab) { if (list.isConnected) draw(); else if (location.hash === "#/settings/plugins") render(); } });
+      button("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); draw(); })));
+    for (const source of sources) {
+      const catalog = pluginCatalogs.get(source.id);
+      if (tab === "all") list.append(h("h4", {}, source.name));
+      if (!catalog) {
+        const request = { loading: true };
+        pluginCatalogs.set(source.id, request);
+        api("GET", `/api/plugins/catalog?source=${encodeURIComponent(source.id)}`).then((result) => {
+          if (pluginCatalogs.get(source.id) === request) pluginCatalogs.set(source.id, result);
+        }).catch((error) => {
+          if (pluginCatalogs.get(source.id) === request) pluginCatalogs.set(source.id, { error: error.message });
+        }).finally(() => { if (S.ui.pluginTab === tab) { if (list.isConnected) draw(); else if (location.hash === "#/settings/plugins") render(); } });
+      }
+      if (!catalog || catalog.loading) {
+        list.append(h("p", { class: "muted" }, "Loading catalog…"));
+        continue;
+      }
+      if (catalog.error) {
+        list.append(h("p", { class: "notice" }, catalog.error));
+        continue;
+      }
+      const installedFiles = new Set(S.plugins.filter((p) => p.source_category === source.id).map((p) => p.source_file));
+      const available = catalog.plugins.filter((p) => !installedFiles.has(p.file) && matches(p.file, p.location));
+      list.append(available.length ? h("div", { class: "rows" }, available.map((p) => rowItem(p.file, h("div", {}, p.location, p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
+        p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : button("Install", async () => {
+          await api("POST", "/api/plugins/install", { source: source.id, file: p.file });
+          await refreshPlugins("Plugin installed");
+        }, "primary")))) : h("p", { class: "muted" }, "No matching plugins available"));
     }
-    if (!catalog || catalog.loading) {
-      list.append(h("p", { class: "muted" }, "Loading catalog…"));
-      return;
-    }
-    if (catalog.error) {
-      list.append(h("p", { class: "notice" }, catalog.error));
-      return;
-    }
-    const installedFiles = new Set(S.plugins.filter((p) => p.source_category === tab).map((p) => p.source_file));
-    const available = catalog.plugins.filter((p) => !installedFiles.has(p.file) && matches(p.file, p.location));
-    list.append(available.length ? h("div", { class: "rows" }, available.map((p) => rowItem(p.file, h("div", {}, p.location, p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
-      p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : button("Install", async () => {
-        await api("POST", "/api/plugins/install", { source: tab, file: p.file });
-        await refreshPlugins("Plugin installed");
-      }, "primary")))) : h("p", { class: "muted" }, "No matching plugins available"));
   };
   search.addEventListener("input", () => { S.ui.pluginSearch = search.value; draw(); });
   const stores = [["all", "All"], ...S.pluginSources.map((s) => [s.id, s.name])];
