@@ -356,9 +356,17 @@ impl Browser {
         for f in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
             let _ = std::fs::remove_file(profile.join(f));
         }
+        // Port 0 makes even a visible Chrome window report navigator.webdriver=true.
+        // Select a concrete loopback port so interactive sign-in keeps Chrome's native
+        // identity. Headless Chrome still identifies itself as headless.
+        let debug_listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .context("Could not select a browser control port")?;
+        let debug_port = debug_listener.local_addr()?.port();
+        drop(debug_listener);
         let mut cmd = tokio::process::Command::new(chrome);
         cmd.arg(format!("--user-data-dir={}", profile.display()))
-            .arg("--remote-debugging-port=0")
+            .arg("--remote-debugging-address=127.0.0.1")
+            .arg(format!("--remote-debugging-port={debug_port}"))
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             .arg("--disable-dev-shm-usage")
@@ -2151,6 +2159,20 @@ mod tests {
         }
         assert!(!context_lost(&anyhow!("Error: uniqueContextId not found")));
         assert!(!context_lost(&anyhow!("SyntaxError: invalid selector")));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires headed Chromium; use Xvfb on Linux"]
+    async fn visible_browser_preserves_native_browser_identity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let display = std::env::var("DISPLAY").ok();
+        let browser = Browser::launch(dir.path(), false, None, display.as_deref()).await?;
+        let identity = browser
+            .eval("({webdriver: navigator.webdriver, headless: navigator.userAgent.includes('Headless')})")
+            .await?;
+        browser.close().await;
+        assert_eq!(identity, json!({"webdriver": false, "headless": false}));
+        Ok(())
     }
 
     #[tokio::test]

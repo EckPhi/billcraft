@@ -38,7 +38,7 @@ jobs:
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -62,7 +62,7 @@ jobs:
         run: |
           export CHROME_PATH="$(command -v google-chrome)"
           test -x "$CHROME_PATH"
-          cargo test --no-default-features -- --ignored --test-threads=1
+          xvfb-run -a cargo test --no-default-features -- --ignored --test-threads=1
 
       - name: Verify binary exists
         run: |
