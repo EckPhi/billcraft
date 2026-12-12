@@ -471,6 +471,9 @@ pub struct Settings {
     pub smtp: SmtpSettings,
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Show vendor invoice filters in the sidebar.
+    #[serde(default = "default_show_vendor_filters")]
+    pub show_vendor_filters: bool,
     /// App icon: green (default), grey or purple; grey and purple follow the light/dark theme.
     #[serde(default = "default_icon")]
     pub app_icon: String,
@@ -498,6 +501,9 @@ fn default_plugin_repo() -> String {
 fn default_theme() -> String {
     "system".into()
 }
+fn default_show_vendor_filters() -> bool {
+    true
+}
 fn default_icon() -> String {
     "green".into()
 }
@@ -515,6 +521,7 @@ impl Default for Settings {
             schedule: Schedule::default(),
             smtp: SmtpSettings::default(),
             theme: default_theme(),
+            show_vendor_filters: default_show_vendor_filters(),
             app_icon: default_icon(),
             plugin_repo: default_plugin_repo(),
             plugin_sources: vec![],

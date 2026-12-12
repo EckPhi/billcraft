@@ -254,6 +254,12 @@ test('sidebar checkboxes combine integrations and vendors and keep other filters
   toggle('Filter by vendor Hosting', false);
   assert.deepEqual(json(c.invoiceQuery().integrations), []);
   assert.deepEqual(json(c.invoiceQuery().vendors), []);
+  c.S.settings = { show_vendor_filters: false };
+  const hidden = nodes(c.invoiceSourceFilters());
+  assert.ok(!hidden.some(n => n.attrs?.['aria-label'] === 'Filter by vendor Hosting'));
+  assert.ok(!hidden.some(n => n.children.includes('Vendors')));
+  assert.ok(hidden.some(n => n.attrs?.['aria-label'] === 'Filter by integration Portal'));
+  c.S.settings.show_vendor_filters = true;
   toggle('Filter by vendor Hosting', true);
   nodes(c.invoiceSourceFilters()).find(n => n.tag === 'button').attrs.onclick();
   assert.equal(c.S.ui.vendor, '');

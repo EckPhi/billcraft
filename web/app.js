@@ -433,8 +433,8 @@ function invoiceSourceFilters() {
     S.integrations.map((i) => row("integration", i,
       i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i),
       h("a", { class: "icon-btn source-settings", href: "#/integration/" + i.id, title: `Settings for ${i.name}`, "aria-label": `Settings for ${i.name}` }, integrationDot(i), icon("gear")))),
-    S.vendors.length ? h("div", { class: "side-head" }, "Vendors") : null,
-    S.vendors.map((v) => row("vendor", v, null, null)),
+    S.settings?.show_vendor_filters !== false && S.vendors.length ? h("div", { class: "side-head" }, "Vendors") : null,
+    S.settings?.show_vendor_filters !== false ? S.vendors.map((v) => row("vendor", v, null, null)) : null,
     S.ui.integration || S.ui.vendor ? h("button", { class: "btn sm ghost", style: "margin:6px 10px", onclick: () => setFilters({ integration: "", vendor: "" }) }, "Clear source filters") : null);
 }
 function mainSidebar() {
@@ -1475,6 +1475,13 @@ function generalSettings() {
   const org = S.orgs.find((o) => o.id === currentOrg) || {};
   const name = inp(org.name), vat = inp(org.vat_number, { placeholder: "Enter your VAT number (optional)" }), skip = h("input", { type: "date", value: org.skip_before || "" });
   const theme = sel(S.settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { onchange: async (e) => { await api("PUT", "/api/settings", { ...S.settings, theme: e.target.value }); await reload("settings"); } });
+  const vendorFilters = h("input", { type: "checkbox", checked: S.settings.show_vendor_filters !== false, "aria-label": "Show vendor invoice filters",
+    onchange: async (e) => {
+      try {
+        await api("PUT", "/api/settings", { ...S.settings, show_vendor_filters: e.target.checked });
+        await reload("settings"); render(); toast("Saved");
+      } catch (e) { fail(e); }
+    } });
   // Keep the inputs mounted: native date controls can fire change for each year digit.
   const saveOrg = async () => { try { await api("PATCH", `/api/orgs/${org.id}`, { name: name.value, vat_number: vat.value, skip_before: skip.value }); toast("Saved"); await reload("orgs", "state"); } catch (e) { fail(e); } };
   [name, vat, skip].forEach((el) => el.addEventListener("change", saveOrg));
@@ -1485,6 +1492,7 @@ function generalSettings() {
     h("div", { class: "rows" }, rowItem("Skip documents before this date", "Documents older than this date will not be downloaded", skip)),
     h("div", { class: "section-title" }, icon("sparkle"), "Appearance"),
     h("div", { class: "rows" }, rowItem("Theme", "Choose your preferred color theme", theme),
+      rowItem("Show vendor invoice filters", "Show vendors in the invoice sidebar alongside your integrations.", vendorFilters),
       rowItem("App icon", "Grey and purple switch between their dark and light version with the theme.", h("div", { class: "row" },
         [["green", "Green"], ["grey", "Grey"], ["purple", "Purple"]].map(([k, l]) => h("button", {
           class: "tile" + ((S.settings.app_icon || "green") === k ? " on" : ""), style: "flex-direction:column;gap:6px;padding:8px 12px",

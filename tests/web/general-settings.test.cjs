@@ -8,7 +8,7 @@ function harness() {
   let renders = 0;
   const h = (tag, attrs = {}, ...children) => {
     const listeners = {};
-    const el = { tag, value: attrs.value ?? '', children,
+    const el = { tag, attrs, value: attrs.value ?? '', children,
       addEventListener(type, handler) { listeners[type] = handler; },
       async change(value) { this.value = value; await listeners.change({ target: this }); },
     };
@@ -52,4 +52,16 @@ test('saving another organization field does not interrupt the next field', asyn
   assert.deepEqual(app.calls.at(-1).body, { name: 'Renamed', vat_number: 'AT456', skip_before: '' });
   assert.equal(app.renders, 0);
   assert.deepEqual(app.errors, []);
+});
+
+
+test('vendor filter visibility autosaves and refreshes the sidebar', async () => {
+  const app = harness();
+  const toggle = app.inputs.find(el => el.attrs['aria-label'] === 'Show vendor invoice filters');
+  assert.ok(toggle);
+  assert.equal(toggle.attrs.checked, true);
+  await toggle.attrs.onchange({ target: { checked: false } });
+  assert.deepEqual(app.calls.at(-1), { method: 'PUT', path: '/api/settings', body: { show_vendor_filters: false } });
+  assert.deepEqual(app.refreshes.at(-1), ['settings']);
+  assert.equal(app.renders, 1);
 });
