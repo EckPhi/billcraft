@@ -8,8 +8,8 @@ const catalogs = {
   official: { plugins: [{ file: 'shared.json', location: '/official/shared.json' }, { file: 'new.json', location: '/official/new.json' }] },
   'custom/id': { plugins: [{ file: 'shared.json', location: '/custom/shared.json' }, { file: 'blocked.json', location: '/custom/blocked.json', incompatibility: 'Unsupported capability' }] },
 };
-function harness(tab = 'all', responses = catalogs) {
-  const calls = [], errors = [];
+function harness(tab = 'all', responses = catalogs, check = async () => ({ latest_version: null })) {
+  const calls = [], errors = [], messages = [], reloads = [];
   const h = (tag, attrs = {}, ...children) => ({
     tag, attrs, value: attrs.value ?? '', children: children.flat(Infinity), isConnected: true,
     append(...nodes) { this.children.push(...nodes.flat(Infinity)); },
@@ -20,10 +20,11 @@ function harness(tab = 'all', responses = catalogs) {
     S: { ui: { pluginTab: tab }, pluginSources: sources, plugins: [{ id: 'installed', name: 'Installed plugin', version: '1', source_category: 'official', source_file: 'shared.json', file_path: '/official/shared.json' }] },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: () => h('select'),
     field: (name, input) => h('label', {}, name, input), rowItem: (...children) => h('div', {}, ...children),
-    avatar: () => null, newEmailIntegration() {}, managePluginSources() {}, render() {}, reload: async () => {}, toast() {},
+    avatar: () => null, newEmailIntegration() {}, managePluginSources() {}, render() {}, reload: async (...keys) => reloads.push(keys), toast: (message) => messages.push(message),
     fail: (error) => errors.push(error),
     api: async (method, path, body) => {
       calls.push({ method, path, body: body && JSON.parse(JSON.stringify(body)) });
+      if (method === 'POST' && path.endsWith('/check')) return check(path);
       if (method === 'GET') {
         const response = responses[new URL(path, 'http://localhost').searchParams.get('source')];
         if (response instanceof Error) throw response;
@@ -34,7 +35,7 @@ function harness(tab = 'all', responses = catalogs) {
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('const pluginCatalogs ='), source.indexOf('async function previewPlugin(')), context);
   const tree = context.pluginsSettings();
-  return { context, tree, calls, errors, settle: () => new Promise(setImmediate) };
+  return { context, tree, calls, errors, messages, reloads, settle: () => new Promise(setImmediate) };
 }
 function nodes(tree) {
   return tree && typeof tree === 'object' ? [tree, ...tree.children.flatMap(nodes)] : [];
@@ -85,4 +86,54 @@ test('All searches available catalogs and refreshes all sources', async () => {
   await app.settle();
   assert.equal(app.calls.filter((call) => call.method === 'GET').length, 4);
   assert.deepEqual(app.errors, []);
+});
+
+
+test('bulk check includes plugins outside the selected source and search, skips plugins without upstreams', async () => {
+  const app = harness('official', catalogs, async () => ({ latest_version: '2' }));
+  app.context.S.plugins.push(
+    { id: 'custom/id', name: 'Custom plugin', version: '1', source_category: 'custom/id', source_url: 'https://example.com/plugin.json' },
+    { id: 'local', name: 'Local plugin', version: '1' },
+    { id: 'demo', name: 'Demo plugin', version: '1', source_url: 'demo' });
+  app.context.S.ui.pluginSearch = 'nothing matches';
+  const tree = app.context.pluginsSettings();
+  const button = nodes(tree).find((node) => node.children.includes('Check all for updates'));
+  assert.ok(button, 'bulk check is available');
+  await click(button);
+  assert.deepEqual(app.calls.filter((call) => call.method === 'POST').map((call) => call.path),
+    ['/api/plugins/installed/check', '/api/plugins/custom%2Fid/check']);
+  assert.equal(app.reloads.length, 1);
+  assert.match(text(app.context.pluginsSettings()), /2 updates available/);
+});
+
+test('bulk check continues after failure and reports the affected plugin', async () => {
+  const app = harness('all', catalogs, async (path) => {
+    if (path.includes('/installed/')) throw new Error('Source unavailable');
+    return { latest_version: null };
+  });
+  app.context.S.plugins.push({ id: 'second', name: 'Second', version: '1', source_file: 'second.json' });
+  await click(nodes(app.context.pluginsSettings()).find((node) => node.children.includes('Check all for updates')));
+  assert.equal(app.calls.filter((call) => call.method === 'POST').length, 2);
+  const result = text(app.context.pluginsSettings());
+  assert.match(result, /1 up to date/);
+  assert.match(result, /1 failed/);
+  assert.match(result, /Installed plugin: Source unavailable/);
+  assert.equal(app.reloads.length, 1);
+});
+
+test('bulk check stays disabled across renders while running and when no plugins can be checked', async () => {
+  let finish;
+  const app = harness('all', catalogs, () => new Promise((resolve) => { finish = resolve; }));
+  const pending = click(nodes(app.tree).find((node) => node.children.includes('Check all for updates')));
+  const running = app.context.pluginsSettings();
+  const button = nodes(running).find((node) => node.tag === 'button' && text(node).includes('Checking'));
+  assert.equal(button.attrs.disabled, true);
+  assert.match(text(running), /0 of 1/);
+  await app.context.checkAllPluginUpdates();
+  assert.equal(app.calls.filter((call) => call.method === 'POST').length, 1);
+  finish({ latest_version: null });
+  await pending;
+  assert.equal(nodes(app.context.pluginsSettings()).find((node) => node.children.includes('Check all for updates')).attrs.disabled, false);
+  app.context.S.plugins = [];
+  assert.equal(nodes(app.context.pluginsSettings()).find((node) => node.children.includes('Check all for updates')).attrs.disabled, true);
 });

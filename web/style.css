@@ -207,6 +207,9 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .col-tools { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--border); flex: none; }
 .col-tools input[type=text] { border: 0; background: transparent; flex: 1; padding-left: 4px; }
 .col-tools input[type=text]:focus { outline: none; }
+.invoice-search { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.invoice-search input { width: 100%; min-width: 0; }
+.invoice-search:focus-within { outline: 2px solid var(--green); outline-offset: 2px; border-radius: 4px; }
 .col-tools select { height: 28px; border: 0; background: transparent; color: var(--muted-fg); padding: 0 4px; }
 .col-body { overflow-y: auto; flex: 1; }
 .group-row { display: flex; align-items: center; gap: 10px; padding: 9px 14px; color: var(--muted-fg); font-size: 13px; border-bottom: 1px solid var(--border); background: var(--muted); position: sticky; top: 0; z-index: 1; }
@@ -267,3 +270,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .plugin-diff { max-height: 55vh; overflow: auto; white-space: pre-wrap; }
 .plugin-incompatible, .plugin-removed { color: var(--red, #b91c1c); }
 .plugin-added { color: var(--green, #15803d); }
+
+.source-filter-row { display: flex; align-items: center; border-radius: 7px; margin-bottom: 2px; }
+.source-filter-row.active { background: var(--accent); }
+.source-filter-row .item { flex: 1; min-width: 0; margin-bottom: 0; }
+.source-filter-row input { flex: none; }
+.side-nav .source-settings { flex: none; gap: 4px; padding: 5px; margin: 0 4px 0 0; }
+.source-settings .status-dot { width: 5px; height: 5px; }

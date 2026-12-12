@@ -25,6 +25,7 @@ function h(tag, attrs, ...kids) {
 const $ = (sel, root = document) => root.querySelector(sel);
 
 const ICONS = {
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   updown: '<path d="m7 15 5 5 5-5M7 9l5-5 5 5"/>',
@@ -189,7 +190,7 @@ function invoiceAvatar(doc) {
 
 // ---------- state ----------
 const S = { state: null, docs: [], vendors: [], integrations: [], plugins: [], pluginSources: [], destinations: [], tags: { groups: [], tags: [] }, tagCounts: { groups: [] }, rules: [], settings: null, orgs: [], run: null, ui: {
-  search: "", period: "all", group: "session", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "", scope: null, dropped: null, selected: null, checked: new Set(), inboxSelected: null, liveFor: null, pluginTab: "all", integTab: "autofill",
+  search: "", period: "all", group: "date", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "", scope: null, dropped: null, selected: null, checked: new Set(), inboxSelected: null, liveFor: null, pluginTab: "all", integTab: "autofill",
 } };
 const SOURCES = { state: "/api/state", docs: "/api/documents", vendors: "/api/vendors", integrations: "/api/integrations", plugins: "/api/plugins", pluginSources: "/api/plugin-sources", destinations: "/api/destinations", tags: "/api/tags", tagCounts: "/api/tag-groups", rules: "/api/tagging-rules", settings: "/api/settings", orgs: "/api/orgs", run: "/api/run" };
 async function reload(...what) {
@@ -277,13 +278,17 @@ function filtersFromHash(hash, catalog) {
   if (p.missing && !group) dropped.groups = 1;
   const period = p.period && /^\d{4}-\d{2}$/.test(p.period) ? p.period : "all";
   if (p.period && period === "all") dropped.period = 1;
-  const vendor = known(catalog.vendors, p.vendor) ? p.vendor : "";
-  if (p.vendor && !vendor) dropped.vendors = 1;
-  const integration = known(catalog.integrations, p.integration) ? p.integration : "";
-  if (p.integration && !integration) dropped.integrations = 1;
+  const sourceIds = (value, items, key) => {
+    const ids = [...new Set((value || "").split(",").map((id) => id.trim()).filter(Boolean))];
+    const valid = ids.filter((id) => known(items, id));
+    dropped[key] = ids.length - valid.length;
+    return valid.join(",");
+  };
+  const vendor = sourceIds(p.vendor, catalog.vendors, "vendors");
+  const integration = sourceIds(p.integration, catalog.integrations, "integrations");
   return {
     filters: {
-      search: p.q || "", period, group: p.view === "date" ? "date" : "session",
+      search: p.q || "", period, group: p.view === "session" ? "session" : "date",
       vendor, integration, tagFilter: tags, tagMode: p.tag_mode === "any" ? "any" : "all",
       missing: group ? "group:" + group : (p.untagged === "1" ? "untagged" : ""),
     },
@@ -296,7 +301,7 @@ function hashFromFilters(f) {
   const add = (key, value) => { if (value) query.push(`${key}=${encodeURIComponent(value)}`); };
   add("q", f.search);
   add("period", f.period === "all" ? "" : f.period);
-  add("view", f.group === "date" ? "date" : "");
+  add("view", f.group === "session" ? "session" : "");
   add("vendor", f.vendor);
   add("integration", f.integration);
   add("tags", f.tagFilter.join(","));
@@ -408,6 +413,30 @@ function missingGroupLinks(a) {
       })),
   ];
 }
+function invoiceSourceFilters() {
+  const selected = (key) => (S.ui[key] || "").split(",").filter(Boolean);
+  const toggle = (key, id, checked) => {
+    const ids = new Set(selected(key));
+    if (checked) ids.add(id); else ids.delete(id);
+    setFilters({ [key]: [...ids].join(",") });
+  };
+  const row = (key, item, image, settings) => {
+    const checked = selected(key).includes(item.id);
+    return h("div", { class: "source-filter-row" + (checked ? " active" : "") },
+      h("label", { class: "item" },
+        h("input", { type: "checkbox", checked, "aria-label": `Filter by ${key} ${item.name}`,
+          onchange: (e) => toggle(key, item.id, e.target.checked) }),
+        image, h("span", { class: "label", title: item.name }, item.name)),
+      settings);
+  };
+  return h("div", { class: "source-filters" },
+    S.integrations.map((i) => row("integration", i,
+      i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i),
+      h("a", { class: "icon-btn source-settings", href: "#/integration/" + i.id, title: `Settings for ${i.name}`, "aria-label": `Settings for ${i.name}` }, integrationDot(i), icon("gear")))),
+    S.vendors.length ? h("div", { class: "side-head" }, "Vendors") : null,
+    S.vendors.map((v) => row("vendor", v, null, null)),
+    S.ui.integration || S.ui.vendor ? h("button", { class: "btn sm ghost", style: "margin:6px 10px", onclick: () => setFilters({ integration: "", vendor: "" }) }, "Clear source filters") : null);
+}
 function mainSidebar() {
   const c = S.state?.counts || {};
   const [a] = parts();
@@ -417,13 +446,12 @@ function mainSidebar() {
     h("div", { class: "side-top" }, addBtn, h("button", { class: "icon-btn", title: "Settings", onclick: () => (location.hash = "#/settings/general") }, icon("gear", "ico"))),
     orgBtn,
     h("nav", { class: "side-nav" },
-      sideNavLink("#/invoices", icon("stack"), "All Invoices", (!a || a === "invoices") && !S.ui.integration),
+      sideNavLink("#/invoices", icon("stack"), "All Invoices", (!a || a === "invoices") && !S.ui.integration && !S.ui.vendor),
       sideNavLink("#/inbox", icon("inbox"), "Inbox", a === "inbox", c.inbox ? h("span", { class: "badge amber" }, c.inbox) : null),
       sideNavLink("#/collect", icon("radar"), "Collect", a === "collect", S.state?.running ? h("span", { class: "badge green" }, "Running") : null),
       missingGroupLinks(a),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
-      S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: S.ui.integration === i.id ? "active" : "" },
-        i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
+      invoiceSourceFilters(),
       S.integrations.length ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, "Start syncing your email account, or add a web portal."),
     ),
     h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), "Recently Deleted", a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
@@ -489,7 +517,7 @@ function invoiceQuery() {
   const f = tagFilterState();
   return {
     search: u.search, period: u.period === "all" ? "" : u.period,
-    vendor: u.vendor, integration: u.integration, session: u.group === "session",
+    vendors: (u.vendor || "").split(",").filter(Boolean), integrations: (u.integration || "").split(",").filter(Boolean), session: u.group === "session",
     offset: u.invoiceOffset || 0,
     tags: f.tags, tag_mode: u.tagMode, missing: f.group?.id || "", untagged: f.untagged,
     ids: f.scope ? f.scope.ids : null,
@@ -559,7 +587,7 @@ function invoicesView() {
     try { const r = await api("POST", "/api/documents/upload", fd); toast(`${r.added} ${r.added === 1 ? "document" : "documents"} added` + (r.skipped ? `, ${r.skipped} skipped` : "")); await reload("docs", "state"); render(); } catch (e) { fail(e); }
   } });
 
-  const search = inp(u.search, { placeholder: "Search invoices", oninput: (e) => {
+  const search = inp(u.search, { placeholder: "Search invoices", "aria-label": "Search invoices", oninput: (e) => {
     clearTimeout(window.__st);
     const value = e.target.value;
     window.__st = setTimeout(() => setFilters({ search: value }, { replace: true }), 250);
@@ -615,13 +643,18 @@ function invoicesView() {
       h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", expMark, tagMark), h("div", { class: "sub" }, d.invoice_id || "Unknown ID", tagNames(d))),
       h("div", { class: "r" }, h("div", { class: "amt" }, money(d)), h("div", { class: "sub" }, fmtDate(d.date)))));
   }
-  const filterLabel = u.integration ? S.integrations.find((i) => i.id === u.integration)?.name : u.vendor ? S.vendors.find((v) => v.id === u.vendor)?.name : null;
+  const sourceNames = [
+    ...S.integrations.filter((i) => u.integration.split(",").includes(i.id)).map((i) => i.name),
+    ...S.vendors.filter((v) => u.vendor.split(",").includes(v.id)).map((v) => v.name),
+  ];
+  const filterLabel = sourceNames.length > 1 ? `${sourceNames.length} sources` : sourceNames[0];
   const listCol = h("section", { class: "col" },
-    h("div", { class: "col-head" }, "Invoices", filterLabel ? h("span", { class: "pill" }, filterLabel, " ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); setFilters({ vendor: "", integration: "" }); } }, "×")) : null, h("span", { class: "spacer" }),
+    h("div", { class: "col-head" }, "Invoices", filterLabel ? h("span", { class: "pill" }, filterLabel, " ", h("a", { href: "#", title: "Clear source filters", "aria-label": "Clear source filters", onclick: (e) => { e.preventDefault(); setFilters({ vendor: "", integration: "" }); } }, "×")) : null, h("span", { class: "spacer" }),
       fileInput, h("button", { class: "icon-btn", title: "Import PDF", onclick: () => fileInput.click() }, icon("upload", "ico")),
       h("button", { class: "btn sm primary", disabled: S.state.running, onclick: () => startRun("smart") }, S.state.running ? "Collecting…" : "Collect all")),
     tagFilterTools(),
-    h("div", { class: "col-tools" }, allBox, search,
+    h("div", { class: "col-tools" }, allBox,
+      h("label", { class: "invoice-search" }, h("span", { class: "ico", "aria-hidden": "true" }, icon("search")), search),
       sel(u.period, [["all", "All"], ...periods.map((p) => [p, periodLabel(p)])], { title: "Period", disabled: !request.data, onchange: (e) => setFilters({ period: e.target.value }) }),
       sel(u.group, [["session", "By Session"], ["date", "By Date"]], { title: "View Mode", onchange: (e) => setFilters({ group: e.target.value }) })),
     checkedIds.length ? h("div", { class: "col-tools", style: "background:var(--muted)" }, h("b", { class: "small" }, `${checkedIds.length} selected`), h("span", { class: "spacer" }),
@@ -1549,6 +1582,33 @@ function serverSettings() {
 
 // ---------- plugins ----------
 const pluginCatalogs = new Map();
+const pluginCheckable = (p) => !!(p.source_file || (p.source_url && p.source_url !== "demo"));
+let pluginUpdateCheck = null;
+
+async function checkAllPluginUpdates() {
+  if (pluginUpdateCheck?.running) return;
+  const plugins = S.plugins.filter(pluginCheckable);
+  if (!plugins.length) return;
+  const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, errors: [] };
+  render();
+  try {
+    for (const plugin of plugins) {
+      try {
+        const result = await api("POST", pluginPath(plugin) + "/check");
+        if (result.latest_version) status.updates++;
+        else status.current++;
+      } catch (error) {
+        status.errors.push(`${plugin.name}: ${error.message || String(error)}`);
+      }
+      status.completed++;
+      render();
+    }
+    await reload("plugins", "state");
+  } finally {
+    status.running = false;
+    render();
+  }
+}
 const pluginPath = (p) => `/api/plugins/${encodeURIComponent(p.id)}`;
 const displayVersion = (version) => version.startsWith("sha256:") ? version.slice(7, 19) : version;
 
@@ -1573,7 +1633,7 @@ function pluginsSettings() {
     const plugins = S.plugins.filter((p) => (tab === "all" || p.source_category === tab) && matches(p.name, p.file_path, p.description));
     const rows = plugins.map((p) => {
       const path = pluginPath(p);
-      const checkable = p.source_file || (p.source_url && p.source_url !== "demo");
+      const checkable = pluginCheckable(p);
       return h("div", { class: "rowi plugin-row" }, avatar(p.name, "avatar", p.homepage),
         h("div", { class: "t" }, h("b", {}, p.name), h("div", { class: "d" }, p.file_path),
           h("div", { class: "d" }, [displayVersion(p.version), p.is_modified ? "Locally edited" : ""].filter(Boolean).join(" · "))),
@@ -1633,6 +1693,8 @@ function pluginsSettings() {
       field("Store", sel(tab, stores, { onchange: (e) => { S.ui.pluginTab = e.target.value; render(); } })),
       field("Search", search),
       h("span", { class: "spacer" }),
+      h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !S.plugins.some(pluginCheckable), onclick: () => checkAllPluginUpdates().catch(fail) },
+        pluginUpdateCheck?.running ? "Checking for updates…" : "Check all for updates"),
       button("Manage sources", managePluginSources),
       button("Import URL", () => {
         const url = inp("", { placeholder: "https://…" });
@@ -1643,6 +1705,13 @@ function pluginsSettings() {
         } }]);
       }),
       button("New plugin", async () => editPlugin(await api("GET", "/api/plugins/example")))),
+    pluginUpdateCheck ? h("div", { role: "status", "aria-live": "polite", style: "margin-bottom:12px" },
+      h("p", { class: "muted" }, pluginUpdateCheck.running
+        ? `Checking plugins: ${pluginUpdateCheck.completed} of ${pluginUpdateCheck.total}`
+        : `Checked ${pluginUpdateCheck.total} plugins: ${pluginUpdateCheck.updates} updates available, ${pluginUpdateCheck.current} up to date, ${pluginUpdateCheck.errors.length} failed.`),
+      pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
+        h("p", {}, "Some plugins could not be checked. Try checking them again."),
+        h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
     list);
   draw();
   return wrap;

@@ -187,6 +187,11 @@ pub struct InvoiceQuery {
     pub period: String,
     pub vendor: String,
     pub integration: String,
+    /// Match any selected vendor or integration. Legacy singular filters remain conjunctive.
+    #[serde(deserialize_with = "list")]
+    pub vendors: Vec<String>,
+    #[serde(deserialize_with = "list")]
+    pub integrations: Vec<String>,
     pub session: bool,
     pub offset: usize,
     pub ids_only: bool,
@@ -266,6 +271,13 @@ pub fn invoices(db: &Connection, org: &str, query: &InvoiceQuery) -> Result<serd
             filters.push_str(condition);
             values.push(value);
         }
+    }
+    let vendors = serde_json::to_string(&query.vendors)?;
+    let integrations = serde_json::to_string(&query.integrations)?;
+    if !query.vendors.is_empty() || !query.integrations.is_empty() {
+        filters.push_str(" AND (vendor_id IN (SELECT value FROM json_each(?)) OR integration_id IN (SELECT value FROM json_each(?)))");
+        values.push(&vendors);
+        values.push(&integrations);
     }
     let restrict = query
         .restrict
@@ -504,4 +516,52 @@ fn drop_unused_texts(db: &Connection) -> Result<()> {
         [],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod invoice_source_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn selected_sources_union_for_counts_and_id_selection() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (db, _) = open(dir.path())?;
+        for (id, integration, vendor, org, status) in [
+            ("portal", "i1", "v1", "org", "accepted"),
+            ("email", "i2", "v2", "org", "accepted"),
+            ("import", "", "v2", "org", "accepted"),
+            ("other", "i3", "v3", "org", "accepted"),
+            ("foreign", "i1", "v2", "other-org", "accepted"),
+            ("pending", "i1", "v2", "org", "pending"),
+        ] {
+            let doc: Document = serde_json::from_value(json!({
+                "id": id, "type": "invoice", "org_id": org, "integration_id": integration, "vendor_id": vendor,
+                "vendor": "Hosting", "status": status, "date": "2026-12-01",
+                "provider": "plugin", "pdf_file": "test.pdf", "created_at": "2026-12-01T12:00:00Z"
+            }))?;
+            write_document(&db, &doc, false)?;
+        }
+        let mut query: InvoiceQuery = serde_json::from_value(json!({
+            "integrations": ["i1"], "vendors": ["v2"], "search": "hosting"
+        }))?;
+        assert_eq!(invoices(&db, "org", &query)?["total"], 3);
+        query.ids_only = true;
+        assert_eq!(
+            invoices(&db, "org", &query)?,
+            json!(["portal", "import", "email"])
+        );
+        query.restrict = Some(vec!["email".into(), "other".into()]);
+        assert_eq!(invoices(&db, "org", &query)?, json!(["email"]));
+        query.restrict = None;
+        query.search = "no match".into();
+        assert_eq!(invoices(&db, "org", &query)?, json!([]));
+        let legacy: InvoiceQuery =
+            serde_json::from_value(json!({"integration":"i2", "vendor":"v2"}))?;
+        assert_eq!(invoices(&db, "org", &legacy)?["total"], 1);
+        let multiple: InvoiceQuery = serde_json::from_value(json!({"integrations":"i1,i2"}))?;
+        assert_eq!(invoices(&db, "org", &multiple)?["total"], 2);
+        assert_eq!(invoices(&db, "org", &InvoiceQuery::default())?["total"], 4);
+        Ok(())
+    }
 }
