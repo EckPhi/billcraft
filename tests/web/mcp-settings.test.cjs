@@ -28,6 +28,8 @@ function harness(settings = {}, href = 'http://localhost:8080/') {
 test('MCP is unchecked for old settings and has no separate port control', async () => {
   const app = harness({ mcp_port: 8979 });
   const toggle = app.nodes.find(n => n.type === 'checkbox');
+  assert.equal(toggle.role, 'switch');
+  assert.equal(app.nodes.filter(n => n.role === 'switch').length, 2);
   assert.equal(toggle.checked, false);
   assert.equal(app.nodes.filter(n => n.type === 'number').length, 2);
   toggle.checked = true;

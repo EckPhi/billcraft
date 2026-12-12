@@ -59,6 +59,7 @@ test('vendor filter visibility autosaves and refreshes the sidebar', async () =>
   const app = harness();
   const toggle = app.inputs.find(el => el.attrs['aria-label'] === 'Show vendor invoice filters');
   assert.ok(toggle);
+  assert.equal(toggle.attrs.role, 'switch');
   assert.equal(toggle.attrs.checked, true);
   await toggle.attrs.onchange({ target: { checked: false } });
   assert.deepEqual(app.calls.at(-1), { method: 'PUT', path: '/api/settings', body: { show_vendor_filters: false } });

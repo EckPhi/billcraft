@@ -13,6 +13,7 @@ function h(tag, attrs, ...kids) {
     else if (k === "style") el.setAttribute("style", v);
     else if (k === "value") el.value = v;
     else if (k === "checked") el.checked = !!v;
+    else if (k === "indeterminate") el.indeterminate = !!v;
     else if (k === "html") el.innerHTML = v;
     else el.setAttribute(k, v === true ? "" : (k === "href" || k === "src" ? instancePath(v) : v));
   }
@@ -118,9 +119,9 @@ function popup(anchor, content) {
 function field(label, input, hint) { return h("div", { class: "field" }, h("label", {}, label), input, hint ? h("div", { class: "hint" }, hint) : null); }
 function inp(value, attrs = {}) { return h("input", { type: "text", value: value ?? "", ...attrs }); }
 function sel(value, options, attrs = {}) { const s = h("select", attrs, options.map(([v, l]) => h("option", { value: v }, l))); s.value = value ?? ""; return s; }
-function checkbox(label, checked, hint) {
-  const c = h("input", { type: "checkbox", checked });
-  const el = h("label", { class: "check" }, c, h("div", {}, h("div", {}, label), hint ? h("div", { class: "muted small" }, hint) : null));
+function checkbox(label, checked, hint, isSwitch = false) {
+  const c = h("input", { type: "checkbox", checked, role: isSwitch ? "switch" : null, "aria-label": label });
+  const el = h("label", { class: "check" + (isSwitch ? " switch" : "") }, c, h("div", {}, h("div", {}, label), hint ? h("div", { class: "muted small" }, hint) : null));
   el.input = c;
   return el;
 }
@@ -593,6 +594,8 @@ function invoicesView() {
     window.__st = setTimeout(() => setFilters({ search: value }, { replace: true }), 250);
   } });
   const allBox = h("input", { type: "checkbox", title: "Select all matching invoices", disabled: !total, checked: total > 0 && checkedIds.length === total, onchange: (e) => selectMatching(e.target.checked) });
+  allBox.indeterminate = checkedIds.length > 0 && checkedIds.length < total;
+  allBox.setAttribute("aria-label", "Select all matching invoices");
 
   const filters = tagFilterState();
   const tagFiltered = filters.tags.length || filters.group || filters.untagged || filters.scope;
@@ -632,6 +635,8 @@ function invoicesView() {
       const ids = groups.get(group);
       body.append(h("div", { class: "group-row" }, h("input", {
         type: "checkbox", checked: ids.every((id) => u.checked.has(id)),
+        indeterminate: ids.some((id) => u.checked.has(id)) && !ids.every((id) => u.checked.has(id)),
+        "aria-label": `Select invoices ${label}`,
         onchange: (e) => selectMatching(e.target.checked, group),
       }), label));
     }
@@ -639,7 +644,7 @@ function invoicesView() {
     const expMark = exp.some((e) => e.status === "failed") ? h("span", { class: "badge red", title: exp.map((e) => e.error).filter(Boolean).join("\n") }, "!") : null;
     const tagMark = missingTagsBadge(d);
     body.append(h("div", { class: "inv-row" + (u.selected === d.id ? " on" : ""), onclick: (e) => { if (e.target.type === "checkbox") return; u.selected = d.id; render(); } },
-      h("input", { type: "checkbox", checked: u.checked.has(d.id), onchange: (e) => { e.target.checked ? u.checked.add(d.id) : u.checked.delete(d.id); render(); } }),
+      h("input", { type: "checkbox", checked: u.checked.has(d.id), "aria-label": `Select ${d.vendor || "Unknown Vendor"} invoice ${d.invoice_id || d.id}`, onchange: (e) => { e.target.checked ? u.checked.add(d.id) : u.checked.delete(d.id); render(); } }),
       h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", expMark, tagMark), h("div", { class: "sub" }, d.invoice_id || "Unknown ID", tagNames(d))),
       h("div", { class: "r" }, h("div", { class: "amt" }, money(d)), h("div", { class: "sub" }, fmtDate(d.date)))));
   }
@@ -1034,7 +1039,7 @@ function rulesSection() {
     h("span", { class: "muted small", style: "width:22px;text-align:right" }, `${i + 1}.`),
     h("div", { class: "t" }, h("div", {}, h("b", {}, r.name), r.enabled ? null : [" ", h("span", { class: "badge" }, "Disabled")]), h("div", { class: "d" }, ruleSummary(r))),
     h("div", { class: "row", style: "flex-wrap:nowrap" },
-      h("input", { type: "checkbox", checked: r.enabled, title: "Enabled", onchange: async (e) => {
+      h("input", { type: "checkbox", role: "switch", checked: r.enabled, title: "Enabled", "aria-label": `Enable rule ${r.name}`, onchange: async (e) => {
         try { await api("PATCH", `/api/tagging-rules/${r.id}`, { enabled: e.target.checked }); toast(e.target.checked ? "Rule enabled" : "Rule disabled"); } catch (err) { fail(err); }
         await reload("rules"); render();
       } }),
@@ -1055,7 +1060,7 @@ function rulesSection() {
 // Create or edit a rule: conditions (all must hold) and the tags it assigns, one per group.
 function ruleDialog(rule) {
   const name = inp(rule?.name || "", { placeholder: "For example Acme hosting" });
-  const enabled = checkbox("Enabled", rule ? rule.enabled : true);
+  const enabled = checkbox("Enabled", rule ? rule.enabled : true, null, true);
   const list = h("div", { style: "display:grid;gap:6px" });
   const conditions = [];
   const addCondition = (c = { field: "vendor" }) => {
@@ -1077,7 +1082,7 @@ function ruleDialog(rule) {
     const current = tags.find((t) => chosen.has(t.id))?.id || "";
     return [g, sel(current, [["", "—"], ...tags.map((t) => [t.id, t.name])])];
   });
-  const boxes = S.tags.tags.filter((t) => !t.group_id).map((t) => [t, h("input", { type: "checkbox", checked: chosen.has(t.id), style: "width:auto;margin:0" })]);
+  const boxes = S.tags.tags.filter((t) => !t.group_id).map((t) => [t, h("input", { type: "checkbox", checked: chosen.has(t.id) })]);
   const tagFields = h("div", { style: "display:grid;gap:6px" },
     groupSelects.map(([g, s]) => h("div", { style: "display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px;align-items:center" }, h("span", { class: "small" }, g.name), s)),
     boxes.length ? h("div", { class: "chips" }, boxes.map(([t, b]) => h("label", { class: "pill", style: "display:inline-flex;gap:6px;align-items:center;font-weight:normal;font-size:13px;padding:3px 10px;cursor:pointer" }, b, t.name))) : null);
@@ -1475,7 +1480,7 @@ function generalSettings() {
   const org = S.orgs.find((o) => o.id === currentOrg) || {};
   const name = inp(org.name), vat = inp(org.vat_number, { placeholder: "Enter your VAT number (optional)" }), skip = h("input", { type: "date", value: org.skip_before || "" });
   const theme = sel(S.settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { onchange: async (e) => { await api("PUT", "/api/settings", { ...S.settings, theme: e.target.value }); await reload("settings"); } });
-  const vendorFilters = h("input", { type: "checkbox", checked: S.settings.show_vendor_filters !== false, "aria-label": "Show vendor invoice filters",
+  const vendorFilters = h("input", { type: "checkbox", role: "switch", checked: S.settings.show_vendor_filters !== false, "aria-label": "Show vendor invoice filters",
     onchange: async (e) => {
       try {
         await api("PUT", "/api/settings", { ...S.settings, show_vendor_filters: e.target.checked });
@@ -1551,9 +1556,9 @@ function apiCredentialsSettings() {
 
 function serverSettings() {
   const s = JSON.parse(JSON.stringify(S.settings));
-  const mcpOn = h("input", { type: "checkbox", checked: !!s.mcp_enabled });
+  const mcpOn = h("input", { type: "checkbox", role: "switch", checked: !!s.mcp_enabled, "aria-label": "Enable MCP server" });
   const mcpUrl = s.mcp?.running ? new URL(instancePath("/mcp"), location.href).href : "";
-  const schedOn = h("input", { type: "checkbox", checked: s.schedule.enabled });
+  const schedOn = h("input", { type: "checkbox", role: "switch", checked: s.schedule.enabled, "aria-label": "Collect automatically" });
   const every = h("input", { type: "number", min: 1, max: 168, value: s.schedule.every_hours });
   const mode = sel(s.schedule.mode, [["smart", "Run all (skip ones that collected today)"], ["ready", "Only ready ones (never wait for a sign-in)"], ["force", "Every integration"]]);
   const sm = s.smtp;
@@ -1883,7 +1888,7 @@ function exportSettings() {
       mine.map((d) => {
         const sent = S.docs.filter((x) => x.exports?.[d.id]?.status === "completed").length;
         const failedIds = S.docs.filter((x) => x.exports?.[d.id]?.status === "failed").map((x) => x.id);
-        const tog = h("input", { type: "checkbox", checked: d.enabled, title: "On", onchange: async (e) => { await api("PATCH", `/api/destinations/${d.id}`, { enabled: e.target.checked }); await reload("destinations"); } });
+        const tog = h("input", { type: "checkbox", role: "switch", checked: d.enabled, title: "On", "aria-label": `Enable ${d.name || title}`, onchange: async (e) => { await api("PATCH", `/api/destinations/${d.id}`, { enabled: e.target.checked }); await reload("destinations"); } });
         return h("div", { class: "rowi", style: "background:var(--muted)" }, h("span", { style: "width:18px" }),
           h("div", { class: "t" }, h("div", {}, d.name || title, d.manual_only ? h("span", { class: "pill", style: "margin-left:6px" }, "only when asked") : null),
             h("div", { class: "d" }, `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : "")),
@@ -1950,7 +1955,7 @@ function editDestination(d, isNew) {
   const inputs = {};
   const fieldEls = (DEST_FIELDS[d.type] || []).map(([k, label, type, hint]) => {
     const v = d.fields?.[k];
-    if (type === "bool") { const c = checkbox(label, !!v, hint); inputs[k] = () => c.input.checked; return c; }
+    if (type === "bool") { const c = checkbox(label, !!v, hint, true); inputs[k] = () => c.input.checked; return c; }
     if (type === "headers") {
       const ta = h("textarea", { style: "min-height:60px", class: "mono" }, Object.entries(v || {}).map(([a, b]) => `${a}: ${b}`).join("\n"));
       inputs[k] = () => Object.fromEntries(ta.value.split("\n").map((l) => { const i = l.indexOf(":"); return i > 0 ? [l.slice(0, i).trim(), l.slice(i + 1).trim()] : null; }).filter(Boolean));
@@ -1970,7 +1975,7 @@ function editDestination(d, isNew) {
     mode.addEventListener("change", () => { custom.hidden = mode.value !== "custom"; });
     patternEls = [field("Export pattern", mode), custom];
   }
-  const manual = checkbox("Only export when I ask", d.manual_only, "Otherwise every new accepted invoice is sent automatically.");
+  const manual = checkbox("Only export when I ask", d.manual_only, "Otherwise every new accepted invoice is sent automatically.", true);
   const start = h("input", { type: "date", value: d.start_date || "" });
   const types = Object.entries(TYPE_LABELS).map(([k, l]) => { const c = checkbox(l, (d.document_types || []).includes(k)); c.key = k; return c; });
   modal(isNew ? `Add ${d.name}` : `${d.name || d.type} settings`, [field("Name", name), fieldEls, patternEls, manual, field("Only documents from", start, "Empty: all documents."), field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
@@ -1998,7 +2003,7 @@ function integrationForm(i, section) {
     const e = i.email || {};
     const f = {
       server: inp(e.imap_server, { placeholder: "imap.example.com" }), port: h("input", { type: "number", value: e.imap_port || 993 }),
-      tls: checkbox("Secure connection (TLS)", e.tls !== false), user: inp(e.username, { placeholder: "you@example.com" }),
+      tls: checkbox("Secure connection (TLS)", e.tls !== false, null, true), user: inp(e.username, { placeholder: "you@example.com" }),
       pass: h("input", { type: "password", value: e.password || "", placeholder: "Password or app password" }),
       boxes: inp((e.mailboxes || ["INBOX"]).join(", ")), start: h("input", { type: "date", value: e.start_date || "" }), rcpt: inp((e.recipients || []).join(", "), { placeholder: "optional" }),
     };
@@ -2021,7 +2026,7 @@ function integrationForm(i, section) {
   const loadable = new Set(plugin?.option_keys || []);
   const cfgFields = Object.entries(def.configSchema || {}).filter(([, s]) => !s.hidden).map(([k, s]) => {
     const v = (i.config || {})[k] ?? s.default ?? "";
-    if (s.type === "boolean") { const el = checkbox(s.title || k, !!v, s.description); cfgInputs[k] = () => el.input.checked; return el; }
+    if (s.type === "boolean") { const el = checkbox(s.title || k, !!v, s.description, true); cfgInputs[k] = () => el.input.checked; return el; }
     const found = (i.config_options || {})[k];
     const choices = found?.length ? configChoices(v, found) : s.options ? s.options.map((o) => [o.value, o.label]) : null;
     const el = choices ? sel(v, choices) : h("input", { type: s.type === "password" ? "password" : s.type === "number" ? "number" : "text", value: v, placeholder: s.example || "" });
@@ -2105,12 +2110,12 @@ function integrationPage(id) {
   const save = async () => { try { await api("PATCH", `/api/integrations/${i.id}`, collect()); toast("Saved"); await reload("integrations"); render(); } catch (e) { fail(e); } };
   let tabBody;
   if (tab === "advanced") {
-    const inRun = h("input", { type: "checkbox", checked: i.in_run_all, onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { in_run_all: e.target.checked }); toast("Saved"); await reload("integrations"); } });
+    const inRun = h("input", { type: "checkbox", role: "switch", checked: i.in_run_all, "aria-label": "Part of Run all", onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { in_run_all: e.target.checked }); toast("Saved"); await reload("integrations"); } });
     tabBody = h("div", {},
       h("div", { class: "rows" },
         rowItem("Part of Run all", "Run all and automatic collecting start this integration when it is its turn.", inRun),
         i.kind === "plugin" ? rowItem("Fresh browser for every run", "Off (recommended): the browser keeps its cookies, so the site remembers the sign-in and collecting can run on its own at night. On: every run starts signed out; that needs the saved password (and one-time code secret) or you signing in each time.",
-          h("input", { type: "checkbox", checked: !!i.fresh_session, onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { fresh_session: e.target.checked }); toast("Saved"); await reload("integrations"); } })) : null,
+          h("input", { type: "checkbox", role: "switch", checked: !!i.fresh_session, "aria-label": "Fresh browser for every run", onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { fresh_session: e.target.checked }); toast("Saved"); await reload("integrations"); } })) : null,
         rowItem("Show invoices", "Only this integration's invoices in the invoice list.", h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, "Open ↗")),
         i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : rowItem("Read emails again", "Look at all emails since the start date again on the next run.", h("button", { class: "btn sm", onclick: async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Done"); } }, "Reset")),
         rowItem("Remove integration", "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
