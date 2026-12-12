@@ -146,6 +146,12 @@ the tab received before it was picked up are not available to `extractNetworkRes
 
 ### Clicking and typing wait until the target is usable
 
+Inside `extractAll.forEach`, `click` accepts `selector: ""` to click the current
+row itself. Keep `scopeSelector` omitted or `true`. Normal visibility and enabled
+checks, `force`, `native`, and iframe targeting still apply. The selected frame
+must have an active, connected extraction row; an empty selector never falls back
+to the whole document. Outside `forEach`, a click needs a non-empty selector.
+
 `click` and `type` wait until their target can actually be used, within the step's own
 timeout. The element must be present and connected, visible (a non-zero box, not
 `display:none`, `visibility:hidden` or `visibility:collapse`) and enabled (not `disabled`,

@@ -2110,17 +2110,26 @@ fn validate_steps(value: &Value, path: &str) -> Result<()> {
 /// `config_options`: the steps belong to "getConfigOptions", where exposeOption and
 /// promptOptionSelection may be used.
 fn validate_steps_in(value: &Value, path: &str, config_options: bool) -> Result<()> {
+    validate_steps_scoped(value, path, config_options, false)
+}
+
+fn validate_steps_scoped(
+    value: &Value,
+    path: &str,
+    config_options: bool,
+    in_row: bool,
+) -> Result<()> {
     let steps = value
         .as_array()
         .ok_or_else(|| anyhow!("{path} must be an array of steps"))?;
     for (index, step) in steps.iter().enumerate() {
         let path = format!("{path}[{index}]");
-        validate_step(step, &path, config_options)?;
+        validate_step(step, &path, config_options, in_row)?;
     }
     Ok(())
 }
 
-fn validate_step(step: &Value, path: &str, config_options: bool) -> Result<()> {
+fn validate_step(step: &Value, path: &str, config_options: bool, in_row: bool) -> Result<()> {
     let step = step
         .as_object()
         .ok_or_else(|| anyhow!("{path} must be a step object"))?;
@@ -2165,6 +2174,13 @@ fn validate_step(step: &Value, path: &str, config_options: bool) -> Result<()> {
     let required_text = match action {
         "navigate" | "checkURL" | "waitForURL" | "extractNetworkResponse" | "downloadPdf" => {
             Some("url")
+        }
+        "click"
+            if in_row
+                && step.get("scopeSelector") != Some(&Value::Bool(false))
+                && step.get("selector").and_then(Value::as_str) == Some("") =>
+        {
+            None
         }
         "waitForElement" | "checkElementExists" | "click" | "type" | "dropdownSelect" => {
             Some("selector")
@@ -2245,7 +2261,12 @@ fn validate_step(step: &Value, path: &str, config_options: bool) -> Result<()> {
     };
     for field in nested {
         if let Some(steps) = step.get(*field) {
-            validate_steps_in(steps, &format!("{path}.{field}"), config_options)?;
+            validate_steps_scoped(
+                steps,
+                &format!("{path}.{field}"),
+                config_options,
+                in_row || *field == "forEach",
+            )?;
         }
     }
     Ok(())

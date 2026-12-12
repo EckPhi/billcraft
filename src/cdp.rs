@@ -1221,6 +1221,15 @@ pub const ROOT_QUERY: &str = "((window.__irRoot && window.__irRoot.isConnected) 
 pub const ROOT_EXPR: &str =
     "((window.__irRoot && window.__irRoot.isConnected) ? window.__irRoot : document)";
 
+/// An explicit empty selector targets only a live extraction row, never the document.
+fn element_expr(selector: &str, scope: Scope) -> String {
+    if selector.is_empty() && scope == Scope::Row {
+        "((window.__irRoot && window.__irRoot.isConnected) ? window.__irRoot : null)".into()
+    } else {
+        format!("document.querySelector({})", js_str(selector))
+    }
+}
+
 /// A JavaScript string literal for `s`.
 pub fn js_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
@@ -1686,7 +1695,7 @@ impl<'a> Document<'a> {
 
     /// Check once, preserving selector and browser errors for required operations.
     pub async fn element_exists(&self, selector: &str, scope: Scope) -> Result<bool> {
-        let js = format!("!!document.querySelector({})", js_str(selector));
+        let js = format!("!!{}", element_expr(selector, scope));
         Ok(self.eval_in(scope, &js).await? == Value::Bool(true))
     }
 
@@ -1755,10 +1764,7 @@ impl<'a> Document<'a> {
         if timeout.is_zero() {
             bail!("Element {selector} timed out after 0 ms");
         }
-        let script = actionability_script(
-            &format!("document.querySelector({})", js_str(selector)),
-            need,
-        );
+        let script = actionability_script(&element_expr(selector, scope), need);
         let owner_script = self
             .target
             .owner_expression()
@@ -1835,8 +1841,8 @@ impl<'a> Document<'a> {
     pub async fn click(&self, selector: &str, scope: Scope, native: bool) -> Result<()> {
         let pinned = self.pin().await?;
         let js = format!(
-            "(() => {{ const el = document.querySelector({}); if (!el) return null; el.scrollIntoView({{block:'center'}}); const r = el.getBoundingClientRect(); {} return [r.x + r.width/2, r.y + r.height/2]; }})()",
-            js_str(selector),
+            "(() => {{ const el = {}; if (!el) return null; el.scrollIntoView({{block:'center'}}); const r = el.getBoundingClientRect(); {} return [r.x + r.width/2, r.y + r.height/2]; }})()",
+            element_expr(selector, scope),
             if native { "" } else { "el.click();" }
         );
         let v = pinned.eval_in(scope, &js).await?;

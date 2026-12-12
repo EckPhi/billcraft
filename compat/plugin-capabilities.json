@@ -226,7 +226,8 @@
           ]
         },
         "selector": {
-          "status": "supported"
+          "status": "supported",
+          "note": "An explicit empty string inside a row-scoped extractAll.forEach clicks the current connected row itself. Outside forEach or with scopeSelector: false, a non-empty selector is required."
         }
       }
     },

@@ -1,5 +1,73 @@
 use super::*;
 
+#[test]
+fn empty_click_selector_requires_a_row_scope() {
+    let mut def = super::example_plugin();
+    for selector in [json!(""), json!(null), json!(42), json!(" ")] {
+        for scoped in [true, false] {
+            let click = json!({"action":"click", "selector":selector, "scopeSelector":scoped});
+            def["getDocuments"] =
+                json!([{"action":"extractAll", "selector":".row", "forEach":[click.clone()]}]);
+            assert_eq!(super::validate(&def).is_ok(), selector == "" && scoped);
+            def["getDocuments"] = json!([click]);
+            assert!(super::validate(&def).is_err());
+        }
+    }
+    def["getDocuments"] = json!([{"action":"extractAll", "selector":".row", "forEach":[
+        {"action":"if", "script":"true", "then":[{"action":"click", "selector":""}]}
+    ]}]);
+    super::validate(&def).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Chromium; run explicitly in browser CI"]
+async fn empty_click_selector_clicks_the_row_itself() -> Result<()> {
+    let mut f = Fixture::new().await?;
+    f.run.browser.eval(r#"document.body.innerHTML = '<button class="row" onclick="window.hits.push(1)">One</button><button class="row" onclick="window.hits.push(2)">Two</button>'; window.hits = []"#).await?;
+    let mut ctx = json!({});
+    for extra in [json!({}), json!({"force":true}), json!({"native":true})] {
+        let mut click =
+            json!({"action":"click", "selector":"", "scopeSelector":true, "timeout":1000});
+        click
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let steps = [json!({"action":"extractAll", "selector":".row", "forEach":[click]})];
+        assert!(matches!(
+            f.run.run_steps(&steps, &mut ctx).await?,
+            Flow::Continue
+        ));
+    }
+    assert_eq!(
+        f.run.browser.eval("window.hits").await?,
+        json!([1, 2, 1, 2, 1, 2])
+    );
+    f.run
+        .browser
+        .eval("document.querySelector('.row').disabled = true")
+        .await?;
+    let steps = [json!({"action":"extractAll", "selector":".row", "forEach":[
+        {"action":"click", "selector":"", "timeout":100}
+    ]})];
+    assert!(f
+        .run
+        .run_steps(&steps, &mut ctx)
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("disabled"));
+    // Outside an active row, never fall back to clicking the document.
+    assert!(f
+        .run
+        .browser
+        .document(crate::cdp::FrameTarget::Main, Duration::from_millis(100))
+        .click("", Scope::Row, false)
+        .await
+        .is_err());
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires Chromium; run explicitly in browser CI"]
 async fn autofill_handles_a_delayed_second_factor_without_retrying_passwords() -> Result<()> {
