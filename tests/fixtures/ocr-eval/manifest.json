@@ -1,0 +1,305 @@
+{
+  "version": 1,
+  "annotation": "Visually checked by the investigator; public corpus is a convenience sample, not a held-out representative set. Null means known absence/placeholder; unscorable means no reliable reference. No public full-text transcription is distributed.",
+  "sources": {
+    "text-3-pages": {
+      "file": "tests/fixtures/pdf-text/text-3-pages.pdf",
+      "sha256": "88f3eff1440526274da6c78ba549a3a667b132c575ee6c8cc966d51e55a265ed",
+      "kind": "repository synthetic fixture",
+      "language": "de"
+    },
+    "scan-2-pages": {
+      "file": "tests/fixtures/pdf-text/scan-2-pages.pdf",
+      "sha256": "b06c6d8d27fcc848430815a37a02f79094c9ac0f07a59385183c0e8903618580",
+      "kind": "repository synthetic fixture",
+      "language": "de"
+    },
+    "english-scan": {
+      "file": "tests/fixtures/pdf-text/english-scan.pdf",
+      "sha256": "3fad4b0913c888573916f2c44583aa2763b2935ce30037a95d4261692e1519cc",
+      "kind": "repository synthetic fixture",
+      "language": "en"
+    },
+    "mixed": {
+      "file": "tests/fixtures/pdf-text/mixed.pdf",
+      "sha256": "85e716954d5795f265885bace13d77f641f149d279cb96d59422095e6f992e5f",
+      "kind": "repository synthetic fixture",
+      "language": "de"
+    },
+    "amazon": {
+      "filename": "amazon-template.pdf",
+      "url": "https://images-na.ssl-images-amazon.com/images/G/03/VATRegistration/TCS_VAT_Invoice_Template_DE.pdf",
+      "page": "https://images-na.ssl-images-amazon.com/images/G/03/VATRegistration/TCS_VAT_Invoice_Template_DE.pdf",
+      "sha256": "1d3327594225c633ff12e159291ea75738798e0f36ab531cdc6f8d6bbe6d34d6",
+      "kind": "official invoice template; placeholders are not actual field values",
+      "language": "de",
+      "retrieved": "2026-12-15",
+      "redistribution": "No redistribution grant established; fetch locally, do not commit source or full extracted text."
+    },
+    "bauhaus": {
+      "filename": "bauhaus.jpg",
+      "url": "https://www.labelfox.com/wp-content/uploads/2013/10/Hornbach.jpg",
+      "page": "https://www.labelfox.com/870/quittungen-aus-thermopapier.html",
+      "sha256": "8a716972f2ef0ad324d698fb27f58fe4c5de30d87b9f44b24395a5f7bf4a9f51",
+      "kind": "low-resolution receipt illustration; filename says Hornbach while article identifies Bauhaus; legal supplier cannot be transcribed reliably from image",
+      "language": "de",
+      "retrieved": "2026-12-15",
+      "redistribution": "No redistribution grant established; fetch locally, do not commit source or full extracted text."
+    },
+    "hornbach": {
+      "filename": "hornbach.jpg",
+      "url": "https://www.mikrocontroller.net/attachment/340071/RechnungHornbach.jpg",
+      "page": "https://www.mikrocontroller.net/topic/434319",
+      "sha256": "3f500bffa5cd014ccf565329c883b85c885a1dcdb64987ac7771fd9e5926783a",
+      "kind": "public receipt crop; seller/date/receipt ID are outside image, retailer attribution comes from uploader",
+      "language": "de",
+      "retrieved": "2026-12-15",
+      "redistribution": "No redistribution grant established; fetch locally, do not commit source or full extracted text."
+    }
+  },
+  "cases": [
+    {
+      "id": "text-3-pages",
+      "source": "text-3-pages",
+      "group": "synthetic-de",
+      "fields": {
+        "vendor": "Müller Bürobedarf GmbH",
+        "invoice_id": "RE-2026-0042",
+        "date": "2026-11-15",
+        "amount": 1234.56,
+        "currency": "EUR"
+      },
+      "text": "Müller Bürobedarf GmbH\nRechnung Nr. RE-2026-0042\nRechnungsdatum: 15.11.2026\n\nPosition: Druckerpapier A4, 10 Kartons\nGesamtbetrag: 1.234,56 EUR\fSeite 2\nAllgemeine Geschäftsbedingungen gelten wie vereinbart.\nZahlbar innerhalb von 14 Tagen ohne Abzug.\fSeite 3\nKostenstelle: Projekt Apollo\nVielen Dank für Ihren Auftrag.",
+      "evidence": {
+        "vendor": 1,
+        "invoice_id": 1,
+        "date": 1,
+        "amount": 1,
+        "currency": 1
+      }
+    },
+    {
+      "id": "scan-2-pages",
+      "source": "scan-2-pages",
+      "group": "synthetic-de",
+      "fields": {
+        "vendor": "Müller Bürobedarf GmbH",
+        "invoice_id": "RE-2026-0042",
+        "date": "2026-11-15",
+        "amount": 1234.56,
+        "currency": "EUR"
+      },
+      "text": "Müller Bürobedarf GmbH\nRechnung Nr. RE-2026-0042\nRechnungsdatum: 15.11.2026\n\nPosition: Druckerpapier A4, 10 Kartons\nGesamtbetrag: 1.234,56 EUR\fSeite 2\nKostenstelle: Projekt Gemini\nAnsprechpartner: Jürgen Größe",
+      "evidence": {
+        "vendor": 1,
+        "invoice_id": 1,
+        "date": 1,
+        "amount": 1,
+        "currency": 1
+      }
+    },
+    {
+      "id": "mixed",
+      "source": "mixed",
+      "group": "synthetic-de",
+      "fields": {
+        "vendor": "Müller Bürobedarf GmbH",
+        "invoice_id": "RE-2026-0042",
+        "date": "2026-11-15",
+        "amount": 1234.56,
+        "currency": "EUR"
+      },
+      "text": "Müller Bürobedarf GmbH\nRechnung Nr. RE-2026-0042\nRechnungsdatum: 15.11.2026\n\nPosition: Druckerpapier A4, 10 Kartons\nGesamtbetrag: 1.234,56 EUR\fSeite 2\nKostenstelle: Projekt Hermes\nLieferadresse: Hauptstraße 5",
+      "evidence": {
+        "vendor": 1,
+        "invoice_id": 1,
+        "date": 1,
+        "amount": 1,
+        "currency": 1
+      }
+    },
+    {
+      "id": "english-scan",
+      "source": "english-scan",
+      "group": "synthetic-en",
+      "fields": {
+        "vendor": "Acme Office Supplies Ltd.",
+        "invoice_id": "INV-1001",
+        "date": "2026-11-15",
+        "amount": 1234.56,
+        "currency": "USD"
+      },
+      "text": "Acme Office Supplies Ltd.\nInvoice number: INV-1001\nInvoice date: November 15, 2026\nItem: Printer paper, 10 boxes\nTotal due: $1,234.56\nThank you for your business!",
+      "evidence": {
+        "vendor": 1,
+        "invoice_id": 1,
+        "date": 1,
+        "amount": 1,
+        "currency": 1
+      }
+    },
+    {
+      "id": "amazon-public",
+      "source": "amazon",
+      "group": "public-amazon",
+      "fields": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": 12.48,
+        "currency": "EUR"
+      },
+      "evidence": {
+        "vendor": 1,
+        "invoice_id": 1,
+        "date": 1,
+        "amount": 1,
+        "currency": 1
+      },
+      "notes": "Seller, invoice number and date are placeholders, not actual values. Amazon hosting is not supplier evidence. Gross 12.48, net 10.48, tax 2.00 at 19%; numeric tax reference is on page 2.",
+      "text_probes": [
+        "12,48"
+      ]
+    },
+    {
+      "id": "bauhaus-public",
+      "source": "bauhaus",
+      "group": "public-bauhaus",
+      "fields": {
+        "amount": 44.44
+      },
+      "evidence": {
+        "amount": 1
+      },
+      "unscorable": [
+        "invoice_id",
+        "date",
+        "currency",
+        "vendor"
+      ],
+      "notes": "Only gross total is reliably scorable at this resolution. Supplier/date/identifier/currency are unscorable; Bauhaus is article attribution, not extracted supplier evidence.",
+      "text_probes": [
+        "44,44"
+      ]
+    },
+    {
+      "id": "hornbach-public",
+      "source": "hornbach",
+      "group": "public-hornbach",
+      "fields": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": 7.1,
+        "currency": "EUR"
+      },
+      "evidence": {
+        "vendor": 1,
+        "invoice_id": 1,
+        "date": 1,
+        "amount": 1,
+        "currency": 1
+      },
+      "notes": "No supplier/date/identifier visible: do not infer them from the forum. SUMME is the total, not GEGEBEN 221.00 or change -213.90. Tax 1.13, net 5.97, rate 19% on page 1.",
+      "text_probes": [
+        "7,10"
+      ]
+    },
+    {
+      "id": "amazon-rotate90",
+      "source": "amazon",
+      "group": "public-amazon",
+      "fields": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": 12.48,
+        "currency": "EUR"
+      },
+      "evidence": {
+        "vendor": 1,
+        "invoice_id": 1,
+        "date": 1,
+        "amount": 1,
+        "currency": 1
+      },
+      "notes": "Seller, invoice number and date are placeholders, not actual values. Amazon hosting is not supplier evidence. Gross 12.48, net 10.48, tax 2.00 at 19%; numeric tax reference is on page 2.",
+      "transform": "rotate90",
+      "text_probes": [
+        "12,48"
+      ]
+    },
+    {
+      "id": "amazon-rotate180",
+      "source": "amazon",
+      "group": "public-amazon",
+      "fields": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": 12.48,
+        "currency": "EUR"
+      },
+      "evidence": {
+        "vendor": 1,
+        "invoice_id": 1,
+        "date": 1,
+        "amount": 1,
+        "currency": 1
+      },
+      "notes": "Seller, invoice number and date are placeholders, not actual values. Amazon hosting is not supplier evidence. Gross 12.48, net 10.48, tax 2.00 at 19%; numeric tax reference is on page 2.",
+      "transform": "rotate180",
+      "text_probes": [
+        "12,48"
+      ]
+    },
+    {
+      "id": "amazon-poor",
+      "source": "amazon",
+      "group": "public-amazon",
+      "fields": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": 12.48,
+        "currency": "EUR"
+      },
+      "evidence": {
+        "vendor": 1,
+        "invoice_id": 1,
+        "date": 1,
+        "amount": 1,
+        "currency": 1
+      },
+      "notes": "Seller, invoice number and date are placeholders, not actual values. Amazon hosting is not supplier evidence. Gross 12.48, net 10.48, tax 2.00 at 19%; numeric tax reference is on page 2.",
+      "transform": "poor",
+      "text_probes": [
+        "12,48"
+      ]
+    },
+    {
+      "id": "amazon-mixed",
+      "source": "amazon",
+      "group": "public-amazon",
+      "fields": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": 12.48,
+        "currency": "EUR"
+      },
+      "evidence": {
+        "vendor": 1,
+        "invoice_id": 1,
+        "date": 1,
+        "amount": 1,
+        "currency": 1
+      },
+      "notes": "Seller, invoice number and date are placeholders, not actual values. Amazon hosting is not supplier evidence. Gross 12.48, net 10.48, tax 2.00 at 19%; numeric tax reference is on page 2.",
+      "transform": "mixed",
+      "text_probes": [
+        "12,48"
+      ]
+    }
+  ]
+}

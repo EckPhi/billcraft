@@ -460,6 +460,10 @@ async fn read_pdf(store: &Store, file: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[path = "../scripts/ocr_eval/baseline.rs"]
+mod evaluation;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Document;

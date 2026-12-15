@@ -1,0 +1,1310 @@
+{
+  "missing_runs": [],
+  "measurements": [
+    {
+      "id": "text-3-pages",
+      "repeat": 0,
+      "sha256": "88f3eff1440526274da6c78ba549a3a667b132c575ee6c8cc966d51e55a265ed",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 315,
+        "word_errors": 0,
+        "reference_words": 40
+      },
+      "scan": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "vendor": {
+            "expected": "Müller Bürobedarf GmbH",
+            "actual": null
+          },
+          "invoice_id": {
+            "expected": "RE-2026-0042",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 59,
+      "scan_ms": 26,
+      "text_status": "extracted"
+    },
+    {
+      "id": "text-3-pages",
+      "repeat": 1,
+      "sha256": "88f3eff1440526274da6c78ba549a3a667b132c575ee6c8cc966d51e55a265ed",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 315,
+        "word_errors": 0,
+        "reference_words": 40
+      },
+      "scan": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "vendor": {
+            "expected": "Müller Bürobedarf GmbH",
+            "actual": null
+          },
+          "invoice_id": {
+            "expected": "RE-2026-0042",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 34,
+      "scan_ms": 22,
+      "text_status": "extracted"
+    },
+    {
+      "id": "text-3-pages",
+      "repeat": 2,
+      "sha256": "88f3eff1440526274da6c78ba549a3a667b132c575ee6c8cc966d51e55a265ed",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 315,
+        "word_errors": 0,
+        "reference_words": 40
+      },
+      "scan": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "vendor": {
+            "expected": "Müller Bürobedarf GmbH",
+            "actual": null
+          },
+          "invoice_id": {
+            "expected": "RE-2026-0042",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 33,
+      "scan_ms": 22,
+      "text_status": "extracted"
+    },
+    {
+      "id": "scan-2-pages",
+      "repeat": 0,
+      "sha256": "b06c6d8d27fcc848430815a37a02f79094c9ac0f07a59385183c0e8903618580",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 208,
+        "word_errors": 0,
+        "reference_words": 24
+      },
+      "scan": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "vendor": {
+            "expected": "Müller Bürobedarf GmbH",
+            "actual": null
+          },
+          "invoice_id": {
+            "expected": "RE-2026-0042",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 1526,
+      "scan_ms": 517,
+      "text_status": "extracted"
+    },
+    {
+      "id": "scan-2-pages",
+      "repeat": 1,
+      "sha256": "b06c6d8d27fcc848430815a37a02f79094c9ac0f07a59385183c0e8903618580",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 208,
+        "word_errors": 0,
+        "reference_words": 24
+      },
+      "scan": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "vendor": {
+            "expected": "Müller Bürobedarf GmbH",
+            "actual": null
+          },
+          "invoice_id": {
+            "expected": "RE-2026-0042",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 1518,
+      "scan_ms": 504,
+      "text_status": "extracted"
+    },
+    {
+      "id": "scan-2-pages",
+      "repeat": 2,
+      "sha256": "b06c6d8d27fcc848430815a37a02f79094c9ac0f07a59385183c0e8903618580",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 208,
+        "word_errors": 0,
+        "reference_words": 24
+      },
+      "scan": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "vendor": {
+            "expected": "Müller Bürobedarf GmbH",
+            "actual": null
+          },
+          "invoice_id": {
+            "expected": "RE-2026-0042",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 1525,
+      "scan_ms": 505,
+      "text_status": "extracted"
+    },
+    {
+      "id": "mixed",
+      "repeat": 0,
+      "sha256": "85e716954d5795f265885bace13d77f641f149d279cb96d59422095e6f992e5f",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 207,
+        "word_errors": 0,
+        "reference_words": 24
+      },
+      "scan": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "vendor": {
+            "expected": "Müller Bürobedarf GmbH",
+            "actual": null
+          },
+          "invoice_id": {
+            "expected": "RE-2026-0042",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 751,
+      "scan_ms": 23,
+      "text_status": "extracted"
+    },
+    {
+      "id": "mixed",
+      "repeat": 1,
+      "sha256": "85e716954d5795f265885bace13d77f641f149d279cb96d59422095e6f992e5f",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 207,
+        "word_errors": 0,
+        "reference_words": 24
+      },
+      "scan": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "vendor": {
+            "expected": "Müller Bürobedarf GmbH",
+            "actual": null
+          },
+          "invoice_id": {
+            "expected": "RE-2026-0042",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 745,
+      "scan_ms": 24,
+      "text_status": "extracted"
+    },
+    {
+      "id": "mixed",
+      "repeat": 2,
+      "sha256": "85e716954d5795f265885bace13d77f641f149d279cb96d59422095e6f992e5f",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 207,
+        "word_errors": 0,
+        "reference_words": 24
+      },
+      "scan": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "vendor": {
+            "expected": "Müller Bürobedarf GmbH",
+            "actual": null
+          },
+          "invoice_id": {
+            "expected": "RE-2026-0042",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 747,
+      "scan_ms": 23,
+      "text_status": "extracted"
+    },
+    {
+      "id": "english-scan",
+      "repeat": 0,
+      "sha256": "3fad4b0913c888573916f2c44583aa2763b2935ce30037a95d4261692e1519cc",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 162,
+        "word_errors": 0,
+        "reference_words": 25
+      },
+      "scan": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 1,
+        "failures": {
+          "vendor": {
+            "expected": "Acme Office Supplies Ltd.",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 828,
+      "scan_ms": 519,
+      "text_status": "extracted"
+    },
+    {
+      "id": "english-scan",
+      "repeat": 1,
+      "sha256": "3fad4b0913c888573916f2c44583aa2763b2935ce30037a95d4261692e1519cc",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 162,
+        "word_errors": 0,
+        "reference_words": 25
+      },
+      "scan": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 1,
+        "failures": {
+          "vendor": {
+            "expected": "Acme Office Supplies Ltd.",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 840,
+      "scan_ms": 521,
+      "text_status": "extracted"
+    },
+    {
+      "id": "english-scan",
+      "repeat": 2,
+      "sha256": "3fad4b0913c888573916f2c44583aa2763b2935ce30037a95d4261692e1519cc",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": 0.0,
+        "wer": 0.0,
+        "text_probes": {},
+        "character_errors": 0,
+        "reference_characters": 162,
+        "word_errors": 0,
+        "reference_words": 25
+      },
+      "scan": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 1,
+        "failures": {
+          "vendor": {
+            "expected": "Acme Office Supplies Ltd.",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 835,
+      "scan_ms": 520,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-public",
+      "repeat": 0,
+      "sha256": "1d3327594225c633ff12e159291ea75738798e0f36ab531cdc6f8d6bbe6d34d6",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": true
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 55,
+      "scan_ms": 28,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-public",
+      "repeat": 1,
+      "sha256": "1d3327594225c633ff12e159291ea75738798e0f36ab531cdc6f8d6bbe6d34d6",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": true
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 55,
+      "scan_ms": 27,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-public",
+      "repeat": 2,
+      "sha256": "1d3327594225c633ff12e159291ea75738798e0f36ab531cdc6f8d6bbe6d34d6",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": true
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 55,
+      "scan_ms": 27,
+      "text_status": "extracted"
+    },
+    {
+      "id": "bauhaus-public",
+      "repeat": 0,
+      "sha256": "cdcd244a44bfe6583bf9cd8d52c2b4cd3aa00e38e2b522eedf53ab5a672ccc49",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "44,44": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "failures": {
+          "amount": {
+            "expected": 44.44,
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 1358,
+      "scan_ms": 966,
+      "text_status": "extracted"
+    },
+    {
+      "id": "bauhaus-public",
+      "repeat": 1,
+      "sha256": "cdcd244a44bfe6583bf9cd8d52c2b4cd3aa00e38e2b522eedf53ab5a672ccc49",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "44,44": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "failures": {
+          "amount": {
+            "expected": 44.44,
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 1353,
+      "scan_ms": 978,
+      "text_status": "extracted"
+    },
+    {
+      "id": "bauhaus-public",
+      "repeat": 2,
+      "sha256": "cdcd244a44bfe6583bf9cd8d52c2b4cd3aa00e38e2b522eedf53ab5a672ccc49",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "44,44": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "failures": {
+          "amount": {
+            "expected": 44.44,
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 1347,
+      "scan_ms": 963,
+      "text_status": "extracted"
+    },
+    {
+      "id": "hornbach-public",
+      "repeat": 0,
+      "sha256": "9d335f07ba8a599b148562ee017ba3a87a2d517e5c76d98c36f1be591c94bf2b",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "7,10": true
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 7.1,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 4316,
+      "scan_ms": 2599,
+      "text_status": "extracted"
+    },
+    {
+      "id": "hornbach-public",
+      "repeat": 1,
+      "sha256": "9d335f07ba8a599b148562ee017ba3a87a2d517e5c76d98c36f1be591c94bf2b",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "7,10": true
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 7.1,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 4297,
+      "scan_ms": 2615,
+      "text_status": "extracted"
+    },
+    {
+      "id": "hornbach-public",
+      "repeat": 2,
+      "sha256": "9d335f07ba8a599b148562ee017ba3a87a2d517e5c76d98c36f1be591c94bf2b",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "7,10": true
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 7.1,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 4295,
+      "scan_ms": 2597,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-rotate90",
+      "repeat": 0,
+      "sha256": "e746354fcc903b2d88cddd0207a6a4c111e24bd2ccb26f6acb1ea8624ec714cc",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 3006,
+      "scan_ms": 1180,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-rotate90",
+      "repeat": 1,
+      "sha256": "e746354fcc903b2d88cddd0207a6a4c111e24bd2ccb26f6acb1ea8624ec714cc",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 2992,
+      "scan_ms": 1174,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-rotate90",
+      "repeat": 2,
+      "sha256": "e746354fcc903b2d88cddd0207a6a4c111e24bd2ccb26f6acb1ea8624ec714cc",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 2980,
+      "scan_ms": 1182,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-rotate180",
+      "repeat": 0,
+      "sha256": "34e8ea6598524ed1bf8052ba381133fc09e1c3e1ccf7a0e69a485916c4c9eff9",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 2810,
+      "scan_ms": 1102,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-rotate180",
+      "repeat": 1,
+      "sha256": "34e8ea6598524ed1bf8052ba381133fc09e1c3e1ccf7a0e69a485916c4c9eff9",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 2812,
+      "scan_ms": 1102,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-rotate180",
+      "repeat": 2,
+      "sha256": "34e8ea6598524ed1bf8052ba381133fc09e1c3e1ccf7a0e69a485916c4c9eff9",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 2824,
+      "scan_ms": 1098,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-poor",
+      "repeat": 0,
+      "sha256": "f034747ad8b124b19951cd1dae31ea9e5c3c17bf49c2e69dc5b57774cb2b5f7d",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 2874,
+      "scan_ms": 1413,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-poor",
+      "repeat": 1,
+      "sha256": "f034747ad8b124b19951cd1dae31ea9e5c3c17bf49c2e69dc5b57774cb2b5f7d",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 2875,
+      "scan_ms": 1426,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-poor",
+      "repeat": 2,
+      "sha256": "f034747ad8b124b19951cd1dae31ea9e5c3c17bf49c2e69dc5b57774cb2b5f7d",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": false
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 2846,
+      "scan_ms": 1417,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-mixed",
+      "repeat": 0,
+      "sha256": "5163505989b15c2aed0c3fa5fda73c5da099f067b22ce19b52091f5466c5227c",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": true
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 1190,
+      "scan_ms": 45,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-mixed",
+      "repeat": 1,
+      "sha256": "5163505989b15c2aed0c3fa5fda73c5da099f067b22ce19b52091f5466c5227c",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": true
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 1183,
+      "scan_ms": 41,
+      "text_status": "extracted"
+    },
+    {
+      "id": "amazon-mixed",
+      "repeat": 2,
+      "sha256": "5163505989b15c2aed0c3fa5fda73c5da099f067b22ce19b52091f5466c5227c",
+      "text": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "failures": {},
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {
+          "12,48": true
+        }
+      },
+      "scan": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "failures": {
+          "amount": {
+            "expected": 12.48,
+            "actual": null
+          },
+          "currency": {
+            "expected": "EUR",
+            "actual": null
+          }
+        },
+        "unscored_predictions": [],
+        "cer": null,
+        "wer": null,
+        "text_probes": {}
+      },
+      "text_ms": 1189,
+      "scan_ms": 44,
+      "text_status": "extracted"
+    }
+  ],
+  "environment": {
+    "date": "2026-12-15",
+    "source_revision": "dfb4bea",
+    "platform": "macOS 27.2 arm64",
+    "poppler": "26.11.0",
+    "tesseract": "5.5.5",
+    "languages": "deu+eng",
+    "prepare_python": "3.12.16",
+    "pillow": "12.0.0",
+    "reportlab": "4.4.5",
+    "pypdf": "6.4.1",
+    "repeats": 3,
+    "timing": "Serial uncached extraction calls; compilation, preparation, downloads and queue waiting excluded; OS/tool caches may warm. Millisecond precision.",
+    "traineddata_sha256": {
+      "deu": "19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d",
+      "eng": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+    }
+  }
+}
