@@ -3,6 +3,8 @@
 Drafts only; these issues have not been published. Parent investigation:
 [#3](https://github.com/EckPhi/billcraft/issues/3). Read the
 [recommendation and evidence gaps](invoice-ocr.md) first. None authorizes automatic acceptance.
+Child experiments branch from and target `investigation/invoice-ocr`; production changes are
+promoted separately according to the [branch policy](README.md), without merging research ancestry.
 
 ## 1. Complete the provider benchmark and adoption gate
 

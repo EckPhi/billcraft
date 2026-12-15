@@ -2,6 +2,9 @@
 
 Issue: [#3](https://github.com/EckPhi/billcraft/issues/3). Research date: 2026-12-15.
 
+Branch: `investigation/invoice-ocr`, excluded from development and release merges. See the
+[investigation branch policy](README.md) before creating child branches or promoting implementation.
+
 ## Decision
 
 **Keep local extraction as the default. Do not select or integrate an external provider yet.**
