@@ -30,17 +30,18 @@ fn config(web: &Web, org: &str) -> OcrSettings {
 pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     let settings = org.payment_ocr;
-    Ok(Json(
-        json!({"enabled":settings.enabled,"region":settings.region,"key_env":settings.key_env,"key_configured":settings.key().is_some(),"model":crate::payment::MODEL}),
-    ))
+    let mut result = json!(&settings);
+    result["key_configured"] = json!(settings.key().is_some());
+    result["model"] = json!(settings.model());
+    Ok(Json(result))
 }
 pub(super) async fn put_settings(
     State(web): S,
     headers: HeaderMap,
-    Json(settings): Json<OcrSettings>,
+    Json(mut settings): Json<OcrSettings>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    settings.validate().map_err(bad)?;
+    settings.retain_active().map_err(bad)?;
     web.app
         .store
         .update_documents(|s| {
@@ -49,7 +50,7 @@ pub(super) async fn put_settings(
             }
         })
         .map_err(storage_failure)?;
-    ok()
+    get_settings(State(web), headers).await
 }
 pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
     let doc = document(&web, &headers, &id)?;
@@ -99,7 +100,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         })
         .collect();
     Ok(Json(
-        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.key().is_some(),"model":crate::payment::MODEL}),
+        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.key().is_some(),"model":settings.model(),"provider":settings.provider}),
     ))
 }
 pub(super) async fn analyze(
@@ -111,7 +112,7 @@ pub(super) async fn analyze(
     let settings = config(&web, &doc.org_id);
     if !settings.enabled || settings.key().is_none() {
         return Err(bad(
-            "Enable payment OCR and configure its Mistral API key in Organization settings",
+            "Enable payment OCR and configure the selected provider credentials in Organization settings",
         ));
     }
     web.app

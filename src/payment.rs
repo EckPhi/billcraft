@@ -1,7 +1,11 @@
 //! Evidence-backed payment suggestions. Machine analysis never edits invoice or review values.
+pub mod azure;
+pub mod google;
+pub mod layout;
 pub mod provider;
 pub mod qr;
 pub mod storage;
+pub mod transport;
 pub mod worker;
 
 use serde::{Deserialize, Serialize};
@@ -19,14 +23,29 @@ pub const FIELDS: &[&str] = &[
 pub const MODEL: &str = "mistral-ocr-4-1";
 pub const VERSION: &str = "payment-v1";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    #[default]
+    Mistral,
+    Azure,
+    Google,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
-    /// Only official endpoints; never a user-controlled request URL.
+    pub provider: Provider,
     pub region: String,
-    /// Reference only. Key values never enter app state or backups.
+    /// Environment reference only; never serialized credential contents.
     pub key_env: String,
+    pub azure_endpoint: String,
+    /// Empty is F0, for backwards-safe conservative request limits.
+    pub azure_tier: String,
+    pub google_project: String,
+    pub google_processor: String,
+    pub google_version: String,
 }
 impl Settings {
     pub fn endpoint(&self) -> &'static str {
@@ -36,33 +55,190 @@ impl Settings {
             "https://api.mistral.ai/v1/ocr"
         }
     }
+    pub fn model(&self) -> String {
+        match self.provider {
+            Provider::Mistral => MODEL.into(),
+            Provider::Azure => "azure:prebuilt-layout:2024-11-30".into(),
+            Provider::Google => format!(
+                "google:document-ocr:{}",
+                if self.google_version.is_empty() {
+                    "deployed-version"
+                } else {
+                    &self.google_version
+                }
+            ),
+        }
+    }
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            (["eu", "global"].contains(&self.region.as_str())
-                || !self.enabled && self.region.is_empty()),
-            "Choose EU or global processing"
-        );
-        anyhow::ensure!(
+        use anyhow::ensure;
+        let prefix = match self.provider {
+            Provider::Mistral => "BC_MISTRAL_",
+            Provider::Azure => "BC_AZURE_",
+            Provider::Google => "BC_GOOGLE_",
+        };
+        ensure!(
             (!self.enabled && self.key_env.is_empty())
-                || self.key_env.starts_with("BC_MISTRAL_")
+                || self.key_env.starts_with(prefix)
                     && self.key_env.len() <= 120
                     && self
                         .key_env
                         .bytes()
                         .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_'),
-            "Key reference must be an environment variable beginning BC_MISTRAL_"
+            "Credential reference must be an environment variable beginning {prefix}"
         );
+        match self.provider {
+            Provider::Mistral => ensure!(
+                ["eu", "global"].contains(&self.region.as_str())
+                    || !self.enabled && self.region.is_empty(),
+                "Choose EU or global processing"
+            ),
+            Provider::Azure => {
+                ensure!(
+                    ["", "f0", "s0"].contains(&self.azure_tier.as_str()),
+                    "Choose Azure F0 or S0"
+                );
+                if self.enabled || !self.azure_endpoint.is_empty() {
+                    Self::azure_url(&self.azure_endpoint)?;
+                }
+            }
+            Provider::Google => {
+                ensure!(
+                    ["eu", "us"].contains(&self.region.as_str())
+                        || !self.enabled && self.region.is_empty(),
+                    "Choose Google EU or US processing"
+                );
+                for (value, label) in [
+                    (&self.google_project, "project"),
+                    (&self.google_processor, "processor"),
+                ] {
+                    ensure!(
+                        !self.enabled && value.is_empty() || valid_identifier(value),
+                        "Invalid Google {label} ID"
+                    );
+                }
+                ensure!(
+                    self.google_version.is_empty() || valid_version(&self.google_version),
+                    "Invalid Google processor version"
+                );
+            }
+        }
+        Ok(())
+    }
+    pub fn retain_active(&mut self) -> anyhow::Result<()> {
+        if self.provider != Provider::Azure {
+            self.azure_endpoint.clear();
+            self.azure_tier.clear();
+        }
+        if self.provider != Provider::Google {
+            self.google_project.clear();
+            self.google_processor.clear();
+            self.google_version.clear();
+        }
+        if self.provider == Provider::Azure {
+            self.region.clear();
+            if self.azure_tier.is_empty() {
+                self.azure_tier = "f0".into();
+            }
+            if !self.azure_endpoint.is_empty() {
+                self.azure_endpoint = Self::azure_url(&self.azure_endpoint)?
+                    .as_str()
+                    .trim_end_matches('/')
+                    .into();
+            }
+        }
+        self.validate()
+    }
+    pub fn azure_url(raw: &str) -> anyhow::Result<reqwest::Url> {
+        let url =
+            reqwest::Url::parse(raw).map_err(|_| anyhow::anyhow!("Invalid Azure endpoint"))?;
+        let host = url.host_str().unwrap_or("");
+        let resource = host
+            .strip_suffix(".cognitiveservices.azure.com")
+            .unwrap_or("");
+        anyhow::ensure!(
+            url.scheme() == "https"
+                && valid_identifier(resource)
+                && !resource.contains('.')
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && ["", "/"].contains(&url.path()),
+            "Use the HTTPS Azure resource endpoint ending .cognitiveservices.azure.com"
+        );
+        Ok(url)
+    }
+    pub fn validate_document(&self, pages: u32, bytes: usize) -> anyhow::Result<()> {
+        use anyhow::ensure;
+        ensure!(
+            (1..=20).contains(&pages) && bytes <= 20 << 20,
+            "Payment OCR supports PDFs up to 20 pages and 20 MiB"
+        );
+        match self.provider {
+            Provider::Azure if self.azure_tier != "s0" => ensure!(
+                pages <= 2 && bytes <= 4_000_000,
+                "Azure F0 supports up to 2 pages and 4 MB; choose S0 or split the PDF"
+            ),
+            Provider::Google => ensure!(
+                pages <= 15,
+                "Google synchronous OCR supports up to 15 pages; split this PDF"
+            ),
+            _ => {}
+        }
         Ok(())
     }
     pub fn key(&self) -> Option<String> {
         self.validate().ok()?;
         std::env::var(&self.key_env)
             .ok()
-            .filter(|s| !s.trim().is_empty())
+            .filter(|s| !s.trim().is_empty() && s.len() <= 1 << 20)
     }
     pub fn fingerprint(&self) -> String {
-        format!("{VERSION}:{MODEL}:{}:{}", self.region, self.key_env)
+        // Preserve existing Mistral cache identity after adding providers.
+        if self.provider == Provider::Mistral {
+            return format!("{VERSION}:{MODEL}:{}:{}", self.region, self.key_env);
+        }
+        use sha2::{Digest, Sha256};
+        let identity = match self.provider {
+            Provider::Azure => serde_json::json!([
+                self.azure_endpoint.trim_end_matches('/').to_lowercase(),
+                self.key_env,
+                if self.azure_tier.is_empty() {
+                    "f0"
+                } else {
+                    &self.azure_tier
+                }
+            ]),
+            Provider::Google => serde_json::json!([
+                self.region,
+                self.key_env,
+                self.google_project,
+                self.google_processor,
+                self.google_version
+            ]),
+            Provider::Mistral => unreachable!(),
+        };
+        let data = serde_json::to_vec(&identity).expect("serializable settings");
+        format!(
+            "{VERSION}:{}:{}",
+            self.model(),
+            crate::store::hex(&Sha256::digest(data))
+        )
     }
+}
+fn valid_version(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && ![".", ".."].contains(&s)
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+fn valid_identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -278,6 +454,7 @@ pub fn normalize(field: &str, raw: &str) -> Option<String> {
             }
             (remainder == 1).then_some(s)
         }
+        "currency" if raw == "€" => Some("EUR".into()),
         "currency" => {
             (raw.len() == 3 && raw.bytes().all(|b| b.is_ascii_uppercase())).then(|| raw.into())
         }
@@ -289,3 +466,6 @@ pub fn normalize(field: &str, raw: &str) -> Option<String> {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod provider_tests;

@@ -32,9 +32,11 @@ new analysis or provider configuration no longer matches their source evidence.
 
 ## Limits
 
-Printed suggestions come from Mistral OCR 4.1 annotations and are checked against supporting
-text on the specified OCR page. This is a consistency check, not independent proof of OCR
-accuracy; always inspect the original page. Invalid IBAN checksums or ambiguous decimal amounts
+Printed suggestions use the OCR provider selected for the organization. Mistral OCR 4.1
+annotations are checked against supporting text on the specified page. Azure Document
+Intelligence layout and Google Enterprise Document OCR provide text/geometry; explicit printed
+German/English payment-form labels are interpreted locally, without another cloud model call.
+This is a consistency check, not independent proof of OCR accuracy; always inspect the original page. Invalid IBAN checksums or ambiguous decimal amounts
 are not offered as valid suggestions. Monetary comparison uses exact decimal values.
 
 QR decoding is local and independent of the model. Only unambiguous single-slip/single-QR
@@ -45,3 +47,10 @@ Other QR formats (including payment links and Swiss QR-bills) are unsupported.
 The repository includes synthetic Austrian-style forms, raster/rotated/degraded variants and
 a printed-versus-QR amount conflict. These verify the integration and comparison logic;
 representative real-provider accuracy must be measured on approved anonymized documents.
+
+Azure/Google label interpretation abstains on unfamiliar forms or ambiguous field association.
+Multiple slips on a page retain separate headings but require manual field mapping. A separate
+value line needs nearby supporting geometry; otherwise it is marked unreadable rather than
+assumed blank. Google geometry referring to transformed/deskewed page images is shown as
+whole-page evidence until it can be mapped to the original page. All providers share the same
+IBAN/decimal checks, QR comparison, manual-edit protections and export isolation.

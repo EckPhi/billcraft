@@ -266,14 +266,16 @@ fn restored_settings_and_unsupported_substrings_cannot_authorize_suggestions() -
     assert!(Settings {
         enabled: true,
         region: String::new(),
-        key_env: "BC_MISTRAL_KEY".into()
+        key_env: "BC_MISTRAL_KEY".into(),
+        ..Default::default()
     }
     .validate()
     .is_err());
     assert!(Settings {
         enabled: true,
         region: "eu".into(),
-        key_env: "PATH".into()
+        key_env: "PATH".into(),
+        ..Default::default()
     }
     .key()
     .is_none());

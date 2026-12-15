@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 pub fn open(dir: &Path) -> Result<(Connection, State)> {
     let path = dir.join("billcraft.sqlite3");
@@ -396,6 +396,14 @@ fn migrate(db: &mut Connection) -> Result<()> {
          );
          PRAGMA user_version = {SCHEMA_VERSION};"
     ))?;
+    let has_operation: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('payment_analysis') WHERE name = 'operation'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_operation {
+        tx.execute_batch("ALTER TABLE payment_analysis ADD COLUMN operation TEXT;")?;
+    }
     tx.commit()?;
     Ok(())
 }

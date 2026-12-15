@@ -179,3 +179,26 @@ async fn manual_fields_work_without_analysis_and_review_snapshots_stay_out_of_li
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn provider_settings_drop_inactive_fields_and_preserve_manual_review() -> anyhow::Result<()> {
+    let (_dir, store, router, org) = setup().await?;
+    store.patch_payment_review(
+        &org,
+        "mine",
+        0,
+        &json!({"fields":{"amount":"12.30","reference":null}}),
+    )?;
+    let response=router.clone().oneshot(req("PUT","/api/payment-ocr",&org,json!({"enabled":true,"provider":"google","region":"us","key_env":"BC_GOOGLE_COMPANY","google_project":"project-123","google_processor":"abc","google_version":"pretrained-ocr-v2.1-2024-08-07","azure_endpoint":"https://user:fixture-secret@not-azure.invalid"}))).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let settings = body(response).await;
+    assert_eq!(settings["provider"], "google");
+    assert_eq!(settings["azure_endpoint"], "");
+    assert!(!settings.to_string().contains("fixture-secret"));
+    assert_eq!(
+        store.read(|s| s.documents[0].payment_review.as_ref().unwrap().fields["amount"].clone()),
+        Some("12.30".into())
+    );
+    assert!(store.pending_payments()?.is_empty());
+    Ok(())
+}

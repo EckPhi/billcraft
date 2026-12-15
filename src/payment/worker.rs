@@ -39,13 +39,19 @@ pub fn attach_codes(analysis: &mut Analysis, codes: Vec<Instruction>) {
     }
 }
 
-pub async fn analyze(pdf: &[u8], settings: &Settings) -> Result<Analysis> {
+pub async fn analyze(
+    pdf: &[u8],
+    settings: &Settings,
+    resume: Option<&str>,
+    persist: impl Fn(&str) -> Result<()>,
+    permit: transport::Permit<'_>,
+) -> Result<Analysis> {
     ensure!(
         pdf.len() <= 20 << 20 && pdf.starts_with(b"%PDF-"),
         "Payment analysis supports PDFs up to 20 MiB"
     );
     let pages = qr::page_count(pdf).await?;
-    let mut analysis = provider::extract(pdf, pages, settings).await?;
+    let mut analysis = transport::extract(pdf, pages, settings, resume, persist, permit).await?;
     let mut codes = vec![];
     for page in 1..=pages {
         let result = async {
@@ -96,7 +102,10 @@ pub async fn worker(store: Arc<Store>) {
                 let config = config
                     .filter(|c| c.enabled && c.fingerprint() == job.fingerprint)
                     .context("Payment OCR is disabled or configuration changed")?;
-                ensure!(config.key().is_some(), "Mistral API key is not configured");
+                ensure!(
+                    config.key().is_some(),
+                    "Selected OCR provider credentials are not configured"
+                );
                 crate::store::validate_pdf_name(&job.file)?;
                 let path = store.pdf_path(&job.file);
                 ensure!(
@@ -106,9 +115,18 @@ pub async fn worker(store: Arc<Store>) {
                 let pdf = tokio::fs::read(path)
                     .await
                     .context("Original PDF is unavailable")?;
-                tokio::time::timeout(Duration::from_secs(240), analyze(&pdf, &config))
-                    .await
-                    .context("Payment analysis deadline reached; retry manually")?
+                tokio::time::timeout(
+                    Duration::from_secs(240),
+                    analyze(
+                        &pdf,
+                        &config,
+                        job.operation.as_deref(),
+                        |url| store.set_payment_operation(&job, url),
+                        &|| store.payment_permitted(&job),
+                    ),
+                )
+                .await
+                .context("Payment analysis deadline reached; retry manually")?
             }
             .await;
             match result {
@@ -183,6 +201,7 @@ mod tests {
                 enabled: true,
                 region: "eu".into(),
                 key_env: "BC_MISTRAL_TEST".into(),
+                ..Default::default()
             }
         });
         let doc = serde_json::from_value(

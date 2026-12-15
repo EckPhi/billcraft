@@ -182,38 +182,73 @@ use the web interface.
 `http://127.0.0.1:8787` for setting things up. Website integrations need Chrome or Chromium installed.
 `billcraft --headless` (or `billcraft serve`) runs only the server and background jobs.
 
-### Mistral payment slip recognition
+### Payment slip recognition providers
 
-Payment slip recognition uses **Mistral OCR 4.1** (`mistral-ocr-4-1`) for printed text,
-layout and structured suggestions. It is off by default and separate from local PDF text
-extraction and tagging. Local Poppler/Tesseract behavior continues when it is off.
+Payment recognition is off by default. In **Settings → General → Payment slip recognition**,
+choose **Mistral**, **Microsoft Azure**, or **Google Document AI** for the current organization.
+Only the selected provider receives PDFs; there is no automatic cloud fallback or second
+Mistral request when Azure/Google is selected. Existing local PDF extraction/tagging continues.
 
-Set a server environment variable containing the Mistral API key, for example
-`BC_MISTRAL_ACME_KEY`, and restart BillCraft. In **Settings → General → Payment slip
-recognition**, choose the variable's name, select the EU or global Mistral endpoint, and
-enable recognition for the current organization. Use a separate key reference per
-organization. The value is read from the server environment and is never stored in app
-settings, document metadata, or portable backups. In Docker, pass the variable into the
-container; desktop launches must inherit it too.
+Configure the credential in the server environment and restart BillCraft. Enter the variable's
+**name**, not the secret, in the Organization settings. Use a separate variable per organization.
+In Docker pass it into the container; desktop launches must inherit it. Secret values never
+enter app settings, list responses, document metadata or portable backups.
 
-Enabling recognition sends **new PDFs** to the selected endpoint. Existing PDFs are sent
-only when **Analyze payment details** is pressed in their preview. Documents remain on
-this server as well. Choose the endpoint according to your organization's processing policy;
-retention and any zero-data-retention agreement are controlled by your Mistral account,
-not by this toggle. Disabling recognition stops new processing; already submitted requests
-cannot be recalled. Provider configuration changes discard in-flight results.
+Enabling sends **new PDFs** to the selected provider. Existing documents require **Analyze
+payment details** in their preview. Changing provider/configuration keeps manual values and
+starts a separate analysis cache; it does not migrate reviews into another provider's evidence.
+The original PDFs remain here. Retention and processing location follow your provider account;
+this setting does not enable a zero-data-retention agreement. Disabling cannot recall a request
+already sent. No cloud accounts, processors or billable resources are created by BillCraft.
 
-Limits: PDF only, 20 MiB, 20 pages, one analysis at a time, 90-second HTTP timeout and
-240-second overall deadline. Source previews and local QR decoding need Poppler
-(`pdfinfo`, `pdftoppm`), found through the existing `BC_PDF_TOOLS_DIR` mechanism.
-QR decoding supports EPC/SEPA BCD/SCT versions 001 and 002; other QR formats are flagged
-for review without interpreting payment values. Unsupported image uploads still require
-conversion to PDF before intake.
+| Provider | Required configuration | Request limits enforced here |
+| --- | --- | --- |
+| Mistral OCR 4.1 (`mistral-ocr-4-1`) | EU/global endpoint; variable such as `BC_MISTRAL_API_KEY` containing the API key | 20 pages, 20 MiB |
+| Azure Document Intelligence `prebuilt-layout`, API `2024-11-30` | Resource endpoint `https://NAME.cognitiveservices.azure.com`; F0/S0 tier; variable such as `BC_AZURE_DOCUMENT_KEY` containing the resource key | F0: 2 pages, 4 MB; S0: 20 pages, 20 MiB |
+| Google Enterprise Document OCR (`OCR_PROCESSOR`) | EU/US location, project and processor IDs, optional pinned processor version; variable such as `BC_GOOGLE_DOCUMENT_CREDENTIALS` containing service-account JSON or its JSON file path | 15 pages, 20 MiB |
 
-Interrupted, timed-out, rate-limited or failed hosted requests are not automatically
-resubmitted: their billing outcome can be uncertain. The preview shows the failure and
-allows an explicit retry. The persisted job cache includes organization, PDF checksum,
-provider/model/configuration and extraction version. Duplicate intake does not submit the
-same job again. Enabling does not backfill the archive.
+**Free usage, checked 2026-12-15:** Azure lists **500 pages/month** on F0. Its first-two-page
+restriction is why longer PDFs are rejected before upload rather than silently truncated.
+Google's Enterprise Document OCR pricing lists the **first 1,000 pages free**; Form Parser,
+Invoice Parser, add-ons and other processor types have separate charges. Mistral follows your
+account's pricing. Check eligibility, billing units, current allowances and project/resource
+quotas before enabling. BillCraft cannot account for usage by other applications or guarantee
+that processing remains free. [Azure pricing](https://azure.microsoft.com/en-us/pricing/details/document-intelligence/),
+[Azure limits](https://learn.microsoft.com/en-us/azure/ai-services/document-intelligence/service-limits),
+[Google pricing](https://cloud.google.com/products/document-ai/pricing).
 
-See [payment review](payment-review.md) for user-facing behavior and validation limits.
+For **Azure**, provision a Document Intelligence resource in the intended region, select its
+actual F0/S0 tier here, and provide its resource key. Polling is limited to the configured
+resource's HTTPS operation URLs. An operation URL is saved before polling; interrupted Azure
+jobs resume that operation instead of resubmitting the PDF. If Azure reports a result expired or
+missing (404/410), its ID is cleared and the next explicit retry warns that a new submission can
+incur charges. An ambiguous initial submission
+without an operation ID still requires manual retry. Changing the resource/key reference or
+provider invalidates pending work rather than sending credentials to an old endpoint.
+
+For **Google**, enable the Document AI API in a billing-enabled Cloud project and create an
+**Enterprise Document OCR** processor in `eu` or `us`. Do not substitute an Invoice/Form Parser
+under the assumption that its usage has the same free allowance. Give the service account
+Document AI processing permission plus `documentai.processors.get` on the intended
+project (for example `roles/documentai.viewer`, or a custom role with processing and metadata-read
+permissions). BillCraft checks processor type before uploading and rejects non-OCR processors. Use its JSON credential or a protected mounted JSON file referenced by the configured
+environment variable. The OAuth library obtains renewable scoped tokens; pasted access tokens
+are unsupported. The token exchange always uses Google's official endpoint. A pinned processor
+version is recommended; if using the deployed default, explicitly analyze again after changing
+that default. Keep the processor region and selected location consistent.
+
+Mistral supplies semantic payment-field annotations. Azure/Google supply text and layout;
+BillCraft interprets explicit German/English payment-form labels locally. Unfamiliar layouts,
+ambiguous next-line values, and multiple forms on one page require manual mapping. This is a
+functional difference, not a claim that one provider's accuracy has been measured as better.
+
+All providers use bounded responses, one active analysis job, a 90-second HTTP timeout and a
+240-second overall deadline. Interrupted/failed synchronous requests are not automatically
+replayed; explicit retry may incur another charge. Azure operations with saved IDs can resume.
+Cache identity includes organization, original PDF hash, provider/model, active configuration and
+analysis version. Enabling does not backfill the archive. Schema 5 adds recoverable Azure
+operation state; old documents, Mistral caches and saved review choices remain readable.
+
+PDF input only. Source preview and local EPC QR decoding need Poppler (`pdfinfo`, `pdftoppm`),
+found through `BC_PDF_TOOLS_DIR` as before. QR support remains BCD/SCT versions 001/002.
+See [payment review](payment-review.md) for user-facing behavior and evidence limitations.

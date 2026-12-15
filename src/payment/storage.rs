@@ -16,6 +16,7 @@ pub struct PendingJob {
     pub hash: String,
     pub file: String,
     pub fingerprint: String,
+    pub operation: Option<String>,
 }
 impl Store {
     pub fn payment_job(&self, org: &str, hash: &str, fingerprint: &str) -> Result<Option<Job>> {
@@ -39,10 +40,10 @@ impl Store {
     ) -> Result<()> {
         let db = self.db.lock().unwrap();
         let sql = if retry {
-            "INSERT INTO payment_analysis VALUES (?1,?2,?3,'queued',NULL,NULL,datetime('now'))
+            "INSERT INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,updated_at) VALUES (?1,?2,?3,'queued',NULL,NULL,datetime('now'))
              ON CONFLICT(org_id,pdf_sha256,fingerprint) DO UPDATE SET status='queued',error=NULL,updated_at=datetime('now') WHERE status NOT IN ('queued','processing')"
         } else {
-            "INSERT OR IGNORE INTO payment_analysis VALUES (?1,?2,?3,'queued',NULL,NULL,datetime('now'))"
+            "INSERT OR IGNORE INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,updated_at) VALUES (?1,?2,?3,'queued',NULL,NULL,datetime('now'))"
         };
         db.execute(sql, params![org, hash, fingerprint])?;
         drop(db);
@@ -56,8 +57,8 @@ impl Store {
         fingerprint: &str,
         analysis: &Analysis,
     ) -> Result<()> {
-        self.db.lock().unwrap().execute("INSERT INTO payment_analysis SELECT ?1,?2,?3,'completed',?4,NULL,datetime('now') WHERE EXISTS (SELECT 1 FROM documents WHERE org_id=?1 AND pdf_hash=?2)
-            ON CONFLICT(org_id,pdf_sha256,fingerprint) DO UPDATE SET status='completed',result=excluded.result,error=NULL,updated_at=excluded.updated_at",params![org,hash,fingerprint,serde_json::to_string(analysis)?])?;
+        self.db.lock().unwrap().execute("INSERT INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,updated_at) SELECT ?1,?2,?3,'completed',?4,NULL,datetime('now') WHERE EXISTS (SELECT 1 FROM documents WHERE org_id=?1 AND pdf_hash=?2)
+            ON CONFLICT(org_id,pdf_sha256,fingerprint) DO UPDATE SET status='completed',operation=NULL,result=excluded.result,error=NULL,updated_at=excluded.updated_at",params![org,hash,fingerprint,serde_json::to_string(analysis)?])?;
         Ok(())
     }
     pub fn patch_payment_review(
@@ -159,7 +160,7 @@ impl Store {
     }
     pub fn pending_payments(&self) -> Result<Vec<PendingJob>> {
         let db = self.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT p.org_id,p.pdf_sha256,min(json_extract(d.data,'$.pdf_file')),p.fingerprint FROM payment_analysis p JOIN documents d ON d.org_id=p.org_id AND d.pdf_hash=p.pdf_sha256 WHERE p.status='queued' AND d.deleted_at IS NULL GROUP BY p.org_id,p.pdf_sha256,p.fingerprint LIMIT 10")?;
+        let mut stmt = db.prepare("SELECT p.org_id,p.pdf_sha256,min(json_extract(d.data,'$.pdf_file')),p.fingerprint,p.operation FROM payment_analysis p JOIN documents d ON d.org_id=p.org_id AND d.pdf_hash=p.pdf_sha256 WHERE p.status='queued' AND d.deleted_at IS NULL GROUP BY p.org_id,p.pdf_sha256,p.fingerprint LIMIT 10")?;
         let jobs = stmt
             .query_map([], |r| {
                 Ok(PendingJob {
@@ -167,6 +168,7 @@ impl Store {
                     hash: r.get(1)?,
                     file: r.get(2)?,
                     fingerprint: r.get(3)?,
+                    operation: r.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -179,8 +181,34 @@ impl Store {
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='failed',error=?4,updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3",params![job.org,job.hash,job.fingerprint,error])?;
         Ok(())
     }
+    pub fn set_payment_operation(&self, job: &PendingJob, operation: &str) -> Result<()> {
+        let count = self.db.lock().unwrap().execute("UPDATE payment_analysis SET operation=?4,updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='processing'",params![job.org,job.hash,job.fingerprint,if operation.is_empty(){None}else{Some(operation)}])?;
+        ensure!(
+            count == 1,
+            "Payment operation could not be persisted; polling stopped"
+        );
+        Ok(())
+    }
     pub fn recover_payments(&self) -> Result<()> {
+        self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='queued',error=NULL WHERE status='processing' AND operation IS NOT NULL",[])?;
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='failed',error='Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges.' WHERE status='processing'",[])?;
+        Ok(())
+    }
+    pub fn payment_permitted(&self, job: &PendingJob) -> Result<()> {
+        let allowed = self.read(|s| {
+            s.organizations.iter().any(|o| {
+                o.id == job.org
+                    && o.payment_ocr.enabled
+                    && o.payment_ocr.fingerprint() == job.fingerprint
+            }) && s
+                .documents
+                .iter()
+                .any(|d| d.org_id == job.org && d.pdf_sha256 == job.hash && d.deleted_at.is_none())
+        });
+        ensure!(
+            allowed,
+            "OCR was disabled, reconfigured or its document removed before upload"
+        );
         Ok(())
     }
     pub fn schedule_payment_intake(&self, doc: &crate::model::Document) -> Result<()> {

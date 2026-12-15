@@ -625,6 +625,7 @@ mod payment_backup_tests {
             enabled: true,
             region: "eu".into(),
             key_env: "BC_MISTRAL_EXAMPLE".into(),
+            ..Default::default()
         };
         let id = state.organizations[0].id.clone();
         state.documents.push(serde_json::from_value(serde_json::json!({"id":"a","org_id":id,"type":"invoice","date":"","provider":"scan","pdf_file":"a.pdf","created_at":"2026-12-01T00:00:00Z","payment_review":{"revision":1,"fields":{"amount":"12.30","reference":null}}})).unwrap());

@@ -864,7 +864,7 @@ function paymentPanel(d) {
     }
     const classifications = { ordinary_invoice: "Invoice — no printed slip detected", attached_slip: "Invoice with attached payment slip", standalone_slip: "Standalone payment slip", uncertain: "Document type needs review" };
     if (data.analysis) nodes.push(h("p", {}, classifications[data.analysis.classification] || "Document type needs review"));
-    const statuses = { disabled: "Payment OCR is off. Enable it in Organization settings.", unavailable: "Configure the Mistral API key in Organization settings.", not_analyzed: "This PDF has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
+    const statuses = { disabled: "Payment OCR is off. Enable it in Organization settings.", unavailable: "Configure the selected OCR provider credentials in Organization settings.", not_analyzed: "This PDF has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
     if (statuses[data.status]) nodes.push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
     if (data.error) nodes.push(h("p", { class: "notice" }, data.error));
     if (data.source_stale) nodes.push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
@@ -1643,17 +1643,58 @@ function paymentOcrSettings() {
   const section = h("section", {}, h("div", { class: "section-title" }, icon("scan"), "Payment slip recognition"));
   api("GET", "/api/payment-ocr").then((settings) => {
     if (!settings) return;
-    const enabled = h("input", { type: "checkbox", role: "switch", checked: settings.enabled, "aria-label": "Enable Mistral payment OCR" });
-    const region = sel(settings.region || "eu", [["eu", "EU endpoint"], ["global", "Global endpoint"]]);
-    const key = inp(settings.key_env || "BC_MISTRAL_API_KEY", { placeholder: "BC_MISTRAL_API_KEY" });
-    const status = h("p", { class: "muted small", role: "status" }, settings.key_configured ? "API key available on this server" : "Set the API key in this server's environment, then restart BillCraft.");
+    let active = settings.provider || "mistral";
+    const drafts = { [active]: { ...settings, provider: active } };
+    const enabled = h("input", { type: "checkbox", role: "switch", checked: settings.enabled, "aria-label": "Enable payment OCR" });
+    const provider = sel(active, [["mistral", "Mistral OCR 4.1"], ["azure", "Microsoft Azure Document Intelligence"], ["google", "Google Document AI OCR"]], { "aria-label": "OCR provider", onchange: () => { capture(); active = provider.value; showFields(); status.textContent = "Credential availability will be checked when settings are saved."; } });
+    const fields = h("div", { class: "rows" });
+    const help = h("p", { class: "muted small" });
+    const status = h("p", { class: "muted small", role: "status" }, settings.key_configured ? "Credential reference is available on this server" : "Configure credentials in the server environment, then restart BillCraft.");
+    let inputs = {};
+    function capture() { const draft = drafts[active]; for (const [name,input] of Object.entries(inputs)) draft[name] = input.value; }
+    function showFields() {
+      const draft = drafts[active] ||= { provider: active };
+      inputs = {};
+      const rows = [];
+      const text = (name,label,value,explanation) => {
+        const input = inp(value || "", { "aria-label": label }); inputs[name] = input; rows.push(rowItem(label, explanation, input));
+      };
+      const choice = (name,label,value,options) => { const input = sel(value, options, { "aria-label": label }); inputs[name] = input; rows.push(rowItem(label,null,input)); };
+      const prefixes = { mistral: "BC_MISTRAL_", azure: "BC_AZURE_", google: "BC_GOOGLE_" };
+      const defaults = { mistral: "BC_MISTRAL_API_KEY", azure: "BC_AZURE_DOCUMENT_KEY", google: "BC_GOOGLE_DOCUMENT_CREDENTIALS" };
+      const key = draft.key_env?.startsWith(prefixes[draft.provider]) ? draft.key_env : defaults[draft.provider];
+      text("key_env", "Credential environment variable", key, draft.provider === "google" ? "Variable containing service-account JSON or the path to its JSON file. No pasted access tokens." : "Variable containing this organization's provider API key. Enter its name, not the secret value.");
+      if (draft.provider === "azure") {
+        text("azure_endpoint", "Azure resource endpoint", draft.azure_endpoint, "HTTPS resource endpoint ending .cognitiveservices.azure.com");
+        choice("azure_tier", "Azure pricing tier", draft.azure_tier || "f0", [["f0", "F0 — free tier"], ["s0", "S0 — standard billing"]]);
+        help.textContent = "Uses Azure prebuilt-layout. F0 lists 500 free pages/month and limits each request to 2 pages and 4 MB. Larger PDFs are rejected before upload. S0 incurs standard charges. Set quota/billing limits in Azure; this app cannot guarantee free usage.";
+      } else {
+        const google = draft.provider === "google";
+        choice("region", "Processing location", ["eu", google ? "us" : "global"].includes(draft.region) ? draft.region : "eu", google ? [["eu", "EU"], ["us", "US"]] : [["eu", "EU endpoint"], ["global", "Global endpoint"]]);
+        if (google) {
+          text("google_project", "Google project ID", draft.google_project);
+          text("google_processor", "Google OCR processor ID", draft.google_processor, "Create an Enterprise Document OCR (OCR_PROCESSOR), not an Invoice or Form Parser.");
+          text("google_version", "Google processor version", draft.google_version, "Optional pinned version. Empty uses the processor's deployed default; analyze again after changing that default.");
+          help.textContent = "Enterprise Document OCR currently lists its first 1,000 pages free. A Google Cloud project, billing, enabled Document AI API, OCR processor and authorized service account are required. Other processor types have different prices. Synchronous requests are limited here to 15 pages; check Google's current allowance and quotas.";
+        } else help.textContent = "Uses Mistral OCR 4.1 with structured annotations. Requests use your Mistral account's billing, region and retention settings.";
+      }
+      fields.replaceChildren(...rows);
+    }
+    showFields();
     const save = h("button", { class: "btn sm primary", onclick: async () => {
-      save.disabled = true;
-      try { await api("PUT", "/api/payment-ocr", { enabled: enabled.checked, region: region.value, key_env: key.value }); status.textContent = "Saved. Only new PDFs and documents you explicitly analyze will be sent."; }
-      catch (error) { status.textContent = error.message; fail(error); } finally { save.disabled = false; }
+      save.disabled = true; capture();
+      const draft = drafts[active];
+      try {
+        const payload = { enabled: enabled.checked, provider: active, key_env: draft.key_env };
+        if (active === "azure") Object.assign(payload, { azure_endpoint: draft.azure_endpoint || "", azure_tier: draft.azure_tier || "f0" });
+        else payload.region = draft.region || "eu";
+        if (active === "google") Object.assign(payload, { google_project: draft.google_project || "", google_processor: draft.google_processor || "", google_version: draft.google_version || "" });
+        const saved = await api("PUT", "/api/payment-ocr", payload);
+        status.textContent = saved.key_configured ? "Saved. Credential reference is available; new PDFs will use this provider." : "Saved. Configure this provider's credentials on the server before processing. Existing user values are preserved.";
+      } catch (error) { status.textContent = error.message; fail(error); } finally { save.disabled = false; }
     } }, "Save recognition settings");
-    section.append(h("p", { class: "muted small" }, "Uses Mistral OCR 4.1. Enabling sends new PDFs to the selected Mistral endpoint for text, layout and payment-field extraction. Existing documents are analyzed only when requested. Provider retention follows your Mistral account; this setting does not enable zero data retention."),
-      h("div", { class: "rows" }, rowItem("Enable for this organization", "Original PDFs remain stored here. Every suggestion requires review.", enabled), rowItem("Processing location", null, region), rowItem("API key environment variable", "A reference to a server secret, not the key itself. Use a separate variable for each organization's key.", key)), status, save);
+    section.append(h("p", { class: "muted small" }, "Choose one OCR provider for this organization. Enabling sends new PDFs to that provider only; existing documents require an explicit analysis request. There is no automatic cloud fallback. Provider retention follows your account agreement."),
+      h("div", { class: "rows" }, rowItem("Enable for this organization", "Original PDFs remain here. Every suggestion requires review.", enabled), rowItem("OCR provider", null, provider)), fields, help, status, save);
   }).catch((error) => { section.append(h("p", { class: "notice" }, error.message)); });
   return section;
 }
