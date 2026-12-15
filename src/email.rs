@@ -340,6 +340,7 @@ fn save_message(
             exported_at: None,
             pdf_file: String::new(),
             pdf_sha256: String::new(),
+            payment_review: None,
             email: Some(EmailMeta {
                 from_name: from_name.clone(),
                 from_address: from_address.clone(),

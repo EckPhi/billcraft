@@ -1,0 +1,221 @@
+//! Narrow payment endpoints: do not call the general document patch/export pathways.
+use super::*;
+use crate::payment::{storage::Job, Settings as OcrSettings};
+
+fn document(
+    web: &Web,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<Document, (StatusCode, Json<Value>)> {
+    let org = org_for_write(web, headers)?;
+    web.app
+        .store
+        .read(|s| {
+            s.documents
+                .iter()
+                .find(|d| d.id == id && d.org_id == org.id && d.deleted_at.is_none())
+                .cloned()
+        })
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown document"))
+}
+fn config(web: &Web, org: &str) -> OcrSettings {
+    web.app.store.read(|s| {
+        s.organizations
+            .iter()
+            .find(|o| o.id == org)
+            .map(|o| o.payment_ocr.clone())
+            .unwrap_or_default()
+    })
+}
+pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let month = chrono::Utc::now().format("%Y-%m").to_string();
+    let used = org.ocr_page_usage.get(&month).copied().unwrap_or(0);
+    let settings = org.payment_ocr;
+    let mut result = json!(&settings);
+    result["key_configured"] = json!(settings.credentials_configured());
+    result["usage_month"] = json!(month);
+    result["pages_used"] = json!(used);
+    result["pages_remaining"] = json!(settings
+        .monthly_page_limit
+        .map(|n| u64::from(n).saturating_sub(used)));
+    result["model"] = json!(settings.model());
+    Ok(Json(result))
+}
+pub(super) async fn put_settings(
+    State(web): S,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let limit_present = payload.get("monthly_page_limit").is_some();
+    let mut settings: OcrSettings = serde_json::from_value(payload)
+        .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
+    settings.retain_active().map_err(bad)?;
+    web.app
+        .store
+        .update_documents(|s| {
+            if let Some(org) = s.organizations.iter_mut().find(|o| o.id == org.id) {
+                if !limit_present {
+                    settings.monthly_page_limit = org.payment_ocr.monthly_page_limit;
+                }
+                org.payment_ocr = settings;
+            }
+        })
+        .map_err(storage_failure)?;
+    get_settings(State(web), headers).await
+}
+pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    let doc = document(&web, &headers, &id)?;
+    let settings = config(&web, &doc.org_id);
+    let fingerprint = settings.fingerprint();
+    let job = web
+        .app
+        .store
+        .payment_job(&doc.org_id, &doc.pdf_sha256, &fingerprint)
+        .map_err(storage_failure)?;
+    let job = job.unwrap_or_else(|| Job {
+        status: if !settings.enabled {
+            "disabled"
+        } else if !settings.credentials_configured() {
+            "unavailable"
+        } else {
+            "not_analyzed"
+        }
+        .into(),
+        analysis: None,
+        error: None,
+    });
+    let review = doc.payment_review.unwrap_or_default();
+    let source_stale = review
+        .sources
+        .values()
+        .chain(review.source.iter())
+        .any(|source| {
+            review.fingerprint != fingerprint
+                || job
+                    .analysis
+                    .as_ref()
+                    .is_none_or(|a| !a.instructions.iter().any(|i| i == source))
+        });
+    let comparisons: BTreeMap<_, _> = job
+        .analysis
+        .iter()
+        .flat_map(|a| a.instructions.iter())
+        .map(|i| {
+            (
+                i.id.clone(),
+                crate::payment::FIELDS
+                    .iter()
+                    .map(|f| (*f, i.comparison(f)))
+                    .collect::<BTreeMap<_, _>>(),
+            )
+        })
+        .collect();
+    Ok(Json(
+        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
+    ))
+}
+pub(super) async fn analyze(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let doc = document(&web, &headers, &id)?;
+    let settings = config(&web, &doc.org_id);
+    if !settings.enabled || !settings.credentials_configured() {
+        return Err(bad(
+            "Enable payment OCR and configure the selected provider credentials in Organization settings",
+        ));
+    }
+    web.app
+        .store
+        .queue_payment(&doc.org_id, &doc.pdf_sha256, &settings.fingerprint(), true)
+        .map_err(storage_failure)?;
+    Ok(Json(json!({"status":"queued"})))
+}
+pub(super) async fn patch_review(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(patch): Json<Value>,
+) -> ApiResult {
+    let doc = document(&web, &headers, &id)?;
+    let revision = patch["revision"]
+        .as_u64()
+        .ok_or_else(|| bad("Send current review revision"))?;
+    let result = web
+        .app
+        .store
+        .patch_payment_review(&doc.org_id, &doc.id, revision, &patch)
+        .map_err(|error| {
+            let msg = error.to_string();
+            if msg == "Review changed; reload before saving"
+                || msg == "Source instruction is no longer available"
+            {
+                err(StatusCode::CONFLICT, msg)
+            } else {
+                bad(msg)
+            }
+        })?;
+    Ok(Json(json!(result)))
+}
+pub(super) async fn source(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, page)): Path<(String, u32)>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let doc = document(&web, &headers, &id)?;
+    let settings = config(&web, &doc.org_id);
+    let job = web
+        .app
+        .store
+        .payment_job(&doc.org_id, &doc.pdf_sha256, &settings.fingerprint())
+        .map_err(storage_failure)?;
+    let pages = job
+        .and_then(|j| j.analysis)
+        .map(|a| a.pages)
+        .or_else(|| {
+            doc.payment_review.as_ref().and_then(|r| {
+                r.sources
+                    .values()
+                    .chain(r.source.iter())
+                    .map(|i| i.evidence.page)
+                    .max()
+            })
+        })
+        .unwrap_or(0);
+    if page == 0 || page > pages || page > 20 {
+        return Err(err(StatusCode::NOT_FOUND, "Unknown source page"));
+    }
+    // Rendering has its own global bound; no unbounded concurrent Poppler subprocesses.
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _slot = SLOTS.try_acquire().map_err(|_| {
+        err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Source viewer busy; try again",
+        )
+    })?;
+    let path = web.app.store.pdf_path(&doc.pdf_file);
+    let length = tokio::fs::metadata(&path)
+        .await
+        .map_err(|_| bad("Original PDF unavailable"))?
+        .len();
+    if length > 20 << 20 {
+        return Err(bad("PDF exceeds source preview limit"));
+    }
+    let pdf = tokio::fs::read(path)
+        .await
+        .map_err(|_| bad("Original PDF unavailable"))?;
+    let bytes = crate::payment::qr::render_page(&pdf, page)
+        .await
+        .map_err(|_| bad("Cannot render source page; install Poppler"))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
+}

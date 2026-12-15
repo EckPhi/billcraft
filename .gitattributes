@@ -1,0 +1,2 @@
+# Preserve generated PDF fixtures byte-for-byte, including cross-reference offsets.
+tests/fixtures/payment-slips/*.pdf binary

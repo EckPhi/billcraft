@@ -1,0 +1,68 @@
+# Review payment details
+
+Open an invoice or Inbox document and expand its payment details in the preview. If recognition
+is enabled for your organization, new PDFs are analyzed automatically. Use **Analyze payment
+details** for an existing document, then **Refresh evidence** to see queued or running results.
+
+The panel distinguishes an ordinary invoice, an invoice with an attached printed payment slip,
+and a standalone payment slip. Unreadable or incomplete page coverage is shown as uncertain.
+An invoice's QR code alone does not classify it as a printed slip.
+
+For each instruction, the panel shows printed payee, IBAN, amount to pay, currency, structured
+reference and remittance text alongside independently decoded EPC QR values. **View source**
+and each **Page** button open the original page; a supported region is highlighted when
+available. A link also opens the original PDF. Blank, absent, unreadable, unsupported and invalid
+values remain distinct. A value present only in QR does not count as printed evidence.
+
+Conflicting values are marked for review. Choose **Use printed** or **Use QR** per field, or
+enter your own values. These actions change a local draft; **Save payment details** explicitly
+saves it. Clearing a field is a deliberate user decision and survives future analysis. Analysis
+never overwrites your draft or saved choices. If another tab saves first, your save is rejected
+and your draft is retained so you can compare it with the latest saved review.
+
+Payment values are separate from invoice vendor, invoice ID, total and currency. A blank
+payment amount is never filled from the invoice total. Saving payment details never initiates
+a payment, accepts an Inbox document, changes tags, queues an export, or changes export state.
+The existing invoice Save/Accept/Export actions keep their existing behavior.
+
+Source snapshots are retained with saved review choices and portable document backups.
+Machine analysis is a rebuildable cache and is not included in portable backups; after restore,
+you can explicitly analyze the original PDF again. Your saved values remain available even if
+new analysis or provider configuration no longer matches their source evidence.
+
+## Limits
+
+Printed suggestions use the OCR provider selected for the organization. Mistral OCR 4.1
+annotations are checked against supporting text on the specified page. Azure Document
+Intelligence layout and Google Enterprise Document OCR provide text/geometry; explicit printed
+German/English payment-form labels are interpreted locally, without another cloud model call.
+This is a consistency check, not independent proof of OCR accuracy; always inspect the original page. Invalid IBAN checksums or ambiguous decimal amounts
+are not offered as valid suggestions. Monetary comparison uses exact decimal values.
+
+QR decoding is local and independent of the model. Only unambiguous single-slip/single-QR
+pages are paired automatically; multiple forms or codes are kept separate for review.
+Page-only matching does not prove a QR belongs to the form: verify its position and content.
+Other QR formats (including payment links and Swiss QR-bills) are unsupported.
+
+The repository includes synthetic Austrian-style forms, raster/rotated/degraded variants and
+a printed-versus-QR amount conflict. These verify the integration and comparison logic;
+representative real-provider accuracy must be measured on approved anonymized documents.
+
+Azure/Google label interpretation abstains on unfamiliar forms or ambiguous field association.
+Multiple slips on a page retain separate headings but require manual field mapping. A separate
+value line needs nearby supporting geometry; otherwise it is marked unreadable rather than
+assumed blank. Google geometry referring to transformed/deskewed page images is shown as
+whole-page evidence until it can be mapped to the original page. All providers share the same
+IBAN/decimal checks, QR comparison, manual-edit protections and export isolation.
+
+Docling Serve is also available for a local comparison. Its standard-pipeline text and layout
+use the same conservative label interpretation as Azure/Google. Docling provenance determines
+source pages and regions, including bottom-left coordinates. Partial conversions or ambiguous
+table provenance are marked uncertain. Configure the service and its local OCR preset first;
+see [setup](setup.md#docling-comparison-adapter).
+
+An organization can set a monthly page cap across providers. A full new PDF submission reserves
+its pages before upload; cached results and resumed Azure operations are excluded. Explicit
+retries and failed/uncertain submissions consume allowance. A cap failure leaves saved values
+available; raise the cap or retry explicitly next UTC month. The cap is independent of payment
+review and export state. See [page cap details](setup.md#monthly-ocr-page-cap).

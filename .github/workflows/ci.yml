@@ -38,7 +38,11 @@ jobs:
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb
+
+      - name: Install PDF tools on macOS
+        if: runner.os == 'macOS'
+        run: brew install poppler
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -170,7 +174,7 @@ jobs:
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
 
       - name: Cache Clippy dependencies
         uses: Swatinem/rust-cache@v2
@@ -192,7 +196,7 @@ jobs:
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
 
       - name: Install prebuilt Tarpaulin
         env:
