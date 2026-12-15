@@ -17,11 +17,53 @@ struct Case {
     sha256: String,
 }
 
+fn measurement_paths(
+    manifest: Option<PathBuf>,
+    output: Option<PathBuf>,
+) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
+    match (manifest, output) {
+        (None, None) => Ok(None),
+        (Some(manifest), Some(output)) => Ok(Some((manifest, output))),
+        _ => anyhow::bail!("Set both BC_OCR_EVAL_MANIFEST and BC_OCR_EVAL_OUTPUT, or neither"),
+    }
+}
+
+#[test]
+fn unconfigured_benchmark_is_not_enabled_by_ignored_test_selection() {
+    assert_eq!(measurement_paths(None, None).unwrap(), None);
+}
+
+#[test]
+fn partially_configured_benchmark_fails_before_extraction() {
+    assert!(measurement_paths(Some(PathBuf::from("manifest.json")), None).is_err());
+    assert!(measurement_paths(None, Some(PathBuf::from("results.json"))).is_err());
+}
+
+#[test]
+fn configured_benchmark_preserves_both_paths() {
+    let paths = (
+        PathBuf::from("manifest.json"),
+        PathBuf::from("results.json"),
+    );
+    assert_eq!(
+        measurement_paths(Some(paths.0.clone()), Some(paths.1.clone())).unwrap(),
+        Some(paths)
+    );
+}
+
 #[tokio::test]
 #[ignore = "manual OCR benchmark; requires BC_OCR_EVAL_MANIFEST and BC_OCR_EVAL_OUTPUT"]
 async fn measure_baseline() -> anyhow::Result<()> {
     use sha2::{Digest, Sha256};
-    let manifest = std::fs::read(std::env::var("BC_OCR_EVAL_MANIFEST")?)?;
+    let Some((manifest, output)) = measurement_paths(
+        std::env::var_os("BC_OCR_EVAL_MANIFEST").map(PathBuf::from),
+        std::env::var_os("BC_OCR_EVAL_OUTPUT").map(PathBuf::from),
+    )?
+    else {
+        eprintln!("Skipping manual OCR benchmark: BC_OCR_EVAL_MANIFEST and BC_OCR_EVAL_OUTPUT are not set; no measurements produced");
+        return Ok(());
+    };
+    let manifest = std::fs::read(manifest)?;
     let manifest: Manifest = serde_json::from_slice(&manifest)?;
     let tools = Tools::from_env();
     anyhow::ensure!(
@@ -62,9 +104,6 @@ async fn measure_baseline() -> anyhow::Result<()> {
             }));
         }
     }
-    std::fs::write(
-        std::env::var("BC_OCR_EVAL_OUTPUT")?,
-        serde_json::to_vec_pretty(&records)?,
-    )?;
+    std::fs::write(output, serde_json::to_vec_pretty(&records)?)?;
     Ok(())
 }

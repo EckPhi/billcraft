@@ -21,8 +21,12 @@ python3 scripts/ocr_eval/score.py /tmp/billcraft-ocr-corpus/manifest.json /tmp/b
 python3 -m unittest discover -s scripts/ocr_eval -p 'test_*.py'
 ```
 
-The manual Rust test is ignored in normal CI. It checks prepared PDF hashes and requires both
-OCR languages; missing tools fail explicitly rather than producing a misleading skipped score.
+The manual Rust test is ignored in the normal test suite. CI also runs all ignored browser
+tests: selecting ignored tests alone must not opt in to corpus measurements. With neither
+benchmark path configured it prints an explicit skip and produces no measurements; setting
+only one path is an error before extraction. With both configured, it checks prepared PDF
+hashes and requires both OCR languages; missing tools fail explicitly rather than producing a
+misleading skipped score.
 Defaults are the application's `Limits::default()`, not environment overrides for text limits.
 It performs three repeats per case, separately times all-page text and first-page recognition,
 and calls the actual application label parser with initially empty metadata. Read both the
@@ -63,3 +67,12 @@ Provider runners remain future work requiring approved access, spend and retenti
 settings. They should preserve sanitized raw outputs, pinned versions, request IDs, billable
 units and elapsed upload/queue/poll/retry time outside Git, then emit the same normalized field
 names for comparison. No hosted results are included or implied by this baseline.
+
+## CI regression record
+
+2026-12-15: Ubuntu's browser step selects all ignored tests, including the manual benchmark.
+The original benchmark required its environment variables unconditionally, which failed CI.
+Invariant: corpus extraction requires both manifest and output paths; broad ignored-test
+selection with neither path performs no extraction and writes no results. Three configuration
+regressions cover absent, partial and complete settings without mutating process environment.
+No project `SPEC.md` exists; this record keeps the backprop invariant with the evaluation tools.
