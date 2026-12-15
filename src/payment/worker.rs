@@ -1,0 +1,206 @@
+//! Independent job loop: no tagging notification, acceptance transition or export calls.
+use super::*;
+use crate::store::Store;
+use anyhow::{ensure, Context, Result};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub fn tools() -> crate::pdf_text::Tools {
+    crate::pdf_text::Tools::from_env()
+}
+
+/// Pair only unambiguous single-instruction/single-code pages. Never merge across pages.
+pub fn attach_codes(analysis: &mut Analysis, codes: Vec<Instruction>) {
+    let mut by_page: BTreeMap<u32, Vec<Instruction>> = BTreeMap::new();
+    for code in codes {
+        by_page.entry(code.evidence.page).or_default().push(code);
+    }
+    for (page, mut codes) in by_page {
+        let printed: Vec<_> = analysis
+            .instructions
+            .iter_mut()
+            .filter(|i| i.evidence.page == page && !i.printed.is_empty())
+            .collect();
+        if printed.len() == 1 && codes.len() == 1 {
+            let code = codes.pop().unwrap();
+            let instruction = printed.into_iter().next().unwrap();
+            instruction.qr = code.qr;
+            instruction.warnings.extend(code.warnings);
+        } else {
+            for code in &mut codes {
+                code.warnings
+                    .push("QR not paired with a printed slip; review separately".into());
+            }
+            analysis.instructions.extend(codes);
+        }
+    }
+    for instruction in &mut analysis.instructions {
+        instruction.bind_identity();
+    }
+}
+
+pub async fn analyze(pdf: &[u8], settings: &Settings) -> Result<Analysis> {
+    ensure!(
+        pdf.len() <= 20 << 20 && pdf.starts_with(b"%PDF-"),
+        "Payment analysis supports PDFs up to 20 MiB"
+    );
+    let pages = qr::page_count(pdf).await?;
+    let mut analysis = provider::extract(pdf, pages, settings).await?;
+    let mut codes = vec![];
+    for page in 1..=pages {
+        let result = async {
+            let bytes = qr::render_page(pdf, page).await?;
+            tokio::task::spawn_blocking(move || qr::decode_png(&bytes, page)).await?
+        }
+        .await;
+        match result {
+            Ok(decoded) => codes.extend(decoded),
+            Err(_error) => {
+                analysis.partial = true;
+                analysis.warnings.push(format!("QR evidence unavailable for page {page}; printed suggestions preserved. Check original PDF."));
+            }
+        }
+    }
+    attach_codes(&mut analysis, codes);
+    Ok(analysis)
+}
+
+pub async fn worker(store: Arc<Store>) {
+    if let Err(error) = store.recover_payments() {
+        eprintln!("Could not recover payment jobs: {error}");
+    }
+    loop {
+        let jobs = match store.pending_payments() {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                eprintln!("Could not load payment jobs: {error}");
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                continue;
+            }
+        };
+        if jobs.is_empty() {
+            store.payment_wanted.notified().await;
+            continue;
+        }
+        for job in jobs {
+            if !matches!(store.claim_payment(&job), Ok(true)) {
+                continue;
+            }
+            let config = store.read(|s| {
+                s.organizations
+                    .iter()
+                    .find(|o| o.id == job.org)
+                    .map(|o| o.payment_ocr.clone())
+            });
+            let result = async {
+                let config = config
+                    .filter(|c| c.enabled && c.fingerprint() == job.fingerprint)
+                    .context("Payment OCR is disabled or configuration changed")?;
+                ensure!(config.key().is_some(), "Mistral API key is not configured");
+                crate::store::validate_pdf_name(&job.file)?;
+                let path = store.pdf_path(&job.file);
+                ensure!(
+                    tokio::fs::metadata(&path).await?.len() <= 20 << 20,
+                    "PDF exceeds payment analysis limit"
+                );
+                let pdf = tokio::fs::read(path)
+                    .await
+                    .context("Original PDF is unavailable")?;
+                tokio::time::timeout(Duration::from_secs(240), analyze(&pdf, &config))
+                    .await
+                    .context("Payment analysis deadline reached; retry manually")?
+            }
+            .await;
+            match result {
+                Ok(analysis) => {
+                    // A disabled/deleted organization or changed configuration discards in-flight output.
+                    let valid = store.read(|s| {
+                        s.organizations.iter().any(|o| {
+                            o.id == job.org
+                                && o.payment_ocr.enabled
+                                && o.payment_ocr.fingerprint() == job.fingerprint
+                        })
+                    });
+                    if valid {
+                        if let Err(error) = store.save_payment_analysis(
+                            &job.org,
+                            &job.hash,
+                            &job.fingerprint,
+                            &analysis,
+                        ) {
+                            eprintln!("Could not save payment analysis: {error}");
+                        }
+                    } else {
+                        let _ = store.fail_payment(
+                            &job,
+                            "Payment OCR configuration changed while processing",
+                        );
+                    }
+                }
+                Err(error) => {
+                    let _ = store.fail_payment(&job, &error.to_string());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn multiple_forms_or_codes_are_never_combined() {
+        let mut a = Analysis {
+            classification: "attached_slip".into(),
+            pages: 2,
+            partial: false,
+            model: MODEL.into(),
+            instructions: vec![
+                Instruction::new(1, "one".into()),
+                Instruction::new(1, "two".into()),
+            ],
+            warnings: vec![],
+        };
+        for i in &mut a.instructions {
+            i.printed
+                .insert("payee".into(), Candidate::printed("value", "A", "A", 1));
+        }
+        let mut qr = Instruction::new(1, "qr".into());
+        qr.qr
+            .insert("payee".into(), Candidate::decoded("payee", "B", 1));
+        attach_codes(&mut a, vec![qr]);
+        assert_eq!(a.instructions.len(), 3);
+        assert!(a.instructions[0].qr.is_empty());
+        assert!(!a.instructions[2].warnings.is_empty());
+    }
+    #[test]
+    fn intake_deduplicates_and_restart_marks_unknown_outcomes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let org = store.org("").id;
+        store.update(|s| {
+            s.organizations[0].payment_ocr = Settings {
+                enabled: true,
+                region: "eu".into(),
+                key_env: "BC_MISTRAL_TEST".into(),
+            }
+        });
+        let doc = serde_json::from_value(
+            serde_json::json!({"id":"a","org_id":org,"type":"invoice","date":"","provider":"scan","pdf_file":"","created_at":"2026-12-01T00:00:00Z"}),
+        )?;
+        let doc = store.add_document(doc, b"%PDF-1.7 job").unwrap();
+        store.schedule_payment_intake(&doc)?;
+        let jobs = store.pending_payments()?;
+        assert_eq!(jobs.len(), 1);
+        assert!(store.claim_payment(&jobs[0])?);
+        assert!(!store.claim_payment(&jobs[0])?);
+        store.recover_payments()?;
+        let job = store
+            .payment_job(&org, &doc.pdf_sha256, &jobs[0].fingerprint)?
+            .unwrap();
+        assert_eq!(job.status, "failed");
+        assert!(job.error.unwrap().contains("outcome unknown"));
+        assert!(store.pending_payments()?.is_empty());
+        Ok(())
+    }
+}

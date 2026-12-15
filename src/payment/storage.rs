@@ -1,0 +1,199 @@
+//! Machine results are a rebuildable cache; human choices live in document JSON/portable backups.
+use super::*;
+use crate::store::Store;
+use anyhow::{ensure, Result};
+use rusqlite::{params, OptionalExtension};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Job {
+    pub status: String,
+    pub analysis: Option<Analysis>,
+    pub error: Option<String>,
+}
+#[derive(Debug)]
+pub struct PendingJob {
+    pub org: String,
+    pub hash: String,
+    pub file: String,
+    pub fingerprint: String,
+}
+impl Store {
+    pub fn payment_job(&self, org: &str, hash: &str, fingerprint: &str) -> Result<Option<Job>> {
+        let db = self.db.lock().unwrap();
+        let row: Option<(String,Option<String>,Option<String>)> = db.query_row("SELECT status,result,error FROM payment_analysis WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3",params![org,hash,fingerprint],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        row.map(|(status, result, error)| {
+            Ok(Job {
+                status,
+                analysis: result.map(|s| serde_json::from_str(&s)).transpose()?,
+                error,
+            })
+        })
+        .transpose()
+    }
+    pub fn queue_payment(
+        &self,
+        org: &str,
+        hash: &str,
+        fingerprint: &str,
+        retry: bool,
+    ) -> Result<()> {
+        let db = self.db.lock().unwrap();
+        let sql = if retry {
+            "INSERT INTO payment_analysis VALUES (?1,?2,?3,'queued',NULL,NULL,datetime('now'))
+             ON CONFLICT(org_id,pdf_sha256,fingerprint) DO UPDATE SET status='queued',error=NULL,updated_at=datetime('now') WHERE status NOT IN ('queued','processing')"
+        } else {
+            "INSERT OR IGNORE INTO payment_analysis VALUES (?1,?2,?3,'queued',NULL,NULL,datetime('now'))"
+        };
+        db.execute(sql, params![org, hash, fingerprint])?;
+        drop(db);
+        self.payment_wanted.notify_one();
+        Ok(())
+    }
+    pub fn save_payment_analysis(
+        &self,
+        org: &str,
+        hash: &str,
+        fingerprint: &str,
+        analysis: &Analysis,
+    ) -> Result<()> {
+        self.db.lock().unwrap().execute("INSERT INTO payment_analysis SELECT ?1,?2,?3,'completed',?4,NULL,datetime('now') WHERE EXISTS (SELECT 1 FROM documents WHERE org_id=?1 AND pdf_hash=?2)
+            ON CONFLICT(org_id,pdf_sha256,fingerprint) DO UPDATE SET status='completed',result=excluded.result,error=NULL,updated_at=excluded.updated_at",params![org,hash,fingerprint,serde_json::to_string(analysis)?])?;
+        Ok(())
+    }
+    pub fn patch_payment_review(
+        &self,
+        org: &str,
+        id: &str,
+        revision: u64,
+        patch: &Value,
+    ) -> Result<Review> {
+        // Resolve source evidence from our cache; never trust a client-supplied snapshot.
+        let context = self
+            .read(|s| {
+                let doc = s
+                    .documents
+                    .iter()
+                    .find(|d| d.org_id == org && d.id == id && d.deleted_at.is_none())?;
+                let config = &s.organizations.iter().find(|o| o.id == org)?.payment_ocr;
+                Some((doc.pdf_sha256.clone(), config.fingerprint()))
+            })
+            .ok_or_else(|| anyhow::anyhow!("Unknown document"))?;
+        let mut sources = BTreeMap::new();
+        let mut source_kinds = BTreeMap::new();
+        if let Some(adoptions) = patch
+            .get("adoptions")
+            .filter(|v| v.as_object().is_none_or(|o| !o.is_empty()))
+        {
+            let adoptions = adoptions
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("Invalid source selection"))?;
+            let analysis = self
+                .payment_job(org, &context.0, &context.1)?
+                .and_then(|job| job.analysis)
+                .ok_or_else(|| anyhow::anyhow!("Source instruction is no longer available"))?;
+            for (field, id) in adoptions {
+                ensure!(
+                    FIELDS.contains(&field.as_str()) && patch["fields"].get(field).is_some(),
+                    "Source must belong to a changed field"
+                );
+                let selected = id
+                    .as_str()
+                    .or_else(|| id["instruction_id"].as_str())
+                    .ok_or_else(|| anyhow::anyhow!("Invalid source selection"))?;
+                let source = analysis
+                    .instructions
+                    .iter()
+                    .find(|i| i.id == selected)
+                    .ok_or_else(|| anyhow::anyhow!("Source instruction is no longer available"))?;
+                let value = patch["fields"][field]
+                    .as_str()
+                    .and_then(|s| normalize(field, s));
+                ensure!(
+                    value.is_some()
+                        && [source.printed.get(field), source.qr.get(field)]
+                            .into_iter()
+                            .flatten()
+                            .any(|c| c.normalized(field) == value),
+                    "Adopted value differs from source evidence"
+                );
+                let matches_printed = source
+                    .printed
+                    .get(field)
+                    .is_some_and(|c| c.normalized(field) == value);
+                let kind = id
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or(if matches_printed { "printed" } else { "qr" });
+                ensure!(["printed", "qr"].contains(&kind), "Invalid evidence kind");
+                let candidates = if kind == "printed" {
+                    &source.printed
+                } else {
+                    &source.qr
+                };
+                ensure!(
+                    candidates
+                        .get(field)
+                        .is_some_and(|c| c.normalized(field) == value),
+                    "Adopted value differs from selected source"
+                );
+                source_kinds.insert(field.clone(), kind.to_owned());
+                sources.insert(field.clone(), source.clone());
+            }
+        }
+        self.update_documents(|s| -> Result<Review> {
+            let doc = s
+                .documents
+                .iter_mut()
+                .find(|d| d.org_id == org && d.id == id && d.deleted_at.is_none())
+                .ok_or_else(|| anyhow::anyhow!("Unknown document"))?;
+            let mut review = doc.payment_review.clone().unwrap_or_default();
+            review.apply(revision, patch)?;
+            if !sources.is_empty() {
+                review.sources.extend(sources);
+                review.source_kinds.extend(source_kinds);
+                review.fingerprint = context.1;
+            }
+            doc.payment_review = Some(review.clone());
+            Ok(review)
+        })?
+    }
+    pub fn pending_payments(&self) -> Result<Vec<PendingJob>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db.prepare("SELECT p.org_id,p.pdf_sha256,min(json_extract(d.data,'$.pdf_file')),p.fingerprint FROM payment_analysis p JOIN documents d ON d.org_id=p.org_id AND d.pdf_hash=p.pdf_sha256 WHERE p.status='queued' AND d.deleted_at IS NULL GROUP BY p.org_id,p.pdf_sha256,p.fingerprint LIMIT 10")?;
+        let jobs = stmt
+            .query_map([], |r| {
+                Ok(PendingJob {
+                    org: r.get(0)?,
+                    hash: r.get(1)?,
+                    file: r.get(2)?,
+                    fingerprint: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(jobs)
+    }
+    pub fn claim_payment(&self, job: &PendingJob) -> Result<bool> {
+        Ok(self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='processing',updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='queued' AND EXISTS (SELECT 1 FROM documents d WHERE d.org_id=?1 AND d.pdf_hash=?2 AND d.deleted_at IS NULL)",params![job.org,job.hash,job.fingerprint])? == 1)
+    }
+    pub fn fail_payment(&self, job: &PendingJob, error: &str) -> Result<()> {
+        self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='failed',error=?4,updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3",params![job.org,job.hash,job.fingerprint,error])?;
+        Ok(())
+    }
+    pub fn recover_payments(&self) -> Result<()> {
+        self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='failed',error='Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges.' WHERE status='processing'",[])?;
+        Ok(())
+    }
+    pub fn schedule_payment_intake(&self, doc: &crate::model::Document) -> Result<()> {
+        let config = self.read(|s| {
+            s.organizations
+                .iter()
+                .find(|o| o.id == doc.org_id)
+                .map(|o| o.payment_ocr.clone())
+        });
+        if let Some(config) = config.filter(|c| c.enabled) {
+            ensure!(!doc.pdf_sha256.is_empty(), "Missing document checksum");
+            self.queue_payment(&doc.org_id, &doc.pdf_sha256, &config.fingerprint(), false)?;
+        }
+        Ok(())
+    }
+}

@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 pub fn open(dir: &Path) -> Result<(Connection, State)> {
     let path = dir.join("billcraft.sqlite3");
@@ -389,6 +389,11 @@ fn migrate(db: &mut Connection) -> Result<()> {
             version INTEGER NOT NULL, updated_at TEXT NOT NULL,
             PRIMARY KEY (org_id, pdf_sha256)
          );
+         CREATE TABLE IF NOT EXISTS payment_analysis (
+            org_id TEXT NOT NULL, pdf_sha256 TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            status TEXT NOT NULL, result TEXT, error TEXT, updated_at TEXT NOT NULL,
+            PRIMARY KEY (org_id, pdf_sha256, fingerprint)
+         );
          PRAGMA user_version = {SCHEMA_VERSION};"
     ))?;
     tx.commit()?;
@@ -509,6 +514,8 @@ pub fn retry_missing_tools(db: &Connection) -> Result<usize> {
 
 /// Drop text no invoice of its organization uses any more.
 fn drop_unused_texts(db: &Connection) -> Result<()> {
+    db.execute("DELETE FROM payment_analysis WHERE NOT EXISTS (
+        SELECT 1 FROM documents d WHERE d.org_id = payment_analysis.org_id AND d.pdf_hash = payment_analysis.pdf_sha256)", [])?;
     db.execute(
         "DELETE FROM document_text WHERE NOT EXISTS (
            SELECT 1 FROM documents d

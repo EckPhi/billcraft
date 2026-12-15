@@ -1,0 +1,15 @@
+{
+  "model": "mistral-ocr-4-1",
+  "pages": [
+    {
+      "index": 0,
+      "markdown": "Zahlungsanweisung\nEmpfänger: Example\nIBAN: AT61 1904 3002 3457 3201\nBetrag: \nZahlungsreferenz: 001234",
+      "dimensions": {
+        "width": 600,
+        "height": 800
+      },
+      "blocks": []
+    }
+  ],
+  "document_annotation": "{\"classification\":\"standalone_slip\",\"instructions\":[{\"page\":1,\"label\":\"Zahlungsanweisung\",\"fields\":{\"payee\":{\"state\":\"value\",\"raw\":\"Example\",\"quote\":\"Empfänger: Example\"},\"iban\":{\"state\":\"value\",\"raw\":\"AT61 1904 3002 3457 3201\",\"quote\":\"IBAN: AT61 1904 3002 3457 3201\"},\"amount\":{\"state\":\"blank\",\"raw\":\"\",\"quote\":\"Betrag:\"}}}]}"
+}

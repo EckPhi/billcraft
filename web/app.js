@@ -764,6 +764,7 @@ function docPane(d, extra) {
     h("div", { class: "meta" },
       h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
       pdfTextLine(d),
+      paymentPanel(d),
       h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
       h("div", { class: "grid2" }, field("Vendor", f.vendor), field("Invoice ID", f.invoice_id), field("Date", f.date), field("Type", f.type), field("Amount", f.amount), field("Currency", f.currency)),
       field("Note", f.note),
@@ -833,6 +834,132 @@ function showExportScope(entries) {
   u.scope = { ids: [...new Set(entries.map((x) => x.id))], groups: [...groups.values()] };
   u.selected = entries[0]?.id || null;
   goToInvoices({ search: "", period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: groups.size === 1 ? "group:" + [...groups.keys()][0] : "" });
+}
+
+// ---------- payment review ----------
+const PAYMENT_FIELDS = { payee: "Payee", iban: "IBAN", amount: "Amount to pay", currency: "Payment currency", reference: "Structured reference", remittance: "Remittance text" };
+const paymentDrafts = new Map();
+function paymentPanel(d) {
+  const section = h("section", { class: "payment-review", "aria-label": "Payment details review" });
+  section.append(h("h3", {}, "Payment details"), h("p", { class: "muted small" }, "Loading payment evidence…"));
+  const sourceOrg = currentOrg;
+  const key = `${sourceOrg}:${d.id}`;
+  api("GET", `/api/documents/${d.id}/payment`).then((data) => {
+    let draft = paymentDrafts.get(key);
+    if (!draft) {
+      draft = { revision: data.review.revision, fields: { ...data.review.fields }, changes: {}, adoptions: {}, changedAt: {}, version: 0, busy: false, savedReview: data.review };
+      paymentDrafts.set(key, draft);
+    }
+    if (data.review.revision < draft.savedReview.revision) data.review = draft.savedReview;
+    else draft.savedReview = data.review;
+    const nodes = [h("h3", {}, "Payment details")];
+    if (draft.revision !== data.review.revision) {
+      if (!Object.keys(draft.changes).length && !draft.busy) {
+        draft.revision = data.review.revision; draft.fields = { ...data.review.fields };
+      } else {
+        nodes.push(h("p", { class: "notice" }, "Another save changed these payment values. Compare the latest saved values below with your retained draft before saving."),
+          h("dl", {}, Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => [h("dt", {}, label), h("dd", {}, data.review.fields[fieldName] ?? "Blank")])),
+          h("button", { class: "btn sm", onclick: () => { draft.revision = data.review.revision; draft.fields = { ...data.review.fields, ...draft.changes }; section.replaceChildren(paymentPanel(d)); } }, "Keep draft against this revision"));
+      }
+    }
+    const classifications = { ordinary_invoice: "Invoice — no printed slip detected", attached_slip: "Invoice with attached payment slip", standalone_slip: "Standalone payment slip", uncertain: "Document type needs review" };
+    if (data.analysis) nodes.push(h("p", {}, classifications[data.analysis.classification] || "Document type needs review"));
+    const statuses = { disabled: "Payment OCR is off. Enable it in Organization settings.", unavailable: "Configure the Mistral API key in Organization settings.", not_analyzed: "This PDF has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
+    if (statuses[data.status]) nodes.push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
+    if (data.error) nodes.push(h("p", { class: "notice" }, data.error));
+    if (data.source_stale) nodes.push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
+    const actions = h("div", { class: "row" });
+    const refresh = h("button", { class: "btn sm", onclick: () => section.replaceChildren(paymentPanel(d)) }, "Refresh evidence");
+    actions.append(refresh);
+    if (data.enabled && data.key_configured && !["queued", "processing"].includes(data.status)) actions.append(h("button", { class: "btn sm", onclick: async (event) => {
+      const button = event.currentTarget; button.disabled = true;
+      try { await api("POST", `/api/documents/${d.id}/payment/analyze`, {}); section.replaceChildren(paymentPanel(d)); } catch (error) { fail(error); button.disabled = false; }
+    } }, data.analysis ? "Analyze again" : "Analyze payment details"));
+    nodes.push(actions);
+    const inputs = {};
+    const userRows = Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => {
+      const input = inp(draft.fields[fieldName] ?? "", { "aria-label": `Your ${label}`, maxlength: 512, oninput: () => {
+        draft.fields[fieldName] = input.value; draft.changes[fieldName] = input.value.trim() ? input.value : null;
+        draft.changedAt[fieldName] = ++draft.version; delete draft.adoptions[fieldName];
+      } });
+      inputs[fieldName] = input;
+      return field(label, input);
+    });
+    const adopt = (fieldName, candidate, instruction, source) => {
+      if (draft.busy || !candidate?.value || candidate.state !== "value") return;
+      draft.fields[fieldName] = candidate.value; draft.changes[fieldName] = candidate.value; draft.adoptions[fieldName] = { instruction_id: instruction.id, source: source === "QR" ? "qr" : "printed" };
+      draft.changedAt[fieldName] = ++draft.version;
+      inputs[fieldName].value = candidate.value;
+    };
+    const evidenceCell = (fieldName, candidate, source, instruction) => {
+      const state = candidate?.state || "absent";
+      const labels = { blank: "Blank", absent: "Not printed", unreadable: "Unreadable", unsupported: "Missing evidence", invalid: "Invalid — check source" };
+      return h("td", {}, h("div", {}, state === "value" ? candidate.raw : labels[state] || "Unavailable"),
+        candidate?.evidence?.quote ? h("div", { class: "muted small payment-quote" }, candidate.evidence.quote) : null,
+        candidate ? h("button", { class: "btn sm", onclick: () => paymentSource(d, candidate.evidence, sourceOrg) }, `Page ${candidate.evidence.page}`) : null,
+        state === "value" && candidate.value ? h("button", { class: "btn sm", "aria-label": `Use ${source} ${PAYMENT_FIELDS[fieldName]}`, onclick: () => adopt(fieldName, candidate, instruction, source) }, `Use ${source}`) : null);
+    };
+    for (const instruction of data.analysis?.instructions || []) {
+      const rows = Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => {
+        const comparison = data.comparisons?.[instruction.id]?.[fieldName] || "unavailable";
+        const status = { agreement: "Matches", conflict: "Conflict — choose a value", printed_only: "Printed evidence only", qr_only: "QR evidence only", unavailable: "No comparable values" }[comparison];
+        return h("tr", { class: comparison === "conflict" ? "payment-conflict" : "" }, h("th", { scope: "row" }, label, h("div", { class: "small" }, status)),
+          evidenceCell(fieldName, instruction.printed[fieldName], "printed", instruction), evidenceCell(fieldName, instruction.qr[fieldName], "QR", instruction));
+      });
+      nodes.push(h("div", { class: "row" }, h("b", {}, `Source page ${instruction.evidence.page}`), h("button", { class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
+        h("div", { class: "payment-table-scroll", tabindex: 0, "aria-label": "Printed and QR payment comparison" }, h("table", { class: "payment-table" }, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Field"), h("th", { scope: "col" }, "Printed"), h("th", { scope: "col" }, "Decoded QR"))), h("tbody", {}, rows))));
+      for (const warning of instruction.warnings || []) nodes.push(h("p", { class: "notice small" }, warning));
+    }
+    for (const warning of data.analysis?.warnings || []) nodes.push(h("p", { class: "notice small" }, warning));
+    for (const [fieldName, source] of Object.entries(data.review.sources || {})) {
+      const kind = data.review.source_kinds?.[fieldName] || "printed";
+      const candidate = source[kind]?.[fieldName];
+      const evidence = candidate?.evidence || source.evidence;
+      nodes.push(h("p", { class: "muted small" }, `Saved ${kind === "qr" ? "QR" : "printed"} ${PAYMENT_FIELDS[fieldName]}: ${candidate?.raw || ""}`, candidate?.evidence?.quote ? ` · ${candidate.evidence.quote}` : ""),
+        h("button", { class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) }, `Saved ${PAYMENT_FIELDS[fieldName]} evidence · page ${evidence.page}`));
+    }
+    if (data.review.source) nodes.push(h("button", { class: "btn sm", onclick: () => paymentSource(d, data.review.source.evidence, sourceOrg) }, "Saved source evidence"));
+    const saveStatus = h("p", { class: "muted small", role: "status" });
+    const save = h("button", { class: "btn sm primary", onclick: async () => {
+      if (draft.busy) return;
+      draft.busy = true; save.disabled = true;
+      Object.values(inputs).forEach((input) => { input.disabled = true; });
+      try {
+        const patch = { revision: draft.revision, fields: { ...draft.changes }, adoptions: { ...draft.adoptions } };
+        const changedAt = { ...draft.changedAt };
+        const review = await api("PATCH", `/api/documents/${d.id}/payment-review`, patch);
+        draft.revision = review.revision;
+        for (const fieldName of Object.keys(patch.fields)) {
+          if (draft.changedAt[fieldName] === changedAt[fieldName]) { delete draft.changes[fieldName]; delete draft.adoptions[fieldName]; }
+        }
+        draft.savedReview = review;
+        draft.fields = { ...review.fields, ...draft.changes };
+        for (const [fieldName,input] of Object.entries(inputs)) { if (!(fieldName in draft.changes)) input.value = draft.fields[fieldName] ?? ""; }
+        saveStatus.textContent = "Payment details saved. Invoice and export status unchanged.";
+      } catch (error) {
+        saveStatus.textContent = `${error.message}. Your draft is preserved. If another save changed the review, reopen it to compare before saving again.`;
+        fail(error);
+      } finally { draft.busy = false; save.disabled = false; Object.values(inputs).forEach((input) => { input.disabled = false; }); }
+    } }, "Save payment details");
+    nodes.push(h("h4", {}, "Your payment values"), h("p", { class: "muted small" }, "Choose a printed or QR value above, or enter your own. Blank fields stay blank. Saving does not make a payment or change export status."), h("div", { class: "grid2" }, userRows), save, saveStatus);
+    section.replaceChildren(...nodes);
+  }).catch((error) => { section.textContent = `Payment details unavailable: ${error.message}`; });
+  return section;
+}
+function paymentSource(d, evidence, org = currentOrg) {
+  const region = evidence.region;
+  const overlay = region ? h("div", { class: "payment-region", style: `left:${region[0] * 100}%;top:${region[1] * 100}%;width:${(region[2] - region[0]) * 100}%;height:${(region[3] - region[1]) * 100}%` }) : null;
+  const image = h("img", { alt: `Original source page ${evidence.page}`, onerror: () => { fallback.textContent = "Page image unavailable. Open the original PDF below."; } });
+  const fallback = h("p", { class: "muted small", role: "status" }, region ? "Highlighted region supports this value." : "Whole-page evidence; no precise region available.");
+  fetch(instancePath(`/api/documents/${d.id}/payment/pages/${evidence.page}`), { credentials: "same-origin", headers: { "X-Org": org } }).then(async (response) => {
+    if (!response.ok) throw new Error("Source page unavailable");
+    const url = URL.createObjectURL(await response.blob());
+    image.onload = image.onerror = () => URL.revokeObjectURL(url);
+    image.src = url;
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }).catch(() => { fallback.textContent = "Page image unavailable. Open the original PDF below."; });
+  modal(`Payment source · page ${evidence.page}`, [fallback, h("div", { class: "payment-source" }, image, overlay),
+    h("a", { href: `/api/documents/${d.id}/pdf#page=${evidence.page}`, target: "_blank", rel: "noopener" }, "Open original PDF")], []);
 }
 
 // ---------- tags ----------
@@ -1192,7 +1319,7 @@ function inboxPage() {
     left.append(block);
   }
   const sel = pending.find((d) => d.id === S.ui.inboxSelected);
-  split.append(sel ? h("div", { class: "preview" }, sel.provider === "scan" ? docPane(sel) : h("iframe", { src: `/api/documents/${sel.id}/pdf#toolbar=0&view=FitH` })) : h("div", { class: "preview" }, h("div", { class: "placeholder" }, "Choose an invoice to preview")));
+  split.append(sel ? h("div", { class: "preview" }, docPane(sel)) : h("div", { class: "preview" }, h("div", { class: "placeholder" }, "Choose an invoice to preview")));
   return main;
 }
 
@@ -1503,12 +1630,32 @@ function generalSettings() {
           class: "tile" + ((S.settings.app_icon || "green") === k ? " on" : ""), style: "flex-direction:column;gap:6px;padding:8px 12px",
           onclick: async () => { await api("PUT", "/api/settings", { ...S.settings, app_icon: k }); await reload("settings", "state"); render(); toast("App icon changed"); },
         }, h("img", { src: iconUrl(k), alt: "", style: "width:44px;height:44px" }), h("span", { class: "small" }, l)))))),
+    paymentOcrSettings(),
     h("div", { class: "section-title" }, icon("trash"), "Danger Zone"),
     h("div", { class: "rows" }, rowItem("Delete organization", "Permanently delete this organization with its invoices, vendors, integrations and export destinations.",
       h("button", { class: "btn danger", disabled: S.orgs.length < 2, title: S.orgs.length < 2 ? "The last organization can't be removed" : "", onclick: () => confirmBox("Delete organization", `Delete ${org.name} and everything in it? This can't be undone.`, "Delete", async () => {
         await api("DELETE", `/api/orgs/${org.id}`); toast(`${org.name} has been deleted`); currentOrg = ""; localStorage.removeItem("billcraft-org"); await reload(); location.hash = "#/orgs"; render();
       }) }, "Delete"))),
   );
+}
+
+function paymentOcrSettings() {
+  const section = h("section", {}, h("div", { class: "section-title" }, icon("scan"), "Payment slip recognition"));
+  api("GET", "/api/payment-ocr").then((settings) => {
+    if (!settings) return;
+    const enabled = h("input", { type: "checkbox", role: "switch", checked: settings.enabled, "aria-label": "Enable Mistral payment OCR" });
+    const region = sel(settings.region || "eu", [["eu", "EU endpoint"], ["global", "Global endpoint"]]);
+    const key = inp(settings.key_env || "BC_MISTRAL_API_KEY", { placeholder: "BC_MISTRAL_API_KEY" });
+    const status = h("p", { class: "muted small", role: "status" }, settings.key_configured ? "API key available on this server" : "Set the API key in this server's environment, then restart BillCraft.");
+    const save = h("button", { class: "btn sm primary", onclick: async () => {
+      save.disabled = true;
+      try { await api("PUT", "/api/payment-ocr", { enabled: enabled.checked, region: region.value, key_env: key.value }); status.textContent = "Saved. Only new PDFs and documents you explicitly analyze will be sent."; }
+      catch (error) { status.textContent = error.message; fail(error); } finally { save.disabled = false; }
+    } }, "Save recognition settings");
+    section.append(h("p", { class: "muted small" }, "Uses Mistral OCR 4.1. Enabling sends new PDFs to the selected Mistral endpoint for text, layout and payment-field extraction. Existing documents are analyzed only when requested. Provider retention follows your Mistral account; this setting does not enable zero data retention."),
+      h("div", { class: "rows" }, rowItem("Enable for this organization", "Original PDFs remain stored here. Every suggestion requires review.", enabled), rowItem("Processing location", null, region), rowItem("API key environment variable", "A reference to a server secret, not the key itself. Use a separate variable for each organization's key.", key)), status, save);
+  }).catch((error) => { section.append(h("p", { class: "notice" }, error.message)); });
+  return section;
 }
 
 function apiCredentialsSettings() {

@@ -53,6 +53,8 @@ pub struct ExportRecord {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Document {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_review: Option<crate::payment::Review>,
     pub id: String,
     #[serde(default)]
     pub org_id: String,
@@ -536,6 +538,8 @@ impl Default for Settings {
 /// An organization: its own invoices, vendors, integrations and export destinations.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Organization {
+    #[serde(default)]
+    pub payment_ocr: crate::payment::Settings,
     pub id: String,
     pub name: String,
     #[serde(default)]

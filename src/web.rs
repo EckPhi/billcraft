@@ -18,6 +18,9 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 mod mcp_tests;
+mod payment;
+#[cfg(test)]
+mod payment_tests;
 
 const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
@@ -226,6 +229,23 @@ fn router_with_credentials(
         .route("/api/documents/{id}/pdf", get(doc_pdf))
         .route("/api/documents/{id}/text", get(doc_text))
         .route("/api/pdf-text", get(pdf_text_summary))
+        .route(
+            "/api/payment-ocr",
+            get(payment::get_settings).put(payment::put_settings),
+        )
+        .route("/api/documents/{id}/payment", get(payment::get))
+        .route(
+            "/api/documents/{id}/payment/analyze",
+            post(payment::analyze),
+        )
+        .route(
+            "/api/documents/{id}/payment-review",
+            patch(payment::patch_review),
+        )
+        .route(
+            "/api/documents/{id}/payment/pages/{page}",
+            get(payment::source),
+        )
         .route("/api/vendors", get(vendors).post(vendor_create))
         .route(
             "/api/vendors/{id}",
@@ -393,7 +413,8 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
         (&Method::GET, ["", "api", "documents", "zip"]) => &["read"],
         (&Method::POST, ["", "api", "documents", "zip" | "export-validation"]) => &["read"],
         (&Method::POST, ["", "api", "invoices"]) => &["read"],
-        (&Method::GET, ["", "api", "documents", _, "pdf" | "text"]) => &["read"],
+        (&Method::GET, ["", "api", "documents", _, "pdf" | "text" | "payment"]) => &["read"],
+        (&Method::GET, ["", "api", "documents", _, "payment", "pages", _]) => &["read"],
         (&Method::POST, ["", "api", "documents", "upload"]) => &["upload"],
         (&Method::POST, ["", "api", "run"]) => &["collect"],
         (&Method::POST, ["", "api", "run", "stop"]) => &["collect"],
@@ -849,6 +870,7 @@ fn apply_org(o: &mut Organization, v: &Value) -> Result<(), String> {
 
 async fn org_create(State(web): S, Json(v): Json<Value>) -> ApiResult {
     let mut o = Organization {
+        payment_ocr: Default::default(),
         id: new_id(),
         name: String::new(),
         vat_number: String::new(),
@@ -974,6 +996,9 @@ async fn documents(
                 } else {
                     json!(d)
                 };
+                if let Some(object) = v.as_object_mut() {
+                    object.remove("payment_review");
+                }
                 catalog.annotate(&mut v);
                 v
             })
@@ -1030,7 +1055,12 @@ async fn invoice_list(
         }
         web.app.store.read(|s| {
             let catalog = crate::tags::Catalog::of(s);
-            docs.iter_mut().for_each(|d| catalog.annotate(d));
+            docs.iter_mut().for_each(|d| {
+                if let Some(object) = d.as_object_mut() {
+                    object.remove("payment_review");
+                }
+                catalog.annotate(d)
+            });
         });
     }
     Ok(Json(page))
@@ -1073,6 +1103,7 @@ async fn docs_restore(State(web): S, Json(b): Json<Ids>) -> ApiResult {
             }
         })
         .map_err(storage_failure)?;
+    web.app.store.payment_wanted.notify_one();
     ok()
 }
 
@@ -1976,6 +2007,7 @@ async fn upload(
             exported_at: None,
             pdf_file: String::new(),
             pdf_sha256: String::new(),
+            payment_review: None,
             email: None,
             metadata: Default::default(),
             exports: Default::default(),
@@ -2092,6 +2124,7 @@ async fn upload_scan(
         exported_at: None,
         pdf_file: String::new(),
         pdf_sha256: String::new(),
+        payment_review: None,
         email: None,
         metadata: Default::default(),
         exports: Default::default(),
@@ -2931,6 +2964,7 @@ async fn export_preview(
         exported_at: None,
         pdf_file: String::new(),
         pdf_sha256: String::new(),
+        payment_review: None,
         email: None,
         metadata: Default::default(),
         exports: Default::default(),

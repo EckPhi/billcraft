@@ -181,3 +181,39 @@ use the web interface.
 `cargo run --release` opens the window; the web interface runs alongside on
 `http://127.0.0.1:8787` for setting things up. Website integrations need Chrome or Chromium installed.
 `billcraft --headless` (or `billcraft serve`) runs only the server and background jobs.
+
+### Mistral payment slip recognition
+
+Payment slip recognition uses **Mistral OCR 4.1** (`mistral-ocr-4-1`) for printed text,
+layout and structured suggestions. It is off by default and separate from local PDF text
+extraction and tagging. Local Poppler/Tesseract behavior continues when it is off.
+
+Set a server environment variable containing the Mistral API key, for example
+`BC_MISTRAL_ACME_KEY`, and restart BillCraft. In **Settings → General → Payment slip
+recognition**, choose the variable's name, select the EU or global Mistral endpoint, and
+enable recognition for the current organization. Use a separate key reference per
+organization. The value is read from the server environment and is never stored in app
+settings, document metadata, or portable backups. In Docker, pass the variable into the
+container; desktop launches must inherit it too.
+
+Enabling recognition sends **new PDFs** to the selected endpoint. Existing PDFs are sent
+only when **Analyze payment details** is pressed in their preview. Documents remain on
+this server as well. Choose the endpoint according to your organization's processing policy;
+retention and any zero-data-retention agreement are controlled by your Mistral account,
+not by this toggle. Disabling recognition stops new processing; already submitted requests
+cannot be recalled. Provider configuration changes discard in-flight results.
+
+Limits: PDF only, 20 MiB, 20 pages, one analysis at a time, 90-second HTTP timeout and
+240-second overall deadline. Source previews and local QR decoding need Poppler
+(`pdfinfo`, `pdftoppm`), found through the existing `BC_PDF_TOOLS_DIR` mechanism.
+QR decoding supports EPC/SEPA BCD/SCT versions 001 and 002; other QR formats are flagged
+for review without interpreting payment values. Unsupported image uploads still require
+conversion to PDF before intake.
+
+Interrupted, timed-out, rate-limited or failed hosted requests are not automatically
+resubmitted: their billing outcome can be uncertain. The preview shows the failure and
+allows an explicit retry. The persisted job cache includes organization, PDF checksum,
+provider/model/configuration and extraction version. Duplicate intake does not submit the
+same job again. Enabling does not backfill the archive.
+
+See [payment review](payment-review.md) for user-facing behavior and validation limits.

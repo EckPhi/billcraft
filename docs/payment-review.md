@@ -1,0 +1,47 @@
+# Review payment details
+
+Open an invoice or Inbox document and expand its payment details in the preview. If recognition
+is enabled for your organization, new PDFs are analyzed automatically. Use **Analyze payment
+details** for an existing document, then **Refresh evidence** to see queued or running results.
+
+The panel distinguishes an ordinary invoice, an invoice with an attached printed payment slip,
+and a standalone payment slip. Unreadable or incomplete page coverage is shown as uncertain.
+An invoice's QR code alone does not classify it as a printed slip.
+
+For each instruction, the panel shows printed payee, IBAN, amount to pay, currency, structured
+reference and remittance text alongside independently decoded EPC QR values. **View source**
+and each **Page** button open the original page; a supported region is highlighted when
+available. A link also opens the original PDF. Blank, absent, unreadable, unsupported and invalid
+values remain distinct. A value present only in QR does not count as printed evidence.
+
+Conflicting values are marked for review. Choose **Use printed** or **Use QR** per field, or
+enter your own values. These actions change a local draft; **Save payment details** explicitly
+saves it. Clearing a field is a deliberate user decision and survives future analysis. Analysis
+never overwrites your draft or saved choices. If another tab saves first, your save is rejected
+and your draft is retained so you can compare it with the latest saved review.
+
+Payment values are separate from invoice vendor, invoice ID, total and currency. A blank
+payment amount is never filled from the invoice total. Saving payment details never initiates
+a payment, accepts an Inbox document, changes tags, queues an export, or changes export state.
+The existing invoice Save/Accept/Export actions keep their existing behavior.
+
+Source snapshots are retained with saved review choices and portable document backups.
+Machine analysis is a rebuildable cache and is not included in portable backups; after restore,
+you can explicitly analyze the original PDF again. Your saved values remain available even if
+new analysis or provider configuration no longer matches their source evidence.
+
+## Limits
+
+Printed suggestions come from Mistral OCR 4.1 annotations and are checked against supporting
+text on the specified OCR page. This is a consistency check, not independent proof of OCR
+accuracy; always inspect the original page. Invalid IBAN checksums or ambiguous decimal amounts
+are not offered as valid suggestions. Monetary comparison uses exact decimal values.
+
+QR decoding is local and independent of the model. Only unambiguous single-slip/single-QR
+pages are paired automatically; multiple forms or codes are kept separate for review.
+Page-only matching does not prove a QR belongs to the form: verify its position and content.
+Other QR formats (including payment links and Swiss QR-bills) are unsupported.
+
+The repository includes synthetic Austrian-style forms, raster/rotated/degraded variants and
+a printed-versus-QR amount conflict. These verify the integration and comparison logic;
+representative real-provider accuracy must be measured on approved anonymized documents.

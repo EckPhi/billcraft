@@ -19,6 +19,7 @@ pub struct Store {
     pub text_wanted: tokio::sync::Notify,
     /// Signals the tagging rule worker that PDF text was read or rules changed.
     pub rules_wanted: tokio::sync::Notify,
+    pub payment_wanted: tokio::sync::Notify,
     _lock_file: std::fs::File,
 }
 
@@ -51,6 +52,7 @@ impl Store {
             db: Mutex::new(db),
             text_wanted: tokio::sync::Notify::new(),
             rules_wanted: tokio::sync::Notify::new(),
+            payment_wanted: tokio::sync::Notify::new(),
             _lock_file: lock_file,
         })
     }
@@ -157,6 +159,9 @@ impl Store {
             state.documents.push(doc.clone());
         }
         self.text_wanted.notify_one();
+        if let Err(error) = self.schedule_payment_intake(&doc) {
+            eprintln!("Could not schedule payment analysis: {error}");
+        }
         Ok(doc)
     }
 
@@ -263,6 +268,7 @@ impl Store {
 pub(crate) fn migrate(s: &mut State) {
     if s.organizations.is_empty() {
         s.organizations.push(Organization {
+            payment_ocr: Default::default(),
             id: new_id(),
             name: s.settings.organization_name.clone(),
             vat_number: s.settings.vat_number.clone(),

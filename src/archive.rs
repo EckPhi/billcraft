@@ -163,6 +163,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
             org.vat_number.clear();
             org.skip_before.clear();
             org.export_pattern = Default::default();
+            org.payment_ocr = Default::default();
         }
     }
     if !contents.credentials {
@@ -610,5 +611,40 @@ mod tests {
             1
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod payment_backup_tests {
+    use super::*;
+    #[test]
+    fn documents_only_does_not_restore_hosted_processing_opt_in() {
+        let mut state = State::default();
+        crate::store::migrate(&mut state);
+        state.organizations[0].payment_ocr = crate::payment::Settings {
+            enabled: true,
+            region: "eu".into(),
+            key_env: "BC_MISTRAL_EXAMPLE".into(),
+        };
+        let id = state.organizations[0].id.clone();
+        state.documents.push(serde_json::from_value(serde_json::json!({"id":"a","org_id":id,"type":"invoice","date":"","provider":"scan","pdf_file":"a.pdf","created_at":"2026-12-01T00:00:00Z","payment_review":{"revision":1,"fields":{"amount":"12.30","reference":null}}})).unwrap());
+        let selected = selected_state(
+            state,
+            Contents {
+                documents: true,
+                settings: false,
+                credentials: false,
+            },
+        );
+        assert!(!selected.organizations[0].payment_ocr.enabled);
+        assert!(selected.organizations[0].payment_ocr.key_env.is_empty());
+        assert_eq!(
+            selected.documents[0]
+                .payment_review
+                .as_ref()
+                .unwrap()
+                .fields["reference"],
+            None
+        );
     }
 }
