@@ -164,6 +164,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
             org.skip_before.clear();
             org.export_pattern = Default::default();
             org.payment_ocr = Default::default();
+            org.ocr_page_usage.clear();
         }
     }
     if !contents.credentials {
@@ -627,6 +628,9 @@ mod payment_backup_tests {
             key_env: "BC_MISTRAL_EXAMPLE".into(),
             ..Default::default()
         };
+        state.organizations[0]
+            .ocr_page_usage
+            .insert("2026-12".into(), 12);
         let id = state.organizations[0].id.clone();
         state.documents.push(serde_json::from_value(serde_json::json!({"id":"a","org_id":id,"type":"invoice","date":"","provider":"scan","pdf_file":"a.pdf","created_at":"2026-12-01T00:00:00Z","payment_review":{"revision":1,"fields":{"amount":"12.30","reference":null}}})).unwrap());
         let selected = selected_state(
@@ -639,6 +643,7 @@ mod payment_backup_tests {
         );
         assert!(!selected.organizations[0].payment_ocr.enabled);
         assert!(selected.organizations[0].payment_ocr.key_env.is_empty());
+        assert!(selected.organizations[0].ocr_page_usage.is_empty());
         assert_eq!(
             selected.documents[0]
                 .payment_review

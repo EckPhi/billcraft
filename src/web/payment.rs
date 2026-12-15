@@ -29,23 +29,36 @@ fn config(web: &Web, org: &str) -> OcrSettings {
 }
 pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    let month = chrono::Utc::now().format("%Y-%m").to_string();
+    let used = org.ocr_page_usage.get(&month).copied().unwrap_or(0);
     let settings = org.payment_ocr;
     let mut result = json!(&settings);
-    result["key_configured"] = json!(settings.key().is_some());
+    result["key_configured"] = json!(settings.credentials_configured());
+    result["usage_month"] = json!(month);
+    result["pages_used"] = json!(used);
+    result["pages_remaining"] = json!(settings
+        .monthly_page_limit
+        .map(|n| u64::from(n).saturating_sub(used)));
     result["model"] = json!(settings.model());
     Ok(Json(result))
 }
 pub(super) async fn put_settings(
     State(web): S,
     headers: HeaderMap,
-    Json(mut settings): Json<OcrSettings>,
+    Json(payload): Json<Value>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    let limit_present = payload.get("monthly_page_limit").is_some();
+    let mut settings: OcrSettings = serde_json::from_value(payload)
+        .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
     settings.retain_active().map_err(bad)?;
     web.app
         .store
         .update_documents(|s| {
             if let Some(org) = s.organizations.iter_mut().find(|o| o.id == org.id) {
+                if !limit_present {
+                    settings.monthly_page_limit = org.payment_ocr.monthly_page_limit;
+                }
                 org.payment_ocr = settings;
             }
         })
@@ -64,7 +77,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
     let job = job.unwrap_or_else(|| Job {
         status: if !settings.enabled {
             "disabled"
-        } else if settings.key().is_none() {
+        } else if !settings.credentials_configured() {
             "unavailable"
         } else {
             "not_analyzed"
@@ -100,7 +113,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         })
         .collect();
     Ok(Json(
-        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.key().is_some(),"model":settings.model(),"provider":settings.provider}),
+        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
     ))
 }
 pub(super) async fn analyze(
@@ -110,7 +123,7 @@ pub(super) async fn analyze(
 ) -> ApiResult {
     let doc = document(&web, &headers, &id)?;
     let settings = config(&web, &doc.org_id);
-    if !settings.enabled || settings.key().is_none() {
+    if !settings.enabled || !settings.credentials_configured() {
         return Err(bad(
             "Enable payment OCR and configure the selected provider credentials in Organization settings",
         ));

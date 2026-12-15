@@ -64,6 +64,7 @@ pub async fn extract(
     pages: u32,
     settings: &Settings,
     permit: transport::Permit<'_>,
+    submit: transport::Submit<'_>,
 ) -> Result<Analysis> {
     permit()?;
     settings.validate()?;
@@ -99,12 +100,14 @@ pub async fn extract(
         pages,
         settings.model(),
         permit,
+        submit,
     )
     .await
 }
 pub fn request(pdf: &[u8]) -> Value {
     json!({"rawDocument":{"content":base64::engine::general_purpose::STANDARD.encode(pdf),"mimeType":"application/pdf"},"skipHumanReview":true,"fieldMask":"text,pages.pageNumber,pages.dimension,pages.lines,pages.transforms,error"})
 }
+#[allow(clippy::too_many_arguments)]
 async fn send(
     client: &reqwest::Client,
     url: &str,
@@ -113,8 +116,10 @@ async fn send(
     pages: u32,
     model: String,
     permit: transport::Permit<'_>,
+    submit: transport::Submit<'_>,
 ) -> Result<Analysis> {
     permit()?;
+    submit(pages)?;
     let response = client
         .post(url)
         .bearer_auth(token)
@@ -247,6 +252,7 @@ mod tests {
             1,
             "fixture".into(),
             &|| Ok(()),
+            &|_| Ok(()),
         )
         .await
         .unwrap_err();
@@ -314,6 +320,7 @@ mod guard_tests {
             1,
             "test".into(),
             &|| anyhow::bail!("disabled before upload"),
+            &|_| panic!("must not reserve"),
         )
         .await
         .unwrap_err();

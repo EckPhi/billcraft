@@ -1,5 +1,6 @@
 //! Evidence-backed payment suggestions. Machine analysis never edits invoice or review values.
 pub mod azure;
+pub mod docling;
 pub mod google;
 pub mod layout;
 pub mod provider;
@@ -30,6 +31,7 @@ pub enum Provider {
     Mistral,
     Azure,
     Google,
+    Docling,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -46,6 +48,10 @@ pub struct Settings {
     pub google_project: String,
     pub google_processor: String,
     pub google_version: String,
+    pub docling_endpoint: String,
+    pub docling_version: String,
+    pub docling_preset: String,
+    pub monthly_page_limit: Option<u32>,
 }
 impl Settings {
     pub fn endpoint(&self) -> &'static str {
@@ -58,6 +64,9 @@ impl Settings {
     pub fn model(&self) -> String {
         match self.provider {
             Provider::Mistral => MODEL.into(),
+            Provider::Docling => {
+                format!("docling:{}:{}", self.docling_version, self.docling_preset)
+            }
             Provider::Azure => "azure:prebuilt-layout:2024-11-30".into(),
             Provider::Google => format!(
                 "google:document-ocr:{}",
@@ -75,9 +84,10 @@ impl Settings {
             Provider::Mistral => "BC_MISTRAL_",
             Provider::Azure => "BC_AZURE_",
             Provider::Google => "BC_GOOGLE_",
+            Provider::Docling => "BC_DOCLING_",
         };
         ensure!(
-            (!self.enabled && self.key_env.is_empty())
+            ((!self.enabled || self.provider == Provider::Docling) && self.key_env.is_empty())
                 || self.key_env.starts_with(prefix)
                     && self.key_env.len() <= 120
                     && self
@@ -87,6 +97,20 @@ impl Settings {
             "Credential reference must be an environment variable beginning {prefix}"
         );
         match self.provider {
+            Provider::Docling => {
+                if self.enabled || !self.docling_endpoint.is_empty() {
+                    super::payment::docling::endpoint(&self.docling_endpoint)?;
+                }
+                ensure!(
+                    !self.enabled && self.docling_version.is_empty()
+                        || valid_version(&self.docling_version),
+                    "Enter a Docling deployment version to distinguish comparison results"
+                );
+                ensure!(
+                    self.docling_preset.is_empty() || valid_version(&self.docling_preset),
+                    "Invalid Docling OCR preset"
+                );
+            }
             Provider::Mistral => ensure!(
                 ["eu", "global"].contains(&self.region.as_str())
                     || !self.enabled && self.region.is_empty(),
@@ -125,6 +149,20 @@ impl Settings {
         Ok(())
     }
     pub fn retain_active(&mut self) -> anyhow::Result<()> {
+        if self.provider != Provider::Docling {
+            self.docling_endpoint.clear();
+            self.docling_version.clear();
+            self.docling_preset.clear();
+        }
+        if self.provider == Provider::Docling {
+            self.region.clear();
+            if !self.docling_endpoint.is_empty() {
+                self.docling_endpoint = docling::endpoint(&self.docling_endpoint)?
+                    .as_str()
+                    .trim_end_matches('/')
+                    .into();
+            }
+        }
         if self.provider != Provider::Azure {
             self.azure_endpoint.clear();
             self.azure_tier.clear();
@@ -188,6 +226,12 @@ impl Settings {
         }
         Ok(())
     }
+    pub fn credentials_configured(&self) -> bool {
+        if self.provider == Provider::Docling {
+            return docling::credentials_configured(self);
+        }
+        self.key().is_some()
+    }
     pub fn key(&self) -> Option<String> {
         self.validate().ok()?;
         std::env::var(&self.key_env)
@@ -201,6 +245,12 @@ impl Settings {
         }
         use sha2::{Digest, Sha256};
         let identity = match self.provider {
+            Provider::Docling => serde_json::json!([
+                self.docling_endpoint.trim_end_matches('/'),
+                self.docling_version,
+                self.docling_preset,
+                self.key_env
+            ]),
             Provider::Azure => serde_json::json!([
                 self.azure_endpoint.trim_end_matches('/').to_lowercase(),
                 self.key_env,

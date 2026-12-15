@@ -2,6 +2,7 @@
 use anyhow::{ensure, Result};
 use serde_json::Value;
 use std::time::Duration;
+pub type Submit<'a> = &'a (dyn Fn(u32) -> Result<()> + Sync);
 pub type Permit<'a> = &'a (dyn Fn() -> Result<()> + Sync);
 
 pub fn client() -> Result<reqwest::Client> {
@@ -38,6 +39,7 @@ pub async fn extract(
     resume: Option<&str>,
     persist: impl Fn(&str) -> Result<()>,
     permit: Permit<'_>,
+    submit: Submit<'_>,
 ) -> Result<super::Analysis> {
     permit()?;
     settings.validate()?;
@@ -45,11 +47,16 @@ pub async fn extract(
     match settings.provider {
         super::Provider::Mistral => {
             permit()?;
-            super::provider::extract(pdf, pages, settings).await
+            super::provider::extract(pdf, pages, settings, submit).await
         }
         super::Provider::Azure => {
-            super::azure::extract(pdf, pages, settings, resume, persist, permit).await
+            super::azure::extract(pdf, pages, settings, resume, persist, permit, submit).await
         }
-        super::Provider::Google => super::google::extract(pdf, pages, settings, permit).await,
+        super::Provider::Google => {
+            super::google::extract(pdf, pages, settings, permit, submit).await
+        }
+        super::Provider::Docling => {
+            super::docling::extract(pdf, pages, settings, permit, submit).await
+        }
     }
 }

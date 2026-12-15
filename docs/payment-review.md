@@ -54,3 +54,15 @@ value line needs nearby supporting geometry; otherwise it is marked unreadable r
 assumed blank. Google geometry referring to transformed/deskewed page images is shown as
 whole-page evidence until it can be mapped to the original page. All providers share the same
 IBAN/decimal checks, QR comparison, manual-edit protections and export isolation.
+
+Docling Serve is also available for a local comparison. Its standard-pipeline text and layout
+use the same conservative label interpretation as Azure/Google. Docling provenance determines
+source pages and regions, including bottom-left coordinates. Partial conversions or ambiguous
+table provenance are marked uncertain. Configure the service and its local OCR preset first;
+see [setup](setup.md#docling-comparison-adapter).
+
+An organization can set a monthly page cap across providers. A full new PDF submission reserves
+its pages before upload; cached results and resumed Azure operations are excluded. Explicit
+retries and failed/uncertain submissions consume allowance. A cap failure leaves saved values
+available; raise the cap or retry explicitly next UTC month. The cap is independent of payment
+review and export state. See [page cap details](setup.md#monthly-ocr-page-cap).

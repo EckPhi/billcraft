@@ -30,18 +30,30 @@ pub fn request(pdf: &[u8], pages: u32) -> Value {
 }
 
 /// Response bodies and transport errors are never shown to the user (may contain secrets).
-pub async fn extract(pdf: &[u8], pages: u32, settings: &Settings) -> Result<Analysis> {
+pub async fn extract(
+    pdf: &[u8],
+    pages: u32,
+    settings: &Settings,
+    submit: super::transport::Submit<'_>,
+) -> Result<Analysis> {
     let key = settings
         .key()
         .context("Mistral API key is not configured")?;
-    send(pdf, pages, settings.endpoint(), key).await
+    send(pdf, pages, settings.endpoint(), key, submit).await
 }
 
-async fn send(pdf: &[u8], pages: u32, endpoint: &str, key: String) -> Result<Analysis> {
+async fn send(
+    pdf: &[u8],
+    pages: u32,
+    endpoint: &str,
+    key: String,
+    submit: super::transport::Submit<'_>,
+) -> Result<Analysis> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(90))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
+    submit(pages)?;
     let response = client
         .post(endpoint)
         .bearer_auth(key)
@@ -320,6 +332,7 @@ mod transport_tests {
             1,
             &format!("http://{addr}/ocr"),
             "fixture-secret".into(),
+            &|_| Ok(()),
         )
         .await
         .unwrap_err();

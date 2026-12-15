@@ -1646,7 +1646,11 @@ function paymentOcrSettings() {
     let active = settings.provider || "mistral";
     const drafts = { [active]: { ...settings, provider: active } };
     const enabled = h("input", { type: "checkbox", role: "switch", checked: settings.enabled, "aria-label": "Enable payment OCR" });
-    const provider = sel(active, [["mistral", "Mistral OCR 4.1"], ["azure", "Microsoft Azure Document Intelligence"], ["google", "Google Document AI OCR"]], { "aria-label": "OCR provider", onchange: () => { capture(); active = provider.value; showFields(); status.textContent = "Credential availability will be checked when settings are saved."; } });
+    const provider = sel(active, [["mistral", "Mistral OCR 4.1"], ["azure", "Microsoft Azure Document Intelligence"], ["google", "Google Document AI OCR"], ["docling", "Docling (self-hosted)"]], { "aria-label": "OCR provider", onchange: () => { capture(); active = provider.value; showFields(); status.textContent = "Credential availability will be checked when settings are saved."; } });
+    const limit = inp(settings.monthly_page_limit ?? "", { type: "number", min: 0, max: 4294967295, step: 1, "aria-label": "Monthly OCR page limit", placeholder: "Unlimited" });
+    const usage = h("p", { class: "muted small", role: "status" });
+    const showUsage = (value) => { usage.textContent = `${value.usage_month} (UTC): ${value.pages_used || 0} pages submitted${value.pages_remaining == null ? " · no monthly cap" : ` · ${value.pages_remaining} pages remaining`}.`; };
+    showUsage(settings);
     const fields = h("div", { class: "rows" });
     const help = h("p", { class: "muted small" });
     const status = h("p", { class: "muted small", role: "status" }, settings.key_configured ? "Credential reference is available on this server" : "Configure credentials in the server environment, then restart BillCraft.");
@@ -1660,11 +1664,16 @@ function paymentOcrSettings() {
         const input = inp(value || "", { "aria-label": label }); inputs[name] = input; rows.push(rowItem(label, explanation, input));
       };
       const choice = (name,label,value,options) => { const input = sel(value, options, { "aria-label": label }); inputs[name] = input; rows.push(rowItem(label,null,input)); };
-      const prefixes = { mistral: "BC_MISTRAL_", azure: "BC_AZURE_", google: "BC_GOOGLE_" };
-      const defaults = { mistral: "BC_MISTRAL_API_KEY", azure: "BC_AZURE_DOCUMENT_KEY", google: "BC_GOOGLE_DOCUMENT_CREDENTIALS" };
+      const prefixes = { mistral: "BC_MISTRAL_", azure: "BC_AZURE_", google: "BC_GOOGLE_", docling: "BC_DOCLING_" };
+      const defaults = { mistral: "BC_MISTRAL_API_KEY", azure: "BC_AZURE_DOCUMENT_KEY", google: "BC_GOOGLE_DOCUMENT_CREDENTIALS", docling: "" };
       const key = draft.key_env?.startsWith(prefixes[draft.provider]) ? draft.key_env : defaults[draft.provider];
-      text("key_env", "Credential environment variable", key, draft.provider === "google" ? "Variable containing service-account JSON or the path to its JSON file. No pasted access tokens." : "Variable containing this organization's provider API key. Enter its name, not the secret value.");
-      if (draft.provider === "azure") {
+      text("key_env", "Credential environment variable", key, draft.provider === "docling" ? "Optional BC_DOCLING_ variable for the server API key. Configure its _ORIGIN companion on the server. Leave blank for an unauthenticated local server." : draft.provider === "google" ? "Variable containing service-account JSON or the path to its JSON file. No pasted access tokens." : "Variable containing this organization's provider API key. Enter its name, not the secret value.");
+      if (draft.provider === "docling") {
+        text("docling_endpoint", "Docling server endpoint", draft.docling_endpoint || "http://localhost:5001", "Server origin, reachable from BillCraft. HTTP allowed on local/private networks; Docker hostnames require BC_DOCLING_HTTP_ORIGINS. Use HTTPS remotely.");
+        text("docling_version", "Docling deployment version", draft.docling_version, "Version or deployment label. Change after updating server models to distinguish cached results.");
+        text("docling_preset", "Docling OCR preset", draft.docling_preset, "Optional preset ID configured on your Docling server. Empty uses its default.");
+        help.textContent = "Uses the Docling Serve standard pipeline. For a local comparison, disable remote services on that server and choose a local OCR preset. BillCraft does not install Docling or fall back to cloud OCR.";
+      } else if (draft.provider === "azure") {
         text("azure_endpoint", "Azure resource endpoint", draft.azure_endpoint, "HTTPS resource endpoint ending .cognitiveservices.azure.com");
         choice("azure_tier", "Azure pricing tier", draft.azure_tier || "f0", [["f0", "F0 — free tier"], ["s0", "S0 — standard billing"]]);
         help.textContent = "Uses Azure prebuilt-layout. F0 lists 500 free pages/month and limits each request to 2 pages and 4 MB. Larger PDFs are rejected before upload. S0 incurs standard charges. Set quota/billing limits in Azure; this app cannot guarantee free usage.";
@@ -1685,16 +1694,20 @@ function paymentOcrSettings() {
       save.disabled = true; capture();
       const draft = drafts[active];
       try {
-        const payload = { enabled: enabled.checked, provider: active, key_env: draft.key_env };
+        if (limit.validity?.badInput) throw new Error("Enter a whole monthly page limit, or clear the field for unlimited.");
+        if (limit.value !== "" && (!Number.isInteger(Number(limit.value)) || Number(limit.value) < 0 || Number(limit.value) > 4294967295)) throw new Error("Enter a whole monthly page limit of zero or more, or leave blank for unlimited.");
+        const payload = { enabled: enabled.checked, provider: active, key_env: draft.key_env || "", monthly_page_limit: limit.value === "" ? null : Number(limit.value) };
         if (active === "azure") Object.assign(payload, { azure_endpoint: draft.azure_endpoint || "", azure_tier: draft.azure_tier || "f0" });
-        else payload.region = draft.region || "eu";
+        else if (active !== "docling") payload.region = draft.region || "eu";
+        if (active === "docling") Object.assign(payload, { docling_endpoint: draft.docling_endpoint || "", docling_version: draft.docling_version || "", docling_preset: draft.docling_preset || "" });
         if (active === "google") Object.assign(payload, { google_project: draft.google_project || "", google_processor: draft.google_processor || "", google_version: draft.google_version || "" });
         const saved = await api("PUT", "/api/payment-ocr", payload);
+        showUsage(saved);
         status.textContent = saved.key_configured ? "Saved. Credential reference is available; new PDFs will use this provider." : "Saved. Configure this provider's credentials on the server before processing. Existing user values are preserved.";
       } catch (error) { status.textContent = error.message; fail(error); } finally { save.disabled = false; }
     } }, "Save recognition settings");
     section.append(h("p", { class: "muted small" }, "Choose one OCR provider for this organization. Enabling sends new PDFs to that provider only; existing documents require an explicit analysis request. There is no automatic cloud fallback. Provider retention follows your account agreement."),
-      h("div", { class: "rows" }, rowItem("Enable for this organization", "Original PDFs remain here. Every suggestion requires review.", enabled), rowItem("OCR provider", null, provider)), fields, help, status, save);
+      h("div", { class: "rows" }, rowItem("Enable for this organization", "Original PDFs remain here. Every suggestion requires review.", enabled), rowItem("OCR provider", null, provider), rowItem("Monthly OCR page limit", "Across all providers for this organization. Blank is unlimited; 0 stops new submissions. Retries count again; uncertain outcomes keep their reservation. Other apps using your provider account are excluded.", limit)), usage, fields, help, status, save);
   }).catch((error) => { section.append(h("p", { class: "notice" }, error.message)); });
   return section;
 }

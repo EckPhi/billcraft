@@ -16,6 +16,7 @@ pub async fn extract(
     resume: Option<&str>,
     persist: impl Fn(&str) -> Result<()>,
     permit: transport::Permit<'_>,
+    submit: transport::Submit<'_>,
 ) -> Result<Analysis> {
     settings.validate()?;
     settings.validate_document(pages, pdf.len())?;
@@ -31,6 +32,7 @@ pub async fn extract(
         persist,
         Duration::from_secs(1),
         permit,
+        submit,
     )
     .await
 }
@@ -63,6 +65,7 @@ async fn run(
     persist: impl Fn(&str) -> Result<()>,
     minimum_delay: Duration,
     permit: transport::Permit<'_>,
+    submit: transport::Submit<'_>,
 ) -> Result<Analysis> {
     permit()?;
     let mut delay = minimum_delay;
@@ -73,6 +76,7 @@ async fn run(
             "/documentintelligence/documentModels/prebuilt-layout:analyze?api-version=2024-11-30",
         )?;
         permit()?;
+        submit(pages)?;
         let response = client
             .post(url)
             .header("Ocp-Apim-Subscription-Key", key)
@@ -213,6 +217,7 @@ mod tests {
             },
             Duration::ZERO,
             &|| Ok(()),
+            &|_| Ok(()),
         )
         .await?;
         assert_eq!(
@@ -230,6 +235,7 @@ mod tests {
             |_| panic!("resume must not submit"),
             Duration::ZERO,
             &|| Ok(()),
+            &|_| panic!("resume must not consume monthly pages"),
         )
         .await?;
         assert_eq!(submits.load(Ordering::SeqCst), 1);
@@ -287,6 +293,7 @@ mod expiry_tests {
             persist,
             Duration::ZERO,
             &|| Ok(()),
+            &|_| Ok(()),
         )
         .await
         .unwrap_err();
@@ -303,6 +310,7 @@ mod expiry_tests {
             persist,
             Duration::ZERO,
             &|| Ok(()),
+            &|_| Ok(()),
         )
         .await?;
         assert_eq!(posts.load(Ordering::SeqCst), 1);

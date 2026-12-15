@@ -22,13 +22,13 @@ fn label_key(s: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .collect()
 }
-fn form(s: &str) -> bool {
+pub(crate) fn form(s: &str) -> bool {
     matches!(
         label_key(s).as_str(),
         "zahlungsanweisung" | "zahlschein" | "erlagschein" | "paymentslip" | "banktransferform"
     )
 }
-fn invoice(s: &str) -> bool {
+pub(crate) fn invoice(s: &str) -> bool {
     let key = label_key(s);
     [
         "rechnungsnummer",
@@ -42,7 +42,7 @@ fn invoice(s: &str) -> bool {
     .any(|prefix| key.starts_with(prefix))
         || matches!(key.as_str(), "rechnung" | "invoice")
 }
-fn field(s: &str) -> Option<&'static str> {
+pub(crate) fn field(s: &str) -> Option<&'static str> {
     match label_key(s).as_str() {
         "empfaenger"
         | "empfaengerin"
@@ -114,6 +114,8 @@ fn insert(instruction: &mut Instruction, name: &str, c: Candidate) {
         instruction.printed.insert(name.into(), c);
     }
 }
+pub(crate) const SECTION_BREAK: &str = "\0";
+
 pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysis> {
     ensure!(
         (1..=20).contains(&expected) && pages.len() <= 20,
@@ -145,7 +147,7 @@ pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysi
         for (index, start) in headings.iter().copied().enumerate() {
             let section_end = headings.get(index + 1).copied().unwrap_or(page.lines.len());
             let end = (start + 1..section_end)
-                .find(|i| invoice(&page.lines[*i].text))
+                .find(|i| invoice(&page.lines[*i].text) || page.lines[*i].text == SECTION_BREAK)
                 .unwrap_or(section_end);
             let mut instruction =
                 Instruction::new(page.number, page.lines[start].text.trim().into());

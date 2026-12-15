@@ -540,6 +540,8 @@ impl Default for Settings {
 pub struct Organization {
     #[serde(default)]
     pub payment_ocr: crate::payment::Settings,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ocr_page_usage: BTreeMap<String, u64>,
     pub id: String,
     pub name: String,
     #[serde(default)]

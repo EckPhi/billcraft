@@ -45,13 +45,15 @@ pub async fn analyze(
     resume: Option<&str>,
     persist: impl Fn(&str) -> Result<()>,
     permit: transport::Permit<'_>,
+    submit: transport::Submit<'_>,
 ) -> Result<Analysis> {
     ensure!(
         pdf.len() <= 20 << 20 && pdf.starts_with(b"%PDF-"),
         "Payment analysis supports PDFs up to 20 MiB"
     );
     let pages = qr::page_count(pdf).await?;
-    let mut analysis = transport::extract(pdf, pages, settings, resume, persist, permit).await?;
+    let mut analysis =
+        transport::extract(pdf, pages, settings, resume, persist, permit, submit).await?;
     let mut codes = vec![];
     for page in 1..=pages {
         let result = async {
@@ -103,7 +105,7 @@ pub async fn worker(store: Arc<Store>) {
                     .filter(|c| c.enabled && c.fingerprint() == job.fingerprint)
                     .context("Payment OCR is disabled or configuration changed")?;
                 ensure!(
-                    config.key().is_some(),
+                    config.credentials_configured(),
                     "Selected OCR provider credentials are not configured"
                 );
                 crate::store::validate_pdf_name(&job.file)?;
@@ -123,6 +125,7 @@ pub async fn worker(store: Arc<Store>) {
                         job.operation.as_deref(),
                         |url| store.set_payment_operation(&job, url),
                         &|| store.payment_permitted(&job),
+                        &|pages| store.reserve_payment_pages(&job, pages),
                     ),
                 )
                 .await

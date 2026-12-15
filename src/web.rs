@@ -871,6 +871,7 @@ fn apply_org(o: &mut Organization, v: &Value) -> Result<(), String> {
 async fn org_create(State(web): S, Json(v): Json<Value>) -> ApiResult {
     let mut o = Organization {
         payment_ocr: Default::default(),
+        ocr_page_usage: Default::default(),
         id: new_id(),
         name: String::new(),
         vat_number: String::new(),

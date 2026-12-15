@@ -202,3 +202,168 @@ async fn provider_settings_drop_inactive_fields_and_preserve_manual_review() -> 
     assert!(store.pending_payments()?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn monthly_page_cap_is_persistent_and_does_not_change_cache_identity() -> anyhow::Result<()> {
+    let (dir, store, router, org) = setup().await?;
+    let response = router.clone().oneshot(req("PUT", "/api/payment-ocr", &org,
+        json!({"enabled":true,"provider":"docling","docling_endpoint":"http://localhost:5001","docling_version":"test-1","monthly_page_limit":3}))).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let config = store.read(|s| s.organizations[0].payment_ocr.clone());
+    let hash = store.read(|s| {
+        s.documents
+            .iter()
+            .find(|d| d.id == "mine")
+            .unwrap()
+            .pdf_sha256
+            .clone()
+    });
+    let job = crate::payment::storage::PendingJob {
+        org: org.clone(),
+        hash,
+        file: String::new(),
+        fingerprint: config.fingerprint(),
+        operation: None,
+    };
+    store.reserve_payment_pages_at(&job, 2, "2026-12")?;
+    assert!(store.reserve_payment_pages_at(&job, 2, "2026-12").is_err());
+    store.reserve_payment_pages_at(&job, 1, "2026-12")?;
+    assert!(store.reserve_payment_pages_at(&job, 1, "2026-12").is_err());
+    store.reserve_payment_pages_at(&job, 3, "2027-01")?;
+    let mut changed = config.clone();
+    changed.monthly_page_limit = Some(0);
+    assert_eq!(config.fingerprint(), changed.fingerprint());
+    store.update(|s| s.organizations[0].payment_ocr = changed);
+    assert!(store.reserve_payment_pages_at(&job, 1, "2027-02").is_err());
+    assert_eq!(
+        store.read(|s| s.organizations[0].ocr_page_usage["2026-12"]),
+        3
+    );
+    drop(router);
+    drop(store);
+    let reopened = crate::store::Store::open(dir.path())?;
+    assert_eq!(
+        reopened.read(|s| s.organizations[0].ocr_page_usage["2027-01"]),
+        3
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn monthly_page_reservation_is_atomic_and_rolls_back_on_storage_failure() -> anyhow::Result<()>
+{
+    let (_dir, store, _router, org) = setup().await?;
+    store.update(|s| {
+        s.organizations[0].payment_ocr = crate::payment::Settings {
+            enabled: true,
+            provider: crate::payment::Provider::Docling,
+            docling_endpoint: "http://localhost:5001".into(),
+            docling_version: "test".into(),
+            monthly_page_limit: Some(1),
+            ..Default::default()
+        }
+    });
+    let before = store.read(|s| serde_json::to_value(&s.documents).unwrap());
+    let make_job = || crate::payment::storage::PendingJob {
+        org: org.clone(),
+        hash: store.read(|s| {
+            s.documents
+                .iter()
+                .find(|d| d.id == "mine")
+                .unwrap()
+                .pdf_sha256
+                .clone()
+        }),
+        file: String::new(),
+        fingerprint: store.read(|s| s.organizations[0].payment_ocr.fingerprint()),
+        operation: None,
+    };
+    store.db.lock().unwrap().execute_batch("CREATE TRIGGER reject_quota BEFORE UPDATE ON app_state BEGIN SELECT RAISE(ABORT,'quota write failed'); END;")?;
+    assert!(store
+        .reserve_payment_pages_at(&make_job(), 1, "2026-12")
+        .is_err());
+    assert!(store.read(|s| s.organizations[0].ocr_page_usage.is_empty()));
+    store
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER reject_quota")?;
+    let a = make_job();
+    let b = make_job();
+    let sa = store.clone();
+    let sb = store.clone();
+    let first = std::thread::spawn(move || sa.reserve_payment_pages_at(&a, 1, "2026-12"));
+    let second = std::thread::spawn(move || sb.reserve_payment_pages_at(&b, 1, "2026-12"));
+    assert_eq!(
+        [first.join().unwrap(), second.join().unwrap()]
+            .iter()
+            .filter(|r| r.is_ok())
+            .count(),
+        1
+    );
+    assert_eq!(
+        store.read(|s| serde_json::to_value(&s.documents).unwrap()),
+        before
+    );
+    let response = _router
+        .clone()
+        .oneshot(req("GET", "/api/payment-ocr", &org, json!({})))
+        .await?;
+    let value = body(response).await;
+    assert_eq!(value["monthly_page_limit"], 1);
+    assert_eq!(value["key_configured"], true);
+    let response = _router
+        .oneshot(req(
+            "PUT",
+            "/api/payment-ocr",
+            &org,
+            json!({"pages_used":0}),
+        ))
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    Ok(())
+}
+
+#[tokio::test]
+async fn keyless_docling_can_analyze_and_older_clients_preserve_caps() -> anyhow::Result<()> {
+    let (_dir, _store, router, org) = setup().await?;
+    let config = json!({"enabled":true,"provider":"docling","docling_endpoint":"http://localhost:5001","docling_version":"test","monthly_page_limit":500});
+    let response = router
+        .clone()
+        .oneshot(req("PUT", "/api/payment-ocr", &org, config.clone()))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = router
+        .clone()
+        .oneshot(req("GET", "/api/documents/mine/payment", &org, json!({})))
+        .await?;
+    assert_eq!(body(response).await["status"], "not_analyzed");
+    let response = router
+        .clone()
+        .oneshot(req(
+            "POST",
+            "/api/documents/mine/payment/analyze",
+            &org,
+            json!({}),
+        ))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await["status"], "queued");
+    let mut omitted = config.clone();
+    omitted
+        .as_object_mut()
+        .unwrap()
+        .remove("monthly_page_limit");
+    let response = router
+        .clone()
+        .oneshot(req("PUT", "/api/payment-ocr", &org, omitted))
+        .await?;
+    assert_eq!(body(response).await["monthly_page_limit"], 500);
+    let mut unlimited = config;
+    unlimited["monthly_page_limit"] = Value::Null;
+    let response = router
+        .oneshot(req("PUT", "/api/payment-ocr", &org, unlimited))
+        .await?;
+    assert!(body(response).await["monthly_page_limit"].is_null());
+    Ok(())
+}

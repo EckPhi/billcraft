@@ -101,6 +101,7 @@ impl ExportContext {
                 .cloned()
                 .unwrap_or_else(|| Organization {
                     payment_ocr: Default::default(),
+                    ocr_page_usage: Default::default(),
                     id: doc.org_id.clone(),
                     name: String::new(),
                     vat_number: String::new(),

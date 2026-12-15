@@ -42,3 +42,27 @@ test('switching away and back retains provider-specific region and key reference
   assert.equal(app.calls.at(-1).body.region,'us');assert.equal(app.calls.at(-1).body.key_env,'BC_GOOGLE_COMPANY_X');
   assert.equal(app.calls.at(-1).body.azure_endpoint,undefined);
 });
+
+test('Docling uses optional credentials and retains monthly cap across provider switches',async()=>{
+  const app=harness({enabled:true,provider:'docling',key_env:'',docling_endpoint:'http://localhost:5001',docling_version:'2.0',monthly_page_limit:500});await new Promise(setImmediate);
+  const limit=app.nodes.find(n=>n['aria-label']==='Monthly OCR page limit');
+  assert.equal(limit.value,500);
+  const provider=app.nodes.find(n=>n['aria-label']==='OCR provider');
+  provider.value='azure';provider.onchange();provider.value='docling';provider.onchange();
+  limit.value='0';await app.nodes.find(n=>n.children.includes('Save recognition settings')).onclick();
+  const payload=app.calls.at(-1).body;
+  assert.equal(payload.provider,'docling');assert.equal(payload.docling_endpoint,'http://localhost:5001');assert.equal(payload.docling_version,'2.0');
+  assert.equal(payload.monthly_page_limit,0);assert.equal(payload.key_env,'');assert.equal(payload.region,undefined);
+});
+test('monthly page cap rejects fractions and permits blank unlimited',async()=>{
+  const app=harness({enabled:false,provider:'mistral',region:'eu',key_env:'BC_MISTRAL_KEY'});await new Promise(setImmediate);
+  const limit=app.nodes.find(n=>n['aria-label']==='Monthly OCR page limit');const save=app.nodes.find(n=>n.children.includes('Save recognition settings'));
+  limit.value='1.5';await save.onclick();assert.equal(app.calls.length,1);
+  limit.value='';await save.onclick();assert.equal(app.calls.at(-1).body.monthly_page_limit,null);
+});
+
+test('browser-sanitized invalid numeric input cannot silently remove a cap',async()=>{
+  const app=harness({enabled:false,monthly_page_limit:500});await new Promise(setImmediate);
+  const limit=app.nodes.find(n=>n['aria-label']==='Monthly OCR page limit');limit.value='';limit.validity={badInput:true};
+  await app.nodes.find(n=>n.children.includes('Save recognition settings')).onclick();assert.equal(app.calls.length,1);
+});

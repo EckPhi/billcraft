@@ -96,6 +96,57 @@ impl Store {
         Ok(out)
     }
 
+    /// Reserve before submission; persist before allowing network I/O. Unknown outcomes are not refunded.
+    pub fn reserve_payment_pages(
+        &self,
+        job: &crate::payment::storage::PendingJob,
+        pages: u32,
+    ) -> anyhow::Result<()> {
+        self.reserve_payment_pages_at(job, pages, &Utc::now().format("%Y-%m").to_string())
+    }
+    pub(crate) fn reserve_payment_pages_at(
+        &self,
+        job: &crate::payment::storage::PendingJob,
+        pages: u32,
+        month: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!((1..=20).contains(&pages), "Invalid OCR page count");
+        let mut state = self.lock();
+        anyhow::ensure!(
+            state
+                .documents
+                .iter()
+                .any(|d| d.org_id == job.org && d.pdf_sha256 == job.hash && d.deleted_at.is_none()),
+            "Original document is no longer available"
+        );
+        let index = state
+            .organizations
+            .iter()
+            .position(|o| o.id == job.org)
+            .ok_or_else(|| anyhow::anyhow!("Unknown organization"))?;
+        let org = &state.organizations[index];
+        anyhow::ensure!(
+            org.payment_ocr.enabled && org.payment_ocr.fingerprint() == job.fingerprint,
+            "Payment OCR is disabled or configuration changed"
+        );
+        let used = org.ocr_page_usage.get(month).copied().unwrap_or(0);
+        let next = used
+            .checked_add(u64::from(pages))
+            .ok_or_else(|| anyhow::anyhow!("OCR page counter overflow"))?;
+        if let Some(limit) = org.payment_ocr.monthly_page_limit {
+            anyhow::ensure!(next <= u64::from(limit), "Monthly OCR page limit reached ({used}/{limit} pages used); increase the limit or retry next UTC month");
+        }
+        let before = state.organizations.clone();
+        state.organizations[index]
+            .ocr_page_usage
+            .insert(month.into(), next);
+        if let Err(error) = database::save_state(&self.db.lock().unwrap(), &mut state) {
+            state.organizations = before;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn invoices(
         &self,
         org: &str,
@@ -269,6 +320,7 @@ pub(crate) fn migrate(s: &mut State) {
     if s.organizations.is_empty() {
         s.organizations.push(Organization {
             payment_ocr: Default::default(),
+            ocr_page_usage: Default::default(),
             id: new_id(),
             name: s.settings.organization_name.clone(),
             vat_number: s.settings.vat_number.clone(),
