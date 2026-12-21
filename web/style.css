@@ -386,3 +386,15 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .invoice-template-editor li { padding-block: 4px; }
 .invoice-template-editor li .btn { margin-inline-start: 4px; }
 .invoice-template-field { display: inline-block; min-width: min(220px, 100%); }
+
+.vendor-toolbar { margin-bottom: 14px; }
+.vendor-toolbar input { max-width: 100%; }
+.vendor-picker { position: relative; }
+.vendor-picker > summary, .vendor-lookup > summary { cursor: pointer; }
+.vendor-picker > summary { border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; }
+.vendor-dropdown { display: grid; gap: 6px; margin: 4px 0 8px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); }
+.vendor-options { display: grid; gap: 2px; max-height: 200px; overflow: auto; }
+.vendor-option { display: grid; gap: 3px; padding: 7px 9px; text-align: left; border: 0; border-radius: 5px; background: transparent; color: inherit; overflow-wrap: anywhere; }
+.vendor-option:hover, .vendor-option:focus-visible { background: var(--accent); }
+.vendor-lookup { margin-bottom: 12px; }
+.vendor-lookup-result { justify-content: space-between; margin: 8px 0; white-space: pre-line; }

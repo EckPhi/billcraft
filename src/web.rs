@@ -21,6 +21,7 @@ mod mcp_tests;
 mod payment;
 #[cfg(test)]
 mod payment_tests;
+mod vendors;
 
 const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
@@ -194,6 +195,7 @@ fn router_with_credentials(
         )
         .route("/api/documents/zip", get(docs_zip).post(docs_zip_post))
         .route("/api/documents/{id}", patch(doc_patch))
+        .route("/api/documents/{id}/vendor", patch(vendors::assign))
         .route("/api/documents/tags", post(docs_tags_bulk))
         .route("/api/documents/{id}/tags", post(doc_tag_add))
         .route("/api/documents/{id}/tags/{tag_id}", delete(doc_tag_remove))
@@ -246,10 +248,11 @@ fn router_with_credentials(
             "/api/documents/{id}/payment/pages/{page}",
             get(payment::source),
         )
-        .route("/api/vendors", get(vendors).post(vendor_create))
+        .route("/api/vendors", get(vendors::list).post(vendors::create))
+        .route("/api/vendors/lookup", post(vendors::lookup))
         .route(
             "/api/vendors/{id}",
-            patch(vendor_patch).delete(vendor_delete),
+            patch(vendors::edit).delete(vendors::remove),
         )
         .route(
             "/api/integrations",
@@ -1470,21 +1473,37 @@ async fn doc_patch(
         .get("vendor")
         .and_then(|x| x.as_str())
         .map(|s| s.trim().to_string());
-    if !web
+    let current_vendor = web
         .app
         .store
-        .read(|s| s.documents.iter().any(|d| d.id == id && d.org_id == org.id))
-    {
-        return Err(err(StatusCode::NOT_FOUND, "Not found"));
-    }
+        .read(|s| {
+            s.documents
+                .iter()
+                .find(|doc| doc.id == id && doc.org_id == org.id)
+                .map(|doc| (doc.vendor.clone(), doc.vendor_id.is_some()))
+        })
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Not found"))?;
     let fields = v["invoice_ocr_reviewed"].as_array();
     let reviewed = |field: &str| {
         fields.is_some_and(|fields| fields.iter().any(|value| value.as_str() == Some(field)))
     };
     let vendor = vendor_name
         .as_ref()
-        .filter(|n| !n.is_empty())
-        .map(|n| web.app.store.vendor_for(&org.id, n, None));
+        .filter(|name| {
+            !name.is_empty() && !(current_vendor.1 && current_vendor.0.eq_ignore_ascii_case(name))
+        })
+        .map(|name| {
+            web.app
+                .store
+                .vendor_for(&org.id, name, None)
+                .ok_or_else(|| {
+                    err(
+                        StatusCode::CONFLICT,
+                        "Multiple vendors have that name. Enter a unique vendor name.",
+                    )
+                })
+        })
+        .transpose()?;
     let found = web
         .app
         .store
@@ -2170,13 +2189,19 @@ async fn upload_scan(
     let vendor = metadata
         .vendor
         .as_deref()
-        .map(|name| web.app.store.vendor_for(&org.id, name, None));
+        .and_then(|name| web.app.store.vendor_for(&org.id, name, None));
+    let ambiguous_vendor = metadata.vendor.is_some() && vendor.is_none();
+    let accepted = accepted && !ambiguous_vendor;
     let doc = Document {
         id: new_id(),
         org_id: org.id,
         doc_type: "invoice".into(),
         date: metadata.date.unwrap_or_default(),
-        vendor: vendor.as_ref().map(|v| v.name.clone()).unwrap_or_default(),
+        vendor: vendor
+            .as_ref()
+            .map(|v| v.name.clone())
+            .or(metadata.vendor)
+            .unwrap_or_default(),
         vendor_id: vendor.map(|v| v.id),
         invoice_id: metadata.invoice_id.unwrap_or_default(),
         amount: metadata.amount,
@@ -2204,7 +2229,11 @@ async fn upload_scan(
         },
         payment_review: None,
         email: None,
-        metadata: Default::default(),
+        metadata: if ambiguous_vendor {
+            BTreeMap::from([("vendor_match_ambiguous".into(), true.into())])
+        } else {
+            Default::default()
+        },
         exports: Default::default(),
         run_id: None,
         tags: Default::default(),
@@ -2256,113 +2285,6 @@ async fn upload_scan(
         "id": id, "status": status, "duplicate": duplicate, "export_queued": export_queued,
         "export": export,
     })))
-}
-
-// ---------- vendors ----------
-
-async fn vendors(State(web): S, headers: HeaderMap) -> ApiResult {
-    let org = org_of(&web, &headers)?;
-    Ok(Json(json!(web.app.store.read(|s| s
-        .vendors
-        .iter()
-        .filter(|v| v.org_id == org.id)
-        .cloned()
-        .collect::<Vec<_>>()))))
-}
-
-#[derive(Deserialize)]
-struct NameBody {
-    name: String,
-}
-
-async fn vendor_create(State(web): S, headers: HeaderMap, Json(b): Json<NameBody>) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
-    if b.name.trim().is_empty() {
-        return Err(bad("Enter a name"));
-    }
-    Ok(Json(json!(web
-        .app
-        .store
-        .vendor_for(&org.id, &b.name, None))))
-}
-
-async fn vendor_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
-    let acceptance: Option<Acceptance> = v
-        .get("acceptance")
-        .and_then(|a| serde_json::from_value(a.clone()).ok());
-    let accepted: Vec<String> = web
-        .app
-        .store
-        .update_documents(|s| {
-            let mut name_change = None;
-            if let Some(vd) = s.vendors.iter_mut().find(|x| x.id == id) {
-                if let Some(n) = v
-                    .get("name")
-                    .and_then(|n| n.as_str())
-                    .filter(|n| !n.trim().is_empty())
-                {
-                    vd.name = n.trim().into();
-                    name_change = Some(vd.name.clone());
-                }
-                if let Some(d) = v.get("domains").and_then(|d| d.as_array()) {
-                    vd.domains = d
-                        .iter()
-                        .filter_map(|x| x.as_str().map(|s| s.trim().to_lowercase()))
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                }
-                if let Some(a) = &acceptance {
-                    vd.acceptance = a.clone();
-                }
-            }
-            let mut accepted = vec![];
-            for d in s
-                .documents
-                .iter_mut()
-                .filter(|d| d.vendor_id.as_deref() == Some(&id))
-            {
-                if let Some(n) = &name_change {
-                    d.vendor = n.clone();
-                }
-                match acceptance {
-                    Some(Acceptance::AutoAccepted) if d.status == DocStatus::Pending => {
-                        d.status = DocStatus::Accepted;
-                        accepted.push(d.id.clone());
-                    }
-                    Some(Acceptance::Ignored) if d.status == DocStatus::Pending => {
-                        d.status = DocStatus::Ignored
-                    }
-                    _ => {}
-                }
-            }
-            accepted
-        })
-        .map_err(storage_failure)?;
-    for a in accepted {
-        web.app.auto_export(a);
-    }
-    ok()
-}
-
-/// Remove a vendor. Tagging rules that test for it are disabled (`disabled_rules`).
-async fn vendor_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
-    let disabled = web
-        .app
-        .store
-        .update_documents(|s| {
-            s.vendors.retain(|v| v.id != id);
-            for d in s
-                .documents
-                .iter_mut()
-                .filter(|d| d.vendor_id.as_deref() == Some(&id))
-            {
-                d.vendor_id = None;
-            }
-            crate::rules::disable_for_vendor(s, &id)
-        })
-        .map_err(storage_failure)?;
-    web.app.store.rules_wanted.notify_one();
-    Ok(Json(json!({"ok": true, "disabled_rules": disabled})))
 }
 
 // ---------- integrations ----------
@@ -3550,6 +3472,151 @@ mod tag_tests {
     }
 
     #[tokio::test]
+    async fn vendors_inbox_assignment_and_creation_are_scoped() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        let (_, other) = call(&router, "POST", "/api/orgs", "", json!({"name": "Other"})).await;
+        let other = other["id"].as_str().unwrap();
+        let (status, vendor) = call(
+            &router,
+            "POST",
+            "/api/vendors",
+            &org,
+            json!({
+                "name": "Vendor", "contact_email": "contact@example.com",
+                "website": "https://example.com", "postal_address": "Linz, Austria",
+                "vat_id": "ATU12345678", "tax_id": "123", "iban": "AT61 1904 3002 3457 3201",
+                "sender_addresses": ["Bills@Example.com", "bills@example.com"],
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{vendor}");
+        assert_eq!(vendor["iban"], "AT611904300234573201");
+        assert_eq!(vendor["sender_addresses"], json!(["bills@example.com"]));
+        assert_eq!(vendor["acceptance"], "manual_review");
+        let (status, _) = call(
+            &router,
+            "POST",
+            "/api/vendors",
+            &org,
+            json!({
+                "name": "Duplicate rule", "sender_addresses": ["bills@example.com"]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, other_vendor) = call(
+            &router,
+            "POST",
+            "/api/vendors",
+            other,
+            json!({
+                "name": "Other vendor", "sender_addresses": ["bills@example.com"]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let vendor_path = format!("/api/vendors/{}", vendor["id"].as_str().unwrap());
+        for method in ["PATCH", "DELETE"] {
+            let (status, _) = call(
+                &router,
+                method,
+                &vendor_path,
+                other,
+                json!({"name": "Wrong org"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            &vendor_path,
+            &org,
+            json!({
+                "acceptance": "auto_accepted", "website": "https://billing.example.com"
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let doc = serde_json::from_value(json!({
+            "id": "inbox-invoice", "org_id": org, "type": "invoice", "date": "2026-12-01",
+            "provider": "scan", "pdf_file": "", "status": "pending", "created_at": "2026-12-01T00:00:00Z"
+        }))?;
+        assert!(store.add_document(doc, b"%PDF pending invoice").is_some());
+        let path = "/api/documents/inbox-invoice/vendor";
+        for (request_org, requested_vendor) in [(org.as_str(), &other_vendor), (other, &vendor)] {
+            let (status, _) = call(
+                &router,
+                "PATCH",
+                path,
+                request_org,
+                json!({
+                    "action": "select", "vendor_id": requested_vendor["id"]
+                }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            path,
+            &org,
+            json!({
+                "action": "select", "vendor_id": vendor["id"]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        store.read(|state| {
+            assert_eq!(state.documents[0].status, DocStatus::Pending);
+            assert!(state.documents[0].exports.is_empty());
+            assert_eq!(state.documents[0].vendor, "Vendor");
+            assert_eq!(state.vendors[0].acceptance, Acceptance::AutoAccepted);
+            assert_eq!(
+                state.vendors[0].profile.contact_email,
+                "contact@example.com"
+            );
+        });
+        let create = json!({
+            "action": "create", "previous_vendor_id": vendor["id"],
+            "vendor": {"name": "Detected seller", "postal_address": "Linz"}
+        });
+        let (status, assigned) = call(&router, "PATCH", path, &org, create.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{assigned}");
+        assert_eq!(assigned["vendor"]["name"], "Detected seller");
+        assert_eq!(assigned["vendor"]["acceptance"], "manual_review");
+        let (status, _) = call(&router, "PATCH", path, &org, create).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        store.read(|state| {
+            assert_eq!(state.vendors.len(), 3);
+            assert_eq!(
+                state.documents[0].vendor_id.as_deref(),
+                assigned["vendor"]["id"].as_str()
+            );
+            assert_eq!(state.documents[0].status, DocStatus::Pending);
+        });
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            path,
+            &org,
+            json!({
+                "action": "clear", "previous_vendor_id": assigned["vendor"]["id"]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(store.read(|state| state.documents[0].vendor_id.is_none()));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn pdf_text_summary_is_separate_from_the_polled_state() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(directory.path())?);
@@ -3580,6 +3647,64 @@ mod tag_tests {
     }
 
     #[tokio::test]
+    async fn ambiguous_scan_vendor_waits_for_review_and_unique_domain_wins() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let org = store.org("").id;
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, Some("scanner".into()));
+        let mut vendor_ids = Vec::new();
+        for domain in ["first.example", "second.example"] {
+            let (status, vendor) = call(
+                &router,
+                "POST",
+                "/api/vendors",
+                &org,
+                json!({"name": "Acme", "domains": [domain]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            vendor_ids.push(vendor["id"].as_str().unwrap().to_string());
+        }
+        let resolved = store
+            .vendor_for(&org, "ACME", Some("SECOND.EXAMPLE"))
+            .unwrap();
+        assert_eq!(resolved.id, vendor_ids[1]);
+        assert!(store
+            .vendor_for(&org, "acme", Some("unknown.example"))
+            .is_none());
+
+        let multipart = concat!(
+            "--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"scan.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.7\nminimal\r\n",
+            "--boundary\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n{\"vendor\":\"acme\",\"invoice_id\":\"I-1\",\"date\":\"2026-12-01\",\"amount\":12,\"currency\":\"EUR\"}\r\n--boundary--\r\n"
+        );
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/api/documents/upload?mode=scan&auto_export=true")
+                    .header(header::AUTHORIZATION, "Bearer scanner")
+                    .header("x-org", &org)
+                    .header(
+                        header::CONTENT_TYPE,
+                        "multipart/form-data; boundary=boundary",
+                    )
+                    .body(Body::from(multipart))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await?)?;
+        assert_eq!(response["status"], "pending");
+        assert_eq!(response["export_queued"], false);
+        store.read(|state| {
+            assert_eq!(state.vendors.len(), 2);
+            assert!(state.documents[0].vendor_id.is_none());
+            assert_eq!(state.documents[0].metadata["vendor_match_ambiguous"], true);
+        });
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn scan_vendor_rules_apply_at_intake_and_on_reevaluation() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(directory.path())?);
@@ -3587,8 +3712,10 @@ mod tag_tests {
         let (app, _rx) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, Some("scanner".into()));
         let (_, other) = call(&router, "POST", "/api/orgs", "", json!({"name": "Other"})).await;
-        store.vendor_for(other["id"].as_str().unwrap(), "Acme", None);
-        let vendor = store.vendor_for(&org, "Acme", None);
+        assert!(store
+            .vendor_for(other["id"].as_str().unwrap(), "Acme", None)
+            .is_some());
+        let vendor = store.vendor_for(&org, "Acme", None).unwrap();
         let first = store.update(|s| crate::tags::create_tag(s, &org, "First", None).unwrap());
         let second = store.update(|s| crate::tags::create_tag(s, &org, "Second", None).unwrap());
         let (status, rule) = call(
@@ -3677,7 +3804,7 @@ mod tag_tests {
             );
             tag
         });
-        let vendor = store.vendor_for(&org, "Acme", None);
+        let vendor = store.vendor_for(&org, "Acme", None).unwrap();
         store.update(|s| {
             crate::rules::create_rule(
                 s,

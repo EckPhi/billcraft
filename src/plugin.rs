@@ -1750,20 +1750,31 @@ impl PluginRun {
             self.app
                 .store
                 .vendor_for(&self.integration.org_id, &vendor_name, domain.as_deref());
+        let mut metadata: std::collections::BTreeMap<_, _> = info.metadata.into_iter().collect();
+        if vendor.is_none() {
+            metadata.insert("vendor_match_ambiguous".into(), true.into());
+        }
         let doc = Document {
             id: new_id(),
             org_id: self.integration.org_id.clone(),
             doc_type: info.doc_type,
             date: info.date,
-            vendor: vendor.name.clone(),
-            vendor_id: Some(vendor.id.clone()),
+            vendor: vendor
+                .as_ref()
+                .map(|vendor| vendor.name.clone())
+                .unwrap_or(vendor_name),
+            vendor_id: vendor.as_ref().map(|vendor| vendor.id.clone()),
             invoice_id: info.id.clone(),
             amount: info.amount.map(|a| a.abs()),
             currency: info.currency,
             note: String::new(),
             provider: self.integration.plugin_id.clone(),
             integration_id: Some(self.integration.id.clone()),
-            status: DocStatus::Accepted,
+            status: if vendor.is_some() {
+                DocStatus::Accepted
+            } else {
+                DocStatus::Pending
+            },
             created_at: Utc::now(),
             deleted_at: None,
             exported_at: None,
@@ -1772,7 +1783,7 @@ impl PluginRun {
             invoice_details: Default::default(),
             payment_review: None,
             email: None,
-            metadata: info.metadata.into_iter().collect(),
+            metadata,
             exports: Default::default(),
             run_id: Some(self.run_id.clone()),
             tags: Default::default(),
@@ -1781,7 +1792,9 @@ impl PluginRun {
             self.new += 1;
             self.app.item_update(&self.integration.id, |i| i.new += 1);
             self.log(format!("Saved invoice {}", info.id));
-            self.app.auto_export(saved.id.clone());
+            if saved.status == DocStatus::Accepted {
+                self.app.auto_export(saved.id);
+            }
         }
     }
 

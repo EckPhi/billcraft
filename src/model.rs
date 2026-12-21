@@ -226,9 +226,41 @@ pub struct Vendor {
     /// Email domains whose invoices belong to this vendor.
     #[serde(default)]
     pub domains: Vec<String>,
+    /// Exact From addresses used by email intake.
+    #[serde(default)]
+    pub sender_addresses: Vec<String>,
+    #[serde(flatten)]
+    pub profile: VendorProfile,
     #[serde(default)]
     pub acceptance: Acceptance,
     pub created_at: DateTime<Utc>,
+}
+
+impl Vendor {
+    pub fn new(org_id: &str, name: &str) -> Self {
+        Self {
+            id: new_id(),
+            org_id: org_id.into(),
+            name: name.into(),
+            domains: Vec::new(),
+            sender_addresses: Vec::new(),
+            profile: VendorProfile::default(),
+            acceptance: Acceptance::ManualReview,
+            created_at: Utc::now(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VendorProfile {
+    pub contact_email: String,
+    pub website: String,
+    pub postal_address: String,
+    pub tax_id: String,
+    pub vat_id: String,
+    pub iban: String,
+    pub bic: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

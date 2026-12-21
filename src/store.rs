@@ -184,6 +184,10 @@ impl Store {
                     status: prior.status,
                 });
             }
+            // Resolve against the same vendor snapshot used to save and tag the invoice.
+            if doc.email.is_some() {
+                crate::email::assign_vendor(&state, &mut doc);
+            }
             doc.pdf_sha256 = hash;
             if doc.pdf_file.is_empty() {
                 doc.pdf_file = format!("{}.pdf", doc.id);
@@ -281,37 +285,56 @@ impl Store {
         .expect("at least one organization")
     }
 
-    /// Find or create the vendor for a name / email domain in an organization.
-    pub fn vendor_for(&self, org_id: &str, name: &str, domain: Option<&str>) -> Vendor {
-        let name = name.trim();
-        if let Some(v) = self.read(|s| {
-            s.vendors
-                .iter()
-                .filter(|v| v.org_id == org_id)
-                .find(|v| {
-                    domain
-                        .map(|d| v.domains.iter().any(|x| x.eq_ignore_ascii_case(d)))
-                        .unwrap_or(false)
-                        || (!name.is_empty() && v.name.eq_ignore_ascii_case(name))
-                })
-                .cloned()
-        }) {
-            return v;
-        }
-        let v = Vendor {
-            id: new_id(),
-            org_id: org_id.to_string(),
-            name: if name.is_empty() {
-                domain.unwrap_or("Unknown Vendor").to_string()
+    /// Find or create a vendor in this organization. An ambiguous match returns None.
+    pub fn vendor_for(&self, org_id: &str, name: &str, domain: Option<&str>) -> Option<Vendor> {
+        fn unique<'a>(
+            mut matches: impl Iterator<Item = &'a Vendor>,
+        ) -> Result<Option<&'a Vendor>, ()> {
+            let first = matches.next();
+            if matches.next().is_some() {
+                Err(())
             } else {
-                name.to_string()
-            },
-            domains: domain.map(|d| vec![d.to_lowercase()]).unwrap_or_default(),
-            acceptance: Acceptance::ManualReview,
-            created_at: Utc::now(),
+                Ok(first)
+            }
+        }
+        let name = name.trim();
+        let find = |state: &State| {
+            let vendors = state.vendors.iter().filter(|v| v.org_id == org_id);
+            if let Some(domain) = domain {
+                if let Some(vendor) = unique(vendors.clone().filter(|v| {
+                    v.domains
+                        .iter()
+                        .any(|entry| entry.eq_ignore_ascii_case(domain))
+                }))? {
+                    return Ok(Some(vendor.clone()));
+                }
+            }
+            unique(vendors.filter(|v| !name.is_empty() && v.name.eq_ignore_ascii_case(name)))
+                .map(|vendor| vendor.cloned())
         };
-        self.update(|s| s.vendors.push(v.clone()));
-        v
+        match self.read(find) {
+            Ok(Some(vendor)) => Some(vendor),
+            Err(()) => None,
+            Ok(None) => self.update(|state| match find(state) {
+                Ok(Some(vendor)) => Some(vendor),
+                Err(()) => None,
+                Ok(None) => {
+                    let mut vendor = Vendor::new(
+                        org_id,
+                        if name.is_empty() {
+                            domain.unwrap_or("Unknown Vendor")
+                        } else {
+                            name
+                        },
+                    );
+                    vendor.domains = domain
+                        .map(|domain| vec![domain.to_ascii_lowercase()])
+                        .unwrap_or_default();
+                    state.vendors.push(vendor.clone());
+                    Some(vendor)
+                }
+            }),
+        }
     }
 }
 
