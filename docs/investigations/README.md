@@ -16,3 +16,4 @@ from production issues instead of copying the entire investigation into the prod
 - [Invoice OCR findings and pending gates](invoice-ocr.md)
 - [Measured local baseline](invoice-ocr-baseline.md)
 - [Child issue drafts](invoice-ocr-follow-ups.md)
+- [VIES supplier VAT pilot](vies-pilot.md)

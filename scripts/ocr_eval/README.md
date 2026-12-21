@@ -152,3 +152,21 @@ coverage and remain in the full-set denominator.
 Literal anchors can miss legitimate reformattings and cannot establish the validity of
 registry claims. Region-only anchoring, live registry calls and hosted OCR invocation are
 outside this runner. The existing replay continues to test the simulated registry outcomes.
+
+## VIES supplier VAT replay
+
+Run the standard-library replay from the research checkout:
+
+```sh
+python3 scripts/ocr_eval/vies_pilot.py tests/fixtures/vies-pilot/replay.json --summary
+python3 -m unittest discover -s scripts/ocr_eval -p 'test_*.py'
+```
+
+The summary shows upstream lookup counts and invoice decisions by country. Invoice decisions
+include cached and deferred results, with freshness counted independently. Omit `--summary`
+to see per-case invoice evidence, status, timestamp and synthetic reference.
+The runner accepts #12-style labelled transcripts or prevalidated seller observations with a
+page and source excerpt. Use the #12 PDF evaluation path to verify seller roles and excerpts
+before preparing observations from a representative corpus. The replay has no network
+transport and is intended for synthetic fixtures only. See the [pilot report](../../docs/investigations/vies-pilot.md)
+for official test results, country coverage and approval gates.
