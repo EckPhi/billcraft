@@ -39,8 +39,9 @@ annotations are checked against supporting text within the named slip on the spe
 Intelligence layout and Google Enterprise Document OCR provide text/geometry; explicit printed
 German/English payment-form labels are interpreted locally, without another cloud model call.
 Inspect the original page to verify the OCR result. IBAN validation checks the checksum,
-national length and account format. Amount validation rejects ambiguous decimals and malformed
-thousands groups, such as `1234.567,89`. Monetary comparison uses exact decimal values. Invalid
+national length and account format. For printed and manually entered amounts, validation removes
+whitespace before checking decimal syntax and dot-separated thousands groups such as `1.234,56`.
+Spaces therefore do not enforce grouping. Monetary comparison uses exact decimal values. Invalid
 printed suggestions retain their source text for inspection.
 Previously saved values remain visible and can be corrected or cleared in review.
 
