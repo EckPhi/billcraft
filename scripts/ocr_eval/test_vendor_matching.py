@@ -24,6 +24,51 @@ class VendorMatchingTest(unittest.TestCase):
         self.assertEqual(result["id"], case["gold"]["id"])
         self.assertNotIn("foreign", [c["id"] for c in result["ranked"]])
 
+    def test_single_catalog_vat_claim_requires_exclusive_ownership(self):
+        case, vendors = self.case("shared-vat")
+        fields, _ = extract(case["pages"], case["language"], "document")
+        vendor = vendors[1]
+        vat = fields["vat_id"]["raw"]
+        for ownership in ("unknown", "shared", "exclusive"):
+            with self.subTest(ownership=ownership):
+                row = dict(vendor, vat_ownership={vat: ownership})
+                result = rank(fields, [row], case["org"])
+                if ownership == "exclusive":
+                    self.assertEqual((result["tier"], result["id"]), ("identifier", row["id"]))
+                else:
+                    self.assertEqual(result["action"], "review")
+                    self.assertEqual(result["ranked"][0]["id"], row["id"])
+        self.assertEqual(rank(fields, [vendor], case["org"])["action"], "review")
+
+    def test_name_address_tier_requires_order_and_compatible_country(self):
+        case, vendors = self.case("similar-name")
+        fields, _ = extract(case["pages"], case["language"], "document")
+        vendor = vendors[0]
+        self.assertEqual(rank(fields, [vendor], case["org"])["tier"], "name_address")
+        for changed in (
+            dict(vendor, address="Hafenweg 28197, 9 Bremen"),
+            dict(vendor, country="AT"),
+        ):
+            with self.subTest(changed=changed):
+                result = rank(fields, [changed], case["org"])
+                self.assertEqual(result["action"], "review")
+                self.assertEqual(result["ranked"][0]["id"], vendor["id"])
+
+    def test_existing_name_or_alias_blocks_create_after_address_change(self):
+        case, vendors = self.case("new")
+        fields, _ = extract(case["pages"], case["language"], "document")
+        self.assertEqual(rank(fields, vendors, case["org"])["action"], "create")
+        incoming_name = fields["legal_name"]["raw"]
+        legacy = dict(vendors[1], country="AT", address="Marktgasse 1, 5020 Salzburg",
+                      identifiers=[])
+        for row in (dict(legacy, name=incoming_name), dict(legacy, aliases=[incoming_name])):
+            with self.subTest(row=row):
+                result = rank(fields, [row], case["org"])
+                self.assertEqual(result["action"], "review")
+                self.assertEqual(result["ranked"][0]["id"], row["id"])
+                self.assertIn("Seller name or alias already appears in the vendor catalog",
+                              result["diagnostics"])
+
     def test_ambiguous_cases_request_review(self):
         for suffix in ("shared-vat", "branch-trading-name", "conflicting-register"):
             with self.subTest(suffix=suffix):
@@ -58,6 +103,24 @@ class VendorMatchingTest(unittest.TestCase):
             ["conflict", "unavailable", "match", "inconclusive"],
         )
         self.assertTrue(all(obs["observed_at"] for obs in observations))
+
+    def test_registry_identifier_comparison_uses_typed_keys(self):
+        fields, _ = extract(
+            ["Seller\nVAT ID: ATU 12345678\nVAT ID: atu12345678\nRegister: at:fn | 12345a"],
+            "en", "document",
+        )
+        self.assertEqual(fields["vat_id"]["state"], "present")
+        snapshots = [
+            {"field": "vat_id", "value": "ATU12345678", "status": "ok"},
+            {"field": "vat_id", "value": "ATU12345679", "status": "ok"},
+            {"field": "vat_id", "value": "ATU1234567O", "status": "ok"},
+            {"field": "register_id", "value": "AT:FN|12345A", "status": "ok"},
+            {"field": "register_id", "value": "DE:AG-BREMEN:HRB|12345", "status": "ok"},
+        ]
+        self.assertEqual([obs["outcome"] for obs in corroborate(fields, snapshots)],
+                         ["match", "conflict", "inconclusive", "match", "conflict"])
+        invalid_fields, _ = extract(["Seller\nVAT ID: ATU1234567O"], "en", "document")
+        self.assertEqual(corroborate(invalid_fields, snapshots[:1])[0]["outcome"], "inconclusive")
 
     def test_ocr_damage_reduces_the_recommendation_tier(self):
         case, vendors = self.case("ocr-corruption")

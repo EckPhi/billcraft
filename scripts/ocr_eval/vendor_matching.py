@@ -48,7 +48,10 @@ def extract(pages, language, source):
     fields = {}
     for field in FIELDS:
         seller = [obs for obs in observations if obs["field"] == field and obs["role"] == "seller"]
-        values = {normalize(obs["raw"]) for obs in seller if obs["state"] == "present"}
+        values = {
+            identifier_key(field, obs["raw"]) or normalize(obs["raw"])
+            for obs in seller if obs["state"] == "present"
+        }
         if len(values) > 1:
             fields[field] = {"state": "conflict", "evidence": seller}
         elif values:
@@ -63,31 +66,56 @@ def field_value(fields, key):
     return value["raw"] if value["state"] == "present" else ""
 
 
+def identifier_key(field, raw):
+    if field == "vat_id":
+        vat = re.sub(r"\s+", "", raw).upper()
+        issuer = vat[:2]
+        if issuer in VAT and re.fullmatch(VAT[issuer], vat):
+            return field, issuer, "", vat
+    elif field == "register_id":
+        namespace, _, identifier = raw.partition("|")
+        namespace = namespace.strip().upper()
+        identifier = identifier.strip().lower()
+        if namespace in NAMESPACES and re.fullmatch(NAMESPACES[namespace], identifier):
+            return field, namespace[:2], namespace, identifier
+    return None
+
+
 def identifiers(fields):
     """Return exact comparison keys and explicit reasons to review invalid identifiers."""
     keys, diagnostics = [], []
-    vat = re.sub(r"\s+", "", field_value(fields, "vat_id")).upper()
-    if vat:
-        issuer = vat[:2]
-        if issuer not in VAT or not re.fullmatch(VAT[issuer], vat):
-            diagnostics.append("VAT format unsupported or invalid")
-        else:
-            keys.append(("vat_id", issuer, "", vat))
-    register = field_value(fields, "register_id")
-    if register:
-        namespace, _, identifier = register.partition("|")
-        namespace = namespace.strip().upper()
-        identifier = identifier.strip().lower()
-        if namespace not in NAMESPACES or not re.fullmatch(NAMESPACES[namespace], identifier):
-            diagnostics.append("Register namespace or identifier unsupported or invalid")
-        else:
-            keys.append(("register_id", namespace[:2], namespace, identifier))
+    for field, invalid_message in (
+        ("vat_id", "VAT format unsupported or invalid"),
+        ("register_id", "Register namespace or identifier unsupported or invalid"),
+    ):
+        raw = field_value(fields, field)
+        if raw:
+            key = identifier_key(field, raw)
+            if key is None:
+                diagnostics.append(invalid_message)
+            else:
+                keys.append(key)
     return keys, diagnostics
 
 
 def similarity(left, right):
     left_tokens, right_tokens = set(normalize(left).split()), set(normalize(right).split())
     return len(left_tokens & right_tokens) / len(left_tokens | right_tokens) if left_tokens and right_tokens else 0
+
+
+def exclusive_owner(key, owners, vendors_by_id):
+    if len(owners) != 1:
+        return None
+    owner = next(iter(owners))
+    kind, _, namespace, value = key
+    if kind == "register_id" and namespace in NAMESPACES:
+        # Seeded register claims in these synthetic catalogs stand for authoritative entries.
+        return owner
+    if kind == "vat_id":
+        ownership = vendors_by_id[owner].get("vat_ownership", {}).get(value, "unknown")
+        if ownership == "exclusive":
+            return owner
+    return None
 
 
 def rank(fields, vendors, org):
@@ -98,7 +126,12 @@ def rank(fields, vendors, org):
     address = field_value(fields, "address")
     country = field_value(fields, "country").upper()
     owners = {key: {v["id"] for v in vendors if list(key) in v["identifiers"]} for key in keys}
-    exclusive = {next(iter(ids)) for ids in owners.values() if len(ids) == 1}
+    vendors_by_id = {vendor["id"]: vendor for vendor in vendors}
+    exclusive = {
+        owner for key, ids in owners.items()
+        if (owner := exclusive_owner(key, ids, vendors_by_id)) is not None
+    }
+    seller_names = {normalize(value) for value in (name, trading)} - {""}
     candidates = []
     for vendor in vendors:
         exact = [key for key, ids in owners.items() if vendor["id"] in ids]
@@ -106,11 +139,19 @@ def rank(fields, vendors, org):
         alias_score = max((similarity(trading, alias) for alias in vendor["aliases"]), default=0)
         address_score = similarity(address, vendor["address"])
         score = 4 * name_score + 3 * address_score + alias_score
-        if country and vendor["country"] != country:
+        country_conflict = bool(country and vendor["country"] and country != vendor["country"].upper())
+        if country_conflict:
             score -= 2
-        if exact or score > 0:
-            candidates.append(dict(id=vendor["id"], exact=exact, score=round(score, 4),
-                                   name=name_score, address=address_score, alias=alias_score))
+        catalog_names = {normalize(value) for value in (vendor["name"], *vendor["aliases"])}
+        identity_collision = bool(seller_names & catalog_names)
+        if exact or score > 0 or identity_collision:
+            candidates.append(dict(
+                id=vendor["id"], exact=exact, score=round(score, 4),
+                name=name_score, address=address_score, alias=alias_score,
+                name_matches=bool(name and normalize(name) == normalize(vendor["name"])),
+                address_matches=bool(address and normalize(address) == normalize(vendor["address"])),
+                country_conflict=country_conflict, identity_collision=identity_collision,
+            ))
     candidates.sort(key=lambda c: (c["id"] not in exclusive, -len(c["exact"]), -c["score"], c["id"]))
     output = {"action": "review", "tier": None, "ranked": candidates, "diagnostics": diagnostics}
     if any(field["state"] == "conflict" for field in fields.values()) or len(exclusive) > 1:
@@ -122,7 +163,7 @@ def rank(fields, vendors, org):
             diagnostics.append("Identifier owners disagree")
             return output
         # A registered name on another catalog entry directly contradicts the exact ID.
-        if name and any(c["name"] == 1 and c["id"] != target for c in candidates):
+        if name and any(c["name_matches"] and c["id"] != target for c in candidates):
             diagnostics.append("Legal name contradicts identifier")
             return output
         primary = candidates[0]
@@ -131,18 +172,24 @@ def rank(fields, vendors, org):
             return output
         return output | {"action": "link", "id": primary["id"], "tier": "identifier"}
     if any(owners.values()):
-        diagnostics.append("Shared identifier requires review")
+        diagnostics.append("Shared or unverified identifier ownership requires review")
         return output
     if candidates:
         best = candidates[0]
         gap = best["score"] - (candidates[1]["score"] if len(candidates) > 1 else 0)
-        if name and best["name"] == 1 and best["address"] == 1 and gap >= 1:
+        if best["name_matches"] and best["address_matches"] and gap >= 1:
+            if best["country_conflict"]:
+                diagnostics.append("Address countries disagree")
+                return output
             if keys:
                 diagnostics.append("Name and address agree but identifier has no catalog match")
                 return output
             return output | {"action": "link", "id": best["id"], "tier": "name_address"}
-    if name and address and country and not diagnostics and keys and all(c["score"] < 3 for c in candidates):
-        return output | {"action": "create"}
+    if name and address and country and not diagnostics and keys:
+        if any(c["identity_collision"] for c in candidates):
+            diagnostics.append("Seller name or alias already appears in the vendor catalog")
+        elif all(c["score"] < 3 for c in candidates):
+            return output | {"action": "create"}
     return output
 
 
@@ -152,10 +199,19 @@ def corroborate(fields, snapshots):
         observed = field_value(fields, obs["field"])
         if obs["status"] == "unavailable":
             outcome = "unavailable"
-        elif not observed or not obs.get("value"):
+        elif obs["status"] != "ok" or not observed or not obs.get("value"):
             outcome = "inconclusive"
         else:
-            outcome = "match" if normalize(observed) == normalize(obs["value"]) else "conflict"
+            if obs["field"] in ("vat_id", "register_id"):
+                document_key = identifier_key(obs["field"], observed)
+                registry_key = identifier_key(obs["field"], obs["value"])
+            else:
+                document_key = normalize(observed)
+                registry_key = normalize(obs["value"])
+            if not document_key or not registry_key:
+                outcome = "inconclusive"
+            else:
+                outcome = "match" if document_key == registry_key else "conflict"
         results.append(obs | {"outcome": outcome})
     return results
 
