@@ -8,7 +8,7 @@ function harness(data) {
     const node={tag,...attrs,children,value:attrs.value??'',append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},setAttribute(k,v){this[k]=v;}};
     nodes.push(node); return node;
   };
-  const context=vm.createContext({h,inp:(value,attrs={})=>h('input',{value,...attrs}),field:(label,input)=>h('label',{},label,input),sel:(value)=>({value}),Map,currentOrg:'org',S:{},icon:()=>'',modal:()=>{},toast:()=>{},fail:()=>{},setTimeout:()=>{},
+  const context=vm.createContext({h,inp:(value,attrs={})=>h('input',{value,...attrs}),field:(label,input)=>h('label',{},label,input),sel:(value)=>({value}),Map,atob,TextDecoder,currentOrg:'org',S:{},icon:()=>'',modal:()=>{},toast:()=>{},fail:()=>{},setTimeout:()=>{},
     api:async(method,url,body)=>{calls.push({method,url,body}); if(method==='PATCH') return {revision:1,fields:body.fields}; return data;}});
   const source=fs.readFileSync('web/app.js','utf8');
   vm.runInContext(source.slice(source.indexOf('// ---------- payment review ----------'),source.indexOf('// ---------- tags ----------')),context);
@@ -113,37 +113,84 @@ test('rebasing a dirty field refreshes untouched values changed in another tab',
   assert.equal(app.nodes.filter(n=>n['aria-label']==='Your Payee').at(-1).value,'NEW');
 });
 
-test('saved QR adoption reopens the QR field evidence instead of the form heading',async()=>{
+test('saved QR adoption reopens the payload and QR region without current analysis',async()=>{
   const response=data(); const instruction=response.analysis.instructions[0];
   instruction.qr.amount.evidence={page:1,quote:'Decoded EPC QR',region:[.6,.3,.9,.6]};
-  response.review.sources={amount:instruction}; response.review.source_kinds={amount:'qr'};
+  instruction.qr_code={payload_base64:'ZGF0YQ==',evidence:instruction.qr.amount.evidence};
+  response.review.sources={amount:instruction,reference:instruction};
+  response.review.source_kinds={amount:'qr',reference:'printed'};
+  response.analysis=null;
   const app=harness(response); let opened;
-  app.context.paymentSource=(_doc,evidence)=>{opened=evidence;};
+  app.context.paymentSource=(_doc,evidence,_org,payload)=>{opened={evidence,payload};};
   app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
   app.nodes.find(n=>n.children.includes('Saved Amount to pay evidence · page 1')).onclick();
-  assert.deepEqual(opened.region,[.6,.3,.9,.6]);
-  assert.equal(opened.quote,'Decoded EPC QR');
+  assert.deepEqual(opened.evidence.region,[.6,.3,.9,.6]);
+  assert.equal(opened.evidence.quote,'Decoded EPC QR');
+  assert.equal(opened.payload,'ZGF0YQ==');
+  app.nodes.find(n=>n.children.includes('Saved Structured reference evidence · page 1')).onclick();
+  assert.equal(opened.payload,undefined);
 });
 
-test('QR diagnostics link to the source with no adoption controls', async () => {
+test('decoded QR diagnostics open the payload and source with no adoption controls', async () => {
   const response = data();
   response.status = 'disabled';
   response.enabled = false;
   response.key_configured = false;
-  response.analysis.instructions = [{
-    id: 'diagnostic',
+  response.analysis.instructions = ['unrelated', 'invalid', 'unsupported'].map(status => ({
+    id: status,
     evidence: { page: 2 },
     printed: {},
     qr: {},
-    qr_code: { status: 'unrelated', evidence: { page: 2 }, payload_base64: 'ZGF0YQ==' },
-  }];
+    qr_code: { status, evidence: { page: 2, region: [.1, .2, .3, .4] }, payload_base64: 'ZGF0YQ==' },
+  }));
+  response.analysis.instructions.push({
+    id: 'unreadable', evidence: { page: 3 }, printed: {}, qr: {},
+    qr_code: { status: 'unreadable', evidence: { page: 3 }, payload_base64: null },
+  });
   const app = harness(response);
+  const opened = [];
+  app.context.paymentSource = (...args) => opened.push(args);
   app.context.paymentPanel({ id: 'doc' });
   await new Promise(setImmediate);
   assert.ok(app.nodes.some(n => n.children.includes('Unrelated QR code')));
-  assert.ok(app.nodes.some(n => n.children.includes('Page 2')));
+  const buttons = app.nodes.filter(n => n.children.includes('Inspect QR · page 2'));
+  assert.equal(buttons.length, 3);
+  for (const button of buttons) button.onclick();
+  assert.deepEqual(opened.map(([, evidence, org, payload]) => [evidence.region, org, payload]),
+    Array(3).fill([[.1, .2, .3, .4], 'org', 'ZGF0YQ==']));
+  app.nodes.find(n => n.children.includes('Page 3')).onclick();
+  assert.equal(opened.at(-1)[1].page, 3);
+  assert.equal(opened.at(-1)[3], null);
   assert.ok(app.nodes.some(n => n.children.includes('Analyze again')));
   assert.ok(!app.nodes.some(n => n['aria-label']?.startsWith('Use QR')));
+});
+
+test('the payload renders as literal text with the original whitespace and Base64', () => {
+  const app = harness(data());
+  const text = '\n  <b>QR</b>\r\n\nhttps://example.invalid/  \n';
+  const encoded = Buffer.from(text).toString('base64');
+  app.context.paymentQrPayload(encoded);
+  const preview = app.nodes.find(n => n.class?.includes('payment-qr-text'));
+  assert.deepEqual(preview.children, [text]);
+  assert.equal(preview.html, undefined);
+  assert.deepEqual(app.nodes.find(n => n.class?.includes('payment-qr-base64')).children, [encoded]);
+});
+
+test('EPC charset declarations are honored and binary payloads still expose Base64', () => {
+  const app = harness(data());
+  const latin1 = 'BCD\r\n002\r\n2\r\nSCT\r\n\r\nMüller';
+  const latin2 = 'BCD\n002\n3\nSCT\n\nŁódź';
+  const latin2Bytes = Buffer.concat([Buffer.from('BCD\n002\n3\nSCT\n\n'), Buffer.from([0xa3, 0xf3, 0x64, 0xbc])]);
+  assert.equal(app.context.paymentQrText(Buffer.from(latin1, 'latin1').toString('base64')), latin1);
+  assert.equal(app.context.paymentQrText(latin2Bytes.toString('base64')), latin2);
+  const unknownCharset = 'BCD\n002\nconstructor\nSCT\n\nExample';
+  assert.equal(app.context.paymentQrText(Buffer.from(unknownCharset).toString('base64')), unknownCharset);
+  for (const encoded of ['/w==', 'YQBi']) {
+    assert.equal(app.context.paymentQrText(encoded), null);
+    app.context.paymentQrPayload(encoded);
+    assert.deepEqual(app.nodes.filter(n => n.class?.includes('payment-qr-base64')).at(-1).children, [encoded]);
+  }
+  assert.ok(!app.nodes.some(n => n.class?.includes('payment-qr-text')));
 });
 
 test('invalid printed suggestions show the raw evidence without offering adoption', async () => {
