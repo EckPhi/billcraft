@@ -33,15 +33,16 @@ new analysis or provider configuration no longer matches their source evidence.
 ## Limits
 
 Printed suggestions use the OCR provider selected for the organization. Mistral OCR 4.1
-annotations are checked against supporting text on the specified page. Azure Document
+annotations are checked against supporting text within the named slip on the specified page. Azure Document
 Intelligence layout and Google Enterprise Document OCR provide text/geometry; explicit printed
 German/English payment-form labels are interpreted locally, without another cloud model call.
 This is a consistency check, not independent proof of OCR accuracy; always inspect the original page. Invalid IBAN checksums or ambiguous decimal amounts
 are not offered as valid suggestions. Monetary comparison uses exact decimal values.
 
-QR decoding is local and independent of the model. Only unambiguous single-slip/single-QR
-pages are paired automatically; multiple forms or codes are kept separate for review.
-Page-only matching does not prove a QR belongs to the form: verify its position and content.
+QR decoding is local and independent of the model. A single slip and a single QR on the same
+page are shown as an unverified comparison. Check the original page to see whether the QR
+belongs to the slip. Multiple forms or codes are kept separate for review. If QR scanning
+times out, review still shows the printed suggestions and flags the pages that need checking.
 Other QR formats (including payment links and Swiss QR-bills) are unsupported.
 
 The repository includes synthetic Austrian-style forms, raster/rotated/degraded variants and
@@ -50,8 +51,8 @@ representative real-provider accuracy must be measured on approved anonymized do
 
 Azure/Google label interpretation abstains on unfamiliar forms or ambiguous field association.
 Multiple slips on a page retain separate headings but require manual field mapping. A separate
-value line needs nearby supporting geometry; otherwise it is marked unreadable rather than
-assumed blank. Google geometry referring to transformed/deskewed page images is shown as
+value line needs a structural link to its label, such as a table row. An ambiguous adjacent
+line is marked unreadable. Google geometry referring to transformed/deskewed page images is shown as
 whole-page evidence until it can be mapped to the original page. All providers share the same
 IBAN/decimal checks, QR comparison, manual-edit protections and export isolation.
 

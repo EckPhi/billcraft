@@ -2,14 +2,16 @@
 use super::*;
 use crate::store::Store;
 use anyhow::{ensure, Context, Result};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::{timeout, timeout_at, Instant};
 
 pub fn tools() -> crate::pdf_text::Tools {
     crate::pdf_text::Tools::from_env()
 }
 
-/// Pair only unambiguous single-instruction/single-code pages. Never merge across pages.
+/// Group a single slip and QR on the same page for an unverified comparison.
 pub fn attach_codes(analysis: &mut Analysis, codes: Vec<Instruction>) {
     let mut by_page: BTreeMap<u32, Vec<Instruction>> = BTreeMap::new();
     for code in codes {
@@ -52,25 +54,44 @@ pub async fn analyze(
         "Payment analysis supports PDFs up to 20 MiB"
     );
     let pages = qr::page_count(pdf).await?;
-    let mut analysis =
-        transport::extract(pdf, pages, settings, resume, persist, permit, submit).await?;
-    let mut codes = vec![];
-    for page in 1..=pages {
-        let result = async {
-            let bytes = qr::render_page(pdf, page).await?;
-            tokio::task::spawn_blocking(move || qr::decode_png(&bytes, page)).await?
-        }
-        .await;
-        match result {
-            Ok(decoded) => codes.extend(decoded),
-            Err(_error) => {
+    let mut analysis = timeout(
+        Duration::from_secs(240),
+        transport::extract(pdf, pages, settings, resume, persist, permit, submit),
+    )
+    .await
+    .context("Payment OCR deadline reached; retry manually")??;
+    scan_codes(&mut analysis, Duration::from_secs(60), |page| async move {
+        let bytes = qr::render_page(pdf, page).await?;
+        tokio::task::spawn_blocking(move || qr::decode_png(&bytes, page)).await?
+    })
+    .await;
+    Ok(analysis)
+}
+
+async fn scan_codes<F>(analysis: &mut Analysis, budget: Duration, mut scan: impl FnMut(u32) -> F)
+where
+    F: Future<Output = Result<Vec<Instruction>>>,
+{
+    let deadline = Instant::now() + budget;
+    let mut codes = Vec::new();
+    for page in 1..=analysis.pages {
+        match timeout_at(deadline, scan(page)).await {
+            Ok(Ok(decoded)) => codes.extend(decoded),
+            Ok(Err(_)) => {
                 analysis.partial = true;
                 analysis.warnings.push(format!("QR evidence unavailable for page {page}; printed suggestions preserved. Check original PDF."));
             }
+            Err(_) => {
+                analysis.partial = true;
+                analysis.warnings.push(format!(
+                    "QR scan timed out on page {page}. Check pages {page}–{} for QR codes. Printed suggestions are available.",
+                    analysis.pages
+                ));
+                break;
+            }
         }
     }
-    attach_codes(&mut analysis, codes);
-    Ok(analysis)
+    attach_codes(analysis, codes);
 }
 
 pub async fn worker(store: Arc<Store>) {
@@ -117,19 +138,15 @@ pub async fn worker(store: Arc<Store>) {
                 let pdf = tokio::fs::read(path)
                     .await
                     .context("Original PDF is unavailable")?;
-                tokio::time::timeout(
-                    Duration::from_secs(240),
-                    analyze(
-                        &pdf,
-                        &config,
-                        job.operation.as_deref(),
-                        |url| store.set_payment_operation(&job, url),
-                        &|| store.payment_permitted(&job),
-                        &|pages| store.reserve_payment_pages(&job, pages),
-                    ),
+                analyze(
+                    &pdf,
+                    &config,
+                    job.operation.as_deref(),
+                    |url| store.set_payment_operation(&job, url),
+                    &|| store.payment_permitted(&job),
+                    &|pages| store.reserve_payment_pages(&job, pages),
                 )
                 .await
-                .context("Payment analysis deadline reached; retry manually")?
             }
             .await;
             match result {
@@ -169,6 +186,47 @@ pub async fn worker(store: Arc<Store>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn qr_deadline_preserves_printed_and_completed_qr_evidence() {
+        let mut slip = Instruction::new(1, "Zahlungsanweisung".into());
+        slip.printed.insert(
+            "amount".into(),
+            Candidate::printed("blank", "", "Betrag:", 1),
+        );
+        let mut analysis = Analysis {
+            classification: "attached_slip".into(),
+            pages: 3,
+            partial: false,
+            model: MODEL.into(),
+            instructions: vec![slip],
+            warnings: vec![],
+        };
+        scan_codes(
+            &mut analysis,
+            Duration::from_millis(10),
+            |page| async move {
+                match page {
+                    1 => {
+                        let mut code = Instruction::new(1, "QR".into());
+                        code.qr
+                            .insert("amount".into(), Candidate::decoded("amount", "15.00", 1));
+                        Ok(vec![code])
+                    }
+                    2 => std::future::pending().await,
+                    _ => panic!("scan continued after the deadline"),
+                }
+            },
+        )
+        .await;
+        assert!(analysis.partial);
+        assert!(analysis.warnings[0].contains("pages 2–3"));
+        assert_eq!(analysis.instructions[0].printed["amount"].state, "blank");
+        assert_eq!(
+            analysis.instructions[0].qr["amount"].value.as_deref(),
+            Some("15.00")
+        );
+    }
+
     #[test]
     fn multiple_forms_or_codes_are_never_combined() {
         let mut a = Analysis {

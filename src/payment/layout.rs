@@ -152,91 +152,62 @@ pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysi
             let mut instruction =
                 Instruction::new(page.number, page.lines[start].text.trim().into());
             instruction.evidence.region = page.lines[start].region;
-            let mut line_index = start + 1;
-            while line_index < end {
-                let line = &page.lines[line_index];
+            let lines = &page.lines[start + 1..end];
+            for (line_index, line) in lines.iter().enumerate() {
                 let (label, value) = line
                     .text
                     .split_once(':')
                     .map(|(l, v)| (l, v.trim()))
                     .unwrap_or((line.text.trim(), ""));
                 let Some(name) = field(label) else {
-                    line_index += 1;
                     continue;
                 };
-                let mut quote = line.text.clone();
-                let mut raw = value.to_string();
-                let mut region = line.region;
-                let mut unresolved_value = false;
-                // A separate value line is accepted only with nearby vertical geometry.
-                if raw.is_empty() && line_index + 1 < end {
-                    let next = &page.lines[line_index + 1];
-                    let nearby = match (line.region, next.region) {
-                        (Some(a), Some(b)) => {
-                            b[1] >= a[1]
-                                && b[1] - a[3] < 0.04
-                                && b[1] - a[3] >= -0.01
-                                && (b[0] - a[0]).abs() < 0.03
-                        }
-                        _ => false,
-                    };
-                    let possible_value = !next.text.contains(':')
-                        && field(&next.text).is_none()
-                        && !invoice(&next.text)
-                        && ![
-                            "unterschrift",
-                            "signature",
-                            "bic",
-                            "kontoinhaber",
-                            "auftraggeber",
-                        ]
-                        .iter()
-                        .any(|label| label_key(&next.text).starts_with(label))
-                        && !next.text.trim().is_empty();
-                    unresolved_value = possible_value && !nearby;
-                    if nearby && possible_value {
-                        raw = next.text.trim().into();
-                        quote.push('\n');
-                        quote.push_str(&next.text);
-                        if let (Some(a), Some(b)) = (region, next.region) {
-                            region = Some([
-                                a[0].min(b[0]),
-                                a[1].min(b[1]),
-                                a[2].max(b[2]),
-                                a[3].max(b[3]),
-                            ]);
-                        }
-                        line_index += 1;
-                    }
+                // Line proximity cannot distinguish a value box from adjacent form text.
+                // Structured table rows arrive as a single label/value line.
+                let unresolved_value = value.is_empty()
+                    && lines.get(line_index + 1).is_some_and(|next| {
+                        let label = next.text.split(':').next().unwrap_or("").trim();
+                        !next.text.trim().is_empty()
+                            && field(label).is_none()
+                            && ![
+                                "unterschrift",
+                                "signature",
+                                "bic",
+                                "kontoinhaber",
+                                "auftraggeber",
+                            ]
+                            .iter()
+                            .any(|prefix| label_key(label).starts_with(prefix))
+                    });
+                let quote = &line.text;
+                let region = line.region;
+                if unresolved_value {
+                    let mut field = Candidate::printed("unreadable", "", quote, page.number);
+                    field.evidence.region = region;
+                    insert(&mut instruction, name, field);
+                    continue;
                 }
                 if name == "amount" {
-                    let (amount, currency) = amount_currency(&raw);
+                    let (amount, currency) = amount_currency(value);
                     insert(
                         &mut instruction,
                         name,
-                        candidate(name, amount, &quote, page.number, region),
+                        candidate(name, amount, quote, page.number, region),
                     );
                     if let Some(currency) = currency {
                         insert(
                             &mut instruction,
                             "currency",
-                            candidate("currency", currency, &quote, page.number, region),
+                            candidate("currency", currency, quote, page.number, region),
                         );
                     }
                 } else {
                     insert(
                         &mut instruction,
                         name,
-                        candidate(name, &raw, &quote, page.number, region),
+                        candidate(name, value, quote, page.number, region),
                     );
                 }
-                if unresolved_value {
-                    if let Some(c) = instruction.printed.get_mut(name) {
-                        c.state = "unreadable".into();
-                        c.value = None;
-                    }
-                }
-                line_index += 1;
             }
             for name in FIELDS {
                 instruction

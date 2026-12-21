@@ -900,13 +900,15 @@ function paymentPanel(d) {
         state === "value" && candidate.value ? h("button", { class: "btn sm", "aria-label": `Use ${source} ${PAYMENT_FIELDS[fieldName]}`, onclick: () => adopt(fieldName, candidate, instruction, source) }, `Use ${source}`) : null);
     };
     for (const instruction of data.analysis?.instructions || []) {
+      const samePage = Object.keys(instruction.printed).length && Object.keys(instruction.qr).length;
       const rows = Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => {
         const comparison = data.comparisons?.[instruction.id]?.[fieldName] || "unavailable";
-        const status = { agreement: "Matches", conflict: "Conflict — choose a value", printed_only: "Printed evidence only", qr_only: "QR evidence only", unavailable: "No comparable values" }[comparison];
+        const status = { agreement: "Same value", conflict: "Different values", printed_only: "Printed evidence only", qr_only: "QR evidence only", unavailable: "No comparable values" }[comparison];
         return h("tr", { class: comparison === "conflict" ? "payment-conflict" : "" }, h("th", { scope: "row" }, label, h("div", { class: "small" }, status)),
           evidenceCell(fieldName, instruction.printed[fieldName], "printed", instruction), evidenceCell(fieldName, instruction.qr[fieldName], "QR", instruction));
       });
       nodes.push(h("div", { class: "row" }, h("b", {}, `Source page ${instruction.evidence.page}`), h("button", { class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
+        samePage ? h("p", { class: "notice small" }, "Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.") : null,
         h("div", { class: "payment-table-scroll", tabindex: 0, "aria-label": "Printed and QR payment comparison" }, h("table", { class: "payment-table" }, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Field"), h("th", { scope: "col" }, "Printed"), h("th", { scope: "col" }, "Decoded QR"))), h("tbody", {}, rows))));
       for (const warning of instruction.warnings || []) nodes.push(h("p", { class: "notice small" }, warning));
     }

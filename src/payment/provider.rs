@@ -92,6 +92,34 @@ fn text_key(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn heading_text(line: &str) -> &str {
+    line.trim_matches(|c: char| c.is_whitespace() || "#*_".contains(c))
+}
+
+fn slip_section(markdown: &str, label: &str, other_labels: &[&str]) -> Option<String> {
+    let label = text_key(heading_text(label));
+    let mut lines = markdown.lines();
+    lines.find(|line| text_key(heading_text(line)) == label)?;
+    let mut body = Vec::new();
+    let mut section_ended = false;
+    for line in lines {
+        let heading = heading_text(line);
+        if text_key(heading) == label {
+            return None;
+        }
+        section_ended |= line.trim_start().starts_with('#')
+            || layout::form(heading)
+            || layout::invoice(heading)
+            || other_labels
+                .iter()
+                .any(|label| heading == heading_text(label));
+        if !section_ended {
+            body.push(line);
+        }
+    }
+    Some(text_key(&body.join("\n")))
+}
+
 pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis> {
     let annotation: Value = serde_json::from_str(
         response["document_annotation"]
@@ -154,7 +182,8 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
             analysis.classification = "uncertain".into();
             continue;
         };
-        let text = text_key(page["markdown"].as_str().unwrap_or(""));
+        let markdown = page["markdown"].as_str().unwrap_or("");
+        let text = text_key(markdown);
         let label = instruction["label"].as_str().unwrap_or("");
         let form_label = label.to_lowercase();
         let is_form = [
@@ -176,6 +205,18 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
         let mut result = Instruction::new(page_number, label.into());
         result.id = format!("printed-{page_number}-{index}");
         result.evidence.region = region_for(page, label);
+        let other_labels: Vec<_> = instructions
+            .iter()
+            .enumerate()
+            .filter(|(other, form)| *other != index && form["page"] == instruction["page"])
+            .filter_map(|(_, form)| form["label"].as_str())
+            .collect();
+        let section = slip_section(markdown, label, &other_labels);
+        if section.is_none() {
+            result.warnings.push(
+                "Printed form heading could not be located uniquely; check original page".into(),
+            );
+        }
         for field in FIELDS {
             let input = &instruction["fields"][field];
             let state = input["state"].as_str().unwrap_or("absent");
@@ -216,11 +257,13 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
                     .any(|label| quote_lower.contains(label));
             let supported = is_payment_amount
                 && !quote.trim().is_empty()
-                && text.contains(&text_key(quote))
-                && (state != "value"
-                    || !raw.trim().is_empty()
-                        && exact_value_in_quote(quote, raw, *field == "amount")
-                        && exact_value_in_quote(&text, raw, *field == "amount"));
+                && section.as_ref().is_some_and(|text| {
+                    text.contains(&text_key(quote))
+                        && (state != "value"
+                            || !raw.trim().is_empty()
+                                && exact_value_in_quote(quote, raw, *field == "amount")
+                                && exact_value_in_quote(text, raw, *field == "amount"))
+                });
             if ["value", "blank"].contains(&state) && !supported {
                 candidate.state = "unsupported".into();
             }

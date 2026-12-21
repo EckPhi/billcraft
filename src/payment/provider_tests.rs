@@ -194,6 +194,33 @@ fn layout_abstains_when_multiple_forms_or_separate_values_have_no_geometry() -> 
 }
 
 #[test]
+fn layout_does_not_use_nearby_form_instructions_as_values() -> anyhow::Result<()> {
+    let lines = [
+        ("Zahlungsanweisung", [0.1, 0.1, 0.4, 0.14]),
+        ("Zahlungsreferenz:", [0.1, 0.2, 0.4, 0.24]),
+        ("Bitte dieses Feld freilassen", [0.1, 0.25, 0.5, 0.29]),
+        ("Betrag: 12,30 EUR", [0.1, 0.31, 0.5, 0.35]),
+    ]
+    .map(|(text, region)| layout::Line {
+        text: text.into(),
+        region: Some(region),
+    });
+    let result = layout::analyze(
+        vec![layout::Page {
+            number: 1,
+            lines: lines.into(),
+        }],
+        1,
+        "fixture".into(),
+    )?;
+    let printed = &result.instructions[0].printed;
+    assert_eq!(printed["reference"].state, "unreadable");
+    assert!(printed["reference"].value.is_none());
+    assert_eq!(printed["amount"].value.as_deref(), Some("12.30"));
+    Ok(())
+}
+
+#[test]
 fn real_google_version_ids_allow_periods_but_not_paths() -> anyhow::Result<()> {
     let mut settings: Settings = serde_json::from_value(
         json!({"provider":"google","enabled":true,"region":"eu","key_env":"BC_GOOGLE_TEST","google_project":"project-123","google_processor":"abc","google_version":"pretrained-ocr-v2.1-2024-08-07"}),

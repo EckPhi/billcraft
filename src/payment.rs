@@ -22,7 +22,7 @@ pub const FIELDS: &[&str] = &[
     "remittance",
 ];
 pub const MODEL: &str = "mistral-ocr-4-1";
-pub const VERSION: &str = "payment-v1";
+pub const VERSION: &str = "payment-v2";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

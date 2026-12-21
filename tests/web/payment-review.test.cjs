@@ -19,7 +19,8 @@ const data=()=>({status:'completed',enabled:true,key_configured:true,review:{rev
 
 test('loads evidence and conflicts without changing invoice or export state',async()=>{
   const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
-  assert.ok(app.nodes.some(n=>n.children.includes('Conflict — choose a value')));
+  assert.ok(app.nodes.some(n=>n.children.includes('Different values')));
+  assert.ok(app.nodes.some(n=>n.children.includes('Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.')));
   assert.ok(app.nodes.some(n=>n.children.includes('Blank')));
   assert.deepEqual(app.calls.map(c=>c.method),['GET']);
 });

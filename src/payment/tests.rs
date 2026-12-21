@@ -417,3 +417,37 @@ fn partial_amount_tokens_are_not_supported_payment_values() -> anyhow::Result<()
     }
     Ok(())
 }
+
+#[test]
+fn mistral_requires_quotes_inside_the_specific_slip() -> anyhow::Result<()> {
+    let mut response: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/payment-slips/standalone.json"
+    ))?;
+    let mut annotation: Value =
+        serde_json::from_str(response["document_annotation"].as_str().unwrap())?;
+    annotation["classification"] = json!("attached_slip");
+    annotation["instructions"][0]["fields"]["amount"] =
+        json!({"state":"value","raw":"999,00","quote":"Betrag: 999,00 EUR"});
+    response["document_annotation"] = json!(annotation.to_string());
+    for markdown in [
+        "Rechnung\nBetrag: 999,00 EUR\n# Zahlungsanweisung\nBetrag:",
+        "# Zahlungsanweisung\nBetrag:\nRechnung\nBetrag: 999,00 EUR",
+        "# Zahlungsanweisung\nBetrag:\n# Zahlschein\nBetrag: 999,00 EUR",
+        "# Zahlungsanweisung\nBetrag:\n# Zahlungsanweisung\nBetrag: 999,00 EUR",
+    ] {
+        response["pages"][0]["markdown"] = json!(markdown);
+        let analysis = provider::parse_response(&response, 1)?;
+        assert_eq!(
+            analysis.instructions[0].printed["amount"].state,
+            "unsupported"
+        );
+    }
+    annotation["instructions"][0]["fields"]["amount"] =
+        json!({"state":"blank","raw":"","quote":"Betrag:"});
+    response["document_annotation"] = json!(annotation.to_string());
+    response["pages"][0]["markdown"] =
+        json!("Rechnung\nBetrag: 999,00 EUR\n# Zahlungsanweisung\nBetrag:");
+    let analysis = provider::parse_response(&response, 1)?;
+    assert_eq!(analysis.instructions[0].printed["amount"].state, "blank");
+    Ok(())
+}
