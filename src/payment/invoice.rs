@@ -444,11 +444,25 @@ pub fn payment_from_layout(pages: &[layout::Page]) -> Vec<super::Instruction> {
         if instruction.printed.is_empty() {
             continue;
         }
-        if instruction
+        let invoice_text = page
+            .lines
+            .iter()
+            .take_while(|line| !layout::form(&line.text))
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !payment_block_supports(
+            &invoice_text,
+            instruction
+                .printed
+                .values()
+                .map(|candidate| candidate.evidence.quote.as_str()),
+        ) || instruction
             .printed
             .get("iban")
             .is_some_and(|candidate| candidate.state == "unsupported")
         {
+            instruction.warnings.push("Printed payment fields could not be tied to one account block; verify the original page.".into());
             for field in instruction.printed.values_mut() {
                 field.state = "unsupported".into();
                 field.value = None;
@@ -653,6 +667,31 @@ mod tests {
         assert_eq!(payment[0].printed["bic"].value.as_deref(), Some("BKAUATWW"));
         assert!(!payment[0].printed.contains_key("amount"));
         assert!(payment[0].warnings[0].contains("direct debit"));
+    }
+
+    #[test]
+    fn local_layout_does_not_combine_bank_fields_across_labeled_blocks() {
+        let pages = [layout::Page {
+            number: 1,
+            lines: [
+                "Invoice number: A",
+                "Bank name: A",
+                "IBAN: AT61 1904 3002 3457 3201",
+                "Alternative bank name: B",
+                "Payment reference: B-REF",
+            ]
+            .into_iter()
+            .map(|text| layout::Line {
+                text: text.into(),
+                region: None,
+            })
+            .collect(),
+        }];
+        let analysis = payment_from_layout(&pages);
+        assert!(analysis[0]
+            .printed
+            .values()
+            .all(|candidate| candidate.state == "unsupported"));
     }
 
     #[test]
