@@ -903,10 +903,13 @@ function paymentPanel(d) {
     const qrLabels = { epc: "EPC payment QR", swiss: "Swiss QR-bill", unrelated: "Unrelated QR code", unsupported: "Unsupported payment QR code", invalid: "Invalid payment QR code", unreadable: "Unreadable QR code", notification: "Swiss QR-bill notification only" };
     for (const instruction of data.analysis?.instructions || []) {
       const code = instruction.qr_code;
-      if (code && !Object.keys(instruction.qr).length) {
+      if (code) {
+        const payload = code.payload_base64;
+        const page = code.evidence.page;
         nodes.push(h("div", { class: "row" }, h("span", {}, qrLabels[code.status]),
-          h("button", { class: "btn sm", onclick: () => paymentSource(d, code.evidence, sourceOrg) }, `Page ${code.evidence.page}`)));
-        continue;
+          h("button", { class: "btn sm", onclick: () => paymentSource(d, code.evidence, sourceOrg, payload) },
+            payload == null ? `Page ${page}` : `Inspect QR · page ${page}`)));
+        if (!Object.keys(instruction.qr).length) continue;
       }
       const samePage = Object.keys(instruction.printed).length && Object.keys(instruction.qr).length;
       const rows = Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => {
@@ -916,7 +919,6 @@ function paymentPanel(d) {
           evidenceCell(fieldName, instruction.printed[fieldName], "printed", instruction), evidenceCell(fieldName, instruction.qr[fieldName], "QR", instruction));
       });
       nodes.push(h("div", { class: "row" }, h("b", {}, `Source page ${instruction.evidence.page}`), h("button", { class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
-        code ? h("p", {}, qrLabels[code.status]) : null,
         samePage ? h("p", { class: "notice small" }, "Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.") : null,
         h("div", { class: "payment-table-scroll", tabindex: 0, "aria-label": "Printed and QR payment comparison" }, h("table", { class: "payment-table" }, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Field"), h("th", { scope: "col" }, "Printed"), h("th", { scope: "col" }, "Decoded QR"))), h("tbody", {}, rows))));
       for (const warning of instruction.warnings || []) nodes.push(h("p", { class: "notice small" }, warning));
@@ -957,7 +959,34 @@ function paymentPanel(d) {
   }).catch((error) => { section.textContent = `Payment details unavailable: ${error.message}`; });
   return section;
 }
-function paymentSource(d, evidence, org = currentOrg) {
+function paymentQrText(payloadBase64) {
+  try {
+    const bytes = atob(payloadBase64);
+    const [header, , charset] = bytes.split(/\r?\n/, 3);
+    // Match the EPC decoder's charset numbers. atob already maps each byte to
+    // its ISO-8859-1 code point, whereas TextDecoder maps that label to Windows-1252.
+    const epcEncodings = ["iso-8859-2", "iso-8859-4", "iso-8859-5", "iso-8859-7", "iso-8859-10", "iso-8859-15"];
+    const encoding = header === "BCD" && /^[3-8]$/.test(charset) ? epcEncodings[Number(charset) - 3] : "utf-8";
+    const text = header === "BCD" && charset === "2" ? bytes :
+      new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
+    return /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/.test(text) ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+function paymentQrPayload(payloadBase64) {
+  const text = paymentQrText(payloadBase64);
+  return h("section", { class: "payment-qr-payload" },
+    h("h4", {}, "Decoded QR payload"),
+    text === null ? h("p", { class: "muted small" }, "Text preview unavailable. The original bytes are available in Base64.") :
+      text === "" ? h("p", { class: "muted small" }, "The decoded payload is empty.") :
+        h("pre", { class: "payment-qr-text" }, text),
+    h("h4", {}, "Original bytes (Base64)"),
+    h("pre", { class: "payment-qr-base64" }, payloadBase64));
+}
+
+function paymentSource(d, evidence, org = currentOrg, payloadBase64 = null) {
   const region = evidence.region;
   const overlay = region ? h("div", { class: "payment-region", style: `left:${region[0] * 100}%;top:${region[1] * 100}%;width:${(region[2] - region[0]) * 100}%;height:${(region[3] - region[1]) * 100}%` }) : null;
   const image = h("img", { alt: `Original source page ${evidence.page}`, onerror: () => { fallback.textContent = "Page image unavailable. Open the original PDF below."; } });
@@ -969,7 +998,9 @@ function paymentSource(d, evidence, org = currentOrg) {
     image.src = url;
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }).catch(() => { fallback.textContent = "Page image unavailable. Open the original PDF below."; });
-  modal(`Payment source · page ${evidence.page}`, [fallback, h("div", { class: "payment-source" }, image, overlay),
+  modal(`Payment source · page ${evidence.page}`, [
+    payloadBase64 == null ? null : paymentQrPayload(payloadBase64),
+    fallback, h("div", { class: "payment-source" }, image, overlay),
     h("a", { href: `/api/documents/${d.id}/pdf#page=${evidence.page}`, target: "_blank", rel: "noopener" }, "Open original PDF")], []);
 }
 

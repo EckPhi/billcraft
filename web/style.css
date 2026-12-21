@@ -344,6 +344,15 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .payment-table .small { font-weight: 400; }
 .payment-conflict { background: color-mix(in srgb, #d39418 12%, transparent); }
 .payment-quote { max-width: 28ch; margin-top: 5px; }
+.payment-qr-payload h4 { margin: 0 0 6px; }
+.payment-qr-payload pre {
+  margin: 0 0 12px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .payment-source { position: relative; width: 100%; }
 .payment-source img { display: block; width: 100%; height: auto; }
 .payment-region { position: absolute; border: 2px solid #d39418; background: #e6ad2222; pointer-events: none; }

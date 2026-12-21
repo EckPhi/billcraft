@@ -620,3 +620,113 @@ async fn cached_invalid_suggestions_and_legacy_review_survive_upgrade() -> anyho
     assert_eq!(review.sources["amount"], source);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires Chromium and Poppler; run explicitly in browser CI"]
+async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::time::Duration;
+
+    async fn wait_for(browser: &crate::cdp::Browser, expression: &str) -> anyhow::Result<()> {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if browser.eval(expression).await? == true {
+                    return Ok::<(), anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("Timed out waiting for: {expression}"))?
+    }
+
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(dir.path())?);
+    let (app, _rx) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/#/inbox", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    tokio::spawn(crate::payment::worker::worker(store.clone()));
+
+    let browser =
+        crate::cdp::Browser::launch(&dir.path().join("browser"), true, None, None).await?;
+    browser.navigate(&url).await?;
+    wait_for(
+        &browser,
+        "!!document.querySelector('main input[type=file]')",
+    )
+    .await?;
+    let document = browser.call("DOM.getDocument", json!({})).await?;
+    let input = browser
+        .call(
+            "DOM.querySelector",
+            json!({"nodeId": document["root"]["nodeId"], "selector": "main input[type=file]"}),
+        )
+        .await?;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/payment-slips/conflict.pdf");
+    browser
+        .call(
+            "DOM.setFileInputFiles",
+            json!({"nodeId": input["nodeId"], "files": [fixture]}),
+        )
+        .await?;
+
+    wait_for(
+        &browser,
+        "document.querySelector('.vendor-block')?.textContent.includes('Scanned invoice') === true",
+    )
+    .await?;
+    browser
+        .eval("document.querySelector('.vendor-block .row').click()")
+        .await?;
+    wait_for(&browser, "document.querySelector('.payment-review')?.textContent.includes('Printed OCR is off') === true").await?;
+    browser.eval("[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Analyze payment details').click()").await?;
+
+    let id = store.read(|s| s.documents[0].id.clone());
+    let payment = serde_json::to_string(&format!("/api/documents/{id}/payment"))?;
+    wait_for(
+        &browser,
+        &format!("api('GET', {payment}).then(data => data.analysis?.instructions.some(i => i.qr_code?.status === 'epc') === true)"),
+    )
+    .await?;
+    let evidence = browser
+        .eval(&format!("api('GET', {payment}).then(data => data.analysis.instructions.find(i => i.qr_code?.status === 'epc').qr_code)"))
+        .await?;
+    assert_eq!(evidence["evidence"]["page"], 2);
+    let expected = "BCD\n002\n1\nSCT\n\nExample\nAT611904300234573201\nEUR15.00\n\n\nTEST-001";
+    let base64 = STANDARD.encode(expected);
+    assert_eq!(evidence["payload_base64"], base64);
+    browser.eval("[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Refresh evidence').click()").await?;
+    let inspect = "[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Inspect QR · page 2')";
+    wait_for(&browser, &format!("!!{inspect}")).await?;
+    browser.eval(&format!("{inspect}.focus()")).await?;
+    browser.press_key("Enter").await?;
+    wait_for(
+        &browser,
+        "document.querySelector('.payment-source img')?.naturalWidth > 0",
+    )
+    .await?;
+
+    let shown = browser
+        .eval(
+            r#"({
+        text: document.querySelector('.payment-qr-text').textContent,
+        base64: document.querySelector('.payment-qr-base64').textContent,
+        whitespace: getComputedStyle(document.querySelector('.payment-qr-text')).whiteSpace,
+        page: document.querySelector('.payment-source img').alt,
+        highlighted: document.querySelector('.payment-region')?.getBoundingClientRect().width > 0,
+        original: document.querySelector('.modal a').hash
+    })"#,
+        )
+        .await?;
+    assert_eq!(shown["text"], expected);
+    assert_eq!(shown["base64"], base64);
+    assert_eq!(shown["whitespace"], "pre-wrap");
+    assert_eq!(shown["page"], "Original source page 2");
+    assert_eq!(shown["highlighted"], true);
+    assert_eq!(shown["original"], "#page=2");
+    browser.close().await;
+    Ok(())
+}
