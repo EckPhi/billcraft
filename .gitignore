@@ -33,3 +33,4 @@ cobertura.xml
 
 # Local development notes
 docs/superpowers/
+/tests/invoices/
