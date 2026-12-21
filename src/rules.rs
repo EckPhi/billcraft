@@ -752,9 +752,8 @@ mod tests {
                 id: id.clone(),
                 org_id: org.into(),
                 name: id.clone(),
-                domains: vec![],
                 acceptance: Acceptance::AutoAccepted,
-                created_at: Utc::now(),
+                ..Vendor::new(org, id)
             });
         }
         Setup {

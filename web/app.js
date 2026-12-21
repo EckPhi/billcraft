@@ -104,7 +104,8 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false } = {
     back.addEventListener("close", () => back.remove());
     back.addEventListener("keydown", (event) => {
       if (event.key !== "Tab") return;
-      const controls = back.querySelectorAll("a[href], button:not([disabled])");
+      const controls = [...back.querySelectorAll("a[href], button, input, select, textarea, summary")]
+        .filter((control) => !control.disabled && control.getClientRects().length);
       const first = controls[0], last = controls[controls.length - 1];
       if (event.shiftKey ? event.target === first || event.target === heading : event.target === last) {
         event.preventDefault();
@@ -197,7 +198,7 @@ function integrationAvatar(integration, cls) {
 }
 function vendorWebsite(vendor) {
   const domain = vendor?.domains?.[0]?.trim();
-  return domain ? `https://${domain}` : undefined;
+  return vendor?.website || (domain ? `https://${domain}` : undefined);
 }
 function invoiceAvatar(doc) {
   const plugin = S.plugins.find((p) => p.id === doc.provider);
@@ -254,7 +255,7 @@ function iconUrl(choice) {
 const parts = () => location.hash.replace(/^#\/?/, "").split("?")[0].split("/");
 function usesFullDocumentList() {
   const [page, section] = parts();
-  return page === "inbox" || page === "deleted" || (page === "settings" && ["vendors", "export"].includes(section));
+  return ["inbox", "vendors", "deleted"].includes(page) || (page === "settings" && ["vendors", "export"].includes(section));
 }
 window.addEventListener("hashchange", async () => {
   try {
@@ -387,6 +388,7 @@ function render() {
   let view;
   try {
     if (a === "orgs") view = orgsPage();
+    else if (a === "vendors" || (a === "settings" && b === "vendors")) view = mainShell(vendorsPage());
     else if (a === "settings") view = settingsShell(b || "general", c);
     else if (a === "inbox") view = mainShell(inboxPage());
     else if (a === "collect") view = mainShell(collectPage());
@@ -465,6 +467,7 @@ function mainSidebar() {
     h("nav", { class: "side-nav" },
       sideNavLink("#/invoices", icon("stack"), "All Invoices", (!a || a === "invoices") && !S.ui.integration && !S.ui.vendor),
       sideNavLink("#/inbox", icon("inbox"), "Inbox", a === "inbox", c.inbox ? h("span", { class: "badge amber" }, c.inbox) : null),
+      sideNavLink("#/vendors", icon("users"), "Vendors", a === "vendors" || (a === "settings" && parts()[1] === "vendors")),
       sideNavLink("#/collect", icon("radar"), "Collect", a === "collect", S.state?.running ? h("span", { class: "badge green" }, "Running") : null),
       missingGroupLinks(a),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
@@ -765,10 +768,13 @@ function docPane(d, extra, review) {
   const invoiceLabels = { vendor: "Vendor", invoice_id: "Invoice ID", date: "Date", amount: "Invoice total", currency: "Currency" };
   const vendorLabels = { vendor_address: "Address", vendor_vat_id: "VAT ID", vendor_tax_id: "Tax ID", vendor_email: "Email", vendor_phone: "Phone", vendor_website: "Website" };
   const labels = { ...invoiceLabels, ...vendorLabels };
+  const draftKey = `${currentOrg}:${d.id}`;
+  const retained = review && S.ui.inboxInvoiceDraft?.key === draftKey ? S.ui.inboxInvoiceDraft : null;
   const savedVendorDetails = d.metadata?.invoice_vendor_details || {};
   for (const name of Object.keys(vendorLabels)) f[name] = inp(savedVendorDetails[name] || "");
   const reviewed = new Set(d.metadata?.invoice_ocr_reviewed || []);
-  const edited = new Set();
+  const edited = new Set(retained?.edited);
+  for (const [name, value] of Object.entries(retained?.values || {})) f[name].value = value;
   const sources = {};
   for (const name of Object.keys(labels)) {
     f[name].addEventListener("input", () => { edited.add(name); });
@@ -793,7 +799,10 @@ function docPane(d, extra, review) {
   let showedVendorSuggestions = false;
   let savedAmount = String(d.amount ?? "");
   let saving = false;
+  let paymentEvidence;
+  let suggestedVendor;
   const receiveInvoiceSuggestions = (data, org) => {
+    paymentEvidence = data;
     const layout = data.mistral_template ?? null;
     const layoutKey = JSON.stringify(layout);
     if (currentLayout !== layoutKey) {
@@ -812,6 +821,11 @@ function docPane(d, extra, review) {
     for (const [name, label] of Object.entries(labels)) {
       if (layout && !layout.includes(paths[name])) continue;
       let suggestion = data.invoice_suggestions?.[name];
+      if (review && name === "vendor") {
+        suggestedVendor = suggestion?.value;
+        picker.suggest(suggestedVendor);
+        continue;
+      }
       if (name === "amount") {
         suggestion = detailed.total ?? (detailed.outstanding_balance ? null : suggestion);
       }
@@ -837,6 +851,8 @@ function docPane(d, extra, review) {
     date: d.date, currency: d.currency, type: d.type || d.doc_type, note: d.note };
   const changed = (name) => edited.has(name)
     || String(f[name].value ?? "") !== String((name === "amount" ? savedAmount : saved[name]) ?? "");
+  const changedFields = () => Object.entries(f).filter(([name, input]) =>
+    (name !== "vendor" || !review) && changed(name));
   const draft = () => {
     const invoice_details = detailEditor.patch();
     if (changed("amount")) {
@@ -847,14 +863,26 @@ function docPane(d, extra, review) {
       invoice_vendor_details: Object.fromEntries(Object.keys(vendorLabels)
         .filter(changed).map((name) => [name, f[name].value])),
       invoice_details,
-      vendor: f.vendor.value, invoice_id: f.invoice_id.value,
+      vendor: review ? undefined : f.vendor.value, invoice_id: f.invoice_id.value,
       date: f.date.value || (edited.has("date") ? null : undefined),
       amount: changed("amount") && !f.amount.value.trim() ? null : undefined,
       currency: f.currency.value.toUpperCase(), type: f.type.value, note: f.note.value,
     };
   };
+  const picker = review && inboxVendorPicker(d, async (assignment) => {
+    await api("PATCH", `/api/documents/${d.id}/vendor", { previous_vendor_id: d.vendor_id ?? null, ...assignment });
+    S.ui.inboxInvoiceDraft = { key: draftKey, edited: [...edited],
+      values: Object.fromEntries(changedFields().map(([name, input]) => [name, input.value])) };
+    toast(assignment.action === "clear" ? "Vendor assignment cleared" : "Vendor assigned");
+    await reload("docs", "vendors");
+    render();
+  }, () => {
+    const details = Object.fromEntries(Object.entries(INVOICE_VENDOR_FIELDS).map(([fieldName, source]) => [fieldName, f[source].value]));
+    return { ...detectedBankDetails(paymentEvidence), ...details,
+      name: suggestedVendor || d.vendor || d.email?.from_name || "" };
+  });
   if (review) {
-    review.hasUnsavedChanges = () => saving || Object.keys(f).some(changed) || detailEditor.hasChanges();
+    review.hasUnsavedChanges = () => saving || changedFields().length > 0 || detailEditor.hasChanges();
   }
   const save = async () => {
     if (saving) return;
@@ -862,6 +890,7 @@ function docPane(d, extra, review) {
     const patch = draft();
     try {
       await api("PATCH", `/api/documents/${d.id}`, patch);
+      if (retained) delete S.ui.inboxInvoiceDraft;
       toast("Saved");
       await reload("docs", "vendors");
       if (pane.isConnected !== false && JSON.stringify(draft()) === JSON.stringify(patch)) render();
@@ -882,7 +911,7 @@ function docPane(d, extra, review) {
       pdfTextLine(d),
       paymentPanel(d, receiveInvoiceSuggestions),
       detailEditor.accounts,
-      h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
+      review ? picker.element : h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
       basicGrid,
       vendorDetails,
       detailEditor.form,
@@ -1741,7 +1770,7 @@ function inboxPage() {
     }
   } });
   main.append(scanInput);
-  main.append(pageHead("Inbox", "Vendors need to be reviewed before their invoices appear here.",
+  main.append(pageHead("Inbox", null,
     h("button", { class: "btn", onclick: () => scanInput.click() }, "Upload scan"),
     h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast("Connect an email integration first", true); return; } startRun("force", ids); } }, "Run email integrations")));
   const body = h("div", { class: "page-body" });
@@ -1753,22 +1782,22 @@ function inboxPage() {
     return main;
   }
   const groups = Object.create(null);
-  for (const d of pending) (groups[d.vendor_id || d.vendor] ||= []).push(d);
+  for (const d of pending) (groups[d.vendor_id || "unassigned"] ||= []).push(d);
   const split = h("div", { class: "split" }), left = h("div");
   const selectedReview = {};
   split.append(left); body.append(split);
   for (const [vid, docs] of Object.entries(groups)) {
     const vendor = S.vendors.find((v) => v.id === vid);
-    const name = vendor?.name || docs[0].vendor || "Unknown Vendor";
+    const name = vendor?.name || "Unassigned";
     const setMode = async (mode, msg) => { if (!vendor) return; await api("PATCH", `/api/vendors/${vendor.id}`, { acceptance: mode }); toast(msg); await reload("docs", "vendors", "state"); render(); };
     const block = h("div", { class: "vendor-block" },
-      h("div", { class: "head" }, avatar(name, "avatar", vendorWebsite(vendor)), h("div", {}, h("b", {}, name), h("div", { class: "small muted" }, (vendor?.domains || []).join(", ") || docs[0].email?.from_address || "")), h("span", { class: "spacer" }),
+      h("div", { class: "head" }, avatar(name, "avatar", vendorWebsite(vendor)), h("div", {}, h("b", {}, name), h("div", { class: "small muted" }, vendor ? [...(vendor.sender_addresses || []), ...(vendor.domains || [])].join(", ") : "")), h("span", { class: "spacer" }),
         vendor && docs.some((d) => d.provider === "email") ? h("button", { class: "btn sm", onclick: () => setMode("auto_accepted", `${name}: invoices are accepted automatically from now on`) }, "Enable Auto Accept") : null,
         vendor && docs.some((d) => d.provider === "email") ? h("button", { class: "btn sm danger", onclick: () => setMode("ignored", `${name} will be ignored`) }, "Always Ignore") : null));
     for (const d of docs) {
       const on = S.ui.inboxSelected === d.id;
       block.append(h("div", { class: "row", style: "padding:10px 14px;border-top:1px solid var(--border);cursor:pointer" + (on ? ";background:var(--green-soft)" : ""), onclick: () => { S.ui.inboxSelected = d.id; render(); } },
-        h("div", {}, h("div", {}, d.email?.subject || (d.provider === "scan" ? "Scanned invoice" : "No subject")), h("div", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id)), h("span", { class: "spacer" }),
+        h("div", {}, h("div", {}, d.email?.subject || (d.provider === "scan" ? "Scanned invoice" : "No subject")), h("div", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id, !vendor && d.email?.from_address ? ` · ${d.email.from_address}` : "")), h("span", { class: "spacer" }),
         h("button", { class: "btn sm", onclick: async (e) => { e.stopPropagation(); await api("POST", "/api/documents/status", { ids: [d.id], status: "ignored" }); await reload("docs", "state"); render(); } }, "Ignore"),
         h("button", { class: "btn sm primary", onclick: async (e) => { e.stopPropagation(); await acceptInboxInvoice(d, on ? selectedReview : null); } }, "Accept")));
     }
@@ -1988,11 +2017,11 @@ function settingsShell(page, arg) {
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
       h("div", { class: "side-head" }, "General"),
-      link("general", "sliders", "Settings"), link("plugins", "box", "Plugins"), link("vendors", "users", "Vendors"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
+      link("general", "sliders", "Settings"), link("plugins", "box", "Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i)))),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: pluginsSettings, vendors: vendorsSettings, tags: tagsSettings, export: exportSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  const pages = { general: generalSettings, plugins: pluginsSettings, tags: tagsSettings, export: exportSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
   return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, "Settings")), (pages[page] || generalSettings)()));
 }
 
@@ -2508,7 +2537,166 @@ function editPlugin(def, plugin) {
 }
 
 // ---------- vendors ----------
-function vendorsSettings() {
+const INVOICE_VENDOR_FIELDS = {
+  contact_email: "vendor_email", website: "vendor_website", postal_address: "vendor_address",
+  tax_id: "vendor_tax_id", vat_id: "vendor_vat_id",
+};
+
+function detectedBankDetails(data) {
+  const values = {};
+  for (const fieldName of ["iban", "bic"]) {
+    if (Object.hasOwn(data?.review?.fields || {}, fieldName)) {
+      values[fieldName] = data.review.fields[fieldName] ?? "";
+      continue;
+    }
+    const candidates = new Set((data?.analysis?.instructions || [])
+      .filter((instruction) => instruction.invoice_text)
+      .map((instruction) => instruction.printed?.[fieldName])
+      .filter((candidate) => candidate?.state === "value")
+      .map((candidate) => candidate.value));
+    if (candidates.size === 1) values[fieldName] = [...candidates][0];
+  }
+  return values;
+}
+
+function inboxVendorPicker(doc, assign, detected) {
+  const vendors = [...S.vendors].sort((a, b) => a.name.localeCompare(b.name));
+  const current = vendors.find((vendor) => vendor.id === doc.vendor_id);
+  const title = h("summary", {}, current?.name || "Choose vendor");
+  const suggestion = h("div", { class: "small muted", role: "status" });
+  const results = h("div", { class: "vendor-options" });
+  const search = inp("", { type: "search", placeholder: "Search vendors", "aria-label": "Search vendors", oninput: () => draw() });
+  let suggested;
+  const choose = async (event, assignment) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await assign(assignment); } catch (error) { fail(error); }
+    finally { button.disabled = false; }
+  };
+  const dropdown = h("details", { class: "vendor-picker" }, title,
+    h("div", { class: "vendor-dropdown" }, search, results,
+      h("button", { class: "btn sm", onclick: () => {
+        dropdown.open = false;
+        vendorForm({ detected: detected(), sender: doc.email?.from_address, assign });
+      } }, "Create new vendor…"),
+      current || doc.vendor_id ? h("button", { class: "btn sm ghost", onclick: (event) => choose(event, { action: "clear" }) }, "Clear assignment") : null));
+  const draw = () => {
+    const query = search.value.trim().toLowerCase();
+    const matches = vendors.filter((vendor) => vendor.name.toLowerCase().includes(query));
+    results.replaceChildren(...matches.map((vendor) => {
+      const detail = vendor.contact_email || vendor.postal_address || vendor.sender_addresses?.[0] || vendor.domains?.[0];
+      return h("button", { type: "button", class: "vendor-option", disabled: vendor.id === doc.vendor_id,
+        onclick: (event) => choose(event, { action: "select", vendor_id: vendor.id }) },
+        h("span", {}, vendor.name, vendor.id === suggested?.id ? " · Suggested" : ""),
+        detail ? h("span", { class: "small muted" }, detail) : null);
+    }));
+    if (!matches.length) results.append(h("div", { class: "small muted" }, "No matching vendors"));
+  };
+  dropdown.addEventListener("toggle", () => { if (dropdown.open) search.focus(); });
+  dropdown.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && dropdown.open) {
+      dropdown.open = false;
+      title.focus();
+    }
+  });
+  const suggest = (name) => {
+    const detectedName = name || doc.vendor;
+    if (!current) {
+      const matches = detectedName ? vendors.filter((vendor) => vendor.name.toLowerCase() === detectedName.trim().toLowerCase()) : [];
+      suggested = matches.length === 1 ? matches[0] : null;
+      title.textContent = suggested ? `Confirm ${suggested.name}` : "Choose vendor";
+    }
+    suggestion.textContent = detectedName && detectedName !== current?.name ? `Detected vendor: ${detectedName}` : "";
+    draw();
+  };
+  suggest();
+  return { suggest, element: field("Vendor", h("div", {},
+    doc.metadata?.vendor_match_ambiguous ? h("p", { class: "notice small" }, "Multiple vendor rules matched this sender. Choose the correct vendor below.") : null,
+    dropdown, suggestion)) };
+}
+
+function vendorForm({ vendor, detected, sender, assign } = {}) {
+  const sourceOrg = currentOrg;
+  const data = vendor || detected || {};
+  const labels = {
+    name: "Vendor name", contact_email: "Contact email", website: "Website",
+    postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID", iban: "IBAN", bic: "BIC / SWIFT",
+    sender_addresses: "Exact sender addresses", domains: "Email domains",
+  };
+  const inputs = Object.fromEntries(Object.entries(labels).map(([key, label]) => {
+    const value = Array.isArray(data[key]) ? data[key].join("\n") : data[key] || "";
+    const attrs = { "aria-label": label };
+    return [key, ["postal_address", "sender_addresses", "domains"].includes(key)
+      ? h("textarea", { ...attrs, rows: 2, value })
+      : inp(value, { ...attrs, type: key === "contact_email" ? "email" : "text" })];
+  }));
+  const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
+  const inputField = (key, hint) => field(labels[key], inputs[key], hint);
+  const body = [
+    detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice, including any bank details, before creating the vendor.") : null,
+    inputField("name"), vendor ? null : vendorLookup(inputs),
+    h("div", { class: "grid2" }, inputField("contact_email"), inputField("website")),
+    inputField("postal_address"),
+    h("div", { class: "grid2" }, inputField("tax_id"), inputField("vat_id"), inputField("iban"), inputField("bic")),
+    inputField("sender_addresses", "Use one address per line. Exact addresses take priority over domain rules."),
+    sender ? h("button", { class: "btn sm", onclick: () => {
+      inputs.sender_addresses.value = [...new Set([...addresses(), sender])].join("\n");
+    } }, `Use sender address · ${sender}`) : null,
+    inputField("domains", "Use one domain per line. Shared domain matches go to Inbox review."),
+  ];
+  modal(vendor ? "Edit vendor" : "Add vendor", body, [{
+    label: assign ? "Create and assign" : "Save vendor", class: "primary", onclick: async () => {
+      if (currentOrg !== sourceOrg) throw new Error("The organization changed. Open the vendor form again.");
+      if (!inputs.contact_email.reportValidity()) throw new Error("Enter a valid contact email.");
+      const payload = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
+      payload.sender_addresses = addresses();
+      payload.domains = payload.domains.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
+      if (assign) {
+        await assign({ action: "create", vendor: payload });
+      } else {
+        await api(vendor ? "PATCH" : "POST", vendor ? `/api/vendors/${vendor.id}` : "/api/vendors", payload);
+        toast(vendor ? "Vendor updated" : "Vendor added");
+        await reload("docs", "vendors");
+        render();
+      }
+    },
+  }], false, undefined, { nativeDialog: true });
+}
+
+function vendorLookup(inputs) {
+  const number = inp("", { inputmode: "numeric", maxlength: 10, "aria-label": "GISA number" });
+  const holder = inp("", { "aria-label": "Registered name or holder surname" });
+  const status = h("div", { class: "small muted", role: "status" });
+  const results = h("div");
+  const lookup = h("button", { class: "btn sm", onclick: async () => {
+    lookup.disabled = true;
+    results.replaceChildren();
+    status.textContent = "Looking up GISA…";
+    try {
+      const record = await api("POST", "/api/vendors/lookup", { number: number.value, holder: holder.value || inputs.name.value });
+      status.textContent = record ? "" : "No active GISA record matched these details.";
+      if (record) {
+        results.append(h("p", { class: "small" }, record.source, ` · GISA ${record.number} · Retrieved ${fmtTime(record.retrieved_at)}`));
+        for (const [label, field, value] of [["Vendor name", "name", record.name], ["Trade location", "postal_address", record.trade_location]]) {
+          if (!value) continue;
+          results.append(h("div", { class: "row vendor-lookup-result" },
+            h("div", {}, h("b", {}, label), h("div", { class: "small" }, value)),
+            h("button", { class: "btn sm", onclick: () => { inputs[field].value = value; } }, `Copy ${label.toLowerCase()}`)));
+        }
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally { lookup.disabled = false; }
+  } }, "Look up");
+  const panel = h("details", { class: "vendor-lookup" }, h("summary", {}, "Look up Austrian company"),
+    h("p", { class: "small muted" }, "GISA searches by licence number and registered name."),
+    h("div", { class: "grid2" }, field("GISA number", number), field("Registered name or holder surname", holder)),
+    lookup, status, results);
+  panel.addEventListener("toggle", () => { if (panel.open && !holder.value) holder.value = inputs.name.value; });
+  return panel;
+}
+
+function vendorsPage() {
   const search = inp("", { placeholder: "Search vendors", style: "width:300px" });
   const table = h("div");
   const draw = () => {
@@ -2528,7 +2716,7 @@ function vendorsSettings() {
     ]);
     for (const vendor of vs) {
       const docs = docsByVendor.get(vendor.id) || [];
-      const email = docs.some((doc) => doc.provider === "email");
+      const email = docs.some((doc) => doc.provider === "email") || vendor.domains?.length || vendor.sender_addresses?.length;
       const integration = docs.some((doc) => doc.provider !== "email" && doc.integration_id);
       const channels = [];
       if (email) channels.push("Email");
@@ -2542,24 +2730,22 @@ function vendorsSettings() {
       if (!list.length) continue;
       tb.append(h("tr", {}, h("td", { colspan: 5, class: "small muted", style: "text-transform:uppercase;letter-spacing:.04em;font-weight:600" }, title)));
       for (const { vendor: v, count, channels } of list) {
-        const canSetEmailAcceptance = channels.includes("Email") || (v.domains || []).length > 0;
-        const acc = canSetEmailAcceptance ? sel(v.acceptance, [["manual_review", "Manual review"], ["auto_accepted", "Auto accepted"], ["ignored", "Ignored"]], { onchange: async (e) => { await api("PATCH", `/api/vendors/${v.id}`, { acceptance: e.target.value }); toast("Vendor updated"); await reload("vendors", "docs", "state"); } }) : h("span", { class: "muted" }, "—");
-        tb.append(h("tr", {}, h("td", {}, h("div", { class: "row" }, avatar(v.name, undefined, vendorWebsite(v)), h("div", {}, h("b", {}, v.name), (v.domains || []).length ? h("div", { class: "small muted" }, v.domains.join(", ")) : null))),
+        const acc = channels.includes("Email") ? sel(v.acceptance, [["manual_review", "Manual review"], ["auto_accepted", "Auto accepted"], ["ignored", "Ignored"]], { onchange: async (e) => { await api("PATCH", `/api/vendors/${v.id}`, { acceptance: e.target.value }); toast("Vendor updated"); await reload("vendors", "docs", "state"); } }) : h("span", { class: "muted" }, "—");
+        tb.append(h("tr", {}, h("td", {}, h("div", { class: "row" }, avatar(v.name, undefined, vendorWebsite(v)), h("div", {}, h("b", {}, v.name), h("div", { class: "small muted" }, [...(v.sender_addresses || []), ...(v.domains || [])].join(", "))))),
           h("td", {}, channels.length ? h("div", { class: "row" }, channels.map((channel) => h("span", { class: "pill" }, channel))) : h("span", { class: "muted" }, "—")), h("td", {}, acc), h("td", { class: "num" }, count),
           h("td", {}, h("div", { class: "row", style: "justify-content:flex-end;flex-wrap:nowrap" },
             h("button", { class: "btn sm", onclick: () => goToInvoices({ vendor: v.id, integration: "" }) }, "Open ↗"),
-            h("button", { class: "btn sm ghost", onclick: () => {
-              const n = inp(v.name), d = inp((v.domains || []).join(", "));
-              modal("Edit vendor", [field("Name", n), field("Email domains", d, "Invoices from these domains belong to this vendor.")], [{ label: "Save", class: "primary", onclick: async () => { await api("PATCH", `/api/vendors/${v.id}`, { name: n.value, domains: d.value.split(",").map((s) => s.trim()).filter(Boolean) }); toast("Vendor updated"); await reload("vendors", "docs"); render(); } }]);
-            } }, "Edit"),
+            h("button", { class: "btn sm ghost", onclick: () => vendorForm({ vendor: v }) }, "Edit"),
             h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete vendor", `Delete ${v.name}? Its invoices stay.`, "Delete", async () => { const r = await api("DELETE", `/api/vendors/${v.id}`); toast(`${v.name} has been deleted${disabledRulesNote(r)}`); await reload("vendors", "docs", "rules"); render(); }) }, "Delete")))));
       }
     }
     tbl.append(tb);
-    table.replaceChildren(vs.length ? h("div", { class: "rows", style: "padding:0;overflow:auto" }, tbl) : h("div", { class: "card empty" }, h("h3", {}, "No vendors found"), h("div", {}, "Vendors are created as invoices come in.")));
+    table.replaceChildren(vs.length ? h("div", { class: "rows", style: "padding:0;overflow:auto" }, tbl) : h("div", { class: "card empty" }, h("h3", {}, q ? "No vendors found" : "No vendors yet")));
   };
   search.addEventListener("input", draw); draw();
-  return h("div", { class: "content" }, h("div", { class: "row", style: "margin-bottom:16px" }, h("div", {}, h("h2", { style: "margin:0" }, "Vendors"), h("div", { class: "muted" }, "Manage matching rules, acceptance modes, and integrations.")), h("span", { class: "spacer" }), search), table);
+  return h("main", { class: "main" },
+    pageHead("Vendors", null, h("button", { class: "btn primary", onclick: () => vendorForm() }, "Add vendor")),
+    h("div", { class: "page-body" }, h("div", { class: "row vendor-toolbar" }, search), table));
 }
 
 // ---------- export ----------

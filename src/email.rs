@@ -253,6 +253,72 @@ fn is_pdf_type(ct: &str) -> bool {
     )
 }
 
+pub(crate) fn sender_address(value: &str) -> Option<String> {
+    let address: lettre::Address = value.trim().parse().ok()?;
+    Some(address.to_string().to_ascii_lowercase())
+}
+
+fn unique_match(mut vendors: impl Iterator<Item = Vendor>) -> Result<Option<Vendor>, ()> {
+    let first = vendors.next();
+    if vendors.next().is_some() {
+        return Err(());
+    }
+    Ok(first)
+}
+
+pub(crate) fn assign_vendor(state: &State, doc: &mut Document) {
+    let Some(address) = doc
+        .email
+        .as_ref()
+        .and_then(|email| sender_address(&email.from_address))
+    else {
+        return;
+    };
+    let domain = address
+        .rsplit_once('@')
+        .map(|(_, domain)| domain)
+        .unwrap_or_default();
+    let vendors = state.vendors.iter().filter(|v| v.org_id == doc.org_id);
+    let exact = unique_match(
+        vendors
+            .clone()
+            .filter(|v| {
+                v.sender_addresses
+                    .iter()
+                    .any(|entry| entry.eq_ignore_ascii_case(&address))
+            })
+            .cloned(),
+    );
+    let resolved = match exact {
+        Ok(None) => unique_match(
+            vendors
+                .filter(|v| {
+                    v.domains
+                        .iter()
+                        .any(|entry| entry.eq_ignore_ascii_case(domain))
+                })
+                .cloned(),
+        ),
+        other => other,
+    };
+    match resolved {
+        Ok(Some(vendor)) => {
+            doc.vendor_id = Some(vendor.id);
+            doc.vendor = vendor.name;
+            doc.status = match vendor.acceptance {
+                Acceptance::ManualReview => DocStatus::Pending,
+                Acceptance::AutoAccepted => DocStatus::Accepted,
+                Acceptance::Ignored => DocStatus::Ignored,
+            };
+        }
+        Err(()) => {
+            doc.metadata
+                .insert("vendor_match_ambiguous".into(), true.into());
+        }
+        Ok(None) => {}
+    }
+}
+
 /// Turn every PDF attachment of a message into a document. Returns (found, new).
 fn save_message(
     app: &Arc<App>,
@@ -263,7 +329,15 @@ fn save_message(
     let Some(msg) = MessageParser::default().parse(raw) else {
         return (0, 0);
     };
-    let from = msg.from().and_then(|a| a.first());
+    let from = msg.from().and_then(|addresses| {
+        let mut senders = addresses.iter();
+        let first = senders.next();
+        if senders.next().is_some() {
+            None
+        } else {
+            first
+        }
+    });
     let from_name = from.and_then(|a| a.name()).unwrap_or("").to_string();
     let from_address = from.and_then(|a| a.address()).unwrap_or("").to_lowercase();
     let to = msg
@@ -283,12 +357,6 @@ fn save_message(
     if !skip_before.is_empty() && date < skip_before {
         return (0, 0);
     }
-    let domain = from_address.split('@').nth(1).map(|d| d.to_string());
-    let vendor_name = if from_name.trim().is_empty() {
-        domain.clone().unwrap_or_else(|| "Unknown Vendor".into())
-    } else {
-        from_name.trim().trim_matches('"').to_string()
-    };
     let (mut found, mut new) = (0, 0);
     for (n, part) in msg.attachments().enumerate() {
         let ct = part
@@ -304,14 +372,6 @@ fn save_message(
             continue;
         }
         found += 1;
-        let vendor = app
-            .store
-            .vendor_for(&integration.org_id, &vendor_name, domain.as_deref());
-        let status = match vendor.acceptance {
-            Acceptance::ManualReview => DocStatus::Pending,
-            Acceptance::AutoAccepted => DocStatus::Accepted,
-            Acceptance::Ignored => DocStatus::Ignored,
-        };
         let stem = name
             .trim_end_matches(".pdf")
             .trim_end_matches(".PDF")
@@ -326,15 +386,15 @@ fn save_message(
             org_id: integration.org_id.clone(),
             doc_type: "invoice".into(),
             date: date.clone(),
-            vendor: vendor.name.clone(),
-            vendor_id: Some(vendor.id.clone()),
+            vendor: String::new(),
+            vendor_id: None,
             invoice_id,
             amount: None,
             currency: None,
             note: String::new(),
             provider: "email".into(),
             integration_id: Some(integration.id.clone()),
-            status: status.clone(),
+            status: DocStatus::Pending,
             created_at: Utc::now(),
             deleted_at: None,
             exported_at: None,
@@ -357,14 +417,70 @@ fn save_message(
         };
         if let Some(saved) = app.store.add_document(doc, bytes) {
             new += 1;
+            let sender = if saved.vendor.is_empty() {
+                &from_address
+            } else {
+                &saved.vendor
+            };
             app.item_log(
                 &integration.id,
-                format!("New PDF from {} ({})", vendor.name, subject),
+                format!("New PDF from {sender} ({subject})"),
             );
-            if status == DocStatus::Accepted {
+            if saved.status == DocStatus::Accepted {
                 app.auto_export(saved.id);
             }
         }
     }
     (found, new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_sender_precedes_domain_and_ambiguity_stays_pending() {
+        let mut exact = Vendor::new("one", "Exact");
+        exact.sender_addresses = vec!["billing@example.com".into()];
+        exact.acceptance = Acceptance::AutoAccepted;
+        let mut domain = Vendor::new("one", "Domain");
+        domain.domains = vec!["example.com".into()];
+        domain.acceptance = Acceptance::Ignored;
+        let mut other = exact.clone();
+        other.org_id = "two".into();
+        let mut state = State {
+            vendors: vec![domain.clone(), other, exact.clone()],
+            ..State::default()
+        };
+        let collect = |state: &State, from: &str| {
+            let mut doc: Document = serde_json::from_value(json!({
+                "id": "invoice", "org_id": "one", "type": "invoice", "date": "2026-12-01",
+                "provider": "email", "status": "pending", "pdf_file": "", "created_at": "2026-12-01T00:00:00Z",
+                "email": {"from_name": "Exact", "from_address": from, "to": "", "subject": "", "message_id": ""}
+            })).unwrap();
+            assign_vendor(state, &mut doc);
+            doc
+        };
+        let invoice = collect(&state, " Billing@EXAMPLE.COM ");
+        assert_eq!(invoice.vendor_id, Some(exact.id.clone()));
+        assert_eq!(invoice.status, DocStatus::Accepted);
+        let invoice = collect(&state, "other@example.com");
+        assert_eq!(invoice.vendor_id, Some(domain.id));
+        assert_eq!(invoice.status, DocStatus::Ignored);
+        let invoice = collect(&state, "contact@unmatched.example");
+        assert_eq!(invoice.vendor_id, None);
+        assert_eq!(invoice.status, DocStatus::Pending);
+
+        let mut conflicting = Vendor::new("one", "Conflicting");
+        conflicting.sender_addresses = exact.sender_addresses.clone();
+        conflicting.domains = domain.domains.clone();
+        state.vendors.push(conflicting);
+        for address in ["billing@example.com", "other@example.com"] {
+            let invoice = collect(&state, address);
+            assert_eq!(invoice.vendor_id, None);
+            assert_eq!(invoice.status, DocStatus::Pending);
+            assert_eq!(invoice.metadata["vendor_match_ambiguous"], true);
+        }
+    }
 }

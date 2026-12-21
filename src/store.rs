@@ -184,6 +184,10 @@ impl Store {
                     status: prior.status,
                 });
             }
+            // Resolve against the same vendor snapshot used to save and tag the invoice.
+            if doc.email.is_some() {
+                crate::email::assign_vendor(&state, &mut doc);
+            }
             doc.pdf_sha256 = hash;
             if doc.pdf_file.is_empty() {
                 doc.pdf_file = format!("{}.pdf", doc.id);
@@ -298,18 +302,15 @@ impl Store {
         }) {
             return v;
         }
-        let v = Vendor {
-            id: new_id(),
-            org_id: org_id.to_string(),
-            name: if name.is_empty() {
-                domain.unwrap_or("Unknown Vendor").to_string()
+        let mut v = Vendor::new(
+            org_id,
+            if name.is_empty() {
+                domain.unwrap_or("Unknown Vendor")
             } else {
-                name.to_string()
+                name
             },
-            domains: domain.map(|d| vec![d.to_lowercase()]).unwrap_or_default(),
-            acceptance: Acceptance::ManualReview,
-            created_at: Utc::now(),
-        };
+        );
+        v.domains = domain.map(|d| vec![d.to_lowercase()]).unwrap_or_default();
         self.update(|s| s.vendors.push(v.clone()));
         v
     }
