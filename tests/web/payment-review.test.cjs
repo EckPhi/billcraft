@@ -113,16 +113,22 @@ test('rebasing a dirty field refreshes untouched values changed in another tab',
   assert.equal(app.nodes.filter(n=>n['aria-label']==='Your Payee').at(-1).value,'NEW');
 });
 
-test('saved QR adoption reopens the QR field evidence instead of the form heading',async()=>{
+test('saved QR adoption reopens the payload and QR region without current analysis',async()=>{
   const response=data(); const instruction=response.analysis.instructions[0];
   instruction.qr.amount.evidence={page:1,quote:'Decoded EPC QR',region:[.6,.3,.9,.6]};
-  response.review.sources={amount:instruction}; response.review.source_kinds={amount:'qr'};
+  instruction.qr_code={payload_base64:'ZGF0YQ==',evidence:instruction.qr.amount.evidence};
+  response.review.sources={amount:instruction,reference:instruction};
+  response.review.source_kinds={amount:'qr',reference:'printed'};
+  response.analysis=null;
   const app=harness(response); let opened;
-  app.context.paymentSource=(_doc,evidence)=>{opened=evidence;};
+  app.context.paymentSource=(_doc,evidence,_org,payload)=>{opened={evidence,payload};};
   app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
   app.nodes.find(n=>n.children.includes('Saved Amount to pay evidence · page 1')).onclick();
-  assert.deepEqual(opened.region,[.6,.3,.9,.6]);
-  assert.equal(opened.quote,'Decoded EPC QR');
+  assert.deepEqual(opened.evidence.region,[.6,.3,.9,.6]);
+  assert.equal(opened.evidence.quote,'Decoded EPC QR');
+  assert.equal(opened.payload,'ZGF0YQ==');
+  app.nodes.find(n=>n.children.includes('Saved Structured reference evidence · page 1')).onclick();
+  assert.equal(opened.payload,undefined);
 });
 
 test('decoded QR diagnostics open the payload and source with no adoption controls', async () => {

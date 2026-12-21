@@ -752,6 +752,58 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
             .await?,
         true
     );
+
+    browser
+        .eval("document.querySelector('button[aria-label=\"Use QR Amount to pay\"]').click()")
+        .await?;
+    browser
+        .eval("[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Save payment details').click()")
+        .await?;
+    wait_for(
+        &browser,
+        "document.querySelector('.payment-review')?.textContent.includes('Payment details saved.') === true",
+    )
+    .await?;
+    // A different OCR cache identity leaves the saved QR snapshot as the only evidence.
+    browser
+        .eval(
+            r#"api('GET', '/api/payment-ocr').then(config => api('PUT', '/api/payment-ocr', {
+        enabled: false, provider: 'mistral', region: config.region === 'eu' ? 'global' : 'eu'
+    }))"#,
+        )
+        .await?;
+    let stale = browser.eval(&format!("api('GET', {payment})")).await?;
+    assert_eq!(stale["source_stale"], true);
+    assert!(stale["analysis"].is_null());
+    browser
+        .eval("[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Refresh evidence').click()")
+        .await?;
+    let saved = "[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Saved Amount to pay evidence · page 2')";
+    wait_for(&browser, &format!("!!{saved}")).await?;
+    browser.eval(&format!("{saved}.click()")).await?;
+    wait_for(
+        &browser,
+        "document.querySelector('.payment-source img')?.naturalWidth > 0",
+    )
+    .await?;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.payment-qr-base64').textContent")
+            .await?,
+        base64
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.payment-qr-text').textContent")
+            .await?,
+        expected
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.payment-region')?.getBoundingClientRect().width > 0")
+            .await?,
+        true
+    );
     browser.close().await;
     Ok(())
 }

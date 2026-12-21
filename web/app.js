@@ -943,9 +943,10 @@ function paymentPanel(d) {
     for (const [fieldName, source] of Object.entries(data.review.sources || {})) {
       const kind = data.review.source_kinds?.[fieldName] || "printed";
       const candidate = source[kind]?.[fieldName];
-      const evidence = candidate?.evidence || source.evidence;
+      const code = kind === "qr" ? source.qr_code : null;
+      const evidence = candidate?.evidence || code?.evidence || source.evidence;
       nodes.push(h("p", { class: "muted small" }, `Saved ${kind === "qr" ? "QR" : "printed"} ${PAYMENT_FIELDS[fieldName]}: ${candidate?.raw || ""}`, candidate?.evidence?.quote ? ` · ${candidate.evidence.quote}` : ""),
-        h("button", { class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) }, `Saved ${PAYMENT_FIELDS[fieldName]} evidence · page ${evidence.page}`));
+        h("button", { class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg, code?.payload_base64) }, `Saved ${PAYMENT_FIELDS[fieldName]} evidence · page ${evidence.page}`));
     }
     if (data.review.source) nodes.push(h("button", { class: "btn sm", onclick: () => paymentSource(d, data.review.source.evidence, sourceOrg) }, "Saved source evidence"));
     const saveStatus = h("p", { class: "muted small", role: "status" });
