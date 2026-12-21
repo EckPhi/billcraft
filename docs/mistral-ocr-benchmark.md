@@ -85,6 +85,42 @@ $0.005 per submitted page as the annotated list-price estimate. Check returned u
 reconcile charges in the provider account, including failures and retries. The plain-OCR
 list price is $0.004 per page. [Mistral OCR 4.1 pricing](https://docs.mistral.ai/models/ocr-4-1)
 
+## Compare the detailed invoice template
+
+The optional detailed schema adds due date, payment terms, PO number, project, recipient
+details, item rows, a multi-rate tax breakdown, currency, totals, and multiple printed
+payment accounts. It uses nullable evidence-bearing values and normalizes printed numbers
+as decimal strings. Ambiguous number formatting and unsupported or cross-row quotes are
+excluded from scoring as predictions. The detailed output is experimental and stays in the
+benchmark. The standard BillCraft invoice form continues using its existing fields.
+
+Use the same frozen manifest for both arms. The detailed corpus includes a sample with two
+tax rates and two accounts, an English scan, and a German mixed-page invoice. The local
+baseline projects fields it already recognizes into the same scoring contract. Hosted runs
+use the same standard fields and slip scoring in both requests, so the comparison shows
+whether the more detailed request changes existing accuracy or latency.
+
+```sh
+pilot_dir=$(mktemp -d)
+for template in standard detailed; do
+  BC_OCR_PILOT_TEMPLATE="$template" \
+  BC_OCR_PILOT_MANIFEST=tests/fixtures/payment-slips/detailed-pilot-manifest.json \
+  BC_OCR_PILOT_OUTPUT="$pilot_dir/$template.json" \
+  BC_OCR_LANGUAGES=deu+eng \
+  cargo test --no-default-features payment::benchmark::run_corpus -- --ignored --nocapture
+done
+python3 scripts/score_ocr_pilot.py "$pilot_dir/standard.json" --compare "$pilot_dir/detailed.json"
+```
+
+For the authorized hosted comparison, provide the dedicated pilot key and set
+`BC_OCR_PILOT_LIVE=synthetic` and `BC_OCR_PILOT_PAGE_BUDGET=4` before running the loop.
+Each arm submits four pages once using the same EU endpoint. The comparison rejects reports
+from different manifest hashes or hosted modes. The per-section summary separates correct,
+incorrect, missing, and unexpected values and reports source page coverage and accuracy where
+ground truth is labeled. Manifest keys for lists use reading order, such as
+`items.0.unit_price`. A `null` manifest entry checks that the field is absent. Omitted entries
+are unscored and predictions for those entries are counted separately.
+
 ## Account and review gates
 
 - The runner sends inline PDFs to `https://api.eu.mistral.ai/v1/ocr` with

@@ -73,13 +73,13 @@ async fn send(
     submit: super::transport::Submit<'_>,
 ) -> Result<Analysis> {
     parse_response(
-        &send_response(pdf, pages, endpoint, key, submit).await?,
+        &send_response(request(pdf, pages), pages, endpoint, key, submit).await?,
         pages,
     )
 }
 
 pub(super) async fn send_response(
-    pdf: &[u8],
+    body: Value,
     pages: u32,
     endpoint: &str,
     key: String,
@@ -93,7 +93,7 @@ pub(super) async fn send_response(
     let response = client
         .post(endpoint)
         .bearer_auth(key)
-        .json(&request(pdf, pages))
+        .json(&body)
         .send()
         .await
         .map_err(|_| {
@@ -122,7 +122,7 @@ pub(super) async fn send_response(
     serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("Invalid Mistral JSON response"))
 }
 
-fn text_key(raw: &str) -> String {
+pub(super) fn text_key(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -475,7 +475,7 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
     Ok(analysis)
 }
 
-fn invoice_section(markdown: &str, page: u32, instructions: &[Instruction]) -> String {
+pub(super) fn invoice_section(markdown: &str, page: u32, instructions: &[Instruction]) -> String {
     markdown
         .lines()
         .take_while(|line| {
@@ -518,7 +518,7 @@ fn supported_invoice_payment(field: &str, raw: &str, quote: &str, text: &str) ->
         || field == "currency" && raw.trim() == "€" && quote.contains('€')
 }
 
-fn region_for(page: &Value, quote: &str) -> Option<[f64; 4]> {
+pub(super) fn region_for(page: &Value, quote: &str) -> Option<[f64; 4]> {
     if quote.is_empty() {
         return None;
     }
@@ -550,14 +550,16 @@ fn region_for(page: &Value, quote: &str) -> Option<[f64; 4]> {
         .then_some(region)
 }
 
-fn exact_value_in_quote(quote: &str, raw: &str, monetary: bool) -> bool {
+pub(super) fn exact_value_in_quote(quote: &str, raw: &str, monetary: bool) -> bool {
     let text = text_key(quote);
     let raw = text_key(raw);
     text.match_indices(&raw).any(|(start, _)| {
         let before = text[..start].chars().next_back();
         let after = text[start + raw.len()..].chars().next();
-        let boundary =
-            |c: char| !c.is_alphanumeric() && (!monetary || !['.', ',', '\'', '’'].contains(&c));
+        let boundary = |c: char| {
+            !c.is_alphanumeric()
+                && (!monetary || !['.', ',', '\'', '’', '-', '−', '+', '(', ')'].contains(&c))
+        };
         before.is_none_or(boundary) && after.is_none_or(boundary)
     })
 }

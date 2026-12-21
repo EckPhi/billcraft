@@ -53,6 +53,26 @@ def score_arm(cases, arm):
             pair["comparison"] for score in scores for pair in score["paired_payment_amounts"]
         ),
     }
+    detailed = [row["detailed"] for _, row in measurements if "detailed" in row]
+    if detailed:
+        groups = collections.defaultdict(list)
+        for row in detailed:
+            for name, field in row["fields"].items():
+                groups[name.partition(".")[0]].append(field)
+        result["detailed"] = {
+            "cases": len(detailed),
+            "unscored_predictions": sum(row["unscored_predictions"] for row in detailed),
+            "groups": {
+                name: {
+                    **fields(group),
+                    "correct_page": ratio(
+                        sum(field["correct_page"] is True for field in group),
+                        sum(field["correct_page"] is not None for field in group),
+                    ),
+                }
+                for name, group in sorted(groups.items())
+            },
+        }
     if arm == "hosted":
         attempted = [(case, row) for case, row in measurements if case["invoice_case"]]
         successful = sum(row["status"] == "completed" for _, row in attempted)
@@ -108,5 +128,15 @@ def summarize(cases):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
+    parser.add_argument("--compare", type=Path, help="Results for the other template on the same manifest")
     args = parser.parse_args()
-    print(json.dumps(summarize(json.loads(args.results.read_text())["cases"]), indent=2))
+    results = json.loads(args.results.read_text())
+    if not args.compare:
+        print(json.dumps(summarize(results["cases"]), indent=2))
+    else:
+        other = json.loads(args.compare.read_text())
+        if not results.get("manifest_sha256") or results["manifest_sha256"] != other.get("manifest_sha256"):
+            parser.error("comparison requires the same frozen manifest")
+        if results["hosted"] != other["hosted"] or {results["template"], other["template"]} != {"standard", "detailed"}:
+            parser.error("comparison requires standard and detailed results with the same hosted mode")
+        print(json.dumps({entry["template"]: summarize(entry["cases"]) for entry in (results, other)}, indent=2))

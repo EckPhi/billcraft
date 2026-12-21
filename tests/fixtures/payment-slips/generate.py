@@ -152,3 +152,43 @@ for x, image in [(35, epc_image), (220, swiss_image),
                  (405, qrcode.make("https://example.invalid/invoice").get_image())]:
     c.drawImage(ImageReader(image), x, 330, 155, 155)
 c.save()
+
+# Detailed pilot case. These bank identifiers are public examples and this invoice is non-payable.
+c = canvas.Canvas(str(ROOT / "detailed-invoice.pdf"), pagesize=(595, 842), invariant=True)
+c.setFont("Helvetica", 11)
+for index, text in enumerate([
+    "SYNTHETIC INVOICE - DO NOT PAY",
+    "Supplier: Example GmbH",
+    "Supplier address: 1 Example Street, Linz",
+    "Supplier email: sales@example.invalid",
+    "VAT ID: ATU12345678",
+    "Bill to: Sample Works Ltd.",
+    "Attention: Accounts Team",
+    "Billing address: 8 Fictional Road, Vienna",
+    "Invoice number: 000042",
+    "Invoice date: 2026-12-01",
+    "Due date: 2026-12-15",
+    "Project: North",
+    "PO number: PO-07",
+    "Payment terms: Within 14 days",
+    "Item | Quantity | Unit price | Net amount | VAT rate | VAT amount",
+    "Paper | 2 | EUR 12.50 | EUR 25.00 | 20% | EUR 5.00",
+    "Notebook | 1 | EUR 10.00 | EUR 10.00 | 10% | EUR 1.00",
+    "VAT rate | Taxable base | VAT amount",
+    "20% | EUR 25.00 | EUR 5.00",
+    "10% | EUR 10.00 | EUR 1.00",
+    "Subtotal: EUR 35.00",
+    "Invoice total: EUR 41.00",
+    "Outstanding balance: EUR 40.00",
+    "Payment method: Bank transfer",
+    "Bank name: Example Bank A",
+    "IBAN: AT61 1904 3002 3457 3201",
+    "BIC: BKAUATWW",
+    "Payment reference: EXAMPLE-A",
+    "Alternative bank name: Example Bank B",
+    "IBAN: DE89 3704 0044 0532 0130 00",
+    "BIC: COBADEFF",
+    "Payment reference: EXAMPLE-B",
+]):
+    c.drawString(40, 775 - index * 19, text)
+c.save()

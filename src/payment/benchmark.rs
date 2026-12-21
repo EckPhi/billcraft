@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
+mod detailed;
+
 #[derive(Deserialize)]
 struct Corpus {
     kind: String,
@@ -24,6 +26,8 @@ struct Case {
     invoice: BTreeMap<String, Option<String>>,
     slips: Vec<Slip>,
     qr: Vec<(u32, String)>,
+    #[serde(default)]
+    detailed: detailed::Truth,
 }
 
 #[derive(Deserialize)]
@@ -245,14 +249,27 @@ async fn run_corpus() -> Result<()> {
         (None, None) if std::env::var_os("BC_OCR_PILOT_LIVE").is_none() => return Ok(()),
         _ => anyhow::bail!("Set both BC_OCR_PILOT_MANIFEST and BC_OCR_PILOT_OUTPUT"),
     };
+    let template = std::env::var("BC_OCR_PILOT_TEMPLATE").unwrap_or_else(|_| "standard".into());
+    ensure!(
+        matches!(template.as_str(), "standard" | "detailed"),
+        "Unknown pilot template"
+    );
     let manifest = Path::new(&manifest);
-    let corpus: Corpus = serde_json::from_slice(&std::fs::read(manifest)?)?;
+    let manifest_bytes = std::fs::read(manifest)?;
+    use sha2::{Digest, Sha256};
+    let manifest_sha256 = crate::store::hex(&Sha256::digest(&manifest_bytes));
+    let corpus: Corpus = serde_json::from_slice(&manifest_bytes)?;
+    if template == "detailed" {
+        ensure!(
+            corpus.cases.iter().any(|case| !case.detailed.is_empty()),
+            "Detailed pilot needs at least one annotated case"
+        );
+    }
     ensure!(!corpus.cases.is_empty(), "Empty corpus");
     let mut seen = std::collections::BTreeSet::new();
     let mut documents = Vec::new();
     let mut total_pages = 0;
     for case in &corpus.cases {
-        use sha2::{Digest, Sha256};
         ensure!(seen.insert(&case.id), "Duplicate case ID");
         let path = manifest.parent().unwrap_or(Path::new(".")).join(&case.file);
         let source =
@@ -271,6 +288,14 @@ async fn run_corpus() -> Result<()> {
         ensure!(
             pages as usize == case.transcript.len() && pdf.len() <= 20 << 20 && pages <= 20,
             "Incorrect page count or input limits for {}",
+            case.id
+        );
+        ensure!(
+            case.detailed
+                .values()
+                .flatten()
+                .all(|field| (1..=pages).contains(&field.page)),
+            "Incorrect detailed evidence page for {}",
             case.id
         );
         total_pages += pages;
@@ -323,10 +348,18 @@ async fn run_corpus() -> Result<()> {
                     .collect::<BTreeMap<_,_>>(),"scores":score(case,&pages,Some(&layout))?},
             "qr":qr
         });
+        if !case.detailed.is_empty() {
+            record["local"]["detailed"] = detailed::score(&case.detailed, Some(&layout), None);
+        }
         if let Some(key) = &key {
+            let request = if template == "detailed" {
+                detailed::request(&pdf, count)
+            } else {
+                provider::request(&pdf, count)
+            };
             let started = Instant::now();
             let response = provider::send_response(
-                &pdf,
+                request,
                 count,
                 "https://api.eu.mistral.ai/v1/ocr",
                 key.clone(),
@@ -356,13 +389,23 @@ async fn run_corpus() -> Result<()> {
                                 worker::attach_codes(&mut analysis, codes);
                                 analysis
                             });
-                    json!({"ms":latency_ms,"status":if analysis.is_some() {"completed"} else {"invalid_response"},
+                    let mut hosted = json!({"ms":latency_ms,"status":if analysis.is_some() {"completed"} else {"invalid_response"},
                         "usage_pages":response["usage_info"]["pages_processed"].as_u64(),
-                        "estimated_usd":count as f64 * 0.005,"scores":score(case,&pages,analysis.as_ref())?})
+                        "estimated_usd":count as f64 * 0.005,"scores":score(case,&pages,analysis.as_ref())?});
+                    if !case.detailed.is_empty() {
+                        let experimental = (template == "detailed").then_some(&response);
+                        hosted["detailed"] =
+                            detailed::score(&case.detailed, analysis.as_ref(), experimental);
+                    }
+                    hosted
                 }
                 Err(error) => {
-                    json!({"ms":latency_ms,"status":"request_failed","error":error.to_string(),
-                    "usage_pages":null,"estimated_usd":count as f64 * 0.005,"scores":score(case,&BTreeMap::new(),None)?})
+                    let mut hosted = json!({"ms":latency_ms,"status":"request_failed","error":error.to_string(),
+                    "usage_pages":null,"estimated_usd":count as f64 * 0.005,"scores":score(case,&BTreeMap::new(),None)?});
+                    if !case.detailed.is_empty() {
+                        hosted["detailed"] = detailed::score(&case.detailed, None, None);
+                    }
+                    hosted
                 }
             };
         }
@@ -370,7 +413,7 @@ async fn run_corpus() -> Result<()> {
     }
     serde_json::to_writer_pretty(
         file,
-        &json!({"model":MODEL,"hosted":key.is_some(),"cases":records}),
+        &json!({"model":MODEL,"hosted":key.is_some(),"template":template,"manifest_sha256":manifest_sha256,"cases":records}),
     )?;
     Ok(())
 }
