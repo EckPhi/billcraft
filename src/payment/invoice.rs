@@ -128,10 +128,7 @@ pub fn normalize(field: &str, raw: &str) -> Option<String> {
             chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok()?;
             Some(date)
         }
-        "amount" => {
-            let (amount, _) = crate::template::parse_amount(raw)?;
-            amount.is_finite().then(|| amount.to_string())
-        }
+        "amount" if !raw.contains('%') => crate::invoice_details::printed_decimal(raw),
         "currency" => match raw {
             "£" => Some("GBP".into()),
             _ => super::normalize(field, &raw.to_ascii_uppercase()),
@@ -306,9 +303,14 @@ pub(super) fn merge_printed_instructions(
     }
 }
 
-pub(crate) fn explicit_invoice_total(quote: &str) -> bool {
-    labeled_value(quote.trim().trim_start_matches(['#', '*', '_']), false)
-        .is_some_and(|(field, _)| field == "amount")
+pub(crate) fn invoice_total_from_quote(quote: &str) -> Option<String> {
+    let (field, raw) = labeled_value(
+        quote.trim().trim_start_matches(['#', '*', '_']).trim(),
+        false,
+    )?;
+    (field == "amount")
+        .then(|| normalize(field, raw.trim_matches(['*', '_'])))
+        .flatten()
 }
 
 pub(crate) fn explicit_transfer_amount(quote: &str) -> bool {

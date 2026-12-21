@@ -1029,3 +1029,60 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -> anyhow::Result<()>
+{
+    use crate::{
+        payment::{invoice::Suggestion, Analysis, Evidence},
+        pdf_text::{Extraction, TextStatus},
+    };
+    let (_dir, store, router, org) = setup().await?;
+    let hash = store.read(|s| s.documents[0].pdf_sha256.clone());
+    let quote = "Invoice total: EUR 1.234";
+    store.save_text(
+        &org,
+        &hash,
+        &Extraction {
+            status: TextStatus::Extracted,
+            text: format!("Invoice number: A\n{quote}"),
+            pages: 1,
+            ocr_pages: 0,
+            unread_pages: 0,
+            missing_tool: false,
+            error: None,
+        },
+    )?;
+    let get = || req("GET", "/api/documents/mine/payment", &org, Value::Null);
+    let response = body(router.clone().oneshot(get()).await?).await;
+    assert!(response["invoice_suggestions"].get("amount").is_none());
+    store.save_payment_analysis(
+        &org,
+        &hash,
+        &store.org(&org).payment_ocr.fingerprint(),
+        &Analysis {
+            classification: "ordinary_invoice".into(),
+            pages: 1,
+            partial: false,
+            model: "fixture".into(),
+            instructions: vec![],
+            warnings: vec![],
+            detailed_invoice: Default::default(),
+            invoice: [(
+                "amount".into(),
+                Suggestion {
+                    value: "1234".into(),
+                    evidence: Evidence {
+                        page: 1,
+                        quote: quote.into(),
+                        region: None,
+                    },
+                },
+            )]
+            .into(),
+        },
+    )?;
+    let response = body(router.oneshot(get()).await?).await;
+    assert!(response["invoice_suggestions"].get("amount").is_none());
+    Ok(())
+}

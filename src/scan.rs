@@ -1,4 +1,4 @@
-use crate::invoice_details::{balance_label, printed_decimal, total_label};
+use crate::invoice_details::{printed_decimal, total_label};
 use crate::pdf_text::Tools;
 use crate::template::{parse_amount, parse_date};
 use anyhow::{bail, Result};
@@ -76,20 +76,26 @@ impl Metadata {
                     self.date = parse_date(value)
                         .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok());
                 }
-                label if total_label(label) || balance_label(label) => {
+                label
+                    if total_label(label)
+                        && self.exact_amount.is_none()
+                        && !value.contains('%') =>
+                {
+                    let Some(exact) = printed_decimal(value) else {
+                        continue;
+                    };
+                    let Ok(amount) = exact.parse::<f64>() else {
+                        continue;
+                    };
+                    if !amount.is_finite() {
+                        continue;
+                    }
                     if self.currency.is_none() {
                         self.currency = parse_amount(value).and_then(|(_, currency)| currency);
                     }
-                    if self.amount.is_none() && total_label(label) && !value.contains('%') {
-                        if let Some(exact) = printed_decimal(value) {
-                            self.amount = exact
-                                .parse::<f64>()
-                                .ok()
-                                .filter(|amount| amount.is_finite());
-                            if self.amount.is_some() {
-                                self.exact_amount = Some(exact);
-                            }
-                        }
+                    if self.amount.is_none() {
+                        self.amount = Some(amount);
+                        self.exact_amount = Some(exact);
                     }
                 }
                 _ => {}
@@ -253,6 +259,27 @@ Invoice total: EUR 100.1234567890123456789",
             metadata.exact_amount.as_deref(),
             Some("100.1234567890123456789")
         );
+    }
+
+    #[test]
+    fn recognition_keeps_invoice_total_with_its_currency() {
+        let text = "Amount due: USD 80.00\nInvoice total: EUR 100.00";
+        let mut inferred = Metadata::default();
+        inferred.fill_missing(text);
+        assert_eq!(inferred.amount, Some(100.0));
+        assert_eq!(inferred.currency.as_deref(), Some("EUR"));
+
+        let mut supplied = Metadata {
+            currency: Some("GBP".into()),
+            ..Default::default()
+        };
+        supplied.fill_missing(text);
+        assert_eq!(supplied.currency.as_deref(), Some("GBP"));
+
+        let mut no_total_currency = Metadata::default();
+        no_total_currency.fill_missing("Amount due: USD 80.00\nInvoice total: 100.00");
+        assert_eq!(no_total_currency.amount, Some(100.0));
+        assert_eq!(no_total_currency.currency, None);
     }
 
     #[test]

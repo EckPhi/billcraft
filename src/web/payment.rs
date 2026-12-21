@@ -124,6 +124,14 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         .as_ref()
         .map(|analysis| analysis.invoice.clone())
         .unwrap_or_default();
+    if let Some(mut candidate) = invoice_suggestions.remove("amount") {
+        if let Some(value) =
+            crate::payment::invoice::invoice_total_from_quote(&candidate.evidence.quote)
+        {
+            candidate.value = value;
+            invoice_suggestions.insert("amount".into(), candidate);
+        }
+    }
     let mut invoice_text_pending = false;
     if job
         .analysis
@@ -140,11 +148,6 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
             Ok(crate::pdf_text::PdfText::Pending) => invoice_text_pending = true,
             Err(_) => {}
         }
-    }
-    if invoice_suggestions.get("amount").is_some_and(|candidate| {
-        !crate::payment::invoice::explicit_invoice_total(&candidate.evidence.quote)
-    }) {
-        invoice_suggestions.remove("amount");
     }
     let comparisons: BTreeMap<_, _> = job
         .analysis

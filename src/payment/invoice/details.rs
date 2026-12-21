@@ -340,10 +340,12 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
         }
         prior = Some(page.number);
         let mut account = Fields::new();
+        let mut saw_iban_label = false;
         for line in invoice_lines(page) {
             let text = line.text.trim();
             if text.is_empty() {
                 push_account(&mut account, &mut result.details);
+                saw_iban_label = false;
                 continue;
             }
             invoice_seen |= layout::invoice(text);
@@ -381,13 +383,16 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
                 if let Some(key) = account_field(&label) {
                     table = None;
                     if account_heading(&label)
-                        && account
-                            .keys()
-                            .any(|field| *field != AccountField::PaymentMethod)
-                        || key == AccountField::Iban && account.contains_key(&key)
+                        && (saw_iban_label
+                            || account
+                                .keys()
+                                .any(|field| *field != AccountField::PaymentMethod))
+                        || key == AccountField::Iban && saw_iban_label
                     {
                         push_account(&mut account, &mut result.details);
+                        saw_iban_label = false;
                     }
+                    saw_iban_label |= key == AccountField::Iban;
                     let value = match key {
                         AccountField::Iban => super::super::normalize("iban", raw),
                         AccountField::Bic => super::super::normalize("bic", raw),
@@ -413,6 +418,7 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
             if line.text == layout::SECTION_BREAK {
                 table = None;
                 push_account(&mut account, &mut result.details);
+                saw_iban_label = false;
                 continue;
             }
             let cells = cells(text);
@@ -470,6 +476,31 @@ mod tests {
                 .value,
             "B-REF"
         );
+    }
+
+    #[test]
+    fn unreadable_iban_still_starts_a_separate_account() {
+        let pages = [page(&[
+            "Invoice number: A",
+            "IBAN: AT6119 OCR-ERROR",
+            "Payment reference: FIRST-ACCOUNT",
+            "IBAN: DE89 3704 0044 0532 0130 00",
+        ])];
+        let accounts = details_from_layout(&pages).details.accounts.unwrap();
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(
+            accounts[0][&AccountField::Reference]
+                .as_ref()
+                .unwrap()
+                .value,
+            "FIRST-ACCOUNT"
+        );
+        assert!(!accounts[0].contains_key(&AccountField::Iban));
+        assert_eq!(
+            accounts[1][&AccountField::Iban].as_ref().unwrap().value,
+            "DE89370400440532013000"
+        );
+        assert!(!accounts[1].contains_key(&AccountField::Reference));
     }
 
     #[test]

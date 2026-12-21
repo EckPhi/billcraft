@@ -345,7 +345,8 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
             let supported_page = invoice_section(markdown, number, &analysis.instructions);
             if quote.trim().is_empty()
                 || quote.len() > 1024
-                || field == "amount" && !invoice::explicit_invoice_total(quote)
+                || field == "amount"
+                    && invoice::invoice_total_from_quote(quote).as_ref() != Some(&value)
                 || !text_key(&supported_page).contains(&text_key(quote))
                 || !(exact_value_in_quote(quote, raw, field == "amount")
                     || field == "currency"
