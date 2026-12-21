@@ -33,6 +33,7 @@ pub struct Observation {
 struct PaymentDetails<'a> {
     payee: &'a str,
     iban: &'a str,
+    bic: Option<&'a str>,
     currency: &'a str,
     amount: Option<&'a str>,
     reference: Option<&'a str>,
@@ -44,6 +45,7 @@ impl PaymentDetails<'_> {
         [
             ("payee", Some(self.payee)),
             ("iban", Some(self.iban)),
+            ("bic", self.bic),
             ("currency", Some(self.currency)),
             ("amount", self.amount),
             ("reference", self.reference),
@@ -141,6 +143,7 @@ fn parse_epc_text(text: &str) -> Result<PaymentDetails<'_>> {
     Ok(PaymentDetails {
         payee: lines[5],
         iban: lines[6],
+        bic: Some(lines[4]),
         currency: "EUR",
         amount,
         reference: Some(at(9)),

@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::time::{timeout, timeout_at, Instant};
 
 pub(super) const LOCAL_MODEL: &str = "local-qr";
+pub(super) const UNPAIRED_QR: &str = "QR not paired with a printed slip; review separately";
 
 pub fn tools() -> crate::pdf_text::Tools {
     crate::pdf_text::Tools::from_env()
@@ -34,8 +35,7 @@ pub fn attach_codes(analysis: &mut Analysis, codes: Vec<Instruction>) {
         } else {
             for code in &mut codes {
                 if !code.qr.is_empty() {
-                    code.warnings
-                        .push("QR not paired with a printed slip; review separately".into());
+                    code.warnings.push(UNPAIRED_QR.into());
                 }
             }
             analysis.instructions.extend(codes);
@@ -89,6 +89,7 @@ pub async fn analyze(
     );
     let pages = qr::page_count(pdf).await?;
     let mut local = Analysis {
+        invoice: Default::default(),
         classification: "uncertain".into(),
         pages,
         partial: false,
@@ -268,6 +269,7 @@ mod tests {
             Candidate::printed("blank", "", "Betrag:", 1),
         );
         let mut analysis = Analysis {
+            invoice: Default::default(),
             classification: "attached_slip".into(),
             pages: 3,
             partial: false,
@@ -306,6 +308,7 @@ mod tests {
     #[test]
     fn multiple_forms_or_codes_are_never_combined() {
         let mut a = Analysis {
+            invoice: Default::default(),
             classification: "attached_slip".into(),
             pages: 2,
             partial: false,

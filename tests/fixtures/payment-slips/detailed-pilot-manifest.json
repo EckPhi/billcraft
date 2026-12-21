@@ -1,0 +1,348 @@
+{
+  "kind": "synthetic",
+  "cases": [
+    {
+      "id": "detailed-invoice",
+      "file": "detailed-invoice.pdf",
+      "sha256": "8b549f8276450c0eef801aa86d4e729f119861ccda82e23f60ac1589bc1dee8f",
+      "tags": [
+        "en",
+        "native",
+        "detailed",
+        "multiple_tax_rates",
+        "multiple_accounts"
+      ],
+      "classification": "ordinary_invoice",
+      "transcript": [
+        "SYNTHETIC INVOICE - DO NOT PAY\nSupplier: Example GmbH\nSupplier address: 1 Example Street, Linz\nSupplier email: sales@example.invalid\nVAT ID: ATU12345678\nBill to: Sample Works Ltd.\nAttention: Accounts Team\nBilling address: 8 Fictional Road, Vienna\nInvoice number: 000042\nInvoice date: 2026-12-01\nDue date: 2026-12-15\nProject: North\nPO number: PO-07\nPayment terms: Within 14 days\nItem | Quantity | Unit price | Net amount | VAT rate | VAT amount\nPaper | 2 | EUR 12.50 | EUR 25.00 | 20% | EUR 5.00\nNotebook | 1 | EUR 10.00 | EUR 10.00 | 10% | EUR 1.00\nVAT rate | Taxable base | VAT amount\n20% | EUR 25.00 | EUR 5.00\n10% | EUR 10.00 | EUR 1.00\nSubtotal: EUR 35.00\nInvoice total: EUR 41.00\nOutstanding balance: EUR 40.00\nPayment method: Bank transfer\nBank name: Example Bank A\nIBAN: AT61 1904 3002 3457 3201\nBIC: BKAUATWW\nPayment reference: EXAMPLE-A\nAlternative bank name: Example Bank B\nIBAN: DE89 3704 0044 0532 0130 00\nBIC: COBADEFF\nPayment reference: EXAMPLE-B"
+      ],
+      "invoice": {
+        "vendor": "Example GmbH",
+        "invoice_id": "000042",
+        "date": "2026-12-01",
+        "amount": "41",
+        "currency": "EUR"
+      },
+      "slips": [],
+      "qr": [],
+      "detailed": {
+        "invoice_details.invoice_number": {
+          "value": "000042",
+          "page": 1
+        },
+        "invoice_details.issue_date": {
+          "value": "2026-12-01",
+          "page": 1
+        },
+        "invoice_details.due_date": {
+          "value": "2026-12-15",
+          "page": 1
+        },
+        "invoice_details.payment_terms": {
+          "value": "Within 14 days",
+          "page": 1
+        },
+        "invoice_details.project": {
+          "value": "North",
+          "page": 1
+        },
+        "invoice_details.po_number": {
+          "value": "PO-07",
+          "page": 1
+        },
+        "issuer.name": {
+          "value": "Example GmbH",
+          "page": 1
+        },
+        "issuer.address": {
+          "value": "1 Example Street, Linz",
+          "page": 1
+        },
+        "issuer.email": {
+          "value": "sales@example.invalid",
+          "page": 1
+        },
+        "issuer.vat_number": {
+          "value": "ATU12345678",
+          "page": 1
+        },
+        "issuer.tax_number": null,
+        "issuer.phone": null,
+        "issuer.website": null,
+        "recipient.name": {
+          "value": "Sample Works Ltd.",
+          "page": 1
+        },
+        "recipient.attention": {
+          "value": "Accounts Team",
+          "page": 1
+        },
+        "recipient.address": {
+          "value": "8 Fictional Road, Vienna",
+          "page": 1
+        },
+        "totals.currency": {
+          "value": "EUR",
+          "page": 1
+        },
+        "totals.subtotal": {
+          "value": "35",
+          "page": 1
+        },
+        "totals.total": {
+          "value": "41",
+          "page": 1
+        },
+        "totals.total_due": {
+          "value": "40",
+          "page": 1
+        },
+        "items.0.description": {
+          "value": "Paper",
+          "page": 1
+        },
+        "items.0.quantity": {
+          "value": "2",
+          "page": 1
+        },
+        "items.0.unit_price": {
+          "value": "12.5",
+          "page": 1
+        },
+        "items.0.amount": {
+          "value": "25",
+          "page": 1
+        },
+        "items.0.tax_rate": {
+          "value": "20",
+          "page": 1
+        },
+        "items.0.tax_amount": {
+          "value": "5",
+          "page": 1
+        },
+        "items.1.description": {
+          "value": "Notebook",
+          "page": 1
+        },
+        "items.1.quantity": {
+          "value": "1",
+          "page": 1
+        },
+        "items.1.unit_price": {
+          "value": "10",
+          "page": 1
+        },
+        "items.1.amount": {
+          "value": "10",
+          "page": 1
+        },
+        "items.1.tax_rate": {
+          "value": "10",
+          "page": 1
+        },
+        "items.1.tax_amount": {
+          "value": "1",
+          "page": 1
+        },
+        "tax_breakdown.0.rate": {
+          "value": "20",
+          "page": 1
+        },
+        "tax_breakdown.0.taxable_amount": {
+          "value": "25",
+          "page": 1
+        },
+        "tax_breakdown.0.tax_amount": {
+          "value": "5",
+          "page": 1
+        },
+        "tax_breakdown.1.rate": {
+          "value": "10",
+          "page": 1
+        },
+        "tax_breakdown.1.taxable_amount": {
+          "value": "10",
+          "page": 1
+        },
+        "tax_breakdown.1.tax_amount": {
+          "value": "1",
+          "page": 1
+        },
+        "payment_details.0.bank_name": {
+          "value": "Example Bank A",
+          "page": 1
+        },
+        "payment_details.0.iban": {
+          "value": "AT611904300234573201",
+          "page": 1
+        },
+        "payment_details.0.bic": {
+          "value": "BKAUATWW",
+          "page": 1
+        },
+        "payment_details.0.reference": {
+          "value": "EXAMPLE-A",
+          "page": 1
+        },
+        "payment_details.0.payment_method": {
+          "value": "Bank transfer",
+          "page": 1
+        },
+        "payment_details.0.payee": null,
+        "payment_details.1.bank_name": {
+          "value": "Example Bank B",
+          "page": 1
+        },
+        "payment_details.1.iban": {
+          "value": "DE89370400440532013000",
+          "page": 1
+        },
+        "payment_details.1.bic": {
+          "value": "COBADEFF",
+          "page": 1
+        },
+        "payment_details.1.reference": {
+          "value": "EXAMPLE-B",
+          "page": 1
+        },
+        "payment_details.1.payment_method": null,
+        "payment_details.1.payee": null
+      },
+      "invoice_payments": [
+        {
+          "page": 1,
+          "fields": {
+            "iban": "AT611904300234573201",
+            "bic": "BKAUATWW",
+            "reference": "EXAMPLE-A"
+          }
+        },
+        {
+          "page": 1,
+          "fields": {
+            "iban": "DE89370400440532013000",
+            "bic": "COBADEFF",
+            "reference": "EXAMPLE-B"
+          }
+        }
+      ]
+    },
+    {
+      "id": "english-scan",
+      "file": "../pdf-text/english-scan.pdf",
+      "sha256": "3fad4b0913c888573916f2c44583aa2763b2935ce30037a95d4261692e1519cc",
+      "tags": [
+        "en",
+        "scan"
+      ],
+      "classification": "ordinary_invoice",
+      "transcript": [
+        "Acme Office Supplies Ltd.\nInvoice number: INV-1001\nInvoice date: November 15, 2026\nItem: Printer paper, 10 boxes\nTotal due: $1,234.56\nThank you for your business!"
+      ],
+      "invoice": {
+        "vendor": "Acme Office Supplies Ltd.",
+        "invoice_id": "INV-1001",
+        "date": "2026-11-15",
+        "amount": "1234.56",
+        "currency": "USD"
+      },
+      "slips": [],
+      "qr": [],
+      "detailed": {
+        "issuer.name": {
+          "value": "Acme Office Supplies Ltd.",
+          "page": 1
+        },
+        "invoice_details.invoice_number": {
+          "value": "INV-1001",
+          "page": 1
+        },
+        "invoice_details.issue_date": {
+          "value": "2026-11-15",
+          "page": 1
+        },
+        "invoice_details.due_date": null,
+        "invoice_details.payment_terms": null,
+        "invoice_details.po_number": null,
+        "recipient.name": null,
+        "totals.total": {
+          "value": "1234.56",
+          "page": 1
+        },
+        "totals.subtotal": null,
+        "items.0.description": {
+          "value": "Printer paper",
+          "page": 1
+        },
+        "items.0.quantity": {
+          "value": "10",
+          "page": 1
+        },
+        "items.0.unit_price": null,
+        "items.0.amount": null,
+        "items.0.tax_rate": null
+      },
+      "invoice_payments": []
+    },
+    {
+      "id": "mixed",
+      "file": "../pdf-text/mixed.pdf",
+      "sha256": "85e716954d5795f265885bace13d77f641f149d279cb96d59422095e6f992e5f",
+      "tags": [
+        "de",
+        "mixed"
+      ],
+      "classification": "ordinary_invoice",
+      "transcript": [
+        "Müller Bürobedarf GmbH\nRechnung Nr. RE-2026-0042\nRechnungsdatum: 15.11.2026\nPosition: Druckerpapier A4, 10 Kartons\nGesamtbetrag: 1.234,56 EUR",
+        "Seite 2\nKostenstelle: Projekt Hermes\nLieferadresse: Hauptstraße 5"
+      ],
+      "invoice": {
+        "vendor": "Müller Bürobedarf GmbH",
+        "invoice_id": "RE-2026-0042",
+        "date": "2026-11-15",
+        "amount": "1234.56",
+        "currency": "EUR"
+      },
+      "slips": [],
+      "qr": [],
+      "detailed": {
+        "issuer.name": {
+          "value": "Müller Bürobedarf GmbH",
+          "page": 1
+        },
+        "invoice_details.invoice_number": {
+          "value": "RE-2026-0042",
+          "page": 1
+        },
+        "invoice_details.issue_date": {
+          "value": "2026-11-15",
+          "page": 1
+        },
+        "invoice_details.due_date": null,
+        "invoice_details.payment_terms": null,
+        "recipient.name": null,
+        "recipient.address": null,
+        "totals.total": {
+          "value": "1234.56",
+          "page": 1
+        },
+        "totals.currency": {
+          "value": "EUR",
+          "page": 1
+        },
+        "items.0.description": {
+          "value": "Druckerpapier A4",
+          "page": 1
+        },
+        "items.0.quantity": {
+          "value": "10",
+          "page": 1
+        },
+        "items.0.amount": null
+      },
+      "invoice_payments": []
+    }
+  ]
+}

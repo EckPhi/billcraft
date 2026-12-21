@@ -85,6 +85,7 @@ fn details<'a>(lines: &[&'a str]) -> Result<PaymentDetails<'a>, Status> {
         return Err(Status::Invalid);
     }
     Ok(PaymentDetails {
+        bic: None,
         payee: lines[5],
         iban: lines[3],
         currency: lines[19],

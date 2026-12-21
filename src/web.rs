@@ -1460,9 +1460,14 @@ async fn doc_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) 
                 .map(|d| d.org_id.clone())
         })
         .unwrap_or_default();
+    let fields = v["invoice_ocr_reviewed"].as_array();
+    let reviewed = |field: &str| {
+        fields.is_some_and(|fields| fields.iter().any(|value| value.as_str() == Some(field)))
+    };
     let vendor = vendor_name
+        .as_ref()
         .filter(|n| !n.is_empty())
-        .map(|n| web.app.store.vendor_for(&doc_org, &n, None));
+        .map(|n| web.app.store.vendor_for(&doc_org, n, None));
     let found = web
         .app
         .store
@@ -1470,6 +1475,11 @@ async fn doc_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) 
             let Some(d) = s.documents.iter_mut().find(|d| d.id == id) else {
                 return false;
             };
+            crate::payment::invoice::record_review(&mut d.metadata, &v["invoice_ocr_reviewed"]);
+            crate::payment::invoice::record_vendor_details(
+                &mut d.metadata,
+                &v["invoice_vendor_details"],
+            );
             if let Some(x) = v.get("type").and_then(|x| x.as_str()) {
                 if DOC_TYPES.contains(&x) {
                     d.doc_type = x.into();
@@ -1477,6 +1487,8 @@ async fn doc_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) 
             }
             if let Some(x) = v.get("date").and_then(|x| x.as_str()) {
                 d.date = x.into();
+            } else if reviewed("date") && v.get("date").is_some_and(Value::is_null) {
+                d.date.clear();
             }
             if let Some(x) = v.get("invoice_id").and_then(|x| x.as_str()) {
                 d.invoice_id = x.trim().into();
@@ -1498,6 +1510,9 @@ async fn doc_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) 
                 d.vendor = vd.name.clone();
                 vendor_changed = d.vendor_id.as_deref() != Some(vd.id.as_str());
                 d.vendor_id = Some(vd.id.clone());
+            } else if reviewed("vendor") && vendor_name.as_deref() == Some("") {
+                d.vendor.clear();
+                vendor_changed = d.vendor_id.take().is_some();
             }
             if vendor_changed {
                 let doc = d.clone();

@@ -456,6 +456,65 @@ async fn inbox_image_upload_supports_local_qr_review_without_ocr() -> anyhow::Re
 }
 
 #[tokio::test]
+async fn local_invoice_and_qr_conflict_keeps_both_sources_adoptable() -> anyhow::Result<()> {
+    use crate::{
+        payment::{qr, Analysis},
+        pdf_text::{Extraction, TextStatus},
+    };
+
+    let (_dir, store, router, org) = setup().await?;
+    let hash = store.read(|s| s.documents[0].pdf_sha256.clone());
+    store.save_text(
+        &org,
+        &hash,
+        &Extraction {
+            status: TextStatus::Extracted,
+            text: "Invoice number: A\nAmount to pay: 12.30 EUR".into(),
+            pages: 1,
+            ocr_pages: 0,
+            unread_pages: 0,
+            missing_tool: false,
+            error: None,
+        },
+    )?;
+    let fingerprint = store.org(&org).payment_ocr.fingerprint();
+    store.save_payment_analysis(
+        &org,
+        &hash,
+        &fingerprint,
+        &Analysis {
+            invoice: Default::default(),
+            classification: "ordinary_invoice".into(),
+            pages: 1,
+            partial: false,
+            model: "local-qr".into(),
+            warnings: vec![],
+            instructions: qr::decode_image(
+                include_bytes!("../../tests/fixtures/payment-slips/epc-qr.png"),
+                1,
+            )?,
+        },
+    )?;
+    let get = || req("GET", "/api/documents/mine/payment", &org, json!({}));
+    let shown = body(router.clone().oneshot(get()).await?).await;
+    assert_eq!(
+        shown["analysis"]["instructions"].as_array().unwrap().len(),
+        1
+    );
+    let id = shown["analysis"]["instructions"][0]["id"].as_str().unwrap();
+    assert_eq!(shown["comparisons"][id]["amount"], "conflict");
+    let result = router.clone().oneshot(req(
+        "PATCH", "/api/documents/mine/payment-review", &org,
+        json!({"revision":0,"fields":{"amount":"12.30"},"adoptions":{"amount":{"instruction_id":id,"source":"printed"}}}),
+    )).await?;
+    assert_eq!(result.status(), StatusCode::OK);
+    let reviewed = body(router.oneshot(get()).await?).await;
+    assert_eq!(reviewed["source_stale"], false);
+    assert_eq!(reviewed["review"]["source_kinds"]["amount"], "printed");
+    Ok(())
+}
+
+#[tokio::test]
 async fn review_rejects_malformed_manual_fields_atomically() -> anyhow::Result<()> {
     let (_dir, store, router, org) = setup().await?;
     for (field, raw) in [
@@ -510,6 +569,7 @@ async fn cached_invalid_suggestions_and_legacy_review_survive_upgrade() -> anyho
         &hash,
         &fingerprint,
         &Analysis {
+            invoice: Default::default(),
             classification: "standalone_slip".into(),
             pages: 1,
             partial: false,
@@ -681,7 +741,7 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
     browser
         .eval("document.querySelector('.vendor-block .row').click()")
         .await?;
-    wait_for(&browser, "document.querySelector('.payment-review')?.textContent.includes('Printed OCR is off') === true").await?;
+    wait_for(&browser, "document.querySelector('.payment-review')?.textContent.includes('Hosted OCR is off') === true").await?;
     browser.eval("[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Analyze payment details').click()").await?;
 
     let id = store.read(|s| s.documents[0].id.clone());

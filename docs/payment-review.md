@@ -6,11 +6,24 @@ details** for an existing document, then **Refresh evidence** to see queued or r
 Use **Upload scan** in the Inbox to add a PDF, PNG or JPEG for review. Image uploads are
 stored as a one-page PDF preview with the original orientation applied.
 
+In the Inbox, invoice OCR can prefill missing vendor, invoice ID, issue date, total and currency
+for review. Page buttons open the evidence. Save the invoice to keep the reviewed values.
+Mistral proposes invoice fields with supporting page text. Azure, Google Document AI, Docling
+and local PDF text use recognizable invoice labels. Existing values and fields you edit or
+clear take precedence. The Vendor details section can also suggest the issuer's address, VAT ID,
+tax ID, email, phone and website. Save stores these on the invoice. The organization’s vendor
+directory and email matching rules are managed separately.
+
+The payment panel also shows bank details and transfer references printed in the body or footer
+of an ordinary invoice. Review the source page before adopting them. An ordinary invoice can
+show an IBAN and BIC without a separate slip. Direct-debit or prior-payment text triggers a
+review message and suppresses a suggested transfer amount.
+
 The panel distinguishes an ordinary invoice, an invoice with an attached printed payment slip,
 and a standalone payment slip. Unreadable or incomplete page coverage is shown as uncertain.
 An invoice's QR code alone does not classify it as a printed slip.
 
-For each instruction, the panel shows printed payee, IBAN, amount to pay, currency, structured
+For each instruction, the panel shows printed payee, IBAN, BIC, amount to pay, currency, structured
 reference and remittance text alongside independently decoded EPC/SEPA and Swiss QR-bill values. **View source**
 and each **Page** button open the original page; a supported region is highlighted when
 available. A link also opens the original PDF. Blank, absent, unreadable, unsupported and invalid
