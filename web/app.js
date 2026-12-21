@@ -764,6 +764,7 @@ function docPane(d, extra) {
     h("div", { class: "meta" },
       h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
       pdfTextLine(d),
+      paymentPanel(d),
       h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
       h("div", { class: "grid2" }, field("Vendor", f.vendor), field("Invoice ID", f.invoice_id), field("Date", f.date), field("Type", f.type), field("Amount", f.amount), field("Currency", f.currency)),
       field("Note", f.note),
@@ -833,6 +834,134 @@ function showExportScope(entries) {
   u.scope = { ids: [...new Set(entries.map((x) => x.id))], groups: [...groups.values()] };
   u.selected = entries[0]?.id || null;
   goToInvoices({ search: "", period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: groups.size === 1 ? "group:" + [...groups.keys()][0] : "" });
+}
+
+// ---------- payment review ----------
+const PAYMENT_FIELDS = { payee: "Payee", iban: "IBAN", amount: "Amount to pay", currency: "Payment currency", reference: "Structured reference", remittance: "Remittance text" };
+const paymentDrafts = new Map();
+function paymentPanel(d) {
+  const section = h("section", { class: "payment-review", "aria-label": "Payment details review" });
+  section.append(h("h3", {}, "Payment details"), h("p", { class: "muted small" }, "Loading payment evidence…"));
+  const sourceOrg = currentOrg;
+  const key = `${sourceOrg}:${d.id}`;
+  api("GET", `/api/documents/${d.id}/payment`).then((data) => {
+    let draft = paymentDrafts.get(key);
+    if (!draft) {
+      draft = { revision: data.review.revision, fields: { ...data.review.fields }, changes: {}, adoptions: {}, changedAt: {}, version: 0, busy: false, savedReview: data.review };
+      paymentDrafts.set(key, draft);
+    }
+    if (data.review.revision < draft.savedReview.revision) data.review = draft.savedReview;
+    else draft.savedReview = data.review;
+    const nodes = [h("h3", {}, "Payment details")];
+    if (draft.revision !== data.review.revision) {
+      if (!Object.keys(draft.changes).length && !draft.busy) {
+        draft.revision = data.review.revision; draft.fields = { ...data.review.fields };
+      } else {
+        nodes.push(h("p", { class: "notice" }, "Another save changed these payment values. Compare the latest saved values below with your retained draft before saving."),
+          h("dl", {}, Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => [h("dt", {}, label), h("dd", {}, data.review.fields[fieldName] ?? "Blank")])),
+          h("button", { class: "btn sm", onclick: () => { draft.revision = data.review.revision; draft.fields = { ...data.review.fields, ...draft.changes }; section.replaceChildren(paymentPanel(d)); } }, "Keep draft against this revision"));
+      }
+    }
+    const classifications = { ordinary_invoice: "Invoice — no printed slip detected", attached_slip: "Invoice with attached payment slip", standalone_slip: "Standalone payment slip", uncertain: "Document type needs review" };
+    if (data.analysis) nodes.push(h("p", {}, classifications[data.analysis.classification] || "Document type needs review"));
+    const statuses = { disabled: "Payment OCR is off. Enable it in Organization settings.", unavailable: "Configure the selected OCR provider credentials in Organization settings.", not_analyzed: "This PDF has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
+    if (statuses[data.status]) nodes.push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
+    if (data.error) nodes.push(h("p", { class: "notice" }, data.error));
+    if (data.source_stale) nodes.push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
+    const actions = h("div", { class: "row" });
+    const refresh = h("button", { class: "btn sm", onclick: () => section.replaceChildren(paymentPanel(d)) }, "Refresh evidence");
+    actions.append(refresh);
+    if (data.enabled && data.key_configured && !["queued", "processing"].includes(data.status)) actions.append(h("button", { class: "btn sm", onclick: async (event) => {
+      const button = event.currentTarget; button.disabled = true;
+      try { await api("POST", `/api/documents/${d.id}/payment/analyze`, {}); section.replaceChildren(paymentPanel(d)); } catch (error) { fail(error); button.disabled = false; }
+    } }, data.analysis ? "Analyze again" : "Analyze payment details"));
+    nodes.push(actions);
+    const inputs = {};
+    const userRows = Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => {
+      const input = inp(draft.fields[fieldName] ?? "", { "aria-label": `Your ${label}`, maxlength: 512, oninput: () => {
+        draft.fields[fieldName] = input.value; draft.changes[fieldName] = input.value.trim() ? input.value : null;
+        draft.changedAt[fieldName] = ++draft.version; delete draft.adoptions[fieldName];
+      } });
+      inputs[fieldName] = input;
+      return field(label, input);
+    });
+    const adopt = (fieldName, candidate, instruction, source) => {
+      if (draft.busy || !candidate?.value || candidate.state !== "value") return;
+      draft.fields[fieldName] = candidate.value; draft.changes[fieldName] = candidate.value; draft.adoptions[fieldName] = { instruction_id: instruction.id, source: source === "QR" ? "qr" : "printed" };
+      draft.changedAt[fieldName] = ++draft.version;
+      inputs[fieldName].value = candidate.value;
+    };
+    const evidenceCell = (fieldName, candidate, source, instruction) => {
+      const state = candidate?.state || "absent";
+      const labels = { blank: "Blank", absent: "Not printed", unreadable: "Unreadable", unsupported: "Missing evidence", invalid: "Invalid — check source" };
+      return h("td", {}, h("div", {}, state === "value" ? candidate.raw : labels[state] || "Unavailable"),
+        candidate?.evidence?.quote ? h("div", { class: "muted small payment-quote" }, candidate.evidence.quote) : null,
+        candidate ? h("button", { class: "btn sm", onclick: () => paymentSource(d, candidate.evidence, sourceOrg) }, `Page ${candidate.evidence.page}`) : null,
+        state === "value" && candidate.value ? h("button", { class: "btn sm", "aria-label": `Use ${source} ${PAYMENT_FIELDS[fieldName]}`, onclick: () => adopt(fieldName, candidate, instruction, source) }, `Use ${source}`) : null);
+    };
+    for (const instruction of data.analysis?.instructions || []) {
+      const samePage = Object.keys(instruction.printed).length && Object.keys(instruction.qr).length;
+      const rows = Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => {
+        const comparison = data.comparisons?.[instruction.id]?.[fieldName] || "unavailable";
+        const status = { agreement: "Same value", conflict: "Different values", printed_only: "Printed evidence only", qr_only: "QR evidence only", unavailable: "No comparable values" }[comparison];
+        return h("tr", { class: comparison === "conflict" ? "payment-conflict" : "" }, h("th", { scope: "row" }, label, h("div", { class: "small" }, status)),
+          evidenceCell(fieldName, instruction.printed[fieldName], "printed", instruction), evidenceCell(fieldName, instruction.qr[fieldName], "QR", instruction));
+      });
+      nodes.push(h("div", { class: "row" }, h("b", {}, `Source page ${instruction.evidence.page}`), h("button", { class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
+        samePage ? h("p", { class: "notice small" }, "Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.") : null,
+        h("div", { class: "payment-table-scroll", tabindex: 0, "aria-label": "Printed and QR payment comparison" }, h("table", { class: "payment-table" }, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Field"), h("th", { scope: "col" }, "Printed"), h("th", { scope: "col" }, "Decoded QR"))), h("tbody", {}, rows))));
+      for (const warning of instruction.warnings || []) nodes.push(h("p", { class: "notice small" }, warning));
+    }
+    for (const warning of data.analysis?.warnings || []) nodes.push(h("p", { class: "notice small" }, warning));
+    for (const [fieldName, source] of Object.entries(data.review.sources || {})) {
+      const kind = data.review.source_kinds?.[fieldName] || "printed";
+      const candidate = source[kind]?.[fieldName];
+      const evidence = candidate?.evidence || source.evidence;
+      nodes.push(h("p", { class: "muted small" }, `Saved ${kind === "qr" ? "QR" : "printed"} ${PAYMENT_FIELDS[fieldName]}: ${candidate?.raw || ""}`, candidate?.evidence?.quote ? ` · ${candidate.evidence.quote}` : ""),
+        h("button", { class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) }, `Saved ${PAYMENT_FIELDS[fieldName]} evidence · page ${evidence.page}`));
+    }
+    if (data.review.source) nodes.push(h("button", { class: "btn sm", onclick: () => paymentSource(d, data.review.source.evidence, sourceOrg) }, "Saved source evidence"));
+    const saveStatus = h("p", { class: "muted small", role: "status" });
+    const save = h("button", { class: "btn sm primary", onclick: async () => {
+      if (draft.busy) return;
+      draft.busy = true; save.disabled = true;
+      Object.values(inputs).forEach((input) => { input.disabled = true; });
+      try {
+        const patch = { revision: draft.revision, fields: { ...draft.changes }, adoptions: { ...draft.adoptions } };
+        const changedAt = { ...draft.changedAt };
+        const review = await api("PATCH", `/api/documents/${d.id}/payment-review`, patch);
+        draft.revision = review.revision;
+        for (const fieldName of Object.keys(patch.fields)) {
+          if (draft.changedAt[fieldName] === changedAt[fieldName]) { delete draft.changes[fieldName]; delete draft.adoptions[fieldName]; }
+        }
+        draft.savedReview = review;
+        draft.fields = { ...review.fields, ...draft.changes };
+        for (const [fieldName,input] of Object.entries(inputs)) { if (!(fieldName in draft.changes)) input.value = draft.fields[fieldName] ?? ""; }
+        saveStatus.textContent = "Payment details saved. Invoice and export status unchanged.";
+      } catch (error) {
+        saveStatus.textContent = `${error.message}. Your draft is preserved. If another save changed the review, reopen it to compare before saving again.`;
+        fail(error);
+      } finally { draft.busy = false; save.disabled = false; Object.values(inputs).forEach((input) => { input.disabled = false; }); }
+    } }, "Save payment details");
+    nodes.push(h("h4", {}, "Your payment values"), h("p", { class: "muted small" }, "Choose a printed or QR value above, or enter your own. Blank fields stay blank. Saving does not make a payment or change export status."), h("div", { class: "grid2" }, userRows), save, saveStatus);
+    section.replaceChildren(...nodes);
+  }).catch((error) => { section.textContent = `Payment details unavailable: ${error.message}`; });
+  return section;
+}
+function paymentSource(d, evidence, org = currentOrg) {
+  const region = evidence.region;
+  const overlay = region ? h("div", { class: "payment-region", style: `left:${region[0] * 100}%;top:${region[1] * 100}%;width:${(region[2] - region[0]) * 100}%;height:${(region[3] - region[1]) * 100}%` }) : null;
+  const image = h("img", { alt: `Original source page ${evidence.page}`, onerror: () => { fallback.textContent = "Page image unavailable. Open the original PDF below."; } });
+  const fallback = h("p", { class: "muted small", role: "status" }, region ? "Highlighted region supports this value." : "Whole-page evidence; no precise region available.");
+  fetch(instancePath(`/api/documents/${d.id}/payment/pages/${evidence.page}`), { credentials: "same-origin", headers: { "X-Org": org } }).then(async (response) => {
+    if (!response.ok) throw new Error("Source page unavailable");
+    const url = URL.createObjectURL(await response.blob());
+    image.onload = image.onerror = () => URL.revokeObjectURL(url);
+    image.src = url;
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }).catch(() => { fallback.textContent = "Page image unavailable. Open the original PDF below."; });
+  modal(`Payment source · page ${evidence.page}`, [fallback, h("div", { class: "payment-source" }, image, overlay),
+    h("a", { href: `/api/documents/${d.id}/pdf#page=${evidence.page}`, target: "_blank", rel: "noopener" }, "Open original PDF")], []);
 }
 
 // ---------- tags ----------
@@ -1192,7 +1321,7 @@ function inboxPage() {
     left.append(block);
   }
   const sel = pending.find((d) => d.id === S.ui.inboxSelected);
-  split.append(sel ? h("div", { class: "preview" }, sel.provider === "scan" ? docPane(sel) : h("iframe", { src: `/api/documents/${sel.id}/pdf#toolbar=0&view=FitH` })) : h("div", { class: "preview" }, h("div", { class: "placeholder" }, "Choose an invoice to preview")));
+  split.append(sel ? h("div", { class: "preview" }, docPane(sel)) : h("div", { class: "preview" }, h("div", { class: "placeholder" }, "Choose an invoice to preview")));
   return main;
 }
 
@@ -1503,12 +1632,86 @@ function generalSettings() {
           class: "tile" + ((S.settings.app_icon || "green") === k ? " on" : ""), style: "flex-direction:column;gap:6px;padding:8px 12px",
           onclick: async () => { await api("PUT", "/api/settings", { ...S.settings, app_icon: k }); await reload("settings", "state"); render(); toast("App icon changed"); },
         }, h("img", { src: iconUrl(k), alt: "", style: "width:44px;height:44px" }), h("span", { class: "small" }, l)))))),
+    paymentOcrSettings(),
     h("div", { class: "section-title" }, icon("trash"), "Danger Zone"),
     h("div", { class: "rows" }, rowItem("Delete organization", "Permanently delete this organization with its invoices, vendors, integrations and export destinations.",
       h("button", { class: "btn danger", disabled: S.orgs.length < 2, title: S.orgs.length < 2 ? "The last organization can't be removed" : "", onclick: () => confirmBox("Delete organization", `Delete ${org.name} and everything in it? This can't be undone.`, "Delete", async () => {
         await api("DELETE", `/api/orgs/${org.id}`); toast(`${org.name} has been deleted`); currentOrg = ""; localStorage.removeItem("billcraft-org"); await reload(); location.hash = "#/orgs"; render();
       }) }, "Delete"))),
   );
+}
+
+function paymentOcrSettings() {
+  const section = h("section", {}, h("div", { class: "section-title" }, icon("scan"), "Payment slip recognition"));
+  api("GET", "/api/payment-ocr").then((settings) => {
+    if (!settings) return;
+    let active = settings.provider || "mistral";
+    const drafts = { [active]: { ...settings, provider: active } };
+    const enabled = h("input", { type: "checkbox", role: "switch", checked: settings.enabled, "aria-label": "Enable payment OCR" });
+    const provider = sel(active, [["mistral", "Mistral OCR 4.1"], ["azure", "Microsoft Azure Document Intelligence"], ["google", "Google Document AI OCR"], ["docling", "Docling (self-hosted)"]], { "aria-label": "OCR provider", onchange: () => { capture(); active = provider.value; showFields(); status.textContent = "Credential availability will be checked when settings are saved."; } });
+    const limit = inp(settings.monthly_page_limit ?? "", { type: "number", min: 0, max: 4294967295, step: 1, "aria-label": "Monthly OCR page limit", placeholder: "Unlimited" });
+    const usage = h("p", { class: "muted small", role: "status" });
+    const showUsage = (value) => { usage.textContent = `${value.usage_month} (UTC): ${value.pages_used || 0} pages submitted${value.pages_remaining == null ? " · no monthly cap" : ` · ${value.pages_remaining} pages remaining`}.`; };
+    showUsage(settings);
+    const fields = h("div", { class: "rows" });
+    const help = h("p", { class: "muted small" });
+    const status = h("p", { class: "muted small", role: "status" }, settings.key_configured ? "Credential reference is available on this server" : "Configure credentials in the server environment, then restart BillCraft.");
+    let inputs = {};
+    function capture() { const draft = drafts[active]; for (const [name,input] of Object.entries(inputs)) draft[name] = input.value; }
+    function showFields() {
+      const draft = drafts[active] ||= { provider: active };
+      inputs = {};
+      const rows = [];
+      const text = (name,label,value,explanation) => {
+        const input = inp(value || "", { "aria-label": label }); inputs[name] = input; rows.push(rowItem(label, explanation, input));
+      };
+      const choice = (name,label,value,options) => { const input = sel(value, options, { "aria-label": label }); inputs[name] = input; rows.push(rowItem(label,null,input)); };
+      const prefixes = { mistral: "BC_MISTRAL_", azure: "BC_AZURE_", google: "BC_GOOGLE_", docling: "BC_DOCLING_" };
+      const defaults = { mistral: "BC_MISTRAL_API_KEY", azure: "BC_AZURE_DOCUMENT_KEY", google: "BC_GOOGLE_DOCUMENT_CREDENTIALS", docling: "" };
+      const key = draft.key_env?.startsWith(prefixes[draft.provider]) ? draft.key_env : defaults[draft.provider];
+      text("key_env", "Credential environment variable", key, draft.provider === "docling" ? "Optional BC_DOCLING_ variable for the server API key. Configure its _ORIGIN companion on the server. Leave blank for an unauthenticated local server." : draft.provider === "google" ? "Variable containing service-account JSON or the path to its JSON file. No pasted access tokens." : "Variable containing this organization's provider API key. Enter its name, not the secret value.");
+      if (draft.provider === "docling") {
+        text("docling_endpoint", "Docling server endpoint", draft.docling_endpoint || "http://localhost:5001", "Server origin, reachable from BillCraft. HTTP allowed on local/private networks; Docker hostnames require BC_DOCLING_HTTP_ORIGINS. Use HTTPS remotely.");
+        text("docling_version", "Docling deployment version", draft.docling_version, "Version or deployment label. Change after updating server models to distinguish cached results.");
+        text("docling_preset", "Docling OCR preset", draft.docling_preset, "Optional preset ID configured on your Docling server. Empty uses its default.");
+        help.textContent = "Uses the Docling Serve standard pipeline. For a local comparison, disable remote services on that server and choose a local OCR preset. BillCraft does not install Docling or fall back to cloud OCR.";
+      } else if (draft.provider === "azure") {
+        text("azure_endpoint", "Azure resource endpoint", draft.azure_endpoint, "HTTPS resource endpoint ending .cognitiveservices.azure.com");
+        choice("azure_tier", "Azure pricing tier", draft.azure_tier || "f0", [["f0", "F0 — free tier"], ["s0", "S0 — standard billing"]]);
+        help.textContent = "Uses Azure prebuilt-layout. F0 lists 500 free pages/month and limits each request to 2 pages and 4 MB. Larger PDFs are rejected before upload. S0 incurs standard charges. Set quota/billing limits in Azure; this app cannot guarantee free usage.";
+      } else {
+        const google = draft.provider === "google";
+        choice("region", "Processing location", ["eu", google ? "us" : "global"].includes(draft.region) ? draft.region : "eu", google ? [["eu", "EU"], ["us", "US"]] : [["eu", "EU endpoint"], ["global", "Global endpoint"]]);
+        if (google) {
+          text("google_project", "Google project ID", draft.google_project);
+          text("google_processor", "Google OCR processor ID", draft.google_processor, "Create an Enterprise Document OCR (OCR_PROCESSOR), not an Invoice or Form Parser.");
+          text("google_version", "Google processor version", draft.google_version, "Optional pinned version. Empty uses the processor's deployed default; analyze again after changing that default.");
+          help.textContent = "Enterprise Document OCR currently lists its first 1,000 pages free. A Google Cloud project, billing, enabled Document AI API, OCR processor and authorized service account are required. Other processor types have different prices. Synchronous requests are limited here to 15 pages; check Google's current allowance and quotas.";
+        } else help.textContent = "Uses Mistral OCR 4.1 with structured annotations. Requests use your Mistral account's billing, region and retention settings.";
+      }
+      fields.replaceChildren(...rows);
+    }
+    showFields();
+    const save = h("button", { class: "btn sm primary", onclick: async () => {
+      save.disabled = true; capture();
+      const draft = drafts[active];
+      try {
+        if (limit.validity?.badInput) throw new Error("Enter a whole monthly page limit, or clear the field for unlimited.");
+        if (limit.value !== "" && (!Number.isInteger(Number(limit.value)) || Number(limit.value) < 0 || Number(limit.value) > 4294967295)) throw new Error("Enter a whole monthly page limit of zero or more, or leave blank for unlimited.");
+        const payload = { enabled: enabled.checked, provider: active, key_env: draft.key_env || "", monthly_page_limit: limit.value === "" ? null : Number(limit.value) };
+        if (active === "azure") Object.assign(payload, { azure_endpoint: draft.azure_endpoint || "", azure_tier: draft.azure_tier || "f0" });
+        else if (active !== "docling") payload.region = draft.region || "eu";
+        if (active === "docling") Object.assign(payload, { docling_endpoint: draft.docling_endpoint || "", docling_version: draft.docling_version || "", docling_preset: draft.docling_preset || "" });
+        if (active === "google") Object.assign(payload, { google_project: draft.google_project || "", google_processor: draft.google_processor || "", google_version: draft.google_version || "" });
+        const saved = await api("PUT", "/api/payment-ocr", payload);
+        showUsage(saved);
+        status.textContent = saved.key_configured ? "Saved. Credential reference is available; new PDFs will use this provider." : "Saved. Configure this provider's credentials on the server before processing. Existing user values are preserved.";
+      } catch (error) { status.textContent = error.message; fail(error); } finally { save.disabled = false; }
+    } }, "Save recognition settings");
+    section.append(h("p", { class: "muted small" }, "Choose one OCR provider for this organization. Enabling sends new PDFs to that provider only; existing documents require an explicit analysis request. There is no automatic cloud fallback. Provider retention follows your account agreement."),
+      h("div", { class: "rows" }, rowItem("Enable for this organization", "Original PDFs remain here. Every suggestion requires review.", enabled), rowItem("OCR provider", null, provider), rowItem("Monthly OCR page limit", "Across all providers for this organization. Blank is unlimited; 0 stops new submissions. Retries count again; uncertain outcomes keep their reservation. Other apps using your provider account are excluded.", limit)), usage, fields, help, status, save);
+  }).catch((error) => { section.append(h("p", { class: "notice" }, error.message)); });
+  return section;
 }
 
 function apiCredentialsSettings() {

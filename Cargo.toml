@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:wry", "dep:tao", "dep:rfd", "dep:image", "dep:muda", "dep:gtk"]
+desktop = ["dep:wry", "dep:tao", "dep:rfd", "dep:muda", "dep:gtk"]
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -35,7 +35,10 @@ hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
 getrandom = "0.3"
+gcp_auth = "0.13"
 regex = "1"
+rqrr = "0.11"
+encoding_rs = "0.8"
 html5ever = "0.40"
 percent-encoding = "2"
 anyhow = "1"
@@ -45,7 +48,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 wry = { version = "0.58.2", optional = true }
 tao = { version = "0.38", optional = true }
 rfd = { version = "0.18", optional = true, default-features = false, features = ["gtk3"] }
-image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

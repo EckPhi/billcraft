@@ -1,0 +1,369 @@
+use super::*;
+use axum::http::Request;
+use tower::ServiceExt;
+
+async fn setup() -> anyhow::Result<(tempfile::TempDir, Arc<crate::store::Store>, Router, String)> {
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(dir.path())?);
+    let org = store.org("").id;
+    let mut other = store.org("");
+    other.id = "other".into();
+    store.update(|s| s.organizations.push(other));
+    for (id, org) in [("mine", org.as_str()), ("theirs", "other")] {
+        let doc = serde_json::from_value(
+            json!({"id":id,"org_id":org,"type":"invoice","date":"","provider":"scan","pdf_file":"","created_at":"2026-12-01T00:00:00Z"}),
+        )?;
+        store
+            .add_document(doc, format!("%PDF-1.7 {id}").as_bytes())
+            .unwrap();
+    }
+    let (app, _) = App::new(store.clone(), true);
+    Ok((dir, store, router_with_credentials(app, None, None), org))
+}
+fn req(method: &str, path: &str, org: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header("X-Org", org)
+        .header("Content-Type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+async fn body(response: Response) -> Value {
+    serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap(),
+    )
+    .unwrap()
+}
+#[tokio::test]
+async fn review_requires_current_revision_and_never_changes_export_state() -> anyhow::Result<()> {
+    let (_dir, store, router, org) = setup().await?;
+    let before = store.read(|s| s.documents[0].clone());
+    let response = router
+        .clone()
+        .oneshot(req("GET", "/api/documents/mine/payment", &org, json!({})))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await["status"], "disabled");
+    let response = router
+        .clone()
+        .oneshot(req(
+            "PATCH",
+            "/api/documents/mine/payment-review",
+            &org,
+            json!({"revision":0,"fields":{"amount":"12.30","reference":null}}),
+        ))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = router
+        .clone()
+        .oneshot(req(
+            "PATCH",
+            "/api/documents/mine/payment-review",
+            &org,
+            json!({"revision":0,"fields":{"amount":"99.00"}}),
+        ))
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let after = store.read(|s| s.documents[0].clone());
+    assert_eq!(before.status, after.status);
+    assert_eq!(before.exports, after.exports);
+    assert_eq!(before.exported_at, after.exported_at);
+    assert_eq!(before.amount, after.amount);
+    assert_eq!(before.tags, after.tags);
+    assert_eq!(
+        after.payment_review.unwrap().fields["amount"].as_deref(),
+        Some("12.30")
+    );
+    Ok(())
+}
+#[tokio::test]
+async fn payment_routes_enforce_organization_and_bearer_boundaries() -> anyhow::Result<()> {
+    let (_dir, store, router, org) = setup().await?;
+    let (_, reader) = store.create_api_credential("reader", &org, vec!["read".into()])?;
+    for (method, suffix) in [
+        ("GET", "payment"),
+        ("POST", "payment/analyze"),
+        ("PATCH", "payment-review"),
+        ("GET", "payment/pages/1"),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(req(
+                method,
+                &format!("/api/documents/theirs/{suffix}"),
+                &org,
+                json!({"revision":0,"fields":{}}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{suffix}");
+        let mut request = req(
+            method,
+            &format!("/api/documents/mine/{suffix}"),
+            &org,
+            json!({"revision":0,"fields":{}}),
+        );
+        request.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", reader.expose()).parse()?,
+        );
+        let response = router.clone().oneshot(request).await?;
+        if method != "GET" {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        } else {
+            assert_ne!(response.status(), StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(())
+}
+#[tokio::test]
+async fn settings_are_opt_in_and_only_credential_references_are_stored() -> anyhow::Result<()> {
+    let (_dir, store, router, org) = setup().await?;
+    let config = json!({"enabled":true,"region":"eu","key_env":"BC_MISTRAL_EXAMPLE"});
+    let response = router
+        .clone()
+        .oneshot(req("PUT", "/api/payment-ocr", &org, config))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(store.read(|s| s.organizations[0].payment_ocr.enabled));
+    assert!(
+        store.pending_payments()?.is_empty(),
+        "enabling must not upload existing archive"
+    );
+    let response = router
+        .clone()
+        .oneshot(req(
+            "PUT",
+            "/api/payment-ocr",
+            &org,
+            json!({"enabled":true,"region":"https://attacker.invalid","key_env":"SECRET"}),
+        ))
+        .await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = router
+        .clone()
+        .oneshot(req("GET", "/api/payment-ocr", &org, json!({})))
+        .await?;
+    let value = body(response).await;
+    assert!(value.get("api_key").is_none());
+    assert_eq!(value["model"], crate::payment::MODEL);
+    Ok(())
+}
+
+#[tokio::test]
+async fn manual_fields_work_without_analysis_and_review_snapshots_stay_out_of_lists(
+) -> anyhow::Result<()> {
+    let (_dir, _store, router, org) = setup().await?;
+    let response = router
+        .clone()
+        .oneshot(req(
+            "PATCH",
+            "/api/documents/mine/payment-review",
+            &org,
+            json!({"revision":0,"fields":{"payee":"Manual"},"adoptions":{}}),
+        ))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    for path in ["/api/documents", "/api/invoices"] {
+        let response = router
+            .clone()
+            .oneshot(req("GET", path, &org, json!({})))
+            .await?;
+        let list = body(response).await;
+        let docs = list
+            .as_array()
+            .unwrap_or_else(|| list["docs"].as_array().unwrap());
+        assert!(docs.iter().all(|d| d.get("payment_review").is_none()));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_settings_drop_inactive_fields_and_preserve_manual_review() -> anyhow::Result<()> {
+    let (_dir, store, router, org) = setup().await?;
+    store.patch_payment_review(
+        &org,
+        "mine",
+        0,
+        &json!({"fields":{"amount":"12.30","reference":null}}),
+    )?;
+    let response=router.clone().oneshot(req("PUT","/api/payment-ocr",&org,json!({"enabled":true,"provider":"google","region":"us","key_env":"BC_GOOGLE_COMPANY","google_project":"project-123","google_processor":"abc","google_version":"pretrained-ocr-v2.1-2024-08-07","azure_endpoint":"https://user:fixture-secret@not-azure.invalid"}))).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let settings = body(response).await;
+    assert_eq!(settings["provider"], "google");
+    assert_eq!(settings["azure_endpoint"], "");
+    assert!(!settings.to_string().contains("fixture-secret"));
+    assert_eq!(
+        store.read(|s| s.documents[0].payment_review.as_ref().unwrap().fields["amount"].clone()),
+        Some("12.30".into())
+    );
+    assert!(store.pending_payments()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn monthly_page_cap_is_persistent_and_does_not_change_cache_identity() -> anyhow::Result<()> {
+    let (dir, store, router, org) = setup().await?;
+    let response = router.clone().oneshot(req("PUT", "/api/payment-ocr", &org,
+        json!({"enabled":true,"provider":"docling","docling_endpoint":"http://localhost:5001","docling_version":"test-1","monthly_page_limit":3}))).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let config = store.read(|s| s.organizations[0].payment_ocr.clone());
+    let hash = store.read(|s| {
+        s.documents
+            .iter()
+            .find(|d| d.id == "mine")
+            .unwrap()
+            .pdf_sha256
+            .clone()
+    });
+    let job = crate::payment::storage::PendingJob {
+        org: org.clone(),
+        hash,
+        file: String::new(),
+        fingerprint: config.fingerprint(),
+        operation: None,
+    };
+    store.reserve_payment_pages_at(&job, 2, "2026-12")?;
+    assert!(store.reserve_payment_pages_at(&job, 2, "2026-12").is_err());
+    store.reserve_payment_pages_at(&job, 1, "2026-12")?;
+    assert!(store.reserve_payment_pages_at(&job, 1, "2026-12").is_err());
+    store.reserve_payment_pages_at(&job, 3, "2027-01")?;
+    let mut changed = config.clone();
+    changed.monthly_page_limit = Some(0);
+    assert_eq!(config.fingerprint(), changed.fingerprint());
+    store.update(|s| s.organizations[0].payment_ocr = changed);
+    assert!(store.reserve_payment_pages_at(&job, 1, "2027-02").is_err());
+    assert_eq!(
+        store.read(|s| s.organizations[0].ocr_page_usage["2026-12"]),
+        3
+    );
+    drop(router);
+    drop(store);
+    let reopened = crate::store::Store::open(dir.path())?;
+    assert_eq!(
+        reopened.read(|s| s.organizations[0].ocr_page_usage["2027-01"]),
+        3
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn monthly_page_reservation_is_atomic_and_rolls_back_on_storage_failure() -> anyhow::Result<()>
+{
+    let (_dir, store, _router, org) = setup().await?;
+    store.update(|s| {
+        s.organizations[0].payment_ocr = crate::payment::Settings {
+            enabled: true,
+            provider: crate::payment::Provider::Docling,
+            docling_endpoint: "http://localhost:5001".into(),
+            docling_version: "test".into(),
+            monthly_page_limit: Some(1),
+            ..Default::default()
+        }
+    });
+    let before = store.read(|s| serde_json::to_value(&s.documents).unwrap());
+    let make_job = || crate::payment::storage::PendingJob {
+        org: org.clone(),
+        hash: store.read(|s| {
+            s.documents
+                .iter()
+                .find(|d| d.id == "mine")
+                .unwrap()
+                .pdf_sha256
+                .clone()
+        }),
+        file: String::new(),
+        fingerprint: store.read(|s| s.organizations[0].payment_ocr.fingerprint()),
+        operation: None,
+    };
+    store.db.lock().unwrap().execute_batch("CREATE TRIGGER reject_quota BEFORE UPDATE ON app_state BEGIN SELECT RAISE(ABORT,'quota write failed'); END;")?;
+    assert!(store
+        .reserve_payment_pages_at(&make_job(), 1, "2026-12")
+        .is_err());
+    assert!(store.read(|s| s.organizations[0].ocr_page_usage.is_empty()));
+    store
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER reject_quota")?;
+    let a = make_job();
+    let b = make_job();
+    let sa = store.clone();
+    let sb = store.clone();
+    let first = std::thread::spawn(move || sa.reserve_payment_pages_at(&a, 1, "2026-12"));
+    let second = std::thread::spawn(move || sb.reserve_payment_pages_at(&b, 1, "2026-12"));
+    assert_eq!(
+        [first.join().unwrap(), second.join().unwrap()]
+            .iter()
+            .filter(|r| r.is_ok())
+            .count(),
+        1
+    );
+    assert_eq!(
+        store.read(|s| serde_json::to_value(&s.documents).unwrap()),
+        before
+    );
+    let response = _router
+        .clone()
+        .oneshot(req("GET", "/api/payment-ocr", &org, json!({})))
+        .await?;
+    let value = body(response).await;
+    assert_eq!(value["monthly_page_limit"], 1);
+    assert_eq!(value["key_configured"], true);
+    let response = _router
+        .oneshot(req(
+            "PUT",
+            "/api/payment-ocr",
+            &org,
+            json!({"pages_used":0}),
+        ))
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    Ok(())
+}
+
+#[tokio::test]
+async fn keyless_docling_can_analyze_and_older_clients_preserve_caps() -> anyhow::Result<()> {
+    let (_dir, _store, router, org) = setup().await?;
+    let config = json!({"enabled":true,"provider":"docling","docling_endpoint":"http://localhost:5001","docling_version":"test","monthly_page_limit":500});
+    let response = router
+        .clone()
+        .oneshot(req("PUT", "/api/payment-ocr", &org, config.clone()))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = router
+        .clone()
+        .oneshot(req("GET", "/api/documents/mine/payment", &org, json!({})))
+        .await?;
+    assert_eq!(body(response).await["status"], "not_analyzed");
+    let response = router
+        .clone()
+        .oneshot(req(
+            "POST",
+            "/api/documents/mine/payment/analyze",
+            &org,
+            json!({}),
+        ))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body(response).await["status"], "queued");
+    let mut omitted = config.clone();
+    omitted
+        .as_object_mut()
+        .unwrap()
+        .remove("monthly_page_limit");
+    let response = router
+        .clone()
+        .oneshot(req("PUT", "/api/payment-ocr", &org, omitted))
+        .await?;
+    assert_eq!(body(response).await["monthly_page_limit"], 500);
+    let mut unlimited = config;
+    unlimited["monthly_page_limit"] = Value::Null;
+    let response = router
+        .oneshot(req("PUT", "/api/payment-ocr", &org, unlimited))
+        .await?;
+    assert!(body(response).await["monthly_page_limit"].is_null());
+    Ok(())
+}

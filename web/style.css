@@ -331,3 +331,20 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .source-filter-row input { flex: none; }
 .side-nav .source-settings { flex: none; gap: 4px; padding: 5px; margin: 0 4px 0 0; }
 .source-settings .status-dot { width: 5px; height: 5px; }
+
+/* Payment evidence lives beside invoice metadata, with separate save semantics. */
+.payment-review { border-block: 1px solid var(--border); padding-block: 14px; margin-block: 14px; }
+.payment-review h3 { margin: 0 0 8px; font-size: 15px; }
+.payment-review h4 { margin: 16px 0 6px; }
+.payment-table-scroll { overflow-x: auto; margin-block: 10px; }
+.payment-table { border-collapse: collapse; width: 100%; font-size: 12px; text-align: left; }
+.payment-table th, .payment-table td { border-bottom: 1px solid var(--border); padding: 8px; vertical-align: top; min-width: 115px; overflow-wrap: anywhere; }
+.payment-table th { font-weight: 600; }
+.payment-table .btn { margin: 5px 5px 0 0; }
+.payment-table .small { font-weight: 400; }
+.payment-conflict { background: color-mix(in srgb, #d39418 12%, transparent); }
+.payment-quote { max-width: 28ch; margin-top: 5px; }
+.payment-source { position: relative; width: 100%; }
+.payment-source img { display: block; width: 100%; height: auto; }
+.payment-region { position: absolute; border: 2px solid #d39418; background: #e6ad2222; pointer-events: none; }
+@media (max-width: 600px) { .payment-review .grid2 { grid-template-columns: 1fr; } }

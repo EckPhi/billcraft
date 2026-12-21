@@ -181,3 +181,125 @@ use the web interface.
 `cargo run --release` opens the window; the web interface runs alongside on
 `http://127.0.0.1:8787` for setting things up. Website integrations need Chrome or Chromium installed.
 `billcraft --headless` (or `billcraft serve`) runs only the server and background jobs.
+
+### Payment slip recognition providers
+
+Payment recognition is off by default. In **Settings → General → Payment slip recognition**,
+choose **Mistral**, **Microsoft Azure**, **Google Document AI**, or **Docling** for the current organization.
+Only the selected provider receives PDFs; there is no automatic cloud fallback or second
+Mistral request when Azure/Google/Docling is selected. Existing local PDF extraction/tagging continues.
+
+Configure the credential in the server environment and restart BillCraft. Enter the variable's
+**name**, not the secret, in the Organization settings. Use a separate variable per organization.
+In Docker pass it into the container; desktop launches must inherit it. Secret values never
+enter app settings, list responses, document metadata or portable backups.
+
+Enabling sends **new PDFs** to the selected provider. Existing documents require **Analyze
+payment details** in their preview. Changing provider/configuration keeps manual values and
+starts a separate analysis cache; it does not migrate reviews into another provider's evidence.
+The original PDFs remain here. Retention and processing location follow your provider account;
+this setting does not enable a zero-data-retention agreement. Disabling cannot recall a request
+already sent. No cloud accounts, processors or billable resources are created by BillCraft.
+
+| Provider | Required configuration | Request limits enforced here |
+| --- | --- | --- |
+| Mistral OCR 4.1 (`mistral-ocr-4-1`) | EU/global endpoint; variable such as `BC_MISTRAL_API_KEY` containing the API key | 20 pages, 20 MiB |
+| Azure Document Intelligence `prebuilt-layout`, API `2024-11-30` | Resource endpoint `https://NAME.cognitiveservices.azure.com`; F0/S0 tier; variable such as `BC_AZURE_DOCUMENT_KEY` containing the resource key | F0: 2 pages, 4 MB; S0: 20 pages, 20 MiB |
+| Docling Serve standard pipeline | Existing server origin, deployment version, optional OCR preset and optional pinned-origin API-key reference | 20 pages, 20 MiB |
+| Google Enterprise Document OCR (`OCR_PROCESSOR`) | EU/US location, project and processor IDs, optional pinned processor version; variable such as `BC_GOOGLE_DOCUMENT_CREDENTIALS` containing service-account JSON or its JSON file path | 15 pages, 20 MiB |
+
+**Free usage, checked 2026-12-15:** Azure lists **500 pages/month** on F0. Its first-two-page
+restriction is why longer PDFs are rejected before upload rather than silently truncated.
+Google's Enterprise Document OCR pricing lists the **first 1,000 pages free**; Form Parser,
+Invoice Parser, add-ons and other processor types have separate charges. Mistral follows your
+account's pricing. Check eligibility, billing units, current allowances and project/resource
+quotas before enabling. BillCraft cannot account for usage by other applications or guarantee
+that processing remains free. [Azure pricing](https://azure.microsoft.com/en-us/pricing/details/document-intelligence/),
+[Azure limits](https://learn.microsoft.com/en-us/azure/ai-services/document-intelligence/service-limits),
+[Google pricing](https://cloud.google.com/products/document-ai/pricing).
+
+For **Azure**, provision a Document Intelligence resource in the intended region, select its
+actual F0/S0 tier here, and provide its resource key. Polling is limited to the configured
+resource's HTTPS operation URLs. An operation URL is saved before polling; interrupted Azure
+jobs resume that operation instead of resubmitting the PDF. If Azure reports a result expired or
+missing (404/410), its ID is cleared and the next explicit retry warns that a new submission can
+incur charges. An ambiguous initial submission
+without an operation ID still requires manual retry. Changing the resource/key reference or
+provider invalidates pending work rather than sending credentials to an old endpoint.
+
+For **Google**, enable the Document AI API in a billing-enabled Cloud project and create an
+**Enterprise Document OCR** processor in `eu` or `us`. Do not substitute an Invoice/Form Parser
+under the assumption that its usage has the same free allowance. Give the service account
+Document AI processing permission plus `documentai.processors.get` on the intended
+project (for example `roles/documentai.viewer`, or a custom role with processing and metadata-read
+permissions). BillCraft checks processor type before uploading and rejects non-OCR processors. Use its JSON credential or a protected mounted JSON file referenced by the configured
+environment variable. The OAuth library obtains renewable scoped tokens; pasted access tokens
+are unsupported. The token exchange always uses Google's official endpoint. A pinned processor
+version is recommended; if using the deployed default, explicitly analyze again after changing
+that default. Keep the processor region and selected location consistent.
+
+Mistral supplies semantic payment-field annotations. Azure/Google supply text and layout;
+BillCraft interprets explicit German/English payment-form labels locally. Unfamiliar layouts,
+ambiguous next-line values, and multiple forms on one page require manual mapping. This is a
+functional difference, not a claim that one provider's accuracy has been measured as better.
+
+All providers use bounded responses, one active analysis job, a 90-second HTTP timeout and a
+240-second overall deadline. Interrupted/failed synchronous requests are not automatically
+replayed; explicit retry may incur another charge. Azure operations with saved IDs can resume.
+Cache identity includes organization, original PDF hash, provider/model, active configuration and
+analysis version. Enabling does not backfill the archive. Schema 5 adds recoverable Azure
+operation state; old documents, Mistral caches and saved review choices remain readable.
+
+PDF input only. Source preview and local EPC QR decoding need Poppler (`pdfinfo`, `pdftoppm`),
+found through `BC_PDF_TOOLS_DIR` as before. QR support remains BCD/SCT versions 001/002.
+See [payment review](payment-review.md) for user-facing behavior and evidence limitations.
+
+### Monthly OCR page cap
+
+Set **Monthly OCR page limit** under Organization → Payment slip recognition. The cap is shared
+across all four payment OCR providers for that organization. Blank means unlimited; `0` stops
+new submissions. The settings panel shows submitted and remaining pages for the current UTC
+calendar month. The full PDF page count is reserved atomically and saved before upload; a
+submission that would exceed the cap is rejected in full. Cached results, source previews,
+local QR decoding, and resuming/polling an existing Azure operation do not consume pages.
+Explicit retries count again. Failed/uncertain outcomes keep their reservation, including a
+crash between reservation and sending. This conservative counter may therefore exceed actual
+provider usage. Failed jobs need an explicit retry after raising the cap or starting a new month.
+
+Changing a cap preserves cached analysis and saved reviews. Omitted limits in older settings
+updates preserve the current cap; explicit `null` removes it. Monthly usage persists across
+restarts, provider changes and backups that include settings. Documents-only backups exclude
+provider configuration and usage. Restoring an older settings backup also restores its older
+counter. This cap covers BillCraft payment OCR submissions, not other applications/accounts,
+provider billing units, optional server-side enrichment, or existing invoice text extraction.
+Keep provider-side quotas/billing controls as well.
+
+### Docling comparison adapter
+
+Select **Docling (self-hosted)** to connect to an existing `docling-serve` deployment. Enter its
+server origin (default `http://localhost:5001`), a deployment/version label, and optionally its
+OCR preset ID. The version label and preset enter cache identity; change the label after
+updating server models. BillCraft posts a PDF to `/v1/convert/file`, requests JSON from the
+standard pipeline, and maps Docling reading order, provenance spans and page coordinates into
+the same review model. Single-page two-cell label/value rows are supported; ambiguous rows,
+multiple-page tables and unsupported graph data are omitted with a partial-result warning.
+This adapter supports comparing providers through explicit analyses; it does not run several
+providers automatically or claim measured accuracy parity.
+
+Run the service separately; BillCraft does not install it. For the local baseline in issue #3,
+set `DOCLING_SERVE_ENABLE_REMOTE_SERVICES=false` on Docling and configure a local OCR preset.
+Server-side presets determine the OCR engine; a preset that uses an external service is subject
+to that service's costs and retention. BillCraft explicitly requests the standard pipeline and
+disables picture description/code/formula enrichment. See the official
+[Docling Serve API](https://github.com/docling-project/docling-serve/blob/main/docs/usage.md)
+and [server configuration](https://github.com/docling-project/docling-serve/blob/main/docs/configuration.md).
+
+An unauthenticated local server needs no credential reference. For authenticated Docling,
+set a variable such as `BC_DOCLING_TEAM_KEY` and its companion
+`BC_DOCLING_TEAM_KEY_ORIGIN=https://docling.example.com` in BillCraft's server environment.
+Only matching origins can receive that key; changing an imported endpoint cannot forward it
+to another server. Enter only `BC_DOCLING_TEAM_KEY` in the UI. Requests use `X-Api-Key`.
+HTTPS is supported remotely. HTTP accepts localhost/private IPs and `host.docker.internal`;
+for Docker DNS names explicitly allow origins on the BillCraft server, for example
+`BC_DOCLING_HTTP_ORIGINS=http://docling:5001`. Multiple allowed origins are comma-separated.
+In containers, `localhost` means the BillCraft container, not the host or another service.

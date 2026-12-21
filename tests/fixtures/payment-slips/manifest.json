@@ -1,0 +1,50 @@
+{
+  "provenance": "Generated fictional examples, never real invoices. Blank reference/currency states are additionally covered in normalized-response tests.",
+  "cases": [
+    {
+      "file": "standalone.pdf",
+      "classification": "standalone_slip",
+      "page": 1,
+      "amount": null
+    },
+    {
+      "file": "no-qr.pdf",
+      "classification": "standalone_slip",
+      "page": 1,
+      "amount": "12.30"
+    },
+    {
+      "file": "attached.pdf",
+      "classification": "attached_slip",
+      "page": 2,
+      "amount": "12.30"
+    },
+    {
+      "file": "conflict.pdf",
+      "classification": "attached_slip",
+      "page": 2,
+      "amount": "12.30",
+      "qr_amount": "15.00"
+    },
+    {
+      "file": "ordinary.pdf",
+      "classification": "ordinary_invoice",
+      "instructions": 0
+    },
+    {
+      "file": "scan.pdf",
+      "classification": "standalone_slip",
+      "page": 1
+    },
+    {
+      "file": "rotated.pdf",
+      "classification": "standalone_slip",
+      "page": 1
+    },
+    {
+      "file": "poor-scan.pdf",
+      "classification": "standalone_slip",
+      "page": 1
+    }
+  ]
+}

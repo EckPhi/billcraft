@@ -23,6 +23,7 @@ mod export;
 mod instances;
 mod mcp;
 mod model;
+mod payment;
 mod pdf_text;
 mod plugin;
 mod plugin_store;
@@ -85,6 +86,7 @@ fn start_workers(
 ) {
     tokio::spawn(runner::export_worker(app.clone(), rx));
     tokio::spawn(pdf_text::worker(app.store.clone()));
+    tokio::spawn(payment::worker::worker(app.store.clone()));
     tokio::spawn(rules::worker(app.clone()));
     if schedule {
         tokio::spawn(runner::scheduler(app.clone()));

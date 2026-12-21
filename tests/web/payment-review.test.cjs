@@ -1,0 +1,126 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+function harness(data) {
+  const nodes=[], calls=[];
+  const h=(tag,attrs={},...children)=>{
+    const node={tag,...attrs,children,value:attrs.value??'',append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},setAttribute(k,v){this[k]=v;}};
+    nodes.push(node); return node;
+  };
+  const context=vm.createContext({h,inp:(value,attrs={})=>h('input',{value,...attrs}),field:(label,input)=>h('label',{},label,input),sel:(value)=>({value}),Map,currentOrg:'org',S:{},icon:()=>'',modal:()=>{},toast:()=>{},fail:()=>{},setTimeout:()=>{},
+    api:async(method,url,body)=>{calls.push({method,url,body}); if(method==='PATCH') return {revision:1,fields:body.fields}; return data;}});
+  const source=fs.readFileSync('web/app.js','utf8');
+  vm.runInContext(source.slice(source.indexOf('// ---------- payment review ----------'),source.indexOf('// ---------- tags ----------')),context);
+  return {context,nodes,calls};
+}
+const candidate=(value,state='value')=>({raw:value,value,state,evidence:{page:1,quote:value}});
+const data=()=>({status:'completed',enabled:true,key_configured:true,review:{revision:0,fields:{}},comparisons:{p:{amount:'conflict'}},analysis:{classification:'standalone_slip',instructions:[{id:'p',evidence:{page:1},printed:{amount:candidate('12.30'),reference:candidate('','blank')},qr:{amount:candidate('15.00')},warnings:[]}],warnings:[]}});
+
+test('loads evidence and conflicts without changing invoice or export state',async()=>{
+  const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  assert.ok(app.nodes.some(n=>n.children.includes('Different values')));
+  assert.ok(app.nodes.some(n=>n.children.includes('Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.')));
+  assert.ok(app.nodes.some(n=>n.children.includes('Blank')));
+  assert.deepEqual(app.calls.map(c=>c.method),['GET']);
+});
+test('only explicit adoption and save writes the payment endpoint',async()=>{
+  const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  const adopt=app.nodes.find(n=>n['aria-label']==='Use printed Amount to pay');
+  assert.ok(adopt); adopt.onclick();
+  const save=app.nodes.find(n=>n.children.includes('Save payment details'));
+  await save.onclick();
+  assert.equal(app.calls[1].url,'/api/documents/doc/payment-review');
+  assert.equal(app.calls[1].body.fields.amount,'12.30');
+  assert.equal(app.calls[1].body.adoptions.amount.instruction_id,'p');
+  assert.ok(app.calls.every(c=>!c.url.includes('export')&&!c.url.endsWith('/status')));
+});
+test('manual draft and clear survive refresh and a late OCR result',async()=>{
+  const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  const amount=app.nodes.find(n=>n['aria-label']==='Your Amount to pay');
+  amount.value=''; amount.oninput();
+  app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  const amounts=app.nodes.filter(n=>n['aria-label']==='Your Amount to pay');
+  assert.equal(amounts.at(-1).value,'');
+  const save=app.nodes.filter(n=>n.children.includes('Save payment details')).at(-1);
+  await save.onclick();
+  assert.equal(app.calls.at(-1).body.fields.amount,null);
+});
+
+test('stale saves retain the draft and require explicit reconciliation with latest review',async()=>{
+  const response=data(); const app=harness(response);
+  app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  const amount=app.nodes.find(n=>n['aria-label']==='Your Amount to pay');
+  amount.value='17.00'; amount.oninput();
+  response.review={revision:2,fields:{amount:'22.00'}};
+  app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  const reconcile=app.nodes.find(n=>n.children.includes('Keep draft against this revision'));
+  assert.ok(reconcile);
+  assert.ok(app.nodes.some(n=>n.tag==='dd'&&n.children.includes('22.00')));
+  reconcile.onclick(); await new Promise(setImmediate);
+  const save=app.nodes.filter(n=>n.children.includes('Save payment details')).at(-1);
+  await save.onclick();
+  assert.equal(app.calls.at(-1).body.revision,2);
+  assert.equal(app.calls.at(-1).body.fields.amount,'17.00');
+});
+
+test('source image fetch includes the selected organization',async()=>{
+  const app=harness(data()); const requests=[];
+  app.context.fetch=async(url,options)=>{requests.push({url,options});return {ok:true,blob:async()=>({})};};
+  app.context.instancePath=url=>'/billcraft'+url;
+  app.context.URL={createObjectURL:()=> 'blob:test',revokeObjectURL:()=>{}};
+  app.context.paymentSource({id:'doc'},{page:2},'second-org');
+  await new Promise(setImmediate);
+  assert.equal(requests[0].options.headers['X-Org'],'second-org');
+  assert.equal(requests[0].url,'/billcraft/api/documents/doc/payment/pages/2');
+});
+test('editing a field after adoption removes machine source attribution',async()=>{
+  const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  app.nodes.find(n=>n['aria-label']==='Use printed Amount to pay').onclick();
+  const input=app.nodes.find(n=>n['aria-label']==='Your Amount to pay'); input.value='21.00'; input.oninput();
+  await app.nodes.find(n=>n.children.includes('Save payment details')).onclick();
+  assert.equal(app.calls.at(-1).body.adoptions.amount,undefined);
+  assert.equal(app.calls.at(-1).body.fields.amount,'21.00');
+});
+
+test('edits made in a reopened panel while a save is pending remain unsaved changes',async()=>{
+  const response=data(); const app=harness(response);
+  let finish; const writes=[];
+  app.context.api=async(method,url,body)=>{
+    if(method==='GET') return response;
+    writes.push(body);
+    if(writes.length===1) return new Promise(resolve=>{finish=resolve;});
+    return {revision:2,fields:body.fields};
+  };
+  app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  const amount=app.nodes.find(n=>n['aria-label']==='Your Amount to pay'); amount.value='17.00'; amount.oninput();
+  const pending=app.nodes.find(n=>n.children.includes('Save payment details')).onclick();
+  app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  const next=app.nodes.filter(n=>n['aria-label']==='Your Amount to pay').at(-1); next.value='19.00'; next.oninput();
+  finish({revision:1,fields:{amount:'17.00'}}); await pending;
+  await app.nodes.filter(n=>n.children.includes('Save payment details')).at(-1).onclick();
+  assert.equal(writes[1].revision,1);
+  assert.equal(writes[1].fields.amount,'19.00');
+});
+
+test('rebasing a dirty field refreshes untouched values changed in another tab',async()=>{
+  const response=data(); response.review.fields={payee:'Old'};
+  const app=harness(response); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  const amount=app.nodes.find(n=>n['aria-label']==='Your Amount to pay'); amount.value='17.00'; amount.oninput();
+  response.review={revision:2,fields:{payee:'NEW'}};
+  app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  app.nodes.find(n=>n.children.includes('Keep draft against this revision')).onclick(); await new Promise(setImmediate);
+  assert.equal(app.nodes.filter(n=>n['aria-label']==='Your Payee').at(-1).value,'NEW');
+});
+
+test('saved QR adoption reopens the QR field evidence instead of the form heading',async()=>{
+  const response=data(); const instruction=response.analysis.instructions[0];
+  instruction.qr.amount.evidence={page:1,quote:'Decoded EPC QR',region:[.6,.3,.9,.6]};
+  response.review.sources={amount:instruction}; response.review.source_kinds={amount:'qr'};
+  const app=harness(response); let opened;
+  app.context.paymentSource=(_doc,evidence)=>{opened=evidence;};
+  app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+  app.nodes.find(n=>n.children.includes('Saved Amount to pay evidence · page 1')).onclick();
+  assert.deepEqual(opened.region,[.6,.3,.9,.6]);
+  assert.equal(opened.quote,'Decoded EPC QR');
+});

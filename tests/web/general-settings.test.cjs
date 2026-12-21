@@ -9,6 +9,7 @@ function harness() {
   const h = (tag, attrs = {}, ...children) => {
     const listeners = {};
     const el = { tag, attrs, value: attrs.value ?? '', children,
+      append(...items) { this.children.push(...items); },
       addEventListener(type, handler) { listeners[type] = handler; },
       async change(value) { this.value = value; await listeners.change({ target: this }); },
     };
@@ -20,7 +21,7 @@ function harness() {
     S: { orgs: [{ id: 'org1', name: 'Example', vat_number: 'AT123', skip_before: '' }], settings: {} },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: () => ({}),
     icon: () => null, iconUrl: () => '', rowItem: (...args) => args,
-    api: async (method, path, body) => { calls.push({ method, path, body: JSON.parse(JSON.stringify(body)) }); },
+    api: async (method, path, body) => { if (method === 'GET' && path === '/api/payment-ocr') return undefined; calls.push({ method, path, body: JSON.parse(JSON.stringify(body)) }); },
     reload: async (...keys) => { refreshes.push(keys); },
     render: () => { renders++; }, toast: () => {}, fail: (error) => { errors.push(error); },
   });

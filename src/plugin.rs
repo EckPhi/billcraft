@@ -1769,6 +1769,7 @@ impl PluginRun {
             exported_at: None,
             pdf_file: String::new(),
             pdf_sha256: String::new(),
+            payment_review: None,
             email: None,
             metadata: info.metadata.into_iter().collect(),
             exports: Default::default(),
