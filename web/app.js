@@ -209,6 +209,7 @@ function invoiceAvatar(doc) {
 // ---------- state ----------
 const S = { state: null, docs: [], vendors: [], integrations: [], plugins: [], pluginSources: [], destinations: [], tags: { groups: [], tags: [] }, tagCounts: { groups: [] }, rules: [], settings: null, orgs: [], run: null, ui: {
   search: "", period: "all", group: "date", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "", scope: null, dropped: null, selected: null, checked: new Set(), liveFor: null, pluginTab: "all", integTab: "autofill",
+  inboxInvoiceDrafts: new Map(),
 } };
 const SOURCES = { state: "/api/state", docs: "/api/documents", vendors: "/api/vendors", integrations: "/api/integrations", plugins: "/api/plugins", pluginSources: "/api/plugin-sources", destinations: "/api/destinations", tags: "/api/tags", tagCounts: "/api/tag-groups", rules: "/api/tagging-rules", settings: "/api/settings", orgs: "/api/orgs", run: "/api/run" };
 async function reload(...what) {
@@ -788,7 +789,7 @@ function docPane(d, extra, review) {
   const vendorLabels = { vendor_address: "Address", vendor_vat_id: "VAT ID", vendor_tax_id: "Tax ID", vendor_email: "Email", vendor_phone: "Phone", vendor_website: "Website" };
   const labels = { ...invoiceLabels, ...vendorLabels };
   const draftKey = review ? `${currentOrg}:${d.id}` : null;
-  const retained = review && S.ui.inboxInvoiceDraft?.key === draftKey ? S.ui.inboxInvoiceDraft : null;
+  const retained = review ? S.ui.inboxInvoiceDrafts.get(draftKey) : undefined;
   const savedVendorDetails = d.metadata?.invoice_vendor_details || {};
   for (const name of Object.keys(vendorLabels)) f[name] = inp(savedVendorDetails[name] || "");
   const reviewed = new Set(d.metadata?.invoice_ocr_reviewed || []);
@@ -873,6 +874,15 @@ function docPane(d, extra, review) {
     || String(f[name].value ?? "") !== String((name === "amount" ? savedAmount : saved[name]) ?? "");
   const changedFields = () => Object.entries(f).filter(([name, input]) =>
     (name !== "vendor" || !review) && changed(name));
+  const retainDraft = () => {
+    const fields = changedFields();
+    if (fields.length || detailEditor.hasChanges()) {
+      S.ui.inboxInvoiceDrafts.set(draftKey, { edited: [...edited], details: detailEditor.patch(),
+        values: Object.fromEntries(fields.map(([name, input]) => [name, input.value])) });
+    } else {
+      S.ui.inboxInvoiceDrafts.delete(draftKey);
+    }
+  };
   const draft = () => {
     const invoice_details = detailEditor.patch();
     if (changed("amount")) {
@@ -892,8 +902,7 @@ function docPane(d, extra, review) {
   const picker = review && inboxVendorPicker(d, async (assignment) => {
     if (saving) throw new Error("Wait for the invoice to finish saving.");
     await api("PATCH", `/api/documents/${d.id}/vendor`, { previous_vendor_id: d.vendor_id ?? null, ...assignment });
-    S.ui.inboxInvoiceDraft = { key: draftKey, edited: [...edited], details: detailEditor.patch(),
-      values: Object.fromEntries(changedFields().map(([name, input]) => [name, input.value])) };
+    retainDraft();
     toast(assignment.action === "clear" ? "Vendor assignment cleared" : "Vendor assigned");
     await reload("docs", "vendors");
     render();
@@ -904,6 +913,14 @@ function docPane(d, extra, review) {
   });
   if (review) {
     review.hasUnsavedChanges = () => saving || changedFields().length > 0 || detailEditor.hasChanges();
+    review.retainDraft = () => {
+      if (saving) {
+        toast("Wait for the invoice to finish saving.", true);
+        return false;
+      }
+      retainDraft();
+      return true;
+    };
   }
   const save = async () => {
     if (saving) return;
@@ -911,7 +928,7 @@ function docPane(d, extra, review) {
     const patch = draft();
     try {
       await api("PATCH", `/api/documents/${d.id}`, patch);
-      if (retained) delete S.ui.inboxInvoiceDraft;
+      if (retained && S.ui.inboxInvoiceDrafts.get(draftKey) === retained) S.ui.inboxInvoiceDrafts.delete(draftKey);
       toast("Saved");
       await reload("docs", "vendors");
       if (pane.isConnected !== false && JSON.stringify(draft()) === JSON.stringify(patch)) render();
@@ -1768,11 +1785,13 @@ function pageHead(title, sub, ...actions) {
 let inboxView = { org: null, selected: null, reviewing: false, listTop: 0 };
 
 async function acceptInboxInvoice(d, review) {
-  if (review?.hasUnsavedChanges?.()) {
+  const key = `${currentOrg}:${d.id}`;
+  if (review?.hasUnsavedChanges?.() ?? S.ui.inboxInvoiceDrafts.has(key)) {
     toast("Save the invoice details before accepting.", true);
     return;
   }
   await api("POST", "/api/documents/status", { ids: [d.id], status: "accepted" });
+  S.ui.inboxInvoiceDrafts.delete(key);
   toast("Accepted");
   await reload("docs", "state");
   render();
@@ -1828,7 +1847,9 @@ function inboxPage() {
     } });
   const selectedReview = {};
   const ignore = async (d) => {
+    const key = `${currentOrg}:${d.id}`;
     await api("POST", "/api/documents/status", { ids: [d.id], status: "ignored" });
+    S.ui.inboxInvoiceDrafts.delete(key);
     await reload("docs", "state");
     render();
   };
@@ -1848,6 +1869,7 @@ function inboxPage() {
           $(".inbox-back")?.focus({ preventScroll: true });
           return;
         }
+        if (selectedReview.retainDraft?.() === false) return;
         inboxView.selected = d.id;
         inboxView.reviewing = true;
         render();
@@ -1863,7 +1885,11 @@ function inboxPage() {
     left.append(block);
   }
   if (reviewing) {
-    const back = h("button", { class: "btn inbox-back", onclick: () => { inboxView.reviewing = false; render(); } }, "Back to Inbox");
+    const back = h("button", { class: "btn inbox-back", onclick: () => {
+      if (!selectedReview.retainDraft()) return;
+      inboxView.reviewing = false;
+      render();
+    } }, "Back to Inbox");
     const actions = [
       h("button", { class: "btn sm", onclick: () => ignore(selected) }, "Ignore"),
       h("button", { class: "btn sm primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, "Accept"),

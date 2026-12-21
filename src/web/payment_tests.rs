@@ -1037,6 +1037,15 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
         document.querySelector('.inbox-review .pane').clientWidth > 300"#,
     )
     .await?;
+    browser
+        .eval(
+            r#"(() => {
+        const note = document.querySelector('.inbox-review textarea[placeholder="Add a note..."]');
+        note.value = "Keep this Inbox draft";
+        note.dispatchEvent(new Event('input'));
+    })()"#,
+        )
+        .await?;
     browser.press_key("Enter").await?;
     wait_for(
         &browser,
@@ -1045,8 +1054,24 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
         document.querySelector('.inbox-list').scrollTop === window.inboxListTop"#,
     )
     .await?;
+    assert_eq!(
+        browser
+            .eval(r#"(() => {
+            const row = document.activeElement.closest('.inbox-row');
+            [...row.querySelectorAll('button')].find(button => button.textContent === "Accept").click();
+            return document.body.textContent.includes('Save the invoice details before accepting.');
+        })()"#)
+            .await?,
+        true
+    );
     browser.press_key("Enter").await?;
     wait_for(&browser, "document.activeElement.matches('.inbox-back')").await?;
+    assert_eq!(
+        browser
+            .eval(r#"document.querySelector('.inbox-review textarea[placeholder="Add a note..."]').value"#)
+            .await?,
+        "Keep this Inbox draft"
+    );
     browser
         .call(
             "Emulation.setDeviceMetricsOverride",

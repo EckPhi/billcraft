@@ -22,7 +22,7 @@ function harness() {
   const ctx = vm.createContext({
     h, inp: (value, attrs) => h('input', { ...attrs, value }),
     sel: (value) => ({ value }), field: (_, input) => input,
-    TYPE_LABELS: {}, currentOrg: "org", S: { vendors: [], destinations: [], ui: {} },
+    TYPE_LABELS: {}, currentOrg: "org", S: { vendors: [], destinations: [], ui: { inboxInvoiceDrafts: new Map() } },
     invoiceAvatar() {}, icon() {}, money() {}, providerLabel() {}, fmtTime() {},
     pdfTextLine() {}, tagEditor() {}, exportDialog() {}, toast() {}, render() {}, fail(error) { throw error; },
     paymentPanel: (_, onResult) => { receiveSuggestions = onResult; },
