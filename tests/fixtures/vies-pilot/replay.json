@@ -1,0 +1,72 @@
+{
+  "cases": [
+    {
+      "id": "austrian-identity-agrees", "org": "example-a", "revision": "1", "invoice_date": "2025-03-04",
+      "language": "de", "pages": ["Verkäufer\nRechtlicher Name: Beispiel GmbH\nAnschrift: Musterstraße 2, Wien\nLand: AT\nUSt-IdNr.: AT U00000001"],
+      "requester": "DE000000010",
+      "request": {"countryCode": "AT", "vatNumber": "U00000001", "requesterMemberStateCode": "DE", "requesterNumber": "000000010"},
+      "reply": {"status": 200, "payload": {"countryCode": "AT", "vatNumber": "U00000001", "valid": true, "name": "Beispiel GmbH", "address": "Musterstraße 2, Wien", "requestDate": "2026-12-21T12:00:00Z", "requestIdentifier": "synthetic-reference-1"}}
+    },
+    {
+      "id": "repeat-invoice-with-different-name", "org": "example-a", "revision": "2", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Seller\nLegal name: Different GmbH\nAddress: Musterstraße 2, Wien\nVAT ID: ATU00000001"],
+      "requester": "DE000000010"
+    },
+    {
+      "id": "same-vat-other-organization", "org": "example-b", "revision": "1", "invoice_date": "2026-12-09",
+      "language": "en", "pages": ["Seller\nLegal name: Beispiel GmbH\nVAT ID: ATU00000001"],
+      "requester": "DE000000010"
+    },
+    {
+      "id": "german-identity-withheld", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Seller\nLegal name: Example KG\nAddress: Musterweg 4, Berlin\nVAT ID: DE000000001"],
+      "request": {"countryCode": "DE", "vatNumber": "000000001"},
+      "reply": {"status": 200, "payload": {"countryCode": "DE", "vatNumber": "000000001", "valid": true, "name": "---", "address": "---"}}
+    },
+    {
+      "id": "ocr-letter-for-digit", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "de", "pages": ["Verkäufer\nUSt-IdNr.: DE00000O001"]
+    },
+    {
+      "id": "buyer-and-portal-only", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Buyer\nVAT ID: DE000000011\nInvoice portal\nVAT ID: ATU00000011"]
+    },
+    {
+      "id": "conflicting-seller-country", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Seller\nCountry: DE\nVAT ID: ATU00000002"]
+    },
+    {
+      "id": "negative-registration", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Seller\nVAT ID: ATU00000003"],
+      "request": {"countryCode": "AT", "vatNumber": "U00000003"},
+      "reply": {"status": 200, "payload": {"countryCode": "AT", "vatNumber": "U00000003", "valid": false}}
+    },
+    {
+      "id": "lookup-timeout", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Seller\nVAT ID: ATU00000004"],
+      "request": {"countryCode": "AT", "vatNumber": "U00000004"}, "reply": {"timeout": true}
+    },
+    {
+      "id": "national-backend-outage", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Seller\nVAT ID: DE000000002"],
+      "request": {"countryCode": "DE", "vatNumber": "000000002"},
+      "reply": {"status": 200, "payload": {"actionSucceed": false, "errorWrappers": [{"error": "MS_UNAVAILABLE"}], "valid": false}}
+    },
+    {
+      "id": "deferred-national-cooldown", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Seller\nVAT ID: DE000000003"]
+    },
+    {
+      "id": "rate-limit", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "advance_seconds": 86399,
+      "language": "en", "pages": ["Seller\nVAT ID: ATU00000005"],
+      "request": {"countryCode": "AT", "vatNumber": "U00000005"}, "reply": {"status": 429, "payload": {}}
+    },
+    {
+      "id": "stale-during-cooldown", "org": "example-a", "revision": "3", "invoice_date": "2026-12-10",
+      "advance_seconds": 1,
+      "language": "de", "pages": ["Verkäufer\nRechtlicher Name: Beispiel GmbH\nUSt-IdNr.: ATU00000001"],
+      "requester": "DE000000010"
+    }
+  ]
+}

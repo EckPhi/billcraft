@@ -55,9 +55,9 @@ def extract(pages, language, source):
     return seller_fields(observations), observations
 
 
-def seller_fields(observations, absent="missing"):
+def seller_fields(observations, absent="missing", field_names=FIELDS):
     fields = {}
-    for field in FIELDS:
+    for field in field_names:
         seller = [obs for obs in observations if obs["field"] == field and obs["role"] == "seller"]
         values = {
             comparison_key(field, observed_value(obs)) or normalize(obs["raw"])
@@ -99,7 +99,7 @@ def identifier_key(field, raw):
 def comparison_key(field, raw):
     if field in ("vat_id", "register_id"):
         return identifier_key(field, raw)
-    if field == "address":
+    if field in {"address", "street", "postal_code", "city"}:
         return normalize_address(raw)
     return normalize(raw)
 
