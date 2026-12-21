@@ -80,3 +80,17 @@ The legacy comparison exercises the first name/domain match and only attempts a 
 1. **Extract seller evidence and propose organization-scoped candidates.** Add legal identity representations and a read-only candidate service in a vendor identity module, with a post-intake adapter to PDF extraction. End-to-end tests cover text/scan pages, marketplace roles, shared IDs and invalid OCR, scoped search, legacy rows and measurable gold labels. Deliver a representative PDF holdout jointly with #6.
 2. **Review and transactionally apply vendor identity proposals.** Add revision-aware storage and a dedicated document review API and invoice detail UI. Verify tests for concurrent creates, cross-org IDs, stale records, idempotent retry, rollback, protected manual values, and no export requeue or status transition. Decide how dates, aliases and historical display labels should appear before rollout.
 3. **Add registry corroboration for approved jurisdictions.** Add independently cached provider adapters with provenance, field-level comparison, privacy and operating constraints. Verify historical values, conflicts, expiring failures and document-only fallback. Keep registry availability optional.
+
+## Representative PDF evaluation handoff
+
+The [supervised evaluation protocol](../../scripts/ocr_eval/README.md#supervised-seller-matching-on-pdfs)
+adds an offline path from application OCR measurements and structured party claims to grouped
+matching and evidence scores. The approved independent PDF corpus and frozen annotations,
+plus the structured extraction runs, remain prerequisites to measuring representative
+accuracy. The transcript replay and its thresholds remain the starting reference.
+
+Confirm the jurisdictions, evidence sources and retention policy in the registry draft.
+The transaction draft also needs a decision on whether and when reviewed vendor association
+changes recalculate tag rules. Cover both the immediate write and subsequent worker activity
+when checking that review does not release a blocked export. Assign seller extraction and
+attachment handoff inputs with #6 and #2 before collecting holdout predictions.

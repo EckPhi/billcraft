@@ -52,11 +52,15 @@ def extract(pages, language, source):
                      "": "missing"}.get(raw, "present")
             observations.append(dict(field=labels[label], raw=raw, state=state, role=role,
                                      page=page, quote=line, source=source, version=1))
+    return seller_fields(observations), observations
+
+
+def seller_fields(observations, absent="missing"):
     fields = {}
     for field in FIELDS:
         seller = [obs for obs in observations if obs["field"] == field and obs["role"] == "seller"]
         values = {
-            comparison_key(field, obs["raw"]) or normalize(obs["raw"])
+            comparison_key(field, observed_value(obs)) or normalize(obs["raw"])
             for obs in seller if obs["state"] == "present"
         }
         if len(values) > 1:
@@ -64,13 +68,17 @@ def extract(pages, language, source):
         elif values:
             fields[field] = next(obs for obs in seller if obs["state"] == "present")
         else:
-            fields[field] = seller[0] if seller else {"state": "missing"}
-    return fields, observations
+            fields[field] = seller[0] if seller else {"state": absent}
+    return fields
+
+
+def observed_value(observation):
+    return observation.get("match_value", observation["raw"])
 
 
 def field_value(fields, key):
     value = fields[key]
-    return value["raw"] if value["state"] == "present" else ""
+    return observed_value(value) if value["state"] == "present" else ""
 
 
 def identifier_key(field, raw):
@@ -244,6 +252,27 @@ def legacy(case, vendors):
     return {"action": "create" if name or domain else "review", "ranked": []}
 
 
+def score_proposal(gold, proposal):
+    action = proposal["action"]
+    correct_link = action == gold["action"] == "link" and gold["id"] == proposal.get("id")
+    expected_link = gold["action"] == "link"
+    top3 = {candidate["id"] for candidate in proposal["ranked"][:3]}
+    return {
+        "cases": 1, "expected_links": expected_link, "expected_creates": gold["action"] == "create",
+        "expected_review": gold["action"] == "review",
+        "correct_links": correct_link,
+        "wrong_links": action == "link" and not correct_link,
+        "wrong_identifier_links": action == "link" and not correct_link and proposal.get("tier") == "identifier",
+        "missed_links": expected_link and not correct_link,
+        "top3_links": expected_link and gold["id"] in top3,
+        "correct_creates": action == "create" and gold["action"] == "create",
+        "duplicate_create_proposals": action == "create" and expected_link,
+        "unsafe_create_proposals": action == "create" and gold["action"] == "review",
+        "abstentions": action == "review",
+        "correct_abstentions": action == "review" and gold["action"] == "review",
+    }
+
+
 def evaluate(dataset, mode):
     counts, results = Counter(), []
     for case in dataset["cases"]:
@@ -252,24 +281,7 @@ def evaluate(dataset, mode):
         fields, observations = extract(case[source], case["language"], source)
         proposal = legacy(case, vendors) if mode == "legacy" else rank(fields, vendors, case["org"])
         gold = case["gold"]
-        action = proposal["action"]
-        correct_link = action == "link" and gold.get("id") == proposal.get("id")
-        expected_link = gold["action"] == "link"
-        top3 = {candidate["id"] for candidate in proposal["ranked"][:3]}
-        counts.update({
-            "cases": 1, "expected_links": expected_link, "expected_creates": gold["action"] == "create",
-            "expected_review": gold["action"] == "review",
-            "correct_links": correct_link,
-            "wrong_links": action == "link" and not correct_link,
-            "wrong_identifier_links": action == "link" and not correct_link and proposal.get("tier") == "identifier",
-            "missed_links": expected_link and not correct_link,
-            "top3_links": expected_link and gold["id"] in top3,
-            "correct_creates": action == "create" and gold["action"] == "create",
-            "duplicate_create_proposals": action == "create" and expected_link,
-            "unsafe_create_proposals": action == "create" and gold["action"] == "review",
-            "abstentions": action == "review",
-            "correct_abstentions": action == "review" and gold["action"] == "review",
-        })
+        counts.update(score_proposal(gold, proposal))
         results.append(dict(id=case["id"], language=case["language"], scenario=case["scenario"], gold=gold,
                             proposal=proposal, fields=fields, observations=observations,
                             registry=corroborate(fields, case["registry"])))

@@ -76,3 +76,79 @@ Invariant: corpus extraction requires both manifest and output paths; broad igno
 selection with neither path performs no extraction and writes no results. Three configuration
 regressions cover absent, partial and complete settings without mutating process environment.
 No project `SPEC.md` exists; this record keeps the backprop invariant with the evaluation tools.
+
+## Supervised seller matching on PDFs
+
+Use `vendor_pdf_eval.py` to score seller claims from structured extractors against a locally
+held, approved corpus. The scorer uses the application baseline's paginated OCR records
+above to verify source quotes and compares the existing seller ranker with the intake
+name/domain baseline. It runs locally and expects structured predictions prepared separately
+by the extractor or a reviewer. Annotations in the manifest are for scoring only.
+
+### Freeze inputs before tuning
+
+- Group PDFs by seller and layout family before splitting development and holdout. Keep
+  variants of the same original in one split. With #6, verify page-level roles and seller
+  values against approved German and English PDFs. With #2, use the attachment that would
+  have been imported and record the intake name/domain as baseline context.
+- Include native PDFs, scans and mixed pages, known and new sellers, lookalikes, shared or
+  corrupted IDs, multiple legal entities under one brand, address/name changes, branches and
+  marketplace/portal confusion. Record the scenario labels and independently check the expected
+  decisions against the organization-scoped catalog.
+- Freeze a private JSON manifest with SHA-256 and retain its digest independently. Keep PDFs,
+  filenames, catalog snapshots, OCR results and predictions outside Git. Review aggregate
+  counts for disclosure before sharing them.
+
+The manifest uses the existing vendor fixtures' `catalog` mapping and `gold` / `intake` shapes.
+Each case has `id`, `org`, `language`, `scenario`, `pdf` (absolute path for the Rust baseline),
+`sha256` (PDF bytes), `page_count`, `intake`, `gold`, `fields`, and `observations`.
+Provide all six seller `fields`, each with a state of `present`, `missing`, `unreadable`,
+`unsupported` or `conflict`, and a `raw` value when present. Gold actions are `link` (with a
+vendor `id` in the case organization’s catalog), `create` and `review`.
+
+Both gold and predicted observations have the same shape. Use 1-based PDF page indices
+and quote enough context to identify a unique occurrence on the page. For a printed company
+register, `raw` contains the printed number and prefix (for example `HRB 00100`) and `quote`
+also includes the issuing court or register (for example `Amtsgericht Bremen, HRB 00100`).
+The scorer derives the exact-match key independently. The supported printed forms are
+Bremen HRB with an explicit court and Austrian FN with an explicit Firmenbuch reference.
+Other printed formats remain unsupported for exact matching and can still be scored for
+party attribution.
+
+```json
+{"role":"seller","field":"legal_name","raw":"Example GmbH","page":2,"quote":"Seller: Example GmbH"}
+```
+
+Allowed roles are `seller`, `buyer`, `marketplace`, `payment_recipient` and `portal`.
+A prediction file has top-level `manifest_sha256`, `measurements_sha256` (digest of the OCR
+results JSON bytes), `extractor` (name and version), `repeat` and `cases`. Each prediction case
+has `id`, `sha256`, `observations`, and optionally a `field_states` map for explicitly
+unreadable or unsupported fields without a usable observation. Use an empty observations
+array when the extractor ran and returned no claims. Omitted cases, repeated IDs and changed
+digests fail the run.
+
+```sh
+python3 scripts/ocr_eval/vendor_pdf_eval.py /private/path/holdout.json \
+  /private/path/predictions.json /private/path/ocr-results.json \
+  --manifest-sha256 "$FROZEN_MANIFEST_DIGEST"
+```
+
+Use `--repeat 1` or `--repeat 2` to select a different measurement with its corresponding
+prediction file. The report includes full, language, scenario, and language-by-scenario
+denominators. Use `--case-details` for local diagnosis. A correct role requires agreement
+on the role, field, page and location of the normalized raw value. A shorter quote around the
+same value can score when both excerpts locate a unique occurrence. Repeated values need
+enough context to disambiguate them. A quote located on the stated OCR page establishes
+textual traceability, which the report counts independently of attribution and ambiguity.
+Calculate precision with `*_correct / *_predicted` and recall with `*_correct / *_expected`.
+Incomplete or empty text cannot support a create recommendation or establish a field's
+absence. Unsupported or ambiguous anchors
+and conflicting role assignments involving a seller cause review.
+
+Check the provisional gates in the vendor investigation and include raw counts alongside
+percentages. The report tracks the top-three denominator for complete extractions with
+usable text (`readable_expected_links`). It counts textless runs separately from incomplete page
+coverage and remain in the full-set denominator.
+Literal anchors can miss legitimate reformattings and cannot establish the validity of
+registry claims. Region-only anchoring, live registry calls and hosted OCR invocation are
+outside this runner. The existing replay continues to test the simulated registry outcomes.
