@@ -1,5 +1,9 @@
 //! Invoice suggestions with source evidence, separate from printed slip values.
 use super::{layout, Evidence};
+mod details;
+pub(crate) use details::{
+    details_from_layout, is_detail_label, is_table_header, DetailedSuggestions,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,8 +152,7 @@ fn labeled_value(line: &str, near_invoice_heading: bool) -> Option<(&'static str
         | "rechnungsnr" | "rechnungs-nr" | "rechnung-nr" => "invoice_id",
         "number" | "nummer" if near_invoice_heading => "invoice_id",
         "invoice date" | "rechnungsdatum" | "datum" => "date",
-        "invoice total" | "total due" | "amount due" | "grand total" | "gesamtbetrag"
-        | "rechnungsbetrag" | "endbetrag" => "amount",
+        label if crate::invoice_details::total_label(label) => "amount",
         "currency" | "währung" => "currency",
         "supplier address"
         | "vendor address"
@@ -202,7 +205,8 @@ pub fn include_local_payments(
     }
     let pages = pdf_pages(text);
     let mut printed = payment_from_layout(&pages);
-    if printed.is_empty() {
+    let detailed = details_from_layout(&pages);
+    if printed.is_empty() && detailed.is_empty() {
         return;
     }
     let analysis = analysis.get_or_insert_with(|| super::Analysis {
@@ -217,28 +221,39 @@ pub fn include_local_payments(
         model: "local-pdf-text".into(),
         instructions: Vec::new(),
         warnings: Vec::new(),
+        detailed_invoice: Default::default(),
         invoice: Suggestions::new(),
     });
+    analysis.detailed_invoice = std::mem::take(&mut analysis.detailed_invoice).with_local(detailed);
     printed.retain(|candidate| {
-        !analysis.instructions.iter().any(|instruction| {
-            instruction.invoice_text && instruction.evidence.page == candidate.evidence.page
-        })
+        !analysis
+            .instructions
+            .iter()
+            .any(|prior| same_printed_instruction(prior, candidate))
     });
     let local_pages: BTreeSet<_> = printed
         .iter()
         .map(|instruction| instruction.evidence.page)
         .collect();
     let mut codes = Vec::new();
-    analysis.instructions.retain(|instruction| {
-        if instruction.qr_code.is_some()
-            && instruction.printed.is_empty()
-            && local_pages.contains(&instruction.evidence.page)
-        {
-            let mut code = instruction.clone();
-            code.warnings
+    analysis.instructions.retain_mut(|instruction| {
+        if instruction.qr_code.is_some() && local_pages.contains(&instruction.evidence.page) {
+            let mut code = super::Instruction::new(instruction.evidence.page, "QR code".into());
+            if instruction.printed.is_empty() {
+                code.warnings = std::mem::take(&mut instruction.warnings);
+                code.warnings
+                    .retain(|warning| warning != super::worker::UNPAIRED_QR);
+            }
+            code.qr = std::mem::take(&mut instruction.qr);
+            code.qr_code = instruction.qr_code.take();
+            if let Some(observation) = &code.qr_code {
+                code.evidence.clone_from(&observation.evidence);
+            }
+            instruction
+                .warnings
                 .retain(|warning| warning != super::worker::UNPAIRED_QR);
             codes.push(code);
-            false
+            !instruction.printed.is_empty()
         } else {
             true
         }
@@ -246,6 +261,90 @@ pub fn include_local_payments(
     analysis.instructions.extend(printed);
     if !codes.is_empty() {
         super::worker::attach_codes(analysis, codes);
+    }
+    enforce_invoice_transfer_amounts(analysis);
+}
+
+fn same_printed_instruction(a: &super::Instruction, b: &super::Instruction) -> bool {
+    if !a.invoice_text || !b.invoice_text || a.evidence.page != b.evidence.page {
+        return false;
+    }
+    let iban = |instruction: &super::Instruction| {
+        instruction
+            .printed
+            .get("iban")
+            .and_then(|value| value.normalized("iban"))
+    };
+    match (iban(a), iban(b)) {
+        (Some(a_iban), Some(b_iban)) => {
+            a_iban == b_iban
+                && ["reference", "remittance"].iter().all(|field| {
+                    let value = |instruction: &super::Instruction| {
+                        instruction
+                            .printed
+                            .get(*field)
+                            .and_then(|value| value.normalized(field))
+                    };
+                    value(a).zip(value(b)).is_none_or(|(a, b)| a == b)
+                })
+        }
+        _ => a.evidence.quote == b.evidence.quote && a.printed.keys().eq(b.printed.keys()),
+    }
+}
+
+pub(super) fn merge_printed_instructions(
+    instructions: &mut Vec<super::Instruction>,
+    printed: Vec<super::Instruction>,
+) {
+    for instruction in printed {
+        if !instructions
+            .iter()
+            .any(|prior| same_printed_instruction(prior, &instruction))
+        {
+            instructions.push(instruction);
+        }
+    }
+}
+
+pub(crate) fn explicit_invoice_total(quote: &str) -> bool {
+    labeled_value(quote.trim().trim_start_matches(['#', '*', '_']), false)
+        .is_some_and(|(field, _)| field == "amount")
+}
+
+pub(crate) fn explicit_transfer_amount(quote: &str) -> bool {
+    let quote = quote
+        .trim_start_matches(|c: char| c.is_whitespace() || "*_#".contains(c))
+        .to_lowercase();
+    ["zahlbetrag", "zu zahlen", "amount to pay", "payment amount"]
+        .iter()
+        .any(|label| {
+            quote
+                .strip_prefix(label)
+                .is_some_and(|tail| tail.starts_with(|c: char| c == ':' || c.is_whitespace()))
+        })
+}
+
+pub(crate) fn enforce_invoice_transfer_amounts(analysis: &mut super::Analysis) {
+    let collection_notice = !analysis.detailed_invoice.collection_notices.is_empty();
+    for instruction in analysis
+        .instructions
+        .iter_mut()
+        .filter(|instruction| instruction.invoice_text)
+    {
+        if instruction.printed.get("amount").is_some_and(|candidate| {
+            collection_notice || !explicit_transfer_amount(&candidate.evidence.quote)
+        }) {
+            instruction.printed.remove("amount");
+            if collection_notice
+                && !instruction
+                    .warnings
+                    .iter()
+                    .any(|warning| warning == COLLECTION_WARNING)
+            {
+                instruction.warnings.push(COLLECTION_WARNING.into());
+            }
+            instruction.bind_identity();
+        }
     }
 }
 
@@ -382,110 +481,148 @@ pub fn payment_from_layout(pages: &[layout::Page]) -> Vec<super::Instruction> {
         .expect("valid bank label");
     let mut instructions = Vec::new();
     for page in pages {
-        let mut instruction = super::Instruction::new(page.number, String::new());
-        instruction.invoice_text = true;
-        for line in page
-            .lines
-            .iter()
-            .take_while(|line| !layout::form(&line.text))
-        {
-            let cells: Vec<_> = columns.split(line.text.trim()).collect();
-            for (index, cell) in cells.iter().enumerate() {
-                let colons = cell.split_once(':').map(|(label, value)| {
-                    (
-                        label,
-                        if value.trim().is_empty() {
-                            cells.get(index + 1).copied().unwrap_or("")
-                        } else {
-                            value
-                        },
-                    )
-                });
-                let (label, value) = if let Some(fields) = colons {
-                    fields
-                } else if let Some(matched) = bank.captures(cell) {
-                    (
-                        matched.get(1).unwrap().as_str(),
-                        matched.get(2).unwrap().as_str(),
-                    )
-                } else {
-                    (*cell, cells.get(index + 1).copied().unwrap_or(""))
-                };
-                let key = label.trim().to_lowercase();
-                let field = match key.as_str() {
-                    "zahlbetrag" | "zu zahlen" | "offener betrag" | "amount to pay"
-                    | "payment amount" | "amount due" => Some("amount"),
-                    "zahlungsreferenz" | "payment reference" => Some("reference"),
-                    "kontoinhaber" | "account holder" => Some("payee"),
-                    _ => layout::field(label)
-                        .filter(|field| matches!(*field, "iban" | "bic" | "payee" | "remittance")),
-                };
-                let Some(field) = field else { continue };
-                if value.trim().is_empty() || value.len() > 512 {
-                    continue;
-                }
-                let quote = line.text.trim();
-                let (raw, currency) = if field == "amount" {
-                    layout::amount_currency(value)
-                } else {
-                    (value, None)
-                };
-                let candidate = layout::candidate(field, raw, quote, page.number, line.region);
-                layout::insert(&mut instruction, field, candidate);
-                if let Some(currency) = currency {
-                    let candidate =
-                        layout::candidate("currency", currency, quote, page.number, line.region);
-                    layout::insert(&mut instruction, "currency", candidate);
+        let lines: Vec<_> = details::invoice_lines(page).collect();
+        let mut blocks = Vec::new();
+        let mut start = 0;
+        let mut has_iban = false;
+        for (index, line) in lines.iter().enumerate() {
+            let text = line.text.trim();
+            let label = text
+                .split_once(':')
+                .map_or(text, |(label, _)| label)
+                .trim()
+                .to_lowercase();
+            let iban = label == "iban"
+                || bank
+                    .captures(text)
+                    .is_some_and(|capture| capture[1].eq_ignore_ascii_case("iban"));
+            if index > start && (details::account_heading(&label) || iban && has_iban) {
+                blocks.push(&lines[start..index]);
+                start = index;
+                has_iban = false;
+            }
+            has_iban |= iban;
+        }
+        blocks.push(&lines[start..]);
+        for lines in blocks {
+            let mut instruction = super::Instruction::new(page.number, String::new());
+            instruction.invoice_text = true;
+            for line in lines {
+                let cells: Vec<_> = columns.split(line.text.trim()).collect();
+                for (index, cell) in cells.iter().enumerate() {
+                    let colons = cell.split_once(':').map(|(label, value)| {
+                        (
+                            label,
+                            if value.trim().is_empty() {
+                                cells.get(index + 1).copied().unwrap_or("")
+                            } else {
+                                value
+                            },
+                        )
+                    });
+                    let (label, value) = if let Some(fields) = colons {
+                        fields
+                    } else if let Some(matched) = bank.captures(cell) {
+                        (
+                            matched.get(1).unwrap().as_str(),
+                            matched.get(2).unwrap().as_str(),
+                        )
+                    } else {
+                        (*cell, cells.get(index + 1).copied().unwrap_or(""))
+                    };
+                    let key = label.trim().to_lowercase();
+                    let field = match key.as_str() {
+                        "zahlbetrag" | "zu zahlen" | "amount to pay" | "payment amount" => {
+                            Some("amount")
+                        }
+                        "zahlungsreferenz" | "payment reference" => Some("reference"),
+                        "kontoinhaber" | "account holder" => Some("payee"),
+                        _ => layout::field(label).filter(|field| {
+                            matches!(*field, "iban" | "bic" | "payee" | "remittance")
+                        }),
+                    };
+                    let Some(field) = field else { continue };
+                    if value.trim().is_empty() || value.len() > 512 {
+                        continue;
+                    }
+                    let quote = line.text.trim();
+                    let (raw, currency) = if field == "amount" {
+                        layout::amount_currency(value)
+                    } else {
+                        (value, None)
+                    };
+                    let candidate = layout::candidate(field, raw, quote, page.number, line.region);
+                    layout::insert(&mut instruction, field, candidate);
+                    if let Some(currency) = currency {
+                        let candidate = layout::candidate(
+                            "currency",
+                            currency,
+                            quote,
+                            page.number,
+                            line.region,
+                        );
+                        layout::insert(&mut instruction, "currency", candidate);
+                    }
                 }
             }
-        }
-        // Without a distinguishing payment label, an invoice total alone cannot produce
-        // a transfer instruction. Conflicting accounts also make nearby fields ambiguous.
-        if instruction.printed.is_empty() {
-            continue;
-        }
-        let invoice_text = page
-            .lines
-            .iter()
-            .take_while(|line| !layout::form(&line.text))
-            .map(|line| line.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !payment_block_supports(
-            &invoice_text,
-            instruction
-                .printed
-                .values()
-                .map(|candidate| candidate.evidence.quote.as_str()),
-        ) || instruction
-            .printed
-            .get("iban")
-            .is_some_and(|candidate| candidate.state == "unsupported")
-        {
-            instruction.warnings.push("Printed payment fields could not be tied to one account block; verify the original page.".into());
-            for field in instruction.printed.values_mut() {
-                field.state = "unsupported".into();
-                field.value = None;
+            // Without a distinguishing payment label, an invoice total alone cannot produce
+            // a transfer instruction. Conflicting accounts also make nearby fields ambiguous.
+            if instruction.printed.is_empty() {
+                continue;
             }
-        }
-        if let Some(anchor) = instruction
-            .printed
-            .get("iban")
-            .or_else(|| instruction.printed.values().next())
-        {
-            instruction.evidence = anchor.evidence.clone();
-        }
-        flag_collection_method(
-            &mut instruction,
-            &page
-                .lines
+            let invoice_text = lines
                 .iter()
                 .map(|line| line.text.as_str())
                 .collect::<Vec<_>>()
-                .join(" "),
-        );
-        instruction.bind_identity();
-        instructions.push(instruction);
+                .join("\n");
+            if !payment_block_supports(
+                &invoice_text,
+                instruction
+                    .printed
+                    .values()
+                    .map(|candidate| candidate.evidence.quote.as_str()),
+            ) || instruction
+                .printed
+                .get("iban")
+                .is_some_and(|candidate| candidate.state == "unsupported")
+            {
+                instruction.warnings.push("Printed payment fields could not be tied to one account block; verify the original page.".into());
+                for field in instruction.printed.values_mut() {
+                    field.state = "unsupported".into();
+                    field.value = None;
+                }
+            }
+            if let Some(anchor) = instruction
+                .printed
+                .get("iban")
+                .or_else(|| instruction.printed.values().next())
+            {
+                instruction.evidence = anchor.evidence.clone();
+            }
+            flag_collection_method(
+                &mut instruction,
+                &page
+                    .lines
+                    .iter()
+                    .map(|line| line.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            instruction.bind_identity();
+            instructions.push(instruction);
+        }
+    }
+    if pages
+        .iter()
+        .flat_map(details::invoice_lines)
+        .any(|line| details::collection_notice(&line.text))
+    {
+        for instruction in &mut instructions {
+            if instruction.printed.remove("amount").is_some() {
+                instruction.warnings.push(COLLECTION_WARNING.into());
+                instruction.bind_identity();
+            }
+        }
     }
     instructions
 }
@@ -573,20 +710,13 @@ pub(super) fn payment_block_supports<'a>(
     matching.next().is_some() && matching.next().is_none()
 }
 
+const COLLECTION_WARNING: &str =
+    "The invoice mentions direct debit or prior payment. Check whether any transfer is required.";
+
 pub fn flag_collection_method(instruction: &mut super::Instruction, text: &str) {
-    let text = text.to_lowercase();
-    if [
-        "eingezogen",
-        "lastschrift",
-        "direct debit",
-        "already paid",
-        "bereits bezahlt",
-    ]
-    .iter()
-    .any(|pattern| text.contains(pattern))
-    {
+    if details::collection_notice(text) {
         instruction.printed.remove("amount");
-        instruction.warnings.push("The invoice mentions direct debit or prior payment. Check whether any transfer is required.".into());
+        instruction.warnings.push(COLLECTION_WARNING.into());
     }
 }
 
@@ -688,10 +818,19 @@ mod tests {
             .collect(),
         }];
         let analysis = payment_from_layout(&pages);
-        assert!(analysis[0]
-            .printed
-            .values()
-            .all(|candidate| candidate.state == "unsupported"));
+        assert_eq!(analysis.len(), 2);
+        assert_eq!(
+            analysis[0].printed["iban"].normalized("iban").as_deref(),
+            Some("AT611904300234573201")
+        );
+        assert!(!analysis[0].printed.contains_key("reference"));
+        assert!(!analysis[1].printed.contains_key("iban"));
+        assert_eq!(
+            analysis[1].printed["reference"]
+                .normalized("reference")
+                .as_deref(),
+            Some("B-REF")
+        );
     }
 
     #[test]
@@ -704,4 +843,84 @@ mod tests {
             json!(["vendor", "amount"])
         );
     }
+}
+
+#[test]
+fn detailed_invoice_extracts_rows_accounts_and_page_evidence() {
+    use crate::invoice_details::{AccountField, Field, ItemField, TaxField};
+
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/payment-slips/detailed-pilot-manifest.json"
+    ))
+    .unwrap();
+    let page = |number, text: &str| layout::Page {
+        number,
+        lines: text
+            .lines()
+            .map(|line| layout::Line {
+                text: line.into(),
+                region: None,
+            })
+            .collect(),
+    };
+    let first = manifest["cases"][0]["transcript"][0].as_str().unwrap();
+    let (items, rest) = first.split_once("Notebook").unwrap();
+    let pages = [
+        page(1, items),
+        page(2, &format!("Notebook{rest}\nDirect debit")),
+    ];
+    let suggestions = details_from_layout(&pages);
+    assert_eq!(
+        suggestions.details.fields[&Field::Total]
+            .as_ref()
+            .unwrap()
+            .value,
+        "41"
+    );
+    assert_eq!(
+        suggestions.details.fields[&Field::OutstandingBalance]
+            .as_ref()
+            .unwrap()
+            .value,
+        "40"
+    );
+    let items = suggestions.details.items.unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        items[1][&ItemField::Description]
+            .as_ref()
+            .unwrap()
+            .evidence
+            .page,
+        2
+    );
+    let taxes = suggestions.details.tax_breakdown.unwrap();
+    assert_eq!(taxes[0][&TaxField::Rate].as_ref().unwrap().value, "20");
+    assert_eq!(taxes[1][&TaxField::Rate].as_ref().unwrap().value, "10");
+    let accounts = suggestions.details.accounts.unwrap();
+    assert_eq!(accounts.len(), 2);
+    assert_eq!(
+        accounts[0][&AccountField::Reference]
+            .as_ref()
+            .unwrap()
+            .value,
+        "EXAMPLE-A"
+    );
+    assert_eq!(
+        accounts[1][&AccountField::Reference]
+            .as_ref()
+            .unwrap()
+            .value,
+        "EXAMPLE-B"
+    );
+    assert_eq!(suggestions.collection_notices[0].page, 2);
+    let no_due_date = details_from_layout(&[page(
+        1,
+        "Invoice number: 2\nAmount due: EUR 40.00\nPayment terms: Within 14 days",
+    )]);
+    assert!(!no_due_date.details.fields.contains_key(&Field::DueDate));
+    assert!(!no_due_date.details.fields.contains_key(&Field::Total));
+    assert!(payment_from_layout(&pages)
+        .iter()
+        .all(|instruction| !instruction.printed.contains_key("amount")));
 }

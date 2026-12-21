@@ -97,8 +97,9 @@ The optional detailed schema adds due date, payment terms, PO number, project, r
 details, item rows, a multi-rate tax breakdown, currency, totals, and multiple printed
 payment accounts. It uses nullable evidence-bearing values and normalizes printed numbers
 as decimal strings. Ambiguous number formatting and unsupported or cross-row quotes are
-excluded from scoring as predictions. The detailed output is experimental and stays in the
-benchmark. The standard BillCraft invoice form continues using its existing fields.
+excluded from scoring as predictions. The detailed annotation request is experimental and
+stays in the benchmark. The production invoice form uses the OCR page text and layout for its
+detailed suggestions.
 
 Use the same frozen manifest for both arms. The detailed corpus includes a sample with two
 tax rates and two accounts, an English scan, and a German mixed-page invoice. The local

@@ -89,6 +89,7 @@ pub async fn analyze(
     );
     let pages = qr::page_count(pdf).await?;
     let mut local = Analysis {
+        detailed_invoice: Default::default(),
         invoice: Default::default(),
         classification: "uncertain".into(),
         pages,
@@ -269,6 +270,7 @@ mod tests {
             Candidate::printed("blank", "", "Betrag:", 1),
         );
         let mut analysis = Analysis {
+            detailed_invoice: Default::default(),
             invoice: Default::default(),
             classification: "attached_slip".into(),
             pages: 3,
@@ -308,6 +310,7 @@ mod tests {
     #[test]
     fn multiple_forms_or_codes_are_never_combined() {
         let mut a = Analysis {
+            detailed_invoice: Default::default(),
             invoice: Default::default(),
             classification: "attached_slip".into(),
             pages: 2,

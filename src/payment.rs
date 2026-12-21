@@ -394,6 +394,11 @@ pub struct Analysis {
     pub instructions: Vec<Instruction>,
     #[serde(default)]
     pub invoice: invoice::Suggestions,
+    #[serde(
+        default,
+        skip_serializing_if = "invoice::DetailedSuggestions::is_empty"
+    )]
+    pub detailed_invoice: invoice::DetailedSuggestions,
     pub warnings: Vec<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

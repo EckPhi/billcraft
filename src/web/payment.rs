@@ -90,6 +90,9 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
     if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
         crate::payment::invoice::include_local_payments(&mut job.analysis, text);
     }
+    if let Some(analysis) = &mut job.analysis {
+        crate::payment::invoice::enforce_invoice_transfer_amounts(analysis);
+    }
     let review = doc.payment_review.unwrap_or_default();
     let source_stale = review
         .sources
@@ -138,6 +141,11 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
             Err(_) => {}
         }
     }
+    if invoice_suggestions.get("amount").is_some_and(|candidate| {
+        !crate::payment::invoice::explicit_invoice_total(&candidate.evidence.quote)
+    }) {
+        invoice_suggestions.remove("amount");
+    }
     let comparisons: BTreeMap<_, _> = job
         .analysis
         .iter()
@@ -153,7 +161,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         })
         .collect();
     Ok(Json(
-        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
+        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"invoice_detail_suggestions":job.analysis.as_ref().map(|analysis| &analysis.detailed_invoice),"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
     ))
 }
 pub(super) async fn analyze(
@@ -222,7 +230,10 @@ pub(super) async fn source(
         .unwrap_or(0);
     let local_pages = match web.app.store.pdf_text(&doc) {
         Ok(crate::pdf_text::PdfText::Read(text))
-            if text.status == crate::pdf_text::TextStatus::Extracted =>
+            if matches!(
+                text.status,
+                crate::pdf_text::TextStatus::Extracted | crate::pdf_text::TextStatus::Partial
+            ) =>
         {
             text.pages
         }

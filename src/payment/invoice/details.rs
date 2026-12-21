@@ -1,0 +1,490 @@
+use super::{layout, normalize, Evidence, Suggestion};
+use crate::invoice_details::{
+    balance_label, printed_decimal, total_label, AccountField, Details, Field, Fields, ItemField,
+    TaxField,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct DetailedSuggestions {
+    pub details: Details<Suggestion>,
+    pub collection_notices: Vec<Evidence>,
+}
+
+impl DetailedSuggestions {
+    pub fn is_empty(&self) -> bool {
+        self.details.is_empty() && self.collection_notices.is_empty()
+    }
+
+    pub fn with_local(mut self, local: Self) -> Self {
+        for (field, candidate) in local.details.fields {
+            self.details.fields.entry(field).or_insert(candidate);
+        }
+        prefer_more_rows(&mut self.details.items, local.details.items);
+        prefer_more_rows(&mut self.details.tax_breakdown, local.details.tax_breakdown);
+        if let Some(accounts) = local.details.accounts {
+            let combined = self.details.accounts.get_or_insert_with(Vec::new);
+            for row in accounts {
+                if let Some(prior) = combined.iter_mut().find(|prior| same_account(prior, &row)) {
+                    for (field, candidate) in row {
+                        prior.entry(field).or_insert(candidate);
+                    }
+                } else if combined.len() < 100 {
+                    combined.push(row);
+                }
+            }
+        }
+        for notice in local.collection_notices {
+            if self.collection_notices.len() < 100
+                && !self
+                    .collection_notices
+                    .iter()
+                    .any(|prior| prior.page == notice.page && prior.quote == notice.quote)
+            {
+                self.collection_notices.push(notice);
+            }
+        }
+        self
+    }
+}
+
+fn same_account(
+    a: &Fields<AccountField, Suggestion>,
+    b: &Fields<AccountField, Suggestion>,
+) -> bool {
+    let matching =
+        |a: &Suggestion, b: &Suggestion| a.value == b.value && a.evidence.page == b.evidence.page;
+    let same_field = |field: &AccountField| {
+        a.get(field)
+            .and_then(Option::as_ref)
+            .zip(b.get(field).and_then(Option::as_ref))
+    };
+    if same_field(&AccountField::Iban).is_some_and(|(a, b)| matching(a, b)) {
+        return [AccountField::Reference, AccountField::Remittance]
+            .iter()
+            .all(|field| same_field(field).is_none_or(|(a, b)| matching(a, b)));
+    }
+    a.len() == b.len()
+        && !a.is_empty()
+        && a.keys()
+            .all(|field| same_field(field).is_some_and(|(a, b)| matching(a, b)))
+}
+
+fn prefer_more_rows<T>(rows: &mut Option<Vec<T>>, local: Option<Vec<T>>) {
+    if local.as_ref().map_or(0, Vec::len) > rows.as_ref().map_or(0, Vec::len) {
+        *rows = local;
+    }
+}
+
+fn evidence(line: &layout::Line, page: u32) -> Evidence {
+    Evidence {
+        page,
+        quote: line.text.trim().chars().take(1024).collect(),
+        region: line.region,
+    }
+}
+
+fn suggestion(value: String, line: &layout::Line, page: u32) -> Suggestion {
+    Suggestion {
+        value,
+        evidence: evidence(line, page),
+    }
+}
+
+pub(super) fn invoice_lines(page: &layout::Page) -> impl Iterator<Item = &layout::Line> {
+    page.lines
+        .iter()
+        .take_while(|line| !layout::form(&line.text))
+}
+
+fn label_value(text: &str) -> Option<(String, &str)> {
+    let (label, value) = text
+        .split_once(':')
+        .or_else(|| text.split_once("  "))
+        .or_else(|| text.split_once('\t'))?;
+    Some((
+        label.trim().trim_matches(['*', '_']).to_lowercase(),
+        value.trim().trim_matches(['*', '_']).trim(),
+    ))
+}
+
+fn scalar(label: &str) -> Option<Field> {
+    Some(match label {
+        "due date" | "fälligkeitsdatum" | "fällig am" | "zahlbar bis" => Field::DueDate,
+        "payment terms" | "zahlungsbedingungen" | "zahlungsziel" => Field::PaymentTerms,
+        "po number" | "po no" | "purchase order number" | "bestellnummer" | "bestell-nr." => {
+            Field::PoNumber
+        }
+        "project" | "projekt" => Field::Project,
+        "bill to" | "bill-to" | "rechnung an" | "rechnungsempfänger" => Field::RecipientName,
+        "attention" | "attn" | "z. hd." | "zu händen" => Field::Attention,
+        "billing address" | "rechnungsadresse" | "rechnungsanschrift" => Field::BillingAddress,
+        label if total_label(label) => Field::Total,
+        "subtotal" | "zwischensumme" | "netto gesamt" | "nettobetrag" => Field::Subtotal,
+        label if balance_label(label) => Field::OutstandingBalance,
+        _ => return None,
+    })
+}
+
+pub(crate) fn is_detail_label(text: &str) -> bool {
+    let key = text.trim().trim_end_matches(':').to_lowercase();
+    scalar(&key).is_some() || account_field(&key).is_some()
+}
+
+pub(crate) fn is_table_header(cells: &[&str]) -> bool {
+    Table::header(cells).is_some()
+}
+
+fn safe_text(raw: &str) -> Option<String> {
+    (!raw.is_empty() && raw.len() <= 512 && !raw.chars().any(char::is_control)).then(|| raw.into())
+}
+
+fn decimal(raw: &str, rate: bool) -> Option<String> {
+    (rate || !raw.contains('%'))
+        .then(|| printed_decimal(raw))
+        .flatten()
+}
+
+fn cells(text: &str) -> Vec<&str> {
+    if text.contains('|') {
+        return text
+            .trim()
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
+    }
+    static COLUMNS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r" {2,}|\t").expect("column separator"));
+    COLUMNS.split(text.trim()).map(str::trim).collect()
+}
+
+fn item_header(text: &str) -> Option<ItemField> {
+    Some(match text {
+        "item" | "description" | "artikel" | "beschreibung" | "bezeichnung" | "leistung" => {
+            ItemField::Description
+        }
+        "quantity" | "qty" | "menge" | "anzahl" => ItemField::Quantity,
+        "unit price" | "einzelpreis" => ItemField::UnitPrice,
+        "line amount" | "net amount" | "amount" | "nettobetrag" | "gesamtpreis" | "betrag" => {
+            ItemField::Amount
+        }
+        "tax rate" | "vat rate" | "steuersatz" | "mwst-satz" | "ust-satz" => ItemField::TaxRate,
+        "tax amount" | "vat amount" | "steuerbetrag" | "mwst-betrag" | "ust-betrag" => {
+            ItemField::TaxAmount
+        }
+        _ => return None,
+    })
+}
+
+fn tax_header(text: &str) -> Option<TaxField> {
+    Some(match item_header(text) {
+        Some(ItemField::TaxRate) => TaxField::Rate,
+        Some(ItemField::TaxAmount) => TaxField::TaxAmount,
+        _ if matches!(
+            text,
+            "taxable base"
+                | "taxable amount"
+                | "net amount"
+                | "bemessungsgrundlage"
+                | "nettobetrag"
+        ) =>
+        {
+            TaxField::TaxableAmount
+        }
+        _ => return None,
+    })
+}
+
+enum Table {
+    Items(Vec<Option<ItemField>>),
+    Tax(Vec<Option<TaxField>>),
+}
+
+impl Table {
+    fn header(cells: &[&str]) -> Option<Self> {
+        let labels: Vec<_> = cells
+            .iter()
+            .map(|name| name.trim_matches(['*', '_']).to_lowercase())
+            .collect();
+        let items: Vec<_> = labels.iter().map(|name| item_header(name)).collect();
+        if items.contains(&Some(ItemField::Description)) && items.iter().flatten().count() > 1 {
+            return Some(Self::Items(items));
+        }
+        let tax: Vec<_> = labels.iter().map(|name| tax_header(name)).collect();
+        (tax.contains(&Some(TaxField::Rate)) && tax.contains(&Some(TaxField::TaxAmount)))
+            .then_some(Self::Tax(tax))
+    }
+
+    fn push_row(
+        &self,
+        out: &mut Details<Suggestion>,
+        cells: &[&str],
+        line: &layout::Line,
+        page: u32,
+    ) {
+        match self {
+            Self::Items(columns) if cells.len() == columns.len() => {
+                let row: Fields<_, _> = columns
+                    .iter()
+                    .zip(cells)
+                    .filter_map(|(&key, raw)| {
+                        let key = key?;
+                        let value = match key {
+                            ItemField::Description => safe_text(raw),
+                            _ => decimal(raw, key == ItemField::TaxRate),
+                        }?;
+                        Some((key, Some(suggestion(value, line, page))))
+                    })
+                    .collect();
+                if row.contains_key(&ItemField::Description) && row.len() > 1 {
+                    push(&mut out.items, row, 1000);
+                }
+            }
+            Self::Tax(columns) if cells.len() == columns.len() => {
+                let row: Fields<_, _> = columns
+                    .iter()
+                    .zip(cells)
+                    .filter_map(|(&key, raw)| {
+                        let key = key?;
+                        Some((
+                            key,
+                            Some(suggestion(decimal(raw, key == TaxField::Rate)?, line, page)),
+                        ))
+                    })
+                    .collect();
+                if row.contains_key(&TaxField::Rate) && row.len() > 1 {
+                    push(&mut out.tax_breakdown, row, 100);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn push<T>(rows: &mut Option<Vec<T>>, row: T, limit: usize) {
+    let rows = rows.get_or_insert_with(Vec::new);
+    if rows.len() < limit {
+        rows.push(row);
+    }
+}
+
+pub(super) fn account_heading(label: &str) -> bool {
+    matches!(
+        label,
+        "bank name"
+            | "alternative bank name"
+            | "bank"
+            | "bankname"
+            | "bank details"
+            | "bank account"
+            | "bankverbindung"
+            | "alternative bankverbindung"
+    )
+}
+
+fn account_field(label: &str) -> Option<AccountField> {
+    if account_heading(label) {
+        return Some(AccountField::BankName);
+    }
+    if matches!(label, "payment method" | "zahlungsart" | "zahlungsweise") {
+        return Some(AccountField::PaymentMethod);
+    }
+    Some(
+        match layout::field(label).or_else(|| match label {
+            "account holder" | "kontoinhaber" => Some("payee"),
+            _ => None,
+        })? {
+            "iban" => AccountField::Iban,
+            "bic" => AccountField::Bic,
+            "payee" => AccountField::Payee,
+            "reference" => AccountField::Reference,
+            "remittance" => AccountField::Remittance,
+            _ => return None,
+        },
+    )
+}
+
+fn push_account(account: &mut Fields<AccountField, Suggestion>, output: &mut Details<Suggestion>) {
+    if !account.is_empty() {
+        push(&mut output.accounts, std::mem::take(account), 100);
+    }
+}
+
+pub(super) fn collection_notice(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "eingezogen",
+        "lastschrift",
+        "direct debit",
+        "already paid",
+        "bereits bezahlt",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
+}
+
+pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions {
+    let mut result = DetailedSuggestions::default();
+    let mut table = None;
+    let mut conflicts = BTreeSet::new();
+    let mut prior = None;
+    let mut invoice_seen = false;
+    let mut pages: Vec<_> = pages.iter().collect();
+    pages.sort_by_key(|page| page.number);
+    for page in pages {
+        if prior.is_some_and(|number| page.number != number + 1) {
+            table = None;
+        }
+        prior = Some(page.number);
+        let mut account = Fields::new();
+        for line in invoice_lines(page) {
+            let text = line.text.trim();
+            if text.is_empty() {
+                push_account(&mut account, &mut result.details);
+                continue;
+            }
+            invoice_seen |= layout::invoice(text);
+            if collection_notice(text) && result.collection_notices.len() < 100 {
+                result.collection_notices.push(evidence(line, page.number));
+            }
+            if let Some((label, raw)) = label_value(text) {
+                if let Some(key) = scalar(&label) {
+                    if matches!(
+                        key,
+                        Field::Subtotal | Field::Total | Field::OutstandingBalance
+                    ) {
+                        table = None;
+                    }
+                    let value = match key {
+                        Field::DueDate => normalize("date", raw),
+                        Field::Subtotal | Field::Total | Field::OutstandingBalance => {
+                            decimal(raw, false)
+                        }
+                        _ => safe_text(raw),
+                    };
+                    if let Some(value) = value {
+                        let fields = &mut result.details.fields;
+                        if let Some(known) = fields.get(&key).and_then(Option::as_ref) {
+                            if known.value != value {
+                                fields.remove(&key);
+                                conflicts.insert(key);
+                            }
+                        } else if !conflicts.contains(&key) {
+                            fields.insert(key, Some(suggestion(value, line, page.number)));
+                        }
+                    }
+                    continue;
+                }
+                if let Some(key) = account_field(&label) {
+                    table = None;
+                    if account_heading(&label)
+                        && account
+                            .keys()
+                            .any(|field| *field != AccountField::PaymentMethod)
+                        || key == AccountField::Iban && account.contains_key(&key)
+                    {
+                        push_account(&mut account, &mut result.details);
+                    }
+                    let value = match key {
+                        AccountField::Iban => super::super::normalize("iban", raw),
+                        AccountField::Bic => super::super::normalize("bic", raw),
+                        _ => safe_text(raw),
+                    };
+                    if let Some(value) = value {
+                        let candidate = suggestion(value, line, page.number);
+                        account
+                            .entry(key)
+                            .and_modify(|prior| {
+                                if prior
+                                    .as_ref()
+                                    .is_some_and(|prior| prior.value != candidate.value)
+                                {
+                                    *prior = None;
+                                }
+                            })
+                            .or_insert(Some(candidate));
+                    }
+                    continue;
+                }
+            }
+            if line.text == layout::SECTION_BREAK {
+                table = None;
+                push_account(&mut account, &mut result.details);
+                continue;
+            }
+            let cells = cells(text);
+            if let Some(header) = Table::header(&cells) {
+                table = Some(header);
+            } else if let Some(table) = &table {
+                table.push_row(&mut result.details, &cells, line, page.number);
+            }
+        }
+        if invoice_lines(page).count() < page.lines.len() {
+            table = None;
+        }
+        push_account(&mut account, &mut result.details);
+    }
+    if !invoice_seen && result.details.fields.is_empty() && result.details.items.is_none() {
+        result.details.accounts = None;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(lines: &[&str]) -> layout::Page {
+        layout::Page {
+            number: 1,
+            lines: lines
+                .iter()
+                .map(|text| layout::Line {
+                    text: (*text).into(),
+                    region: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn payment_references_do_not_cross_blank_account_boundaries() {
+        let pages = [page(&[
+            "Invoice number: A",
+            "IBAN: AT61 1904 3002 3457 3201",
+            "",
+            "Payment reference: B-REF",
+            "IBAN: DE89 3704 0044 0532 0130 00",
+        ])];
+        let details = details_from_layout(&pages);
+        let accounts = details.details.accounts.unwrap();
+        assert_eq!(accounts.len(), 2);
+        assert!(!accounts[0].contains_key(&AccountField::Reference));
+        assert_eq!(
+            accounts[1][&AccountField::Reference]
+                .as_ref()
+                .unwrap()
+                .value,
+            "B-REF"
+        );
+    }
+
+    #[test]
+    fn terms_and_paid_notice_work_without_an_account() {
+        let pages = [page(&[
+            "Invoice number: A",
+            "Payment terms: Within 14 days",
+            "Already paid by direct debit",
+        ])];
+        let details = details_from_layout(&pages);
+        assert!(!details.details.fields.contains_key(&Field::DueDate));
+        assert!(details.details.accounts.is_none());
+        assert_eq!(
+            details.collection_notices[0].quote,
+            "Already paid by direct debit"
+        );
+    }
+}

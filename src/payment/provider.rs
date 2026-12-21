@@ -189,6 +189,7 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
         "Invalid document classification"
     );
     let mut analysis = Analysis {
+        detailed_invoice: Default::default(),
         invoice: Default::default(),
         classification: if partial { "uncertain" } else { classification }.into(),
         pages: expected_pages,
@@ -344,6 +345,7 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
             let supported_page = invoice_section(markdown, number, &analysis.instructions);
             if quote.trim().is_empty()
                 || quote.len() > 1024
+                || field == "amount" && !invoice::explicit_invoice_total(quote)
                 || !text_key(&supported_page).contains(&text_key(quote))
                 || !(exact_value_in_quote(quote, raw, field == "amount")
                     || field == "currency"
@@ -457,13 +459,6 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
         let pages: Vec<_> = page_map
             .iter()
             .filter_map(|(&number, page)| {
-                if analysis
-                    .instructions
-                    .iter()
-                    .any(|i| i.invoice_text && i.evidence.page == number)
-                {
-                    return None;
-                }
                 let markdown = page["markdown"].as_str()?;
                 Some(layout::Page {
                     number,
@@ -477,9 +472,12 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
                 })
             })
             .collect();
-        analysis
-            .instructions
-            .extend(invoice::payment_from_layout(&pages));
+        analysis.detailed_invoice = invoice::details_from_layout(&pages);
+        invoice::merge_printed_instructions(
+            &mut analysis.instructions,
+            invoice::payment_from_layout(&pages),
+        );
+        invoice::enforce_invoice_transfer_amounts(&mut analysis);
     }
     Ok(analysis)
 }
@@ -509,18 +507,7 @@ fn supported_invoice_payment(field: &str, raw: &str, quote: &str, text: &str) ->
     {
         return false;
     }
-    if field == "amount"
-        && ![
-            "zahlbetrag",
-            "zu zahlen",
-            "amount to pay",
-            "payment amount",
-            "amount due",
-            "offener betrag",
-        ]
-        .iter()
-        .any(|label| quote.to_lowercase().contains(label))
-    {
+    if field == "amount" && !invoice::explicit_transfer_amount(quote) {
         return false;
     }
     exact_value_in_quote(quote, raw, field == "amount")
@@ -664,11 +651,24 @@ mod transport_tests {
             .warnings
             .iter()
             .any(|warning| warning.contains("one account block")));
-        assert!(invalid.instructions.iter().all(|i| i
-            .printed
-            .get("reference")
-            .and_then(|c| c.normalized("reference"))
-            .is_none()));
+        // The rejected annotation must not attach B's reference to A's account.
+        // Grounded Markdown fallback may still recover both account blocks.
+        assert_eq!(invalid.instructions.len(), 2);
+        for (instruction, (iban, reference)) in invalid.instructions.iter().zip([
+            ("AT611904300234573201", "A-REF"),
+            ("DE89370400440532013000", "B-REF"),
+        ]) {
+            assert_eq!(
+                instruction.printed["iban"].normalized("iban").as_deref(),
+                Some(iban)
+            );
+            assert_eq!(
+                instruction.printed["reference"]
+                    .normalized("reference")
+                    .as_deref(),
+                Some(reference)
+            );
+        }
         let valid = parse(account("A-REF"))?;
         assert_eq!(
             valid.instructions[0].printed["reference"].value.as_deref(),

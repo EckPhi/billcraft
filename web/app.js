@@ -759,10 +759,10 @@ function docPane(d, extra, review) {
   }
   const f = {
     vendor: inp(d.vendor, { list: "vendor-list" }), invoice_id: inp(d.invoice_id), date: h("input", { type: "date", value: d.date }),
-    amount: h("input", { type: "number", step: "0.01", value: d.amount ?? "" }), currency: inp(d.currency || "", { maxlength: 3, placeholder: "EUR", style: "text-transform:uppercase" }),
+    amount: inp(d.amount, { inputmode: "decimal", "aria-label": "Invoice total" }), currency: inp(d.currency || "", { maxlength: 3, placeholder: "EUR", style: "text-transform:uppercase" }),
     type: sel(d.type || d.doc_type, Object.entries(TYPE_LABELS)), note: h("textarea", { placeholder: "Add a note...", style: "min-height:50px" }, d.note || ""),
   };
-  const invoiceLabels = { vendor: "Vendor", invoice_id: "Invoice ID", date: "Date", amount: "Amount", currency: "Currency" };
+  const invoiceLabels = { vendor: "Vendor", invoice_id: "Invoice ID", date: "Date", amount: "Invoice total", currency: "Currency" };
   const vendorLabels = { vendor_address: "Address", vendor_vat_id: "VAT ID", vendor_tax_id: "Tax ID", vendor_email: "Email", vendor_phone: "Phone", vendor_website: "Website" };
   const labels = { ...invoiceLabels, ...vendorLabels };
   const savedVendorDetails = d.metadata?.invoice_vendor_details || {};
@@ -777,14 +777,28 @@ function docPane(d, extra, review) {
   const ocrField = ([name, label]) => field(label, h("div", {}, f[name], sources[name]));
   const vendorDetails = h("details", {}, h("summary", {}, "Vendor details"),
     h("div", { class: "grid2" }, ...Object.entries(vendorLabels).map(ocrField)));
+  const detailEditor = invoiceDetailEditor(d);
   let showedVendorSuggestions = false;
+  let savedAmount = String(d.amount ?? "");
+  let saving = false;
   const receiveInvoiceSuggestions = (data, org) => {
+    const savedDetails = data.invoice_details?.fields || {};
+    const detailed = data.invoice_detail_suggestions?.details?.fields || {};
+    if (Object.hasOwn(savedDetails, "total") && !edited.has("amount")) {
+      savedAmount = savedDetails.total ?? "";
+      f.amount.value = savedAmount;
+    }
+    detailEditor.receive(data, org);
     for (const [name, label] of Object.entries(labels)) {
-      const suggestion = data.invoice_suggestions?.[name];
+      let suggestion = data.invoice_suggestions?.[name];
+      if (name === "amount") {
+        suggestion = detailed.total ?? (detailed.outstanding_balance ? null : suggestion);
+      }
       const input = f[name];
       sources[name].replaceChildren();
       if (!suggestion) continue;
-      if (d.status === "pending" && !input.value && !edited.has(name) && !reviewed.has(name)) input.value = suggestion.value;
+      if (d.status === "pending" && !input.value && !edited.has(name) && !reviewed.has(name)
+        && (name !== "amount" || !Object.hasOwn(savedDetails, "total"))) input.value = suggestion.value;
       if (Object.hasOwn(vendorLabels, name) && !showedVendorSuggestions) {
         vendorDetails.open = true;
         showedVendorSuggestions = true;
@@ -798,27 +812,46 @@ function docPane(d, extra, review) {
       sources[name].append(use, source);
     }
   };
+  const saved = { ...savedVendorDetails, vendor: d.vendor, invoice_id: d.invoice_id,
+    date: d.date, currency: d.currency, type: d.type || d.doc_type, note: d.note };
+  const changed = (name) => edited.has(name)
+    || String(f[name].value ?? "") !== String((name === "amount" ? savedAmount : saved[name]) ?? "");
+  const draft = () => {
+    const invoice_details = detailEditor.patch();
+    if (changed("amount")) {
+      (invoice_details.fields ??= {}).total = f.amount.value.trim() || null;
+    }
+    return {
+      invoice_ocr_reviewed: Array.from(edited),
+      invoice_vendor_details: Object.fromEntries(Object.keys(vendorLabels)
+        .filter(changed).map((name) => [name, f[name].value])),
+      invoice_details,
+      vendor: f.vendor.value, invoice_id: f.invoice_id.value,
+      date: f.date.value || (edited.has("date") ? null : undefined),
+      amount: changed("amount") && !f.amount.value.trim() ? null : undefined,
+      currency: f.currency.value.toUpperCase(), type: f.type.value, note: f.note.value,
+    };
+  };
   if (review) {
-    const saved = { ...savedVendorDetails, vendor: d.vendor, invoice_id: d.invoice_id,
-      date: d.date, amount: d.amount, currency: d.currency, type: d.type || d.doc_type, note: d.note };
-    review.hasUnsavedChanges = () => edited.size > 0
-      || Object.entries(f).some(([name, input]) => String(input.value ?? "") !== String(saved[name] ?? ""));
+    review.hasUnsavedChanges = () => saving || Object.keys(f).some(changed) || detailEditor.hasChanges();
   }
   const save = async () => {
+    if (saving) return;
+    saving = true;
+    const patch = draft();
     try {
-      await api("PATCH", `/api/documents/${d.id}`, { invoice_ocr_reviewed: Array.from(edited),
-        invoice_vendor_details: Object.fromEntries(Object.keys(vendorLabels)
-          .filter((name) => edited.has(name) || f[name].value !== (savedVendorDetails[name] || ""))
-          .map((name) => [name, f[name].value])),
-        vendor: f.vendor.value, invoice_id: f.invoice_id.value, date: f.date.value || (edited.has("date") ? null : undefined), amount: f.amount.value === "" ? null : Number(f.amount.value), currency: f.currency.value.toUpperCase(), type: f.type.value, note: f.note.value });
-      toast("Saved"); await reload("docs", "vendors"); render();
+      await api("PATCH", `/api/documents/${d.id}`, patch);
+      toast("Saved");
+      await reload("docs", "vendors");
+      if (pane.isConnected !== false && JSON.stringify(draft()) === JSON.stringify(patch)) render();
     } catch (e) { fail(e); }
+    finally { saving = false; }
   };
   const exports = Object.entries(d.exports || {}).map(([id, e]) => {
     const dest = S.destinations.find((x) => x.id === id);
     return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, e.status), " ", dest ? dest.name || dest.type : "Removed destination", " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, e.error) : null, e.warnings?.length ? h("div", { class: "muted" }, "Missing recommended tags: " + e.warnings.map((g) => g.name).join(", ")) : null);
   });
-  return h("section", { class: "pane" },
+  const pane = h("section", { class: "pane" },
     h("div", { class: "col-head" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", h("span", { class: "muted", style: "font-weight:400" }, d.invoice_id), h("span", { class: "spacer" }),
       h("span", { class: "amount-big", style: "font-size:17px" }, money(d)),
       h("a", { class: "icon-btn", title: "Download", href: `/api/documents/${d.id}/pdf?download=1` }, icon("download", "ico"))),
@@ -827,9 +860,11 @@ function docPane(d, extra, review) {
       h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
       pdfTextLine(d),
       paymentPanel(d, receiveInvoiceSuggestions),
+      detailEditor.accounts,
       h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
       h("div", { class: "grid2" }, ...Object.entries(invoiceLabels).map(ocrField), field("Type", f.type)),
       vendorDetails,
+      detailEditor.form,
       field("Note", f.note),
       field("Tags", tagEditor(d)),
       exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null,
@@ -837,6 +872,193 @@ function docPane(d, extra, review) {
         h("button", { class: "btn sm", onclick: () => exportDialog([d.id]) }, "Export"),
         h("button", { class: "btn sm danger", onclick: async () => { await api("POST", "/api/documents/delete", { ids: [d.id] }); toast("Moved to Recently Deleted"); await reload("docs", "state"); render(); } }, "Delete"),
         h("button", { class: "btn sm primary", onclick: save }, "Save"))));
+  return pane;
+}
+
+function invoiceDetailEditor(d) {
+  const scalarInputs = {};
+  const scalarSources = {};
+  const changedFields = new Set();
+  const savedFields = {};
+  let sourceOrg;
+  const makeInput = (label, kind, value, oninput) => {
+    const attrs = { "aria-label": label, oninput };
+    if (kind === "multiline") return h("textarea", { ...attrs, value }, value);
+    return inp(value, { ...attrs, type: kind === "date" ? "date" : "text",
+      inputmode: kind === "decimal" ? "decimal" : undefined });
+  };
+  const pageLink = (candidate, label) => {
+    if (!candidate?.evidence) return null;
+    const { page } = candidate.evidence;
+    return h("button", { type: "button", class: "btn sm",
+      "aria-label": `Source for ${label}, page ${page}`,
+      onclick: () => paymentSource(d, candidate.evidence, sourceOrg, null, "Invoice source") }, `Page ${page}`);
+  };
+  const scalar = (name, label, kind) => {
+    const input = makeInput(label, kind, "", () => changedFields.add(name));
+    const source = h("div", { class: "invoice-source" });
+    scalarInputs[name] = input;
+    scalarSources[name] = { label, source };
+    return field(label, h("div", {}, input, source));
+  };
+  const group = (name, title, rowLabel, columns) => {
+    const rows = new Map();
+    const rowList = h("div", { class: "invoice-detail-rows" });
+    const suggestions = h("div", { class: "invoice-detail-suggestions" });
+    let count = 0;
+    let loaded = false;
+    let changed = false;
+    let prefilled = false;
+    let saved = false;
+    const valueOf = (candidate) => candidate?.value ?? "";
+    const add = (values = {}, origin = {}) => {
+      const key = ++count;
+      const inputs = {};
+      const evidenceSlots = {};
+      const card = h("fieldset", { class: "invoice-detail-row" },
+        h("legend", {}, `${rowLabel} ${key}`),
+        h("div", { class: "grid2" }, ...columns.map(([fieldName, label, kind]) => {
+          const evidence = h("div", { class: "invoice-source" }, pageLink(origin[fieldName], label));
+          const input = makeInput(`${label} ${key}`, kind, values[fieldName] ?? "", () => {
+            changed = true;
+            evidence.replaceChildren();
+          });
+          inputs[fieldName] = input;
+          evidenceSlots[fieldName] = evidence;
+          return field(label, h("div", {}, input, evidence));
+        })),
+        h("button", { type: "button", class: "btn sm", "aria-label": `Remove ${rowLabel} ${key}`, onclick: () => {
+          card.remove?.();
+          rows.delete(key);
+          changed = true;
+        } }, "Remove"));
+      rows.set(key, { inputs, evidenceSlots, fromOcr: Object.keys(origin).length > 0 });
+      rowList.append(card);
+    };
+    const addCandidate = (row) => add(Object.fromEntries(
+      Object.entries(row).map(([fieldName, candidate]) => [fieldName, valueOf(candidate)])), row);
+    const addButton = h("button", { type: "button", class: "btn sm", disabled: true, onclick: () => {
+      changed = true;
+      add();
+    } }, `Add ${rowLabel.toLowerCase()}`);
+    const section = h("section", { class: "invoice-detail-group" }, h("h4", {}, title), rowList, suggestions, addButton);
+    return {
+      name, section,
+      receive(stored, candidates = []) {
+        if (!loaded) {
+          loaded = true;
+          addButton.disabled = false;
+          saved = Array.isArray(stored);
+          if (saved) stored.forEach((row) => add(row));
+        }
+        if (d.status === "pending" && !saved && !changed && !prefilled && candidates.length) {
+          prefilled = true;
+          candidates.forEach(addCandidate);
+        }
+        const signature = (read) => JSON.stringify(columns.map(([fieldName]) => read(fieldName)));
+        const printed = new Map();
+        for (const row of candidates) {
+          const key = signature((fieldName) => valueOf(row[fieldName]));
+          printed.set(key, printed.has(key) ? null : row);
+        }
+        const represented = new Set();
+        for (const { inputs, evidenceSlots, fromOcr } of rows.values()) {
+          const key = signature((fieldName) => inputs[fieldName].value);
+          const match = printed.get(key);
+          if (!match || (changed && !fromOcr)) continue;
+          represented.add(match);
+          if (!fromOcr) {
+            for (const [fieldName, label] of columns) {
+              const link = pageLink(match[fieldName], label);
+              if (link) evidenceSlots[fieldName].replaceChildren(link);
+            }
+          }
+        }
+        suggestions.replaceChildren();
+        candidates.forEach((row) => {
+          if (represented.has(row)) return;
+          const entries = columns.filter(([fieldName]) => row[fieldName]?.value);
+          if (!entries.length) return;
+          const values = entries.map(([fieldName]) => row[fieldName].value);
+          const [, firstLabel] = entries[0];
+          const first = row[entries[0][0]];
+          const button = h("button", { type: "button", class: "btn sm", onclick: () => {
+            addCandidate(row);
+            changed = true;
+            button.disabled = true;
+          } }, `Add OCR row · ${values.join(" · ")}`);
+          suggestions.append(h("div", { class: "invoice-source" }, button, pageLink(first, firstLabel)));
+        });
+      },
+      hasChanges: () => changed || prefilled,
+      values: () => [...rows.values()].map(({ inputs }) => Object.fromEntries(
+        Object.entries(inputs).map(([fieldName, input]) => [fieldName, input.value.trim() || null]))),
+    };
+  };
+  const items = group("items", "Line items", "Line item", [
+    ["description", "Description", "multiline"], ["quantity", "Quantity", "decimal"],
+    ["unit_price", "Unit price", "decimal"], ["amount", "Line amount", "decimal"],
+    ["tax_rate", "Tax rate (%)", "decimal"], ["tax_amount", "Tax amount", "decimal"],
+  ]);
+  const tax = group("tax_breakdown", "Tax breakdown", "Tax rate", [
+    ["rate", "Rate (%)", "decimal"], ["taxable_amount", "Taxable base", "decimal"], ["tax_amount", "Tax amount", "decimal"],
+  ]);
+  const accounts = group("accounts", "Printed payment accounts", "Account", [
+    ["bank_name", "Bank name"], ["payment_method", "Payment method"], ["payee", "Payee"], ["iban", "IBAN"],
+    ["bic", "BIC"], ["reference", "Payment reference"], ["remittance", "Remittance"],
+  ]);
+  const groups = [items, tax, accounts];
+  const form = h("div", { class: "invoice-detail-form" },
+    h("section", {}, h("h4", {}, "Invoice details"), h("div", { class: "grid2" },
+      scalar("due_date", "Due date", "date"), scalar("payment_terms", "Payment terms"),
+      scalar("po_number", "Purchase order number"), scalar("project", "Project"))),
+    h("section", {}, h("h4", {}, "Bill to"), h("div", { class: "grid2" },
+      scalar("recipient_name", "Recipient name"), scalar("attention", "Attention"),
+      scalar("billing_address", "Billing address", "multiline"))),
+    items.section,
+    h("section", {}, h("h4", {}, "Totals"), h("div", { class: "grid2" },
+      scalar("subtotal", "Subtotal", "decimal"), scalar("outstanding_balance", "Outstanding balance", "decimal"))),
+    tax.section);
+  const fields = () => Object.entries(scalarInputs).filter(([name, input]) =>
+    changedFields.has(name) || input.value !== (savedFields[name] ?? ""));
+  return {
+    form, accounts: accounts.section,
+    receive(data, org) {
+      sourceOrg = org;
+      const saved = data.invoice_details || {};
+      const candidates = data.invoice_detail_suggestions?.details || {};
+      for (const [name, input] of Object.entries(scalarInputs)) {
+        const { label, source } = scalarSources[name];
+        const candidate = candidates.fields?.[name];
+        if (!changedFields.has(name)) {
+          if (Object.hasOwn(saved.fields || {}, name)) {
+            savedFields[name] = saved.fields[name];
+            input.value = savedFields[name] ?? "";
+          } else if (d.status === "pending" && !input.value && candidate) {
+            input.value = candidate.value;
+          }
+        }
+        source.replaceChildren();
+        if (candidate) {
+          source.append(h("button", { type: "button", class: "btn sm", onclick: () => {
+            input.value = candidate.value;
+            changedFields.add(name);
+          } }, `Use OCR value · ${candidate.value}`), pageLink(candidate, label));
+        }
+      }
+      for (const group of groups) group.receive(saved[group.name], candidates[group.name]);
+    },
+    hasChanges: () => fields().length > 0 || groups.some((group) => group.hasChanges()),
+    patch() {
+      const patch = {};
+      const edited = fields();
+      if (edited.length) patch.fields = Object.fromEntries(edited.map(([name, input]) => [name, input.value.trim() || null]));
+      for (const group of groups) {
+        if (group.hasChanges()) patch[group.name] = group.values();
+      }
+      return patch;
+    },
+  };
 }
 
 function exportDialog(ids, destinationId = null) {
@@ -949,6 +1171,13 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false) 
     const statuses = { disabled: "Hosted OCR is off. BillCraft can still read printed details and QR codes locally.", unavailable: "Hosted OCR credentials are missing. BillCraft can still read printed details and QR codes locally.", not_analyzed: "This document has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
     if (statuses[data.status]) nodes.push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
     if (data.error) nodes.push(h("p", { class: "notice" }, data.error));
+    for (const evidence of data.invoice_detail_suggestions?.collection_notices || []) {
+      nodes.push(h("div", { class: "notice" },
+        h("p", {}, "The invoice mentions direct debit or prior payment. Check whether a transfer is required."),
+        h("div", { class: "invoice-source" }, h("span", {}, evidence.quote),
+          h("button", { type: "button", class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) },
+            `Page ${evidence.page}`))));
+    }
     if (data.source_stale) nodes.push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
     const actions = h("div", { class: "row" });
     const refresh = h("button", { class: "btn sm", onclick: refreshPanel }, "Refresh evidence");

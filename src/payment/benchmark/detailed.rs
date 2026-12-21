@@ -163,77 +163,7 @@ struct ValueWithEvidence {
     evidence: Evidence,
 }
 
-/// Canonical decimal strings preserve precision and avoid implicit rounding of quantities and prices.
-fn decimal(raw: &str) -> Option<String> {
-    let mut text = raw.trim().trim_end_matches('%').trim();
-    let currency = |word: &str| word.len() == 3 && word.bytes().all(|c| c.is_ascii_uppercase());
-    if let Some((prefix, rest)) = text.split_once(char::is_whitespace) {
-        if currency(prefix) {
-            text = rest.trim_start();
-        }
-    }
-    if let Some((rest, suffix)) = text.rsplit_once(char::is_whitespace) {
-        if currency(suffix) {
-            text = rest.trim_end();
-        }
-    }
-    let text = text
-        .trim_matches(|c| matches!(c, '€' | '$' | '£' | '¥'))
-        .trim();
-    let (sign, number) = text
-        .strip_prefix('-')
-        .map_or(("", text), |number| ("-", number));
-    let number = number.strip_prefix('+').unwrap_or(number).trim();
-    if number.is_empty()
-        || !number.chars().all(|c| {
-            c.is_ascii_digit() || matches!(c, ',' | '.' | ' ' | '\u{a0}' | '\u{202f}' | '\'' | '’')
-        })
-    {
-        return None;
-    }
-    let separators = number.matches([',', '.']).count();
-    let last = number.rfind([',', '.']);
-    let (integer, fraction, decimal_separator) = match last {
-        None => (number, "", None),
-        Some(pos) => {
-            let (left, right) = (&number[..pos], &number[pos + 1..]);
-            let sep = number.as_bytes()[pos] as char;
-            if right.is_empty() || !right.bytes().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-            if separators == 1 && right.len() == 3 && (1..=3).contains(&left.len()) && left != "0" {
-                return None; // A single separator followed by three digits can indicate grouping.
-            }
-            if separators > 1 && number.matches(sep).count() == separators {
-                (number, "", None)
-            } else {
-                (left, right, Some(sep))
-            }
-        }
-    };
-    let mut groups = integer.split(|c: char| !c.is_ascii_digit());
-    let first = groups.next().unwrap_or_default();
-    if first.is_empty() || decimal_separator.is_some_and(|separator| integer.contains(separator)) {
-        return None;
-    }
-    if integer.len() != first.len() && (first.len() > 3 || !groups.all(|group| group.len() == 3)) {
-        return None;
-    }
-    let digits: String = integer.chars().filter(char::is_ascii_digit).collect();
-    let integer = digits.trim_start_matches('0');
-    let fraction = fraction.trim_end_matches('0');
-    let integer = if integer.is_empty() { "0" } else { integer };
-    let sign = if integer == "0" && fraction.is_empty() {
-        ""
-    } else {
-        sign
-    };
-    Some(if fraction.is_empty() {
-        format!("{sign}{integer}")
-    } else {
-        format!("{sign}{integer}.{fraction}")
-    })
-}
+use crate::invoice_details::printed_decimal as decimal;
 
 fn normalize(field: &str, raw: &str) -> Option<String> {
     match field {

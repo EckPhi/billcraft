@@ -14,6 +14,20 @@ clear take precedence. The Vendor details section can also suggest the issuer's 
 tax ID, email, phone and website. Save stores these on the invoice. The organization’s vendor
 directory and email matching rules are managed separately.
 
+The same form in Inbox and Invoices also covers due date, payment terms, purchase
+order and project, bill-to details, line items, subtotal, outstanding balance and a
+multi-rate tax breakdown. Add or remove rows as needed. Review suggested values
+against the source page, especially when an invoice continues onto another page.
+Invoice **Save** records the details, including fields you clear and sections you empty.
+Enter decimal values with a dot and without grouping separators. BillCraft preserves
+their precision in review. The invoice total retains its existing numeric export
+representation.
+
+**Printed payment accounts** are saved with the invoice and can contain multiple accounts,
+each with its own bank name, method and reference. **Save payment details** saves the
+separate transfer review. The invoice total and outstanding balance remain visible
+independently of the transfer amount.
+
 The payment panel also shows bank details and transfer references printed in the body or footer
 of an ordinary invoice. Review the source page before adopting them. An ordinary invoice can
 show an IBAN and BIC without a separate slip. Direct-debit or prior-payment text triggers a

@@ -21,6 +21,7 @@ mod desktop_shell;
 mod email;
 mod export;
 mod instances;
+mod invoice_details;
 mod mcp;
 mod model;
 mod payment;

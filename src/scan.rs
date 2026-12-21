@@ -1,3 +1,4 @@
+use crate::invoice_details::{balance_label, printed_decimal, total_label};
 use crate::pdf_text::Tools;
 use crate::template::{parse_amount, parse_date};
 use anyhow::{bail, Result};
@@ -12,6 +13,8 @@ pub struct Metadata {
     pub invoice_id: Option<String>,
     pub date: Option<String>,
     pub amount: Option<f64>,
+    #[serde(skip)]
+    pub(crate) exact_amount: Option<String>,
     pub currency: Option<String>,
 }
 
@@ -73,13 +76,19 @@ impl Metadata {
                     self.date = parse_date(value)
                         .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok());
                 }
-                "total due" | "amount due" | "grand total" | "gesamtbetrag" | "rechnungsbetrag" => {
-                    if let Some((amount, currency)) =
-                        parse_amount(value).filter(|(amount, _)| amount.is_finite())
-                    {
-                        self.amount = self.amount.or(Some(amount));
-                        if self.currency.is_none() {
-                            self.currency = currency;
+                label if total_label(label) || balance_label(label) => {
+                    if self.currency.is_none() {
+                        self.currency = parse_amount(value).and_then(|(_, currency)| currency);
+                    }
+                    if self.amount.is_none() && total_label(label) && !value.contains('%') {
+                        if let Some(exact) = printed_decimal(value) {
+                            self.amount = exact
+                                .parse::<f64>()
+                                .ok()
+                                .filter(|amount| amount.is_finite());
+                            if self.amount.is_some() {
+                                self.exact_amount = Some(exact);
+                            }
                         }
                     }
                 }
@@ -230,6 +239,21 @@ pub(crate) fn image_to_pdf(bytes: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognition_uses_explicit_total_even_when_the_balance_is_printed_first() {
+        let mut metadata = Metadata::default();
+        metadata.fill_missing("Amount due: EUR 80.00");
+        assert_eq!(metadata.amount, None);
+        metadata.fill_missing(
+            "Total due: EUR 80.00
+Invoice total: EUR 100.1234567890123456789",
+        );
+        assert_eq!(
+            metadata.exact_amount.as_deref(),
+            Some("100.1234567890123456789")
+        );
+    }
 
     #[test]
     fn recognition_fills_missing_fields_and_preserves_supplied_values() {

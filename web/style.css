@@ -369,3 +369,14 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .payment-source img { display: block; width: 100%; height: auto; }
 .payment-region { position: absolute; border: 2px solid #d39418; background: #e6ad2222; pointer-events: none; }
 @media (max-width: 600px) { .payment-review .grid2 { grid-template-columns: 1fr; } }
+
+.invoice-detail-form, .invoice-detail-rows { display: grid; gap: 12px; }
+.invoice-detail-form h4, .invoice-detail-group h4 { margin: 0 0 8px; }
+.invoice-detail-group { min-width: 0; margin-bottom: 12px; }
+.invoice-detail-group > .btn { margin-top: 8px; }
+.invoice-detail-row { min-width: 0; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.invoice-detail-row legend { padding-inline: 5px; font-size: 13px; font-weight: 600; }
+.invoice-source { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; overflow-wrap: anywhere; }
+.invoice-source .btn { max-width: 100%; white-space: normal; }
+.invoice-detail-suggestions:not(:empty) { display: grid; gap: 4px; margin-block: 8px; }
+.invoice-detail-group .grid2, .invoice-detail-form .grid2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }

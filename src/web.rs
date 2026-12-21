@@ -999,6 +999,7 @@ async fn documents(
                 };
                 if let Some(object) = v.as_object_mut() {
                     object.remove("payment_review");
+                    object.remove("invoice_details");
                 }
                 catalog.annotate(&mut v);
                 v
@@ -1059,6 +1060,7 @@ async fn invoice_list(
             docs.iter_mut().for_each(|d| {
                 if let Some(object) = d.as_object_mut() {
                     object.remove("payment_review");
+                    object.remove("invoice_details");
                 }
                 catalog.annotate(d)
             });
@@ -1433,7 +1435,25 @@ async fn doc_pdf(
     }
 }
 
-async fn doc_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
+async fn doc_patch(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(v): Json<Value>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    use crate::invoice_details::{Details, Field};
+    let invoice_details = v
+        .get("invoice_details")
+        .map(Details::parse_patch)
+        .transpose()
+        .map_err(bad)?;
+    let exact_total = invoice_details
+        .as_ref()
+        .and_then(|details| details.fields.get(&Field::Total));
+    let numeric_total =
+        exact_total.map(|total| total.as_deref().and_then(|value| value.parse::<f64>().ok()));
+
     if let Some(d) = v.get("date").and_then(|d| d.as_str()) {
         if chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err() {
             return Err(bad("The date must look like 2025-01-31"));
@@ -1450,16 +1470,13 @@ async fn doc_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) 
         .get("vendor")
         .and_then(|x| x.as_str())
         .map(|s| s.trim().to_string());
-    let doc_org = web
+    if !web
         .app
         .store
-        .read(|s| {
-            s.documents
-                .iter()
-                .find(|d| d.id == id)
-                .map(|d| d.org_id.clone())
-        })
-        .unwrap_or_default();
+        .read(|s| s.documents.iter().any(|d| d.id == id && d.org_id == org.id))
+    {
+        return Err(err(StatusCode::NOT_FOUND, "Not found"));
+    }
     let fields = v["invoice_ocr_reviewed"].as_array();
     let reviewed = |field: &str| {
         fields.is_some_and(|fields| fields.iter().any(|value| value.as_str() == Some(field)))
@@ -1467,12 +1484,16 @@ async fn doc_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) 
     let vendor = vendor_name
         .as_ref()
         .filter(|n| !n.is_empty())
-        .map(|n| web.app.store.vendor_for(&doc_org, n, None));
+        .map(|n| web.app.store.vendor_for(&org.id, n, None));
     let found = web
         .app
         .store
         .update_documents(|s| {
-            let Some(d) = s.documents.iter_mut().find(|d| d.id == id) else {
+            let Some(d) = s
+                .documents
+                .iter_mut()
+                .find(|d| d.id == id && d.org_id == org.id)
+            else {
                 return false;
             };
             crate::payment::invoice::record_review(&mut d.metadata, &v["invoice_ocr_reviewed"]);
@@ -1496,11 +1517,17 @@ async fn doc_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) 
             if let Some(x) = v.get("note").and_then(|x| x.as_str()) {
                 d.note = x.into();
             }
-            if let Some(x) = v.get("amount") {
+            if let Some(total) = numeric_total {
+                d.amount = total;
+            } else if let Some(x) = v.get("amount") {
+                d.invoice_details.fields.remove(&Field::Total);
                 d.amount = x.as_f64().or_else(|| {
                     x.as_str()
                         .and_then(|t| crate::template::parse_amount(t).map(|a| a.0))
                 });
+            }
+            if let Some(details) = invoice_details {
+                d.invoice_details.apply(details);
             }
             if let Some(x) = v.get("currency").and_then(|x| x.as_str()) {
                 d.currency = if x.is_empty() { None } else { Some(x.into()) };
@@ -2023,6 +2050,7 @@ async fn upload(
             exported_at: None,
             pdf_file: String::new(),
             pdf_sha256: String::new(),
+            invoice_details: Default::default(),
             payment_review: None,
             email: None,
             metadata: Default::default(),
@@ -2166,6 +2194,14 @@ async fn upload_scan(
         exported_at: None,
         pdf_file: String::new(),
         pdf_sha256: String::new(),
+        invoice_details: crate::invoice_details::Details {
+            fields: metadata
+                .exact_amount
+                .map(|amount| (crate::invoice_details::Field::Total, Some(amount)))
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
         payment_review: None,
         email: None,
         metadata: Default::default(),
@@ -3006,6 +3042,7 @@ async fn export_preview(
         exported_at: None,
         pdf_file: String::new(),
         pdf_sha256: String::new(),
+        invoice_details: Default::default(),
         payment_review: None,
         email: None,
         metadata: Default::default(),
