@@ -368,6 +368,29 @@ pub(super) fn annotations(
     values
 }
 
+fn prefer_parsed_cells<K: Copy + Ord>(
+    annotated: &mut BTreeMap<usize, crate::invoice_details::Fields<K, invoice::Suggestion>>,
+    parsed: Option<&[crate::invoice_details::Fields<K, invoice::Suggestion>]>,
+) {
+    for row in annotated.values_mut() {
+        let Some(anchor) = row.values().flatten().next().map(|value| &value.evidence) else {
+            continue;
+        };
+        let quote = provider::text_key(&anchor.quote);
+        let mut matches = parsed.unwrap_or_default().iter().filter(|parsed_row| {
+            parsed_row.values().flatten().next().is_some_and(|value| {
+                value.evidence.page == anchor.page
+                    && provider::text_key(&value.evidence.quote) == quote
+            })
+        });
+        if let (Some(parsed_row), None) = (matches.next(), matches.next()) {
+            // A recognized header ties each parsed cell to its column. A shared
+            // quote alone cannot tell which number the annotation selected.
+            row.extend(parsed_row.iter().map(|(key, value)| (*key, value.clone())));
+        }
+    }
+}
+
 pub(super) fn apply_annotations(
     response: &Value,
     analysis: &mut Analysis,
@@ -376,6 +399,24 @@ pub(super) fn apply_annotations(
     use crate::invoice_details::{AccountField, Field, ItemField, TaxField};
 
     let selected = extraction_fields(fields);
+    let total_currency = analysis
+        .detailed_invoice
+        .details
+        .fields
+        .get(&Field::Total)
+        .and_then(Option::as_ref)
+        .and_then(|source| {
+            let value = invoice::invoice_currency_from_quote(&source.evidence.quote)?;
+            Some(invoice::Suggestion {
+                value,
+                evidence: source.evidence.clone(),
+            })
+        });
+    if selected.contains("totals.currency") {
+        if let Some(currency) = &total_currency {
+            analysis.invoice.insert("currency".into(), currency.clone());
+        }
+    }
     let mut detail = invoice::DetailedSuggestions::default();
     let mut items = BTreeMap::new();
     let mut taxes = BTreeMap::new();
@@ -437,14 +478,7 @@ pub(super) fn apply_annotations(
             "recipient.address" => Field::BillingAddress,
             "totals.subtotal" => Field::Subtotal,
             "totals.total_due" => Field::OutstandingBalance,
-            "totals.total" => {
-                if invoice::invoice_total_from_quote(&source.evidence.quote).as_ref()
-                    != Some(&source.value)
-                {
-                    continue;
-                }
-                Field::Total
-            }
+            "totals.total" => Field::Total,
             path => {
                 let key = match path {
                     "invoice_details.invoice_number" => "invoice_id",
@@ -459,14 +493,39 @@ pub(super) fn apply_annotations(
                     "totals.currency" => "currency",
                     _ => continue,
                 };
+                if key == "currency"
+                    && (total_currency
+                        .as_ref()
+                        .is_some_and(|total| total.value != source.value)
+                        || invoice::invoice_currency_from_quote(&source.evidence.quote).as_ref()
+                            != Some(&source.value))
+                {
+                    continue;
+                }
                 if invoice::normalize(key, &source.value).is_some() {
                     analysis.invoice.insert(key.into(), source);
                 }
                 continue;
             }
         };
+        if matches!(
+            field,
+            Field::DueDate | Field::Subtotal | Field::OutstandingBalance | Field::Total
+        ) && invoice::scalar_from_quote(field, &source.evidence.quote).as_ref()
+            != Some(&source.value)
+        {
+            continue;
+        }
         detail.details.fields.insert(field, Some(source));
     }
+    prefer_parsed_cells(
+        &mut items,
+        analysis.detailed_invoice.details.items.as_deref(),
+    );
+    prefer_parsed_cells(
+        &mut taxes,
+        analysis.detailed_invoice.details.tax_breakdown.as_deref(),
+    );
     detail.details.items = (!items.is_empty()).then(|| items.into_values().collect());
     detail.details.tax_breakdown = (!taxes.is_empty()).then(|| taxes.into_values().collect());
     detail.details.accounts = (!accounts.is_empty()).then(|| accounts.into_values().collect());
@@ -512,6 +571,76 @@ mod tests {
         assert!(properties["invoice_payments"].is_object());
         let empty = production_request(b"%PDF-1.7", 1, Some(&[]));
         assert!(schema(&empty)["properties"].get("invoice_detail").is_none());
+    }
+
+    fn analysis(markdown: &str, detail: Value, selected: Option<&[String]>) -> Analysis {
+        let response = json!({
+            "model":"fixture","pages":[{"index":0,"markdown":markdown}],
+            "document_annotation": json!({"classification":"ordinary_invoice", "instructions":[], "invoice_detail":detail}).to_string()
+        });
+        let mut analysis = provider::parse_response(&response, 1).unwrap();
+        apply_annotations(&response, &mut analysis, selected);
+        analysis
+    }
+
+    #[test]
+    fn scalar_annotations_must_match_the_printed_field() {
+        let markdown = "Invoice number: A\nInvoice date: 2026-12-01\nInvoice total: EUR 100.00\nOutstanding balance: USD 80.00";
+        let result = analysis(
+            markdown,
+            json!({"invoice_details":{
+                "due_date":{"raw":"2026-12-01","quote":"Invoice date: 2026-12-01","page":1}
+            },"totals":{
+                "total_due":{"raw":"100.00","quote":"Invoice total: EUR 100.00","page":1},
+                "currency":{"raw":"USD","quote":"Outstanding balance: USD 80.00","page":1}
+            }}),
+            None,
+        );
+        let fields = result.detailed_invoice.details.fields;
+        let due_date = fields
+            .get(&Field::DueDate)
+            .and_then(Option::as_ref)
+            .map(|field| field.value.as_str());
+        let balance = fields[&Field::OutstandingBalance]
+            .as_ref()
+            .unwrap()
+            .value
+            .as_str();
+        let currency = &result.invoice["currency"].value;
+        assert_eq!((due_date, balance, currency.as_str()), (None, "80", "EUR"));
+    }
+
+    #[test]
+    fn parsed_table_cells_take_precedence_over_same_row_annotation() {
+        let row = "Paper | 2 | 12.00 | 24.00";
+        let markdown =
+            format!("Invoice number: A\nDescription | Qty | Unit price | Net amount\n{row}");
+        let layout = analysis(&markdown, json!({}), None);
+        let price = &layout.detailed_invoice.details.items.unwrap()[0][&ItemField::UnitPrice];
+        assert_eq!(price.as_ref().unwrap().value, "12");
+        let result = analysis(
+            &markdown,
+            json!({"items":[{
+                "unit_price":{"raw":"24.00","quote":row,"page":1}
+            }]}),
+            None,
+        );
+        let price = &result.detailed_invoice.details.items.unwrap()[0][&ItemField::UnitPrice];
+        assert_eq!(price.as_ref().unwrap().value, "12");
+    }
+
+    #[test]
+    fn partial_annotation_does_not_duplicate_a_printed_account() {
+        let markdown =
+            "Invoice number: A\nBank name: Example Bank\nIBAN: DE89 3704 0044 0532 0130 00";
+        let result = analysis(
+            markdown,
+            json!({"payment_details":[{
+                "bank_name":{"raw":"Example Bank","quote":"Bank name: Example Bank","page":1}
+            }]}),
+            Some(&["payment_details.bank_name".into()]),
+        );
+        assert_eq!(result.detailed_invoice.details.accounts.unwrap().len(), 1);
     }
 
     #[test]

@@ -139,3 +139,16 @@ test('a Mistral template hides excluded controls and retains saved values in edi
   assert.equal(details.fields.po_number, '001');
   assert.equal(details.fields.due_date, undefined);
 });
+
+test('Mistral orders issue and due dates together in the invoice details section', () => {
+  const { ctx, inputs, receive } = harness();
+  const pane = ctx.docPane({id:'i',status:'pending'}, undefined, {});
+  const issue = inputs.find(el => el.attrs.type === 'date' && !el.attrs['aria-label']);
+  const due = inputs.find(el => el.attrs['aria-label'] === 'Due date');
+  const sequence = (node) => !node || node.hidden ? [] :
+    [node, ...(node.children || []).flat(Infinity)
+      .filter(el => el && typeof el === 'object').flatMap(sequence)];
+  receive({mistral_template:['invoice_details.due_date','invoice_details.issue_date']});
+  const order = sequence(pane).filter(el => el === issue || el === due);
+  assert.deepEqual(order.map(el => el.attrs['aria-label'] || 'Issue date'), ['Due date', 'Issue date']);
+});

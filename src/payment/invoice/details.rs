@@ -26,12 +26,17 @@ impl DetailedSuggestions {
         prefer_more_rows(&mut self.details.tax_breakdown, local.details.tax_breakdown);
         if let Some(accounts) = local.details.accounts {
             let combined = self.details.accounts.get_or_insert_with(Vec::new);
+            // A partial reading cannot identify an additional account when its
+            // entire evidence is already represented by a fuller printed block.
+            combined.retain(|row| !accounts.iter().any(|local| covers_account(local, row)));
             for row in accounts {
                 if let Some(prior) = combined.iter_mut().find(|prior| same_account(prior, &row)) {
                     for (field, candidate) in row {
                         prior.entry(field).or_insert(candidate);
                     }
-                } else if combined.len() < 100 {
+                } else if combined.len() < 100
+                    && !combined.iter().any(|prior| covers_account(prior, &row))
+                {
                     combined.push(row);
                 }
             }
@@ -48,6 +53,39 @@ impl DetailedSuggestions {
         }
         self
     }
+}
+
+fn covers_account(
+    full: &Fields<AccountField, Suggestion>,
+    partial: &Fields<AccountField, Suggestion>,
+) -> bool {
+    full.len() > partial.len()
+        && !partial.is_empty()
+        && partial.iter().all(|(field, candidate)| {
+            let Some((full, partial)) = full
+                .get(field)
+                .and_then(Option::as_ref)
+                .zip(candidate.as_ref())
+            else {
+                return false;
+            };
+            let full_quote = &full.evidence.quote;
+            let partial_quote = &partial.evidence.quote;
+            full.evidence.page == partial.evidence.page
+                && full
+                    .value
+                    .split_whitespace()
+                    .eq(partial.value.split_whitespace())
+                && (full_quote
+                    .split_whitespace()
+                    .eq(partial_quote.split_whitespace())
+                    || full_quote
+                        .lines()
+                        .any(|line| line.split_whitespace().eq(partial_quote.split_whitespace()))
+                    || partial_quote
+                        .lines()
+                        .any(|line| line.split_whitespace().eq(full_quote.split_whitespace())))
+        })
 }
 
 fn same_account(
@@ -126,6 +164,33 @@ fn scalar(label: &str) -> Option<Field> {
         label if balance_label(label) => Field::OutstandingBalance,
         _ => return None,
     })
+}
+
+fn normalize_scalar(field: Field, raw: &str) -> Option<String> {
+    match field {
+        Field::DueDate => normalize("date", raw),
+        Field::Subtotal | Field::Total | Field::OutstandingBalance => decimal(raw, false),
+        _ => safe_text(raw),
+    }
+}
+
+pub(in crate::payment) fn scalar_from_quote(field: Field, quote: &str) -> Option<String> {
+    let quote = quote.trim().trim_start_matches(['#', '*', '_']).trim();
+    if let Some((label, raw)) = label_value(quote) {
+        if scalar(&label) == Some(field) {
+            return normalize_scalar(field, raw);
+        }
+    }
+    if field == Field::DueDate {
+        let lower = quote.to_lowercase();
+        return ["please pay by ", "pay by "]
+            .iter()
+            .find(|prefix| lower.starts_with(*prefix))
+            .and_then(|prefix| {
+                normalize_scalar(field, quote[prefix.len()..].trim_end_matches('.'))
+            });
+    }
+    None
 }
 
 pub(crate) fn is_detail_label(text: &str) -> bool {
@@ -360,14 +425,7 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
                     ) {
                         table = None;
                     }
-                    let value = match key {
-                        Field::DueDate => normalize("date", raw),
-                        Field::Subtotal | Field::Total | Field::OutstandingBalance => {
-                            decimal(raw, false)
-                        }
-                        _ => safe_text(raw),
-                    };
-                    if let Some(value) = value {
+                    if let Some(value) = normalize_scalar(key, raw) {
                         let fields = &mut result.details.fields;
                         if let Some(known) = fields.get(&key).and_then(Option::as_ref) {
                             if known.value != value {

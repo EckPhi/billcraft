@@ -1027,6 +1027,27 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
             .await?,
         "EXAMPLE-B"
     );
+    browser.eval(r#"api("PUT", "/api/payment-ocr", {
+        provider: "mistral", region: "eu", mistral_template: ["invoice_details.due_date", "invoice_details.issue_date"]
+    }).then(() => render())"#).await?;
+    wait_for(
+        &browser,
+        r#"(() => {
+        const dates = [...document.querySelectorAll('.invoice-detail-form input[type="date"]')];
+        return dates.length === 2 && dates[0].getAttribute("aria-label") === "Due date"
+            && dates[0].closest("section") === dates[1].closest("section");
+    })()"#,
+    )
+    .await?;
+    browser
+        .eval(
+            r#"api("PUT", "/api/payment-ocr", {
+        provider: "mistral", region: "eu", mistral_template: null
+    }).then(() => render())"#,
+        )
+        .await?;
+    wait_for(&browser, r#"document.querySelector('[aria-label="Unit price 2"]')?.value === "10.00000000000000001""#).await?;
+
     Ok(())
 }
 

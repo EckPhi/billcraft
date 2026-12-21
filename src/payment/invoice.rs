@@ -1,6 +1,7 @@
 //! Invoice suggestions with source evidence, separate from printed slip values.
 use super::{layout, Evidence};
 mod details;
+pub(super) use details::scalar_from_quote;
 pub(crate) use details::{
     details_from_layout, is_detail_label, is_table_header, DetailedSuggestions,
 };
@@ -311,6 +312,22 @@ pub(crate) fn invoice_total_from_quote(quote: &str) -> Option<String> {
     (field == "amount")
         .then(|| normalize(field, raw.trim_matches(['*', '_'])))
         .flatten()
+}
+
+pub(super) fn invoice_currency_from_quote(quote: &str) -> Option<String> {
+    let (field, raw) = labeled_value(
+        quote.trim().trim_start_matches(['#', '*', '_']).trim(),
+        false,
+    )?;
+    let raw = raw.trim_matches(['*', '_']);
+    match field {
+        "amount" => {
+            normalize("amount", raw)?;
+            normalize("currency", &crate::template::parse_amount(raw)?.1?)
+        }
+        "currency" => normalize("currency", raw),
+        _ => None,
+    }
 }
 
 pub(crate) fn explicit_transfer_amount(quote: &str) -> bool {

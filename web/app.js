@@ -789,7 +789,7 @@ function docPane(d, extra, review) {
   const vendorGrid = h("div", { class: "grid2" }, ...issuer.map((key) => controls[key]));
   const vendorDetails = h("details", {}, h("summary", {}, "Vendor details"), vendorGrid);
   let currentLayout;
-  const detailEditor = invoiceDetailEditor(d);
+  const detailEditor = invoiceDetailEditor(d, controls);
   let showedVendorSuggestions = false;
   let savedAmount = String(d.amount ?? "");
   let saving = false;
@@ -798,10 +798,9 @@ function docPane(d, extra, review) {
     const layoutKey = JSON.stringify(layout);
     if (currentLayout !== layoutKey) {
       currentLayout = layoutKey;
-      const ordering = (keys) => (layout || keys).filter((key) => keys.includes(key)).map((key) => controls[key]);
-      basicGrid.replaceChildren(...ordering(basic), typeField);
-      vendorGrid.replaceChildren(...ordering(issuer));
-      vendorDetails.hidden = layout !== null && !issuer.some((key) => layout.includes(key));
+      basicGrid.replaceChildren(...(layout === null ? basic.map((key) => controls[key]) : []), typeField);
+      vendorGrid.replaceChildren(...(layout === null ? issuer.map((key) => controls[key]) : []));
+      vendorDetails.hidden = layout !== null;
     }
     const savedDetails = data.invoice_details?.fields || {};
     const detailed = data.invoice_detail_suggestions?.details?.fields || {};
@@ -897,7 +896,7 @@ function docPane(d, extra, review) {
   return pane;
 }
 
-function invoiceDetailEditor(d) {
+function invoiceDetailEditor(d, basicControls) {
   const scalarPaths = {
     due_date: "invoice_details.due_date", payment_terms: "invoice_details.payment_terms",
     po_number: "invoice_details.po_number", project: "invoice_details.project",
@@ -1066,22 +1065,29 @@ function invoiceDetailEditor(d) {
     const grid = h("div", { class: "grid2" }, ...controls);
     return { path, grid, section: h("section", {}, h("h4", {}, title), grid) };
   });
-  const panels = [scalarGroups[0], scalarGroups[1], items, scalarGroups[2], tax];
-  const form = h("div", { class: "invoice-detail-form" }, ...panels.map(({ section }) => section));
+  const defaultPanels = [scalarGroups[0], scalarGroups[1], items, scalarGroups[2], tax];
+  const issuerGrid = h("div", { class: "grid2" });
+  const issuer = { path: "issuer", grid: issuerGrid,
+    section: h("section", {}, h("h4", {}, "Vendor details"), issuerGrid) };
+  const panels = [...defaultPanels, issuer, accounts];
+  const accountsSlot = h("div", {}, accounts.section);
+  const form = h("div", { class: "invoice-detail-form" }, ...defaultPanels.map(({ section }) => section));
   const refreshLayout = () => {
-    for (const { path, grid, section } of scalarGroups) {
-      const keys = (layout || Object.keys(scalarControls)).filter((key) => key.startsWith(`${path}.`) && scalarControls[key]);
+    const controls = layout === null ? scalarControls : { ...basicControls, ...scalarControls };
+    for (const { path, grid, section } of [...scalarGroups, issuer]) {
+      const keys = (layout ?? Object.keys(controls)).filter((key) => key.startsWith(`${path}.`) && controls[key]);
       section.hidden = !keys.length;
-      grid.replaceChildren(...keys.map((key) => scalarControls[key]));
+      grid.replaceChildren(...keys.map((key) => controls[key]));
     }
     for (const group of groups) group.refreshLayout();
-    const order = layout ? [...new Set(layout.map((key) => key.split(".")[0]))] : panels.map(({ path }) => path);
+    const order = layout === null ? defaultPanels.map(({ path }) => path) : [...new Set(layout.map((key) => key.split(".")[0]))];
+    accountsSlot.replaceChildren(...(layout === null ? [accounts.section] : []));
     form.replaceChildren(...order.map((path) => panels.find((panel) => panel.path === path)?.section).filter(Boolean));
   };
   const fields = () => Object.entries(scalarInputs).filter(([name, input]) =>
     changedFields.has(name) || input.value !== (savedFields[name] ?? ""));
   return {
-    form, accounts: accounts.section,
+    form, accounts: accountsSlot,
     receive(data, org) {
       sourceOrg = org;
       layout = data.mistral_template ?? null;
