@@ -1,0 +1,1299 @@
+{
+  "version": 1,
+  "catalog": {
+    "development-alpen": [
+      {
+        "id": "development-alpen-similar",
+        "org": "development-alpen",
+        "name": "Alpen Technik Service GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Alpen"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "DE",
+            "DE:AG-BREMEN:HRB",
+            "10001"
+          ]
+        ],
+        "domains": [
+          "market.invalid"
+        ]
+      },
+      {
+        "id": "development-alpen-primary",
+        "org": "development-alpen",
+        "name": "Alpen Technik GmbH",
+        "address": "Parkweg 2, 28195 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Alpen",
+          "Alpen Studio"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "DE",
+            "DE:AG-BREMEN:HRB",
+            "10000"
+          ],
+          [
+            "vat_id",
+            "DE",
+            "",
+            "DE700010000"
+          ]
+        ],
+        "domains": [
+          "billing.invalid"
+        ]
+      },
+      {
+        "id": "development-alpen-brand",
+        "org": "development-alpen",
+        "name": "Alpen Logistik GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Alpen"
+        ],
+        "identifiers": [
+          [
+            "vat_id",
+            "DE",
+            "",
+            "DE700010000"
+          ]
+        ],
+        "domains": []
+      },
+      {
+        "id": "development-alpen-branch",
+        "org": "development-alpen",
+        "name": "Alpen Vertrieb GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Alpen Süd"
+        ],
+        "identifiers": [],
+        "domains": []
+      }
+    ],
+    "development-harbor": [
+      {
+        "id": "development-harbor-similar",
+        "org": "development-harbor",
+        "name": "Harbor Systems Service GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Harbor"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "AT",
+            "AT:FN",
+            "10031b"
+          ]
+        ],
+        "domains": [
+          "market.invalid"
+        ]
+      },
+      {
+        "id": "development-harbor-primary",
+        "org": "development-harbor",
+        "name": "Harbor Systems GmbH",
+        "address": "Parkgasse 3, 1020 Wien",
+        "country": "AT",
+        "aliases": [
+          "Harbor",
+          "Harbor Studio"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "AT",
+            "AT:FN",
+            "10030a"
+          ],
+          [
+            "vat_id",
+            "AT",
+            "",
+            "ATU70010030"
+          ]
+        ],
+        "domains": [
+          "billing.invalid"
+        ]
+      },
+      {
+        "id": "development-harbor-brand",
+        "org": "development-harbor",
+        "name": "Harbor Logistik GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Harbor"
+        ],
+        "identifiers": [
+          [
+            "vat_id",
+            "AT",
+            "",
+            "ATU70010030"
+          ]
+        ],
+        "domains": []
+      },
+      {
+        "id": "development-harbor-branch",
+        "org": "development-harbor",
+        "name": "Harbor Vertrieb GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Harbor Süd"
+        ],
+        "identifiers": [],
+        "domains": []
+      }
+    ],
+    "development-pappel": [
+      {
+        "id": "development-pappel-similar",
+        "org": "development-pappel",
+        "name": "Pappel Technik Service GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Pappel"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "DE",
+            "DE:AG-BREMEN:HRB",
+            "10061"
+          ]
+        ],
+        "domains": [
+          "market.invalid"
+        ]
+      },
+      {
+        "id": "development-pappel-primary",
+        "org": "development-pappel",
+        "name": "Pappel Technik GmbH",
+        "address": "Parkweg 4, 28195 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Pappel",
+          "Pappel Studio"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "DE",
+            "DE:AG-BREMEN:HRB",
+            "10060"
+          ],
+          [
+            "vat_id",
+            "DE",
+            "",
+            "DE700010060"
+          ]
+        ],
+        "domains": [
+          "billing.invalid"
+        ]
+      },
+      {
+        "id": "development-pappel-brand",
+        "org": "development-pappel",
+        "name": "Pappel Logistik GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Pappel"
+        ],
+        "identifiers": [
+          [
+            "vat_id",
+            "DE",
+            "",
+            "DE700010060"
+          ]
+        ],
+        "domains": []
+      },
+      {
+        "id": "development-pappel-branch",
+        "org": "development-pappel",
+        "name": "Pappel Vertrieb GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Pappel Süd"
+        ],
+        "identifiers": [],
+        "domains": []
+      }
+    ],
+    "development-cedar": [
+      {
+        "id": "development-cedar-similar",
+        "org": "development-cedar",
+        "name": "Cedar Systems Service GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Cedar"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "AT",
+            "AT:FN",
+            "10091b"
+          ]
+        ],
+        "domains": [
+          "market.invalid"
+        ]
+      },
+      {
+        "id": "development-cedar-primary",
+        "org": "development-cedar",
+        "name": "Cedar Systems GmbH",
+        "address": "Parkgasse 5, 1020 Wien",
+        "country": "AT",
+        "aliases": [
+          "Cedar",
+          "Cedar Studio"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "AT",
+            "AT:FN",
+            "10090a"
+          ],
+          [
+            "vat_id",
+            "AT",
+            "",
+            "ATU70010090"
+          ]
+        ],
+        "domains": [
+          "billing.invalid"
+        ]
+      },
+      {
+        "id": "development-cedar-brand",
+        "org": "development-cedar",
+        "name": "Cedar Logistik GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Cedar"
+        ],
+        "identifiers": [
+          [
+            "vat_id",
+            "AT",
+            "",
+            "ATU70010090"
+          ]
+        ],
+        "domains": []
+      },
+      {
+        "id": "development-cedar-branch",
+        "org": "development-cedar",
+        "name": "Cedar Vertrieb GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Cedar Süd"
+        ],
+        "identifiers": [],
+        "domains": []
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "development-alpen-existing",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-standard",
+      "org": "development-alpen",
+      "scenario": "existing",
+      "gold": {
+        "action": "link",
+        "id": "development-alpen-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Alpen Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010000\nRegister: DE:AG-BREMEN:HRB|10000"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Alpen Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010000\nRegister: DE:AG-BREMEN:HRB|10000"
+      ],
+      "intake": {
+        "name": "Alpen Technik GmbH",
+        "domain": "billing.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-alpen-similar-name",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-standard",
+      "org": "development-alpen",
+      "scenario": "similar-name",
+      "gold": {
+        "action": "link",
+        "id": "development-alpen-similar"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Alpen Technik Service GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Alpen Technik Service GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "intake": {
+        "name": "Alpen Technik GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-alpen-new",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-standard",
+      "org": "development-alpen",
+      "scenario": "new",
+      "gold": {
+        "action": "create"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Alpen unabhängige Werkstatt e.U.\nAnschrift: Ringstraße 90, 4020 Linz\nLand: DE\nRegister: DE:AG-BREMEN:HRB|10013"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Alpen unabhängige Werkstatt e.U.\nAnschrift: Ringstraße 90, 4020 Linz\nLand: DE\nRegister: DE:AG-BREMEN:HRB|10013"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-alpen-shared-vat",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-standard",
+      "org": "development-alpen",
+      "scenario": "shared-vat",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nHandelsname: Alpen\nLand: DE\nUSt-IdNr.: DE700010000"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nHandelsname: Alpen\nLand: DE\nUSt-IdNr.: DE700010000"
+      ],
+      "intake": {
+        "name": "Alpen Technik GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-alpen-renamed-relocated",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-standard",
+      "org": "development-alpen",
+      "scenario": "renamed-relocated",
+      "gold": {
+        "action": "link",
+        "id": "development-alpen-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Alpen Industrie GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE\nRegister: DE:AG-BREMEN:HRB|10000"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Alpen Industrie GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE\nRegister: DE:AG-BREMEN:HRB|10000"
+      ],
+      "intake": {},
+      "registry": [
+        {
+          "field": "legal_name",
+          "value": "Alpen Technik GmbH",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "ok"
+        },
+        {
+          "field": "address",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "unavailable"
+        }
+      ]
+    },
+    {
+      "id": "development-alpen-ocr-corruption",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-standard",
+      "org": "development-alpen",
+      "scenario": "ocr-corruption",
+      "gold": {
+        "action": "link",
+        "id": "development-alpen-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Alpen Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010000\nRegister: DE:AG-BREMEN:HRB|10000"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Alpen Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE7OOO1OOOO\nRegister: [unreadable]"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-alpen-marketplace",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-portal",
+      "org": "development-alpen",
+      "scenario": "marketplace",
+      "gold": {
+        "action": "link",
+        "id": "development-alpen-primary"
+      },
+      "pages": [
+        "Käufer\nRechtlicher Name: Alpen Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid\nVerkäufer\nRechtlicher Name: Alpen Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010000\nRegister: DE:AG-BREMEN:HRB|10000"
+      ],
+      "noisy_pages": [
+        "Käufer\nRechtlicher Name: Alpen Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid\nVerkäufer\nRechtlicher Name: Alpen Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010000\nRegister: DE:AG-BREMEN:HRB|10000"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-alpen-no-seller",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-portal",
+      "org": "development-alpen",
+      "scenario": "no-seller",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Käufer\nRechtlicher Name: Alpen Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid"
+      ],
+      "noisy_pages": [
+        "Käufer\nRechtlicher Name: Alpen Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-alpen-branch-trading-name",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-standard",
+      "org": "development-alpen",
+      "scenario": "branch-trading-name",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nHandelsname: Alpen Süd\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nHandelsname: Alpen Süd\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-alpen-conflicting-register",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-standard",
+      "org": "development-alpen",
+      "scenario": "conflicting-register",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Alpen Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010000\nRegister: DE:AG-BREMEN:HRB|10001"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Alpen Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010000\nRegister: DE:AG-BREMEN:HRB|10001"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-alpen-unreadable",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-alpen-standard",
+      "org": "development-alpen",
+      "scenario": "unreadable",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: [unreadable]\nHandelsname: [unsupported]\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: [unreadable]\nHandelsname: [unsupported]\nLand: DE"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-harbor-existing",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-standard",
+      "org": "development-harbor",
+      "scenario": "existing",
+      "gold": {
+        "action": "link",
+        "id": "development-harbor-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Harbor Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70010030\nRegister: AT:FN|10030a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Harbor Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70010030\nRegister: AT:FN|10030a"
+      ],
+      "intake": {
+        "name": "Harbor Systems GmbH",
+        "domain": "billing.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-harbor-similar-name",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-standard",
+      "org": "development-harbor",
+      "scenario": "similar-name",
+      "gold": {
+        "action": "link",
+        "id": "development-harbor-similar"
+      },
+      "pages": [
+        "Seller\nLegal name: Harbor Systems Service GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Harbor Systems Service GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "intake": {
+        "name": "Harbor Systems GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-harbor-new",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-standard",
+      "org": "development-harbor",
+      "scenario": "new",
+      "gold": {
+        "action": "create"
+      },
+      "pages": [
+        "Seller\nLegal name: Harbor unabhängige Werkstatt e.U.\nAddress: Ringstraße 90, 4020 Linz\nCountry: AT\nRegister: AT:FN|10043z"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Harbor unabhängige Werkstatt e.U.\nAddress: Ringstraße 90, 4020 Linz\nCountry: AT\nRegister: AT:FN|10043z"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-harbor-shared-vat",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-standard",
+      "org": "development-harbor",
+      "scenario": "shared-vat",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nTrading name: Harbor\nCountry: AT\nVAT ID: ATU70010030"
+      ],
+      "noisy_pages": [
+        "Seller\nTrading name: Harbor\nCountry: AT\nVAT ID: ATU70010030"
+      ],
+      "intake": {
+        "name": "Harbor Systems GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-harbor-renamed-relocated",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-standard",
+      "org": "development-harbor",
+      "scenario": "renamed-relocated",
+      "gold": {
+        "action": "link",
+        "id": "development-harbor-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Harbor Industrie GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT\nRegister: AT:FN|10030a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Harbor Industrie GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT\nRegister: AT:FN|10030a"
+      ],
+      "intake": {},
+      "registry": [
+        {
+          "field": "legal_name",
+          "value": "Harbor Systems GmbH",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "ok"
+        },
+        {
+          "field": "address",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "unavailable"
+        }
+      ]
+    },
+    {
+      "id": "development-harbor-ocr-corruption",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-standard",
+      "org": "development-harbor",
+      "scenario": "ocr-corruption",
+      "gold": {
+        "action": "link",
+        "id": "development-harbor-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Harbor Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70010030\nRegister: AT:FN|10030a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Harbor Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU7OO1OO3O\nRegister: [unreadable]"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-harbor-marketplace",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-portal",
+      "org": "development-harbor",
+      "scenario": "marketplace",
+      "gold": {
+        "action": "link",
+        "id": "development-harbor-primary"
+      },
+      "pages": [
+        "Buyer\nLegal name: Harbor Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid\nSeller\nLegal name: Harbor Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70010030\nRegister: AT:FN|10030a"
+      ],
+      "noisy_pages": [
+        "Buyer\nLegal name: Harbor Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid\nSeller\nLegal name: Harbor Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70010030\nRegister: AT:FN|10030a"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-harbor-no-seller",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-portal",
+      "org": "development-harbor",
+      "scenario": "no-seller",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Buyer\nLegal name: Harbor Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid"
+      ],
+      "noisy_pages": [
+        "Buyer\nLegal name: Harbor Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-harbor-branch-trading-name",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-standard",
+      "org": "development-harbor",
+      "scenario": "branch-trading-name",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nTrading name: Harbor Süd\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nTrading name: Harbor Süd\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-harbor-conflicting-register",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-standard",
+      "org": "development-harbor",
+      "scenario": "conflicting-register",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nLegal name: Harbor Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70010030\nRegister: AT:FN|10031b"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Harbor Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70010030\nRegister: AT:FN|10031b"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-harbor-unreadable",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-harbor-standard",
+      "org": "development-harbor",
+      "scenario": "unreadable",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nLegal name: [unreadable]\nTrading name: [unsupported]\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: [unreadable]\nTrading name: [unsupported]\nCountry: AT"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-pappel-existing",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-standard",
+      "org": "development-pappel",
+      "scenario": "existing",
+      "gold": {
+        "action": "link",
+        "id": "development-pappel-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Pappel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010060\nRegister: DE:AG-BREMEN:HRB|10060"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Pappel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010060\nRegister: DE:AG-BREMEN:HRB|10060"
+      ],
+      "intake": {
+        "name": "Pappel Technik GmbH",
+        "domain": "billing.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-pappel-similar-name",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-standard",
+      "org": "development-pappel",
+      "scenario": "similar-name",
+      "gold": {
+        "action": "link",
+        "id": "development-pappel-similar"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Pappel Technik Service GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Pappel Technik Service GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "intake": {
+        "name": "Pappel Technik GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-pappel-new",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-standard",
+      "org": "development-pappel",
+      "scenario": "new",
+      "gold": {
+        "action": "create"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Pappel unabhängige Werkstatt e.U.\nAnschrift: Ringstraße 90, 4020 Linz\nLand: DE\nRegister: DE:AG-BREMEN:HRB|10073"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Pappel unabhängige Werkstatt e.U.\nAnschrift: Ringstraße 90, 4020 Linz\nLand: DE\nRegister: DE:AG-BREMEN:HRB|10073"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-pappel-shared-vat",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-standard",
+      "org": "development-pappel",
+      "scenario": "shared-vat",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nHandelsname: Pappel\nLand: DE\nUSt-IdNr.: DE700010060"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nHandelsname: Pappel\nLand: DE\nUSt-IdNr.: DE700010060"
+      ],
+      "intake": {
+        "name": "Pappel Technik GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-pappel-renamed-relocated",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-standard",
+      "org": "development-pappel",
+      "scenario": "renamed-relocated",
+      "gold": {
+        "action": "link",
+        "id": "development-pappel-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Pappel Industrie GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE\nRegister: DE:AG-BREMEN:HRB|10060"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Pappel Industrie GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE\nRegister: DE:AG-BREMEN:HRB|10060"
+      ],
+      "intake": {},
+      "registry": [
+        {
+          "field": "legal_name",
+          "value": "Pappel Technik GmbH",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "ok"
+        },
+        {
+          "field": "address",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "unavailable"
+        }
+      ]
+    },
+    {
+      "id": "development-pappel-ocr-corruption",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-standard",
+      "org": "development-pappel",
+      "scenario": "ocr-corruption",
+      "gold": {
+        "action": "link",
+        "id": "development-pappel-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Pappel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010060\nRegister: DE:AG-BREMEN:HRB|10060"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Pappel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE7OOO1OO6O\nRegister: [unreadable]"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-pappel-marketplace",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-portal",
+      "org": "development-pappel",
+      "scenario": "marketplace",
+      "gold": {
+        "action": "link",
+        "id": "development-pappel-primary"
+      },
+      "pages": [
+        "Käufer\nRechtlicher Name: Pappel Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid\nVerkäufer\nRechtlicher Name: Pappel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010060\nRegister: DE:AG-BREMEN:HRB|10060"
+      ],
+      "noisy_pages": [
+        "Käufer\nRechtlicher Name: Pappel Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid\nVerkäufer\nRechtlicher Name: Pappel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010060\nRegister: DE:AG-BREMEN:HRB|10060"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-pappel-no-seller",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-portal",
+      "org": "development-pappel",
+      "scenario": "no-seller",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Käufer\nRechtlicher Name: Pappel Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid"
+      ],
+      "noisy_pages": [
+        "Käufer\nRechtlicher Name: Pappel Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-pappel-branch-trading-name",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-standard",
+      "org": "development-pappel",
+      "scenario": "branch-trading-name",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nHandelsname: Pappel Süd\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nHandelsname: Pappel Süd\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-pappel-conflicting-register",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-standard",
+      "org": "development-pappel",
+      "scenario": "conflicting-register",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Pappel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010060\nRegister: DE:AG-BREMEN:HRB|10061"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Pappel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700010060\nRegister: DE:AG-BREMEN:HRB|10061"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-pappel-unreadable",
+      "split": "development",
+      "language": "de",
+      "layout_family": "development-pappel-standard",
+      "org": "development-pappel",
+      "scenario": "unreadable",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: [unreadable]\nHandelsname: [unsupported]\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: [unreadable]\nHandelsname: [unsupported]\nLand: DE"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-cedar-existing",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-standard",
+      "org": "development-cedar",
+      "scenario": "existing",
+      "gold": {
+        "action": "link",
+        "id": "development-cedar-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Cedar Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70010090\nRegister: AT:FN|10090a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Cedar Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70010090\nRegister: AT:FN|10090a"
+      ],
+      "intake": {
+        "name": "Cedar Systems GmbH",
+        "domain": "billing.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-cedar-similar-name",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-standard",
+      "org": "development-cedar",
+      "scenario": "similar-name",
+      "gold": {
+        "action": "link",
+        "id": "development-cedar-similar"
+      },
+      "pages": [
+        "Seller\nLegal name: Cedar Systems Service GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Cedar Systems Service GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "intake": {
+        "name": "Cedar Systems GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-cedar-new",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-standard",
+      "org": "development-cedar",
+      "scenario": "new",
+      "gold": {
+        "action": "create"
+      },
+      "pages": [
+        "Seller\nLegal name: Cedar unabhängige Werkstatt e.U.\nAddress: Ringstraße 90, 4020 Linz\nCountry: AT\nRegister: AT:FN|10103z"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Cedar unabhängige Werkstatt e.U.\nAddress: Ringstraße 90, 4020 Linz\nCountry: AT\nRegister: AT:FN|10103z"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-cedar-shared-vat",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-standard",
+      "org": "development-cedar",
+      "scenario": "shared-vat",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nTrading name: Cedar\nCountry: AT\nVAT ID: ATU70010090"
+      ],
+      "noisy_pages": [
+        "Seller\nTrading name: Cedar\nCountry: AT\nVAT ID: ATU70010090"
+      ],
+      "intake": {
+        "name": "Cedar Systems GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-cedar-renamed-relocated",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-standard",
+      "org": "development-cedar",
+      "scenario": "renamed-relocated",
+      "gold": {
+        "action": "link",
+        "id": "development-cedar-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Cedar Industrie GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT\nRegister: AT:FN|10090a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Cedar Industrie GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT\nRegister: AT:FN|10090a"
+      ],
+      "intake": {},
+      "registry": [
+        {
+          "field": "legal_name",
+          "value": "Cedar Systems GmbH",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "ok"
+        },
+        {
+          "field": "address",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "unavailable"
+        }
+      ]
+    },
+    {
+      "id": "development-cedar-ocr-corruption",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-standard",
+      "org": "development-cedar",
+      "scenario": "ocr-corruption",
+      "gold": {
+        "action": "link",
+        "id": "development-cedar-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Cedar Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70010090\nRegister: AT:FN|10090a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Cedar Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU7OO1OO9O\nRegister: [unreadable]"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-cedar-marketplace",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-portal",
+      "org": "development-cedar",
+      "scenario": "marketplace",
+      "gold": {
+        "action": "link",
+        "id": "development-cedar-primary"
+      },
+      "pages": [
+        "Buyer\nLegal name: Cedar Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid\nSeller\nLegal name: Cedar Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70010090\nRegister: AT:FN|10090a"
+      ],
+      "noisy_pages": [
+        "Buyer\nLegal name: Cedar Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid\nSeller\nLegal name: Cedar Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70010090\nRegister: AT:FN|10090a"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-cedar-no-seller",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-portal",
+      "org": "development-cedar",
+      "scenario": "no-seller",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Buyer\nLegal name: Cedar Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid"
+      ],
+      "noisy_pages": [
+        "Buyer\nLegal name: Cedar Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "development-cedar-branch-trading-name",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-standard",
+      "org": "development-cedar",
+      "scenario": "branch-trading-name",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nTrading name: Cedar Süd\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nTrading name: Cedar Süd\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-cedar-conflicting-register",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-standard",
+      "org": "development-cedar",
+      "scenario": "conflicting-register",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nLegal name: Cedar Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70010090\nRegister: AT:FN|10091b"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Cedar Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70010090\nRegister: AT:FN|10091b"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "development-cedar-unreadable",
+      "split": "development",
+      "language": "en",
+      "layout_family": "development-cedar-standard",
+      "org": "development-cedar",
+      "scenario": "unreadable",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nLegal name: [unreadable]\nTrading name: [unsupported]\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: [unreadable]\nTrading name: [unsupported]\nCountry: AT"
+      ],
+      "intake": {},
+      "registry": []
+    }
+  ]
+}
