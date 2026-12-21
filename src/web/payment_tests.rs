@@ -960,9 +960,125 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
         )
         .await?;
     wait_for(&browser, "!!document.querySelector('.vendor-block .row')").await?;
+    // Give the list enough rows to scroll without uploading additional PDFs.
     browser
-        .eval("document.querySelector('.vendor-block .row').click()")
+        .eval(
+            r#"(() => {
+        const [invoice] = S.docs;
+        const copies = Array.from({length: 32}, (_, i) => ({...invoice, id: "inbox-test-" + i}));
+        S.docs = [...copies.slice(0, 16), invoice, ...copies.slice(16)];
+        render();
+        const open = document.querySelectorAll('.inbox-open')[16];
+        open.scrollIntoView({block: "center"});
+        open.focus({preventScroll: true});
+        window.inboxListTop = document.querySelector('.inbox-list').scrollTop;
+    })()"#,
+        )
         .await?;
+    browser.press_key("Enter").await?;
+    wait_for(&browser, r#"document.activeElement.matches('.inbox-back') &&
+        window.inboxListTop > 0 && document.querySelector('.inbox-list').scrollTop === window.inboxListTop"#).await?;
+    let wheel = async |selector: &str, delta_y: i32| -> anyhow::Result<()> {
+        let rect = browser
+            .eval(&format!(
+                "document.querySelector({}).getBoundingClientRect().toJSON()",
+                serde_json::to_string(selector)?
+            ))
+            .await?;
+        browser
+            .call(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": "mouseWheel", "x": rect["left"].as_f64().unwrap() + 8.0,
+                    "y": rect["bottom"].as_f64().unwrap() - 24.0, "deltaX": 0, "deltaY": delta_y
+                }),
+            )
+            .await?;
+        Ok(())
+    };
+    browser
+        .eval(
+            r#"(() => {
+        const pane = document.querySelector('.inbox-review .pane');
+        pane.scrollTop = pane.scrollHeight;
+        window.inboxReviewTop = pane.scrollTop;
+    })()"#,
+        )
+        .await?;
+    wheel(".inbox-review .pane", -300).await?;
+    wait_for(
+        &browser,
+        r#"document.querySelector('.inbox-review .pane').scrollTop < window.inboxReviewTop &&
+        document.querySelector('.inbox-list').scrollTop === window.inboxListTop"#,
+    )
+    .await?;
+    browser
+        .eval("window.inboxReviewTop = document.querySelector('.inbox-review .pane').scrollTop")
+        .await?;
+    wheel(".inbox-list", 200).await?;
+    wait_for(
+        &browser,
+        r#"document.querySelector('.inbox-list').scrollTop > window.inboxListTop &&
+        document.querySelector('.inbox-review .pane').scrollTop === window.inboxReviewTop"#,
+    )
+    .await?;
+    browser
+        .eval("window.inboxListTop = document.querySelector('.inbox-list').scrollTop")
+        .await?;
+    browser
+        .call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": 390, "height": 720, "deviceScaleFactor": 1, "mobile": false}),
+        )
+        .await?;
+    wait_for(
+        &browser,
+        r#"document.querySelector('.inbox-list').clientHeight === 0 &&
+        document.querySelector('.inbox-review .pane').clientWidth > 300"#,
+    )
+    .await?;
+    browser
+        .eval(
+            r#"(() => {
+        const note = document.querySelector('.inbox-review textarea[placeholder="Add a note..."]');
+        note.value = "Keep this Inbox draft";
+        note.dispatchEvent(new Event('input'));
+    })()"#,
+        )
+        .await?;
+    browser.press_key("Enter").await?;
+    wait_for(
+        &browser,
+        r#"!document.querySelector('.inbox-review') &&
+        document.activeElement.matches('.inbox-open[aria-current="true"]') &&
+        document.querySelector('.inbox-list').scrollTop === window.inboxListTop"#,
+    )
+    .await?;
+    assert_eq!(
+        browser
+            .eval(r#"(() => {
+            const row = document.activeElement.closest('.inbox-row');
+            [...row.querySelectorAll('button')].find(button => button.textContent === "Accept").click();
+            return document.body.textContent.includes('Save the invoice details before accepting.');
+        })()"#)
+            .await?,
+        true
+    );
+    browser.press_key("Enter").await?;
+    wait_for(&browser, "document.activeElement.matches('.inbox-back')").await?;
+    assert_eq!(
+        browser
+            .eval(r#"document.querySelector('.inbox-review textarea[placeholder="Add a note..."]').value"#)
+            .await?,
+        "Keep this Inbox draft"
+    );
+    browser
+        .call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false}),
+        )
+        .await?;
+    browser.eval("reload('docs').then(() => render())").await?;
     wait_for(
         &browser,
         r#"document.querySelector('[aria-label="Bank name 2"]')?.value === "Example Bank B""#,
@@ -996,6 +1112,10 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
             input.value = value;
             input.dispatchEvent(new Event('input'));
         }
+        const pane = document.querySelector('.inbox-review .pane');
+        pane.scrollTop = pane.scrollHeight - pane.clientHeight - 200;
+        window.inboxPaneBeforeSave = pane;
+        window.inboxTopBeforeSave = pane.scrollTop;
         [...document.querySelectorAll('.pane button')].find(button => button.textContent === "Save").click();
     })()"#).await?;
     wait_for(&browser, r#"[...document.querySelectorAll('.vendor-block button')].some(button => button.textContent === "Accept") &&
@@ -1004,10 +1124,15 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
            .then(data => data.invoice_details?.fields?.due_date === null && data.invoice_details.items[1].unit_price === "10.00000000000000001")"#).await?;
     wait_for(
         &browser,
-        r#"document.querySelector('[aria-label="Payment reference 2"]')?.value === "EXAMPLE-B""#,
+        r#"(() => {
+            const pane = document.querySelector('.inbox-review .pane');
+            return pane !== window.inboxPaneBeforeSave && window.inboxTopBeforeSave > 1000 &&
+                pane.scrollTop === window.inboxTopBeforeSave &&
+                pane.querySelector('[aria-label="Payment reference 2"]')?.value === "EXAMPLE-B";
+        })()"#,
     )
     .await?;
-    browser.eval(r#"[...document.querySelectorAll('.vendor-block button')].find(button => button.textContent === "Accept").click()"#).await?;
+    browser.eval(r#"[...document.querySelectorAll('.inbox-review button')].find(button => button.textContent === "Accept").click()"#).await?;
     wait_for(&browser, "!document.querySelector('.vendor-block')").await?;
     browser.eval("location.hash = '#/invoices'").await?;
     wait_for(&browser, "!!document.querySelector('.inv-row')").await?;

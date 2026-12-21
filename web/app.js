@@ -208,7 +208,8 @@ function invoiceAvatar(doc) {
 
 // ---------- state ----------
 const S = { state: null, docs: [], vendors: [], integrations: [], plugins: [], pluginSources: [], destinations: [], tags: { groups: [], tags: [] }, tagCounts: { groups: [] }, rules: [], settings: null, orgs: [], run: null, ui: {
-  search: "", period: "all", group: "date", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "", scope: null, dropped: null, selected: null, checked: new Set(), inboxSelected: null, liveFor: null, pluginTab: "all", integTab: "autofill",
+  search: "", period: "all", group: "date", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "", scope: null, dropped: null, selected: null, checked: new Set(), liveFor: null, pluginTab: "all", integTab: "autofill",
+  inboxInvoiceDrafts: new Map(),
 } };
 const SOURCES = { state: "/api/state", docs: "/api/documents", vendors: "/api/vendors", integrations: "/api/integrations", plugins: "/api/plugins", pluginSources: "/api/plugin-sources", destinations: "/api/destinations", tags: "/api/tags", tagCounts: "/api/tag-groups", rules: "/api/tagging-rules", settings: "/api/settings", orgs: "/api/orgs", run: "/api/run" };
 async function reload(...what) {
@@ -384,13 +385,20 @@ function goToInvoices(filters) {
 function render() {
   if (loginVisible) return;
   const [a, b, c] = parts();
+  const inboxList = $(".inbox-list");
+  if (inboxList?.clientHeight && inboxList.dataset.org === inboxView.org) {
+    inboxView.listTop = inboxList.scrollTop;
+  }
+  const previousReview = $(".inbox-review");
+  const previousPane = previousReview && $(".pane", previousReview);
+  const reviewTop = previousPane?.inboxScrollTarget ?? previousPane?.scrollTop ?? 0;
   document.querySelectorAll(".menu").forEach((m) => m.remove());
   let view;
   try {
     if (a === "orgs") view = orgsPage();
     else if (a === "vendors" || (a === "settings" && b === "vendors")) view = mainShell(vendorsPage());
     else if (a === "settings") view = settingsShell(b || "general", c);
-    else if (a === "inbox") view = mainShell(inboxPage());
+    else if (a === "inbox") view = mainShell(inboxPage(), "inbox-shell");
     else if (a === "collect") view = mainShell(collectPage());
     else if (a === "deleted") view = mainShell(deletedPage());
     else if (a === "integration") view = settingsShell("integration", b);
@@ -400,6 +408,19 @@ function render() {
     view = h("div", { class: "boot" }, "Something went wrong: " + e.message);
   }
   $("#root").replaceChildren(view);
+  if (a === "inbox") {
+    const list = $(".inbox-list", view);
+    if (list?.clientHeight) list.scrollTop = inboxView.listTop;
+    const review = $(".inbox-review", view);
+    if (reviewTop > 0 && review && previousReview?.dataset.invoice === review.dataset.invoice
+      && previousReview.dataset.org === review.dataset.org) {
+      restoreInboxReviewScroll($(".pane", review), reviewTop);
+    }
+    if (previousReview && !review) {
+      const target = $('.inbox-open[aria-current="true"]', view) || list || $(".page-head h1", view);
+      target?.focus({ preventScroll: true });
+    }
+  }
   document.title = "BillCraft";
 }
 
@@ -478,7 +499,7 @@ function mainSidebar() {
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
       S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: async () => { await api("POST", "/api/logout"); location.reload(); } }, "Sign out") : null));
 }
-function mainShell(content) { return h("div", { class: "shell" }, mainSidebar(), content); }
+function mainShell(content, className = "") { return h("div", { class: `shell ${className}`.trim() }, mainSidebar(), content); }
 
 function orgMenu(anchor) {
   popup(anchor, [
@@ -769,7 +790,7 @@ function docPane(d, extra, review) {
   const vendorLabels = { vendor_address: "Address", vendor_vat_id: "VAT ID", vendor_tax_id: "Tax ID", vendor_email: "Email", vendor_phone: "Phone", vendor_website: "Website" };
   const labels = { ...invoiceLabels, ...vendorLabels };
   const draftKey = review ? `${currentOrg}:${d.id}` : null;
-  const retained = review && S.ui.inboxInvoiceDraft?.key === draftKey ? S.ui.inboxInvoiceDraft : null;
+  const retained = review ? S.ui.inboxInvoiceDrafts.get(draftKey) : undefined;
   const savedVendorDetails = d.metadata?.invoice_vendor_details || {};
   for (const name of Object.keys(vendorLabels)) f[name] = inp(savedVendorDetails[name] || "");
   const reviewed = new Set(d.metadata?.invoice_ocr_reviewed || []);
@@ -854,6 +875,15 @@ function docPane(d, extra, review) {
     || String(f[name].value ?? "") !== String((name === "amount" ? savedAmount : saved[name]) ?? "");
   const changedFields = () => Object.entries(f).filter(([name, input]) =>
     (name !== "vendor" || !review) && changed(name));
+  const retainDraft = () => {
+    const fields = changedFields();
+    if (fields.length || detailEditor.hasChanges()) {
+      S.ui.inboxInvoiceDrafts.set(draftKey, { edited: [...edited], details: detailEditor.patch(),
+        values: Object.fromEntries(fields.map(([name, input]) => [name, input.value])) });
+    } else {
+      S.ui.inboxInvoiceDrafts.delete(draftKey);
+    }
+  };
   const draft = () => {
     const invoice_details = detailEditor.patch();
     if (changed("amount")) {
@@ -873,8 +903,7 @@ function docPane(d, extra, review) {
   const picker = review && inboxVendorPicker(d, async (assignment) => {
     if (saving) throw new Error("Wait for the invoice to finish saving.");
     await api("PATCH", `/api/documents/${d.id}/vendor`, { previous_vendor_id: d.vendor_id ?? null, ...assignment });
-    S.ui.inboxInvoiceDraft = { key: draftKey, edited: [...edited], details: detailEditor.patch(),
-      values: Object.fromEntries(changedFields().map(([name, input]) => [name, input.value])) };
+    retainDraft();
     toast(assignment.action === "clear" ? "Vendor assignment cleared" : "Vendor assigned");
     await reload("docs", "vendors");
     render();
@@ -885,6 +914,14 @@ function docPane(d, extra, review) {
   });
   if (review) {
     review.hasUnsavedChanges = () => saving || changedFields().length > 0 || detailEditor.hasChanges();
+    review.retainDraft = () => {
+      if (saving) {
+        toast("Wait for the invoice to finish saving.", true);
+        return false;
+      }
+      retainDraft();
+      return true;
+    };
   }
   const save = async () => {
     if (saving) return;
@@ -892,7 +929,7 @@ function docPane(d, extra, review) {
     const patch = draft();
     try {
       await api("PATCH", `/api/documents/${d.id}`, patch);
-      if (retained) delete S.ui.inboxInvoiceDraft;
+      if (retained && S.ui.inboxInvoiceDrafts.get(draftKey) === retained) S.ui.inboxInvoiceDrafts.delete(draftKey);
       toast("Saved");
       await reload("docs", "vendors");
       if (pane.isConnected !== false && JSON.stringify(draft()) === JSON.stringify(patch)) render();
@@ -1246,7 +1283,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false) 
     if (reviewInUse()) scheduleRefresh();
     else paymentPanel(d, receiveInvoiceSuggestions, section, true);
   };
-  api("GET", `/api/documents/${d.id}/payment`).then((data) => {
+  section.paymentReady = api("GET", `/api/documents/${d.id}/payment`).then((data) => {
     if (sourceOrg !== currentOrg) return;
     if (automatic && reviewInUse()) { scheduleRefresh(); return; }
     if (receiveInvoiceSuggestions) {
@@ -1746,12 +1783,29 @@ function pageHead(title, sub, ...actions) {
 }
 
 // ---------- inbox ----------
+let inboxView = { org: null, selected: null, reviewing: false, listTop: 0 };
+
+function restoreInboxReviewScroll(pane, top) {
+  // Keep the intended offset across renders while the payment and invoice fields load.
+  pane.inboxScrollTarget = top;
+  const cancel = () => { delete pane.inboxScrollTarget; };
+  pane.addEventListener("scroll", cancel, { once: true });
+  $(".payment-review", pane).paymentReady.then(() => {
+    pane.removeEventListener("scroll", cancel);
+    const target = pane.inboxScrollTarget;
+    delete pane.inboxScrollTarget;
+    if (pane.isConnected && target !== undefined && pane.scrollTop === 0) pane.scrollTop = target;
+  });
+}
+
 async function acceptInboxInvoice(d, review) {
-  if (review?.hasUnsavedChanges?.()) {
+  const key = `${currentOrg}:${d.id}`;
+  if (review?.hasUnsavedChanges?.() ?? S.ui.inboxInvoiceDrafts.has(key)) {
     toast("Save the invoice details before accepting.", true);
     return;
   }
   await api("POST", "/api/documents/status", { ids: [d.id], status: "accepted" });
+  S.ui.inboxInvoiceDrafts.delete(key);
   toast("Accepted");
   await reload("docs", "state");
   render();
@@ -1759,7 +1813,16 @@ async function acceptInboxInvoice(d, review) {
 
 function inboxPage() {
   const pending = S.docs.filter((d) => !d.deleted_at && d.status === "pending");
-  const main = h("main", { class: "main" });
+  if (inboxView.org !== currentOrg) {
+    inboxView = { org: currentOrg, selected: null, reviewing: false, listTop: 0 };
+  }
+  const selected = pending.find((d) => d.id === inboxView.selected);
+  if (!selected) {
+    inboxView.selected = null;
+    inboxView.reviewing = false;
+  }
+  const reviewing = inboxView.reviewing && selected;
+  const main = h("main", { class: "main inbox" + (reviewing ? " inbox-review-open" : "") });
   const scanInput = h("input", { type: "file", accept: "application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg", hidden: true, onchange: async () => {
     const file = scanInput.files[0];
     if (!file) return;
@@ -1776,10 +1839,12 @@ function inboxPage() {
     }
   } });
   main.append(scanInput);
-  main.append(pageHead("Inbox", null,
+  const heading = pageHead("Inbox", null,
     h("button", { class: "btn", onclick: () => scanInput.click() }, "Upload scan"),
-    h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast("Connect an email integration first", true); return; } startRun("force", ids); } }, "Run email integrations")));
-  const body = h("div", { class: "page-body" });
+    h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast("Connect an email integration first", true); return; } startRun("force", ids); } }, "Run email integrations"));
+  $("h1", heading).tabIndex = -1;
+  main.append(heading);
+  const body = h("div", { class: "page-body inbox-body" });
   main.append(body);
   if (!pending.length) {
     const hasEmail = S.integrations.some((i) => i.kind === "email");
@@ -1789,8 +1854,19 @@ function inboxPage() {
   }
   const groups = Object.create(null);
   for (const d of pending) (groups[d.vendor_id || "unassigned"] ||= []).push(d);
-  const split = h("div", { class: "split" }), left = h("div");
+  const split = h("div", { class: "inbox-split" });
+  const left = h("section", { class: "inbox-list", "aria-label": "Pending invoices", tabindex: 0, "data-org": currentOrg,
+    onscroll: () => {
+      if (left.clientHeight && left.dataset.org === inboxView.org) inboxView.listTop = left.scrollTop;
+    } });
   const selectedReview = {};
+  const ignore = async (d) => {
+    const key = `${currentOrg}:${d.id}`;
+    await api("POST", "/api/documents/status", { ids: [d.id], status: "ignored" });
+    S.ui.inboxInvoiceDrafts.delete(key);
+    await reload("docs", "state");
+    render();
+  };
   split.append(left); body.append(split);
   for (const [vid, docs] of Object.entries(groups)) {
     const vendor = S.vendors.find((v) => v.id === vid);
@@ -1801,16 +1877,45 @@ function inboxPage() {
         vendor && docs.some((d) => d.provider === "email") ? h("button", { class: "btn sm", onclick: () => setMode("auto_accepted", `${name}: invoices are accepted automatically from now on`) }, "Enable Auto Accept") : null,
         vendor && docs.some((d) => d.provider === "email") ? h("button", { class: "btn sm danger", onclick: () => setMode("ignored", `${name} will be ignored`) }, "Always Ignore") : null));
     for (const d of docs) {
-      const on = S.ui.inboxSelected === d.id;
-      block.append(h("div", { class: "row", style: "padding:10px 14px;border-top:1px solid var(--border);cursor:pointer" + (on ? ";background:var(--green-soft)" : ""), onclick: () => { S.ui.inboxSelected = d.id; render(); } },
-        h("div", {}, h("div", {}, d.email?.subject || (d.provider === "scan" ? "Scanned invoice" : "No subject")), h("div", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id, !vendor && d.email?.from_address ? ` · ${d.email.from_address}` : "")), h("span", { class: "spacer" }),
-        h("button", { class: "btn sm", onclick: async (e) => { e.stopPropagation(); await api("POST", "/api/documents/status", { ids: [d.id], status: "ignored" }); await reload("docs", "state"); render(); } }, "Ignore"),
-        h("button", { class: "btn sm primary", onclick: async (e) => { e.stopPropagation(); await acceptInboxInvoice(d, on ? selectedReview : null); } }, "Accept")));
+      const on = selected === d;
+      const open = () => {
+        if (inboxView.reviewing && inboxView.selected === d.id) {
+          $(".inbox-back")?.focus({ preventScroll: true });
+          return;
+        }
+        if (selectedReview.retainDraft?.() === false) return;
+        inboxView.selected = d.id;
+        inboxView.reviewing = true;
+        render();
+        $(".inbox-back")?.focus({ preventScroll: true });
+      };
+      block.append(h("div", { class: "row inbox-row" + (on ? " selected" : ""), onclick: open },
+        h("button", { type: "button", class: "inbox-open", "aria-current": on ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } },
+          h("span", {}, d.email?.subject || (d.provider === "scan" ? "Scanned invoice" : "No subject")),
+          h("span", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id, !vendor && d.email?.from_address ? ` · ${d.email.from_address}` : "")),
+        h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return ignore(d); } }, "Ignore"),
+        h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, on ? selectedReview : null); } }, "Accept")));
     }
     left.append(block);
   }
-  const sel = pending.find((d) => d.id === S.ui.inboxSelected);
-  split.append(sel ? h("div", { class: "preview" }, docPane(sel, undefined, selectedReview)) : h("div", { class: "preview" }, h("div", { class: "placeholder" }, "Choose an invoice to preview")));
+  if (reviewing) {
+    const back = h("button", { class: "btn inbox-back", onclick: () => {
+      if (!selectedReview.retainDraft()) return;
+      inboxView.reviewing = false;
+      render();
+    } }, "Back to Inbox");
+    const actions = [
+      h("button", { class: "btn sm", onclick: () => ignore(selected) }, "Ignore"),
+      h("button", { class: "btn sm primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, "Accept"),
+    ];
+    const pane = docPane(selected, actions, selectedReview);
+    pane.tabIndex = 0;
+    pane.setAttribute("aria-label", "Invoice review");
+    split.append(h("section", { class: "inbox-review", "data-invoice": selected.id, "data-org": currentOrg },
+      h("div", { class: "inbox-review-bar" }, back), pane));
+  } else {
+    split.append(h("div", { class: "inbox-placeholder muted" }, "Choose an invoice to preview"));
+  }
   return main;
 }
 
