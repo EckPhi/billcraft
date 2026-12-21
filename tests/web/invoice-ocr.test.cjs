@@ -22,7 +22,7 @@ function harness() {
   const ctx = vm.createContext({
     h, inp: (value, attrs) => h('input', { ...attrs, value }),
     sel: (value) => ({ value }), field: (_, input) => input,
-    TYPE_LABELS: {}, S: { vendors: [], destinations: [] },
+    TYPE_LABELS: {}, currentOrg: "org", S: { vendors: [], destinations: [], ui: {} },
     invoiceAvatar() {}, icon() {}, money() {}, providerLabel() {}, fmtTime() {},
     pdfTextLine() {}, tagEditor() {}, exportDialog() {}, toast() {}, render() {}, fail(error) { throw error; },
     paymentPanel: (_, onResult) => { receiveSuggestions = onResult; },
@@ -31,6 +31,7 @@ function harness() {
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function docPane('), source.indexOf('function exportDialog(')), ctx);
+  vm.runInContext(source.slice(source.indexOf('const INVOICE_VENDOR_FIELDS'), source.indexOf('function vendorForm(')), ctx);
   vm.runInContext(source.slice(source.indexOf('async function acceptInboxInvoice('), source.indexOf('function inboxPage(')), ctx);
   return { ctx, inputs, nodes, requests, receive: (data) => receiveSuggestions(data, 'org') };
 }
@@ -151,4 +152,31 @@ test('Mistral orders issue and due dates together in the invoice details section
   receive({mistral_template:['invoice_details.due_date','invoice_details.issue_date']});
   const order = sequence(pane).filter(el => el === issue || el === due);
   assert.deepEqual(order.map(el => el.attrs['aria-label'] || 'Issue date'), ['Due date', 'Issue date']);
+});
+
+test('Inbox vendor selection preserves detailed invoice drafts for review', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  ctx.S.vendors = [{ id: 'vendor-1', name: 'Extracted seller' }];
+  const invoice = { id: 'inbox', status: 'pending', metadata: {} };
+  ctx.docPane(invoice, undefined, {});
+  const result = {
+    invoice_suggestions: { vendor: { value: 'Extracted seller', evidence: { page: 1 } } },
+    invoice_detail_suggestions: { details: { fields: {
+      due_date: { value: '2026-12-15', evidence: { page: 1 } },
+    } } },
+  };
+  receive(result);
+  const input = () => nodes.findLast((node) => node.attrs["aria-label"] === 'Due date');
+  input().value = '2026-12-17';
+  input().attrs.oninput();
+  const option = nodes.findLast((node) => node.attrs.class === 'vendor-option');
+  assert.equal(option.children[0].children.join(''), 'Extracted seller · Suggested');
+  assert.deepEqual(requests, []);
+  await option.attrs.onclick({ currentTarget: option });
+  assert.equal(requests[0].url, '/api/documents/inbox/vendor');
+  assert.equal(requests[0].body.vendor_id, 'vendor-1');
+
+  ctx.docPane({ ...invoice, vendor: 'Extracted seller', vendor_id: 'vendor-1' }, undefined, {});
+  receive(result);
+  assert.equal(input().value, '2026-12-17');
 });

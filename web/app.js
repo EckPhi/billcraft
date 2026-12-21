@@ -768,7 +768,7 @@ function docPane(d, extra, review) {
   const invoiceLabels = { vendor: "Vendor", invoice_id: "Invoice ID", date: "Date", amount: "Invoice total", currency: "Currency" };
   const vendorLabels = { vendor_address: "Address", vendor_vat_id: "VAT ID", vendor_tax_id: "Tax ID", vendor_email: "Email", vendor_phone: "Phone", vendor_website: "Website" };
   const labels = { ...invoiceLabels, ...vendorLabels };
-  const draftKey = `${currentOrg}:${d.id}`;
+  const draftKey = review ? `${currentOrg}:${d.id}` : null;
   const retained = review && S.ui.inboxInvoiceDraft?.key === draftKey ? S.ui.inboxInvoiceDraft : null;
   const savedVendorDetails = d.metadata?.invoice_vendor_details || {};
   for (const name of Object.keys(vendorLabels)) f[name] = inp(savedVendorDetails[name] || "");
@@ -786,16 +786,17 @@ function docPane(d, extra, review) {
     vendor_vat_id: "issuer.vat_number", vendor_tax_id: "issuer.tax_number", vendor_email: "issuer.email",
     vendor_phone: "issuer.phone", vendor_website: "issuer.website",
   };
-  const controls = Object.fromEntries(Object.entries(labels).map(([name, label]) =>
-    [paths[name], field(label, h("div", {}, f[name], sources[name]))]));
+  const controls = Object.fromEntries(Object.entries(labels)
+    .filter(([name]) => !review || name !== "vendor")
+    .map(([name, label]) => [paths[name], field(label, h("div", {}, f[name], sources[name]))]));
   const typeField = field("Type", f.type);
-  const basic = Object.keys(invoiceLabels).map((name) => paths[name]);
+  const basic = Object.keys(invoiceLabels).map((name) => paths[name]).filter((path) => controls[path]);
   const issuer = Object.keys(vendorLabels).map((name) => paths[name]);
   const basicGrid = h("div", { class: "grid2" }, ...basic.map((key) => controls[key]), typeField);
   const vendorGrid = h("div", { class: "grid2" }, ...issuer.map((key) => controls[key]));
   const vendorDetails = h("details", {}, h("summary", {}, "Vendor details"), vendorGrid);
   let currentLayout;
-  const detailEditor = invoiceDetailEditor(d, controls);
+  const detailEditor = invoiceDetailEditor(d, controls, retained?.details);
   let showedVendorSuggestions = false;
   let savedAmount = String(d.amount ?? "");
   let saving = false;
@@ -819,13 +820,13 @@ function docPane(d, extra, review) {
     }
     detailEditor.receive(data, org);
     for (const [name, label] of Object.entries(labels)) {
-      if (layout && !layout.includes(paths[name])) continue;
       let suggestion = data.invoice_suggestions?.[name];
       if (review && name === "vendor") {
         suggestedVendor = suggestion?.value;
         picker.suggest(suggestedVendor);
         continue;
       }
+      if (layout && !layout.includes(paths[name])) continue;
       if (name === "amount") {
         suggestion = detailed.total ?? (detailed.outstanding_balance ? null : suggestion);
       }
@@ -870,8 +871,9 @@ function docPane(d, extra, review) {
     };
   };
   const picker = review && inboxVendorPicker(d, async (assignment) => {
-    await api("PATCH", `/api/documents/${d.id}/vendor", { previous_vendor_id: d.vendor_id ?? null, ...assignment });
-    S.ui.inboxInvoiceDraft = { key: draftKey, edited: [...edited],
+    if (saving) throw new Error("Wait for the invoice to finish saving.");
+    await api("PATCH", `/api/documents/${d.id}/vendor`, { previous_vendor_id: d.vendor_id ?? null, ...assignment });
+    S.ui.inboxInvoiceDraft = { key: draftKey, edited: [...edited], details: detailEditor.patch(),
       values: Object.fromEntries(changedFields().map(([name, input]) => [name, input.value])) };
     toast(assignment.action === "clear" ? "Vendor assignment cleared" : "Vendor assigned");
     await reload("docs", "vendors");
@@ -925,7 +927,7 @@ function docPane(d, extra, review) {
   return pane;
 }
 
-function invoiceDetailEditor(d, basicControls) {
+function invoiceDetailEditor(d, basicControls, draft) {
   const scalarPaths = {
     due_date: "invoice_details.due_date", payment_terms: "invoice_details.payment_terms",
     po_number: "invoice_details.po_number", project: "invoice_details.project",
@@ -954,7 +956,8 @@ function invoiceDetailEditor(d, basicControls) {
       onclick: () => paymentSource(d, candidate.evidence, sourceOrg, null, "Invoice source") }, `Page ${page}`);
   };
   const scalar = (name, label, kind) => {
-    const input = makeInput(label, kind, "", () => changedFields.add(name));
+    const input = makeInput(label, kind, draft?.fields?.[name] ?? "", () => changedFields.add(name));
+    if (Object.hasOwn(draft?.fields || {}, name)) changedFields.add(name);
     const source = h("div", { class: "invoice-source" });
     scalarInputs[name] = input;
     scalarSources[name] = { label, source };
@@ -1022,7 +1025,10 @@ function invoiceDetailEditor(d, basicControls) {
           loaded = true;
           addButton.disabled = false;
           saved = Array.isArray(stored);
-          if (saved) stored.forEach((row) => add(row));
+          if (Object.hasOwn(draft || {}, name)) {
+            changed = true;
+            draft[name].forEach((row) => add(row));
+          } else if (saved) stored.forEach((row) => add(row));
         }
         if (d.status === "pending" && !saved && !changed && !prefilled && candidates.length) {
           prefilled = true;
@@ -2549,11 +2555,16 @@ function detectedBankDetails(data) {
       values[fieldName] = data.review.fields[fieldName] ?? "";
       continue;
     }
-    const candidates = new Set((data?.analysis?.instructions || [])
+    const accounts = data?.invoice_details?.accounts;
+    const extracted = data?.invoice_detail_suggestions?.details?.accounts || [];
+    const printed = (data?.analysis?.instructions || [])
       .filter((instruction) => instruction.invoice_text)
       .map((instruction) => instruction.printed?.[fieldName])
       .filter((candidate) => candidate?.state === "value")
-      .map((candidate) => candidate.value));
+      .map((candidate) => candidate.value);
+    const candidates = new Set((accounts
+      ? accounts.map((account) => account[fieldName])
+      : [...extracted.map((account) => account[fieldName]?.value), ...printed]).filter(Boolean));
     if (candidates.size === 1) values[fieldName] = [...candidates][0];
   }
   return values;

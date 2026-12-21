@@ -208,7 +208,7 @@ pub(super) async fn remove(State(web): S, headers: HeaderMap, Path(id): Path<Str
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Assignment {
     Select { vendor_id: String },
-    Create { vendor: VendorInput },
+    Create { vendor: Box<VendorInput> },
     Clear,
 }
 
