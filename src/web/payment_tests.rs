@@ -483,6 +483,7 @@ async fn local_invoice_and_qr_conflict_keeps_both_sources_adoptable() -> anyhow:
         &hash,
         &fingerprint,
         &Analysis {
+            detailed_invoice: Default::default(),
             invoice: Default::default(),
             classification: "ordinary_invoice".into(),
             pages: 1,
@@ -569,6 +570,7 @@ async fn cached_invalid_suggestions_and_legacy_review_survive_upgrade() -> anyho
         &hash,
         &fingerprint,
         &Analysis {
+            detailed_invoice: Default::default(),
             invoice: Default::default(),
             classification: "standalone_slip".into(),
             pages: 1,
@@ -865,5 +867,308 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
         true
     );
     browser.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn detailed_invoice_patch_preserves_clears_and_exact_decimals() -> anyhow::Result<()> {
+    let (dir, _, router, org) = setup().await?;
+    let patch = |payload| req("PATCH", "/api/documents/mine", &org, payload);
+    let response = router
+        .clone()
+        .oneshot(patch(json!({"invoice_details": {
+            "fields": {"due_date": null, "total": "41.1234567890123456789"},
+            "items": [],
+            "tax_breakdown": [{"rate": "20", "tax_amount": "5"}, {"rate": "10", "tax_amount": "1"}]
+        }})))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let invalid = router
+        .clone()
+        .oneshot(patch(json!({"note": "unsaved", "invoice_details": {
+            "fields": {"due_date": "2026-02-31"}
+        }})))
+        .await?;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let selected = router
+        .oneshot(req("GET", "/api/documents/mine/payment", &org, Value::Null))
+        .await?;
+    let details = body(selected).await["invoice_details"].clone();
+    assert_eq!(details["fields"]["total"], "41.1234567890123456789");
+    assert_eq!(details["fields"].get("due_date"), Some(&Value::Null));
+    assert_eq!(details["items"], json!([]));
+    assert_eq!(details["tax_breakdown"].as_array().unwrap().len(), 2);
+    let reopened = crate::store::Store::open(dir.path())?;
+    reopened.read(|s| {
+        let doc = s.documents.iter().find(|doc| doc.id == "mine").unwrap();
+        assert_eq!(doc.note, "");
+        assert_eq!(
+            serde_json::to_value(doc).unwrap()["invoice_details"],
+            details
+        );
+    });
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Chromium and Poppler; run explicitly in browser CI"]
+async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Result<()> {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(dir.path())?);
+    let (app, _rx) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/#/inbox", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    tokio::spawn(crate::pdf_text::worker(store.clone()));
+
+    let browser =
+        crate::cdp::Browser::launch(&dir.path().join("browser"), true, None, None).await?;
+    async fn wait_for(browser: &crate::cdp::Browser, expression: &str) -> anyhow::Result<()> {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if browser.eval(expression).await? == true {
+                    return Ok::<(), anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("Timed out waiting for: {expression}"))?
+    }
+    browser.navigate(&url).await?;
+    wait_for(
+        &browser,
+        "!!document.querySelector('main input[type=file]')",
+    )
+    .await?;
+    let document = browser.call("DOM.getDocument", json!({})).await?;
+    let input = browser
+        .call(
+            "DOM.querySelector",
+            json!({"nodeId": document["root"]["nodeId"], "selector": "main input[type=file]"}),
+        )
+        .await?;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/payment-slips/detailed-invoice.pdf");
+    browser
+        .call(
+            "DOM.setFileInputFiles",
+            json!({"nodeId": input["nodeId"], "files": [fixture]}),
+        )
+        .await?;
+    wait_for(&browser, "!!document.querySelector('.vendor-block .row')").await?;
+    browser
+        .eval("document.querySelector('.vendor-block .row').click()")
+        .await?;
+    wait_for(
+        &browser,
+        r#"document.querySelector('[aria-label="Bank name 2"]')?.value === "Example Bank B""#,
+    )
+    .await?;
+    assert_eq!(
+        browser
+            .eval(r#"document.querySelector('[aria-label="Outstanding balance"]').value"#)
+            .await?,
+        "40"
+    );
+    assert_eq!(
+        browser
+            .eval(r#"document.querySelector('[aria-label="Rate (%) 2"]').value"#)
+            .await?,
+        "10"
+    );
+    browser
+        .eval(r#"document.querySelector('[aria-label="Source for Bank name, page 1"]').click()"#)
+        .await?;
+    wait_for(
+        &browser,
+        "document.querySelector('.payment-source img')?.naturalWidth > 0",
+    )
+    .await?;
+    browser.press_key("Escape").await?;
+
+    browser.eval(r#"(() => {
+        for (const [label, value] of [["Due date", ""], ["Unit price 2", "10.00000000000000001"]]) {
+            const input = document.querySelector(`[aria-label="${label}"]`);
+            input.value = value;
+            input.dispatchEvent(new Event('input'));
+        }
+        [...document.querySelectorAll('.pane button')].find(button => button.textContent === "Save").click();
+    })()"#).await?;
+    wait_for(&browser, r#"[...document.querySelectorAll('.vendor-block button')].some(button => button.textContent === "Accept") &&
+        document.querySelector('[aria-label="Unit price 2"]')?.value === "10.00000000000000001" &&
+        api("GET", "/api/documents").then(docs => api("GET", `/api/documents/${docs[0].id}/payment`))
+           .then(data => data.invoice_details?.fields?.due_date === null && data.invoice_details.items[1].unit_price === "10.00000000000000001")"#).await?;
+    wait_for(
+        &browser,
+        r#"document.querySelector('[aria-label="Payment reference 2"]')?.value === "EXAMPLE-B""#,
+    )
+    .await?;
+    browser.eval(r#"[...document.querySelectorAll('.vendor-block button')].find(button => button.textContent === "Accept").click()"#).await?;
+    wait_for(&browser, "!document.querySelector('.vendor-block')").await?;
+    browser.eval("location.hash = '#/invoices'").await?;
+    wait_for(&browser, "!!document.querySelector('.inv-row')").await?;
+    browser
+        .eval("document.querySelector('.inv-row').click()")
+        .await?;
+    wait_for(&browser, r#"document.querySelector('[aria-label="Unit price 2"]')?.value === "10.00000000000000001""#).await?;
+    assert_eq!(
+        browser
+            .eval(r#"document.querySelector('[aria-label="Due date"]').value"#)
+            .await?,
+        ""
+    );
+    assert_eq!(
+        browser
+            .eval(r#"document.querySelector('[aria-label="Payment reference 2"]').value"#)
+            .await?,
+        "EXAMPLE-B"
+    );
+    browser.eval(r#"api("PUT", "/api/payment-ocr", {
+        provider: "mistral", region: "eu", mistral_template: ["invoice_details.due_date", "invoice_details.issue_date"]
+    }).then(() => render())"#).await?;
+    wait_for(
+        &browser,
+        r#"(() => {
+        const dates = [...document.querySelectorAll('.invoice-detail-form input[type="date"]')];
+        return dates.length === 2 && dates[0].getAttribute("aria-label") === "Due date"
+            && dates[0].closest("section") === dates[1].closest("section");
+    })()"#,
+    )
+    .await?;
+    browser
+        .eval(
+            r#"api("PUT", "/api/payment-ocr", {
+        provider: "mistral", region: "eu", mistral_template: null
+    }).then(() => render())"#,
+        )
+        .await?;
+    wait_for(&browser, r#"document.querySelector('[aria-label="Unit price 2"]')?.value === "10.00000000000000001""#).await?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -> anyhow::Result<()>
+{
+    use crate::{
+        payment::{invoice::Suggestion, Analysis, Evidence},
+        pdf_text::{Extraction, TextStatus},
+    };
+    let (_dir, store, router, org) = setup().await?;
+    let hash = store.read(|s| s.documents[0].pdf_sha256.clone());
+    let quote = "Invoice total: EUR 1.234";
+    store.save_text(
+        &org,
+        &hash,
+        &Extraction {
+            status: TextStatus::Extracted,
+            text: format!("Invoice number: A\n{quote}"),
+            pages: 1,
+            ocr_pages: 0,
+            unread_pages: 0,
+            missing_tool: false,
+            error: None,
+        },
+    )?;
+    let get = || req("GET", "/api/documents/mine/payment", &org, Value::Null);
+    let response = body(router.clone().oneshot(get()).await?).await;
+    assert!(response["invoice_suggestions"].get("amount").is_none());
+    store.save_payment_analysis(
+        &org,
+        &hash,
+        &store.org(&org).payment_ocr.fingerprint(),
+        &Analysis {
+            classification: "ordinary_invoice".into(),
+            pages: 1,
+            partial: false,
+            model: "fixture".into(),
+            instructions: vec![],
+            warnings: vec![],
+            detailed_invoice: Default::default(),
+            invoice: [(
+                "amount".into(),
+                Suggestion {
+                    value: "1234".into(),
+                    evidence: Evidence {
+                        page: 1,
+                        quote: quote.into(),
+                        region: None,
+                    },
+                },
+            )]
+            .into(),
+        },
+    )?;
+    let response = body(router.oneshot(get()).await?).await;
+    assert!(response["invoice_suggestions"].get("amount").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn mistral_template_validates_saves_and_resets_per_organization() -> anyhow::Result<()> {
+    let (_dir, _, router, org) = setup().await?;
+    let put = |body| req("PUT", "/api/payment-ocr", &org, body);
+    let get = |org| req("GET", "/api/payment-ocr", org, Value::Null);
+    let selected = json!(["items.quantity", "invoice_details.due_date"]);
+    let settings = body(
+        router
+            .clone()
+            .oneshot(put(json!({"mistral_template": selected})))
+            .await?,
+    )
+    .await;
+    assert_eq!(settings["mistral_template"], selected);
+    assert!(settings["mistral_template_fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|field| field[0] == "items.unit_price"));
+
+    let invalid = router
+        .clone()
+        .oneshot(put(
+            json!({"mistral_template": ["items.quantity", "items.quantity"]}),
+        ))
+        .await?;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let payment = body(
+        router
+            .clone()
+            .oneshot(req("GET", "/api/documents/mine/payment", &org, Value::Null))
+            .await?,
+    )
+    .await;
+    assert_eq!(payment["mistral_template"], selected);
+    let other = body(router.clone().oneshot(get("other")).await?).await;
+    assert!(other["mistral_template"].is_null());
+
+    let switched = body(
+        router
+            .clone()
+            .oneshot(put(json!({"provider":"azure"})))
+            .await?,
+    )
+    .await;
+    assert_eq!(switched["mistral_template"], selected);
+    let payment = body(
+        router
+            .clone()
+            .oneshot(req("GET", "/api/documents/mine/payment", &org, Value::Null))
+            .await?,
+    )
+    .await;
+    assert!(payment["mistral_template"].is_null());
+
+    let reset = body(
+        router
+            .oneshot(put(json!({"mistral_template": null})))
+            .await?,
+    )
+    .await;
+    assert!(reset["mistral_template"].is_null());
     Ok(())
 }

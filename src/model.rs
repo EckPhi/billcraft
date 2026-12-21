@@ -53,6 +53,11 @@ pub struct ExportRecord {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Document {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::invoice_details::Details::is_empty"
+    )]
+    pub(crate) invoice_details: crate::invoice_details::Details<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment_review: Option<crate::payment::Review>,
     pub id: String,

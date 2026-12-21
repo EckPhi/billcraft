@@ -129,6 +129,7 @@ pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysi
         partial: false,
         model,
         instructions: vec![],
+        detailed_invoice: Default::default(),
         invoice: Default::default(),
         warnings: vec!["Printed fields are interpreted from recognized form labels. Unfamiliar layouts require manual review.".into()],
     };
@@ -256,9 +257,11 @@ pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysi
     .into();
     if !result.partial && result.classification != "standalone_slip" {
         result.invoice = super::invoice::from_layout(&pages);
+        result.detailed_invoice = super::invoice::details_from_layout(&pages);
         result
             .instructions
             .extend(super::invoice::payment_from_layout(&pages));
+        super::invoice::enforce_invoice_transfer_amounts(&mut result);
     }
     Ok(result)
 }

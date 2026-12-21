@@ -198,6 +198,27 @@ fn break_sections(pages: &mut BTreeMap<u32, Page>, emitted: &mut usize) -> Resul
     }
     Ok(())
 }
+fn table_row<'a>(cells: &[&'a Value]) -> Option<Vec<&'a str>> {
+    let start = cells.first()?["start_col_offset_idx"].as_u64()?;
+    if !(2..=64).contains(&cells.len()) {
+        return None;
+    }
+    cells
+        .iter()
+        .enumerate()
+        .map(|(index, cell)| {
+            let text = cell["text"].as_str()?.trim();
+            (cell["start_col_offset_idx"].as_u64() == start.checked_add(index as u64)
+                && cell["row_span"].as_u64().unwrap_or(1) == 1
+                && cell["col_span"].as_u64().unwrap_or(1) == 1
+                && !text.contains(['|', '\n', '\r'])
+                && !layout::form(text)
+                && !layout::invoice(text))
+            .then_some(text)
+        })
+        .collect()
+}
+
 pub fn parse_response(response: &Value, expected: u32, model: String) -> Result<Analysis> {
     ensure!(
         ["success", "partial_success"].contains(&response["status"].as_str().unwrap_or("")),
@@ -331,18 +352,35 @@ pub fn parse_response(response: &Value, expected: u32, model: String) -> Result<
                 .or_default()
                 .push(cell);
             }
+            let mut invoice_table_columns = None;
             for cells in rows.values_mut() {
                 cells.sort_by_key(|c| c["start_col_offset_idx"].as_u64().unwrap_or(u64::MAX));
+                if let Some(row) = table_row(cells) {
+                    let columns = (cells[0]["start_col_offset_idx"].as_u64(), row.len());
+                    if super::invoice::is_table_header(&row) {
+                        invoice_table_columns = Some(columns);
+                    }
+                    if invoice_table_columns == Some(columns) {
+                        push_line(
+                            page,
+                            Line {
+                                text: row.join(" | "),
+                                region: region(&provs[0]["bbox"], sizes[&number]),
+                            },
+                            &mut emitted,
+                        )?;
+                        continue;
+                    }
+                }
+                invoice_table_columns = None;
+                let label = cells[0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_end_matches(':')
+                    .trim();
                 if cells.len() == 2
-                    && layout::field(
-                        cells[0]["text"]
-                            .as_str()
-                            .unwrap_or("")
-                            .trim()
-                            .trim_end_matches(':')
-                            .trim(),
-                    )
-                    .is_some()
+                    && (layout::field(label).is_some() || super::invoice::is_detail_label(label))
                     && cells[0]["start_col_offset_idx"]
                         .as_u64()
                         .zip(cells[1]["start_col_offset_idx"].as_u64())
@@ -441,6 +479,16 @@ pub fn parse_response(response: &Value, expected: u32, model: String) -> Result<
                     }
                 }
             }
+            if invoice_table_columns.is_some() {
+                push_line(
+                    page,
+                    Line {
+                        text: layout::SECTION_BREAK.into(),
+                        region: None,
+                    },
+                    &mut emitted,
+                )?;
+            }
         } else {
             ambiguous = true;
             break_sections(&mut pages, &mut emitted)?;
@@ -470,6 +518,37 @@ mod tests {
         ];
         json!({"status":"success","errors":[],"document":{"json_content":{"pages":{"1":{"page_no":1,"size":{"width":100,"height":200}}},"body":{"children":(0..texts.len()).map(|i|json!({"$ref":format!("#/texts/{i}")})).collect::<Vec<_>>()},"texts":texts.iter().enumerate().map(|(i,t)|json!({"text":t,"prov":[{"page_no":1,"charspan":[0,t.chars().count()],"bbox":{"l":10,"r":90,"t":190-i*20,"b":180-i*20,"coord_origin":"BOTTOMLEFT"}}]})).collect::<Vec<_>>()}}})
     }
+    #[test]
+    fn docling_exposes_a_grounded_single_page_invoice_table() -> Result<()> {
+        use crate::invoice_details::ItemField;
+        let mut response = fixture();
+        let doc = &mut response["document"]["json_content"];
+        doc["texts"][0]["text"] = json!("Invoice");
+        doc["texts"][0]["prov"][0]["charspan"] = json!([0, 7]);
+        doc["body"]["children"] = json!([{"$ref":"#/texts/0"}, {"$ref":"#/tables/0"}]);
+        let values = [
+            ["Description", "Quantity", "Unit price"],
+            ["Paper", "2", "12.12345"],
+        ];
+        let cells: Vec<_> = values
+            .into_iter()
+            .enumerate()
+            .flat_map(|(row, values)| {
+                values.into_iter().enumerate().map(move |(col, text)| {
+                json!({"start_row_offset_idx":row,"start_col_offset_idx":col,"text":text})
+            })
+            })
+            .collect();
+        doc["tables"] = json!([{"prov":[{"page_no":1}],"data":{"table_cells":cells}}]);
+        let analysis = parse_response(&response, 1, "docling-test".into())?;
+        let rows = analysis.detailed_invoice.details.items.unwrap();
+        let price = rows[0][&ItemField::UnitPrice].as_ref().unwrap();
+        assert_eq!(price.value, "12.12345");
+        assert_eq!(price.evidence.page, 1);
+        assert!(price.evidence.quote.contains("Paper"));
+        Ok(())
+    }
+
     #[test]
     fn docling_preserves_text_page_currency_reference_and_coordinates() -> Result<()> {
         let analysis = parse_response(&fixture(), 1, "docling:test".into())?;

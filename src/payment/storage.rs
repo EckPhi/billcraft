@@ -113,8 +113,9 @@ impl Store {
             {
                 invoice::include_local_payments(&mut analysis, &text);
             }
-            let analysis = analysis
+            let mut analysis = analysis
                 .ok_or_else(|| anyhow::anyhow!("Source instruction is no longer available"))?;
+            invoice::enforce_invoice_transfer_amounts(&mut analysis);
             for (field, id) in adoptions {
                 ensure!(
                     FIELDS.contains(&field.as_str()) && patch["fields"].get(field).is_some(),

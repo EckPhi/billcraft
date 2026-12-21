@@ -14,6 +14,20 @@ clear take precedence. The Vendor details section can also suggest the issuer's 
 tax ID, email, phone and website. Save stores these on the invoice. The organization’s vendor
 directory and email matching rules are managed separately.
 
+The same form in Inbox and Invoices also covers due date, payment terms, purchase
+order and project, bill-to details, line items, subtotal, outstanding balance and a
+multi-rate tax breakdown. Add or remove rows as needed. Review suggested values
+against the source page, especially when an invoice continues onto another page.
+Invoice **Save** records the details, including fields you clear and sections you empty.
+Enter decimal values with a dot and without grouping separators. BillCraft preserves
+their precision in review. The invoice total retains its existing numeric export
+representation.
+
+**Printed payment accounts** are saved with the invoice and can contain multiple accounts,
+each with its own bank name, method and reference. **Save payment details** saves the
+separate transfer review. The invoice total and outstanding balance remain visible
+independently of the transfer amount.
+
 The payment panel also shows bank details and transfer references printed in the body or footer
 of an ordinary invoice. Review the source page before adopting them. An ordinary invoice can
 show an IBAN and BIC without a separate slip. Direct-debit or prior-payment text triggers a
@@ -44,6 +58,20 @@ Source snapshots are retained with saved review choices and portable document ba
 Machine analysis is a rebuildable cache and is not included in portable backups; after restore,
 you can explicitly analyze the original PDF again. Your saved values remain available even if
 new analysis or provider configuration no longer matches their source evidence.
+
+## Customize the Mistral invoice template
+
+Select Mistral in the organization’s **Payment slip recognition** settings, then open
+**Invoice template**. The factory template includes the full set of supported fields.
+Remove fields you do not need, restore individual fields with the dropdown and **Add field**,
+or use the arrows to change their order. The editable invoice uses the same selection in the
+Inbox and Invoices. Previously saved data remains available if you add a hidden field back.
+
+**Reset to factory defaults** restores the full advanced template. Use **Save recognition
+settings** to apply a reset or any other edits. The new field selection applies to subsequent
+Mistral requests. To refresh suggestions for an existing invoice, use its **Analyze** button.
+Printed transfer and QR review remain available with their own fields. Other OCR providers
+use the standard BillCraft review layout.
 
 ## Limits
 

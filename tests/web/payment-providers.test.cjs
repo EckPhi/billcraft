@@ -66,3 +66,34 @@ test('browser-sanitized invalid numeric input cannot silently remove a cap',asyn
   const limit=app.nodes.find(n=>n['aria-label']==='Monthly OCR page limit');limit.value='';limit.validity={badInput:true};
   await app.nodes.find(n=>n.children.includes('Save recognition settings')).onclick();assert.equal(app.calls.length,1);
 });
+
+test('Mistral template supports removing, adding, reordering and restoring factory fields', async () => {
+  const org = harness({
+    provider: 'mistral', region: 'eu',
+    mistral_template_fields: [
+      ['invoice_details.due_date', 'Explicit due date'],
+      ['items.quantity', 'Line item quantity'],
+      ['totals.subtotal', 'Invoice subtotal'],
+    ],
+  });
+  await new Promise(setImmediate);
+  const control = (label) => org.nodes.findLast(n => n['aria-label'] === label);
+  const button = (label) => org.nodes.findLast(n => n.tag === 'button' && n.children.includes(label));
+  control('Remove Line items · Quantity').onclick();
+  const add = control('Add invoice template field');
+  assert.ok(add.options.some(([id]) => id === 'items.quantity'));
+  add.value = 'items.quantity';
+  button('Add field').onclick();
+  control('Move Totals · Subtotal up').onclick();
+  await button('Save recognition settings').onclick();
+  assert.deepEqual(Array.from(org.calls.at(-1).body.mistral_template),
+    ['totals.subtotal', 'invoice_details.due_date', 'items.quantity']);
+  button('Reset to factory defaults').onclick();
+  await button('Save recognition settings').onclick();
+  assert.equal(org.calls.at(-1).body.mistral_template, null);
+
+  control('OCR provider').value = 'azure';
+  control('OCR provider').onchange();
+  await button('Save recognition settings').onclick();
+  assert.equal(org.calls.at(-1).body.mistral_template, undefined);
+});

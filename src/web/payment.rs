@@ -40,6 +40,7 @@ pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult
         .monthly_page_limit
         .map(|n| u64::from(n).saturating_sub(used)));
     result["model"] = json!(settings.model());
+    result["mistral_template_fields"] = json!(crate::payment::mistral_template::catalog());
     Ok(Json(result))
 }
 pub(super) async fn put_settings(
@@ -49,6 +50,7 @@ pub(super) async fn put_settings(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     let limit_present = payload.get("monthly_page_limit").is_some();
+    let template_present = payload.get("mistral_template").is_some();
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
     settings.retain_active().map_err(bad)?;
@@ -58,6 +60,11 @@ pub(super) async fn put_settings(
             if let Some(org) = s.organizations.iter_mut().find(|o| o.id == org.id) {
                 if !limit_present {
                     settings.monthly_page_limit = org.payment_ocr.monthly_page_limit;
+                }
+                if !template_present {
+                    settings
+                        .mistral_template
+                        .clone_from(&org.payment_ocr.mistral_template);
                 }
                 org.payment_ocr = settings;
             }
@@ -90,6 +97,9 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
     if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
         crate::payment::invoice::include_local_payments(&mut job.analysis, text);
     }
+    if let Some(analysis) = &mut job.analysis {
+        crate::payment::invoice::enforce_invoice_transfer_amounts(analysis);
+    }
     let review = doc.payment_review.unwrap_or_default();
     let source_stale = review
         .sources
@@ -121,6 +131,14 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         .as_ref()
         .map(|analysis| analysis.invoice.clone())
         .unwrap_or_default();
+    if let Some(mut candidate) = invoice_suggestions.remove("amount") {
+        if let Some(value) =
+            crate::payment::invoice::invoice_total_from_quote(&candidate.evidence.quote)
+        {
+            candidate.value = value;
+            invoice_suggestions.insert("amount".into(), candidate);
+        }
+    }
     let mut invoice_text_pending = false;
     if job
         .analysis
@@ -153,7 +171,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         })
         .collect();
     Ok(Json(
-        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
+        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"mistral_template":if settings.provider == crate::payment::Provider::Mistral { &settings.mistral_template } else { &None },"invoice_detail_suggestions":job.analysis.as_ref().map(|analysis| &analysis.detailed_invoice),"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
     ))
 }
 pub(super) async fn analyze(
@@ -222,7 +240,10 @@ pub(super) async fn source(
         .unwrap_or(0);
     let local_pages = match web.app.store.pdf_text(&doc) {
         Ok(crate::pdf_text::PdfText::Read(text))
-            if text.status == crate::pdf_text::TextStatus::Extracted =>
+            if matches!(
+                text.status,
+                crate::pdf_text::TextStatus::Extracted | crate::pdf_text::TextStatus::Partial
+            ) =>
         {
             text.pages
         }
