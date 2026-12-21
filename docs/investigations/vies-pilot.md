@@ -79,8 +79,10 @@ zeroes and abstains when an OCR glyph is ambiguous or a format, country or selle
 unsupported. Keep OCR, reviewer corrections and registry observations independently revisioned.
 Use a manual correction as a new query input only after review. Explicit provider matches apply
 only to submitted fields. Independently returned values can be compared where permitted and
-comparable. Placeholders, echoed trader fields, partial addresses and absent flags leave the
-affected fields inconclusive. A current mismatch on an old invoice is a cue to check historical
+comparable. Equal normalized address text corroborates the observed text. Differences in
+free-text address coverage are inconclusive. Explicit negative component matches can establish
+a conflict for that component. Placeholders and echoed trader fields leave the affected fields
+inconclusive. A current mismatch on an old invoice is a cue to check historical
 evidence and names or addresses in use at the invoice date.
 
 In the proposed #12 review panel, show the printed value and page evidence beside VAT status

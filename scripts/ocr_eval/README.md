@@ -162,7 +162,9 @@ python3 scripts/ocr_eval/vies_pilot.py tests/fixtures/vies-pilot/replay.json --s
 python3 -m unittest discover -s scripts/ocr_eval -p 'test_*.py'
 ```
 
-Omit `--summary` to see per-case invoice evidence, status, timestamp and synthetic reference.
+The summary shows upstream lookup counts and invoice decisions by country. Invoice decisions
+include cached and deferred results, with freshness counted independently. Omit `--summary`
+to see per-case invoice evidence, status, timestamp and synthetic reference.
 The runner accepts #12-style labelled transcripts or prevalidated seller observations with a
 page and source excerpt. Use the #12 PDF evaluation path to verify seller roles and excerpts
 before preparing observations from a representative corpus. The replay has no network

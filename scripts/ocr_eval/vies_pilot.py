@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 from collections import Counter, defaultdict
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
@@ -99,7 +100,11 @@ def corroboration(field, fields, query, payload):
     if query["countryCode"] == "DE" or trader_key in query or field not in ("legal_name", "address"):
         return "inconclusive"
     registry = comparison_value(payload.get("name" if field == "legal_name" else "address"))
-    return ("match" if registry == raw else "conflict") if registry else "inconclusive"
+    if registry == raw:
+        return "match"
+    # Free-text addresses carry no coverage information. A difference may be a
+    # missing component or formatting. Use explicit component flags for conflicts.
+    return "conflict" if field == "legal_name" and registry else "inconclusive"
 
 
 def service_date(value):
@@ -161,6 +166,7 @@ class Pilot:
     def check(self, org, revision, fields, invoice_date, *, requester=None, match_fields=()):
         if not org or not revision:
             raise ValueError("Organization and evidence revision are required")
+        fields = deepcopy(fields)
         query = build_query(fields, requester=requester, match_fields=match_fields)
         evidence = {"org": org, "evidence_revision": revision, "invoice_date": invoice_date,
                     "vat_evidence": fields.get("vat_id"), "source": SOURCE, "mode": "replay",
@@ -237,7 +243,7 @@ class Pilot:
 
 
 def replay(cases):
-    counts = defaultdict(Counter)
+    counts = defaultdict(lambda: {"upstream": Counter(), "invoice_decisions": Counter()})
     results = []
     now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
 
@@ -261,15 +267,16 @@ def replay(cases):
                               requester=case.get("requester"), match_fields=case.get("match_fields", ()))
         results.append({"id": case["id"]} | outcome)
         country_counts = counts[outcome.get("country", "no_observation")]
-        country_counts.update([outcome["disposition"]])
+        decisions = [outcome["vat_validity"]]
+        decisions.extend(f"{field}_{decision}" for field, decision in outcome["identity"].items())
+        if outcome["reason"]:
+            decisions.append(f"reason_{outcome['reason']}")
+        country_counts["invoice_decisions"].update(decisions)
+        country_counts["invoice_decisions"].update([outcome["disposition"], f"freshness_{outcome['freshness']}"])
         if outcome["disposition"] == "attempted":
-            country_counts.update([outcome["vat_validity"]])
-            for field, decision in outcome["identity"].items():
-                country_counts.update([f"{field}_{decision}"])
+            country_counts["upstream"].update([*decisions, "attempted"])
             if outcome.get("request_reference"):
-                country_counts.update(["references"])
-            if outcome["reason"]:
-                country_counts.update([f"reason_{outcome['reason']}"])
+                country_counts["upstream"].update(["references"])
     return {"by_country": dict(counts), "cases": results}
 
 

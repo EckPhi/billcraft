@@ -94,6 +94,15 @@ class ViesPilotTests(unittest.TestCase):
                                                "address": "inconclusive"})
         self.assertNotIn("name", decision)
 
+    def test_partial_address_requires_comparable_fields(self):
+        fields = self.fields("VAT ID: ATU00000001\nAddress: Main Street 2")
+        fields["street"] = fields["address"]
+        payload = VALID | {"address": "Main Street 2, 1010 Vienna", "traderStreetMatch": "INVALID"}
+        pilot = Pilot(lambda query, timeout: (200, payload), clock=lambda: NOW)
+        decision = pilot.check("org-a", "r1", fields, None, match_fields=("street",))
+        self.assertEqual(decision["identity"]["address"], "inconclusive")
+        self.assertEqual(decision["identity"]["street"], "conflict")
+
     def test_explicit_mismatch_leaves_vat_valid(self):
         fields = self.fields("VAT ID: ATU00000001\nLegal name: Example KG")
         payload = VALID | {"traderNameMatch": "INVALID", "requestIdentifier": "unexpected"}
@@ -121,6 +130,24 @@ class ViesPilotTests(unittest.TestCase):
         self.assertEqual(different_org["reason"], "repeat_suppressed")
         self.assertNotIn("checked_at", different_org)
         self.assertEqual(len(calls), 1)
+
+    def test_result_keeps_original_evidence_after_in_place_correction(self):
+        fields = self.fields("VAT ID: ATU00000001\nLegal name: Original KG")
+        fields["vat_id"]["region"] = [10, 20, 30, 40]
+        payload = VALID | {"name": "Original KG"}
+        pilot = Pilot(lambda query, timeout: (200, payload), clock=lambda: NOW)
+        decision = pilot.check("org-a", "r1", fields, None)
+
+        fields["vat_id"]["raw"] = "ATU00000002"
+        fields["vat_id"]["region"][0] = 50
+        fields["legal_name"]["raw"] = "Corrected KG"
+
+        self.assertEqual(decision["evidence_revision"], "r1")
+        self.assertEqual(decision["normalized_vat"], "ATU00000001")
+        self.assertEqual(decision["vat_evidence"]["raw"], "ATU00000001")
+        self.assertEqual(decision["vat_evidence"]["region"], [10, 20, 30, 40])
+        self.assertEqual(decision["identity_evidence"]["legal_name"]["raw"], "Original KG")
+        self.assertEqual(decision["identity"]["legal_name"], "match")
 
     def test_correction_uses_new_value_and_requires_new_request(self):
         fields = self.fields("VAT ID: ATU00000001\nLegal name: OCR Value")
@@ -153,9 +180,16 @@ class ViesPilotTests(unittest.TestCase):
         self.assertEqual(rows["lookup-timeout"]["reason"], "timeout")
         self.assertEqual(rows["rate-limit"]["reason"], "http_429")
         self.assertEqual(rows["stale-during-cooldown"]["freshness"], "stale")
-        self.assertEqual(report["by_country"]["AT"]["attempted"], 4)
-        self.assertEqual(report["by_country"]["DE"]["attempted"], 2)
-        self.assertEqual(report["by_country"]["no_observation"]["skipped"], 3)
+        austria = report["by_country"]["AT"]
+        self.assertEqual(austria["upstream"]["attempted"], 4)
+        self.assertNotIn("legal_name_conflict", austria["upstream"])
+        self.assertEqual(austria["invoice_decisions"]["cache_hit"], 1)
+        self.assertEqual(austria["invoice_decisions"]["legal_name_conflict"], 1)
+        self.assertEqual(austria["invoice_decisions"]["freshness_stale"], 1)
+        self.assertEqual(report["by_country"]["DE"]["upstream"]["attempted"], 2)
+        skipped = report["by_country"]["no_observation"]
+        self.assertEqual(skipped["invoice_decisions"]["skipped"], 3)
+        self.assertEqual(skipped["upstream"], {})
 
 
 if __name__ == "__main__":
