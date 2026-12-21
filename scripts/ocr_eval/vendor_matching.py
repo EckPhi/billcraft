@@ -27,6 +27,13 @@ def normalize(value):
     return " ".join(re.findall(r"[^\W_]+", "".join(c for c in decomposed if not unicodedata.combining(c))))
 
 
+def normalize_address(value):
+    """Fold case and spacing while preserving separators within addresses."""
+    value = unicodedata.normalize("NFC", value.casefold())
+    value = " ".join(value.split())
+    return re.sub(r"\s*([,/-])\s*", r"\1", value) if any(c.isalnum() for c in value) else ""
+
+
 def extract(pages, language, source):
     """Replay fixture-labelled role sections, retaining all observations."""
     observations = []
@@ -49,7 +56,7 @@ def extract(pages, language, source):
     for field in FIELDS:
         seller = [obs for obs in observations if obs["field"] == field and obs["role"] == "seller"]
         values = {
-            identifier_key(field, obs["raw"]) or normalize(obs["raw"])
+            comparison_key(field, obs["raw"]) or normalize(obs["raw"])
             for obs in seller if obs["state"] == "present"
         }
         if len(values) > 1:
@@ -79,6 +86,14 @@ def identifier_key(field, raw):
         if namespace in NAMESPACES and re.fullmatch(NAMESPACES[namespace], identifier):
             return field, namespace[:2], namespace, identifier
     return None
+
+
+def comparison_key(field, raw):
+    if field in ("vat_id", "register_id"):
+        return identifier_key(field, raw)
+    if field == "address":
+        return normalize_address(raw)
+    return normalize(raw)
 
 
 def identifiers(fields):
@@ -124,6 +139,7 @@ def rank(fields, vendors, org):
     name = field_value(fields, "legal_name")
     trading = field_value(fields, "trading_name")
     address = field_value(fields, "address")
+    address_key = normalize_address(address)
     country = field_value(fields, "country").upper()
     owners = {key: {v["id"] for v in vendors if list(key) in v["identifiers"]} for key in keys}
     vendors_by_id = {vendor["id"]: vendor for vendor in vendors}
@@ -149,7 +165,7 @@ def rank(fields, vendors, org):
                 id=vendor["id"], exact=exact, score=round(score, 4),
                 name=name_score, address=address_score, alias=alias_score,
                 name_matches=bool(name and normalize(name) == normalize(vendor["name"])),
-                address_matches=bool(address and normalize(address) == normalize(vendor["address"])),
+                address_matches=bool(address_key and address_key == normalize_address(vendor["address"])),
                 country_conflict=country_conflict, identity_collision=identity_collision,
             ))
     candidates.sort(key=lambda c: (c["id"] not in exclusive, -len(c["exact"]), -c["score"], c["id"]))
@@ -173,6 +189,13 @@ def rank(fields, vendors, org):
         return output | {"action": "link", "id": primary["id"], "tier": "identifier"}
     if any(owners.values()):
         diagnostics.append("Shared or unverified identifier ownership requires review")
+        return output
+    eligible_exact = [
+        candidate for candidate in candidates
+        if candidate["name_matches"] and candidate["address_matches"] and not candidate["country_conflict"]
+    ]
+    if len(eligible_exact) > 1:
+        diagnostics.append("Multiple vendors match the legal name and address")
         return output
     if candidates:
         best = candidates[0]
@@ -202,12 +225,8 @@ def corroborate(fields, snapshots):
         elif obs["status"] != "ok" or not observed or not obs.get("value"):
             outcome = "inconclusive"
         else:
-            if obs["field"] in ("vat_id", "register_id"):
-                document_key = identifier_key(obs["field"], observed)
-                registry_key = identifier_key(obs["field"], obs["value"])
-            else:
-                document_key = normalize(observed)
-                registry_key = normalize(obs["value"])
+            document_key = comparison_key(obs["field"], observed)
+            registry_key = comparison_key(obs["field"], obs["value"])
             if not document_key or not registry_key:
                 outcome = "inconclusive"
             else:

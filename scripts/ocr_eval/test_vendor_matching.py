@@ -54,6 +54,36 @@ class VendorMatchingTest(unittest.TestCase):
                 self.assertEqual(result["action"], "review")
                 self.assertEqual(result["ranked"][0]["id"], vendor["id"])
 
+    def test_exact_address_preserves_range_and_subunit_separators(self):
+        case, vendors = self.case("similar-name")
+        vendor = dict(vendors[0], address="Hafenweg 12-14, 28197 Bremen")
+        page = "Seller\nLegal name: " + vendor["name"] + "\nCountry: DE\nAddress: "
+        range_fields, _ = extract([page + "Hafenweg 12 - 14 , 28197 Bremen"], "en", "document")
+        subunit_fields, _ = extract([page + "Hafenweg 12/14, 28197 Bremen"], "en", "document")
+        self.assertEqual(rank(range_fields, [vendor], case["org"])["tier"], "name_address")
+        proposal = rank(subunit_fields, [vendor], case["org"])
+        self.assertEqual(proposal["action"], "review")
+        self.assertEqual(proposal["ranked"][0]["id"], vendor["id"])
+        self.assertEqual(proposal["ranked"][0]["address"], 1)
+        snapshots = [{"status": "ok", "field": "address", "value": vendor["address"]}]
+        self.assertEqual(corroborate(subunit_fields, snapshots)[0]["outcome"], "conflict")
+        self.assertEqual(corroborate(range_fields, snapshots)[0]["outcome"], "match")
+
+    def test_trading_alias_does_not_break_exact_identity_tie(self):
+        case, vendors = self.case("similar-name")
+        vendor = vendors[0]
+        alias = vendor["aliases"][0]
+        fields, _ = extract(
+            [case["pages"][0] + f"\nHandelsname: {alias}"], case["language"], "document",
+        )
+        other = dict(vendor, id="second-exact-vendor", aliases=[])
+        proposal = rank(fields, [vendor, other], case["org"])
+        self.assertEqual(proposal["action"], "review")
+        self.assertEqual([row["id"] for row in proposal["ranked"]], [vendor["id"], other["id"]])
+        self.assertIn("Multiple vendors match the legal name and address", proposal["diagnostics"])
+        self.assertEqual(rank(fields, [vendor, dict(other, country="AT")], case["org"])["id"],
+                         vendor["id"])
+
     def test_existing_name_or_alias_blocks_create_after_address_change(self):
         case, vendors = self.case("new")
         fields, _ = extract(case["pages"], case["language"], "document")
