@@ -896,20 +896,29 @@ function showExportScope(entries) {
 // ---------- payment review ----------
 const PAYMENT_FIELDS = { payee: "Payee", iban: "IBAN", bic: "BIC / SWIFT", amount: "Amount to pay", currency: "Payment currency", reference: "Structured reference", remittance: "Remittance text" };
 const paymentDrafts = new Map();
-function paymentPanel(d, receiveInvoiceSuggestions, section) {
+function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false) {
   if (!section) {
     section = h("section", { class: "payment-review", "aria-label": "Payment details review" });
     section.append(h("h3", {}, "Payment details"), h("p", { class: "muted small" }, "Loading payment evidence…"));
   }
   const sourceOrg = currentOrg;
   const key = `${sourceOrg}:${d.id}`;
+  if (section.ocrRefreshTimer !== undefined) clearTimeout(section.ocrRefreshTimer);
   const refreshPanel = () => paymentPanel(d, receiveInvoiceSuggestions, section);
+  const reviewInUse = () => section.contains(document.activeElement) || document.querySelector("dialog[open]");
+  const scheduleRefresh = () => { section.ocrRefreshTimer = setTimeout(refreshWhenIdle, 2500); };
+  const refreshWhenIdle = () => {
+    if (!section.isConnected || sourceOrg !== currentOrg) return;
+    if (reviewInUse()) scheduleRefresh();
+    else paymentPanel(d, receiveInvoiceSuggestions, section, true);
+  };
   api("GET", `/api/documents/${d.id}/payment`).then((data) => {
     if (sourceOrg !== currentOrg) return;
+    if (automatic && reviewInUse()) { scheduleRefresh(); return; }
     if (receiveInvoiceSuggestions) {
       receiveInvoiceSuggestions(data, sourceOrg);
       if (d.status === "pending" && (data.invoice_text_pending || ["queued", "processing"].includes(data.status))) {
-        setTimeout(() => { if (section.isConnected && sourceOrg === currentOrg) refreshPanel(); }, 2500);
+        scheduleRefresh();
       }
     }
     let draft = paymentDrafts.get(key);

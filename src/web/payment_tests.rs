@@ -682,7 +682,7 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
     browser
         .eval("document.querySelector('.vendor-block .row').click()")
         .await?;
-    wait_for(&browser, "document.querySelector('.payment-review')?.textContent.includes('Printed OCR is off') === true").await?;
+    wait_for(&browser, "document.querySelector('.payment-review')?.textContent.includes('Hosted OCR is off') === true").await?;
     browser.eval("[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Analyze payment details').click()").await?;
 
     let id = store.read(|s| s.documents[0].id.clone());
