@@ -430,10 +430,19 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
                         instruction.evidence = anchor.evidence.clone();
                     }
                     let number = instruction.evidence.page;
-                    invoice::flag_collection_method(
-                        &mut instruction,
-                        page_map[&number]["markdown"].as_str().unwrap_or(""),
-                    );
+                    let markdown = page_map[&number]["markdown"].as_str().unwrap_or("");
+                    let section = invoice_section(markdown, number, &analysis.instructions);
+                    if !invoice::payment_block_supports(
+                        &section,
+                        instruction
+                            .printed
+                            .values()
+                            .map(|candidate| candidate.evidence.quote.as_str()),
+                    ) {
+                        analysis.warnings.push("Printed payment fields could not be tied to one account block; verify the original page.".into());
+                        continue;
+                    }
+                    invoice::flag_collection_method(&mut instruction, markdown);
                     instruction.bind_identity();
                     if !analysis
                         .instructions
@@ -627,6 +636,44 @@ mod transport_tests {
         assert!(result.instructions[0].invoice_text);
         assert_eq!(result.instructions[0].printed["iban"].state, "value");
         assert!(!result.instructions[0].printed.contains_key("amount"));
+        Ok(())
+    }
+
+    #[test]
+    fn same_page_account_quotes_must_belong_to_one_block() -> Result<()> {
+        let first = "IBAN: AT61 1904 3002 3457 3201";
+        let second = "IBAN: DE89 3704 0044 0532 0130 00";
+        let markdown = format!("Invoice number: A\nBank name: A\n{first}\nPayment reference: A-REF\nAlternative bank name: B\n{second}\nPayment reference: B-REF");
+        let account = |reference: &str| {
+            json!({
+                "iban":{"raw":"AT61 1904 3002 3457 3201","quote":first,"page":1},
+                "reference":{"raw":reference,"quote":format!("Payment reference: {reference}"),"page":1}
+            })
+        };
+        let parse = |group| {
+            parse_response(
+                &json!({
+                    "model": MODEL, "pages":[{"index":0,"markdown":markdown}],
+                    "document_annotation":json!({"classification":"ordinary_invoice","instructions":[],"invoice_payments":[group]}).to_string()
+                }),
+                1,
+            )
+        };
+        let invalid = parse(account("B-REF"))?;
+        assert!(invalid
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("one account block")));
+        assert!(invalid.instructions.iter().all(|i| i
+            .printed
+            .get("reference")
+            .and_then(|c| c.normalized("reference"))
+            .is_none()));
+        let valid = parse(account("A-REF"))?;
+        assert_eq!(
+            valid.instructions[0].printed["reference"].value.as_deref(),
+            Some("A-REF")
+        );
         Ok(())
     }
 

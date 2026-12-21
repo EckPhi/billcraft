@@ -224,7 +224,29 @@ pub fn include_local_payments(
             instruction.invoice_text && instruction.evidence.page == candidate.evidence.page
         })
     });
+    let local_pages: BTreeSet<_> = printed
+        .iter()
+        .map(|instruction| instruction.evidence.page)
+        .collect();
+    let mut codes = Vec::new();
+    analysis.instructions.retain(|instruction| {
+        if instruction.qr_code.is_some()
+            && instruction.printed.is_empty()
+            && local_pages.contains(&instruction.evidence.page)
+        {
+            let mut code = instruction.clone();
+            code.warnings
+                .retain(|warning| warning != super::worker::UNPAIRED_QR);
+            codes.push(code);
+            false
+        } else {
+            true
+        }
+    });
     analysis.instructions.extend(printed);
+    if !codes.is_empty() {
+        super::worker::attach_codes(analysis, codes);
+    }
 }
 
 fn invoice_columns(text: &str) -> impl Iterator<Item = &str> {
@@ -452,6 +474,89 @@ pub fn payment_from_layout(pages: &[layout::Page]) -> Vec<super::Instruction> {
         instructions.push(instruction);
     }
     instructions
+}
+
+/// A payment group must be grounded in one independently delimited block.
+pub(super) fn payment_block_supports<'a>(
+    text: &str,
+    quotes: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    static ACCOUNT_START: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b[A-Z]{2}[ \t]*[0-9][ \t]*[0-9]").expect("IBAN prefix")
+    });
+    let text_key = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let quotes: Vec<_> = quotes.into_iter().map(text_key).collect();
+    if quotes.is_empty() || quotes.iter().any(String::is_empty) {
+        return false;
+    }
+    let mut blocks = vec![Vec::new()];
+    for line in text.lines() {
+        let heading = line
+            .trim_matches(|c: char| c.is_whitespace() || "#*_".contains(c))
+            .to_lowercase();
+        let boundary = heading.is_empty()
+            || [
+                "bank name:",
+                "alternative bank name:",
+                "bank details:",
+                "bank account:",
+                "bankverbindung:",
+                "alternative bankverbindung:",
+            ]
+            .iter()
+            .any(|label| heading.starts_with(label));
+        if boundary && blocks.last().is_some_and(|block| !block.is_empty()) {
+            blocks.push(Vec::new());
+        }
+        if !heading.is_empty() {
+            blocks.last_mut().expect("at least one block").push(line);
+        }
+    }
+    static ACCOUNT_LABEL: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bIBAN\s*:").expect("IBAN label"));
+    let mut matching = blocks.iter().filter(|block| {
+        let text = text_key(&block.join(" "));
+        if ACCOUNT_LABEL.find_iter(&text).count() > 1
+            || !quotes.iter().all(|quote| {
+                text.match_indices(quote).any(|(start, _)| {
+                    let end = start + quote.len();
+                    text[..start]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|ch| !ch.is_alphanumeric())
+                        && text[end..]
+                            .chars()
+                            .next()
+                            .is_none_or(|ch| !ch.is_alphanumeric())
+                })
+            })
+        {
+            return false;
+        }
+        let accounts: BTreeSet<_> = block
+            .iter()
+            .flat_map(|line| {
+                ACCOUNT_START.find_iter(line).filter_map(|start| {
+                    let tail = &line[start.start()..];
+                    let end = tail
+                        .char_indices()
+                        .find(|(index, ch)| {
+                            *index > 72 || !(ch.is_ascii_alphanumeric() || ch.is_whitespace())
+                        })
+                        .map_or(tail.len(), |(index, _)| index);
+                    let account_text = &tail[..end];
+                    account_text
+                        .char_indices()
+                        .filter(|(index, ch)| *index >= 15 && ch.is_whitespace())
+                        .map(|(index, _)| &account_text[..index])
+                        .chain(std::iter::once(account_text.trim_end()))
+                        .find_map(|raw| super::normalize("iban", raw))
+                })
+            })
+            .collect();
+        accounts.len() <= 1
+    });
+    matching.next().is_some() && matching.next().is_none()
 }
 
 pub fn flag_collection_method(instruction: &mut super::Instruction, text: &str) {

@@ -208,7 +208,25 @@
         },
         "payment_details.1.payment_method": null,
         "payment_details.1.payee": null
-      }
+      },
+      "invoice_payments": [
+        {
+          "page": 1,
+          "fields": {
+            "iban": "AT611904300234573201",
+            "bic": "BKAUATWW",
+            "reference": "EXAMPLE-A"
+          }
+        },
+        {
+          "page": 1,
+          "fields": {
+            "iban": "DE89370400440532013000",
+            "bic": "COBADEFF",
+            "reference": "EXAMPLE-B"
+          }
+        }
+      ]
     },
     {
       "id": "english-scan",
@@ -264,7 +282,8 @@
         "items.0.unit_price": null,
         "items.0.amount": null,
         "items.0.tax_rate": null
-      }
+      },
+      "invoice_payments": []
     },
     {
       "id": "mixed",
@@ -322,7 +341,8 @@
           "page": 1
         },
         "items.0.amount": null
-      }
+      },
+      "invoice_payments": []
     }
   ]
 }

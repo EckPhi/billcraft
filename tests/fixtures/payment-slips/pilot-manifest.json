@@ -33,7 +33,8 @@
           }
         }
       ],
-      "qr": []
+      "qr": [],
+      "invoice_payments": []
     },
     {
       "id": "no-qr",
@@ -66,7 +67,8 @@
           }
         }
       ],
-      "qr": []
+      "qr": [],
+      "invoice_payments": []
     },
     {
       "id": "attached",
@@ -100,7 +102,8 @@
           }
         }
       ],
-      "qr": []
+      "qr": [],
+      "invoice_payments": []
     },
     {
       "id": "matched",
@@ -140,7 +143,8 @@
           2,
           "QkNECjAwMgoxClNDVAoKRXhhbXBsZQpBVDYxMTkwNDMwMDIzNDU3MzIwMQpFVVIxMi4zMAoKClRFU1QtMDAx"
         ]
-      ]
+      ],
+      "invoice_payments": []
     },
     {
       "id": "conflict",
@@ -180,7 +184,8 @@
           2,
           "QkNECjAwMgoxClNDVAoKRXhhbXBsZQpBVDYxMTkwNDMwMDIzNDU3MzIwMQpFVVIxNS4wMAoKClRFU1QtMDAx"
         ]
-      ]
+      ],
+      "invoice_payments": []
     },
     {
       "id": "ordinary",
@@ -202,7 +207,8 @@
         "currency": "EUR"
       },
       "slips": [],
-      "qr": []
+      "qr": [],
+      "invoice_payments": []
     },
     {
       "id": "scan",
@@ -235,7 +241,8 @@
           }
         }
       ],
-      "qr": []
+      "qr": [],
+      "invoice_payments": []
     },
     {
       "id": "rotated",
@@ -269,7 +276,8 @@
           }
         }
       ],
-      "qr": []
+      "qr": [],
+      "invoice_payments": []
     },
     {
       "id": "poor-scan",
@@ -303,7 +311,8 @@
           }
         }
       ],
-      "qr": []
+      "qr": [],
+      "invoice_payments": []
     },
     {
       "id": "english-scan",
@@ -325,7 +334,8 @@
         "currency": "USD"
       },
       "slips": [],
-      "qr": []
+      "qr": [],
+      "invoice_payments": []
     },
     {
       "id": "mixed",
@@ -348,7 +358,8 @@
         "currency": "EUR"
       },
       "slips": [],
-      "qr": []
+      "qr": [],
+      "invoice_payments": []
     },
     {
       "id": "image-qr",
@@ -375,7 +386,8 @@
           1,
           "QkNECjAwMgoxClNDVAoKRXhhbXBsZQpBVDYxMTkwNDMwMDIzNDU3MzIwMQpFVVIxNS4wMAoKClRFU1QtMDAx"
         ]
-      ]
+      ],
+      "invoice_payments": []
     },
     {
       "id": "image-rotated-qr",
@@ -403,6 +415,50 @@
           1,
           "QkNECjAwMgoxClNDVAoKRXhhbXBsZQpBVDYxMTkwNDMwMDIzNDU3MzIwMQpFVVIxNS4wMAoKClRFU1QtMDAx"
         ]
+      ],
+      "invoice_payments": []
+    },
+    {
+      "id": "detailed-invoice",
+      "file": "detailed-invoice.pdf",
+      "sha256": "8b549f8276450c0eef801aa86d4e729f119861ccda82e23f60ac1589bc1dee8f",
+      "tags": [
+        "en",
+        "native",
+        "detailed",
+        "multiple_tax_rates",
+        "multiple_accounts"
+      ],
+      "classification": "ordinary_invoice",
+      "transcript": [
+        "SYNTHETIC INVOICE - DO NOT PAY\nSupplier: Example GmbH\nSupplier address: 1 Example Street, Linz\nSupplier email: sales@example.invalid\nVAT ID: ATU12345678\nBill to: Sample Works Ltd.\nAttention: Accounts Team\nBilling address: 8 Fictional Road, Vienna\nInvoice number: 000042\nInvoice date: 2026-12-01\nDue date: 2026-12-15\nProject: North\nPO number: PO-07\nPayment terms: Within 14 days\nItem | Quantity | Unit price | Net amount | VAT rate | VAT amount\nPaper | 2 | EUR 12.50 | EUR 25.00 | 20% | EUR 5.00\nNotebook | 1 | EUR 10.00 | EUR 10.00 | 10% | EUR 1.00\nVAT rate | Taxable base | VAT amount\n20% | EUR 25.00 | EUR 5.00\n10% | EUR 10.00 | EUR 1.00\nSubtotal: EUR 35.00\nInvoice total: EUR 41.00\nOutstanding balance: EUR 40.00\nPayment method: Bank transfer\nBank name: Example Bank A\nIBAN: AT61 1904 3002 3457 3201\nBIC: BKAUATWW\nPayment reference: EXAMPLE-A\nAlternative bank name: Example Bank B\nIBAN: DE89 3704 0044 0532 0130 00\nBIC: COBADEFF\nPayment reference: EXAMPLE-B"
+      ],
+      "invoice": {
+        "vendor": "Example GmbH",
+        "invoice_id": "000042",
+        "date": "2026-12-01",
+        "amount": "41",
+        "currency": "EUR"
+      },
+      "slips": [],
+      "qr": [],
+      "invoice_payments": [
+        {
+          "page": 1,
+          "fields": {
+            "iban": "AT611904300234573201",
+            "bic": "BKAUATWW",
+            "reference": "EXAMPLE-A"
+          }
+        },
+        {
+          "page": 1,
+          "fields": {
+            "iban": "DE89370400440532013000",
+            "bic": "COBADEFF",
+            "reference": "EXAMPLE-B"
+          }
+        }
       ]
     }
   ]

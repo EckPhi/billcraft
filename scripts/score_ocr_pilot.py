@@ -53,6 +53,21 @@ def score_arm(cases, arm):
             pair["comparison"] for score in scores for pair in score["paired_payment_amounts"]
         ),
     }
+    invoice_payments = [score["invoice_payments"] for score in scores if score.get("invoice_payments") is not None]
+    if invoice_payments:
+        accounts = {key: sum(row[key] for row in invoice_payments) for key in ("tp", "fp", "fn")}
+        printed_invoice_fields = [
+            field for row in invoice_payments for account in row["accounts"] for field in account["fields"].values()
+        ]
+        result["invoice_payments"] = {
+            "cases": len(invoice_payments),
+            "accounts": {
+                **accounts,
+                "precision": ratio(accounts["tp"], accounts["tp"] + accounts["fp"]),
+                "recall": ratio(accounts["tp"], accounts["tp"] + accounts["fn"]),
+            },
+            "fields": fields(printed_invoice_fields),
+        }
     detailed = [row["detailed"] for _, row in measurements if "detailed" in row]
     if detailed:
         groups = collections.defaultdict(list)
@@ -110,6 +125,14 @@ def summarize(cases):
                 "missing_text_pages": [page["page"] for page in scores["text"] if page["missing"] and page["characters"]],
                 "invoice": {key: field["outcome"] for key, field in scores["invoice"].items()
                             if field["outcome"] not in ("correct", "correct_absence")},
+                "invoice_payments": [
+                    {"page": account["page"], "detected": account["detected"],
+                     "fields": {key: field["outcome"] for key, field in account["fields"].items()
+                                if field["outcome"] not in ("correct", "correct_absence")}}
+                    for account in (scores.get("invoice_payments") or {}).get("accounts", [])
+                    if not account["detected"] or any(field["outcome"] not in ("correct", "correct_absence")
+                                                      for field in account["fields"].values())
+                ],
                 "slips": [
                     {"page": slip["page"], "detected": slip["detected"],
                      "fields": {key: field["outcome"] for key, field in slip["fields"].items()

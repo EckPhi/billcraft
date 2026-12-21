@@ -21,10 +21,11 @@ cargo test --no-default-features payment::benchmark::run_corpus -- --ignored --n
 python3 scripts/score_ocr_pilot.py "$pilot_dir/results.json" > "$pilot_dir/scores.json"
 ```
 
-The manifest pins 13 synthetic inputs by SHA-256. It includes a German native invoice and
+The manifest pins 14 synthetic inputs by SHA-256. It includes a German native invoice and
 slips, an English scan, mixed native and raster pages, rotated and degraded scans, PNG image
 intake, standalone and attached slips, a blank amount, and matching and conflicting payment
-codes. The two QR-only images have no reference prose. The new matching-slip PDF uses a
+codes, plus an ordinary invoice with two printed bank accounts. The two QR-only images have
+no reference prose. The new matching-slip PDF uses a
 fictional payment payload and can be regenerated with the fixture generator.
 
 The runner exercises the existing local all-page OCR extractor and the separate Inbox
@@ -40,7 +41,9 @@ page and region evidence, classification, latency, failures, and estimated API c
 alongside returned usage. Field accuracy compares explicitly normalized values and
 distinguishes known blank slip amounts from missing evidence. The slip metric matches on
 page and occurrence, so annotate the expected order when including multiple slips on one
-page. Inspect page evidence on a sample of correct and failed predictions against the
+page. Ordinary invoice payment fields have their own results, with accounts matched by page
+and expected IBAN when one is labeled. Inspect page evidence on a sample of correct and
+failed predictions against the
 original document. The results omit raw OCR text, bank values, and QR bytes.
 
 ## Recorded local result
@@ -49,28 +52,31 @@ One pass on macOS with Poppler 26.11.0 and Tesseract 5.5.5, using `deu+eng`.
 
 | Metric | Local synthetic result |
 | --- | ---: |
-| Document classifications correct | 12 / 13 |
-| Page character / word error rates | 10.22% / 9.70% |
-| Correct populated invoice fields | 7 / 26 |
+| Document classifications correct | 13 / 14 |
+| Page character / word error rates | 7.23% / 6.27% |
+| Correct populated invoice fields | 12 / 31 |
 | Correct populated slip fields | 33 / 39 |
+| Detected ordinary invoice payment accounts | 0 / 2 |
+| Correct populated ordinary invoice payment fields | 0 / 6 |
 | Blank printed amount preserved | 1 / 1 |
 | Printed-slip precision / recall | 7 / 7 (100%) / 7 / 8 (87.5%) |
-| Page evidence coverage, invoice / slip fields including known blank | 26.9% / 85.0% |
+| Page evidence coverage, invoice / slip fields including known blank | 38.7% / 85.0% |
 | Region evidence coverage | 0% |
-| Local OCR latency p50 / p95 | 786 / 1,146 ms |
+| Local OCR latency p50 / p95 | 44 / 1,152 ms |
 | Independent QR exact-byte recovery | 4 / 4 |
 
 The rotated raster slip was classified as uncertain. Its text had 87.3% character error
 and 100% word error. The English scan had 0% measured text error, while the unlabeled vendor
 name still escaped the label rules. The two attached QR cases reported one printed/QR amount
-agreement and one conflict. Local results incur zero provider API charges. The table excludes
+agreement and one conflict. The local rules withheld both accounts on the two-account invoice
+because the page-level parser could not safely group their fields. Local results incur zero provider API charges. The table excludes
 image conversion and QR timing from local OCR latency, and does not estimate local CPU cost.
 These numbers describe a convenience sample and a single run.
 
 ## Run the paired EU pilot
 
 For synthetic uploads, add `BC_OCR_PILOT_LIVE=synthetic` and
-`BC_OCR_PILOT_PAGE_BUDGET=17` to the command above and provide
+`BC_OCR_PILOT_PAGE_BUDGET=18` to the command above and provide
 `BC_MISTRAL_PILOT_KEY` through the process environment. The runner never reads a production
 key as a fallback. It rejects a corpus above the specified total page budget before making
 requests. For representative invoices, keep an approved manifest and its PDFs outside Git,

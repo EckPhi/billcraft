@@ -25,6 +25,8 @@ struct Case {
     transcript: Vec<String>,
     invoice: BTreeMap<String, Option<String>>,
     slips: Vec<Slip>,
+    #[serde(default)]
+    invoice_payments: Option<Vec<Slip>>,
     qr: Vec<(u32, String)>,
     #[serde(default)]
     detailed: detailed::Truth,
@@ -98,6 +100,41 @@ fn field_score(expected: Option<&str>, actual: Option<&str>) -> &'static str {
     }
 }
 
+fn score_invoice_payments(expected: &[Slip], analysis: Option<&Analysis>) -> Value {
+    let mut actual: Vec<_> = analysis
+        .iter()
+        .flat_map(|analysis| &analysis.instructions)
+        .filter(|instruction| {
+            instruction.invoice_text
+                && instruction
+                    .printed
+                    .iter()
+                    .any(|(field, candidate)| candidate.normalized(field).is_some())
+        })
+        .collect();
+    let mut detected = 0;
+    let rows: Vec<_> = expected.iter().map(|account| {
+        let expected_iban = account.fields.get("iban").and_then(Option::as_deref);
+        let source = actual.iter().position(|instruction| instruction.evidence.page == account.page
+            && expected_iban.is_none_or(|iban| instruction.printed.get("iban")
+                .and_then(|candidate| candidate.normalized("iban")).as_deref() == Some(iban)))
+            .map(|index| actual.remove(index));
+        detected += usize::from(source.is_some());
+        let fields: BTreeMap<_, _> = account.fields.iter().map(|(field, expected)| {
+            let actual = source.and_then(|instruction| instruction.printed.get(field));
+            let value = actual.and_then(|candidate| candidate.normalized(field));
+            (field, json!({
+                "outcome":field_score(expected.as_deref(), value.as_deref()),
+                "state":actual.map(|candidate| &candidate.state),
+                "page_evidence":actual.filter(|candidate| !candidate.evidence.quote.is_empty()).map(|candidate| candidate.evidence.page),
+                "region":actual.is_some_and(|candidate| candidate.evidence.region.is_some())
+            }))
+        }).collect();
+        json!({"page":account.page,"detected":source.is_some(),"fields":fields})
+    }).collect();
+    json!({"accounts":rows,"tp":detected,"fp":actual.len(),"fn":expected.len()-detected})
+}
+
 fn score(case: &Case, pages: &BTreeMap<u32, String>, analysis: Option<&Analysis>) -> Result<Value> {
     let invoice: BTreeMap<_, _> = case
         .invoice
@@ -153,6 +190,7 @@ fn score(case: &Case, pages: &BTreeMap<u32, String>, analysis: Option<&Analysis>
         "classification":analysis.map(|a| &a.classification), "expected_classification":case.classification,
         "partial":analysis.is_none_or(|a| a.partial), "text":text_score(&case.transcript,pages)?,
         "invoice":invoice, "slips":slips, "slip_detection":{"tp":tp,"fp":actual_slips.len(),"fn":case.slips.len()-tp},
+        "invoice_payments":case.invoice_payments.as_ref().map(|expected| score_invoice_payments(expected, analysis)),
         "paired_payment_amounts":analysis.iter().flat_map(|analysis| &analysis.instructions)
             .filter(|instruction| !instruction.printed.is_empty() && !instruction.qr.is_empty())
             .map(|instruction| json!({"page":instruction.evidence.page,"comparison":instruction.comparison("amount")}))
@@ -416,4 +454,49 @@ async fn run_corpus() -> Result<()> {
         &json!({"model":MODEL,"hosted":key.is_some(),"template":template,"manifest_sha256":manifest_sha256,"cases":records}),
     )?;
     Ok(())
+}
+
+#[test]
+fn ordinary_account_scoring_matches_accounts_by_iban_and_penalizes_misses() {
+    let fields = |iban: &str, reference: &str| {
+        [
+            ("iban".into(), Some(iban.into())),
+            ("reference".into(), Some(reference.into())),
+        ]
+        .into()
+    };
+    let expected = [
+        Slip {
+            page: 1,
+            fields: fields("AT611904300234573201", "A-REF"),
+        },
+        Slip {
+            page: 1,
+            fields: fields("DE89370400440532013000", "B-REF"),
+        },
+    ];
+    let mut analysis = layout::analyze(Vec::new(), 1, "fixture".into()).unwrap();
+    let mut row = Instruction::new(1, "Bank B".into());
+    row.invoice_text = true;
+    row.printed.insert(
+        "iban".into(),
+        layout::candidate("iban", "DE89370400440532013000", "IBAN B", 1, None),
+    );
+    row.printed.insert(
+        "reference".into(),
+        layout::candidate("reference", "A-REF", "Reference A", 1, None),
+    );
+    analysis.instructions.push(row);
+    let result = score_invoice_payments(&expected, Some(&analysis));
+    assert_eq!(result["tp"], 1);
+    assert_eq!(result["fp"], 0);
+    assert_eq!(result["fn"], 1);
+    assert_eq!(
+        result["accounts"][0]["fields"]["iban"]["outcome"],
+        "missing"
+    );
+    assert_eq!(
+        result["accounts"][1]["fields"]["reference"]["outcome"],
+        "incorrect"
+    );
 }

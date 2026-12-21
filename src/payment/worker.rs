@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::time::{timeout, timeout_at, Instant};
 
 pub(super) const LOCAL_MODEL: &str = "local-qr";
+pub(super) const UNPAIRED_QR: &str = "QR not paired with a printed slip; review separately";
 
 pub fn tools() -> crate::pdf_text::Tools {
     crate::pdf_text::Tools::from_env()
@@ -34,8 +35,7 @@ pub fn attach_codes(analysis: &mut Analysis, codes: Vec<Instruction>) {
         } else {
             for code in &mut codes {
                 if !code.qr.is_empty() {
-                    code.warnings
-                        .push("QR not paired with a printed slip; review separately".into());
+                    code.warnings.push(UNPAIRED_QR.into());
                 }
             }
             analysis.instructions.extend(codes);

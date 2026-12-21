@@ -752,7 +752,7 @@ function pdfTextLabel(t) {
   }
 }
 
-function docPane(d, extra) {
+function docPane(d, extra, review) {
   if (!d) {
     return h("section", { class: "pane" }, h("div", { class: "pane-empty" }, h("div", {}, icon("pointer", "big"), h("div", { style: "margin:10px 0 14px" }, "Choose an invoice to preview"),
       h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), "Add Integration"))));
@@ -798,6 +798,12 @@ function docPane(d, extra) {
       sources[name].append(use, source);
     }
   };
+  if (review) {
+    const saved = { ...savedVendorDetails, vendor: d.vendor, invoice_id: d.invoice_id,
+      date: d.date, amount: d.amount, currency: d.currency, type: d.type || d.doc_type, note: d.note };
+    review.hasUnsavedChanges = () => edited.size > 0
+      || Object.entries(f).some(([name, input]) => String(input.value ?? "") !== String(saved[name] ?? ""));
+  }
   const save = async () => {
     try {
       await api("PATCH", `/api/documents/${d.id}`, { invoice_ocr_reviewed: Array.from(edited),
@@ -1405,6 +1411,17 @@ function pageHead(title, sub, ...actions) {
 }
 
 // ---------- inbox ----------
+async function acceptInboxInvoice(d, review) {
+  if (review?.hasUnsavedChanges?.()) {
+    toast("Save the invoice details before accepting.", true);
+    return;
+  }
+  await api("POST", "/api/documents/status", { ids: [d.id], status: "accepted" });
+  toast("Accepted");
+  await reload("docs", "state");
+  render();
+}
+
 function inboxPage() {
   const pending = S.docs.filter((d) => !d.deleted_at && d.status === "pending");
   const main = h("main", { class: "main" });
@@ -1438,6 +1455,7 @@ function inboxPage() {
   const groups = Object.create(null);
   for (const d of pending) (groups[d.vendor_id || d.vendor] ||= []).push(d);
   const split = h("div", { class: "split" }), left = h("div");
+  const selectedReview = {};
   split.append(left); body.append(split);
   for (const [vid, docs] of Object.entries(groups)) {
     const vendor = S.vendors.find((v) => v.id === vid);
@@ -1452,12 +1470,12 @@ function inboxPage() {
       block.append(h("div", { class: "row", style: "padding:10px 14px;border-top:1px solid var(--border);cursor:pointer" + (on ? ";background:var(--green-soft)" : ""), onclick: () => { S.ui.inboxSelected = d.id; render(); } },
         h("div", {}, h("div", {}, d.email?.subject || (d.provider === "scan" ? "Scanned invoice" : "No subject")), h("div", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id)), h("span", { class: "spacer" }),
         h("button", { class: "btn sm", onclick: async (e) => { e.stopPropagation(); await api("POST", "/api/documents/status", { ids: [d.id], status: "ignored" }); await reload("docs", "state"); render(); } }, "Ignore"),
-        h("button", { class: "btn sm primary", onclick: async (e) => { e.stopPropagation(); await api("POST", "/api/documents/status", { ids: [d.id], status: "accepted" }); toast("Accepted"); await reload("docs", "state"); render(); } }, "Accept")));
+        h("button", { class: "btn sm primary", onclick: async (e) => { e.stopPropagation(); await acceptInboxInvoice(d, on ? selectedReview : null); } }, "Accept")));
     }
     left.append(block);
   }
   const sel = pending.find((d) => d.id === S.ui.inboxSelected);
-  split.append(sel ? h("div", { class: "preview" }, docPane(sel)) : h("div", { class: "preview" }, h("div", { class: "placeholder" }, "Choose an invoice to preview")));
+  split.append(sel ? h("div", { class: "preview" }, docPane(sel, undefined, selectedReview)) : h("div", { class: "preview" }, h("div", { class: "placeholder" }, "Choose an invoice to preview")));
   return main;
 }
 

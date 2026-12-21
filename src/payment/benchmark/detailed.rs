@@ -332,7 +332,7 @@ fn annotations(response: &Value, analysis: &Analysis) -> BTreeMap<String, ValueW
                 number,
                 &analysis.instructions,
             );
-            Some((number, (page, provider::text_key(&text))))
+            Some((number, (page, text)))
         })
         .collect();
     let read = |group: &str, row: &Value, fields: Fields| -> BTreeMap<String, ValueWithEvidence> {
@@ -349,7 +349,7 @@ fn annotations(response: &Value, analysis: &Analysis) -> BTreeMap<String, ValueW
                     || raw.len() > 512
                     || quote.trim().is_empty()
                     || quote.len() > 1024
-                    || !text.contains(&provider::text_key(quote))
+                    || !provider::text_key(text).contains(&provider::text_key(quote))
                 {
                     return None;
                 }
@@ -398,15 +398,24 @@ fn annotations(response: &Value, analysis: &Analysis) -> BTreeMap<String, ValueW
             let row = read(&format!("{group}.{index}"), row, fields);
             // An item, tax, or account row must not combine values across pages.
             let anchor = row.values().next().map(|value| &value.evidence);
-            if row.values().all(|value| {
-                anchor.is_some_and(|anchor| {
-                    anchor.page == value.evidence.page
-                        && (*group == "payment_details"
-                            || provider::text_key(&anchor.quote)
-                                == provider::text_key(&value.evidence.quote))
-                })
-            }) {
-                values.extend(row);
+            if let Some(anchor) = anchor {
+                let same_page = row.values().all(|value| anchor.page == value.evidence.page);
+                let coherent = if *group == "payment_details" {
+                    pages.get(&anchor.page).is_some_and(|(_, text)| {
+                        invoice::payment_block_supports(
+                            text,
+                            row.values().map(|value| value.evidence.quote.as_str()),
+                        )
+                    })
+                } else {
+                    row.values().all(|value| {
+                        provider::text_key(&anchor.quote)
+                            == provider::text_key(&value.evidence.quote)
+                    })
+                };
+                if same_page && coherent {
+                    values.extend(row);
+                }
             }
         }
     }
@@ -521,4 +530,22 @@ fn detailed_scores_reject_cross_row_quotes_and_claimed_pages_without_evidence() 
         scores["fields"]["totals.currency"]["outcome"],
         "correct_absence"
     );
+}
+
+#[test]
+fn detailed_payment_rows_reject_individually_grounded_cross_account_quotes() {
+    let first = "IBAN: AT61 1904 3002 3457 3201";
+    let second = "IBAN: DE89 3704 0044 0532 0130 00";
+    let annotation = json!({
+        "classification":"ordinary_invoice","instructions":[],
+        "invoice_detail":{"payment_details":[{
+            "iban":{"raw":"AT61 1904 3002 3457 3201","quote":first,"page":1},
+            "reference":{"raw":"B-REF","quote":"Payment reference: B-REF","page":1}
+        }]}
+    });
+    let response = json!({"model":"fixture","pages":[{"index":0,"markdown":format!(
+        "Invoice A\nBank name: A\n{first}\nPayment reference: A-REF\nAlternative bank name: B\n{second}\nPayment reference: B-REF"
+    )}],"document_annotation":annotation.to_string()});
+    let analysis = provider::parse_response(&response, 1).unwrap();
+    assert!(annotations(&response, &analysis).is_empty());
 }

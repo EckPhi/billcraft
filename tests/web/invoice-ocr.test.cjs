@@ -29,10 +29,14 @@ test('OCR prefills a pending invoice without replacing saved or manually cleared
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function docPane('), source.indexOf('function exportDialog(')), ctx);
-  const pane = ctx.docPane({
+  vm.runInContext(source.slice(source.indexOf('async function acceptInboxInvoice('), source.indexOf('function inboxPage(')), ctx);
+  const review = {};
+  const invoice = {
     id: 'invoice', status: 'pending', provider: 'scan', date: '', vendor: 'Existing vendor',
     metadata: { invoice_ocr_reviewed: ['currency'] },
-  });
+  };
+  const pane = ctx.docPane(invoice, undefined, review);
+  assert.equal(review.hasUnsavedChanges(), false);
   const [vendor, id, date, total, currency] = inputs;
   date.input();
   const suggestion = (value) => ({ value, evidence: { page: 1 } });
@@ -42,6 +46,7 @@ test('OCR prefills a pending invoice without replacing saved or manually cleared
     vendor_vat_id: suggestion('ATU12345678'),
   } }, 'org');
   assert.deepEqual(inputs.slice(0, 5).map((input) => input.value), ['Existing vendor', '0007', '', '19.99', '']);
+  await ctx.acceptInboxInvoice(invoice, review);
   assert.deepEqual(requests, []);
   total.value = '';
   total.input();
@@ -56,4 +61,9 @@ test('OCR prefills a pending invoice without replacing saved or manually cleared
   assert.equal(vendor.value, 'Existing vendor');
   assert.equal(id.value, '0007');
   assert.equal(currency.value, '');
+  const reopened = {};
+  ctx.docPane({ ...invoice, invoice_id: '0007' }, undefined, reopened);
+  await ctx.acceptInboxInvoice(invoice, reopened);
+  assert.equal(requests[1].url, '/api/documents/status');
+  assert.equal(requests[1].body.status, 'accepted');
 });
