@@ -390,7 +390,8 @@ function render() {
     inboxView.listTop = inboxList.scrollTop;
   }
   const previousReview = $(".inbox-review");
-  const reviewTop = $(".inbox-review .pane")?.scrollTop ?? 0;
+  const previousPane = previousReview && $(".pane", previousReview);
+  const reviewTop = previousPane?.inboxScrollTarget ?? previousPane?.scrollTop ?? 0;
   document.querySelectorAll(".menu").forEach((m) => m.remove());
   let view;
   try {
@@ -411,9 +412,9 @@ function render() {
     const list = $(".inbox-list", view);
     if (list?.clientHeight) list.scrollTop = inboxView.listTop;
     const review = $(".inbox-review", view);
-    if (review && previousReview?.dataset.invoice === review.dataset.invoice
+    if (reviewTop > 0 && review && previousReview?.dataset.invoice === review.dataset.invoice
       && previousReview.dataset.org === review.dataset.org) {
-      $(".pane", review).scrollTop = reviewTop;
+      restoreInboxReviewScroll($(".pane", review), reviewTop);
     }
     if (previousReview && !review) {
       const target = $('.inbox-open[aria-current="true"]', view) || list || $(".page-head h1", view);
@@ -1282,7 +1283,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false) 
     if (reviewInUse()) scheduleRefresh();
     else paymentPanel(d, receiveInvoiceSuggestions, section, true);
   };
-  api("GET", `/api/documents/${d.id}/payment`).then((data) => {
+  section.paymentReady = api("GET", `/api/documents/${d.id}/payment`).then((data) => {
     if (sourceOrg !== currentOrg) return;
     if (automatic && reviewInUse()) { scheduleRefresh(); return; }
     if (receiveInvoiceSuggestions) {
@@ -1783,6 +1784,19 @@ function pageHead(title, sub, ...actions) {
 
 // ---------- inbox ----------
 let inboxView = { org: null, selected: null, reviewing: false, listTop: 0 };
+
+function restoreInboxReviewScroll(pane, top) {
+  // Keep the intended offset across renders while the payment and invoice fields load.
+  pane.inboxScrollTarget = top;
+  const cancel = () => { delete pane.inboxScrollTarget; };
+  pane.addEventListener("scroll", cancel, { once: true });
+  $(".payment-review", pane).paymentReady.then(() => {
+    pane.removeEventListener("scroll", cancel);
+    const target = pane.inboxScrollTarget;
+    delete pane.inboxScrollTarget;
+    if (pane.isConnected && target !== undefined && pane.scrollTop === 0) pane.scrollTop = target;
+  });
+}
 
 async function acceptInboxInvoice(d, review) {
   const key = `${currentOrg}:${d.id}`;

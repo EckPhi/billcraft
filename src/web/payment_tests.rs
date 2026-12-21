@@ -1112,6 +1112,10 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
             input.value = value;
             input.dispatchEvent(new Event('input'));
         }
+        const pane = document.querySelector('.inbox-review .pane');
+        pane.scrollTop = pane.scrollHeight - pane.clientHeight - 200;
+        window.inboxPaneBeforeSave = pane;
+        window.inboxTopBeforeSave = pane.scrollTop;
         [...document.querySelectorAll('.pane button')].find(button => button.textContent === "Save").click();
     })()"#).await?;
     wait_for(&browser, r#"[...document.querySelectorAll('.vendor-block button')].some(button => button.textContent === "Accept") &&
@@ -1120,7 +1124,12 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
            .then(data => data.invoice_details?.fields?.due_date === null && data.invoice_details.items[1].unit_price === "10.00000000000000001")"#).await?;
     wait_for(
         &browser,
-        r#"document.querySelector('[aria-label="Payment reference 2"]')?.value === "EXAMPLE-B""#,
+        r#"(() => {
+            const pane = document.querySelector('.inbox-review .pane');
+            return pane !== window.inboxPaneBeforeSave && window.inboxTopBeforeSave > 1000 &&
+                pane.scrollTop === window.inboxTopBeforeSave &&
+                pane.querySelector('[aria-label="Payment reference 2"]')?.value === "EXAMPLE-B";
+        })()"#,
     )
     .await?;
     browser.eval(r#"[...document.querySelectorAll('.inbox-review button')].find(button => button.textContent === "Accept").click()"#).await?;
