@@ -1,0 +1,1299 @@
+{
+  "version": 1,
+  "catalog": {
+    "holdout-weser": [
+      {
+        "id": "holdout-weser-similar",
+        "org": "holdout-weser",
+        "name": "Weser Technik Service GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Weser"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "DE",
+            "DE:AG-BREMEN:HRB",
+            "11001"
+          ]
+        ],
+        "domains": [
+          "market.invalid"
+        ]
+      },
+      {
+        "id": "holdout-weser-primary",
+        "org": "holdout-weser",
+        "name": "Weser Technik GmbH",
+        "address": "Parkweg 2, 28195 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Weser",
+          "Weser Studio"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "DE",
+            "DE:AG-BREMEN:HRB",
+            "11000"
+          ],
+          [
+            "vat_id",
+            "DE",
+            "",
+            "DE700011000"
+          ]
+        ],
+        "domains": [
+          "billing.invalid"
+        ]
+      },
+      {
+        "id": "holdout-weser-brand",
+        "org": "holdout-weser",
+        "name": "Weser Logistik GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Weser"
+        ],
+        "identifiers": [
+          [
+            "vat_id",
+            "DE",
+            "",
+            "DE700011000"
+          ]
+        ],
+        "domains": []
+      },
+      {
+        "id": "holdout-weser-branch",
+        "org": "holdout-weser",
+        "name": "Weser Vertrieb GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Weser Süd"
+        ],
+        "identifiers": [],
+        "domains": []
+      }
+    ],
+    "holdout-northstar": [
+      {
+        "id": "holdout-northstar-similar",
+        "org": "holdout-northstar",
+        "name": "Northstar Systems Service GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Northstar"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "AT",
+            "AT:FN",
+            "11031b"
+          ]
+        ],
+        "domains": [
+          "market.invalid"
+        ]
+      },
+      {
+        "id": "holdout-northstar-primary",
+        "org": "holdout-northstar",
+        "name": "Northstar Systems GmbH",
+        "address": "Parkgasse 3, 1020 Wien",
+        "country": "AT",
+        "aliases": [
+          "Northstar",
+          "Northstar Studio"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "AT",
+            "AT:FN",
+            "11030a"
+          ],
+          [
+            "vat_id",
+            "AT",
+            "",
+            "ATU70011030"
+          ]
+        ],
+        "domains": [
+          "billing.invalid"
+        ]
+      },
+      {
+        "id": "holdout-northstar-brand",
+        "org": "holdout-northstar",
+        "name": "Northstar Logistik GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Northstar"
+        ],
+        "identifiers": [
+          [
+            "vat_id",
+            "AT",
+            "",
+            "ATU70011030"
+          ]
+        ],
+        "domains": []
+      },
+      {
+        "id": "holdout-northstar-branch",
+        "org": "holdout-northstar",
+        "name": "Northstar Vertrieb GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Northstar Süd"
+        ],
+        "identifiers": [],
+        "domains": []
+      }
+    ],
+    "holdout-kiesel": [
+      {
+        "id": "holdout-kiesel-similar",
+        "org": "holdout-kiesel",
+        "name": "Kiesel Technik Service GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Kiesel"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "DE",
+            "DE:AG-BREMEN:HRB",
+            "11061"
+          ]
+        ],
+        "domains": [
+          "market.invalid"
+        ]
+      },
+      {
+        "id": "holdout-kiesel-primary",
+        "org": "holdout-kiesel",
+        "name": "Kiesel Technik GmbH",
+        "address": "Parkweg 4, 28195 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Kiesel",
+          "Kiesel Studio"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "DE",
+            "DE:AG-BREMEN:HRB",
+            "11060"
+          ],
+          [
+            "vat_id",
+            "DE",
+            "",
+            "DE700011060"
+          ]
+        ],
+        "domains": [
+          "billing.invalid"
+        ]
+      },
+      {
+        "id": "holdout-kiesel-brand",
+        "org": "holdout-kiesel",
+        "name": "Kiesel Logistik GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Kiesel"
+        ],
+        "identifiers": [
+          [
+            "vat_id",
+            "DE",
+            "",
+            "DE700011060"
+          ]
+        ],
+        "domains": []
+      },
+      {
+        "id": "holdout-kiesel-branch",
+        "org": "holdout-kiesel",
+        "name": "Kiesel Vertrieb GmbH",
+        "address": "Hafenweg 9, 28197 Bremen",
+        "country": "DE",
+        "aliases": [
+          "Kiesel Süd"
+        ],
+        "identifiers": [],
+        "domains": []
+      }
+    ],
+    "holdout-linden": [
+      {
+        "id": "holdout-linden-similar",
+        "org": "holdout-linden",
+        "name": "Linden Systems Service GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Linden"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "AT",
+            "AT:FN",
+            "11091b"
+          ]
+        ],
+        "domains": [
+          "market.invalid"
+        ]
+      },
+      {
+        "id": "holdout-linden-primary",
+        "org": "holdout-linden",
+        "name": "Linden Systems GmbH",
+        "address": "Parkgasse 5, 1020 Wien",
+        "country": "AT",
+        "aliases": [
+          "Linden",
+          "Linden Studio"
+        ],
+        "identifiers": [
+          [
+            "register_id",
+            "AT",
+            "AT:FN",
+            "11090a"
+          ],
+          [
+            "vat_id",
+            "AT",
+            "",
+            "ATU70011090"
+          ]
+        ],
+        "domains": [
+          "billing.invalid"
+        ]
+      },
+      {
+        "id": "holdout-linden-brand",
+        "org": "holdout-linden",
+        "name": "Linden Logistik GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Linden"
+        ],
+        "identifiers": [
+          [
+            "vat_id",
+            "AT",
+            "",
+            "ATU70011090"
+          ]
+        ],
+        "domains": []
+      },
+      {
+        "id": "holdout-linden-branch",
+        "org": "holdout-linden",
+        "name": "Linden Vertrieb GmbH",
+        "address": "Handelskai 9, 1200 Wien",
+        "country": "AT",
+        "aliases": [
+          "Linden Süd"
+        ],
+        "identifiers": [],
+        "domains": []
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "holdout-weser-existing",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-standard",
+      "org": "holdout-weser",
+      "scenario": "existing",
+      "gold": {
+        "action": "link",
+        "id": "holdout-weser-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Weser Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011000\nRegister: DE:AG-BREMEN:HRB|11000"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Weser Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011000\nRegister: DE:AG-BREMEN:HRB|11000"
+      ],
+      "intake": {
+        "name": "Weser Technik GmbH",
+        "domain": "billing.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-weser-similar-name",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-standard",
+      "org": "holdout-weser",
+      "scenario": "similar-name",
+      "gold": {
+        "action": "link",
+        "id": "holdout-weser-similar"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Weser Technik Service GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Weser Technik Service GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "intake": {
+        "name": "Weser Technik GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-weser-new",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-standard",
+      "org": "holdout-weser",
+      "scenario": "new",
+      "gold": {
+        "action": "create"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Weser unabhängige Werkstatt e.U.\nAnschrift: Ringstraße 90, 4020 Linz\nLand: DE\nRegister: DE:AG-BREMEN:HRB|11013"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Weser unabhängige Werkstatt e.U.\nAnschrift: Ringstraße 90, 4020 Linz\nLand: DE\nRegister: DE:AG-BREMEN:HRB|11013"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-weser-shared-vat",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-standard",
+      "org": "holdout-weser",
+      "scenario": "shared-vat",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nHandelsname: Weser\nLand: DE\nUSt-IdNr.: DE700011000"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nHandelsname: Weser\nLand: DE\nUSt-IdNr.: DE700011000"
+      ],
+      "intake": {
+        "name": "Weser Technik GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-weser-renamed-relocated",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-standard",
+      "org": "holdout-weser",
+      "scenario": "renamed-relocated",
+      "gold": {
+        "action": "link",
+        "id": "holdout-weser-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Weser Industrie GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE\nRegister: DE:AG-BREMEN:HRB|11000"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Weser Industrie GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE\nRegister: DE:AG-BREMEN:HRB|11000"
+      ],
+      "intake": {},
+      "registry": [
+        {
+          "field": "legal_name",
+          "value": "Weser Technik GmbH",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "ok"
+        },
+        {
+          "field": "address",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "unavailable"
+        }
+      ]
+    },
+    {
+      "id": "holdout-weser-ocr-corruption",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-standard",
+      "org": "holdout-weser",
+      "scenario": "ocr-corruption",
+      "gold": {
+        "action": "link",
+        "id": "holdout-weser-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Weser Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011000\nRegister: DE:AG-BREMEN:HRB|11000"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Weser Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE7OOO11OOO\nRegister: [unreadable]"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-weser-marketplace",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-portal",
+      "org": "holdout-weser",
+      "scenario": "marketplace",
+      "gold": {
+        "action": "link",
+        "id": "holdout-weser-primary"
+      },
+      "pages": [
+        "Käufer\nRechtlicher Name: Weser Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid\nVerkäufer\nRechtlicher Name: Weser Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011000\nRegister: DE:AG-BREMEN:HRB|11000"
+      ],
+      "noisy_pages": [
+        "Käufer\nRechtlicher Name: Weser Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid\nVerkäufer\nRechtlicher Name: Weser Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011000\nRegister: DE:AG-BREMEN:HRB|11000"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-weser-no-seller",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-portal",
+      "org": "holdout-weser",
+      "scenario": "no-seller",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Käufer\nRechtlicher Name: Weser Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid"
+      ],
+      "noisy_pages": [
+        "Käufer\nRechtlicher Name: Weser Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-weser-branch-trading-name",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-standard",
+      "org": "holdout-weser",
+      "scenario": "branch-trading-name",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nHandelsname: Weser Süd\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nHandelsname: Weser Süd\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-weser-conflicting-register",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-standard",
+      "org": "holdout-weser",
+      "scenario": "conflicting-register",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Weser Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011000\nRegister: DE:AG-BREMEN:HRB|11001"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Weser Technik GmbH\nAnschrift: Parkweg 2, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011000\nRegister: DE:AG-BREMEN:HRB|11001"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-weser-unreadable",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-weser-standard",
+      "org": "holdout-weser",
+      "scenario": "unreadable",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: [unreadable]\nHandelsname: [unsupported]\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: [unreadable]\nHandelsname: [unsupported]\nLand: DE"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-northstar-existing",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-standard",
+      "org": "holdout-northstar",
+      "scenario": "existing",
+      "gold": {
+        "action": "link",
+        "id": "holdout-northstar-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Northstar Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70011030\nRegister: AT:FN|11030a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Northstar Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70011030\nRegister: AT:FN|11030a"
+      ],
+      "intake": {
+        "name": "Northstar Systems GmbH",
+        "domain": "billing.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-northstar-similar-name",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-standard",
+      "org": "holdout-northstar",
+      "scenario": "similar-name",
+      "gold": {
+        "action": "link",
+        "id": "holdout-northstar-similar"
+      },
+      "pages": [
+        "Seller\nLegal name: Northstar Systems Service GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Northstar Systems Service GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "intake": {
+        "name": "Northstar Systems GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-northstar-new",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-standard",
+      "org": "holdout-northstar",
+      "scenario": "new",
+      "gold": {
+        "action": "create"
+      },
+      "pages": [
+        "Seller\nLegal name: Northstar unabhängige Werkstatt e.U.\nAddress: Ringstraße 90, 4020 Linz\nCountry: AT\nRegister: AT:FN|11043z"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Northstar unabhängige Werkstatt e.U.\nAddress: Ringstraße 90, 4020 Linz\nCountry: AT\nRegister: AT:FN|11043z"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-northstar-shared-vat",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-standard",
+      "org": "holdout-northstar",
+      "scenario": "shared-vat",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nTrading name: Northstar\nCountry: AT\nVAT ID: ATU70011030"
+      ],
+      "noisy_pages": [
+        "Seller\nTrading name: Northstar\nCountry: AT\nVAT ID: ATU70011030"
+      ],
+      "intake": {
+        "name": "Northstar Systems GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-northstar-renamed-relocated",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-standard",
+      "org": "holdout-northstar",
+      "scenario": "renamed-relocated",
+      "gold": {
+        "action": "link",
+        "id": "holdout-northstar-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Northstar Industrie GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT\nRegister: AT:FN|11030a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Northstar Industrie GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT\nRegister: AT:FN|11030a"
+      ],
+      "intake": {},
+      "registry": [
+        {
+          "field": "legal_name",
+          "value": "Northstar Systems GmbH",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "ok"
+        },
+        {
+          "field": "address",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "unavailable"
+        }
+      ]
+    },
+    {
+      "id": "holdout-northstar-ocr-corruption",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-standard",
+      "org": "holdout-northstar",
+      "scenario": "ocr-corruption",
+      "gold": {
+        "action": "link",
+        "id": "holdout-northstar-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Northstar Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70011030\nRegister: AT:FN|11030a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Northstar Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU7OO11O3O\nRegister: [unreadable]"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-northstar-marketplace",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-portal",
+      "org": "holdout-northstar",
+      "scenario": "marketplace",
+      "gold": {
+        "action": "link",
+        "id": "holdout-northstar-primary"
+      },
+      "pages": [
+        "Buyer\nLegal name: Northstar Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid\nSeller\nLegal name: Northstar Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70011030\nRegister: AT:FN|11030a"
+      ],
+      "noisy_pages": [
+        "Buyer\nLegal name: Northstar Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid\nSeller\nLegal name: Northstar Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70011030\nRegister: AT:FN|11030a"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-northstar-no-seller",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-portal",
+      "org": "holdout-northstar",
+      "scenario": "no-seller",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Buyer\nLegal name: Northstar Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid"
+      ],
+      "noisy_pages": [
+        "Buyer\nLegal name: Northstar Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-northstar-branch-trading-name",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-standard",
+      "org": "holdout-northstar",
+      "scenario": "branch-trading-name",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nTrading name: Northstar Süd\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nTrading name: Northstar Süd\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-northstar-conflicting-register",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-standard",
+      "org": "holdout-northstar",
+      "scenario": "conflicting-register",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nLegal name: Northstar Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70011030\nRegister: AT:FN|11031b"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Northstar Systems GmbH\nAddress: Parkgasse 3, 1020 Wien\nCountry: AT\nVAT ID: ATU70011030\nRegister: AT:FN|11031b"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-northstar-unreadable",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-northstar-standard",
+      "org": "holdout-northstar",
+      "scenario": "unreadable",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nLegal name: [unreadable]\nTrading name: [unsupported]\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: [unreadable]\nTrading name: [unsupported]\nCountry: AT"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-kiesel-existing",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-standard",
+      "org": "holdout-kiesel",
+      "scenario": "existing",
+      "gold": {
+        "action": "link",
+        "id": "holdout-kiesel-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011060\nRegister: DE:AG-BREMEN:HRB|11060"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011060\nRegister: DE:AG-BREMEN:HRB|11060"
+      ],
+      "intake": {
+        "name": "Kiesel Technik GmbH",
+        "domain": "billing.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-kiesel-similar-name",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-standard",
+      "org": "holdout-kiesel",
+      "scenario": "similar-name",
+      "gold": {
+        "action": "link",
+        "id": "holdout-kiesel-similar"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel Technik Service GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel Technik Service GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "intake": {
+        "name": "Kiesel Technik GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-kiesel-new",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-standard",
+      "org": "holdout-kiesel",
+      "scenario": "new",
+      "gold": {
+        "action": "create"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel unabhängige Werkstatt e.U.\nAnschrift: Ringstraße 90, 4020 Linz\nLand: DE\nRegister: DE:AG-BREMEN:HRB|11073"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel unabhängige Werkstatt e.U.\nAnschrift: Ringstraße 90, 4020 Linz\nLand: DE\nRegister: DE:AG-BREMEN:HRB|11073"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-kiesel-shared-vat",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-standard",
+      "org": "holdout-kiesel",
+      "scenario": "shared-vat",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nHandelsname: Kiesel\nLand: DE\nUSt-IdNr.: DE700011060"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nHandelsname: Kiesel\nLand: DE\nUSt-IdNr.: DE700011060"
+      ],
+      "intake": {
+        "name": "Kiesel Technik GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-kiesel-renamed-relocated",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-standard",
+      "org": "holdout-kiesel",
+      "scenario": "renamed-relocated",
+      "gold": {
+        "action": "link",
+        "id": "holdout-kiesel-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel Industrie GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE\nRegister: DE:AG-BREMEN:HRB|11060"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel Industrie GmbH\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE\nRegister: DE:AG-BREMEN:HRB|11060"
+      ],
+      "intake": {},
+      "registry": [
+        {
+          "field": "legal_name",
+          "value": "Kiesel Technik GmbH",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "ok"
+        },
+        {
+          "field": "address",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "unavailable"
+        }
+      ]
+    },
+    {
+      "id": "holdout-kiesel-ocr-corruption",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-standard",
+      "org": "holdout-kiesel",
+      "scenario": "ocr-corruption",
+      "gold": {
+        "action": "link",
+        "id": "holdout-kiesel-primary"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011060\nRegister: DE:AG-BREMEN:HRB|11060"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE7OOO11O6O\nRegister: [unreadable]"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-kiesel-marketplace",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-portal",
+      "org": "holdout-kiesel",
+      "scenario": "marketplace",
+      "gold": {
+        "action": "link",
+        "id": "holdout-kiesel-primary"
+      },
+      "pages": [
+        "Käufer\nRechtlicher Name: Kiesel Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid\nVerkäufer\nRechtlicher Name: Kiesel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011060\nRegister: DE:AG-BREMEN:HRB|11060"
+      ],
+      "noisy_pages": [
+        "Käufer\nRechtlicher Name: Kiesel Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid\nVerkäufer\nRechtlicher Name: Kiesel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011060\nRegister: DE:AG-BREMEN:HRB|11060"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-kiesel-no-seller",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-portal",
+      "org": "holdout-kiesel",
+      "scenario": "no-seller",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Käufer\nRechtlicher Name: Kiesel Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid"
+      ],
+      "noisy_pages": [
+        "Käufer\nRechtlicher Name: Kiesel Technik Service GmbH\nMarktplatz\nRechtlicher Name: Intermarket\nZahlungsempfänger\nRechtlicher Name: Transfer Services\nDownloadportal\nRechtlicher Name: market.invalid"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-kiesel-branch-trading-name",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-standard",
+      "org": "holdout-kiesel",
+      "scenario": "branch-trading-name",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nHandelsname: Kiesel Süd\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nHandelsname: Kiesel Süd\nAnschrift: Hafenweg 9, 28197 Bremen\nLand: DE"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-kiesel-conflicting-register",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-standard",
+      "org": "holdout-kiesel",
+      "scenario": "conflicting-register",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011060\nRegister: DE:AG-BREMEN:HRB|11061"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: Kiesel Technik GmbH\nAnschrift: Parkweg 4, 28195 Bremen\nLand: DE\nUSt-IdNr.: DE700011060\nRegister: DE:AG-BREMEN:HRB|11061"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-kiesel-unreadable",
+      "split": "holdout",
+      "language": "de",
+      "layout_family": "holdout-kiesel-standard",
+      "org": "holdout-kiesel",
+      "scenario": "unreadable",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Verkäufer\nRechtlicher Name: [unreadable]\nHandelsname: [unsupported]\nLand: DE"
+      ],
+      "noisy_pages": [
+        "Verkäufer\nRechtlicher Name: [unreadable]\nHandelsname: [unsupported]\nLand: DE"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-linden-existing",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-standard",
+      "org": "holdout-linden",
+      "scenario": "existing",
+      "gold": {
+        "action": "link",
+        "id": "holdout-linden-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Linden Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70011090\nRegister: AT:FN|11090a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Linden Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70011090\nRegister: AT:FN|11090a"
+      ],
+      "intake": {
+        "name": "Linden Systems GmbH",
+        "domain": "billing.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-linden-similar-name",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-standard",
+      "org": "holdout-linden",
+      "scenario": "similar-name",
+      "gold": {
+        "action": "link",
+        "id": "holdout-linden-similar"
+      },
+      "pages": [
+        "Seller\nLegal name: Linden Systems Service GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Linden Systems Service GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "intake": {
+        "name": "Linden Systems GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-linden-new",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-standard",
+      "org": "holdout-linden",
+      "scenario": "new",
+      "gold": {
+        "action": "create"
+      },
+      "pages": [
+        "Seller\nLegal name: Linden unabhängige Werkstatt e.U.\nAddress: Ringstraße 90, 4020 Linz\nCountry: AT\nRegister: AT:FN|11103z"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Linden unabhängige Werkstatt e.U.\nAddress: Ringstraße 90, 4020 Linz\nCountry: AT\nRegister: AT:FN|11103z"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-linden-shared-vat",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-standard",
+      "org": "holdout-linden",
+      "scenario": "shared-vat",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nTrading name: Linden\nCountry: AT\nVAT ID: ATU70011090"
+      ],
+      "noisy_pages": [
+        "Seller\nTrading name: Linden\nCountry: AT\nVAT ID: ATU70011090"
+      ],
+      "intake": {
+        "name": "Linden Systems GmbH"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-linden-renamed-relocated",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-standard",
+      "org": "holdout-linden",
+      "scenario": "renamed-relocated",
+      "gold": {
+        "action": "link",
+        "id": "holdout-linden-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Linden Industrie GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT\nRegister: AT:FN|11090a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Linden Industrie GmbH\nAddress: Handelskai 9, 1200 Wien\nCountry: AT\nRegister: AT:FN|11090a"
+      ],
+      "intake": {},
+      "registry": [
+        {
+          "field": "legal_name",
+          "value": "Linden Systems GmbH",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "ok"
+        },
+        {
+          "field": "address",
+          "source": "synthetic replay",
+          "observed_at": "2026-12-21T00:00:00Z",
+          "status": "unavailable"
+        }
+      ]
+    },
+    {
+      "id": "holdout-linden-ocr-corruption",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-standard",
+      "org": "holdout-linden",
+      "scenario": "ocr-corruption",
+      "gold": {
+        "action": "link",
+        "id": "holdout-linden-primary"
+      },
+      "pages": [
+        "Seller\nLegal name: Linden Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70011090\nRegister: AT:FN|11090a"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Linden Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU7OO11O9O\nRegister: [unreadable]"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-linden-marketplace",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-portal",
+      "org": "holdout-linden",
+      "scenario": "marketplace",
+      "gold": {
+        "action": "link",
+        "id": "holdout-linden-primary"
+      },
+      "pages": [
+        "Buyer\nLegal name: Linden Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid\nSeller\nLegal name: Linden Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70011090\nRegister: AT:FN|11090a"
+      ],
+      "noisy_pages": [
+        "Buyer\nLegal name: Linden Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid\nSeller\nLegal name: Linden Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70011090\nRegister: AT:FN|11090a"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-linden-no-seller",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-portal",
+      "org": "holdout-linden",
+      "scenario": "no-seller",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Buyer\nLegal name: Linden Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid"
+      ],
+      "noisy_pages": [
+        "Buyer\nLegal name: Linden Systems Service GmbH\nMarketplace\nLegal name: Intermarket\nPayment recipient\nLegal name: Transfer Services\nInvoice portal\nLegal name: market.invalid"
+      ],
+      "intake": {
+        "name": "Intermarket",
+        "domain": "market.invalid"
+      },
+      "registry": []
+    },
+    {
+      "id": "holdout-linden-branch-trading-name",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-standard",
+      "org": "holdout-linden",
+      "scenario": "branch-trading-name",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nTrading name: Linden Süd\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nTrading name: Linden Süd\nAddress: Handelskai 9, 1200 Wien\nCountry: AT"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-linden-conflicting-register",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-standard",
+      "org": "holdout-linden",
+      "scenario": "conflicting-register",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nLegal name: Linden Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70011090\nRegister: AT:FN|11091b"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: Linden Systems GmbH\nAddress: Parkgasse 5, 1020 Wien\nCountry: AT\nVAT ID: ATU70011090\nRegister: AT:FN|11091b"
+      ],
+      "intake": {},
+      "registry": []
+    },
+    {
+      "id": "holdout-linden-unreadable",
+      "split": "holdout",
+      "language": "en",
+      "layout_family": "holdout-linden-standard",
+      "org": "holdout-linden",
+      "scenario": "unreadable",
+      "gold": {
+        "action": "review"
+      },
+      "pages": [
+        "Seller\nLegal name: [unreadable]\nTrading name: [unsupported]\nCountry: AT"
+      ],
+      "noisy_pages": [
+        "Seller\nLegal name: [unreadable]\nTrading name: [unsupported]\nCountry: AT"
+      ],
+      "intake": {},
+      "registry": []
+    }
+  ]
+}

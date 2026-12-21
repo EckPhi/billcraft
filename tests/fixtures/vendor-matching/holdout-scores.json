@@ -1,0 +1,51 @@
+{
+  "sha256": "9568b02151caa3b4fd41a54b4df29eef2327a883018036838176f7b42ade419a",
+  "legacy": {
+    "cases": 44,
+    "expected_links": 20,
+    "expected_creates": 4,
+    "expected_review": 20,
+    "correct_links": 4,
+    "wrong_links": 16,
+    "wrong_identifier_links": 0,
+    "missed_links": 16,
+    "top3_links": 4,
+    "correct_creates": 0,
+    "duplicate_create_proposals": 0,
+    "unsafe_create_proposals": 0,
+    "abstentions": 24,
+    "correct_abstentions": 12
+  },
+  "document": {
+    "cases": 44,
+    "expected_links": 20,
+    "expected_creates": 4,
+    "expected_review": 20,
+    "correct_links": 20,
+    "wrong_links": 0,
+    "wrong_identifier_links": 0,
+    "missed_links": 0,
+    "top3_links": 20,
+    "correct_creates": 4,
+    "duplicate_create_proposals": 0,
+    "unsafe_create_proposals": 0,
+    "abstentions": 20,
+    "correct_abstentions": 20
+  },
+  "noisy": {
+    "cases": 44,
+    "expected_links": 20,
+    "expected_creates": 4,
+    "expected_review": 20,
+    "correct_links": 20,
+    "wrong_links": 0,
+    "wrong_identifier_links": 0,
+    "missed_links": 0,
+    "top3_links": 20,
+    "correct_creates": 4,
+    "duplicate_create_proposals": 0,
+    "unsafe_create_proposals": 0,
+    "abstentions": 20,
+    "correct_abstentions": 20
+  }
+}
