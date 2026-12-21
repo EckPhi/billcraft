@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from score import normalized
 from vendor_matching import (
     FIELDS,
     comparison_key,
+    identifier_key,
     legacy,
     rank,
     score_proposal,
@@ -32,16 +34,56 @@ def index_cases(cases):
 
 def checked_occurrence(claim, page_count):
     page = claim["page"]
+    raw, quote = normalized(claim["raw"]), normalized(claim["quote"])
     if (
         claim["role"] not in PARTY_ROLES
         or claim["field"] not in FIELDS
         or type(page) is not int
         or not 1 <= page <= page_count
-        or not normalized(claim["raw"])
-        or normalized(claim["raw"]) not in normalized(claim["quote"])
+        or not raw
+        or raw not in quote
     ):
         raise ValueError("Invalid party claim or page anchor")
-    return claim["field"], page, normalized(claim["quote"]), normalized(claim["raw"])
+    return claim["field"], page, quote, raw
+
+
+def located_role(claim, pages, page_count):
+    field, page, quote, raw = checked_occurrence(claim, page_count)
+    text = pages[page - 1] if page <= len(pages) else ""
+    quote_starts = [found.start() for found in re.finditer(re.escape(quote), text)]
+    raw_starts = [found.start() for found in re.finditer(re.escape(raw), quote)]
+    offsets = {start + offset for start in quote_starts for offset in raw_starts}
+    # Widen an ambiguous quote to identify one occurrence. Keep unresolved annotations
+    # in the denominators without matching them across prediction and reference.
+    located = len(offsets) == 1
+    if located:
+        occurrence = (field, page, next(iter(offsets)), raw)
+    else:
+        occurrence = (field, page, quote, raw)
+    return (occurrence, claim["role"]), bool(quote_starts), located
+
+
+def seller_observation(claim):
+    observation = {key: claim[key] for key in ("role", "field", "page", "quote", "raw")}
+    observation["state"] = "present"
+    if claim["role"] != "seller" or claim["field"] != "register_id":
+        return observation
+
+    raw = normalized(claim["raw"])
+    quote = normalized(claim["quote"])
+    # Require the jurisdictional clue in the source excerpt. The invoice language and
+    # seller address cannot establish the issuing register.
+    german = re.fullmatch(r"HRB ([0-9]+)", raw, re.IGNORECASE)
+    austrian = re.fullmatch(r"FN ([0-9]+) ?([a-z])", raw, re.IGNORECASE | re.ASCII)
+    if german and re.search(r"\bAmtsgericht Bremen\b", quote, re.IGNORECASE):
+        value = f"DE:AG-BREMEN:HRB|{german[1]}"
+    elif austrian and re.search(r"\bFirmenbuch(?:nummer)?\b", quote, re.IGNORECASE):
+        value = f"AT:FN|{austrian[1]}{austrian[2]}"
+    elif identifier_key("register_id", raw):
+        value = raw
+    else:
+        return observation | {"state": "unsupported"}
+    return observation | {"match_value": value}
 
 
 def outcomes(fields, reference):
@@ -80,31 +122,44 @@ def compare_case(case, prediction, text, vendors):
         and text["unread_pages"] == 0
         and len(pages) == page_count
     )
-    gold_roles = {
-        (checked_occurrence(claim, page_count), claim["role"])
-        for claim in case["observations"]
-    }
+    pages = [normalized(page) for page in pages]
+    has_usable_text = text["status"] in {"extracted", "partial"} and any(pages)
+    readable = complete and has_usable_text
+    gold_roles = set()
+    located_gold = set()
+    for claim in case["observations"]:
+        key, _, located = located_role(claim, pages, page_count)
+        if key in gold_roles:
+            raise ValueError("Duplicate reference party observation")
+        gold_roles.add(key)
+        if located:
+            located_gold.add(key)
+
     predicted_roles = set()
+    located_predictions = set()
     observations = []
     unsupported = set()
+    ambiguous = set()
     for claim in prediction["observations"]:
-        key = checked_occurrence(claim, page_count)
-        role_key = (key, claim["role"])
-        if role_key in predicted_roles:
+        key, supported, located = located_role(claim, pages, page_count)
+        if key in predicted_roles:
             raise ValueError("Duplicate party observation")
-        predicted_roles.add(role_key)
-        page = claim["page"]
-        if page > len(pages) or normalized(claim["quote"]) not in normalized(pages[page - 1]):
-            unsupported.add(role_key)
+        predicted_roles.add(key)
+        if not supported:
+            unsupported.add(key)
             continue
-        observations.append(claim | {"state": "present"})
+        if not located:
+            ambiguous.add(key)
+            continue
+        located_predictions.add(key)
+        observations.append(seller_observation(claim))
 
     # Multiple role assignments for the same source occurrence need review.
     roles_by_location = defaultdict(set)
-    for anchor, role in predicted_roles:
+    for anchor, role in located_predictions:
         roles_by_location[anchor].add(role)
 
-    fields = seller_fields(observations, absent="missing" if complete else "unreadable")
+    fields = seller_fields(observations, absent="missing" if readable else "unreadable")
     for field, state in prediction.get("field_states", {}).items():
         if field not in FIELDS or state not in {"unreadable", "unsupported"}:
             raise ValueError("Invalid explicit seller field state")
@@ -113,26 +168,27 @@ def compare_case(case, prediction, text, vendors):
         fields[field] = {"state": state}
     proposal = rank(fields, vendors, case["org"])
     if (
-        any(role == "seller" for _, role in unsupported)
+        any(role == "seller" for _, role in unsupported | ambiguous)
         or any("seller" in roles and len(roles) > 1 for roles in roles_by_location.values())
-        or (proposal["action"] == "create" and not complete)
+        or (proposal["action"] == "create" and not readable)
     ):
         proposal = {"action": "review", "ranked": proposal["ranked"]}
+    correct_roles = located_predictions & located_gold
     comparison = {
         "party_expected": len(gold_roles),
         "party_predicted": len(predicted_roles),
-        "party_correct": len((predicted_roles - unsupported) & gold_roles),
+        "party_correct": len(correct_roles),
         "seller_expected": sum(role == "seller" for _, role in gold_roles),
         "seller_predicted": sum(role == "seller" for _, role in predicted_roles),
-        "seller_correct": sum(
-            role == "seller" for _, role in (predicted_roles - unsupported) & gold_roles
-        ),
-        "seller_page_supported": sum(claim["role"] == "seller" for claim in observations),
-        "page_supported": len(observations),
+        "seller_correct": sum(role == "seller" for _, role in correct_roles),
+        "seller_page_supported": sum(role == "seller" for _, role in predicted_roles - unsupported),
+        "page_supported": len(predicted_roles) - len(unsupported),
+        "ambiguous_occurrences": len(ambiguous),
         "page_unsupported": len(unsupported),
         "incomplete_cases": not complete,
-        "readable_expected_links": complete and case["gold"]["action"] == "link",
-        "readable_top3_links": complete and case["gold"]["action"] == "link"
+        "no_usable_text_cases": not has_usable_text,
+        "readable_expected_links": readable and case["gold"]["action"] == "link",
+        "readable_top3_links": readable and case["gold"]["action"] == "link"
         and case["gold"]["id"] in {c["id"] for c in proposal["ranked"][:3]},
     }
     return {
@@ -141,6 +197,19 @@ def compare_case(case, prediction, text, vendors):
         "evidence": comparison,
         "fields": outcomes(fields, case["fields"]),
     }
+
+
+def validate_gold(case, vendors):
+    gold = case["gold"]
+    action = gold.get("action")
+    if action not in ("link", "create", "review"):
+        raise ValueError(f"Unknown gold action: {action!r}")
+    if action == "link":
+        target = gold.get("id")
+        if not isinstance(target, str) or not target or not any(
+            vendor["id"] == target and vendor["org"] == case["org"] for vendor in vendors
+        ):
+            raise ValueError(f"Gold link target {target!r} is missing from the case organization")
 
 
 def evaluate(manifest, predictions, measurements, repeat):
@@ -156,7 +225,9 @@ def evaluate(manifest, predictions, measurements, repeat):
         if case["sha256"] != prediction["sha256"] or case["sha256"] != record["sha256"]:
             raise ValueError(f"PDF checksum differs: {key}")
         try:
-            result = compare_case(case, prediction, record["text"], manifest["catalog"][case["org"]])
+            vendors = manifest["catalog"][case["org"]]
+            validate_gold(case, vendors)
+            result = compare_case(case, prediction, record["text"], vendors)
         except (ValueError, KeyError) as error:
             raise ValueError(f"{key}: {error}") from error
         per_case[key] = result

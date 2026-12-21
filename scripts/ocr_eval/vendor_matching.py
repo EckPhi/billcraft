@@ -60,7 +60,7 @@ def seller_fields(observations, absent="missing"):
     for field in FIELDS:
         seller = [obs for obs in observations if obs["field"] == field and obs["role"] == "seller"]
         values = {
-            comparison_key(field, obs["raw"]) or normalize(obs["raw"])
+            comparison_key(field, observed_value(obs)) or normalize(obs["raw"])
             for obs in seller if obs["state"] == "present"
         }
         if len(values) > 1:
@@ -72,9 +72,13 @@ def seller_fields(observations, absent="missing"):
     return fields
 
 
+def observed_value(observation):
+    return observation.get("match_value", observation["raw"])
+
+
 def field_value(fields, key):
     value = fields[key]
-    return value["raw"] if value["state"] == "present" else ""
+    return observed_value(value) if value["state"] == "present" else ""
 
 
 def identifier_key(field, raw):

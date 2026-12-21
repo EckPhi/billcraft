@@ -104,12 +104,16 @@ Each case has `id`, `org`, `language`, `scenario`, `pdf` (absolute path for the 
 `sha256` (PDF bytes), `page_count`, `intake`, `gold`, `fields`, and `observations`.
 Provide all six seller `fields`, each with a state of `present`, `missing`, `unreadable`,
 `unsupported` or `conflict`, and a `raw` value when present. Gold actions are `link` (with a
-vendor `id`), `create` and `review`.
+vendor `id` in the case organization’s catalog), `create` and `review`.
 
 Both gold and predicted observations have the same shape. Use 1-based PDF page indices
-and use the smallest source excerpt containing the value. Register values use the existing
-ranker's format when the text itself supplies it. Other register formats remain unsupported
-for exact matching until a jurisdiction-specific parser is evaluated.
+and quote enough context to identify a unique occurrence on the page. For a printed company
+register, `raw` contains the printed number and prefix (for example `HRB 00100`) and `quote`
+also includes the issuing court or register (for example `Amtsgericht Bremen, HRB 00100`).
+The scorer derives the exact-match key independently. The supported printed forms are
+Bremen HRB with an explicit court and Austrian FN with an explicit Firmenbuch reference.
+Other printed formats remain unsupported for exact matching and can still be scored for
+party attribution.
 
 ```json
 {"role":"seller","field":"legal_name","raw":"Example GmbH","page":2,"quote":"Seller: Example GmbH"}
@@ -132,16 +136,19 @@ python3 scripts/ocr_eval/vendor_pdf_eval.py /private/path/holdout.json \
 Use `--repeat 1` or `--repeat 2` to select a different measurement with its corresponding
 prediction file. The report includes full, language, scenario, and language-by-scenario
 denominators. Use `--case-details` for local diagnosis. A correct role requires agreement
-on the annotated occurrence (field, page, quote and raw value after whitespace normalization)
-and role. A quote located on the stated OCR page establishes textual traceability. The gold
-role comparison separately checks attribution. Established precision and recall calculations
-use `*_correct / *_predicted` and `*_correct / *_expected`, respectively. Incomplete text
-cannot support a create recommendation or establish a field's absence. Unsupported page
-anchors and conflicting role assignments involving a seller cause review.
+on the role, field, page and location of the normalized raw value. A shorter quote around the
+same value can score when both excerpts locate a unique occurrence. Repeated values need
+enough context to disambiguate them. A quote located on the stated OCR page establishes
+textual traceability, which the report counts independently of attribution and ambiguity.
+Calculate precision with `*_correct / *_predicted` and recall with `*_correct / *_expected`.
+Incomplete or empty text cannot support a create recommendation or establish a field's
+absence. Unsupported or ambiguous anchors
+and conflicting role assignments involving a seller cause review.
 
 Check the provisional gates in the vendor investigation and include raw counts alongside
-percentages. The complete-extraction top-three denominator is tracked separately
-(`readable_expected_links`); complete page coverage still does not guarantee legibility.
+percentages. The report tracks the top-three denominator for complete extractions with
+usable text (`readable_expected_links`). It counts textless runs separately from incomplete page
+coverage and remain in the full-set denominator.
 Literal anchors can miss legitimate reformattings and cannot establish the validity of
 registry claims. Region-only anchoring, live registry calls and hosted OCR invocation are
 outside this runner. The existing replay continues to test the simulated registry outcomes.
