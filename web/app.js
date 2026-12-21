@@ -762,9 +762,49 @@ function docPane(d, extra) {
     amount: h("input", { type: "number", step: "0.01", value: d.amount ?? "" }), currency: inp(d.currency || "", { maxlength: 3, placeholder: "EUR", style: "text-transform:uppercase" }),
     type: sel(d.type || d.doc_type, Object.entries(TYPE_LABELS)), note: h("textarea", { placeholder: "Add a note...", style: "min-height:50px" }, d.note || ""),
   };
+  const invoiceLabels = { vendor: "Vendor", invoice_id: "Invoice ID", date: "Date", amount: "Amount", currency: "Currency" };
+  const vendorLabels = { vendor_address: "Address", vendor_vat_id: "VAT ID", vendor_tax_id: "Tax ID", vendor_email: "Email", vendor_phone: "Phone", vendor_website: "Website" };
+  const labels = { ...invoiceLabels, ...vendorLabels };
+  const savedVendorDetails = d.metadata?.invoice_vendor_details || {};
+  for (const name of Object.keys(vendorLabels)) f[name] = inp(savedVendorDetails[name] || "");
+  const reviewed = new Set(d.metadata?.invoice_ocr_reviewed || []);
+  const edited = new Set();
+  const sources = {};
+  for (const name of Object.keys(labels)) {
+    f[name].addEventListener("input", () => { edited.add(name); });
+    sources[name] = h("div", { class: "muted small" });
+  }
+  const ocrField = ([name, label]) => field(label, h("div", {}, f[name], sources[name]));
+  const vendorDetails = h("details", {}, h("summary", {}, "Vendor details"),
+    h("div", { class: "grid2" }, ...Object.entries(vendorLabels).map(ocrField)));
+  let showedVendorSuggestions = false;
+  const receiveInvoiceSuggestions = (data, org) => {
+    for (const [name, label] of Object.entries(labels)) {
+      const suggestion = data.invoice_suggestions?.[name];
+      const input = f[name];
+      sources[name].replaceChildren();
+      if (!suggestion) continue;
+      if (d.status === "pending" && !input.value && !edited.has(name) && !reviewed.has(name)) input.value = suggestion.value;
+      if (Object.hasOwn(vendorLabels, name) && !showedVendorSuggestions) {
+        vendorDetails.open = true;
+        showedVendorSuggestions = true;
+      }
+      const use = h("button", { class: "btn sm", onclick: () => {
+        input.value = suggestion.value;
+        edited.add(name);
+      } }, `Use OCR value · ${suggestion.value}`);
+      const source = h("button", { class: "btn sm", "aria-label": `Source for ${label}, page ${suggestion.evidence.page}`,
+        onclick: () => paymentSource(d, suggestion.evidence, org, null, "Invoice source") }, `Page ${suggestion.evidence.page}`);
+      sources[name].append(use, source);
+    }
+  };
   const save = async () => {
     try {
-      await api("PATCH", `/api/documents/${d.id}`, { vendor: f.vendor.value, invoice_id: f.invoice_id.value, date: d.provider === "scan" && !f.date.value && !d.date ? undefined : f.date.value, amount: f.amount.value === "" ? null : Number(f.amount.value), currency: f.currency.value.toUpperCase(), type: f.type.value, note: f.note.value });
+      await api("PATCH", `/api/documents/${d.id}`, { invoice_ocr_reviewed: Array.from(edited),
+        invoice_vendor_details: Object.fromEntries(Object.keys(vendorLabels)
+          .filter((name) => edited.has(name) || f[name].value !== (savedVendorDetails[name] || ""))
+          .map((name) => [name, f[name].value])),
+        vendor: f.vendor.value, invoice_id: f.invoice_id.value, date: f.date.value || (edited.has("date") ? null : undefined), amount: f.amount.value === "" ? null : Number(f.amount.value), currency: f.currency.value.toUpperCase(), type: f.type.value, note: f.note.value });
       toast("Saved"); await reload("docs", "vendors"); render();
     } catch (e) { fail(e); }
   };
@@ -780,9 +820,10 @@ function docPane(d, extra) {
     h("div", { class: "meta" },
       h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
       pdfTextLine(d),
-      paymentPanel(d),
+      paymentPanel(d, receiveInvoiceSuggestions),
       h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
-      h("div", { class: "grid2" }, field("Vendor", f.vendor), field("Invoice ID", f.invoice_id), field("Date", f.date), field("Type", f.type), field("Amount", f.amount), field("Currency", f.currency)),
+      h("div", { class: "grid2" }, ...Object.entries(invoiceLabels).map(ocrField), field("Type", f.type)),
+      vendorDetails,
       field("Note", f.note),
       field("Tags", tagEditor(d)),
       exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null,
@@ -853,14 +894,24 @@ function showExportScope(entries) {
 }
 
 // ---------- payment review ----------
-const PAYMENT_FIELDS = { payee: "Payee", iban: "IBAN", amount: "Amount to pay", currency: "Payment currency", reference: "Structured reference", remittance: "Remittance text" };
+const PAYMENT_FIELDS = { payee: "Payee", iban: "IBAN", bic: "BIC / SWIFT", amount: "Amount to pay", currency: "Payment currency", reference: "Structured reference", remittance: "Remittance text" };
 const paymentDrafts = new Map();
-function paymentPanel(d) {
-  const section = h("section", { class: "payment-review", "aria-label": "Payment details review" });
-  section.append(h("h3", {}, "Payment details"), h("p", { class: "muted small" }, "Loading payment evidence…"));
+function paymentPanel(d, receiveInvoiceSuggestions, section) {
+  if (!section) {
+    section = h("section", { class: "payment-review", "aria-label": "Payment details review" });
+    section.append(h("h3", {}, "Payment details"), h("p", { class: "muted small" }, "Loading payment evidence…"));
+  }
   const sourceOrg = currentOrg;
   const key = `${sourceOrg}:${d.id}`;
+  const refreshPanel = () => paymentPanel(d, receiveInvoiceSuggestions, section);
   api("GET", `/api/documents/${d.id}/payment`).then((data) => {
+    if (sourceOrg !== currentOrg) return;
+    if (receiveInvoiceSuggestions) {
+      receiveInvoiceSuggestions(data, sourceOrg);
+      if (d.status === "pending" && (data.invoice_text_pending || ["queued", "processing"].includes(data.status))) {
+        setTimeout(() => { if (section.isConnected && sourceOrg === currentOrg) refreshPanel(); }, 2500);
+      }
+    }
     let draft = paymentDrafts.get(key);
     if (!draft) {
       draft = { revision: data.review.revision, fields: { ...data.review.fields }, changes: {}, adoptions: {}, changedAt: {}, version: 0, busy: false, savedReview: data.review };
@@ -875,21 +926,21 @@ function paymentPanel(d) {
       } else {
         nodes.push(h("p", { class: "notice" }, "Another save changed these payment values. Compare the latest saved values below with your retained draft before saving."),
           h("dl", {}, Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => [h("dt", {}, label), h("dd", {}, data.review.fields[fieldName] ?? "Blank")])),
-          h("button", { class: "btn sm", onclick: () => { draft.revision = data.review.revision; draft.fields = { ...data.review.fields, ...draft.changes }; section.replaceChildren(paymentPanel(d)); } }, "Keep draft against this revision"));
+          h("button", { class: "btn sm", onclick: () => { draft.revision = data.review.revision; draft.fields = { ...data.review.fields, ...draft.changes }; refreshPanel(); } }, "Keep draft against this revision"));
       }
     }
     const classifications = { ordinary_invoice: "Invoice — no printed slip detected", attached_slip: "Invoice with attached payment slip", standalone_slip: "Standalone payment slip", uncertain: "Document type needs review" };
     if (data.analysis) nodes.push(h("p", {}, classifications[data.analysis.classification] || "Document type needs review"));
-    const statuses = { disabled: "Printed OCR is off. You can scan for payment QR codes locally.", unavailable: "Printed OCR credentials are missing. You can scan for payment QR codes locally.", not_analyzed: "This document has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
+    const statuses = { disabled: "Hosted OCR is off. BillCraft can still read printed details and QR codes locally.", unavailable: "Hosted OCR credentials are missing. BillCraft can still read printed details and QR codes locally.", not_analyzed: "This document has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
     if (statuses[data.status]) nodes.push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
     if (data.error) nodes.push(h("p", { class: "notice" }, data.error));
     if (data.source_stale) nodes.push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
     const actions = h("div", { class: "row" });
-    const refresh = h("button", { class: "btn sm", onclick: () => section.replaceChildren(paymentPanel(d)) }, "Refresh evidence");
+    const refresh = h("button", { class: "btn sm", onclick: refreshPanel }, "Refresh evidence");
     actions.append(refresh);
     if (!["queued", "processing"].includes(data.status)) actions.append(h("button", { class: "btn sm", onclick: async (event) => {
       const button = event.currentTarget; button.disabled = true;
-      try { await api("POST", `/api/documents/${d.id}/payment/analyze`, {}); section.replaceChildren(paymentPanel(d)); } catch (error) { fail(error); button.disabled = false; }
+      try { await api("POST", `/api/documents/${d.id}/payment/analyze`, {}); refreshPanel(); } catch (error) { fail(error); button.disabled = false; }
     } }, data.analysis ? "Analyze again" : "Analyze payment details"));
     nodes.push(actions);
     const inputs = {};
@@ -934,8 +985,10 @@ function paymentPanel(d) {
         return h("tr", { class: comparison === "conflict" ? "payment-conflict" : "" }, h("th", { scope: "row" }, label, h("div", { class: "small" }, status)),
           evidenceCell(fieldName, instruction.printed[fieldName], "printed", instruction), evidenceCell(fieldName, instruction.qr[fieldName], "QR", instruction));
       });
-      nodes.push(h("div", { class: "row" }, h("b", {}, `Source page ${instruction.evidence.page}`), h("button", { class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
-        samePage ? h("p", { class: "notice small" }, "Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.") : null,
+      nodes.push(h("div", { class: "row" }, h("b", {}, instruction.invoice_text ? `Printed on invoice · page ${instruction.evidence.page}` : `Source page ${instruction.evidence.page}`), h("button", { class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
+        samePage ? h("p", { class: "notice small" }, instruction.invoice_text
+          ? "Unverified same-page comparison. Check that the QR and printed bank details refer to the same payment."
+          : "Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.") : null,
         h("div", { class: "payment-table-scroll", tabindex: 0, "aria-label": "Printed and QR payment comparison" }, h("table", { class: "payment-table" }, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Field"), h("th", { scope: "col" }, "Printed"), h("th", { scope: "col" }, "Decoded QR"))), h("tbody", {}, rows))));
       for (const warning of instruction.warnings || []) nodes.push(h("p", { class: "notice small" }, warning));
     }
@@ -1003,7 +1056,7 @@ function paymentQrPayload(payloadBase64) {
     h("pre", { class: "payment-qr-base64" }, payloadBase64));
 }
 
-function paymentSource(d, evidence, org = currentOrg, payloadBase64 = null) {
+function paymentSource(d, evidence, org = currentOrg, payloadBase64 = null, title = "Payment source") {
   const region = evidence.region;
   const overlay = region ? h("div", { class: "payment-region", style: `left:${region[0] * 100}%;top:${region[1] * 100}%;width:${(region[2] - region[0]) * 100}%;height:${(region[3] - region[1]) * 100}%` }) : null;
   const image = h("img", { alt: `Original source page ${evidence.page}`, onerror: () => { fallback.textContent = "Page image unavailable. Open the original PDF below."; } });
@@ -1015,7 +1068,7 @@ function paymentSource(d, evidence, org = currentOrg, payloadBase64 = null) {
     image.src = url;
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }).catch(() => { fallback.textContent = "Page image unavailable. Open the original PDF below."; });
-  modal(`Payment source · page ${evidence.page}`, [
+  modal(`${title} · page ${evidence.page}`, [
     payloadBase64 == null ? null : paymentQrPayload(payloadBase64),
     fallback, h("div", { class: "payment-source" }, image, overlay),
     h("a", { href: `/api/documents/${d.id}/pdf#page=${evidence.page}`, target: "_blank", rel: "noopener" }, "Open original PDF")], [], false, null, { nativeDialog: true });

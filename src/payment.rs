@@ -2,6 +2,7 @@
 pub mod azure;
 pub mod docling;
 pub mod google;
+pub mod invoice;
 pub mod layout;
 pub mod provider;
 pub mod qr;
@@ -16,6 +17,7 @@ use std::collections::BTreeMap;
 pub const FIELDS: &[&str] = &[
     "payee",
     "iban",
+    "bic",
     "amount",
     "currency",
     "reference",
@@ -340,6 +342,8 @@ impl Candidate {
 pub struct Instruction {
     pub id: String,
     pub evidence: Evidence,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invoice_text: bool,
     pub printed: BTreeMap<String, Candidate>,
     pub qr: BTreeMap<String, Candidate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -355,6 +359,7 @@ impl Instruction {
                 quote: label,
                 region: None,
             },
+            invoice_text: false,
             printed: BTreeMap::new(),
             qr: BTreeMap::new(),
             qr_code: None,
@@ -387,6 +392,8 @@ pub struct Analysis {
     pub partial: bool,
     pub model: String,
     pub instructions: Vec<Instruction>,
+    #[serde(default)]
+    pub invoice: invoice::Suggestions,
     pub warnings: Vec<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -495,6 +502,14 @@ pub fn normalize(field: &str, raw: &str) -> Option<String> {
                 .collect();
             s.parse::<iban::Iban>().ok().map(|_| s)
         }
+        "bic" => {
+            let bic = raw.trim().to_ascii_uppercase();
+            let bytes = bic.as_bytes();
+            (matches!(bytes.len(), 8 | 11)
+                && bytes[..6].iter().all(u8::is_ascii_uppercase)
+                && bytes[6..].iter().all(u8::is_ascii_alphanumeric))
+            .then_some(bic)
+        }
         "currency" if raw == "€" => Some("EUR".into()),
         "currency" => {
             (raw.len() == 3 && raw.bytes().all(|b| b.is_ascii_uppercase())).then(|| raw.into())
@@ -510,3 +525,6 @@ mod tests;
 
 #[cfg(test)]
 mod provider_tests;
+
+#[cfg(test)]
+mod benchmark;

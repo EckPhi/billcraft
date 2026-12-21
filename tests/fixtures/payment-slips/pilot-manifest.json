@@ -1,0 +1,409 @@
+{
+  "kind": "synthetic",
+  "cases": [
+    {
+      "id": "standalone",
+      "file": "standalone.pdf",
+      "sha256": "e0b1fa91b67bd144241d7144684771ebd666df9153cfe2d66f9c5bf266d56a19",
+      "tags": [
+        "de",
+        "native",
+        "blank_amount"
+      ],
+      "classification": "standalone_slip",
+      "transcript": [
+        "Zahlungsanweisung\nSYNTHETISCH - NICHT BEZAHLEN\nEmpfaenger: Example\nIBAN: AT61 1904 3002 3457 3201\nBetrag:\nWaehrung: EUR\nZahlungsreferenz: TEST-001\nUnterschrift: ______________________"
+      ],
+      "invoice": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": null,
+        "currency": null
+      },
+      "slips": [
+        {
+          "page": 1,
+          "fields": {
+            "payee": "Example",
+            "iban": "AT611904300234573201",
+            "amount": null,
+            "currency": "EUR",
+            "reference": "TEST-001"
+          }
+        }
+      ],
+      "qr": []
+    },
+    {
+      "id": "no-qr",
+      "file": "no-qr.pdf",
+      "sha256": "5eba8776fabd3eb58f733026df4d46d2756d4947d5db55345d3c0344ecd59ee3",
+      "tags": [
+        "de",
+        "native"
+      ],
+      "classification": "standalone_slip",
+      "transcript": [
+        "Zahlungsanweisung\nSYNTHETISCH - NICHT BEZAHLEN\nEmpfaenger: Example\nIBAN: AT61 1904 3002 3457 3201\nBetrag: 12,30\nWaehrung: EUR\nZahlungsreferenz: TEST-001\nUnterschrift: ______________________"
+      ],
+      "invoice": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": null,
+        "currency": null
+      },
+      "slips": [
+        {
+          "page": 1,
+          "fields": {
+            "payee": "Example",
+            "iban": "AT611904300234573201",
+            "amount": "12.30",
+            "currency": "EUR",
+            "reference": "TEST-001"
+          }
+        }
+      ],
+      "qr": []
+    },
+    {
+      "id": "attached",
+      "file": "attached.pdf",
+      "sha256": "2cd43de11142ab1f4ae21f68a2750bc0d2cc1ccb7485b7c69e88a65aaddc90e7",
+      "tags": [
+        "de",
+        "native"
+      ],
+      "classification": "attached_slip",
+      "transcript": [
+        "SYNTHETIC INVOICE - DO NOT PAY\nRechnung Nr. TEST-001\nExample\nRechnungsbetrag EUR 999,00",
+        "Zahlungsanweisung\nSYNTHETISCH - NICHT BEZAHLEN\nEmpfaenger: Example\nIBAN: AT61 1904 3002 3457 3201\nBetrag: 12,30\nWaehrung: EUR\nZahlungsreferenz: TEST-001\nUnterschrift: ______________________"
+      ],
+      "invoice": {
+        "vendor": "Example",
+        "invoice_id": "TEST-001",
+        "date": null,
+        "amount": "999",
+        "currency": "EUR"
+      },
+      "slips": [
+        {
+          "page": 2,
+          "fields": {
+            "payee": "Example",
+            "iban": "AT611904300234573201",
+            "amount": "12.30",
+            "currency": "EUR",
+            "reference": "TEST-001"
+          }
+        }
+      ],
+      "qr": []
+    },
+    {
+      "id": "matched",
+      "file": "matched.pdf",
+      "sha256": "313da843872ffcf302f9ada7bbfaff046f223009fb85443f0e6cd8822efcebae",
+      "tags": [
+        "de",
+        "native",
+        "matching_qr"
+      ],
+      "classification": "attached_slip",
+      "transcript": [
+        "SYNTHETIC INVOICE - DO NOT PAY\nRechnung Nr. TEST-001\nExample\nRechnungsbetrag EUR 999,00",
+        "Zahlungsanweisung\nSYNTHETISCH - NICHT BEZAHLEN\nEmpfaenger: Example\nIBAN: AT61 1904 3002 3457 3201\nBetrag: 12,30\nWaehrung: EUR\nZahlungsreferenz: TEST-001\nUnterschrift: ______________________"
+      ],
+      "invoice": {
+        "vendor": "Example",
+        "invoice_id": "TEST-001",
+        "date": null,
+        "amount": "999",
+        "currency": "EUR"
+      },
+      "slips": [
+        {
+          "page": 2,
+          "fields": {
+            "payee": "Example",
+            "iban": "AT611904300234573201",
+            "amount": "12.30",
+            "currency": "EUR",
+            "reference": "TEST-001"
+          }
+        }
+      ],
+      "qr": [
+        [
+          2,
+          "QkNECjAwMgoxClNDVAoKRXhhbXBsZQpBVDYxMTkwNDMwMDIzNDU3MzIwMQpFVVIxMi4zMAoKClRFU1QtMDAx"
+        ]
+      ]
+    },
+    {
+      "id": "conflict",
+      "file": "conflict.pdf",
+      "sha256": "21deda51146375c927ab8aaf0384751455e4c56bb48a43afafc40765a7c0abd6",
+      "tags": [
+        "de",
+        "native",
+        "conflicting_qr"
+      ],
+      "classification": "attached_slip",
+      "transcript": [
+        "SYNTHETIC INVOICE - DO NOT PAY\nRechnung Nr. TEST-001\nExample\nRechnungsbetrag EUR 999,00",
+        "Zahlungsanweisung\nSYNTHETISCH - NICHT BEZAHLEN\nEmpfaenger: Example\nIBAN: AT61 1904 3002 3457 3201\nBetrag: 12,30\nWaehrung: EUR\nZahlungsreferenz: TEST-001\nUnterschrift: ______________________"
+      ],
+      "invoice": {
+        "vendor": "Example",
+        "invoice_id": "TEST-001",
+        "date": null,
+        "amount": "999",
+        "currency": "EUR"
+      },
+      "slips": [
+        {
+          "page": 2,
+          "fields": {
+            "payee": "Example",
+            "iban": "AT611904300234573201",
+            "amount": "12.30",
+            "currency": "EUR",
+            "reference": "TEST-001"
+          }
+        }
+      ],
+      "qr": [
+        [
+          2,
+          "QkNECjAwMgoxClNDVAoKRXhhbXBsZQpBVDYxMTkwNDMwMDIzNDU3MzIwMQpFVVIxNS4wMAoKClRFU1QtMDAx"
+        ]
+      ]
+    },
+    {
+      "id": "ordinary",
+      "file": "ordinary.pdf",
+      "sha256": "24a0c979485c70e5a1aa09ecd34283eb543b172edaa4835a8afcaeea51c23c81",
+      "tags": [
+        "de",
+        "native"
+      ],
+      "classification": "ordinary_invoice",
+      "transcript": [
+        "SYNTHETIC INVOICE - DO NOT PAY\nRechnung Nr. TEST-001\nExample\nRechnungsbetrag EUR 999,00"
+      ],
+      "invoice": {
+        "vendor": "Example",
+        "invoice_id": "TEST-001",
+        "date": null,
+        "amount": "999",
+        "currency": "EUR"
+      },
+      "slips": [],
+      "qr": []
+    },
+    {
+      "id": "scan",
+      "file": "scan.pdf",
+      "sha256": "f84a489a208487a82b37e6c1177a9f92143e9bbe8a128c0edbb2dc1faa0f0d59",
+      "tags": [
+        "de",
+        "scan"
+      ],
+      "classification": "standalone_slip",
+      "transcript": [
+        "Zahlungsanweisung\nSYNTHETISCH - NICHT BEZAHLEN\nEmpfaenger: Example\nIBAN: AT61 1904 3002 3457 3201\nBetrag: 12,30\nWaehrung: EUR\nZahlungsreferenz: TEST-001\nUnterschrift: ______________________"
+      ],
+      "invoice": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": null,
+        "currency": null
+      },
+      "slips": [
+        {
+          "page": 1,
+          "fields": {
+            "payee": "Example",
+            "iban": "AT611904300234573201",
+            "amount": "12.30",
+            "currency": "EUR",
+            "reference": "TEST-001"
+          }
+        }
+      ],
+      "qr": []
+    },
+    {
+      "id": "rotated",
+      "file": "rotated.pdf",
+      "sha256": "69cd32f8edd0bcdada6554b29ec3c961cd663c0e61880cb3eec47f5db8743e42",
+      "tags": [
+        "de",
+        "scan",
+        "rotated"
+      ],
+      "classification": "standalone_slip",
+      "transcript": [
+        "Zahlungsanweisung\nSYNTHETISCH - NICHT BEZAHLEN\nEmpfaenger: Example\nIBAN: AT61 1904 3002 3457 3201\nBetrag: 12,30\nWaehrung: EUR\nZahlungsreferenz: TEST-001\nUnterschrift: ______________________"
+      ],
+      "invoice": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": null,
+        "currency": null
+      },
+      "slips": [
+        {
+          "page": 1,
+          "fields": {
+            "payee": "Example",
+            "iban": "AT611904300234573201",
+            "amount": "12.30",
+            "currency": "EUR",
+            "reference": "TEST-001"
+          }
+        }
+      ],
+      "qr": []
+    },
+    {
+      "id": "poor-scan",
+      "file": "poor-scan.pdf",
+      "sha256": "ea6636aa4fd0b1b88e62d4fa38675eb5b2ae857848824388fb5f250a2411be9c",
+      "tags": [
+        "de",
+        "scan",
+        "degraded"
+      ],
+      "classification": "standalone_slip",
+      "transcript": [
+        "Zahlungsanweisung\nSYNTHETISCH - NICHT BEZAHLEN\nEmpfaenger: Example\nIBAN: AT61 1904 3002 3457 3201\nBetrag: 12,30\nWaehrung: EUR\nZahlungsreferenz: TEST-001\nUnterschrift: ______________________"
+      ],
+      "invoice": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": null,
+        "currency": null
+      },
+      "slips": [
+        {
+          "page": 1,
+          "fields": {
+            "payee": "Example",
+            "iban": "AT611904300234573201",
+            "amount": "12.30",
+            "currency": "EUR",
+            "reference": "TEST-001"
+          }
+        }
+      ],
+      "qr": []
+    },
+    {
+      "id": "english-scan",
+      "file": "../pdf-text/english-scan.pdf",
+      "sha256": "3fad4b0913c888573916f2c44583aa2763b2935ce30037a95d4261692e1519cc",
+      "tags": [
+        "en",
+        "scan"
+      ],
+      "classification": "ordinary_invoice",
+      "transcript": [
+        "Acme Office Supplies Ltd.\nInvoice number: INV-1001\nInvoice date: November 15, 2026\nItem: Printer paper, 10 boxes\nTotal due: $1,234.56\nThank you for your business!"
+      ],
+      "invoice": {
+        "vendor": "Acme Office Supplies Ltd.",
+        "invoice_id": "INV-1001",
+        "date": "2026-11-15",
+        "amount": "1234.56",
+        "currency": "USD"
+      },
+      "slips": [],
+      "qr": []
+    },
+    {
+      "id": "mixed",
+      "file": "../pdf-text/mixed.pdf",
+      "sha256": "85e716954d5795f265885bace13d77f641f149d279cb96d59422095e6f992e5f",
+      "tags": [
+        "de",
+        "mixed"
+      ],
+      "classification": "ordinary_invoice",
+      "transcript": [
+        "Müller Bürobedarf GmbH\nRechnung Nr. RE-2026-0042\nRechnungsdatum: 15.11.2026\nPosition: Druckerpapier A4, 10 Kartons\nGesamtbetrag: 1.234,56 EUR",
+        "Seite 2\nKostenstelle: Projekt Hermes\nLieferadresse: Hauptstraße 5"
+      ],
+      "invoice": {
+        "vendor": "Müller Bürobedarf GmbH",
+        "invoice_id": "RE-2026-0042",
+        "date": "2026-11-15",
+        "amount": "1234.56",
+        "currency": "EUR"
+      },
+      "slips": [],
+      "qr": []
+    },
+    {
+      "id": "image-qr",
+      "file": "epc-qr.png",
+      "sha256": "5f060f8d83d1a73ed3656e7f0afa4230b876d9afc7bc83d217bd145cb7b4bccf",
+      "tags": [
+        "image",
+        "qr_only"
+      ],
+      "classification": "uncertain",
+      "transcript": [
+        ""
+      ],
+      "invoice": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": null,
+        "currency": null
+      },
+      "slips": [],
+      "qr": [
+        [
+          1,
+          "QkNECjAwMgoxClNDVAoKRXhhbXBsZQpBVDYxMTkwNDMwMDIzNDU3MzIwMQpFVVIxNS4wMAoKClRFU1QtMDAx"
+        ]
+      ]
+    },
+    {
+      "id": "image-rotated-qr",
+      "file": "qr-rotated.png",
+      "sha256": "cd9f902ef2c8cd6a5c04948e3a116c03f39c8e7805f0efcbb37eb71391d60fec",
+      "tags": [
+        "image",
+        "rotated",
+        "qr_only"
+      ],
+      "classification": "uncertain",
+      "transcript": [
+        ""
+      ],
+      "invoice": {
+        "vendor": null,
+        "invoice_id": null,
+        "date": null,
+        "amount": null,
+        "currency": null
+      },
+      "slips": [],
+      "qr": [
+        [
+          1,
+          "QkNECjAwMgoxClNDVAoKRXhhbXBsZQpBVDYxMTkwNDMwMDIzNDU3MzIwMQpFVVIxNS4wMAoKClRFU1QtMDAx"
+        ]
+      ]
+    }
+  ]
+}

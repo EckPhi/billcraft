@@ -86,6 +86,10 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         analysis: None,
         error: None,
     });
+    let local_text = web.app.store.pdf_text(&doc);
+    if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
+        crate::payment::invoice::include_local_payments(&mut job.analysis, text);
+    }
     let review = doc.payment_review.unwrap_or_default();
     let source_stale = review
         .sources
@@ -112,6 +116,28 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
             }
         }
     }
+    let mut invoice_suggestions = job
+        .analysis
+        .as_ref()
+        .map(|analysis| analysis.invoice.clone())
+        .unwrap_or_default();
+    let mut invoice_text_pending = false;
+    if job
+        .analysis
+        .as_ref()
+        .is_none_or(|analysis| analysis.classification != "standalone_slip")
+        && invoice_suggestions.len() < crate::payment::invoice::FIELDS.len()
+    {
+        match local_text {
+            Ok(crate::pdf_text::PdfText::Read(text)) => {
+                for (field, suggestion) in crate::payment::invoice::from_pdf_text(&text) {
+                    invoice_suggestions.entry(field).or_insert(suggestion);
+                }
+            }
+            Ok(crate::pdf_text::PdfText::Pending) => invoice_text_pending = true,
+            Err(_) => {}
+        }
+    }
     let comparisons: BTreeMap<_, _> = job
         .analysis
         .iter()
@@ -127,7 +153,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         })
         .collect();
     Ok(Json(
-        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
+        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
     ))
 }
 pub(super) async fn analyze(
@@ -194,7 +220,15 @@ pub(super) async fn source(
             })
         })
         .unwrap_or(0);
-    if page == 0 || page > pages || page > 20 {
+    let local_pages = match web.app.store.pdf_text(&doc) {
+        Ok(crate::pdf_text::PdfText::Read(text))
+            if text.status == crate::pdf_text::TextStatus::Extracted =>
+        {
+            text.pages
+        }
+        _ => 0,
+    };
+    if page == 0 || page > pages.max(local_pages) || page > 20 {
         return Err(err(StatusCode::NOT_FOUND, "Unknown source page"));
     }
     // Rendering has its own global bound; no unbounded concurrent Poppler subprocesses.

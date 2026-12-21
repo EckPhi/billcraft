@@ -105,7 +105,9 @@ fn layout_models_detect_only_forms_and_keep_blank_amounts_and_references() {
     )
     .unwrap();
     assert_eq!(a.classification, "ordinary_invoice");
-    assert!(a.instructions.is_empty());
+    assert_eq!(a.instructions.len(), 1);
+    assert!(a.instructions[0].invoice_text);
+    assert_eq!(a.instructions[0].printed["iban"].state, "value");
 }
 #[test]
 fn layout_keeps_invalid_values_with_printed_evidence() -> anyhow::Result<()> {

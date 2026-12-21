@@ -52,6 +52,7 @@ pub(crate) fn field(s: &str) -> Option<&'static str> {
         | "payee"
         | "beneficiary" => Some("payee"),
         "iban" | "empfaengeriban" => Some("iban"),
+        "bic" | "swift" | "swiftbic" | "swiftbiccode" => Some("bic"),
         "betrag" | "zahlbetrag" | "zuzahlen" | "amount" | "amounttopay" | "paymentamount" => {
             Some("amount")
         }
@@ -63,7 +64,7 @@ pub(crate) fn field(s: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-fn amount_currency(raw: &str) -> (&str, Option<&str>) {
+pub(super) fn amount_currency(raw: &str) -> (&str, Option<&str>) {
     let raw = raw.trim();
     for code in ["EUR", "€", "USD", "GBP", "CHF"] {
         if let Some(value) = raw.strip_prefix(code) {
@@ -75,7 +76,7 @@ fn amount_currency(raw: &str) -> (&str, Option<&str>) {
     }
     (raw, None)
 }
-fn candidate(
+pub(super) fn candidate(
     field: &str,
     raw: &str,
     quote: &str,
@@ -101,7 +102,7 @@ fn candidate(
     }
     c
 }
-fn insert(instruction: &mut Instruction, name: &str, c: Candidate) {
+pub(super) fn insert(instruction: &mut Instruction, name: &str, c: Candidate) {
     if let Some(prior) = instruction.printed.get_mut(name) {
         if prior.value != c.value || prior.state != c.state {
             prior.state = "unsupported".into();
@@ -122,7 +123,15 @@ pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysi
         "Invalid OCR page coverage"
     );
     let mut numbers = std::collections::BTreeSet::new();
-    let mut result=Analysis{classification:"uncertain".into(),pages:expected,partial:false,model,instructions:vec![],warnings:vec!["Printed fields are interpreted from recognized form labels. Unfamiliar layouts require manual review.".into()]};
+    let mut result = Analysis {
+        classification: "uncertain".into(),
+        pages: expected,
+        partial: false,
+        model,
+        instructions: vec![],
+        invoice: Default::default(),
+        warnings: vec!["Printed fields are interpreted from recognized form labels. Unfamiliar layouts require manual review.".into()],
+    };
     let mut has_invoice = false;
     for page in &pages {
         ensure!(
@@ -245,6 +254,12 @@ pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysi
         "standalone_slip"
     }
     .into();
+    if !result.partial && result.classification != "standalone_slip" {
+        result.invoice = super::invoice::from_layout(&pages);
+        result
+            .instructions
+            .extend(super::invoice::payment_from_layout(&pages));
+    }
     Ok(result)
 }
 /// Normalize provider polygon coordinates; malformed coordinates yield page-only evidence.

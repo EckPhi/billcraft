@@ -1,0 +1,111 @@
+# Mistral OCR 4.1 pilot
+
+**Decision for issue [#6](https://github.com/EckPhi/billcraft/issues/6)** — Defer broader hosted
+rollout pending a paired run on an approved representative corpus and account verification.
+The local synthetic baseline is recorded below. A live single-invoice payment smoke test
+confirmed the existing Mistral EU route after correcting the account spending limit. The
+invoice was classified as ordinary. That run used the earlier payment-only schema, and
+the paired accuracy, latency and billed cost of the new schema are still unmeasured.
+
+## Reproduce the baseline
+
+Install Poppler and Tesseract with German and English data. Run from the repository root.
+Use a fresh output path for each run.
+
+```sh
+pilot_dir=$(mktemp -d)
+BC_OCR_PILOT_MANIFEST=tests/fixtures/payment-slips/pilot-manifest.json \
+BC_OCR_PILOT_OUTPUT="$pilot_dir/results.json" \
+BC_OCR_LANGUAGES=deu+eng \
+cargo test --no-default-features payment::benchmark::run_corpus -- --ignored --nocapture
+python3 scripts/score_ocr_pilot.py "$pilot_dir/results.json" > "$pilot_dir/scores.json"
+```
+
+The manifest pins 13 synthetic inputs by SHA-256. It includes a German native invoice and
+slips, an English scan, mixed native and raster pages, rotated and degraded scans, PNG image
+intake, standalone and attached slips, a blank amount, and matching and conflicting payment
+codes. The two QR-only images have no reference prose. The new matching-slip PDF uses a
+fictional payment payload and can be regenerated with the fixture generator.
+
+The runner exercises the existing local all-page OCR extractor and the separate Inbox
+metadata parser. It also runs the shared conservative text-to-fields rules over local
+OCR as a diagnostic comparator. It reads Mistral Markdown and annotations from a single
+pinned synchronous EU request per input when live mode is enabled. Both arms use the app's
+PDF conversion for image input. QR decoding runs independently on rendered pages and is
+scored by original bytes and page. Pairing is for review and has no effect on QR recovery
+or printed-slip classification.
+
+The report includes page-aligned CER and WER, field outcomes, printed-slip detection,
+page and region evidence, classification, latency, failures, and estimated API cost
+alongside returned usage. Field accuracy compares explicitly normalized values and
+distinguishes known blank slip amounts from missing evidence. The slip metric matches on
+page and occurrence, so annotate the expected order when including multiple slips on one
+page. Inspect page evidence on a sample of correct and failed predictions against the
+original document. The results omit raw OCR text, bank values, and QR bytes.
+
+## Recorded local result
+
+One pass on macOS with Poppler 26.11.0 and Tesseract 5.5.5, using `deu+eng`.
+
+| Metric | Local synthetic result |
+| --- | ---: |
+| Document classifications correct | 12 / 13 |
+| Page character / word error rates | 10.22% / 9.70% |
+| Correct populated invoice fields | 7 / 26 |
+| Correct populated slip fields | 33 / 39 |
+| Blank printed amount preserved | 1 / 1 |
+| Printed-slip precision / recall | 7 / 7 (100%) / 7 / 8 (87.5%) |
+| Page evidence coverage, invoice / slip fields including known blank | 26.9% / 85.0% |
+| Region evidence coverage | 0% |
+| Local OCR latency p50 / p95 | 786 / 1,146 ms |
+| Independent QR exact-byte recovery | 4 / 4 |
+
+The rotated raster slip was classified as uncertain. Its text had 87.3% character error
+and 100% word error. The English scan had 0% measured text error, while the unlabeled vendor
+name still escaped the label rules. The two attached QR cases reported one printed/QR amount
+agreement and one conflict. Local results incur zero provider API charges. The table excludes
+image conversion and QR timing from local OCR latency, and does not estimate local CPU cost.
+These numbers describe a convenience sample and a single run.
+
+## Run the paired EU pilot
+
+For synthetic uploads, add `BC_OCR_PILOT_LIVE=synthetic` and
+`BC_OCR_PILOT_PAGE_BUDGET=17` to the command above and provide
+`BC_MISTRAL_PILOT_KEY` through the process environment. The runner never reads a production
+key as a fallback. It rejects a corpus above the specified total page budget before making
+requests. For representative invoices, keep an approved manifest and its PDFs outside Git,
+mark its `kind` as `approved`, and set the live mode to `approved`. The invoice selected for
+the smoke test is outside the checked-in corpus.
+
+Freeze transcripts, normalized fields and expected payment sources before the held-out run.
+Include approved anonymized German and English examples across render types and vendors.
+Where authorized to use real documents instead, keep originals and raw responses in the
+approved local test environment. Keep private manifest case IDs anonymous. Use USD
+$0.005 per submitted page as the annotated list-price estimate. Check returned usage and
+reconcile charges in the provider account, including failures and retries. The plain-OCR
+list price is $0.004 per page. [Mistral OCR 4.1 pricing](https://docs.mistral.ai/models/ocr-4-1)
+
+## Account and review gates
+
+- The runner sends inline PDFs to `https://api.eu.mistral.ai/v1/ocr` with
+  `mistral-ocr-4-1` and disables redirects. Confirm the EU route, organization,
+  retention terms and relevant subprocessors for the planned deployment.
+  [Regional inference](https://docs.mistral.ai/inference/regional-inference) ·
+  [Data Processing Addendum](https://legal.mistral.ai/terms/data-processing-addendum/)
+- The stateless OCR endpoint is ZDR-eligible for supported pay-as-you-go accounts.
+  Confirm activation for the intended organization. The general API policy describes a
+  rolling 30-day abuse-monitoring retention period subject to exceptions. The pilot uses
+  inline data and avoids Files API storage and stateful batch uploads.
+  [ZDR coverage](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention) ·
+  [Privacy policy](https://legal.mistral.ai/terms/privacy-policy/)
+- Verify the separate API training control, the BillCraft organization-to-Mistral workspace
+  mapping and a dedicated environment-variable credential for each organization being
+  evaluated. Review organization, workspace, and key spending limits before the run.
+  [Training controls](https://help.mistral.ai/en/articles/455207-can-i-opt-out-of-my-input-or-output-data-being-used-for-training) ·
+  [Workspace API keys](https://docs.mistral.ai/admin/identity-access/api-keys)
+- Review the visible source page for each suggestion. Use region highlighting when a unique
+  supported location is available. Preserve manual choices, inspect ambiguous accounts and
+  printed/QR conflicts, and require explicit review before using payment values. When hosted
+  OCR is unavailable, local Poppler/Tesseract, exact QR decoding and manual review remain
+  available. Agree on minimum quality improvement, cost and latency thresholds before the
+  hosted holdout and reassess the rollout decision after scoring it.

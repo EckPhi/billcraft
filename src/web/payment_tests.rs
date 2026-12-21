@@ -510,6 +510,7 @@ async fn cached_invalid_suggestions_and_legacy_review_survive_upgrade() -> anyho
         &hash,
         &fingerprint,
         &Analysis {
+            invoice: Default::default(),
             classification: "standalone_slip".into(),
             pages: 1,
             partial: false,

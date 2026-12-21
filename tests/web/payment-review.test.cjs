@@ -209,3 +209,19 @@ test('invalid printed suggestions show the raw evidence without offering adoptio
   assert.ok(!app.nodes.some(n => n['aria-label'] === 'Use printed Amount to pay'));
   assert.ok(app.nodes.some(n => n['aria-label'] === 'Use QR Amount to pay'));
 });
+
+test('shows printed bank details for an ordinary invoice without labeling them as a slip', async () => {
+  const response = data();
+  response.analysis.classification = 'ordinary_invoice';
+  response.analysis.instructions = [{
+    id: 'bank', invoice_text: true, evidence: { page: 1 },
+    printed: { bic: candidate('BKAUATWW') }, qr: {},
+  }];
+  const app = harness(response);
+  app.context.paymentPanel({ id: 'doc' });
+  await new Promise(setImmediate);
+  assert.ok(app.nodes.some((node) => node.children.includes('Invoice — no printed slip detected')));
+  assert.ok(app.nodes.some((node) => node.children.includes('Printed on invoice · page 1')));
+  assert.ok(app.nodes.some((node) => node['aria-label'] === 'Use printed BIC / SWIFT'));
+  assert.deepEqual(app.calls.map((call) => call.method), ['GET']);
+});

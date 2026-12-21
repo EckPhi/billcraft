@@ -105,9 +105,15 @@ impl Store {
             let adoptions = adoptions
                 .as_object()
                 .ok_or_else(|| anyhow::anyhow!("Invalid source selection"))?;
-            let analysis = self
+            let mut analysis = self
                 .payment_job(org, &context.0, &context.1)?
-                .and_then(|job| job.analysis)
+                .and_then(|job| job.analysis);
+            if let crate::pdf_text::PdfText::Read(text) =
+                crate::database::pdf_text(&self.db.lock().unwrap(), org, &context.0)?
+            {
+                invoice::include_local_payments(&mut analysis, &text);
+            }
+            let analysis = analysis
                 .ok_or_else(|| anyhow::anyhow!("Source instruction is no longer available"))?;
             for (field, id) in adoptions {
                 ensure!(
