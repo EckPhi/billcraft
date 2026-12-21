@@ -97,9 +97,10 @@ The optional detailed schema adds due date, payment terms, PO number, project, r
 details, item rows, a multi-rate tax breakdown, currency, totals, and multiple printed
 payment accounts. It uses nullable evidence-bearing values and normalizes printed numbers
 as decimal strings. Ambiguous number formatting and unsupported or cross-row quotes are
-excluded from scoring as predictions. The detailed annotation request is experimental and
-stays in the benchmark. The production invoice form uses the OCR page text and layout for its
-detailed suggestions.
+excluded from scoring as predictions. Production Mistral OCR uses the detailed invoice
+annotation schema by default, alongside the payment-slip and transfer annotations. You can
+select a subset of invoice fields in the organization’s recognition settings. The benchmark
+still compares its pinned standard and detailed requests on the same corpus.
 
 Use the same frozen manifest for both arms. The detailed corpus includes a sample with two
 tax rates and two accounts, an English scan, and a German mixed-page invoice. The local

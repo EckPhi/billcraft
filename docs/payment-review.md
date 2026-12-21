@@ -59,6 +59,20 @@ Machine analysis is a rebuildable cache and is not included in portable backups;
 you can explicitly analyze the original PDF again. Your saved values remain available even if
 new analysis or provider configuration no longer matches their source evidence.
 
+## Customize the Mistral invoice template
+
+Select Mistral in the organization’s **Payment slip recognition** settings, then open
+**Invoice template**. The factory template includes the full set of supported fields.
+Remove fields you do not need, restore individual fields with the dropdown and **Add field**,
+or use the arrows to change their order. The editable invoice uses the same selection in the
+Inbox and Invoices. Previously saved data remains available if you add a hidden field back.
+
+**Reset to factory defaults** restores the full advanced template. Use **Save recognition
+settings** to apply a reset or any other edits. The new field selection applies to subsequent
+Mistral requests. To refresh suggestions for an existing invoice, use its **Analyze** button.
+Printed transfer and QR review remain available with their own fields. Other OCR providers
+use the standard BillCraft review layout.
+
 ## Limits
 
 Printed suggestions use the OCR provider selected for the organization. Mistral OCR 4.1

@@ -4,6 +4,7 @@ pub mod docling;
 pub mod google;
 pub mod invoice;
 pub mod layout;
+pub(crate) mod mistral_template;
 pub mod provider;
 pub mod qr;
 pub mod storage;
@@ -54,6 +55,8 @@ pub struct Settings {
     pub docling_version: String,
     pub docling_preset: String,
     pub monthly_page_limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mistral_template: Option<Vec<String>>,
 }
 impl Settings {
     pub fn endpoint(&self) -> &'static str {
@@ -151,6 +154,9 @@ impl Settings {
         Ok(())
     }
     pub fn retain_active(&mut self) -> anyhow::Result<()> {
+        if let Some(fields) = &self.mistral_template {
+            mistral_template::validate(fields)?;
+        }
         if self.provider != Provider::Docling {
             self.docling_endpoint.clear();
             self.docling_version.clear();
@@ -241,8 +247,17 @@ impl Settings {
             .filter(|s| !s.trim().is_empty() && s.len() <= 1 << 20)
     }
     pub fn fingerprint(&self) -> String {
-        // Preserve existing Mistral cache identity after adding providers.
-        if self.provider == Provider::Mistral {
+        let mistral_fields = self
+            .mistral_template
+            .as_deref()
+            .filter(|_| self.provider == Provider::Mistral)
+            .map(|fields| mistral_template::extraction_fields(Some(fields)));
+        if self.provider == Provider::Mistral
+            && mistral_fields
+                .as_ref()
+                .is_none_or(|fields| *fields == mistral_template::extraction_fields(None))
+        {
+            // Existing default analyses and saved payment sources remain accessible.
             return format!("{VERSION}:{MODEL}:{}:{}", self.region, self.key_env);
         }
         use sha2::{Digest, Sha256};
@@ -269,7 +284,9 @@ impl Settings {
                 self.google_processor,
                 self.google_version
             ]),
-            Provider::Mistral => unreachable!(),
+            Provider::Mistral => {
+                serde_json::json!([self.region, self.key_env, "detailed-v1", mistral_fields])
+            }
         };
         let data = serde_json::to_vec(&identity).expect("serializable settings");
         format!(

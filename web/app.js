@@ -774,14 +774,35 @@ function docPane(d, extra, review) {
     f[name].addEventListener("input", () => { edited.add(name); });
     sources[name] = h("div", { class: "muted small" });
   }
-  const ocrField = ([name, label]) => field(label, h("div", {}, f[name], sources[name]));
-  const vendorDetails = h("details", {}, h("summary", {}, "Vendor details"),
-    h("div", { class: "grid2" }, ...Object.entries(vendorLabels).map(ocrField)));
+  const paths = {
+    vendor: "issuer.name", invoice_id: "invoice_details.invoice_number", date: "invoice_details.issue_date",
+    amount: "totals.total", currency: "totals.currency", vendor_address: "issuer.address",
+    vendor_vat_id: "issuer.vat_number", vendor_tax_id: "issuer.tax_number", vendor_email: "issuer.email",
+    vendor_phone: "issuer.phone", vendor_website: "issuer.website",
+  };
+  const controls = Object.fromEntries(Object.entries(labels).map(([name, label]) =>
+    [paths[name], field(label, h("div", {}, f[name], sources[name]))]));
+  const typeField = field("Type", f.type);
+  const basic = Object.keys(invoiceLabels).map((name) => paths[name]);
+  const issuer = Object.keys(vendorLabels).map((name) => paths[name]);
+  const basicGrid = h("div", { class: "grid2" }, ...basic.map((key) => controls[key]), typeField);
+  const vendorGrid = h("div", { class: "grid2" }, ...issuer.map((key) => controls[key]));
+  const vendorDetails = h("details", {}, h("summary", {}, "Vendor details"), vendorGrid);
+  let currentLayout;
   const detailEditor = invoiceDetailEditor(d);
   let showedVendorSuggestions = false;
   let savedAmount = String(d.amount ?? "");
   let saving = false;
   const receiveInvoiceSuggestions = (data, org) => {
+    const layout = data.mistral_template ?? null;
+    const layoutKey = JSON.stringify(layout);
+    if (currentLayout !== layoutKey) {
+      currentLayout = layoutKey;
+      const ordering = (keys) => (layout || keys).filter((key) => keys.includes(key)).map((key) => controls[key]);
+      basicGrid.replaceChildren(...ordering(basic), typeField);
+      vendorGrid.replaceChildren(...ordering(issuer));
+      vendorDetails.hidden = layout !== null && !issuer.some((key) => layout.includes(key));
+    }
     const savedDetails = data.invoice_details?.fields || {};
     const detailed = data.invoice_detail_suggestions?.details?.fields || {};
     if (Object.hasOwn(savedDetails, "total") && !edited.has("amount")) {
@@ -790,6 +811,7 @@ function docPane(d, extra, review) {
     }
     detailEditor.receive(data, org);
     for (const [name, label] of Object.entries(labels)) {
+      if (layout && !layout.includes(paths[name])) continue;
       let suggestion = data.invoice_suggestions?.[name];
       if (name === "amount") {
         suggestion = detailed.total ?? (detailed.outstanding_balance ? null : suggestion);
@@ -862,7 +884,7 @@ function docPane(d, extra, review) {
       paymentPanel(d, receiveInvoiceSuggestions),
       detailEditor.accounts,
       h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
-      h("div", { class: "grid2" }, ...Object.entries(invoiceLabels).map(ocrField), field("Type", f.type)),
+      basicGrid,
       vendorDetails,
       detailEditor.form,
       field("Note", f.note),
@@ -876,8 +898,17 @@ function docPane(d, extra, review) {
 }
 
 function invoiceDetailEditor(d) {
+  const scalarPaths = {
+    due_date: "invoice_details.due_date", payment_terms: "invoice_details.payment_terms",
+    po_number: "invoice_details.po_number", project: "invoice_details.project",
+    recipient_name: "recipient.name", attention: "recipient.attention", billing_address: "recipient.address",
+    subtotal: "totals.subtotal", outstanding_balance: "totals.total_due",
+  };
+  let layout = null;
+  let layoutKey;
   const scalarInputs = {};
   const scalarSources = {};
+  const scalarControls = {};
   const changedFields = new Set();
   const savedFields = {};
   let sourceOrg;
@@ -899,10 +930,14 @@ function invoiceDetailEditor(d) {
     const source = h("div", { class: "invoice-source" });
     scalarInputs[name] = input;
     scalarSources[name] = { label, source };
-    return field(label, h("div", {}, input, source));
+    scalarControls[scalarPaths[name]] = field(label, h("div", {}, input, source));
+    return scalarControls[scalarPaths[name]];
   };
   const group = (name, title, rowLabel, columns) => {
+    const groupPath = name === "accounts" ? "payment_details" : name;
     const rows = new Map();
+    const visible = () => layout === null ? columns : layout.map((path) =>
+      columns.find(([key]) => path === `${groupPath}.${key}`)).filter(Boolean);
     const rowList = h("div", { class: "invoice-detail-rows" });
     const suggestions = h("div", { class: "invoice-detail-suggestions" });
     let count = 0;
@@ -915,9 +950,7 @@ function invoiceDetailEditor(d) {
       const key = ++count;
       const inputs = {};
       const evidenceSlots = {};
-      const card = h("fieldset", { class: "invoice-detail-row" },
-        h("legend", {}, `${rowLabel} ${key}`),
-        h("div", { class: "grid2" }, ...columns.map(([fieldName, label, kind]) => {
+      const controls = Object.fromEntries(columns.map(([fieldName, label, kind]) => {
           const evidence = h("div", { class: "invoice-source" }, pageLink(origin[fieldName], label));
           const input = makeInput(`${label} ${key}`, kind, values[fieldName] ?? "", () => {
             changed = true;
@@ -925,14 +958,16 @@ function invoiceDetailEditor(d) {
           });
           inputs[fieldName] = input;
           evidenceSlots[fieldName] = evidence;
-          return field(label, h("div", {}, input, evidence));
-        })),
+          return [fieldName, field(label, h("div", {}, input, evidence))];
+      }));
+      const grid = h("div", { class: "grid2" }, ...visible().map(([fieldName]) => controls[fieldName]));
+      const card = h("fieldset", { class: "invoice-detail-row" }, h("legend", {}, `${rowLabel} ${key}`), grid,
         h("button", { type: "button", class: "btn sm", "aria-label": `Remove ${rowLabel} ${key}`, onclick: () => {
           card.remove?.();
           rows.delete(key);
           changed = true;
         } }, "Remove"));
-      rows.set(key, { inputs, evidenceSlots, fromOcr: Object.keys(origin).length > 0 });
+      rows.set(key, { inputs, evidenceSlots, controls, grid, fromOcr: Object.keys(origin).length > 0 });
       rowList.append(card);
     };
     const addCandidate = (row) => add(Object.fromEntries(
@@ -943,8 +978,18 @@ function invoiceDetailEditor(d) {
     } }, `Add ${rowLabel.toLowerCase()}`);
     const section = h("section", { class: "invoice-detail-group" }, h("h4", {}, title), rowList, suggestions, addButton);
     return {
-      name, section,
+      name, section, path: groupPath,
+      refreshLayout() {
+        const columns = visible();
+        section.hidden = columns.length === 0;
+        for (const { grid, controls } of rows.values()) {
+          grid.replaceChildren(...columns.map(([key]) => controls[key]));
+        }
+      },
       receive(stored, candidates = []) {
+        const columns = visible();
+        candidates = candidates.map((row) => Object.fromEntries(columns
+          .filter(([key]) => row[key]).map(([key]) => [key, row[key]]))).filter((row) => Object.keys(row).length);
         if (!loaded) {
           loaded = true;
           addButton.disabled = false;
@@ -1008,28 +1053,48 @@ function invoiceDetailEditor(d) {
     ["bic", "BIC"], ["reference", "Payment reference"], ["remittance", "Remittance"],
   ]);
   const groups = [items, tax, accounts];
-  const form = h("div", { class: "invoice-detail-form" },
-    h("section", {}, h("h4", {}, "Invoice details"), h("div", { class: "grid2" },
+  const scalarGroups = [
+    ["invoice_details", "Invoice details", [
       scalar("due_date", "Due date", "date"), scalar("payment_terms", "Payment terms"),
-      scalar("po_number", "Purchase order number"), scalar("project", "Project"))),
-    h("section", {}, h("h4", {}, "Bill to"), h("div", { class: "grid2" },
+      scalar("po_number", "Purchase order number"), scalar("project", "Project")]],
+    ["recipient", "Bill to", [
       scalar("recipient_name", "Recipient name"), scalar("attention", "Attention"),
-      scalar("billing_address", "Billing address", "multiline"))),
-    items.section,
-    h("section", {}, h("h4", {}, "Totals"), h("div", { class: "grid2" },
-      scalar("subtotal", "Subtotal", "decimal"), scalar("outstanding_balance", "Outstanding balance", "decimal"))),
-    tax.section);
+      scalar("billing_address", "Billing address", "multiline")]],
+    ["totals", "Totals", [scalar("subtotal", "Subtotal", "decimal"),
+      scalar("outstanding_balance", "Outstanding balance", "decimal")]],
+  ].map(([path, title, controls]) => {
+    const grid = h("div", { class: "grid2" }, ...controls);
+    return { path, grid, section: h("section", {}, h("h4", {}, title), grid) };
+  });
+  const panels = [scalarGroups[0], scalarGroups[1], items, scalarGroups[2], tax];
+  const form = h("div", { class: "invoice-detail-form" }, ...panels.map(({ section }) => section));
+  const refreshLayout = () => {
+    for (const { path, grid, section } of scalarGroups) {
+      const keys = (layout || Object.keys(scalarControls)).filter((key) => key.startsWith(`${path}.`) && scalarControls[key]);
+      section.hidden = !keys.length;
+      grid.replaceChildren(...keys.map((key) => scalarControls[key]));
+    }
+    for (const group of groups) group.refreshLayout();
+    const order = layout ? [...new Set(layout.map((key) => key.split(".")[0]))] : panels.map(({ path }) => path);
+    form.replaceChildren(...order.map((path) => panels.find((panel) => panel.path === path)?.section).filter(Boolean));
+  };
   const fields = () => Object.entries(scalarInputs).filter(([name, input]) =>
     changedFields.has(name) || input.value !== (savedFields[name] ?? ""));
   return {
     form, accounts: accounts.section,
     receive(data, org) {
       sourceOrg = org;
+      layout = data.mistral_template ?? null;
+      const key = JSON.stringify(layout);
+      if (layoutKey !== key) {
+        layoutKey = key;
+        refreshLayout();
+      }
       const saved = data.invoice_details || {};
       const candidates = data.invoice_detail_suggestions?.details || {};
       for (const [name, input] of Object.entries(scalarInputs)) {
         const { label, source } = scalarSources[name];
-        const candidate = candidates.fields?.[name];
+        const candidate = layout && !layout.includes(scalarPaths[name]) ? null : candidates.fields?.[name];
         if (!changedFields.has(name)) {
           if (Object.hasOwn(saved.fields || {}, name)) {
             savedFields[name] = saved.fields[name];
@@ -2029,7 +2094,10 @@ function paymentOcrSettings() {
   api("GET", "/api/payment-ocr").then((settings) => {
     if (!settings) return;
     let active = settings.provider || "mistral";
-    const drafts = { [active]: { ...settings, provider: active } };
+    const drafts = {
+      mistral: { provider: "mistral", mistral_template: settings.mistral_template },
+      [active]: { ...settings, provider: active },
+    };
     const enabled = h("input", { type: "checkbox", role: "switch", checked: settings.enabled, "aria-label": "Enable payment OCR" });
     const provider = sel(active, [["mistral", "Mistral OCR 4.1"], ["azure", "Microsoft Azure Document Intelligence"], ["google", "Google Document AI OCR"], ["docling", "Docling (self-hosted)"]], { "aria-label": "OCR provider", onchange: () => { capture(); active = provider.value; showFields(); status.textContent = "Credential availability will be checked when settings are saved."; } });
     const limit = inp(settings.monthly_page_limit ?? "", { type: "number", min: 0, max: 4294967295, step: 1, "aria-label": "Monthly OCR page limit", placeholder: "Unlimited" });
@@ -2072,6 +2140,9 @@ function paymentOcrSettings() {
           help.textContent = "Enterprise Document OCR currently lists its first 1,000 pages free. A Google Cloud project, billing, enabled Document AI API, OCR processor and authorized service account are required. Other processor types have different prices. Synchronous requests are limited here to 15 pages; check Google's current allowance and quotas.";
         } else help.textContent = "Uses Mistral OCR 4.1 with structured annotations. Requests use your Mistral account's billing, region and retention settings.";
       }
+      if (draft.provider === "mistral" && settings.mistral_template_fields) {
+        rows.push(mistralTemplateEditor(draft, settings.mistral_template_fields));
+      }
       fields.replaceChildren(...rows);
     }
     showFields();
@@ -2086,6 +2157,9 @@ function paymentOcrSettings() {
         else if (active !== "docling") payload.region = draft.region || "eu";
         if (active === "docling") Object.assign(payload, { docling_endpoint: draft.docling_endpoint || "", docling_version: draft.docling_version || "", docling_preset: draft.docling_preset || "" });
         if (active === "google") Object.assign(payload, { google_project: draft.google_project || "", google_processor: draft.google_processor || "", google_version: draft.google_version || "" });
+        if (active === "mistral" && Object.hasOwn(draft, "mistral_template")) {
+          payload.mistral_template = draft.mistral_template;
+        }
         const saved = await api("PUT", "/api/payment-ocr", payload);
         showUsage(saved);
         status.textContent = saved.key_configured ? "Saved. Credential reference is available; new PDFs will use this provider." : "Saved. Configure this provider's credentials on the server before processing. Existing user values are preserved.";
@@ -2095,6 +2169,48 @@ function paymentOcrSettings() {
       h("div", { class: "rows" }, rowItem("Enable for this organization", "Original PDFs remain here. Every suggestion requires review.", enabled), rowItem("OCR provider", null, provider), rowItem("Monthly OCR page limit", "Across all providers for this organization. Blank is unlimited; 0 stops new submissions. Retries count again; uncertain outcomes keep their reservation. Other apps using your provider account are excluded.", limit)), usage, fields, help, status, save);
   }).catch((error) => { section.append(h("p", { class: "notice" }, error.message)); });
   return section;
+}
+
+function mistralTemplateEditor(draft, catalog) {
+  const editor = h("details", {},
+    h("summary", {}, "Invoice template"),
+    h("p", { class: "muted small" }, "Choose which invoice fields Mistral extracts. Move fields to change their order within each section. The first field of a detail section also sets that section’s order. Payment slip and QR review have their own fields. Save recognition settings to apply changes."));
+  const body = h("div", { class: "invoice-template-editor" });
+  editor.append(body);
+  const factory = catalog.map(([path]) => path);
+  const labels = new Map(catalog);
+  const title = (path) => {
+    const names = { invoice_details: "Invoice details", issuer: "Vendor details", recipient: "Bill to",
+      totals: "Totals", items: "Line items", tax_breakdown: "Tax breakdown", payment_details: "Printed accounts",
+      iban: "IBAN", bic: "BIC", po_number: "Purchase order number", vat_number: "VAT number", total_due: "Outstanding balance" };
+    return names[path] || path.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
+  };
+  const describe = (path) => path.split(".").map(title).join(" · ");
+  const refresh = () => {
+    const selected = draft.mistral_template ?? factory;
+    const missing = factory.filter((key) => !selected.includes(key));
+    const add = sel("", [["", "Choose a field"], ...missing.map((path) => [path, describe(path)])], { "aria-label": "Add invoice template field" });
+    const set = (next) => { draft.mistral_template = next; refresh(); };
+    body.replaceChildren(
+      h("div", { class: "row" }, add, h("button", { type: "button", class: "btn sm", disabled: !missing.length,
+        onclick: () => { if (missing.includes(add.value)) set([...selected, add.value]); } }, "Add field"),
+        h("button", { type: "button", class: "btn sm", onclick: () => set(null) }, "Reset to factory defaults")),
+      h("ol", {}, ...selected.map((path, index) => {
+        const label = describe(path);
+        const move = (offset) => {
+          const next = [...selected];
+          [next[index], next[index + offset]] = [next[index + offset], next[index]];
+          set(next);
+        };
+        return h("li", { title: labels.get(path) },
+          h("span", { class: "invoice-template-field" }, label),
+          h("button", { type: "button", class: "btn sm", "aria-label": `Move ${label} up`, disabled: index === 0, onclick: () => move(-1) }, "↑"),
+          h("button", { type: "button", class: "btn sm", "aria-label": `Move ${label} down`, disabled: index === selected.length - 1, onclick: () => move(1) }, "↓"),
+          h("button", { type: "button", class: "btn sm", "aria-label": `Remove ${label}`, onclick: () => set(selected.filter((id) => id !== path)) }, "Remove"));
+      })));
+  };
+  refresh();
+  return editor;
 }
 
 function apiCredentialsSettings() {

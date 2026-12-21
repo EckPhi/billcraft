@@ -13,7 +13,7 @@ function harness() {
       tag, attrs, children, value: attrs.value ?? '',
       addEventListener(event, listener) { this[event] = listener; },
       append(...items) { this.children.push(...items); },
-      replaceChildren() { this.children = []; },
+      replaceChildren(...children) { this.children = children; },
     };
     if (tag === 'input') inputs.push(node);
     nodes.push(node);
@@ -108,4 +108,34 @@ test('detailed review saves exact amounts, a clear, and intentionally removed OC
   ctx.docPane(invoice, undefined, {});
   receive({ ...result, invoice_details: details });
   assert.equal(input('Due date').value, '');
+});
+
+test('a Mistral template hides excluded controls and retains saved values in edited rows', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const document = { id: 'mistral', status: 'pending', metadata: {} };
+  const pane = ctx.docPane(document, undefined, {});
+  const candidate = (value) => ({ value, evidence: { page: 1 } });
+  receive({
+    mistral_template: ['items.quantity', 'invoice_details.po_number'],
+    invoice_details: { fields: { due_date: '2027-01-03' }, items: [{ description: 'Paper', quantity: '2' }] },
+    invoice_detail_suggestions: { details: { fields: { due_date: candidate('2027-01-05'), po_number: candidate('001') } } },
+  });
+  const visible = (el, label) => {
+    if (!el || el.hidden) return false;
+    if (el.attrs?.['aria-label'] === label) return true;
+    return el.children?.flat(Infinity).some((child) => typeof child === 'object' && visible(child, label)) || false;
+  };
+  assert.equal(visible(pane, 'Due date'), false);
+  assert.equal(visible(pane, 'Description 1'), false);
+  assert.equal(visible(pane, 'Quantity 1'), true);
+  assert.equal(visible(pane, 'Purchase order number'), true);
+  const quantity = nodes.find(n => n.attrs['aria-label'] === 'Quantity 1' && n.tag === 'input');
+  quantity.value = '3';
+  quantity.attrs.oninput();
+  await nodes.find(n => n.children.includes('Save')).attrs.onclick();
+  const details = requests.at(-1).body.invoice_details;
+  assert.equal(details.items[0].description, 'Paper');
+  assert.equal(details.items[0].quantity, '3');
+  assert.equal(details.fields.po_number, '001');
+  assert.equal(details.fields.due_date, undefined);
 });

@@ -1086,3 +1086,68 @@ async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -
     assert!(response["invoice_suggestions"].get("amount").is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn mistral_template_validates_saves_and_resets_per_organization() -> anyhow::Result<()> {
+    let (_dir, _, router, org) = setup().await?;
+    let put = |body| req("PUT", "/api/payment-ocr", &org, body);
+    let get = |org| req("GET", "/api/payment-ocr", org, Value::Null);
+    let selected = json!(["items.quantity", "invoice_details.due_date"]);
+    let settings = body(
+        router
+            .clone()
+            .oneshot(put(json!({"mistral_template": selected})))
+            .await?,
+    )
+    .await;
+    assert_eq!(settings["mistral_template"], selected);
+    assert!(settings["mistral_template_fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|field| field[0] == "items.unit_price"));
+
+    let invalid = router
+        .clone()
+        .oneshot(put(
+            json!({"mistral_template": ["items.quantity", "items.quantity"]}),
+        ))
+        .await?;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let payment = body(
+        router
+            .clone()
+            .oneshot(req("GET", "/api/documents/mine/payment", &org, Value::Null))
+            .await?,
+    )
+    .await;
+    assert_eq!(payment["mistral_template"], selected);
+    let other = body(router.clone().oneshot(get("other")).await?).await;
+    assert!(other["mistral_template"].is_null());
+
+    let switched = body(
+        router
+            .clone()
+            .oneshot(put(json!({"provider":"azure"})))
+            .await?,
+    )
+    .await;
+    assert_eq!(switched["mistral_template"], selected);
+    let payment = body(
+        router
+            .clone()
+            .oneshot(req("GET", "/api/documents/mine/payment", &org, Value::Null))
+            .await?,
+    )
+    .await;
+    assert!(payment["mistral_template"].is_null());
+
+    let reset = body(
+        router
+            .oneshot(put(json!({"mistral_template": null})))
+            .await?,
+    )
+    .await;
+    assert!(reset["mistral_template"].is_null());
+    Ok(())
+}
