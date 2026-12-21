@@ -5,7 +5,34 @@ Issue: [#3](https://github.com/EckPhi/billcraft/issues/3). Research date: 2026-1
 Branch: `investigation/invoice-ocr`, excluded from development and release merges. See the
 [investigation branch policy](README.md) before creating child branches or promoting implementation.
 
-## Decision
+## Implementation review update (2026-12-21)
+
+Children [#4](https://github.com/EckPhi/billcraft/issues/4) and
+[#5](https://github.com/EckPhi/billcraft/issues/5) are implemented through merged PRs
+[#8](https://github.com/EckPhi/billcraft/pull/8) and
+[#9](https://github.com/EckPhi/billcraft/pull/9). The reviewed production snapshot is
+`e5ad697afcd46b1dd43163bda3c89e15d989f005`. They add opt-in printed payment-slip processing,
+local EPC/Swiss QR decoding, payment review, and PNG/JPEG scan intake. They do not establish
+general invoice-field extraction accuracy or a winning provider.
+
+The focused review passed 67 Rust payment tests and 16 frontend tests. Shared printed/manual
+field validation still accepts invalid national IBAN formats and malformed amount grouping;
+follow-up [#10](https://github.com/EckPhi/billcraft/issues/10) records confirmed reproductions.
+Integrated browser acceptance remains pending in
+[#11](https://github.com/EckPhi/billcraft/issues/11). Real-provider accuracy and operating-cost
+evaluation remain in [#6](https://github.com/EckPhi/billcraft/issues/6); keep #3 open.
+
+Both child PRs targeted `main`, rather than the investigation branch. The research commits
+themselves are not ancestors of the reviewed `main`, but production integration preceded the
+benchmark gate. This is a scope/process departure, not evidence that the gate passed. No
+rollback or release approval is implied by this review. See the
+[review and acceptance mapping](invoice-ocr-child-review.md) for details.
+
+The sections below preserve the original baseline and documentation screen as of 2026-12-15.
+In particular, the original PDF-only intake description and absence of provider adapters are
+historical; the child implementations above supersede those descriptions for payment processing.
+
+## Original recommendation (2026-12-15; adoption gate still pending)
 
 **Keep local extraction as the default. Do not select or integrate an external provider yet.**
 Proceed with a bounded, opt-in comparison of Azure's invoice model, Mistral OCR annotations,

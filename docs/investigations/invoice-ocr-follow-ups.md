@@ -1,10 +1,28 @@
 # Invoice OCR follow-up issue drafts
 
-Drafts only; these issues have not been published. Parent investigation:
+Original planning drafts; do not treat them as current implementation status. Parent investigation:
 [#3](https://github.com/EckPhi/billcraft/issues/3). Read the
 [recommendation and evidence gaps](invoice-ocr.md) first. None authorizes automatic acceptance.
 Child experiments branch from and target `investigation/invoice-ocr`; production changes are
 promoted separately according to the [branch policy](README.md), without merging research ancestry.
+
+## Status after children #4/#5 (reviewed 2026-12-21)
+
+See the [child review](invoice-ocr-child-review.md). Existing work overlaps these drafts but does
+not complete the generic invoice-extraction roadmap:
+
+| Draft | Current status |
+| --- | --- |
+| 1: Provider benchmark | Still pending; #6 covers the Mistral/payment pilot. No measured provider winner. |
+| 2: Versioned suggestions | Implemented for payment instructions/review; not general invoice fields or tax/line items. Validation corrections tracked in #10. |
+| 3: Provider jobs | Four payment OCR adapters implemented, including monthly caps and Azure operation recovery; no completed cross-provider benchmark. |
+| 4: Review | Payment UI/API implemented; integrated browser acceptance tracked in #11. Invoice-field suggestion UI remains outside these children. |
+| 5: Image intake | PNG/JPEG scan upload implemented in #5 via PDF conversion. Original image-file retention was not added. |
+| 6: Tax/line-item export | Remains optional/unimplemented; payment review deliberately does not drive exports. |
+
+New review follow-ups: [#10](https://github.com/EckPhi/billcraft/issues/10) and
+[#11](https://github.com/EckPhi/billcraft/issues/11). Keep historical draft scopes below for
+reference; avoid creating duplicate issues for capabilities already delivered by #4/#5.
 
 ## 1. Complete the provider benchmark and adoption gate
 
