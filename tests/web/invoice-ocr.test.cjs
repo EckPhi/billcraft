@@ -180,3 +180,32 @@ test('Inbox vendor selection preserves detailed invoice drafts for review', asyn
   receive(result);
   assert.equal(input().value, '2026-12-17');
 });
+
+test('copying invoice bank details keeps each account together and requires selection', () => {
+  const { ctx, nodes } = harness();
+  const accounts = ctx.invoiceBankAccounts({
+    review: { fields: { iban: 'reviewed-iban', bic: 'reviewed-bic' } },
+    invoice_details: { accounts: [{ iban: 'first-iban' }, { bic: 'unrelated-bic' }, { iban: 'second-iban', bic: 'second-bic' }] },
+  });
+  assert.equal(accounts.length, 2);
+  const fields = { iban: { value: '' }, bic: { value: '' } };
+  ctx.vendorBankAccountOptions(accounts, fields, {});
+  const buttons = nodes.filter((node) => node.children.includes('Copy account'));
+  assert.deepEqual(fields, { iban: { value: '' }, bic: { value: '' } });
+  buttons[1].attrs.onclick();
+  assert.deepEqual(fields, { iban: { value: 'second-iban' }, bic: { value: 'second-bic' } });
+  buttons[0].attrs.onclick();
+  assert.deepEqual(fields, { iban: { value: 'first-iban' }, bic: { value: '' } });
+});
+
+test('the Inbox vendor picker opens the OCR evidence for the detected name', () => {
+  const { ctx, nodes, receive } = harness();
+  const sources = [];
+  ctx.paymentSource = (...args) => sources.push(args);
+  const invoice = { id: 'inbox', status: 'pending', metadata: {} };
+  ctx.docPane(invoice, undefined, {});
+  const evidence = { page: 2, quote: 'Extracted seller' };
+  receive({ invoice_suggestions: { vendor: { value: 'Extracted seller', evidence } } });
+  nodes.find((node) => node.attrs["aria-label"] === 'Source for detected vendor, page 2').attrs.onclick();
+  assert.deepEqual(sources, [[invoice, evidence, 'org', null, 'Invoice source']]);
+});

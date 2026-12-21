@@ -823,7 +823,7 @@ function docPane(d, extra, review) {
       let suggestion = data.invoice_suggestions?.[name];
       if (review && name === "vendor") {
         suggestedVendor = suggestion?.value;
-        picker.suggest(suggestedVendor);
+        picker.suggest(suggestion, org);
         continue;
       }
       if (layout && !layout.includes(paths[name])) continue;
@@ -880,8 +880,8 @@ function docPane(d, extra, review) {
     render();
   }, () => {
     const details = Object.fromEntries(Object.entries(INVOICE_VENDOR_FIELDS).map(([fieldName, source]) => [fieldName, f[source].value]));
-    return { ...detectedBankDetails(paymentEvidence), ...details,
-      name: suggestedVendor || d.vendor || d.email?.from_name || "" };
+    return { fields: { ...details, name: suggestedVendor || d.vendor || d.email?.from_name || "" },
+      accounts: invoiceBankAccounts(paymentEvidence), doc: d, org: currentOrg };
   });
   if (review) {
     review.hasUnsavedChanges = () => saving || changedFields().length > 0 || detailEditor.hasChanges();
@@ -2548,26 +2548,40 @@ const INVOICE_VENDOR_FIELDS = {
   tax_id: "vendor_tax_id", vat_id: "vendor_vat_id",
 };
 
-function detectedBankDetails(data) {
-  const values = {};
-  for (const fieldName of ["iban", "bic"]) {
-    if (Object.hasOwn(data?.review?.fields || {}, fieldName)) {
-      values[fieldName] = data.review.fields[fieldName] ?? "";
-      continue;
-    }
-    const accounts = data?.invoice_details?.accounts;
-    const extracted = data?.invoice_detail_suggestions?.details?.accounts || [];
-    const printed = (data?.analysis?.instructions || [])
-      .filter((instruction) => instruction.invoice_text)
-      .map((instruction) => instruction.printed?.[fieldName])
-      .filter((candidate) => candidate?.state === "value")
-      .map((candidate) => candidate.value);
-    const candidates = new Set((accounts
-      ? accounts.map((account) => account[fieldName])
-      : [...extracted.map((account) => account[fieldName]?.value), ...printed]).filter(Boolean));
-    if (candidates.size === 1) values[fieldName] = [...candidates][0];
+function invoiceBankAccounts(data) {
+  const saved = data?.invoice_details?.accounts;
+  if (Array.isArray(saved)) {
+    return saved.filter((account) => account.iban).map((account) => ({
+      iban: account.iban, bic: account.bic, payee: account.payee, source: "Saved invoice account",
+    }));
   }
-  return values;
+  const candidateAccount = (row, source) => ({
+    iban: row.iban?.value, bic: row.bic?.value, payee: row.payee?.value,
+    evidence: row.iban?.evidence, source,
+  });
+  const extracted = (data?.invoice_detail_suggestions?.details?.accounts || [])
+    .map((row) => candidateAccount(row, "Extracted invoice account"));
+  const printed = (data?.analysis?.instructions || [])
+    .filter((instruction) => instruction.invoice_text && instruction.printed?.iban?.state === "value")
+    .map(({ printed }) => candidateAccount(
+      Object.fromEntries(Object.entries(printed).filter(([, field]) => field.state === "value")),
+      "Printed invoice account"));
+  return [...extracted, ...printed].filter((account) => account.iban);
+}
+
+function vendorBankAccountOptions(accounts, inputs, invoice) {
+  if (!accounts.length) return null;
+  return h("details", { class: "vendor-lookup" }, h("summary", {}, "Copy bank details from invoice"),
+    h("p", { class: "small muted" }, "Confirm that the account belongs to the vendor before copying."),
+    accounts.map((account) => h("div", { class: "row vendor-lookup-result" },
+      h("div", {}, h("b", {}, account.payee || "Payee unavailable"),
+        h("div", { class: "small" }, [account.iban, account.bic].filter(Boolean).join(" · ")),
+        h("div", { class: "small muted" }, account.source)),
+      account.evidence ? h("button", { class: "btn sm", onclick: () => paymentSource(invoice.doc, account.evidence, invoice.org, null, "Invoice account source") }, "Page " + account.evidence.page) : null,
+      h("button", { class: "btn sm", onclick: () => {
+        inputs.iban.value = account.iban;
+        inputs.bic.value = account.bic || "";
+      } }, "Copy account"))));
 }
 
 function inboxVendorPicker(doc, assign, detected) {
@@ -2610,25 +2624,33 @@ function inboxVendorPicker(doc, assign, detected) {
       title.focus();
     }
   });
-  const suggest = (name) => {
-    const detectedName = name || doc.vendor;
+  const suggest = (candidate, org) => {
+    const detectedName = candidate?.value || doc.vendor;
     if (!current) {
       const matches = detectedName ? vendors.filter((vendor) => vendor.name.toLowerCase() === detectedName.trim().toLowerCase()) : [];
       suggested = matches.length === 1 ? matches[0] : null;
       title.textContent = suggested ? `Confirm ${suggested.name}` : "Choose vendor";
     }
-    suggestion.textContent = detectedName && detectedName !== current?.name ? `Detected vendor: ${detectedName}` : "";
+    const evidence = candidate?.evidence;
+    suggestion.replaceChildren();
+    if (detectedName && (detectedName !== current?.name || evidence)) {
+      suggestion.append(`Detected vendor: ${detectedName}`);
+    }
+    if (evidence) {
+      suggestion.append(" ", h("button", { class: "btn sm", "aria-label": `Source for detected vendor, page ${evidence.page}`,
+        onclick: () => paymentSource(doc, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`));
+    }
     draw();
   };
   suggest();
   return { suggest, element: field("Vendor", h("div", {},
-    doc.metadata?.vendor_match_ambiguous ? h("p", { class: "notice small" }, "Multiple vendor rules matched this sender. Choose the correct vendor below.") : null,
+    doc.metadata?.vendor_match_ambiguous ? h("p", { class: "notice small" }, "Multiple vendors match this invoice. Choose the correct vendor below.") : null,
     dropdown, suggestion)) };
 }
 
 function vendorForm({ vendor, detected, sender, assign } = {}) {
   const sourceOrg = currentOrg;
-  const data = vendor || detected || {};
+  const data = vendor || detected?.fields || {};
   const labels = {
     name: "Vendor name", contact_email: "Contact email", website: "Website",
     postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID", iban: "IBAN", bic: "BIC / SWIFT",
@@ -2644,11 +2666,12 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
   const body = [
-    detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice, including any bank details, before creating the vendor.") : null,
+    detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice before creating the vendor.") : null,
     inputField("name"), vendor ? null : vendorLookup(inputs),
     h("div", { class: "grid2" }, inputField("contact_email"), inputField("website")),
     inputField("postal_address"),
     h("div", { class: "grid2" }, inputField("tax_id"), inputField("vat_id"), inputField("iban"), inputField("bic")),
+    detected ? vendorBankAccountOptions(detected.accounts, inputs, detected) : null,
     inputField("sender_addresses", "Use one address per line. Exact addresses take priority over domain rules."),
     sender ? h("button", { class: "btn sm", onclick: () => {
       inputs.sender_addresses.value = [...new Set([...addresses(), sender])].join("\n");

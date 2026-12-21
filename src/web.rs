@@ -1473,21 +1473,37 @@ async fn doc_patch(
         .get("vendor")
         .and_then(|x| x.as_str())
         .map(|s| s.trim().to_string());
-    if !web
+    let current_vendor = web
         .app
         .store
-        .read(|s| s.documents.iter().any(|d| d.id == id && d.org_id == org.id))
-    {
-        return Err(err(StatusCode::NOT_FOUND, "Not found"));
-    }
+        .read(|s| {
+            s.documents
+                .iter()
+                .find(|doc| doc.id == id && doc.org_id == org.id)
+                .map(|doc| (doc.vendor.clone(), doc.vendor_id.is_some()))
+        })
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Not found"))?;
     let fields = v["invoice_ocr_reviewed"].as_array();
     let reviewed = |field: &str| {
         fields.is_some_and(|fields| fields.iter().any(|value| value.as_str() == Some(field)))
     };
     let vendor = vendor_name
         .as_ref()
-        .filter(|n| !n.is_empty())
-        .map(|n| web.app.store.vendor_for(&org.id, n, None));
+        .filter(|name| {
+            !name.is_empty() && !(current_vendor.1 && current_vendor.0.eq_ignore_ascii_case(name))
+        })
+        .map(|name| {
+            web.app
+                .store
+                .vendor_for(&org.id, name, None)
+                .ok_or_else(|| {
+                    err(
+                        StatusCode::CONFLICT,
+                        "Multiple vendors have that name. Enter a unique vendor name.",
+                    )
+                })
+        })
+        .transpose()?;
     let found = web
         .app
         .store
@@ -2173,13 +2189,19 @@ async fn upload_scan(
     let vendor = metadata
         .vendor
         .as_deref()
-        .map(|name| web.app.store.vendor_for(&org.id, name, None));
+        .and_then(|name| web.app.store.vendor_for(&org.id, name, None));
+    let ambiguous_vendor = metadata.vendor.is_some() && vendor.is_none();
+    let accepted = accepted && !ambiguous_vendor;
     let doc = Document {
         id: new_id(),
         org_id: org.id,
         doc_type: "invoice".into(),
         date: metadata.date.unwrap_or_default(),
-        vendor: vendor.as_ref().map(|v| v.name.clone()).unwrap_or_default(),
+        vendor: vendor
+            .as_ref()
+            .map(|v| v.name.clone())
+            .or(metadata.vendor)
+            .unwrap_or_default(),
         vendor_id: vendor.map(|v| v.id),
         invoice_id: metadata.invoice_id.unwrap_or_default(),
         amount: metadata.amount,
@@ -2207,7 +2229,11 @@ async fn upload_scan(
         },
         payment_review: None,
         email: None,
-        metadata: Default::default(),
+        metadata: if ambiguous_vendor {
+            BTreeMap::from([("vendor_match_ambiguous".into(), true.into())])
+        } else {
+            Default::default()
+        },
         exports: Default::default(),
         run_id: None,
         tags: Default::default(),
@@ -3621,6 +3647,64 @@ mod tag_tests {
     }
 
     #[tokio::test]
+    async fn ambiguous_scan_vendor_waits_for_review_and_unique_domain_wins() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let org = store.org("").id;
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, Some("scanner".into()));
+        let mut vendor_ids = Vec::new();
+        for domain in ["first.example", "second.example"] {
+            let (status, vendor) = call(
+                &router,
+                "POST",
+                "/api/vendors",
+                &org,
+                json!({"name": "Acme", "domains": [domain]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            vendor_ids.push(vendor["id"].as_str().unwrap().to_string());
+        }
+        let resolved = store
+            .vendor_for(&org, "ACME", Some("SECOND.EXAMPLE"))
+            .unwrap();
+        assert_eq!(resolved.id, vendor_ids[1]);
+        assert!(store
+            .vendor_for(&org, "acme", Some("unknown.example"))
+            .is_none());
+
+        let multipart = concat!(
+            "--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"scan.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.7\nminimal\r\n",
+            "--boundary\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n{\"vendor\":\"acme\",\"invoice_id\":\"I-1\",\"date\":\"2026-12-01\",\"amount\":12,\"currency\":\"EUR\"}\r\n--boundary--\r\n"
+        );
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/api/documents/upload?mode=scan&auto_export=true")
+                    .header(header::AUTHORIZATION, "Bearer scanner")
+                    .header("x-org", &org)
+                    .header(
+                        header::CONTENT_TYPE,
+                        "multipart/form-data; boundary=boundary",
+                    )
+                    .body(Body::from(multipart))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await?)?;
+        assert_eq!(response["status"], "pending");
+        assert_eq!(response["export_queued"], false);
+        store.read(|state| {
+            assert_eq!(state.vendors.len(), 2);
+            assert!(state.documents[0].vendor_id.is_none());
+            assert_eq!(state.documents[0].metadata["vendor_match_ambiguous"], true);
+        });
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn scan_vendor_rules_apply_at_intake_and_on_reevaluation() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(directory.path())?);
@@ -3628,8 +3712,10 @@ mod tag_tests {
         let (app, _rx) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, Some("scanner".into()));
         let (_, other) = call(&router, "POST", "/api/orgs", "", json!({"name": "Other"})).await;
-        store.vendor_for(other["id"].as_str().unwrap(), "Acme", None);
-        let vendor = store.vendor_for(&org, "Acme", None);
+        assert!(store
+            .vendor_for(other["id"].as_str().unwrap(), "Acme", None)
+            .is_some());
+        let vendor = store.vendor_for(&org, "Acme", None).unwrap();
         let first = store.update(|s| crate::tags::create_tag(s, &org, "First", None).unwrap());
         let second = store.update(|s| crate::tags::create_tag(s, &org, "Second", None).unwrap());
         let (status, rule) = call(
@@ -3718,7 +3804,7 @@ mod tag_tests {
             );
             tag
         });
-        let vendor = store.vendor_for(&org, "Acme", None);
+        let vendor = store.vendor_for(&org, "Acme", None).unwrap();
         store.update(|s| {
             crate::rules::create_rule(
                 s,
