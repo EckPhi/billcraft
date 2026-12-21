@@ -1,5 +1,5 @@
 //! Local QR decoding is independent of model annotations.
-use super::{Candidate, Evidence, Instruction};
+use super::{normalize, Candidate, Evidence, Instruction};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 
@@ -161,7 +161,7 @@ fn valid_iban(value: &str) -> bool {
     value
         .bytes()
         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        && value.parse::<iban::Iban>().is_ok()
+        && normalize("iban", value).is_some()
 }
 
 fn valid_rf(value: &str) -> bool {

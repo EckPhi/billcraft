@@ -108,6 +108,44 @@ fn layout_models_detect_only_forms_and_keep_blank_amounts_and_references() {
     assert!(a.instructions.is_empty());
 }
 #[test]
+fn layout_keeps_invalid_values_with_printed_evidence() -> anyhow::Result<()> {
+    for (field, label, raw) in [
+        ("iban", "IBAN", "AT25190430023457320"),
+        ("iban", "IBAN", "AT87A904300234573201"),
+        ("amount", "Betrag", ".123,45"),
+        ("amount", "Betrag", "1234.567,89"),
+    ] {
+        let quote = format!("{label}: {raw}");
+        let region = Some([0.1, 0.2, 0.4, 0.3]);
+        let analysis = layout::analyze(
+            vec![layout::Page {
+                number: 1,
+                lines: vec![
+                    layout::Line {
+                        text: "Zahlungsanweisung".into(),
+                        region: None,
+                    },
+                    layout::Line {
+                        text: quote.clone(),
+                        region,
+                    },
+                ],
+            }],
+            1,
+            "fixture".into(),
+        )?;
+        let candidate = &analysis.instructions[0].printed[field];
+        assert_eq!(candidate.state, "invalid", "{raw}");
+        assert_eq!(candidate.value, None);
+        assert_eq!(candidate.raw, raw);
+        assert_eq!(candidate.evidence.quote, quote);
+        assert_eq!(candidate.evidence.page, 1);
+        assert_eq!(candidate.evidence.region, region);
+    }
+    Ok(())
+}
+
+#[test]
 fn azure_and_google_map_page_geometry_without_inventing_coverage() -> anyhow::Result<()> {
     let azure = json!({"analyzeResult":{"pages":[{"pageNumber":1,"width":10,"height":20,"lines":[{"content":"Zahlungsanweisung","polygon":[1,2,9,2,9,3,1,3]},{"content":"Betrag: 12,30","polygon":[1,4,9,4,9,5,1,5]}]}]}});
     let a = azure::parse_response(&azure, 1)?;

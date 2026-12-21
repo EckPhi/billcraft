@@ -74,7 +74,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         .store
         .payment_job(&doc.org_id, &doc.pdf_sha256, &fingerprint)
         .map_err(storage_failure)?;
-    let job = job.unwrap_or_else(|| Job {
+    let mut job = job.unwrap_or_else(|| Job {
         status: if !settings.enabled {
             "disabled"
         } else if !settings.credentials_configured() {
@@ -98,6 +98,20 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
                     .as_ref()
                     .is_none_or(|a| !a.instructions.iter().any(|i| i == source))
         });
+    // Refresh cached suggestions for display while preserving the identities and
+    // stored records used to match adoptions and saved source snapshots.
+    if let Some(analysis) = &mut job.analysis {
+        for instruction in &mut analysis.instructions {
+            for (field, candidate) in instruction.printed.iter_mut().chain(&mut instruction.qr) {
+                if candidate.state == "value" {
+                    candidate.value = candidate.normalized(field);
+                    if candidate.value.is_none() {
+                        candidate.state = "invalid".into();
+                    }
+                }
+            }
+        }
+    }
     let comparisons: BTreeMap<_, _> = job
         .analysis
         .iter()

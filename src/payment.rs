@@ -454,13 +454,17 @@ pub fn normalize(field: &str, raw: &str) -> Option<String> {
                     return None;
                 }
                 let integer = &compact[..pos];
-                if integer.contains('.')
-                    && !integer
-                        .split('.')
-                        .skip(1)
-                        .all(|p| p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit()))
-                {
-                    return None;
+                if integer.contains('.') {
+                    let mut groups = integer.split('.');
+                    let leading = groups.next().unwrap_or_default();
+                    if !(1..=3).contains(&leading.len())
+                        || !leading.bytes().all(|b| b.is_ascii_digit())
+                        || !groups.all(|group| {
+                            group.len() == 3 && group.bytes().all(|b| b.is_ascii_digit())
+                        })
+                    {
+                        return None;
+                    }
                 }
                 s = format!("{}.{}", integer.replace('.', ""), &compact[pos + 1..]);
             }
@@ -489,23 +493,7 @@ pub fn normalize(field: &str, raw: &str) -> Option<String> {
                 .filter(|c| !c.is_whitespace())
                 .flat_map(char::to_uppercase)
                 .collect();
-            if !(15..=34).contains(&s.len())
-                || !s.is_ascii()
-                || !s.bytes().all(|b| b.is_ascii_alphanumeric())
-                || !s.as_bytes()[..2].iter().all(u8::is_ascii_uppercase)
-                || !s.as_bytes()[2..4].iter().all(u8::is_ascii_digit)
-            {
-                return None;
-            }
-            let mut remainder = 0u32;
-            for b in s.bytes().skip(4).chain(s.bytes().take(4)) {
-                if b.is_ascii_digit() {
-                    remainder = (remainder * 10 + u32::from(b - b'0')) % 97;
-                } else {
-                    remainder = (remainder * 100 + u32::from(b - b'A' + 10)) % 97;
-                }
-            }
-            (remainder == 1).then_some(s)
+            s.parse::<iban::Iban>().ok().map(|_| s)
         }
         "currency" if raw == "€" => Some("EUR".into()),
         "currency" => {

@@ -145,3 +145,20 @@ test('QR diagnostics link to the source with no adoption controls', async () => 
   assert.ok(app.nodes.some(n => n.children.includes('Analyze again')));
   assert.ok(!app.nodes.some(n => n['aria-label']?.startsWith('Use QR')));
 });
+
+test('invalid printed suggestions show the raw evidence without offering adoption', async () => {
+  const response = data();
+  response.analysis.instructions[0].printed.amount = {
+    ...candidate('.123,45', 'invalid'),
+    value: null,
+    evidence: { page: 3, quote: 'Betrag: .123,45' },
+  };
+  const app = harness(response);
+  app.context.paymentPanel({ id: 'doc' });
+  await new Promise(setImmediate);
+  assert.ok(app.nodes.some(n => n.children.includes('Invalid — check source')));
+  assert.ok(app.nodes.some(n => n.children.includes('.123,45')));
+  assert.ok(app.nodes.some(n => n.children.includes('Page 3')));
+  assert.ok(!app.nodes.some(n => n['aria-label'] === 'Use printed Amount to pay'));
+  assert.ok(app.nodes.some(n => n['aria-label'] === 'Use QR Amount to pay'));
+});

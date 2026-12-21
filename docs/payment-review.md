@@ -38,8 +38,12 @@ Printed suggestions use the OCR provider selected for the organization. Mistral 
 annotations are checked against supporting text within the named slip on the specified page. Azure Document
 Intelligence layout and Google Enterprise Document OCR provide text/geometry; explicit printed
 German/English payment-form labels are interpreted locally, without another cloud model call.
-This is a consistency check, not independent proof of OCR accuracy; always inspect the original page. Invalid IBAN checksums or ambiguous decimal amounts
-are not offered as valid suggestions. Monetary comparison uses exact decimal values.
+Inspect the original page to verify the OCR result. IBAN validation checks the checksum,
+national length and account format. For printed and manually entered amounts, validation removes
+whitespace before checking decimal syntax and dot-separated thousands groups such as `1.234,56`.
+Spaces therefore do not enforce grouping. Monetary comparison uses exact decimal values. Invalid
+printed suggestions retain their source text for inspection.
+Previously saved values remain visible and can be corrected or cleared in review.
 
 QR decoding is local, works with printed OCR disabled, and scans rendered pages even when the PDF
 has native text. The exact decoded bytes and their page region are retained with QR evidence.
