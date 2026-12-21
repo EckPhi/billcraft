@@ -148,7 +148,7 @@ fn stored_review_and_analysis_are_independent_and_org_scoped() -> anyhow::Result
 
 #[test]
 fn local_decoder_reads_actual_qr_pixels() -> anyhow::Result<()> {
-    let decoded = qr::decode_png(
+    let decoded = qr::decode_image(
         include_bytes!("../../tests/fixtures/payment-slips/epc-qr.png"),
         2,
     )?;
@@ -165,7 +165,7 @@ async fn pdf_evidence_and_conflicting_qr_are_independent() -> anyhow::Result<()>
     let pdf = include_bytes!("../../tests/fixtures/payment-slips/conflict.pdf");
     assert_eq!(qr::page_count(pdf).await?, 2);
     let image = qr::render_page(pdf, 2).await?;
-    let decoded = qr::decode_png(&image, 2)?;
+    let decoded = qr::decode_image(&image, 2)?;
     assert_eq!(decoded.len(), 1);
     let mut analysis = provider::parse_response(
         &serde_json::from_str(include_str!(
@@ -180,7 +180,12 @@ async fn pdf_evidence_and_conflicting_qr_are_independent() -> anyhow::Result<()>
         "amount".into(),
         Candidate::printed("value", "12,30", "Betrag: 12,30", 2),
     );
+    let original_code = decoded[0].qr_code.clone().unwrap();
     worker::attach_codes(&mut analysis, decoded);
+    assert_eq!(
+        analysis.instructions[0].qr_code.as_ref(),
+        Some(&original_code)
+    );
     assert_eq!(analysis.instructions[0].comparison("amount"), "conflict");
     assert_eq!(
         analysis.instructions[0].qr["amount"].value.as_deref(),
@@ -201,7 +206,7 @@ fn provider_classification_is_not_inferred_from_qr_and_regions_are_bounded() -> 
     let mut analysis = provider::parse_response(&response, 1)?;
     worker::attach_codes(
         &mut analysis,
-        qr::decode_png(
+        qr::decode_image(
             include_bytes!("../../tests/fixtures/payment-slips/epc-qr.png"),
             1,
         )?,
@@ -449,5 +454,284 @@ fn mistral_requires_quotes_inside_the_specific_slip() -> anyhow::Result<()> {
         json!("Rechnung\nBetrag: 999,00 EUR\n# Zahlungsanweisung\nBetrag:");
     let analysis = provider::parse_response(&response, 1)?;
     assert_eq!(analysis.instructions[0].printed["amount"].state, "blank");
+    Ok(())
+}
+
+fn swiss_fixture(
+    iban: &str,
+    currency: &str,
+    amount: &str,
+    kind: &str,
+    reference: &str,
+    message: &str,
+) -> String {
+    [
+        "SPC",
+        "0200",
+        "1",
+        iban,
+        "S",
+        "Example AG",
+        "Teststrasse",
+        "1",
+        "3000",
+        "Bern",
+        "CH",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        amount,
+        currency,
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        kind,
+        reference,
+        message,
+        "EPD",
+    ]
+    .join("\n")
+}
+
+fn observe(payload: Option<&[u8]>) -> Instruction {
+    qr::observe(
+        payload,
+        Evidence {
+            page: 3,
+            quote: "QR code".into(),
+            region: Some([0.25, 0.5, 0.5, 0.75]),
+        },
+    )
+}
+
+#[test]
+fn qr_observations_preserve_bytes_and_distinguish_non_payment_outcomes() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use qr::Status;
+    let original = b"BCD\r\n002\r\n2\r\nSCT\r\n\r\nFran\xe7ois\r\nAT611904300234573201";
+    let instruction = observe(Some(original));
+    assert_eq!(instruction.qr["payee"].raw, "François");
+    assert!(!instruction.qr.contains_key("amount"));
+    let encoded = serde_json::to_string(&instruction).unwrap();
+    let decoded: Instruction = serde_json::from_str(&encoded).unwrap();
+    let code = decoded.qr_code.unwrap();
+    assert_eq!(code.status, Status::Epc);
+    assert_eq!(
+        STANDARD.decode(code.payload_base64.unwrap()).unwrap(),
+        original
+    );
+    assert_eq!(code.evidence.region, instruction.evidence.region);
+    assert_eq!(code.evidence.page, 3);
+
+    for (payload, expected) in [
+        (
+            Some(b"https://example.invalid".as_slice()),
+            Status::Unrelated,
+        ),
+        (Some(b"BCD\n999\n1\nSCT"), Status::Unsupported),
+        (Some(b"SPC\n0201\n1"), Status::Unsupported),
+        (
+            Some(b"BCD\n002\n1\nSCT\n\nExample\nAT611904300234573202"),
+            Status::Invalid,
+        ),
+        (
+            Some(b"BCD\n002\n1\nSCT\n\nExample\nAT611904300234573201\nEUR1 0.00"),
+            Status::Invalid,
+        ),
+        (None, Status::Unreadable),
+    ] {
+        let instruction = observe(payload);
+        assert!(instruction.qr.is_empty());
+        let code = instruction.qr_code.unwrap();
+        assert_eq!(code.status, expected);
+        assert_eq!(code.payload_base64.is_some(), payload.is_some());
+    }
+}
+
+#[test]
+fn swiss_qr_validates_reference_coupling_and_notification() {
+    use qr::Status;
+    const QR_IBAN: &str = "CH4431999123000889012";
+    const IBAN: &str = "CH9300762011623852957";
+    const QRR: &str = "210000000003139471430009017";
+    const RF: &str = "RF18539007547034";
+    for (iban, currency, amount, kind, reference, message, expected) in [
+        (QR_IBAN, "CHF", "", "QRR", QRR, "", Status::Swiss),
+        (IBAN, "EUR", "25.50", "SCOR", RF, "", Status::Swiss),
+        (IBAN, "CHF", "", "NON", "", "Invoice 42", Status::Swiss),
+        (QR_IBAN, "EUR", "", "QRR", QRR, "", Status::Unsupported),
+        (
+            QR_IBAN,
+            "CHF",
+            "",
+            "QRR",
+            "210000000003139471430009018",
+            "",
+            Status::Invalid,
+        ),
+        (IBAN, "CHF", "", "QRR", QRR, "", Status::Invalid),
+        (QR_IBAN, "CHF", "", "NON", "", "", Status::Invalid),
+        (
+            IBAN,
+            "CHF",
+            "",
+            "SCOR",
+            "RF19539007547034",
+            "",
+            Status::Invalid,
+        ),
+        (
+            IBAN,
+            "CHF",
+            "0.00",
+            "NON",
+            "",
+            "DO NOT USE FOR PAYMENT",
+            Status::Notification,
+        ),
+        (IBAN, "CHF", "0.00", "NON", "", "", Status::Invalid),
+        (IBAN, "CHF", "1.0", "NON", "", "", Status::Invalid),
+    ] {
+        let payload = swiss_fixture(iban, currency, amount, kind, reference, message);
+        let instruction = observe(Some(payload.as_bytes()));
+        assert_eq!(
+            instruction.qr_code.unwrap().status,
+            expected,
+            "{kind} {reference} {amount}"
+        );
+        if expected == Status::Swiss {
+            assert_eq!(instruction.qr["payee"].raw, "Example AG");
+            assert_eq!(instruction.qr["iban"].raw, iban);
+            assert_eq!(instruction.qr["currency"].raw, currency);
+            assert_eq!(
+                instruction.qr.get("amount").map(|c| c.raw.as_str()),
+                (!amount.is_empty()).then_some(amount)
+            );
+            assert_eq!(
+                instruction.qr.get("reference").map(|c| c.raw.as_str()),
+                (!reference.is_empty()).then_some(reference)
+            );
+        } else {
+            assert!(instruction.qr.is_empty());
+        }
+    }
+}
+
+#[test]
+fn qr_pixels_survive_rotation_degradation_and_swiss_cross() -> anyhow::Result<()> {
+    for (bytes, status, currency) in [
+        (
+            include_bytes!("../../tests/fixtures/payment-slips/qr-rotated.png").as_slice(),
+            qr::Status::Epc,
+            "EUR",
+        ),
+        (
+            include_bytes!("../../tests/fixtures/payment-slips/qr-degraded.jpg").as_slice(),
+            qr::Status::Epc,
+            "EUR",
+        ),
+        (
+            include_bytes!("../../tests/fixtures/payment-slips/swiss-qr.png").as_slice(),
+            qr::Status::Swiss,
+            "CHF",
+        ),
+    ] {
+        let codes = qr::decode_image(bytes, 1)?;
+        assert_eq!(codes.len(), 1);
+        assert_eq!(codes[0].qr_code.as_ref().unwrap().status, status);
+        assert_eq!(codes[0].qr["currency"].raw, currency);
+    }
+    let damaged = qr::decode_image(
+        include_bytes!("../../tests/fixtures/payment-slips/qr-unreadable.png"),
+        1,
+    )?;
+    assert_eq!(damaged.len(), 1);
+    assert_eq!(
+        damaged[0].qr_code.as_ref().unwrap().status,
+        qr::Status::Unreadable
+    );
+    assert!(damaged[0].qr.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_scan_reads_multiple_codes_alongside_native_pdf_text() -> anyhow::Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let pdf = include_bytes!("../../tests/fixtures/payment-slips/qr-multiple.pdf");
+    let extracted = crate::pdf_text::extract(pdf, &worker::tools(), &Default::default()).await;
+    assert!(extracted.text.contains("Rechnung Nr. TEST-001"));
+    assert_eq!(extracted.ocr_pages, 0);
+    let analysis = worker::analyze(
+        pdf,
+        &Settings::default(),
+        None,
+        |_| panic!("unexpected OCR operation"),
+        &|| panic!("unexpected OCR permission check"),
+        &|_| panic!("unexpected OCR page reservation"),
+    )
+    .await?;
+    assert_eq!(analysis.instructions.len(), 3);
+    for (kind, expected) in [
+        (qr::Status::Epc, "BCD"),
+        (qr::Status::Swiss, "SPC"),
+        (qr::Status::Unrelated, "https://example.invalid/invoice"),
+    ] {
+        let matched: Vec<_> = analysis
+            .instructions
+            .iter()
+            .filter(|i| i.qr_code.as_ref().unwrap().status == kind)
+            .collect();
+        assert_eq!(matched.len(), 1);
+        let observation = matched[0].qr_code.as_ref().unwrap();
+        assert_eq!(observation.evidence.page, 1);
+        assert_eq!(observation.evidence.region, matched[0].evidence.region);
+        let payload = STANDARD.decode(observation.payload_base64.as_ref().unwrap())?;
+        assert!(payload.starts_with(expected.as_bytes()));
+        assert_eq!(matched[0].qr.is_empty(), kind == qr::Status::Unrelated);
+    }
+    let mut bounds: Vec<_> = analysis
+        .instructions
+        .iter()
+        .map(|i| i.evidence.region.unwrap())
+        .collect();
+    bounds.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert!(bounds.windows(2).all(|pair| pair[0][2] < pair[1][0]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_permission_failure_preserves_local_qr() -> anyhow::Result<()> {
+    let img = include_bytes!("../../tests/fixtures/payment-slips/epc-qr.png");
+    let pdf = crate::scan::image_to_pdf(img)?;
+    let settings = Settings {
+        enabled: true,
+        provider: Provider::Docling,
+        docling_endpoint: "http://localhost:5001".into(),
+        docling_version: "test".into(),
+        ..Default::default()
+    };
+    let analysis = worker::analyze(
+        &pdf,
+        &settings,
+        None,
+        |_| panic!("unexpected OCR operation"),
+        &|| anyhow::bail!("test permission denied"),
+        &|_| panic!("unexpected OCR page reservation"),
+    )
+    .await?;
+    assert!(analysis.partial);
+    assert!(analysis
+        .warnings
+        .iter()
+        .any(|w| w.contains("test permission denied")));
+    assert_eq!(analysis.instructions[0].qr["amount"].raw, "15.00");
     Ok(())
 }

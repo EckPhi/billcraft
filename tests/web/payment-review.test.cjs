@@ -124,3 +124,24 @@ test('saved QR adoption reopens the QR field evidence instead of the form headin
   assert.deepEqual(opened.region,[.6,.3,.9,.6]);
   assert.equal(opened.quote,'Decoded EPC QR');
 });
+
+test('QR diagnostics link to the source with no adoption controls', async () => {
+  const response = data();
+  response.status = 'disabled';
+  response.enabled = false;
+  response.key_configured = false;
+  response.analysis.instructions = [{
+    id: 'diagnostic',
+    evidence: { page: 2 },
+    printed: {},
+    qr: {},
+    qr_code: { status: 'unrelated', evidence: { page: 2 }, payload_base64: 'ZGF0YQ==' },
+  }];
+  const app = harness(response);
+  app.context.paymentPanel({ id: 'doc' });
+  await new Promise(setImmediate);
+  assert.ok(app.nodes.some(n => n.children.includes('Unrelated QR code')));
+  assert.ok(app.nodes.some(n => n.children.includes('Page 2')));
+  assert.ok(app.nodes.some(n => n.children.includes('Analyze again')));
+  assert.ok(!app.nodes.some(n => n['aria-label']?.startsWith('Use QR')));
+});

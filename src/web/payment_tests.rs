@@ -367,3 +367,90 @@ async fn keyless_docling_can_analyze_and_older_clients_preserve_caps() -> anyhow
     assert!(body(response).await["monthly_page_limit"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn inbox_image_upload_supports_local_qr_review_without_ocr() -> anyhow::Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let (_dir, store, router, org) = setup().await?;
+    let image = include_bytes!("../../tests/fixtures/payment-slips/qr-degraded.jpg");
+    let mut multipart =
+        b"--scan\r\nContent-Disposition: form-data; name=\"file\"; filename=\"invoice.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".to_vec();
+    multipart.extend_from_slice(image);
+    multipart.extend_from_slice(b"\r\n--scan--\r\n");
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/api/documents/upload?mode=scan")
+                .header("X-Org", &org)
+                .header("Content-Type", "multipart/form-data; boundary=scan")
+                .body(Body::from(multipart))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let upload = body(response).await;
+    assert_eq!(upload["status"], "pending");
+    assert_eq!(upload["export_queued"], false);
+    let id = upload["id"].as_str().unwrap();
+    let payment = format!("/api/documents/{id}/payment");
+    let response = router
+        .clone()
+        .oneshot(req("POST", &format!("{payment}/analyze"), &org, json!({})))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let task = tokio::spawn(crate::payment::worker::worker(store.clone()));
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let response = router
+                .clone()
+                .oneshot(req("GET", &payment, &org, json!({})))
+                .await
+                .unwrap();
+            let review = body(response).await;
+            if matches!(review["status"].as_str(), Some("completed" | "failed")) {
+                break review;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    task.abort();
+    let result = result?;
+    assert_eq!(result["status"], "completed", "{result}");
+    let instruction = &result["analysis"]["instructions"][0];
+    assert_eq!(instruction["qr_code"]["status"], "epc");
+    assert_eq!(instruction["qr_code"]["evidence"]["page"], 1);
+    assert_eq!(
+        STANDARD.decode(instruction["qr_code"]["payload_base64"].as_str().unwrap())?,
+        b"BCD\n002\n1\nSCT\n\nExample\nAT611904300234573201\nEUR15.00\n\n\nTEST-001"
+    );
+    let preview = router
+        .clone()
+        .oneshot(req("GET", &format!("{payment}/pages/1"), &org, json!({})))
+        .await?;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let response = router
+        .oneshot(req(
+            "PATCH",
+            &format!("/api/documents/{id}/payment-review"),
+            &org,
+            json!({
+                "revision": 0, "fields": {"amount": "15.00"},
+                "adoptions": {"amount": {"instruction_id": instruction["id"], "source": "qr"}},
+            }),
+        ))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let review = body(response).await;
+    assert_eq!(
+        review["sources"]["amount"]["qr_code"],
+        instruction["qr_code"]
+    );
+    store.read(|s| {
+        let document = s.documents.iter().find(|doc| doc.id == id).unwrap();
+        assert_eq!(document.status, DocStatus::Pending);
+        assert!(document.exports.is_empty());
+        assert_eq!(document.amount, None);
+    });
+    Ok(())
+}

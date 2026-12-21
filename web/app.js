@@ -864,14 +864,14 @@ function paymentPanel(d) {
     }
     const classifications = { ordinary_invoice: "Invoice — no printed slip detected", attached_slip: "Invoice with attached payment slip", standalone_slip: "Standalone payment slip", uncertain: "Document type needs review" };
     if (data.analysis) nodes.push(h("p", {}, classifications[data.analysis.classification] || "Document type needs review"));
-    const statuses = { disabled: "Payment OCR is off. Enable it in Organization settings.", unavailable: "Configure the selected OCR provider credentials in Organization settings.", not_analyzed: "This PDF has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
+    const statuses = { disabled: "Printed OCR is off. You can scan for payment QR codes locally.", unavailable: "Printed OCR credentials are missing. You can scan for payment QR codes locally.", not_analyzed: "This document has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
     if (statuses[data.status]) nodes.push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
     if (data.error) nodes.push(h("p", { class: "notice" }, data.error));
     if (data.source_stale) nodes.push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
     const actions = h("div", { class: "row" });
     const refresh = h("button", { class: "btn sm", onclick: () => section.replaceChildren(paymentPanel(d)) }, "Refresh evidence");
     actions.append(refresh);
-    if (data.enabled && data.key_configured && !["queued", "processing"].includes(data.status)) actions.append(h("button", { class: "btn sm", onclick: async (event) => {
+    if (!["queued", "processing"].includes(data.status)) actions.append(h("button", { class: "btn sm", onclick: async (event) => {
       const button = event.currentTarget; button.disabled = true;
       try { await api("POST", `/api/documents/${d.id}/payment/analyze`, {}); section.replaceChildren(paymentPanel(d)); } catch (error) { fail(error); button.disabled = false; }
     } }, data.analysis ? "Analyze again" : "Analyze payment details"));
@@ -899,7 +899,14 @@ function paymentPanel(d) {
         candidate ? h("button", { class: "btn sm", onclick: () => paymentSource(d, candidate.evidence, sourceOrg) }, `Page ${candidate.evidence.page}`) : null,
         state === "value" && candidate.value ? h("button", { class: "btn sm", "aria-label": `Use ${source} ${PAYMENT_FIELDS[fieldName]}`, onclick: () => adopt(fieldName, candidate, instruction, source) }, `Use ${source}`) : null);
     };
+    const qrLabels = { epc: "EPC payment QR", swiss: "Swiss QR-bill", unrelated: "Unrelated QR code", unsupported: "Unsupported payment QR code", invalid: "Invalid payment QR code", unreadable: "Unreadable QR code", notification: "Swiss QR-bill notification only" };
     for (const instruction of data.analysis?.instructions || []) {
+      const code = instruction.qr_code;
+      if (code && !Object.keys(instruction.qr).length) {
+        nodes.push(h("div", { class: "row" }, h("span", {}, qrLabels[code.status]),
+          h("button", { class: "btn sm", onclick: () => paymentSource(d, code.evidence, sourceOrg) }, `Page ${code.evidence.page}`)));
+        continue;
+      }
       const samePage = Object.keys(instruction.printed).length && Object.keys(instruction.qr).length;
       const rows = Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => {
         const comparison = data.comparisons?.[instruction.id]?.[fieldName] || "unavailable";
@@ -908,6 +915,7 @@ function paymentPanel(d) {
           evidenceCell(fieldName, instruction.printed[fieldName], "printed", instruction), evidenceCell(fieldName, instruction.qr[fieldName], "QR", instruction));
       });
       nodes.push(h("div", { class: "row" }, h("b", {}, `Source page ${instruction.evidence.page}`), h("button", { class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
+        code ? h("p", {}, qrLabels[code.status]) : null,
         samePage ? h("p", { class: "notice small" }, "Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.") : null,
         h("div", { class: "payment-table-scroll", tabindex: 0, "aria-label": "Printed and QR payment comparison" }, h("table", { class: "payment-table" }, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Field"), h("th", { scope: "col" }, "Printed"), h("th", { scope: "col" }, "Decoded QR"))), h("tbody", {}, rows))));
       for (const warning of instruction.warnings || []) nodes.push(h("p", { class: "notice small" }, warning));
@@ -1289,7 +1297,24 @@ function pageHead(title, sub, ...actions) {
 function inboxPage() {
   const pending = S.docs.filter((d) => !d.deleted_at && d.status === "pending");
   const main = h("main", { class: "main" });
+  const scanInput = h("input", { type: "file", accept: "application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg", hidden: true, onchange: async () => {
+    const file = scanInput.files[0];
+    if (!file) return;
+    const upload = new FormData();
+    upload.append("file", file);
+    try {
+      await api("POST", "/api/documents/upload?mode=scan", upload);
+      await reload("docs", "vendors", "state");
+      render();
+    } catch (error) {
+      fail(error);
+    } finally {
+      scanInput.value = "";
+    }
+  } });
+  main.append(scanInput);
   main.append(pageHead("Inbox", "Vendors need to be reviewed before their invoices appear here.",
+    h("button", { class: "btn", onclick: () => scanInput.click() }, "Upload scan"),
     h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast("Connect an email integration first", true); return; } startRun("force", ids); } }, "Run email integrations")));
   const body = h("div", { class: "page-body" });
   main.append(body);

@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{timeout, timeout_at, Instant};
 
+pub(super) const LOCAL_MODEL: &str = "local-qr";
+
 pub fn tools() -> crate::pdf_text::Tools {
     crate::pdf_text::Tools::from_env()
 }
@@ -23,15 +25,18 @@ pub fn attach_codes(analysis: &mut Analysis, codes: Vec<Instruction>) {
             .iter_mut()
             .filter(|i| i.evidence.page == page && !i.printed.is_empty())
             .collect();
-        if printed.len() == 1 && codes.len() == 1 {
+        if printed.len() == 1 && codes.len() == 1 && !codes[0].qr.is_empty() {
             let code = codes.pop().unwrap();
             let instruction = printed.into_iter().next().unwrap();
             instruction.qr = code.qr;
+            instruction.qr_code = code.qr_code;
             instruction.warnings.extend(code.warnings);
         } else {
             for code in &mut codes {
-                code.warnings
-                    .push("QR not paired with a printed slip; review separately".into());
+                if !code.qr.is_empty() {
+                    code.warnings
+                        .push("QR not paired with a printed slip; review separately".into());
+                }
             }
             analysis.instructions.extend(codes);
         }
@@ -54,18 +59,52 @@ pub async fn analyze(
         "Payment analysis supports PDFs up to 20 MiB"
     );
     let pages = qr::page_count(pdf).await?;
-    let mut analysis = timeout(
+    let mut local = Analysis {
+        classification: "uncertain".into(),
+        pages,
+        partial: false,
+        model: LOCAL_MODEL.into(),
+        instructions: vec![],
+        warnings: vec![],
+    };
+    scan_codes(&mut local, Duration::from_secs(60), |page| async move {
+        let bytes = qr::render_page(pdf, page).await?;
+        tokio::task::spawn_blocking(move || qr::decode_image(&bytes, page)).await?
+    })
+    .await;
+
+    if !settings.enabled || !settings.credentials_configured() {
+        local
+            .warnings
+            .push("Printed OCR is unavailable. Showing local QR evidence.".into());
+        return Ok(local);
+    }
+
+    match timeout(
         Duration::from_secs(240),
         transport::extract(pdf, pages, settings, resume, persist, permit, submit),
     )
     .await
-    .context("Payment OCR deadline reached; retry manually")??;
-    scan_codes(&mut analysis, Duration::from_secs(60), |page| async move {
-        let bytes = qr::render_page(pdf, page).await?;
-        tokio::task::spawn_blocking(move || qr::decode_png(&bytes, page)).await?
-    })
-    .await;
-    Ok(analysis)
+    {
+        Ok(Ok(mut printed)) => {
+            printed.partial |= local.partial;
+            printed.warnings.extend(local.warnings);
+            attach_codes(&mut printed, local.instructions);
+            Ok(printed)
+        }
+        Ok(Err(error)) => {
+            local.partial = true;
+            local
+                .warnings
+                .push(format!("Printed OCR unavailable: {error}."));
+            Ok(local)
+        }
+        Err(_) => {
+            local.partial = true;
+            local.warnings.push("Printed OCR deadline reached.".into());
+            Ok(local)
+        }
+    }
 }
 
 async fn scan_codes<F>(analysis: &mut Analysis, budget: Duration, mut scan: impl FnMut(u32) -> F)
@@ -79,19 +118,24 @@ where
             Ok(Ok(decoded)) => codes.extend(decoded),
             Ok(Err(_)) => {
                 analysis.partial = true;
-                analysis.warnings.push(format!("QR evidence unavailable for page {page}; printed suggestions preserved. Check original PDF."));
+                analysis.warnings.push(format!(
+                    "QR evidence unavailable for page {page}. Check the original document."
+                ));
             }
             Err(_) => {
                 analysis.partial = true;
                 analysis.warnings.push(format!(
-                    "QR scan timed out on page {page}. Check pages {page}–{} for QR codes. Printed suggestions are available.",
+                    "QR scan timed out on page {page}. Check pages {page}–{} for QR codes.",
                     analysis.pages
                 ));
                 break;
             }
         }
     }
-    attach_codes(analysis, codes);
+    analysis.instructions.extend(codes);
+    for instruction in &mut analysis.instructions {
+        instruction.bind_identity();
+    }
 }
 
 pub async fn worker(store: Arc<Store>) {
@@ -121,14 +165,11 @@ pub async fn worker(store: Arc<Store>) {
                     .find(|o| o.id == job.org)
                     .map(|o| o.payment_ocr.clone())
             });
+            let enabled = config.as_ref().is_some_and(|c| c.enabled);
             let result = async {
                 let config = config
-                    .filter(|c| c.enabled && c.fingerprint() == job.fingerprint)
-                    .context("Payment OCR is disabled or configuration changed")?;
-                ensure!(
-                    config.credentials_configured(),
-                    "Selected OCR provider credentials are not configured"
-                );
+                    .filter(|c| c.fingerprint() == job.fingerprint)
+                    .context("Payment configuration changed")?;
                 crate::store::validate_pdf_name(&job.file)?;
                 let path = store.pdf_path(&job.file);
                 ensure!(
@@ -155,8 +196,12 @@ pub async fn worker(store: Arc<Store>) {
                     let valid = store.read(|s| {
                         s.organizations.iter().any(|o| {
                             o.id == job.org
-                                && o.payment_ocr.enabled
+                                && o.payment_ocr.enabled == enabled
                                 && o.payment_ocr.fingerprint() == job.fingerprint
+                        }) && s.documents.iter().any(|d| {
+                            d.org_id == job.org
+                                && d.pdf_sha256 == job.hash
+                                && d.deleted_at.is_none()
                         })
                     });
                     if valid {
@@ -218,6 +263,8 @@ mod tests {
             },
         )
         .await;
+        let codes = analysis.instructions.split_off(1);
+        attach_codes(&mut analysis, codes);
         assert!(analysis.partial);
         assert!(analysis.warnings[0].contains("pages 2–3"));
         assert_eq!(analysis.instructions[0].printed["amount"].state, "blank");

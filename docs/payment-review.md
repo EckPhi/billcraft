@@ -3,13 +3,15 @@
 Open an invoice or Inbox document and expand its payment details in the preview. If recognition
 is enabled for your organization, new PDFs are analyzed automatically. Use **Analyze payment
 details** for an existing document, then **Refresh evidence** to see queued or running results.
+Use **Upload scan** in the Inbox to add a PDF, PNG or JPEG for review. Image uploads are
+stored as a one-page PDF preview with the original orientation applied.
 
 The panel distinguishes an ordinary invoice, an invoice with an attached printed payment slip,
 and a standalone payment slip. Unreadable or incomplete page coverage is shown as uncertain.
 An invoice's QR code alone does not classify it as a printed slip.
 
 For each instruction, the panel shows printed payee, IBAN, amount to pay, currency, structured
-reference and remittance text alongside independently decoded EPC QR values. **View source**
+reference and remittance text alongside independently decoded EPC/SEPA and Swiss QR-bill values. **View source**
 and each **Page** button open the original page; a supported region is highlighted when
 available. A link also opens the original PDF. Blank, absent, unreadable, unsupported and invalid
 values remain distinct. A value present only in QR does not count as printed evidence.
@@ -39,11 +41,14 @@ German/English payment-form labels are interpreted locally, without another clou
 This is a consistency check, not independent proof of OCR accuracy; always inspect the original page. Invalid IBAN checksums or ambiguous decimal amounts
 are not offered as valid suggestions. Monetary comparison uses exact decimal values.
 
-QR decoding is local and independent of the model. A single slip and a single QR on the same
+QR decoding is local, works with printed OCR disabled, and scans rendered pages even when the PDF
+has native text. The exact decoded bytes and their page region are retained with QR evidence. A single slip and a single QR on the same
 page are shown as an unverified comparison. Check the original page to see whether the QR
 belongs to the slip. Multiple forms or codes are kept separate for review. If QR scanning
 times out, review still shows the printed suggestions and flags the pages that need checking.
-Other QR formats (including payment links and Swiss QR-bills) are unsupported.
+Swiss QR-bill payloads are validated against SIX v2.4. Legacy combined addresses and EUR
+QR-IBAN/QRR combinations are shown as unsupported. Unrelated, unsupported, invalid, unreadable
+and Swiss notification-only codes are shown for inspection without adoptable payment fields.
 
 The repository includes synthetic Austrian-style forms, raster/rotated/degraded variants and
 a printed-versus-QR amount conflict. These verify the integration and comparison logic;

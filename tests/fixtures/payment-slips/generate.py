@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 import qrcode
-from PIL import Image, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
@@ -117,3 +117,37 @@ manifest = {
     ],
 }
 (ROOT / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+SWISS = "\n".join(
+    ["SPC", "0200", "1", "CH4431999123000889012", "S", "Example AG",
+     "Teststrasse", "1", "3000", "Bern", "CH"]
+    + [""] * 7
+    + ["", "CHF"]
+    + [""] * 7
+    + ["QRR", "210000000003139471430009017", "", "EPD"]
+)
+swiss_qr = qrcode.make(SWISS, error_correction=qrcode.constants.ERROR_CORRECT_M)
+swiss_image = swiss_qr.get_image().convert("RGB")
+# The Swiss QR-bill adds a small Swiss cross at the center of the symbol.
+draw = ImageDraw.Draw(swiss_image)
+cx, cy = swiss_image.width // 2, swiss_image.height // 2
+r = swiss_image.width // 18
+draw.rectangle((cx-r, cy-r, cx+r, cy+r), fill="white")
+draw.rectangle((cx-r+2, cy-r+2, cx+r-2, cy+r-2), fill="black")
+draw.rectangle((cx-r//2, cy-2, cx+r//2, cy+2), fill="white")
+draw.rectangle((cx-2, cy-r//2, cx+2, cy+r//2), fill="white")
+swiss_image.save(ROOT / "swiss-qr.png")
+epc_image = Image.open(ROOT / "epc-qr.png").convert("L")
+epc_image.rotate(90, expand=True).save(ROOT / "qr-rotated.png")
+degraded = ImageEnhance.Contrast(epc_image.resize((180, 180))).enhance(0.35)
+degraded = degraded.filter(ImageFilter.GaussianBlur(0.8))
+degraded.save(ROOT / "qr-degraded.jpg", quality=48)
+damaged = epc_image.copy()
+ImageDraw.Draw(damaged).rectangle((130, 130, 320, 320), fill=255)
+damaged.save(ROOT / "qr-unreadable.png")
+c = canvas.Canvas(str(ROOT / "qr-multiple.pdf"), pagesize=(595, 842), invariant=True)
+invoice(c)
+for x, image in [(35, epc_image), (220, swiss_image),
+                 (405, qrcode.make("https://example.invalid/invoice").get_image())]:
+    c.drawImage(ImageReader(image), x, 330, 155, 155)
+c.save()
