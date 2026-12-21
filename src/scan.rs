@@ -142,6 +142,91 @@ pub async fn recognize(pdf: &[u8]) -> Option<String> {
         .and_then(text)
 }
 
+pub(crate) fn decode_image(bytes: &[u8]) -> Result<image::DynamicImage> {
+    use image::ImageDecoder;
+    anyhow::ensure!(bytes.len() <= 20 << 20, "Scan exceeds 20 MiB");
+    let format = image::guess_format(bytes)?;
+    anyhow::ensure!(
+        matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg),
+        "Send a PNG or JPEG scan"
+    );
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(6000);
+    limits.max_image_height = Some(6000);
+    limits.max_alloc = Some(128 << 20);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    anyhow::ensure!(
+        u64::from(width) * u64::from(height) <= 24_000_000,
+        "Scan exceeds 24 megapixels"
+    );
+    let orientation = decoder.orientation()?;
+    let mut image = image::DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image)
+}
+
+pub(crate) fn image_to_pdf(bytes: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Write;
+    let image = decode_image(bytes)?.into_rgba8();
+    let (width, height) = image.dimensions();
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    // Flatten transparency against the white page before embedding losslessly.
+    for row in image.rows() {
+        let rgb: Vec<_> = row
+            .flat_map(|pixel| {
+                let [r, g, b, a] = pixel.0;
+                let alpha = u16::from(a);
+                [r, g, b].map(|v| ((u16::from(v) * alpha + 255 * (255 - alpha) + 127) / 255) as u8)
+            })
+            .collect();
+        encoder.write_all(&rgb)?;
+    }
+    let pixels = encoder.finish()?;
+    let scale = 842.0 / f64::from(width.max(height));
+    let (w, h) = (f64::from(width) * scale, f64::from(height) * scale);
+    // A one-page PDF with a single image XObject and no user-controlled PDF syntax.
+    let content = format!("q {w:.4} 0 0 {h:.4} 0 0 cm /Scan Do Q\n");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.4} {h:.4}] /Resources << /XObject << /Scan 4 0 R >> >> /Contents 5 0 R >>"),
+        format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>", pixels.len()),
+        format!("<< /Length {} >>", content.len()),
+    ];
+    let mut pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        let number = index + 1;
+        offsets.push(pdf.len());
+        writeln!(pdf, "{number} 0 obj\n{object}")?;
+        if number >= 4 {
+            pdf.extend_from_slice(b"stream\n");
+            pdf.extend_from_slice(if number == 4 {
+                &pixels
+            } else {
+                content.as_bytes()
+            });
+            pdf.extend_from_slice(b"\nendstream\n");
+        }
+        pdf.extend_from_slice(b"endobj\n");
+    }
+    let xref = pdf.len();
+    let size = offsets.len() + 1;
+    writeln!(pdf, "xref\n0 {size}\n0000000000 65535 f ")?;
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ")?;
+    }
+    writeln!(
+        pdf,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+    )?;
+    anyhow::ensure!(pdf.len() <= 20 << 20, "Converted scan exceeds 20 MiB");
+    Ok(pdf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

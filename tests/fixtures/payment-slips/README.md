@@ -13,6 +13,10 @@ raster scans, pixel rotation and degradation. The Rust suite renders the conflic
 Poppler and independently decodes its QR pixels. Synthetic responses exercise model mapping;
 these fixtures do not establish Mistral extraction accuracy.
 
+The QR-specific fixtures add a rotated symbol, a low-contrast blurred JPEG, a damaged grid,
+a Swiss QR symbol with the Swiss cross, and a native-text PDF with EPC, Swiss and unrelated
+QR codes on the same page.
+
 Regenerate with `python generate.py` from a temporary environment containing ReportLab,
 Pillow and qrcode; Poppler must be installed. The original generation used ReportLab 5.1.3,
 Pillow 13.0.0 and qrcode 8.2. PDFs/PNGs are small and contain no customer data. Inspect the

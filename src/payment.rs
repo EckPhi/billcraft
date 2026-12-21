@@ -342,6 +342,8 @@ pub struct Instruction {
     pub evidence: Evidence,
     pub printed: BTreeMap<String, Candidate>,
     pub qr: BTreeMap<String, Candidate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qr_code: Option<qr::Observation>,
     pub warnings: Vec<String>,
 }
 impl Instruction {
@@ -355,6 +357,7 @@ impl Instruction {
             },
             printed: BTreeMap::new(),
             qr: BTreeMap::new(),
+            qr_code: None,
             warnings: vec![],
         }
     }

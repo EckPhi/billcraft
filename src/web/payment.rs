@@ -123,11 +123,6 @@ pub(super) async fn analyze(
 ) -> ApiResult {
     let doc = document(&web, &headers, &id)?;
     let settings = config(&web, &doc.org_id);
-    if !settings.enabled || !settings.credentials_configured() {
-        return Err(bad(
-            "Enable payment OCR and configure the selected provider credentials in Organization settings",
-        ));
-    }
     web.app
         .store
         .queue_payment(&doc.org_id, &doc.pdf_sha256, &settings.fingerprint(), true)

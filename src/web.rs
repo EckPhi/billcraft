@@ -2062,15 +2062,41 @@ async fn upload_scan(
                     if bytes.len() + chunk.len() > 20 << 20 {
                         return Err(err(
                             StatusCode::PAYLOAD_TOO_LARGE,
-                            "Scan PDFs may be up to 20 MiB",
+                            "Scans may be up to 20 MiB",
                         ));
                     }
                     bytes.extend_from_slice(&chunk);
                 }
-                if !bytes.starts_with(b"%PDF-") {
-                    return Err(err(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Send a PDF scan"));
-                }
-                pdf = Some(bytes);
+                pdf = Some(if bytes.starts_with(b"%PDF-") {
+                    bytes
+                } else {
+                    if auto_export
+                        || !matches!(
+                            image::guess_format(&bytes),
+                            Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg)
+                        )
+                    {
+                        return Err(err(
+                            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                            "Send a PDF, or a PNG/JPEG for Inbox review",
+                        ));
+                    }
+                    static IMAGE_SLOTS: tokio::sync::Semaphore =
+                        tokio::sync::Semaphore::const_new(2);
+                    let slot = IMAGE_SLOTS.try_acquire().map_err(|_| {
+                        err(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            "Image conversion busy; retry shortly",
+                        )
+                    })?;
+                    tokio::task::spawn_blocking(move || {
+                        let _slot = slot;
+                        crate::scan::image_to_pdf(&bytes)
+                    })
+                    .await
+                    .map_err(|_| bad("Could not convert scan"))?
+                    .map_err(bad)?
+                });
             }
             Some("metadata") if metadata.is_none() => {
                 let mut bytes = Vec::new();
@@ -2089,7 +2115,7 @@ async fn upload_scan(
             _ => return Err(bad("Send one file field and at most one metadata field")),
         }
     }
-    let pdf = pdf.ok_or_else(|| bad("Send a PDF in the file field"))?;
+    let pdf = pdf.ok_or_else(|| bad("Send a scan in the file field"))?;
     let mut metadata = metadata.unwrap_or_default();
     metadata.validate().map_err(bad)?;
     let accepted = auto_export && metadata.complete();
