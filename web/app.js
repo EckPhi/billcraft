@@ -86,18 +86,34 @@ function toast(msg, isError) {
 }
 const fail = (e) => toast(e.message || String(e), true);
 
-function modal(title, body, actions, wide, dismiss) {
-  const back = h("div", { class: "modal-back" });
-  const close = () => back.remove();
+function modal(title, body, actions, wide, dismiss, { nativeDialog = false } = {}) {
+  const back = nativeDialog ? h("dialog", { class: "modal-back", "aria-label": title }) :
+    h("div", { class: "modal-back" });
+  const close = () => nativeDialog ? back.close() : back.remove();
   const footer = h("footer", {}, (actions || []).map((a) =>
     h("button", { class: "btn " + (a.class || ""), onclick: async (ev) => {
       ev.target.disabled = true;
       try { await a.onclick(close); close(); } catch (e) { fail(e); } finally { ev.target.disabled = false; }
     } }, a.label)));
   footer.prepend(h("button", { class: "btn ghost", onclick: close }, dismiss || (actions && actions.length ? "Cancel" : "Close")));
-  back.append(h("div", { class: "modal" + (wide ? " wide" : "") }, h("header", {}, title), h("div", { class: "body" }, body), footer));
+  const heading = h("header", { tabindex: nativeDialog ? -1 : null, autofocus: nativeDialog }, title);
+  back.append(h("div", { class: "modal" + (wide ? " wide" : "") }, heading, h("div", { class: "body" }, body), footer));
   back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
   document.body.append(back);
+  if (nativeDialog) {
+    back.addEventListener("close", () => back.remove());
+    back.addEventListener("keydown", (event) => {
+      if (event.key !== "Tab") return;
+      const controls = back.querySelectorAll("a[href], button:not([disabled])");
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey ? event.target === first || event.target === heading : event.target === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    });
+    back.showModal();
+    return close;
+  }
   const first = back.querySelector("input,textarea,select");
   if (first) first.focus();
   return close;
@@ -1001,7 +1017,7 @@ function paymentSource(d, evidence, org = currentOrg, payloadBase64 = null) {
   modal(`Payment source · page ${evidence.page}`, [
     payloadBase64 == null ? null : paymentQrPayload(payloadBase64),
     fallback, h("div", { class: "payment-source" }, image, overlay),
-    h("a", { href: `/api/documents/${d.id}/pdf#page=${evidence.page}`, target: "_blank", rel: "noopener" }, "Open original PDF")], []);
+    h("a", { href: `/api/documents/${d.id}/pdf#page=${evidence.page}`, target: "_blank", rel: "noopener" }, "Open original PDF")], [], false, null, { nativeDialog: true });
 }
 
 // ---------- tags ----------

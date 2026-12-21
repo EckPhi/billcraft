@@ -703,6 +703,23 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
     wait_for(&browser, &format!("!!{inspect}")).await?;
     browser.eval(&format!("{inspect}.focus()")).await?;
     browser.press_key("Enter").await?;
+    assert_eq!(
+        browser.eval("document.activeElement.textContent").await?,
+        "Payment source · page 2"
+    );
+    assert_eq!(
+        browser
+            .eval("document.activeElement.closest('dialog[open]').getAttribute('aria-label')")
+            .await?,
+        "Payment source · page 2"
+    );
+    for label in ["Open original PDF", "Close", "Open original PDF"] {
+        browser.press_key("Tab").await?;
+        assert_eq!(
+            browser.eval("document.activeElement.textContent").await?,
+            label
+        );
+    }
     wait_for(
         &browser,
         "document.querySelector('.payment-source img')?.naturalWidth > 0",
@@ -727,6 +744,14 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
     assert_eq!(shown["page"], "Original source page 2");
     assert_eq!(shown["highlighted"], true);
     assert_eq!(shown["original"], "#page=2");
+    browser.press_key("Escape").await?;
+    wait_for(&browser, "!document.querySelector('dialog[open]')").await?;
+    assert_eq!(
+        browser
+            .eval(&format!("document.activeElement === {inspect}"))
+            .await?,
+        true
+    );
     browser.close().await;
     Ok(())
 }
