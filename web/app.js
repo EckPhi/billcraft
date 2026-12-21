@@ -895,6 +895,7 @@ function paymentPanel(d) {
       const state = candidate?.state || "absent";
       const labels = { blank: "Blank", absent: "Not printed", unreadable: "Unreadable", unsupported: "Missing evidence", invalid: "Invalid — check source" };
       return h("td", {}, h("div", {}, state === "value" ? candidate.raw : labels[state] || "Unavailable"),
+        state === "invalid" && candidate.raw ? h("div", {}, candidate.raw) : null,
         candidate?.evidence?.quote ? h("div", { class: "muted small payment-quote" }, candidate.evidence.quote) : null,
         candidate ? h("button", { class: "btn sm", onclick: () => paymentSource(d, candidate.evidence, sourceOrg) }, `Page ${candidate.evidence.page}`) : null,
         state === "value" && candidate.value ? h("button", { class: "btn sm", "aria-label": `Use ${source} ${PAYMENT_FIELDS[fieldName]}`, onclick: () => adopt(fieldName, candidate, instruction, source) }, `Use ${source}`) : null);

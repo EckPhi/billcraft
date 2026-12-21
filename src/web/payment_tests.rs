@@ -454,3 +454,169 @@ async fn inbox_image_upload_supports_local_qr_review_without_ocr() -> anyhow::Re
     });
     Ok(())
 }
+
+#[tokio::test]
+async fn review_rejects_malformed_manual_fields_atomically() -> anyhow::Result<()> {
+    let (_dir, store, router, org) = setup().await?;
+    for (field, raw) in [
+        ("iban", "AT25190430023457320"),
+        ("iban", "AT87A904300234573201"),
+        ("amount", ".123,45"),
+        ("amount", "1234.567,89"),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(req(
+                "PATCH",
+                "/api/documents/mine/payment-review",
+                &org,
+                json!({"revision":0,"fields":{"payee":"Example",(field):raw}}),
+            ))
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{field} {raw}");
+        assert_eq!(body(response).await["error"], format!("Invalid {field}"));
+        assert!(store.read(|s| s.documents[0].payment_review.is_none()));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cached_invalid_suggestions_and_legacy_review_survive_upgrade() -> anyhow::Result<()> {
+    use crate::payment::{Analysis, Candidate, Instruction, Review};
+
+    let (_dir, store, router, org) = setup().await?;
+    let hash = store.read(|s| s.documents[0].pdf_sha256.clone());
+    let fingerprint = store.org(&org).payment_ocr.fingerprint();
+    let mut source = Instruction::new(1, "Zahlungsanweisung".into());
+    for (field, raw, value) in [
+        ("iban", "AT25190430023457320", "AT25190430023457320"),
+        ("amount", ".123,45", "123.45"),
+    ] {
+        let mut candidate = Candidate::printed("value", raw, raw, 1);
+        candidate.value = Some(value.into());
+        candidate.evidence.region = Some([0.1, 0.2, 0.3, 0.4]);
+        source.printed.insert(field.into(), candidate);
+    }
+    source.printed.insert(
+        "reference".into(),
+        Candidate::printed("blank", "", "Reference", 1),
+    );
+    source
+        .qr
+        .insert("amount".into(), Candidate::decoded("amount", "123.45", 1));
+    source.bind_identity();
+    store.save_payment_analysis(
+        &org,
+        &hash,
+        &fingerprint,
+        &Analysis {
+            classification: "standalone_slip".into(),
+            pages: 1,
+            partial: false,
+            model: "fixture".into(),
+            instructions: vec![source.clone()],
+            warnings: vec![],
+        },
+    )?;
+    let legacy = Review {
+        revision: 1,
+        fields: [
+            ("iban".into(), Some("AT25190430023457320".into())),
+            ("amount".into(), Some("123.45".into())),
+            ("reference".into(), None),
+        ]
+        .into(),
+        sources: [
+            ("iban".into(), source.clone()),
+            ("amount".into(), source.clone()),
+        ]
+        .into(),
+        source_kinds: [
+            ("iban".into(), "printed".into()),
+            ("amount".into(), "printed".into()),
+        ]
+        .into(),
+        fingerprint,
+        ..Review::default()
+    };
+    store.update_documents(|s| s.documents[0].payment_review = Some(legacy.clone()))?;
+
+    let response = router
+        .clone()
+        .oneshot(req("GET", "/api/documents/mine/payment", &org, json!({})))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = body(response).await;
+    assert_eq!(response["review"], serde_json::to_value(&legacy)?);
+    assert_eq!(response["source_stale"], false);
+    let displayed = &response["analysis"]["instructions"][0];
+    assert_eq!(displayed["id"], source.id);
+    for field in ["iban", "amount"] {
+        let original = &source.printed[field];
+        assert_eq!(
+            displayed["printed"][field],
+            json!({
+                "state":"invalid","value":null,"raw":original.raw,"evidence":original.evidence,
+            })
+        );
+    }
+    assert_eq!(displayed["printed"]["reference"]["state"], "blank");
+    assert_eq!(displayed["qr"]["amount"]["value"], "123.45");
+    assert_eq!(response["comparisons"][&source.id]["iban"], "unavailable");
+    assert_eq!(response["comparisons"][&source.id]["amount"], "qr_only");
+
+    let patch = |payload| req("PATCH", "/api/documents/mine/payment-review", &org, payload);
+    for raw in [".123,45", "123.45"] {
+        let response = router
+            .clone()
+            .oneshot(patch(json!({
+                "revision":1,"fields":{"amount":raw},
+                "adoptions":{"amount":{"instruction_id":source.id,"source":"printed"}}
+            })))
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{raw}");
+    }
+    let response = router
+        .clone()
+        .oneshot(patch(json!({
+            "revision":1,"fields":{"payee":"Example"}
+        })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let review: Review = serde_json::from_value(body(response).await)?;
+    let mut expected = legacy;
+    expected.revision += 1;
+    expected
+        .fields
+        .insert("payee".into(), Some("Example".into()));
+    assert_eq!(review, expected);
+
+    let response = router
+        .clone()
+        .oneshot(patch(json!({
+            "revision":2,"fields":{"iban":"at61 1904 3002 3457 3201","amount":null}
+        })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let review: Review = serde_json::from_value(body(response).await)?;
+    assert_eq!(
+        review.fields["iban"].as_deref(),
+        Some("at61 1904 3002 3457 3201")
+    );
+    assert_eq!(review.fields["amount"], None);
+    assert_eq!(review.fields["reference"], None);
+    assert!(review.sources.is_empty());
+    assert!(review.source_kinds.is_empty());
+
+    let response = router
+        .oneshot(patch(json!({
+            "revision":3,"fields":{"amount":"123,45"},
+            "adoptions":{"amount":{"instruction_id":source.id,"source":"qr"}}
+        })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let review: Review = serde_json::from_value(body(response).await)?;
+    assert_eq!(review.source_kinds["amount"], "qr");
+    assert_eq!(review.sources["amount"], source);
+    Ok(())
+}

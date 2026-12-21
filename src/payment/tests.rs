@@ -3,12 +3,30 @@ use serde_json::json;
 
 #[test]
 fn exact_amounts_blanks_and_iban_validation() {
-    assert_eq!(normalize("amount", "1.234,56"), Some("1234.56".into()));
-    assert_eq!(normalize("amount", "12.3"), Some("12.30".into()));
-    assert_eq!(normalize("amount", ""), None);
-    assert_eq!(normalize("amount", "1.234"), None);
+    for (raw, expected) in [
+        ("1.234,56", "1234.56"),
+        ("1234.56", "1234.56"),
+        ("1.234.567,89", "1234567.89"),
+        ("1234,56", "1234.56"),
+        ("12.3", "12.30"),
+        ("123.456.789.012,34", "123456789012.34"),
+    ] {
+        assert_eq!(normalize("amount", raw).as_deref(), Some(expected), "{raw}");
+    }
+    for raw in [
+        "",
+        "1.234",
+        ".123,45",
+        "1234.567,89",
+        "1..234,56",
+        "1.23,45",
+        "1,234.56",
+        "1.234.567.890.123,45",
+    ] {
+        assert_eq!(normalize("amount", raw), None, "{raw}");
+    }
     assert_eq!(
-        normalize("iban", "AT61 1904 3002 3457 3201"),
+        normalize("iban", "at61 1904\t3002 3457\u{a0}3201"),
         Some("AT611904300234573201".into())
     );
     assert_eq!(normalize("iban", "AT61 1904 3002 3457 3202"), None);
@@ -93,6 +111,35 @@ fn provider_fields_require_page_and_quote_support() {
             .classification,
         "uncertain"
     );
+}
+
+#[test]
+fn mistral_keeps_invalid_values_with_printed_evidence() -> anyhow::Result<()> {
+    for (field, label, raw) in [
+        ("iban", "IBAN", "AT25190430023457320"),
+        ("iban", "IBAN", "AT87A904300234573201"),
+        ("amount", "Betrag", ".123,45"),
+        ("amount", "Betrag", "1234.567,89"),
+    ] {
+        let mut response: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/payment-slips/standalone.json"
+        ))?;
+        let mut annotation: Value =
+            serde_json::from_str(response["document_annotation"].as_str().unwrap())?;
+        let quote = format!("{label}: {raw}");
+        response["pages"][0]["markdown"] = json!(format!("Zahlungsanweisung\n{quote}"));
+        annotation["instructions"][0]["fields"][field] =
+            json!({"state":"value","raw":raw,"quote":quote});
+        response["document_annotation"] = json!(annotation.to_string());
+        let analysis = provider::parse_response(&response, 1)?;
+        let candidate = &analysis.instructions[0].printed[field];
+        assert_eq!(candidate.state, "invalid", "{raw}");
+        assert_eq!(candidate.value, None);
+        assert_eq!(candidate.raw, raw);
+        assert_eq!(candidate.evidence.quote, quote);
+        assert_eq!(candidate.evidence.page, 1);
+    }
+    Ok(())
 }
 
 #[test]
@@ -738,20 +785,36 @@ async fn provider_permission_failure_preserves_local_qr() -> anyhow::Result<()> 
 
 #[test]
 fn qr_iban_national_format_is_required_in_addition_to_checksum() {
-    // All three values pass the generic review checksum and length checks.
+    use base64::{engine::general_purpose::STANDARD, Engine};
     for (iban, expected) in [
         ("AT611904300234573201", qr::Status::Epc),
         ("AT25190430023457320", qr::Status::Invalid),
         ("AT87A904300234573201", qr::Status::Invalid),
     ] {
-        assert!(normalize("iban", iban).is_some(), "{iban}");
+        assert_eq!(
+            normalize("iban", iban).is_some(),
+            expected == qr::Status::Epc,
+            "{iban}"
+        );
         let payload = format!("BCD\n002\n1\nSCT\n\nExample\n{iban}");
         let instruction = observe(Some(payload.as_bytes()));
-        assert_eq!(instruction.qr_code.unwrap().status, expected, "{iban}");
+        let code = instruction.qr_code.unwrap();
+        assert_eq!(code.status, expected, "{iban}");
+        assert_eq!(
+            code.payload_base64,
+            Some(STANDARD.encode(payload.as_bytes()))
+        );
         assert_eq!(
             instruction.qr.contains_key("iban"),
             expected == qr::Status::Epc
         );
+        if expected == qr::Status::Invalid {
+            assert!(instruction.qr.is_empty());
+        }
+    }
+    for iban in ["at611904300234573201", "AT61 1904 3002 3457 3201"] {
+        let payload = format!("BCD\n002\n1\nSCT\n\nExample\n{iban}");
+        assert!(qr::parse_epc(payload.as_bytes(), 1).is_err());
     }
 }
 
