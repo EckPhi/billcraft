@@ -293,7 +293,7 @@ fn account_field(label: &str) -> Option<AccountField> {
         return Some(AccountField::PaymentMethod);
     }
     Some(
-        match layout::field(label).or_else(|| match label {
+        match layout::field(label).or(match label {
             "account holder" | "kontoinhaber" => Some("payee"),
             _ => None,
         })? {
