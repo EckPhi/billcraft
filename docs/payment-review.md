@@ -42,13 +42,16 @@ This is a consistency check, not independent proof of OCR accuracy; always inspe
 are not offered as valid suggestions. Monetary comparison uses exact decimal values.
 
 QR decoding is local, works with printed OCR disabled, and scans rendered pages even when the PDF
-has native text. The exact decoded bytes and their page region are retained with QR evidence. A single slip and a single QR on the same
+has native text. The exact decoded bytes and their page region are retained with QR evidence.
+If printed OCR is unavailable on retry, review pairs the new QR scan with printed evidence
+cached for the same document and OCR configuration, when available. A single slip and a single QR on the same
 page are shown as an unverified comparison. Check the original page to see whether the QR
 belongs to the slip. Multiple forms or codes are kept separate for review. If QR scanning
 times out, review still shows the printed suggestions and flags the pages that need checking.
 Swiss QR-bill payloads are validated against SIX v2.4. Legacy combined addresses and EUR
 QR-IBAN/QRR combinations are shown as unsupported. Unrelated, unsupported, invalid, unreadable
 and Swiss notification-only codes are shown for inspection without adoptable payment fields.
+Malformed optional Swiss billing data is flagged while valid payment fields remain available.
 
 The repository includes synthetic Austrian-style forms, raster/rotated/degraded variants and
 a printed-versus-QR amount conflict. These verify the integration and comparison logic;

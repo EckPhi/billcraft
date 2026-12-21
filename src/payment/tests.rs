@@ -735,3 +735,134 @@ async fn provider_permission_failure_preserves_local_qr() -> anyhow::Result<()> 
     assert_eq!(analysis.instructions[0].qr["amount"].raw, "15.00");
     Ok(())
 }
+
+#[test]
+fn qr_iban_national_format_is_required_in_addition_to_checksum() {
+    // All three values pass the generic review checksum and length checks.
+    for (iban, expected) in [
+        ("AT611904300234573201", qr::Status::Epc),
+        ("AT25190430023457320", qr::Status::Invalid),
+        ("AT87A904300234573201", qr::Status::Invalid),
+    ] {
+        assert!(normalize("iban", iban).is_some(), "{iban}");
+        let payload = format!("BCD\n002\n1\nSCT\n\nExample\n{iban}");
+        let instruction = observe(Some(payload.as_bytes()));
+        assert_eq!(instruction.qr_code.unwrap().status, expected, "{iban}");
+        assert_eq!(
+            instruction.qr.contains_key("iban"),
+            expected == qr::Status::Epc
+        );
+    }
+}
+
+#[test]
+fn swiss_qr_keeps_payment_fields_when_optional_suffix_is_malformed() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let core = swiss_fixture(
+        "CH9300762011623852957",
+        "CHF",
+        "15.00",
+        "NON",
+        "",
+        "Invoice 42",
+    );
+    let mut overlong_procedure = b"\n\n".to_vec();
+    overlong_procedure.extend(std::iter::repeat_n(b'X', 101));
+    for suffix in [overlong_procedure.as_slice(), b"\n\xff"] {
+        let payload = [core.as_bytes(), suffix].concat();
+        let instruction = observe(Some(&payload));
+        let code = instruction.qr_code.unwrap();
+        assert_eq!(code.status, qr::Status::Swiss);
+        assert_eq!(
+            STANDARD.decode(code.payload_base64.unwrap()).unwrap(),
+            payload
+        );
+        assert_eq!(instruction.qr["amount"].raw, "15.00");
+        assert!(instruction
+            .warnings
+            .iter()
+            .any(|w| w.contains("malformed additional data")));
+    }
+
+    let payload = core.replace('\n', "\r\n") + "\r\n//S1/10/42";
+    let instruction = observe(Some(payload.as_bytes()));
+    assert_eq!(instruction.qr_code.unwrap().status, qr::Status::Swiss);
+    assert!(instruction.warnings.is_empty());
+    let bad_payment_data = core.replace("15.00", "invalid") + "\n//S1/10/42";
+    let instruction = observe(Some(bad_payment_data.as_bytes()));
+    assert_eq!(instruction.qr_code.unwrap().status, qr::Status::Invalid);
+    assert!(instruction.qr.is_empty());
+}
+
+#[tokio::test]
+async fn local_qr_retry_preserves_cached_printed_evidence() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = crate::store::Store::open(dir.path())?;
+    let org = store.org("").id;
+    let settings = Settings::default();
+    let fingerprint = settings.fingerprint();
+    let pdf = include_bytes!("../../tests/fixtures/payment-slips/conflict.pdf");
+    let doc = serde_json::from_value(
+        json!({"id":"retry","org_id":org,"type":"invoice","date":"","provider":"scan","pdf_file":"","created_at":"2026-12-01T00:00:00Z"}),
+    )?;
+    let doc = store.add_document(doc, pdf).unwrap();
+
+    let mut previous = provider::parse_response(
+        &serde_json::from_str(include_str!(
+            "../../tests/fixtures/payment-slips/standalone.json"
+        ))?,
+        1,
+    )?;
+    previous.pages = 2;
+    previous.classification = "attached_slip".into();
+    let slip = &mut previous.instructions[0];
+    slip.evidence.page = 2;
+    slip.printed.insert(
+        "amount".into(),
+        Candidate::printed("value", "12,30", "Betrag: 12,30", 2),
+    );
+    slip.qr
+        .insert("amount".into(), Candidate::decoded("amount", "27.00", 2));
+    previous
+        .instructions
+        .push(observe(Some(b"https://example.invalid/old")));
+    store.save_payment_analysis(&org, &doc.pdf_sha256, &fingerprint, &previous)?;
+
+    let local = worker::analyze(
+        pdf,
+        &settings,
+        None,
+        |_| panic!("unexpected OCR operation"),
+        &|| panic!("unexpected OCR permission check"),
+        &|_| panic!("unexpected OCR page reservation"),
+    )
+    .await?;
+    // Repeated retries retain the one printed source and replace the old QR observations.
+    for _ in 0..2 {
+        store.queue_payment(&org, &doc.pdf_sha256, &fingerprint, true)?;
+        store.save_payment_analysis(&org, &doc.pdf_sha256, &fingerprint, &local)?;
+        let cached = store
+            .payment_job(&org, &doc.pdf_sha256, &fingerprint)?
+            .unwrap()
+            .analysis
+            .unwrap();
+        assert_eq!(cached.classification, "attached_slip");
+        assert_eq!(cached.instructions.len(), 1);
+        let source = &cached.instructions[0];
+        assert_eq!(source.printed["amount"].raw, "12,30");
+        assert_eq!(source.qr["amount"].raw, "15.00");
+        assert_eq!(source.comparison("amount"), "conflict");
+        assert!(cached
+            .warnings
+            .iter()
+            .any(|w| w.contains("cached printed OCR")));
+    }
+    store.save_payment_analysis(&org, &doc.pdf_sha256, "different-provider", &local)?;
+    let uncached = store
+        .payment_job(&org, &doc.pdf_sha256, "different-provider")?
+        .unwrap()
+        .analysis
+        .unwrap();
+    assert!(uncached.instructions.iter().all(|i| i.printed.is_empty()));
+    Ok(())
+}

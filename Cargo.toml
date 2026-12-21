@@ -50,6 +50,7 @@ wry = { version = "0.58.2", optional = true }
 tao = { version = "0.38", optional = true }
 rfd = { version = "0.18", optional = true, default-features = false, features = ["gtk3"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+iban = { version = "5.0.1", package = "iban_validate", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

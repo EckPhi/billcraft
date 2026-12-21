@@ -57,8 +57,25 @@ impl Store {
         fingerprint: &str,
         analysis: &Analysis,
     ) -> Result<()> {
-        self.db.lock().unwrap().execute("INSERT INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,updated_at) SELECT ?1,?2,?3,'completed',?4,NULL,datetime('now') WHERE EXISTS (SELECT 1 FROM documents WHERE org_id=?1 AND pdf_hash=?2)
-            ON CONFLICT(org_id,pdf_sha256,fingerprint) DO UPDATE SET status='completed',operation=CASE WHEN ?5 THEN payment_analysis.operation ELSE NULL END,result=excluded.result,error=NULL,updated_at=excluded.updated_at",params![org,hash,fingerprint,serde_json::to_string(analysis)?, analysis.model == worker::LOCAL_MODEL])?;
+        let db = self.db.lock().unwrap();
+        let local_only = analysis.model == worker::LOCAL_MODEL;
+        let cached = if local_only {
+            db.query_row(
+                "SELECT result FROM payment_analysis WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3",
+                params![org, hash, fingerprint],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .and_then(|json| serde_json::from_str::<Analysis>(&json).ok())
+            .filter(|prior| prior.model != worker::LOCAL_MODEL && prior.pages == analysis.pages)
+            .map(|prior| worker::with_cached_printed(analysis, prior))
+        } else {
+            None
+        };
+        let result = serde_json::to_string(cached.as_ref().unwrap_or(analysis))?;
+        db.execute("INSERT INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,updated_at) SELECT ?1,?2,?3,'completed',?4,NULL,datetime('now') WHERE EXISTS (SELECT 1 FROM documents WHERE org_id=?1 AND pdf_hash=?2)
+            ON CONFLICT(org_id,pdf_sha256,fingerprint) DO UPDATE SET status='completed',operation=CASE WHEN ?5 THEN payment_analysis.operation ELSE NULL END,result=excluded.result,error=NULL,updated_at=excluded.updated_at",params![org,hash,fingerprint,result,local_only])?;
         Ok(())
     }
     pub fn patch_payment_review(

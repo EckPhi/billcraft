@@ -46,6 +46,35 @@ pub fn attach_codes(analysis: &mut Analysis, codes: Vec<Instruction>) {
     }
 }
 
+/// Retain the last printed OCR evidence for this exact document and provider.
+pub(super) fn with_cached_printed(local: &Analysis, mut prior: Analysis) -> Analysis {
+    prior.instructions.retain(|instruction| {
+        !instruction.printed.is_empty()
+            || (instruction.qr_code.is_none()
+                && instruction.qr.is_empty()
+                && instruction.evidence.quote != "QR code")
+    });
+    for instruction in &mut prior.instructions {
+        instruction.qr.clear();
+        if instruction
+            .qr_code
+            .take()
+            .is_some_and(|code| code.status == qr::Status::Swiss)
+        {
+            instruction
+                .warnings
+                .retain(|warning| warning != qr::ADDITIONAL_DATA_WARNING);
+        }
+    }
+    prior.partial = true;
+    prior.warnings.clone_from(&local.warnings);
+    prior
+        .warnings
+        .push("Showing cached printed OCR evidence with the latest local QR scan.".into());
+    attach_codes(&mut prior, local.instructions.clone());
+    prior
+}
+
 pub async fn analyze(
     pdf: &[u8],
     settings: &Settings,

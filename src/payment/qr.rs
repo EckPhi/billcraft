@@ -4,6 +4,9 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 
 mod swiss;
+
+pub(super) const ADDITIONAL_DATA_WARNING: &str =
+    "Swiss QR-bill has malformed additional data. Payment fields are available.";
 use anyhow::{bail, ensure, Result};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -158,7 +161,7 @@ fn valid_iban(value: &str) -> bool {
     value
         .bytes()
         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        && super::normalize("iban", value).is_some()
+        && value.parse::<iban::Iban>().is_ok()
 }
 
 fn valid_rf(value: &str) -> bool {
@@ -203,7 +206,11 @@ fn header_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
 }
 
-fn payment(payload: &[u8], evidence: &mut Evidence) -> (Status, BTreeMap<String, Candidate>) {
+fn payment(
+    payload: &[u8],
+    evidence: &mut Evidence,
+    warnings: &mut Vec<String>,
+) -> (Status, BTreeMap<String, Candidate>) {
     let mut header = header_lines(payload);
     let kind = header.next();
     let version = header.next();
@@ -228,7 +235,12 @@ fn payment(payload: &[u8], evidence: &mut Evidence) -> (Status, BTreeMap<String,
         Some(b"SPC") => {
             evidence.quote = "Decoded Swiss QR-bill".into();
             match swiss::parse(payload) {
-                Ok(details) => (Status::Swiss, details.candidates(evidence)),
+                Ok((details, bad_suffix)) => {
+                    if bad_suffix {
+                        warnings.push(ADDITIONAL_DATA_WARNING.into());
+                    }
+                    (Status::Swiss, details.candidates(evidence))
+                }
                 Err(status) => (status, BTreeMap::new()),
             }
         }
@@ -237,13 +249,15 @@ fn payment(payload: &[u8], evidence: &mut Evidence) -> (Status, BTreeMap<String,
 }
 
 pub(super) fn observe(payload: Option<&[u8]>, mut evidence: Evidence) -> Instruction {
+    let mut warnings = Vec::new();
     let (status, fields) = match payload {
-        Some(payload) => payment(payload, &mut evidence),
+        Some(payload) => payment(payload, &mut evidence, &mut warnings),
         None => (Status::Unreadable, BTreeMap::new()),
     };
     let mut instruction = Instruction::new(evidence.page, evidence.quote.clone());
     instruction.evidence = evidence.clone();
     instruction.qr = fields;
+    instruction.warnings = warnings;
     instruction.qr_code = Some(Observation {
         status,
         payload_base64: payload.map(|bytes| STANDARD.encode(bytes)),

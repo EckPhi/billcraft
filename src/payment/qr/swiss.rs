@@ -1,29 +1,69 @@
 use super::{header_lines, valid_amount, valid_iban, valid_rf, PaymentDetails, Status};
 use anyhow::{ensure, Result};
 
-pub(super) fn parse(payload: &[u8]) -> Result<PaymentDetails<'_>, Status> {
+pub(super) fn parse(payload: &[u8]) -> Result<(PaymentDetails<'_>, bool), Status> {
     let mut header = header_lines(payload);
     if header.nth(1).is_some_and(|v| v != b"0200") || header.next().is_some_and(|v| v != b"1") {
         return Err(Status::Unsupported);
     }
-    let text = std::str::from_utf8(payload).map_err(|_| Status::Invalid)?;
-    let separators = payload.windows(2).filter(|pair| pair[1] == b'\n');
-    let crlf = payload.windows(2).any(|pair| pair == b"\r\n");
-    if text.ends_with('\n')
-        || separators
-            .into_iter()
-            .any(|pair| (pair[0] == b'\r') != crlf)
-    {
+    // EPD terminates the 31 payment lines. Keep decoding the payment
+    // portion if the subsequent, non-payment bytes are malformed.
+    let mut breaks = payload.iter().enumerate().filter(|(_, b)| **b == b'\n');
+    let (first, _) = breaks.next().ok_or(Status::Invalid)?;
+    let crlf = payload[..first].ends_with(b"\r");
+    let (core, suffix) = match breaks.nth(29) {
+        Some((end, _)) => {
+            let prefix = &payload[..end];
+            let has_cr = prefix.ends_with(b"\r");
+            let core = prefix.strip_suffix(b"\r").unwrap_or(prefix);
+            (core, Some((has_cr == crlf, &payload[end + 1..])))
+        }
+        None => (payload, None),
+    };
+    let text = std::str::from_utf8(core).map_err(|_| Status::Invalid)?;
+    if !consistent_separators(core, crlf) {
         return Err(Status::Invalid);
     }
     let lines: Vec<_> = text.lines().collect();
-    if !(31..=34).contains(&lines.len()) {
+    if lines.len() != 31 {
         return Err(Status::Invalid);
     }
     if lines[4] == "K" || lines[20] == "K" || (lines[19] == "EUR" && lines[27] == "QRR") {
         return Err(Status::Unsupported);
     }
-    details(&lines)
+    let payment = details(&lines)?;
+    let bad_suffix = suffix.is_some_and(|(separator_matches, bytes)| {
+        !separator_matches || !valid_suffix(bytes, crlf, lines[29].chars().count())
+    });
+    Ok((payment, bad_suffix))
+}
+
+fn consistent_separators(bytes: &[u8], crlf: bool) -> bool {
+    bytes
+        .windows(2)
+        .filter(|pair| pair[1] == b'\n')
+        .all(|pair| (pair[0] == b'\r') == crlf)
+}
+
+fn valid_characters(line: &str) -> bool {
+    line.chars()
+        .all(|c| matches!(c, ' '..='~' | '\u{00a0}'..='\u{017f}' | 'Ș'..='ț' | '€'))
+}
+
+fn valid_suffix(bytes: &[u8], crlf: bool, message_len: usize) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    if text.is_empty() || text.ends_with('\n') || !consistent_separators(bytes, crlf) {
+        return false;
+    }
+    let mut lines = text.lines();
+    let billing = lines.next().unwrap_or_default();
+    valid_characters(billing)
+        && message_len + billing.chars().count() <= 140
+        && lines
+            .enumerate()
+            .all(|(index, line)| index < 2 && valid_characters(line) && line.chars().count() <= 100)
 }
 
 fn details<'a>(lines: &[&'a str]) -> Result<PaymentDetails<'a>, Status> {
@@ -58,9 +98,8 @@ fn ensure_layout(lines: &[&str]) -> Result<()> {
     ensure!(
         lines[30] == "EPD"
             && lines[11..18].iter().all(|s| s.is_empty())
-            && lines.iter().all(|line| line
-                .chars()
-                .all(|c| matches!(c, ' '..='~' | '\u{00a0}'..='\u{017f}' | 'Ș'..='ț' | '€'))),
+            && lines.iter().all(|line| valid_characters(line))
+            && lines[29].chars().count() <= 140,
         "Invalid Swiss QR-bill layout"
     );
     ensure!(
@@ -87,12 +126,6 @@ fn ensure_layout(lines: &[&str]) -> Result<()> {
             _ => false,
         },
         "Invalid Swiss reference"
-    );
-    let billing = lines.get(31).copied().unwrap_or_default();
-    ensure!(
-        lines[29].chars().count() + billing.chars().count() <= 140
-            && lines.iter().skip(32).all(|s| s.chars().count() <= 100),
-        "Swiss additional information too long"
     );
     Ok(())
 }

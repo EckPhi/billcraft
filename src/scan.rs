@@ -142,26 +142,6 @@ pub async fn recognize(pdf: &[u8]) -> Option<String> {
         .and_then(text)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recognition_fills_missing_fields_and_preserves_supplied_values() {
-        let mut metadata = Metadata {
-            vendor: Some("Client vendor".into()),
-            ..Default::default()
-        };
-        metadata.fill_missing("Lieferant: OCR vendor\nRechnungsnummer: A-123\nRechnungsdatum: 15.11.2026\nGesamtbetrag: EUR 1.234,56");
-        assert!(metadata.complete());
-        assert_eq!(metadata.vendor.as_deref(), Some("Client vendor"));
-        assert_eq!(metadata.invoice_id.as_deref(), Some("A-123"));
-        assert_eq!(metadata.date.as_deref(), Some("2026-11-15"));
-        assert_eq!(metadata.amount, Some(1234.56));
-        assert_eq!(metadata.currency.as_deref(), Some("EUR"));
-    }
-}
-
 pub(crate) fn decode_image(bytes: &[u8]) -> Result<image::DynamicImage> {
     use image::ImageDecoder;
     anyhow::ensure!(bytes.len() <= 20 << 20, "Scan exceeds 20 MiB");
@@ -245,4 +225,24 @@ pub(crate) fn image_to_pdf(bytes: &[u8]) -> Result<Vec<u8>> {
     )?;
     anyhow::ensure!(pdf.len() <= 20 << 20, "Converted scan exceeds 20 MiB");
     Ok(pdf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognition_fills_missing_fields_and_preserves_supplied_values() {
+        let mut metadata = Metadata {
+            vendor: Some("Client vendor".into()),
+            ..Default::default()
+        };
+        metadata.fill_missing("Lieferant: OCR vendor\nRechnungsnummer: A-123\nRechnungsdatum: 15.11.2026\nGesamtbetrag: EUR 1.234,56");
+        assert!(metadata.complete());
+        assert_eq!(metadata.vendor.as_deref(), Some("Client vendor"));
+        assert_eq!(metadata.invoice_id.as_deref(), Some("A-123"));
+        assert_eq!(metadata.date.as_deref(), Some("2026-11-15"));
+        assert_eq!(metadata.amount, Some(1234.56));
+        assert_eq!(metadata.currency.as_deref(), Some("EUR"));
+    }
 }
