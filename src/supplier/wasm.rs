@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, LazyLock, Mutex,
+};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use wasmtime::{
@@ -397,6 +400,33 @@ fn invoke(
     }
 }
 
+pub async fn run_blocking<T: Send + 'static>(
+    deadline: Instant,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    let permit = tokio::time::timeout_at(deadline.into(), INVOCATIONS.acquire()).await??;
+    // If the blocking pool is busy, cancel work that has yet to start. Once
+    // running, keep its settlement result even when a submitted request times out.
+    let claimed = Arc::new(AtomicBool::new(false));
+    let worker_claim = Arc::clone(&claimed);
+    let mut worker = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        ensure!(
+            !worker_claim.swap(true, Ordering::AcqRel) && Instant::now() < deadline,
+            "Supplier invocation deadline elapsed before starting"
+        );
+        Ok(work())
+    });
+    match tokio::time::timeout_at(deadline.into(), &mut worker).await {
+        Ok(result) => result?,
+        Err(error) if !claimed.swap(true, Ordering::AcqRel) => {
+            worker.abort();
+            Err(error.into())
+        }
+        Err(_) => worker.await?,
+    }
+}
+
 pub async fn run(
     module: Module,
     operation: i32,
@@ -404,18 +434,11 @@ pub async fn run(
     exchange: Option<Exchange>,
     deadline: Instant,
 ) -> Outcome {
-    let result = async {
-        let permit = tokio::time::timeout_at(deadline.into(), INVOCATIONS.acquire()).await??;
-        Ok::<_, anyhow::Error>(
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                invoke(&module, operation, &input, exchange, deadline)
-            })
-            .await?,
-        )
-    }
-    .await;
-    result.unwrap_or_else(|error| Outcome {
+    run_blocking(deadline, move || {
+        invoke(&module, operation, &input, exchange, deadline)
+    })
+    .await
+    .unwrap_or_else(|error| Outcome {
         output: Err(error),
         called: false,
         settlement: Settlement::Unknown,
@@ -545,6 +568,35 @@ mod tests {
         }
         let expired = invoke(&valid, LOOKUP, b"{}", None, Instant::now());
         assert!(expired.output.unwrap_err().to_string().contains("deadline"));
+    }
+
+    #[test]
+    fn supplier_invocation_deadline_cancels_queued_blocking_work() -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()?;
+        runtime.block_on(async {
+            let (release, blocked) = std::sync::mpsc::channel();
+            let worker = tokio::task::spawn_blocking(move || blocked.recv());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let started = Arc::clone(&calls);
+            let deadline = Instant::now() + Duration::from_millis(20);
+            let result = tokio::time::timeout(
+                Duration::from_secs(1),
+                run_blocking(deadline, move || started.fetch_add(1, Ordering::Relaxed)),
+            )
+            .await;
+            release.send(())?;
+            worker.await??;
+            assert!(result
+                .context("invocation waited for the blocking worker")?
+                .is_err());
+            // Let the blocking pool drain before confirming that it skipped the expired job.
+            tokio::task::spawn_blocking(|| ()).await?;
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            Ok(())
+        })
     }
 
     #[test]

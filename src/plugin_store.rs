@@ -757,6 +757,7 @@ pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<Plugin
             if package::is_wasm_supplier(&previous.definition) {
                 bail!("Update Wasm supplier packages through their source");
             }
+            crate::supplier::service::ensure_replaceable(store, previous)?;
             package::ensure_same_package(&previous.definition, &def)?;
             let original = previous
                 .original_definition
@@ -817,6 +818,7 @@ pub fn reset(store: &Store, id: &str, token: Option<&str>) -> Result<PluginEntry
             .original_definition
             .clone()
             .context("This plugin has no local changes")?;
+        crate::supplier::service::ensure_replaceable(store, current)?;
         verify_preview(current, &original, token)?;
         let mut reset = replace(current, original)?;
         reset.version.clone_from(&current.version);

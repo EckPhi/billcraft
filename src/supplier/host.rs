@@ -5,7 +5,7 @@ use super::{
 use crate::store::Store;
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{header::HeaderValue, Url};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use std::{
     net::{IpAddr, SocketAddr},
@@ -87,6 +87,7 @@ fn select_grant(
     Ok(header)
 }
 
+#[derive(Clone)]
 pub struct Call {
     pub store: Arc<Store>,
     pub org: String,
@@ -113,45 +114,88 @@ impl Call {
         }))
     }
 
-    fn authorized(&self) -> Result<Option<HeaderValue>> {
-        self.store.read(|state| {
-            ensure!(
-                state.organizations.iter().any(|org| org.id == self.org),
-                "Supplier organization unavailable"
-            );
-            let entry = state
-                .plugins
-                .iter()
-                .find(|entry| entry.id == self.installed)
-                .context("Supplier package unavailable")?;
-            ensure!(
-                super::service::revision(entry).as_deref() == Some(self.package_revision.as_str()),
-                "Supplier package changed"
-            );
-            let db = self.store.db.lock().unwrap();
-            let operation_state = if self.input.is_none() { "uncertain" } else { "in_flight" };
-            let operation_exists: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM supplier_operations WHERE operation_key=?1 AND org_id=?2
-                 AND adapter=?3 AND state=?4 AND (package_revision=?5 OR package_revision IS NULL))",
-                params![self.operation, self.org, self.package, operation_state, self.package_revision],
-                |row| row.get(0),
-            )?;
-            ensure!(operation_exists, "Supplier operation unavailable");
-            if let Some(expected) = &self.activation_revision {
-                let activation = super::storage::activation(&db, &self.org, &self.installed)?;
-                ensure!(
-                    activation.is_some_and(|active| active.revision == *expected
-                        && active.fingerprint == self.package_revision),
-                    "Supplier activation changed"
-                );
-            }
-            credential(
-                &self.org,
-                &self.package,
-                &self.access,
-                self.requires_credential,
-            )
+    /// Reconcile directly when the guest could not reach the status capability.
+    /// Only a previously claimed reconciliation (with no lookup input) can use this path.
+    pub async fn recover(self) -> Settlement {
+        if self.input.is_some() {
+            return Settlement::Unknown;
+        }
+        let runtime = tokio::runtime::Handle::current();
+        super::wasm::run_blocking(self.deadline, move || {
+            let mut settlement = Settlement::Unknown;
+            let _ = self.dispatch(runtime, &mut settlement);
+            settlement
         })
+        .await
+        .unwrap_or(Settlement::Unknown)
+    }
+
+    fn check_deadline(&self) -> Result<()> {
+        ensure!(
+            Instant::now() < self.deadline,
+            "Supplier host deadline elapsed"
+        );
+        Ok(())
+    }
+
+    fn authorized<T>(
+        &self,
+        mut action: impl FnMut(&Connection, Option<HeaderValue>) -> Result<T>,
+    ) -> Result<T> {
+        loop {
+            self.check_deadline()?;
+            let result = self.store.try_read(|state| {
+                let Ok(db) = self.store.db.try_lock() else {
+                    return Ok(None);
+                };
+                ensure!(
+                    state.organizations.iter().any(|org| org.id == self.org),
+                    "Supplier organization unavailable"
+                );
+                let entry = state
+                    .plugins
+                    .iter()
+                    .find(|entry| entry.id == self.installed)
+                    .context("Supplier package unavailable")?;
+                ensure!(
+                    super::service::revision(entry).as_deref() == Some(self.package_revision.as_str()),
+                    "Supplier package changed"
+                );
+                let operation_state = if self.input.is_none() { "uncertain" } else { "in_flight" };
+                let operation_exists: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM supplier_operations WHERE operation_key=?1 AND org_id=?2
+                     AND adapter=?3 AND state=?4 AND (package_revision=?5 OR package_revision IS NULL))",
+                    params![self.operation, self.org, self.package, operation_state, self.package_revision],
+                    |row| row.get(0),
+                )?;
+                ensure!(operation_exists, "Supplier operation unavailable");
+                if let Some(expected) = &self.activation_revision {
+                    let activation = super::storage::activation(&db, &self.org, &self.installed)?;
+                    ensure!(
+                        activation.is_some_and(|active| active.revision == *expected
+                            && active.fingerprint == self.package_revision),
+                        "Supplier activation changed"
+                    );
+                }
+                let credential = credential(
+                    &self.org,
+                    &self.package,
+                    &self.access,
+                    self.requires_credential,
+                )?;
+                self.check_deadline()?;
+                action(&db, credential).map(Some)
+            });
+            if let Some(value) = result.transpose()?.flatten() {
+                return Ok(value);
+            }
+            // This runs on a blocking worker, with neither lock held between attempts.
+            std::thread::sleep(
+                self.deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(std::time::Duration::from_millis(2)),
+            );
+        }
     }
 
     fn dispatch(
@@ -162,9 +206,7 @@ impl Call {
         let reconciliation = self.input.is_none();
         match &self.access {
             Capability::Local => bail!("Supplier host capability is unavailable"),
-            Capability::SyntheticReceipt => {
-                self.authorized()?;
-                let db = self.store.db.lock().unwrap();
+            Capability::SyntheticReceipt => self.authorized(|db, _| {
                 let charge = self.charge.context("Missing synthetic charge")?;
                 *settlement = if reconciliation {
                     db.query_row(
@@ -185,7 +227,7 @@ impl Call {
                     Settlement::Charged(charge)
                 };
                 Ok(b"{}".to_vec())
-            }
+            }),
             Capability::Https { lookup, reconcile } => {
                 let address = if reconciliation {
                     reconcile
@@ -209,11 +251,12 @@ impl Call {
                     tokio::time::timeout(
                         timeout,
                         request(url, body, self.charge, reconciliation, || {
-                            let credential = self.authorized()?;
-                            if self.charge.is_some() {
-                                *settlement = Settlement::Unknown;
-                            }
-                            Ok(credential)
+                            self.authorized(|_, credential| {
+                                if self.charge.is_some() {
+                                    *settlement = Settlement::Unknown;
+                                }
+                                Ok(credential)
+                            })
                         }),
                     )
                     .await?
@@ -338,6 +381,102 @@ async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supplier_host_contention_and_expiry_prevent_submission() -> Result<()> {
+        use crate::supplier::{contract, service, storage, synthetic::Adapter};
+        use std::{sync::mpsc, time::Duration};
+
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(Store::open(directory.path())?);
+        let org = store.org("").id;
+        let entry = crate::plugin_store::save(
+            &store,
+            None,
+            serde_json::json!({
+                "id": "synthetic-company", "kind": "supplier-data-provider", "name": "Company",
+                "version": "1.0.0", "schemaVersion": 1, "contractVersion": 1, "adapter": "synthetic-company"
+            }),
+        )?;
+        let revision = service::revision(&entry).unwrap();
+        let db = store.db.lock().unwrap();
+        let tx = db.unchecked_transaction()?;
+        let storage::Reservation::Ready(operation) = storage::reserve(
+            &tx,
+            &storage::Scope {
+                org: &org,
+                adapter: &entry.id,
+            },
+            "test",
+            Adapter::Company.capabilities().policy,
+            Some(2),
+            chrono::Utc::now(),
+        )?
+        else {
+            panic!("expected charge reservation");
+        };
+        storage::set_operation_revision(&tx, &operation, &revision)?;
+        storage::set_activation(
+            &tx,
+            &org,
+            &entry.id,
+            Some(&storage::Activation {
+                fingerprint: revision.clone(),
+                revision: "approved".into(),
+                credential_scope: Some(entry.id.clone()),
+                monthly_limit: Some(2),
+            }),
+        )?;
+        tx.commit()?;
+
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let handle = runtime.handle().clone();
+        let call = Call {
+            store: store.clone(),
+            org,
+            installed: entry.id.clone(),
+            package: entry.id,
+            package_revision: revision,
+            activation_revision: Some("approved".into()),
+            access: Capability::SyntheticReceipt,
+            requires_credential: true,
+            operation,
+            charge: Some(2),
+            input: Some(serde_json::json!({})),
+            deadline: Instant::now() + Duration::from_millis(200),
+        };
+        let (send, receive) = mpsc::channel();
+        let pending = call.clone();
+        let worker = std::thread::spawn(move || {
+            let mut settlement = contract::Settlement::Uncharged;
+            send.send((pending.dispatch(handle, &mut settlement), settlement))
+                .unwrap();
+        });
+        let result = receive.recv_timeout(Duration::from_secs(1));
+        drop(db);
+        worker.join().unwrap();
+        let (result, settlement) =
+            result.context("supplier dispatch waited on a contended lock")?;
+        assert!(result.unwrap_err().to_string().contains("deadline elapsed"));
+        assert_eq!(settlement, Settlement::Uncharged);
+
+        let expired = Call {
+            deadline: Instant::now(),
+            ..call
+        };
+        let mut settlement = Settlement::Uncharged;
+        assert!(expired
+            .dispatch(runtime.handle().clone(), &mut settlement)
+            .is_err());
+        assert_eq!(settlement, Settlement::Uncharged);
+        let receipts: i64 = store.db.lock().unwrap().query_row(
+            "SELECT count(*) FROM synthetic_supplier_receipts",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(receipts, 0);
+        Ok(())
+    }
 
     #[test]
     fn supplier_https_restricts_destinations_and_dial_addresses() {

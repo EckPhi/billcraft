@@ -419,8 +419,9 @@ The company fixture uses the host's deterministic `synthetic_receipt` capability
 For HTTPS, declare `{"kind":"https","lookup":"https://provider.example/lookup","reconcile":null}`.
 Import only `billcraft_supplier_v1.exchange(i32 output_offset, i32 capacity) -> i32`.
 Call it at most once per lookup or reconciliation. BillCraft writes the response to the
-guest's buffer and returns its length. Discovery has no host calls. The guest supplies
-neither destination nor request body. BillCraft makes a POST to the approved endpoint
+guest's buffer and returns its length. Discovery has no host calls. BillCraft can request
+charge status directly when the guest exits before reaching the status capability.
+BillCraft selects the destination and request body and makes a POST to the approved endpoint
 with the selected supplier query. Redirects, proxies, and restricted network addresses
 are denied. Organization activation shows the endpoints before disclosure is authorized.
 

@@ -67,6 +67,10 @@ impl Store {
         f(&self.lock())
     }
 
+    pub fn try_read<T>(&self, f: impl FnOnce(&State) -> T) -> Option<T> {
+        self.state.try_lock().ok().map(|state| f(&state))
+    }
+
     // Configuration updates do not scan or serialize the invoice archive.
     pub fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut state = self.lock();

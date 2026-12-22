@@ -598,7 +598,7 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
         .unwrap_or(Settlement::Unknown),
         Runtime::Wasm(package) => {
             let deadline = Instant::now() + Duration::from_millis(policy.timeout_ms);
-            let exchange = host::Call {
+            let call = host::Call {
                 store: Arc::clone(store),
                 org: org.to_owned(),
                 installed: entry.id.clone(),
@@ -611,19 +611,29 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
                 charge: policy.charge.as_ref().map(|charge| charge.maximum_minor),
                 input: None,
                 deadline,
-            }
-            .exchange();
+            };
             let outcome = run_guest(
                 package,
                 entry.definition,
                 wasm::RECONCILE,
                 b"{}".to_vec(),
-                exchange,
+                call.clone().exchange(),
                 deadline,
             )
             .await;
-            // Host receipts are authoritative even if a guest traps after requesting status.
-            outcome.settlement
+            if outcome.called {
+                // A failed status request can be retried on the next claim.
+                outcome.settlement
+            } else {
+                // The guest never requested status. Give the pinned host action its
+                // own budget so a missing entry point or exhausted guest cannot strand it.
+                host::Call {
+                    deadline: Instant::now() + Duration::from_millis(policy.timeout_ms),
+                    ..call
+                }
+                .recover()
+                .await
+            }
         }
     };
     Ok(storage::settle(

@@ -43,6 +43,13 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> anyhow::Result<Self> {
+        Self::with_company(include_str!(
+            "../../../tests/fixtures/plugins/synthetic-company.json"
+        ))
+        .await
+    }
+
+    async fn with_company(company: &str) -> anyhow::Result<Self> {
         let directory = tempfile::tempdir()?;
         let source_folder = directory.path().join("packages");
         std::fs::create_dir(&source_folder)?;
@@ -51,10 +58,7 @@ impl Fixture {
                 "synthetic-trade.json",
                 include_str!("../../../tests/fixtures/plugins/synthetic-trade.json"),
             ),
-            (
-                "synthetic-company.json",
-                include_str!("../../../tests/fixtures/plugins/synthetic-company.json"),
-            ),
+            ("synthetic-company.json", company),
         ] {
             std::fs::write(source_folder.join(file), body)?;
         }
@@ -830,5 +834,110 @@ async fn supplier_wasm_store_reports_incompatible_artifacts_and_previews_permiss
         f.activate(&f.company, Some(4)).await,
         StatusCode::BAD_REQUEST
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_legacy_charge_blocks_edit_and_reset_until_reconciled() -> anyhow::Result<()> {
+    use crate::plugin_store;
+
+    let f = Fixture::new().await?;
+    let definition = json!({
+        "id": "legacy-company", "kind": "supplier-data-provider", "name": "Legacy company",
+        "version": "1.0.0", "schemaVersion": 1, "contractVersion": 1, "adapter": "synthetic-company"
+    });
+    let plugin = plugin_store::save(&f.store, None, definition.clone())?;
+    let mut edited = definition.clone();
+    edited["name"] = json!("Edited company");
+    plugin_store::save(&f.store, Some(&plugin.id), edited)?;
+    assert_eq!(f.activate(&plugin.id, Some(4)).await, StatusCode::OK);
+    let revision = f.revision(&plugin.id).await;
+
+    let (_, reply) = f.lookup(&f.org, "invoice", request(&plugin.id, json!({
+        "jurisdiction": "AT", "identifier": {"namespace": "synthetic-company", "value": "TIMEOUT"}
+    }))).await;
+    assert_eq!(reply["reason"], "charge_pending");
+
+    let edit_error =
+        plugin_store::save(&f.store, Some(&plugin.id), definition.clone()).unwrap_err();
+    let reset_error = plugin_store::reset(&f.store, &plugin.id, None).unwrap_err();
+    for error in [edit_error, reset_error] {
+        assert!(error
+            .to_string()
+            .contains("Reconcile pending supplier charges"));
+    }
+    assert_eq!(f.revision(&plugin.id).await, revision);
+
+    let (_, reply) = call(
+        &f.router,
+        &f.org,
+        "POST",
+        &format!("/api/supplier-providers/{}/reconcile", plugin.id),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(reply["settled"], true);
+    assert_eq!(
+        plugin_store::reset(&f.store, &plugin.id, None)?.definition,
+        definition
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_recovers_charge_when_guest_cannot_request_status() -> anyhow::Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+
+    let mut definition: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/plugins/synthetic-company.json"
+    ))?;
+    let capabilities = serde_json::to_string(&definition["capabilities"])?;
+    let wat_capabilities = capabilities.replace('"', "\\22");
+    let result = (1024_u64 << 32) | capabilities.len() as u64;
+    let module = wat::parse_str(format!(
+        r#"(module
+            (import "billcraft_supplier_v1" "exchange" (func $exchange (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 1024) "{wat_capabilities}")
+            (func (export "alloc") (param i32) (result i32) i32.const 0)
+            (func (export "invoke") (param $operation i32) (param i32 i32) (result i64)
+                local.get $operation i32.eqz if
+                    i64.const {result} return
+                end
+                local.get $operation i32.const 1 i32.eq if
+                    i32.const 4096 i32.const 16 call $exchange drop
+                end
+                unreachable
+            )
+        )"#
+    ))?;
+    definition["wasm"] = json!({
+        "base64": STANDARD.encode(&module), "sha256": format!("{:x}", Sha256::digest(&module))
+    });
+    let f = Fixture::with_company(&definition.to_string()).await?;
+    assert_eq!(f.activate(&f.company, Some(2)).await, StatusCode::OK);
+    let lookup = || {
+        request(
+            &f.company,
+            json!({
+                "jurisdiction": "AT", "identifier": {"namespace": "synthetic-company", "value": "0017"}
+            }),
+        )
+    };
+    let (_, reply) = f.lookup(&f.org, "invoice", lookup()).await;
+    assert_eq!(reply["reason"], "charge_pending");
+
+    let (_, reply) = call(
+        &f.router,
+        &f.org,
+        "POST",
+        &format!("/api/supplier-providers/{}/reconcile", f.company),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(reply["settled"], true);
+    let (_, reply) = f.lookup(&f.org, "invoice", lookup()).await;
+    assert_eq!(reply["reason"], "spend_limit");
     Ok(())
 }
