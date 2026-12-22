@@ -1,0 +1,11 @@
+{
+  "kind": "supplier_registry",
+  "schema_version": 1,
+  "id": "example-company",
+  "source": "Synthetic company register",
+  "country": "AT",
+  "namespaces": ["AT-FN"],
+  "operations": ["number", "name_location"],
+  "fields": ["legal_name", "registered_office", "business_address", "branch_address"],
+  "fees_cents": {"number": 4, "name_location": 0}
+}
