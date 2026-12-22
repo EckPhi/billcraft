@@ -92,9 +92,9 @@ pub async fn analyze(
     pdf: &[u8],
     settings: &Settings,
     resume: Option<&str>,
-    persist: impl Fn(&str) -> Result<()>,
-    permit: transport::Permit<'_>,
-    submit: transport::Submit<'_>,
+    persist: impl Fn(&str) -> Result<()> + Sync,
+    permit: ocr::Permit<'_>,
+    submit: ocr::Submit<'_>,
 ) -> Result<Analysis> {
     ensure!(
         pdf.len() <= 20 << 20 && pdf.starts_with(b"%PDF-"),
@@ -127,7 +127,15 @@ pub async fn analyze(
 
     match timeout(
         Duration::from_secs(240),
-        transport::extract(pdf, pages, settings, resume, persist, permit, submit),
+        ocr::extract(ocr::OcrRequest {
+            pdf,
+            pages,
+            settings,
+            resume,
+            persist: &persist,
+            permit,
+            submit,
+        }),
     )
     .await
     {

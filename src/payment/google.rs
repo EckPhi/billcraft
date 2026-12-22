@@ -1,6 +1,7 @@
 //! Google Enterprise Document OCR (OCR_PROCESSOR), using renewable service-account auth.
 use super::{
     layout::{self, Line, Page},
+    ocr::{OcrProvider, OcrRequest, Permit, Submit},
     transport, Analysis, Settings,
 };
 use anyhow::{ensure, Context, Result};
@@ -59,51 +60,58 @@ pub fn credentials_json(raw: &str) -> Result<String> {
     value["token_uri"] = json!("https://oauth2.googleapis.com/token");
     Ok(value.to_string())
 }
-pub async fn extract(
-    pdf: &[u8],
-    pages: u32,
-    settings: &Settings,
-    permit: transport::Permit<'_>,
-    submit: transport::Submit<'_>,
-) -> Result<Analysis> {
-    permit()?;
-    settings.validate()?;
-    settings.validate_document(pages, pdf.len())?;
-    let raw = settings
-        .key()
-        .context("Google service-account credentials are not configured")?;
-    let json = tokio::task::spawn_blocking(move || credentials_json(&raw))
+pub(super) struct Google;
+
+impl OcrProvider for Google {
+    async fn extract(request: OcrRequest<'_>) -> Result<Analysis> {
+        let OcrRequest {
+            pdf,
+            pages,
+            settings,
+            permit,
+            submit,
+            ..
+        } = request;
+        permit()?;
+        let raw = settings
+            .key()
+            .context("Google service-account credentials are not configured")?;
+        let json = tokio::task::spawn_blocking(move || credentials_json(&raw))
+            .await
+            .map_err(|_| anyhow::anyhow!("Cannot load Google credentials"))??;
+        let account = gcp_auth::CustomServiceAccount::from_json(&json)
+            .map_err(|_| anyhow::anyhow!("Invalid Google service-account private key"))?;
+        permit()?;
+        let token = tokio::time::timeout(
+            Duration::from_secs(30),
+            account.token(&["https://www.googleapis.com/auth/cloud-platform"]),
+        )
         .await
-        .map_err(|_| anyhow::anyhow!("Cannot load Google credentials"))??;
-    let account = gcp_auth::CustomServiceAccount::from_json(&json)
-        .map_err(|_| anyhow::anyhow!("Invalid Google service-account private key"))?;
-    permit()?;
-    let token = tokio::time::timeout(
-        Duration::from_secs(30),
-        account.token(&["https://www.googleapis.com/auth/cloud-platform"]),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("Google authentication timed out"))?
-    .map_err(|_| anyhow::anyhow!("Google authentication failed; check service-account access"))?;
-    permit()?;
-    let client = transport::client()?;
-    let resource = format!(
-        "https://{}-documentai.googleapis.com/v1/projects/{}/locations/{}/processors/{}",
-        settings.region, settings.google_project, settings.region, settings.google_processor
-    );
-    verify_processor(&client, &resource, token.as_str()).await?;
-    send(
-        &client,
-        &endpoint(settings),
-        token.as_str(),
-        pdf,
-        pages,
-        settings.model(),
-        permit,
-        submit,
-    )
-    .await
+        .map_err(|_| anyhow::anyhow!("Google authentication timed out"))?
+        .map_err(|_| {
+            anyhow::anyhow!("Google authentication failed; check service-account access")
+        })?;
+        permit()?;
+        let client = transport::client()?;
+        let resource = format!(
+            "https://{}-documentai.googleapis.com/v1/projects/{}/locations/{}/processors/{}",
+            settings.region, settings.google_project, settings.region, settings.google_processor
+        );
+        verify_processor(&client, &resource, token.as_str()).await?;
+        send(
+            &client,
+            &endpoint(settings),
+            token.as_str(),
+            pdf,
+            pages,
+            settings.model(),
+            permit,
+            submit,
+        )
+        .await
+    }
 }
+
 pub fn request(pdf: &[u8]) -> Value {
     json!({"rawDocument":{"content":base64::engine::general_purpose::STANDARD.encode(pdf),"mimeType":"application/pdf"},"skipHumanReview":true,"fieldMask":"text,pages.pageNumber,pages.dimension,pages.lines,pages.transforms,error"})
 }
@@ -115,8 +123,8 @@ async fn send(
     pdf: &[u8],
     pages: u32,
     model: String,
-    permit: transport::Permit<'_>,
-    submit: transport::Submit<'_>,
+    permit: Permit<'_>,
+    submit: Submit<'_>,
 ) -> Result<Analysis> {
     permit()?;
     submit(pages)?;

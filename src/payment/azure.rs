@@ -1,6 +1,7 @@
 //! Azure Document Intelligence prebuilt-layout. F0 cannot silently truncate long PDFs.
 use super::{
     layout::{self, Line, Page},
+    ocr::{OcrProvider, OcrRequest, Permit, Submit},
     transport, Analysis, Settings,
 };
 use anyhow::{ensure, Context, Result};
@@ -9,33 +10,37 @@ use serde_json::{json, Value};
 use std::time::Duration;
 const MODEL: &str = "azure:prebuilt-layout:2024-11-30";
 const PATH: &str = "/documentintelligence/documentModels/prebuilt-layout/analyzeResults/";
-pub async fn extract(
-    pdf: &[u8],
-    pages: u32,
-    settings: &Settings,
-    resume: Option<&str>,
-    persist: impl Fn(&str) -> Result<()>,
-    permit: transport::Permit<'_>,
-    submit: transport::Submit<'_>,
-) -> Result<Analysis> {
-    settings.validate()?;
-    settings.validate_document(pages, pdf.len())?;
-    let key = settings.key().context("Azure API key is not configured")?;
-    let root = Settings::azure_url(&settings.azure_endpoint)?;
-    run(
-        &transport::client()?,
-        &root,
-        &key,
-        pdf,
-        pages,
-        resume,
-        persist,
-        Duration::from_secs(1),
-        permit,
-        submit,
-    )
-    .await
+pub(super) struct Azure;
+
+impl OcrProvider for Azure {
+    async fn extract(request: OcrRequest<'_>) -> Result<Analysis> {
+        let OcrRequest {
+            pdf,
+            pages,
+            settings,
+            resume,
+            persist,
+            permit,
+            submit,
+        } = request;
+        let key = settings.key().context("Azure API key is not configured")?;
+        let root = Settings::azure_url(&settings.azure_endpoint)?;
+        run(
+            &transport::client()?,
+            &root,
+            &key,
+            pdf,
+            pages,
+            resume,
+            persist,
+            Duration::from_secs(1),
+            permit,
+            submit,
+        )
+        .await
+    }
 }
+
 pub fn operation_url(root: &reqwest::Url, raw: &str) -> Result<reqwest::Url> {
     let url = reqwest::Url::parse(raw)
         .map_err(|_| anyhow::anyhow!("Invalid Azure operation location"))?;
@@ -64,8 +69,8 @@ async fn run(
     resume: Option<&str>,
     persist: impl Fn(&str) -> Result<()>,
     minimum_delay: Duration,
-    permit: transport::Permit<'_>,
-    submit: transport::Submit<'_>,
+    permit: Permit<'_>,
+    submit: Submit<'_>,
 ) -> Result<Analysis> {
     permit()?;
     let mut delay = minimum_delay;
