@@ -160,3 +160,21 @@ test('the provider view lists provider packages and incompatible future kinds wi
   assert.match(text(providers), /Unsupported plugin kind/);
   assert.doesNotMatch(text(providers), /Add integration|Email integration|legacy\.json|collector\.json/);
 });
+
+test('a provider view opened during a collector catalog fetch refreshes when the request settles', async () => {
+  let finishCatalog;
+  const pending = new Promise((resolve) => { finishCatalog = resolve; });
+  const app = harness('official', { official: pending });
+  for (const node of nodes(app.tree)) node.isConnected = false;
+  app.context.location = { hash: '#/settings/provider-plugins' };
+  let providerView = app.context.pluginsSettings(true);
+  app.context.render = () => { providerView = app.context.pluginsSettings(true); };
+
+  assert.match(text(providerView), /Loading catalog/);
+  finishCatalog({ plugins: [{ file: 'supplier.json', kind: 'supplier-data-provider' }] });
+  await app.settle();
+
+  assert.match(text(providerView), /supplier\.json/);
+  assert.doesNotMatch(text(providerView), /Loading catalog/);
+  assert.equal(app.calls.length, 1);
+});

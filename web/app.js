@@ -2536,7 +2536,6 @@ async function refreshPlugins(message) {
 
 function pluginsSettings(providers = false) {
   const tab = S.ui.pluginTab;
-  const page = providers ? "provider-plugins" : "plugins";
   const kindPlugins = S.plugins.filter((p) => isInvoiceCollector(p) !== providers);
   const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
   const search = inp(S.ui.pluginSearch || "", { placeholder: "Search name or location" });
@@ -2579,11 +2578,18 @@ function pluginsSettings(providers = false) {
       if (!catalog) {
         const request = { loading: true };
         pluginCatalogs.set(source.id, request);
-        api("GET", `/api/plugins/catalog?source=${encodeURIComponent(source.id)}`).then((result) => {
-          if (pluginCatalogs.get(source.id) === request) pluginCatalogs.set(source.id, result);
-        }).catch((error) => {
-          if (pluginCatalogs.get(source.id) === request) pluginCatalogs.set(source.id, { error: error.message });
-        }).finally(() => { if (S.ui.pluginTab === tab) { if (list.isConnected) draw(); else if (location.hash === `#/settings/${page}`) render(); } });
+        const settled = (result) => {
+          if (pluginCatalogs.get(source.id) !== request) return;
+          pluginCatalogs.set(source.id, result);
+          if (list.isConnected && S.ui.pluginTab === tab) {
+            draw();
+          } else if (["#/settings/plugins", "#/settings/provider-plugins"].includes(location.hash)
+            && (S.ui.pluginTab === "all" || S.ui.pluginTab === source.id)) {
+            render();
+          }
+        };
+        api("GET", `/api/plugins/catalog?source=${encodeURIComponent(source.id)}`)
+          .then(settled, (error) => settled({ error: error.message }));
       }
       if (!catalog || catalog.loading) {
         list.append(h("p", { class: "muted" }, "Loading catalog…"));

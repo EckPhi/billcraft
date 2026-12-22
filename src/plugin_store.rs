@@ -258,8 +258,9 @@ fn git_path(file: &str) -> Option<String> {
     }
 }
 
-fn regular_git_paths(output: &str) -> impl Iterator<Item = &str> {
-    output.split('\0').filter_map(|line| {
+fn regular_git_paths(output: &[u8]) -> impl Iterator<Item = &str> {
+    output.split(|&byte| byte == 0).filter_map(|line| {
+        let line = std::str::from_utf8(line).ok()?;
         let (meta, path) = line.split_once('\t')?;
         (meta.starts_with("100644 blob ") || meta.starts_with("100755 blob ")).then_some(path)
     })
@@ -431,7 +432,7 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
             "plugins-v2",
         ])
         .await?;
-        regular_git_paths(std::str::from_utf8(&output)?)
+        regular_git_paths(&output)
             .filter_map(git_catalog_file)
             .map(str::to_owned)
             .collect()
@@ -516,7 +517,7 @@ async fn read_source(source: &PluginSource, file: &str) -> Result<Value> {
     if let Some(dir) = git_dir {
         let path = git_path(file).context("Choose a plugin JSON file from this source")?;
         let output = git(&["--git-dir", dir, "ls-tree", "-z", "HEAD", "--", &path]).await?;
-        if !regular_git_paths(std::str::from_utf8(&output)?).any(|entry| entry == path) {
+        if !regular_git_paths(&output).any(|entry| entry == path) {
             bail!("Choose a regular plugin file");
         }
     }
@@ -874,7 +875,9 @@ mod tests {
             "100644 blob c\tplugins-v2/subdir/ignored.json\0",
             "120000 blob d\tplugins-v2/symlink.json\0",
         );
-        let files = regular_git_paths(listing)
+        let mut listing = listing.as_bytes().to_vec();
+        listing.extend_from_slice(b"100644 blob e\tplugins/subdir/notes-\xff.txt\0");
+        let files = regular_git_paths(&listing)
             .filter_map(git_catalog_file)
             .collect::<Vec<_>>();
         assert_eq!(files, ["acme.json", "plugins-v2/acme.json"]);
