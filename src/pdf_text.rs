@@ -56,6 +56,8 @@ pub struct Extraction {
     pub text: String,
     pub pages: u32,
     pub ocr_pages: u32,
+    /// One-based page numbers whose stored text was supplied by OCR.
+    pub ocr_text_pages: Vec<u32>,
     /// Pages whose text is missing: image-only pages without OCR, or pages past a limit.
     pub unread_pages: u32,
     /// A tool was missing; extraction is tried again once the tools are installed.
@@ -269,6 +271,7 @@ fn unreadable(missing_tool: bool, error: String) -> Extraction {
         text: String::new(),
         pages: 0,
         ocr_pages: 0,
+        ocr_text_pages: Vec::new(),
         unread_pages: 0,
         missing_tool,
         error: Some(error),
@@ -323,6 +326,7 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
         text: String::new(),
         pages,
         ocr_pages: 0,
+        ocr_text_pages: Vec::new(),
         unread_pages: pages - read_pages,
         missing_tool: false,
         error: (pages > read_pages)
@@ -352,6 +356,7 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
                 // Keep any footer the page had when OCR finds nothing.
                 if !text.trim().is_empty() {
                     texts[index] = text;
+                    read.ocr_text_pages.push(index as u32 + 1);
                 }
                 read.ocr_pages += 1;
             }
@@ -413,7 +418,8 @@ async fn ocr_page(
         )
         .await;
     let _ = tokio::fs::remove_file(&image).await;
-    Ok(String::from_utf8_lossy(&text?).into_owned())
+    // The extractor joins physical pages with form feeds after reading them.
+    Ok(String::from_utf8_lossy(&text?).replace('\u{c}', "\n"))
 }
 
 /// Read the text of new invoices, and of older ones that have none yet, newest first.
@@ -471,6 +477,7 @@ mod tests {
             text: text.into(),
             pages: 1,
             ocr_pages: 0,
+            ocr_text_pages: Vec::new(),
             unread_pages: 0,
             missing_tool: false,
             error: None,
@@ -709,7 +716,7 @@ mod tests {
                 .unwrap()
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(version, 6);
+            assert_eq!(version, 7);
             assert_eq!(store.text_rows().unwrap(), 0);
         }
     }
@@ -774,6 +781,7 @@ echo "Scanned page $(cat "$1") in $4""#
         let read = run(dir.path(), Limits::default()).await;
         assert_eq!(read.status, TextStatus::Extracted, "{read:?}");
         assert_eq!((read.pages, read.ocr_pages, read.unread_pages), (3, 2, 0));
+        assert_eq!(read.ocr_text_pages, [2, 3]);
         let pages: Vec<&str> = read.text.split('\u{c}').collect();
         assert_eq!(pages[0].trim(), LONG);
         assert_eq!(pages[1].trim(), "Scanned page 2 in eng+deu");

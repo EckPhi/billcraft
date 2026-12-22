@@ -401,6 +401,8 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .invoice-detail-row legend { padding-inline: 5px; font-size: 13px; font-weight: 600; }
 .invoice-source { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; overflow-wrap: anywhere; }
 .invoice-source .btn { max-width: 100%; white-space: normal; }
+.field-source .badge { margin: 2px 0; }
+.payment-selection:not(:empty) { font-weight: 600; margin-inline-start: 6px; }
 .invoice-detail-suggestions:not(:empty) { display: grid; gap: 4px; margin-block: 8px; }
 .invoice-detail-group .grid2, .invoice-detail-form .grid2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
 

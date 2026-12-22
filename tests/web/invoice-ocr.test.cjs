@@ -22,7 +22,7 @@ function harness() {
   const ctx = vm.createContext({
     h, inp: (value, attrs) => h('input', { ...attrs, value }),
     sel: (value) => ({ value }), field: (_, input) => input,
-    TYPE_LABELS: {}, currentOrg: "org", S: { vendors: [], destinations: [], ui: { inboxInvoiceDrafts: new Map() } },
+    TYPE_LABELS: {}, paymentDrafts: new Map(), currentOrg: "org", S: { vendors: [], destinations: [], ui: { inboxInvoiceDrafts: new Map() } },
     invoiceAvatar() {}, icon() {}, money() {}, providerLabel() {}, fmtTime() {},
     pdfTextLine() {}, tagEditor() {}, exportDialog() {}, toast() {}, render() {}, fail(error) { throw error; },
     paymentPanel: (_, onResult) => { receiveSuggestions = onResult; },
@@ -30,7 +30,7 @@ function harness() {
     reload: async () => {},
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
-  vm.runInContext(source.slice(source.indexOf('function docPane('), source.indexOf('function exportDialog(')), ctx);
+  vm.runInContext(source.slice(source.indexOf('function fieldSource('), source.indexOf('function exportDialog(')), ctx);
   vm.runInContext(source.slice(source.indexOf('const INVOICE_VENDOR_FIELDS'), source.indexOf('function vendorForm(')), ctx);
   vm.runInContext(source.slice(source.indexOf('async function acceptInboxInvoice('), source.indexOf('function inboxPage(')), ctx);
   return { ctx, inputs, nodes, requests, receive: (data) => receiveSuggestions(data, 'org') };
@@ -47,7 +47,7 @@ test('OCR prefills a pending invoice without replacing saved or manually cleared
   assert.equal(review.hasUnsavedChanges(), false);
   const [vendor, id, date, total, currency] = inputs;
   date.input();
-  const suggestion = (value) => ({ value, evidence: { page: 1 } });
+  const suggestion = (value) => ({ value, ocr: true, evidence: { page: 1 } });
   receive({ invoice_suggestions: {
     vendor: suggestion('Other vendor'), invoice_id: suggestion('0007'), date: suggestion('2026-12-21'),
     amount: suggestion('19.99'), currency: suggestion('EUR'),
@@ -82,7 +82,7 @@ test('detailed review saves exact amounts, a clear, and intentionally removed OC
   const invoice = { id: 'detailed', status: 'pending', date: '', metadata: {} };
   ctx.docPane(invoice, undefined, review);
   const input = (label) => nodes.findLast((node) => node.attrs["aria-label"] === label && node.tag === 'input');
-  const suggestion = (value, page = 1) => ({ value, evidence: { page } });
+  const suggestion = (value, page = 1) => ({ value, ocr: true, evidence: { page } });
   const result = { invoice_details: {}, invoice_detail_suggestions: { details: {
     fields: { due_date: suggestion('2026-12-15'), total: suggestion('41.1234567890123456789') },
     items: [{ description: suggestion('Continued item', 2), amount: suggestion('1.00001', 2) }],
@@ -105,6 +105,11 @@ test('detailed review saves exact amounts, a clear, and intentionally removed OC
   assert.equal(details.fields.due_date, null);
   assert.equal(details.items.length, 0);
   assert.equal(details.accounts[1].bank_name, 'Second Bank');
+  const sources = requests[0].body.invoice_field_sources;
+  assert.equal(sources['fields.due_date'].kind, 'manual');
+  assert.equal(sources['accounts.1.bank_name'].kind, 'ocr');
+  assert.equal(sources['accounts.1.bank_name'].page, 1);
+  assert.equal(sources['items.0.description'], undefined);
 
   ctx.docPane(invoice, undefined, {});
   receive({ ...result, invoice_details: details });
@@ -115,7 +120,7 @@ test('a Mistral template hides excluded controls and retains saved values in edi
   const { ctx, nodes, requests, receive } = harness();
   const document = { id: 'mistral', status: 'pending', metadata: {} };
   const pane = ctx.docPane(document, undefined, {});
-  const candidate = (value) => ({ value, evidence: { page: 1 } });
+  const candidate = (value) => ({ value, ocr: true, evidence: { page: 1 } });
   receive({
     mistral_template: ['items.quantity', 'invoice_details.po_number'],
     invoice_details: { fields: { due_date: '2027-01-03' }, items: [{ description: 'Paper', quantity: '2' }] },
@@ -198,14 +203,23 @@ test('copying invoice bank details keeps each account together and requires sele
   assert.deepEqual(fields, { iban: { value: 'first-iban' }, bic: { value: '' } });
 });
 
-test('the Inbox vendor picker opens the OCR evidence for the detected name', () => {
+test('the Inbox vendor picker shows the selected source, detected-name OCR evidence, and supplier review', () => {
   const { ctx, nodes, receive } = harness();
   const sources = [];
   ctx.paymentSource = (...args) => sources.push(args);
-  const invoice = { id: 'inbox', status: 'pending', metadata: {} };
+  ctx.S.vendors = [{ id: 'selected', name: 'Selected seller' }];
+  const invoice = { id: 'inbox', status: 'pending', metadata: {}, vendor_id: 'selected' };
   ctx.docPane(invoice, undefined, {});
   const evidence = { page: 2, quote: 'Extracted seller' };
-  receive({ invoice_suggestions: { vendor: { value: 'Extracted seller', evidence } } });
+  receive({
+    invoice_field_sources: { vendor: { kind: 'manual' } },
+    invoice_suggestions: { vendor: { value: 'Extracted seller', ocr: true, evidence } },
+  });
+  const selected = nodes.findLast((node) => node.attrs['aria-label'] === 'Source for Vendor');
+  assert.equal(selected.children[0].children[0], 'Manual');
+  const detected = nodes.findLast((node) => node.children.includes('Detected vendor: Extracted seller'));
+  assert.ok(detected.children.some((node) => node?.attrs?.['data-field-source'] === 'ocr'));
+  assert.ok(nodes.some((node) => node.tag === 'summary' && node.children.includes('Supplier evidence')));
   nodes.find((node) => node.attrs["aria-label"] === 'Source for detected vendor, page 2').attrs.onclick();
   assert.deepEqual(sources, [[invoice, evidence, 'org', null, 'Invoice source']]);
 });

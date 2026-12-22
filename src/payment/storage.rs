@@ -25,7 +25,26 @@ impl Store {
         row.map(|(status, result, error)| {
             Ok(Job {
                 status,
-                analysis: result.map(|s| serde_json::from_str(&s)).transpose()?,
+                analysis: result
+                    .map(|s| serde_json::from_str::<Analysis>(&s))
+                    .transpose()?
+                    .map(|mut analysis| {
+                        // Cached remote analysis predates per-candidate provenance. Local text is merged later.
+                        if !matches!(
+                            analysis.model.as_str(),
+                            worker::LOCAL_MODEL | "local-pdf-text"
+                        ) {
+                            analysis
+                                .invoice
+                                .values_mut()
+                                .for_each(|field| field.ocr = true);
+                            analysis.detailed_invoice.mark_ocr(|_| true);
+                            analysis.instructions.iter_mut().for_each(|instruction| {
+                                instruction.printed_ocr = !instruction.printed.is_empty()
+                            });
+                        }
+                        analysis
+                    }),
                 error,
             })
         })
@@ -161,8 +180,10 @@ impl Store {
                         .is_some_and(|c| c.normalized(field) == value),
                     "Adopted value differs from selected source"
                 );
+                let mut source = source.clone();
+                source.printed_ocr &= kind == "printed";
                 source_kinds.insert(field.clone(), kind.to_owned());
-                sources.insert(field.clone(), source.clone());
+                sources.insert(field.clone(), source);
             }
         }
         self.update_documents(|s| -> Result<Review> {
@@ -174,6 +195,9 @@ impl Store {
             let mut review = doc.payment_review.clone().unwrap_or_default();
             review.apply(revision, patch)?;
             if !sources.is_empty() {
+                for field in sources.keys() {
+                    review.manual_fields.remove(field);
+                }
                 review.sources.extend(sources);
                 review.source_kinds.extend(source_kinds);
                 review.fingerprint = context.1;

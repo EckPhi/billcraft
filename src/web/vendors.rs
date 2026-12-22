@@ -255,12 +255,21 @@ pub(super) async fn assign(
                 Assignment::Clear => None,
             };
             let doc = &mut state.documents[index];
+            use crate::payment::invoice::{field_values, record_field_sources, FieldSource};
+            let previous_fields = field_values(doc);
             doc.vendor_id = vendor.as_ref().map(|vendor| vendor.id.clone());
             doc.vendor = vendor
                 .as_ref()
                 .map(|vendor| vendor.name.clone())
                 .unwrap_or_default();
             doc.metadata.remove("vendor_match_ambiguous");
+            record_field_sources(
+                doc,
+                &previous_fields,
+                [("vendor".into(), Some(FieldSource::Manual))].into(),
+                &Value::Null,
+            )
+            .expect("manual source requires no extraction evidence");
             let doc = doc.clone();
             crate::rules::refresh(state, index, &|| pdf_text_for_rules(&web.app.store, &doc));
             Ok(vendor)
