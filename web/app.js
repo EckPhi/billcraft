@@ -2335,11 +2335,11 @@ function mistralTemplateEditor(draft, catalog) {
     h("div", { class: "invoice-template-content" },
       h("p", { class: "muted small" }, "Save recognition settings to apply the template."),
       body, preview));
-  const refresh = (focusLabel) => {
+  const refresh = (focusLabel, fallbackLabel) => {
     const selected = draft.mistral_template ?? factory;
     const activeGroups = [...new Set(selected.map(groupOf))];
     const sectionNames = [...new Set([...activeGroups, ...factory.map(groupOf)])];
-    const set = (next, label) => { draft.mistral_template = next; refresh(label); };
+    const set = (next, label, fallback) => { draft.mistral_template = next; refresh(label, fallback); };
     const controls = [];
     const button = (label, text, disabled, onclick) => {
       const control = h("button", { type: "button", class: "btn sm", "aria-label": label, disabled, onclick }, text);
@@ -2362,43 +2362,47 @@ function mistralTemplateEditor(draft, catalog) {
         const enabled = selected.filter((path) => groupOf(path) === group);
         const available = factory.filter((path) => groupOf(path) === group && !selected.includes(path));
         const index = activeGroups.indexOf(group);
-        const moveGroup = (step, label) => {
+        const up = `Move ${title(group)} section up`;
+        const down = `Move ${title(group)} section down`;
+        const moveGroup = (step, label, fallback) => {
           const order = [...activeGroups];
           [order[index], order[index + step]] = [order[index + step], order[index]];
-          set(order.flatMap((name) => selected.filter((path) => groupOf(path) === name)), label);
+          set(order.flatMap((name) => selected.filter((path) => groupOf(path) === name)), label, fallback);
         };
         return h("section", { class: "invoice-template-group" },
           h("div", { class: "row invoice-template-group-header" },
             h("h4", {}, title(group)),
             h("span", { class: "muted small" }, `${enabled.length} selected`),
             h("span", { class: "spacer" }),
-            button(`Move ${title(group)} section up`, "↑", index < 1, () => moveGroup(-1, `Move ${title(group)} section up`)),
-            button(`Move ${title(group)} section down`, "↓", index < 0 || index === activeGroups.length - 1, () => moveGroup(1, `Move ${title(group)} section down`))),
+            button(up, "↑", index < 1, () => moveGroup(-1, up, down)),
+            button(down, "↓", index < 0 || index === activeGroups.length - 1, () => moveGroup(1, down, up))),
           h("ul", {}, ...[...enabled, ...available].map((path) => {
             const name = title(path.split(".")[1]);
             const label = `${title(group)} · ${name}`;
             const position = enabled.indexOf(path);
-            const move = (step, focus) => {
+            const up = `Move ${label} up`;
+            const down = `Move ${label} down`;
+            const move = (step, focus, fallback) => {
               const next = [...selected];
               const from = next.indexOf(path);
               const to = next.indexOf(enabled[position + step]);
               [next[from], next[to]] = [next[to], next[from]];
-              set(next, focus);
+              set(next, focus, fallback);
             };
             const included = position !== -1;
             return h("li", { class: "invoice-template-row" },
               h("div", {}, h("strong", {}, name), h("div", { class: "muted small" }, descriptions.get(path))),
               h("div", { class: "row" },
-                included ? button(`Move ${label} up`, "↑", position === 0, () => move(-1, `Move ${label} up`)) : null,
-                included ? button(`Move ${label} down`, "↓", position === enabled.length - 1, () => move(1, `Move ${label} down`)) : null,
+                included ? button(up, "↑", position === 0, () => move(-1, up, down)) : null,
+                included ? button(down, "↓", position === enabled.length - 1, () => move(1, down, up)) : null,
                 included
                   ? button(`Remove ${label}`, "Remove", false, () => set(selected.filter((id) => id !== path), `Add ${label}`))
                   : button(`Add ${label}`, "Add", false, () => set([...selected, path], `Remove ${label}`))));
           })));
       }),
       h("p", { class: "muted small" }, "Payment-slip fields and QR location hints are included automatically."));
-    const focused = controls.find(([label, control]) => label === focusLabel && !control.disabled)?.[1];
-    focused?.focus?.();
+    const enabledControl = (target) => controls.find(([label, control]) => label === target && !control.disabled)?.[1];
+    (enabledControl(focusLabel) ?? enabledControl(fallbackLabel))?.focus();
   };
   refresh();
   return editor;

@@ -257,6 +257,16 @@ pub(super) fn observe(payload: Option<&[u8]>, mut evidence: Evidence) -> Instruc
         Some(payload) => payment(payload, &mut evidence, &mut warnings),
         None => (Status::Unreadable, BTreeMap::new()),
     };
+    observed(payload, evidence, status, fields, warnings)
+}
+
+fn observed(
+    payload: Option<&[u8]>,
+    evidence: Evidence,
+    status: Status,
+    fields: BTreeMap<String, Candidate>,
+    warnings: Vec<String>,
+) -> Instruction {
     let mut instruction = Instruction::new(evidence.page, evidence.quote.clone());
     instruction.evidence = evidence.clone();
     instruction.qr = fields;
@@ -386,7 +396,7 @@ pub(super) fn decode_locations(
     Ok(results)
 }
 
-/// Retry individual pages only where a model hint has no corresponding local observation.
+/// Retry bounded model hints, merging detected symbols with the full-page scan.
 pub(super) async fn refine_locations(
     pdf: &[u8],
     locations: Vec<Location>,
@@ -394,18 +404,7 @@ pub(super) async fn refine_locations(
 ) {
     let mut pending = BTreeMap::<_, Vec<_>>::new();
     for hint in locations.into_iter().take(LOCATION_LIMIT) {
-        let [left, top, right, bottom] = hint.region;
-        let found = codes.iter().any(|code| {
-            code.evidence.page == hint.page
-                && !is_unreadable(code)
-                && code.evidence.region.is_some_and(|[x1, y1, x2, y2]| {
-                    (left..=right).contains(&((x1 + x2) / 2.0))
-                        && (top..=bottom).contains(&((y1 + y2) / 2.0))
-                })
-        });
-        if !found {
-            pending.entry(hint.page).or_default().push(hint);
-        }
+        pending.entry(hint.page).or_default().push(hint);
     }
     for (page, hints) in pending {
         let Ok(bytes) = render_page(pdf, page).await else {
@@ -492,14 +491,22 @@ fn detect(
                 return None;
             }
             let payload = code.is_valid().then(|| code.bytes());
-            Some(observe(
-                payload.as_deref(),
-                Evidence {
-                    page,
-                    quote: "QR code".into(),
-                    region: Some(region),
-                },
-            ))
+            let evidence = Evidence {
+                page,
+                quote: "QR code".into(),
+                region: Some(region),
+            };
+            if payload.is_some() && code.sequence_size() >= 0 && code.sequence_index() >= 0 {
+                Some(observed(
+                    payload.as_deref(),
+                    evidence,
+                    Status::Unsupported,
+                    BTreeMap::new(),
+                    vec!["Multipart QR symbol; review separately.".into()],
+                ))
+            } else {
+                Some(observe(payload.as_deref(), evidence))
+            }
         })
         .collect())
 }
