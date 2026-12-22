@@ -1,0 +1,598 @@
+[
+  {
+    "id": "exact-fn",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020",
+      "identifier": {
+        "namespace": "AT-FN",
+        "raw": "FN 123456 x"
+      }
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "number",
+      "candidate",
+      1
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": [
+        {
+          "namespace": "AT-FN",
+          "record_id": "123456x",
+          "status": "current",
+          "fields": {
+            "legal_name": [
+              {
+                "value": "Example South GmbH"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "exact-trade",
+    "provider": "example-trade",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020",
+      "identifier": {
+        "namespace": "AT-GISA",
+        "raw": "00000123"
+      }
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "number",
+      "candidate",
+      1
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": [
+        {
+          "namespace": "AT-GISA",
+          "record_id": "00000123",
+          "status": "current",
+          "fields": {
+            "legal_name": [
+              {
+                "value": "Example South GmbH"
+              }
+            ]
+          },
+          "linked_entity": {
+            "namespace": "AT-FN",
+            "record_id": "123456x"
+          }
+        },
+        {
+          "namespace": "AT-GISA",
+          "record_id": "00000124",
+          "status": "current",
+          "fields": {
+            "legal_name": [
+              {
+                "value": "Example South GmbH"
+              }
+            ]
+          },
+          "linked_entity": {
+            "namespace": "AT-FN",
+            "record_id": "123456x"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "two-trades",
+    "provider": "example-trade",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020"
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "name_location",
+      "inconclusive",
+      2
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": [
+        {
+          "namespace": "AT-GISA",
+          "record_id": "00000123",
+          "status": "current",
+          "fields": {
+            "trade_location": [
+              {
+                "value": "Testgasse 1"
+              }
+            ]
+          },
+          "linked_entity": {
+            "namespace": "AT-FN",
+            "record_id": "123456x"
+          }
+        },
+        {
+          "namespace": "AT-GISA",
+          "record_id": "00000124",
+          "status": "current",
+          "fields": {
+            "trade_location": [
+              {
+                "value": "Testgasse 2"
+              }
+            ]
+          },
+          "linked_entity": {
+            "namespace": "AT-FN",
+            "record_id": "123456x"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "shared-brand",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "trading_name": "Example South",
+        "registered_office": "Linz"
+      },
+      "postal_code": "4020"
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "name_location",
+      "inconclusive",
+      2
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": [
+        {
+          "namespace": "AT-FN",
+          "record_id": "123456x",
+          "status": "current",
+          "fields": {
+            "legal_name": [
+              {
+                "value": "Example South GmbH"
+              }
+            ],
+            "registered_office": [
+              {
+                "value": "Linz"
+              }
+            ]
+          }
+        },
+        {
+          "namespace": "AT-FN",
+          "record_id": "123457x",
+          "status": "current",
+          "fields": {
+            "legal_name": [
+              {
+                "value": "Example South KG"
+              }
+            ],
+            "registered_office": [
+              {
+                "value": "Wien"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "branch",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "invoice_address": "Testgasse 2"
+      },
+      "postal_code": "4020",
+      "identifier": {
+        "namespace": "AT-FN",
+        "raw": "123456x"
+      }
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "number",
+      "candidate",
+      1
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": [
+        {
+          "namespace": "AT-FN",
+          "record_id": "123456x",
+          "status": "current",
+          "fields": {
+            "registered_office": [
+              {
+                "value": "Linz"
+              }
+            ],
+            "branch_address": [
+              {
+                "value": "Testgasse 2"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "changed-name",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020",
+      "identifier": {
+        "namespace": "AT-FN",
+        "raw": "123456x"
+      }
+    },
+    "invoice_date": "2026-10-01",
+    "expected": [
+      "number",
+      "candidate",
+      1
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": [
+        {
+          "namespace": "AT-FN",
+          "record_id": "123456x",
+          "status": "current",
+          "fields": {
+            "legal_name": [
+              {
+                "value": "Example North GmbH",
+                "effective_from": "2026-11-01"
+              },
+              {
+                "value": "Example South GmbH",
+                "historical": true,
+                "effective_until": "2026-10-31"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "address-conflict",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "business_address": "Testgasse 2"
+      },
+      "postal_code": "4020",
+      "identifier": {
+        "namespace": "AT-FN",
+        "raw": "123456x"
+      }
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "number",
+      "candidate",
+      1
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": [
+        {
+          "namespace": "AT-FN",
+          "record_id": "123456x",
+          "status": "current",
+          "fields": {
+            "business_address": [
+              {
+                "value": "Testgasse 3"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "malformed-id",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020",
+      "identifier": {
+        "namespace": "AT-FN",
+        "raw": "12O456x"
+      }
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "name_location",
+      "candidate",
+      1
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": [
+        {
+          "namespace": "AT-FN",
+          "record_id": "123456x",
+          "status": "current",
+          "fields": {
+            "legal_name": [
+              {
+                "value": "Example South GmbH"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "outside-register",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020"
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "name_location",
+      "inconclusive",
+      0
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": []
+    }
+  },
+  {
+    "id": "insufficient-search",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": ""
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      null,
+      "inconclusive",
+      0
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": []
+    }
+  },
+  {
+    "id": "outage",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020",
+      "identifier": {
+        "namespace": "AT-FN",
+        "raw": "123456x"
+      }
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "number",
+      "unavailable",
+      0
+    ],
+    "response": {
+      "status": "timeout",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": []
+    }
+  },
+  {
+    "id": "quota",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020"
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "name_location",
+      "unavailable",
+      0
+    ],
+    "response": {
+      "status": "quota",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": []
+    }
+  },
+  {
+    "id": "access-denied",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020"
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "name_location",
+      "unavailable",
+      0
+    ],
+    "response": {
+      "status": "access_denied",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": []
+    }
+  },
+  {
+    "id": "paid-unknown",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020",
+      "identifier": {
+        "namespace": "AT-FN",
+        "raw": "123456x"
+      }
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "number",
+      "unavailable",
+      0
+    ],
+    "response": {
+      "status": "charge_unknown",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": []
+    }
+  },
+  {
+    "id": "older-snapshot",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020",
+      "identifier": {
+        "namespace": "AT-FN",
+        "raw": "123456x"
+      }
+    },
+    "invoice_date": "2026-12-01",
+    "expected": [
+      "number",
+      "candidate",
+      1
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-01T10:00:00Z",
+      "records": [
+        {
+          "namespace": "AT-FN",
+          "record_id": "123456x",
+          "status": "current",
+          "fields": {
+            "business_address": [
+              {
+                "value": "Testgasse 2"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "newer-snapshot",
+    "provider": "example-company",
+    "seller": {
+      "country": "AT",
+      "fields": {
+        "legal_name": "Example South GmbH"
+      },
+      "postal_code": "4020",
+      "identifier": {
+        "namespace": "AT-FN",
+        "raw": "123456x"
+      }
+    },
+    "invoice_date": "2026-12-22",
+    "expected": [
+      "number",
+      "candidate",
+      1
+    ],
+    "response": {
+      "status": "ok",
+      "retrieved_at": "2026-12-22T09:00:00Z",
+      "records": [
+        {
+          "namespace": "AT-FN",
+          "record_id": "123456x",
+          "status": "current",
+          "fields": {
+            "business_address": [
+              {
+                "value": "Testgasse 3"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+]

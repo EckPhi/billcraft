@@ -1,0 +1,11 @@
+{
+  "kind": "supplier_registry",
+  "schema_version": 1,
+  "id": "example-trade",
+  "source": "Synthetic trade register",
+  "country": "AT",
+  "namespaces": ["AT-GISA"],
+  "operations": ["number", "name_location"],
+  "fields": ["legal_name", "trading_name", "trade_location"],
+  "fees_cents": {"number": 0, "name_location": 0}
+}
