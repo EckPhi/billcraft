@@ -32,9 +32,11 @@ The runner exercises the existing local all-page OCR extractor and the separate 
 metadata parser. It also runs the shared conservative text-to-fields rules over local
 OCR as a diagnostic comparator. It reads Mistral Markdown and annotations from a single
 pinned synchronous EU request per input when live mode is enabled. Both arms use the app's
-PDF conversion for image input. QR decoding runs independently on rendered pages and is
-scored by original bytes and page. Pairing is for review and has no effect on QR recovery
-or printed-slip classification.
+PDF conversion for image input. The independent QR score compares locally decoded bytes
+and their page with the expected results. Successful hosted analyses also report an
+assisted score after retrying local decoding within OCR-provided regions, using the same
+retry as the app. Assisted retry latency is reported separately from hosted OCR latency.
+Hosted printed/QR comparisons use the results after the retry.
 
 The report includes page-aligned CER and WER, field outcomes, printed-slip detection,
 page and region evidence, classification, latency, failures, and estimated API cost

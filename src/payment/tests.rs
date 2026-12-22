@@ -929,3 +929,99 @@ async fn local_qr_retry_preserves_cached_printed_evidence() -> anyhow::Result<()
     assert!(uncached.instructions.iter().all(|i| i.printed.is_empty()));
     Ok(())
 }
+
+#[test]
+fn qr_location_is_only_a_crop_hint_and_evidence_uses_the_detected_position() -> anyhow::Result<()> {
+    use image::{DynamicImage, GrayImage, ImageFormat, Luma};
+    use std::io::Cursor;
+    let qr_image = image::load_from_memory(include_bytes!(
+        "../../tests/fixtures/payment-slips/epc-qr.png"
+    ))?
+    .into_luma8();
+    let mut page = GrayImage::from_pixel(1000, 1000, Luma([255]));
+    image::imageops::replace(&mut page, &qr_image, 500, 140);
+    let mut bytes = Cursor::new(Vec::new());
+    DynamicImage::ImageLuma8(page).write_to(&mut bytes, ImageFormat::Png)?;
+    let hint = qr::Location {
+        page: 1,
+        region: [0.50, 0.14, 0.92, 0.56],
+    };
+    let result = qr::decode_locations(bytes.get_ref(), 1, std::slice::from_ref(&hint), vec![])?;
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].qr_code.as_ref().unwrap().status, qr::Status::Epc);
+    let detected = result[0].evidence.region.unwrap();
+    assert!(detected[0] >= 0.50 && detected[1] >= 0.14);
+    assert_ne!(detected, hint.region);
+    let bad_hint = qr::Location {
+        page: 1,
+        region: [0.01, 0.01, 0.08, 0.08],
+    };
+    assert!(qr::decode_locations(bytes.get_ref(), 1, &[bad_hint], vec![])?.is_empty());
+    assert_eq!(
+        qr::decode_locations(bytes.get_ref(), 1, &[hint], result)?.len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn structured_append_fragment_is_inspectable_without_payment_candidates() -> anyhow::Result<()> {
+    let grid = include_bytes!("../../tests/fixtures/payment-slips/qr-structured-append.png");
+    let payload = b"BCD\n002\n1\nSCT\n\nExample\nAT611904300234573201";
+    assert!(!qr::parse_epc(payload, 1)?.is_empty());
+    let codes = qr::decode_image(grid, 1)?;
+    assert_eq!(codes.len(), 1);
+    let code = codes[0].qr_code.as_ref().unwrap();
+    assert_eq!(code.status, qr::Status::Unsupported);
+    assert_eq!(
+        code.payload_base64,
+        Some(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            payload
+        ))
+    );
+    assert!(codes[0].qr.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn broad_qr_hint_recovers_a_payment_code_beside_an_existing_url() -> anyhow::Result<()> {
+    let pdf = include_bytes!("../../tests/fixtures/payment-slips/qr-multiple.pdf");
+    let page = qr::render_page(pdf, 1).await?;
+    let mut codes = qr::decode_image(&page, 1)?;
+    codes.retain(|code| {
+        code.qr_code
+            .as_ref()
+            .is_some_and(|code| code.status == qr::Status::Unrelated)
+    });
+    assert_eq!(codes.len(), 1);
+    let hint = qr::Location {
+        page: 1,
+        region: [0.02, 0.39, 0.98, 0.65],
+    };
+    let [x1, y1, x2, y2] = codes[0].evidence.region.unwrap();
+    assert!((hint.region[0]..=hint.region[2]).contains(&((x1 + x2) / 2.0)));
+    assert!((hint.region[1]..=hint.region[3]).contains(&((y1 + y2) / 2.0)));
+    qr::refine_locations(pdf, vec![hint], &mut codes).await;
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| code
+                .qr_code
+                .as_ref()
+                .is_some_and(|code| code.status == qr::Status::Epc))
+            .count(),
+        1
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| code
+                .qr_code
+                .as_ref()
+                .is_some_and(|code| code.status == qr::Status::Unrelated))
+            .count(),
+        1
+    );
+    Ok(())
+}

@@ -89,6 +89,16 @@ def score_arm(cases, arm):
             },
         }
     if arm == "hosted":
+        assisted = [row["qr_assisted"] for _, row in measurements if "qr_assisted" in row]
+        if assisted:
+            result["qr_assisted"] = {
+                "cases": len(assisted),
+                **{key: sum(row[key] for row in assisted) for key in ("expected", "exact", "unexpected", "unreadable")},
+                "retry_ms": {
+                    "p50": percentile([row["ms"] for row in assisted], 0.5),
+                    "p95": percentile([row["ms"] for row in assisted], 0.95),
+                },
+            }
         attempted = [(case, row) for case, row in measurements if case["invoice_case"]]
         successful = sum(row["status"] == "completed" for _, row in attempted)
         spend = sum(row["estimated_usd"] for _, row in attempted)

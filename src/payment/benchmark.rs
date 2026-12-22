@@ -200,35 +200,49 @@ fn score(case: &Case, pages: &BTreeMap<u32, String>, analysis: Option<&Analysis>
 
 async fn exact_qr(pdf: &[u8], case: &Case) -> Result<(Value, Vec<Instruction>)> {
     let started = Instant::now();
-    let mut expected = case.qr.clone();
-    let mut unexpected = 0;
-    let mut unreadable = 0;
     let mut codes = Vec::new();
     for page in 1..=case.transcript.len() as u32 {
         let image = qr::render_page(pdf, page).await?;
-        for instruction in qr::decode_image(&image, page)? {
-            if let Some(code) = &instruction.qr_code {
-                if let Some(payload) = &code.payload_base64 {
-                    if let Some(index) = expected
-                        .iter()
-                        .position(|item| item.0 == page && &item.1 == payload)
-                    {
-                        expected.remove(index);
-                    } else {
-                        unexpected += 1;
-                    }
+        codes.extend(qr::decode_image(&image, page)?);
+    }
+    Ok((score_qr(case, &codes, started.elapsed().as_millis()), codes))
+}
+
+fn score_qr(case: &Case, codes: &[Instruction], elapsed_ms: u128) -> Value {
+    let mut expected = case.qr.clone();
+    let mut unexpected = 0;
+    let mut unreadable = 0;
+    for instruction in codes {
+        if let Some(code) = &instruction.qr_code {
+            if let Some(payload) = &code.payload_base64 {
+                if let Some(index) = expected
+                    .iter()
+                    .position(|item| item.0 == instruction.evidence.page && &item.1 == payload)
+                {
+                    expected.remove(index);
                 } else {
-                    unreadable += 1;
+                    unexpected += 1;
                 }
+            } else {
+                unreadable += 1;
             }
-            codes.push(instruction);
         }
     }
-    Ok((
-        json!({"expected":case.qr.len(),"exact":case.qr.len()-expected.len(),
-              "unexpected":unexpected,"unreadable":unreadable,"ms":started.elapsed().as_millis()}),
-        codes,
-    ))
+    json!({"expected":case.qr.len(),"exact":case.qr.len()-expected.len(),
+           "unexpected":unexpected,"unreadable":unreadable,"ms":elapsed_ms})
+}
+
+async fn attach_assisted_qr(
+    pdf: &[u8],
+    case: &Case,
+    analysis: &mut Analysis,
+    mut codes: Vec<Instruction>,
+) -> Value {
+    let started = Instant::now();
+    worker::refine_codes(pdf, analysis, &mut codes).await;
+    let score = score_qr(case, &codes, started.elapsed().as_millis());
+    worker::attach_codes(analysis, codes);
+    score
 }
 
 fn page_map(text: &str) -> BTreeMap<u32, String> {
@@ -420,16 +434,19 @@ async fn run_corpus() -> Result<()> {
                             ))
                         })
                         .collect();
-                    let analysis =
-                        provider::parse_response(&response, count)
-                            .ok()
-                            .map(|mut analysis| {
-                                worker::attach_codes(&mut analysis, codes);
-                                analysis
-                            });
+                    let mut analysis = provider::parse_response(&response, count).ok();
+                    let assisted_qr = match &mut analysis {
+                        Some(analysis) => {
+                            Some(attach_assisted_qr(&pdf, case, analysis, codes).await)
+                        }
+                        None => None,
+                    };
                     let mut hosted = json!({"ms":latency_ms,"status":if analysis.is_some() {"completed"} else {"invalid_response"},
                         "usage_pages":response["usage_info"]["pages_processed"].as_u64(),
                         "estimated_usd":count as f64 * 0.005,"scores":score(case,&pages,analysis.as_ref())?});
+                    if let Some(assisted_qr) = assisted_qr {
+                        hosted["qr_assisted"] = assisted_qr;
+                    }
                     if !case.detailed.is_empty() {
                         let experimental = (template == "detailed").then_some(&response);
                         hosted["detailed"] =
@@ -453,6 +470,34 @@ async fn run_corpus() -> Result<()> {
         file,
         &json!({"model":MODEL,"hosted":key.is_some(),"template":template,"manifest_sha256":manifest_sha256,"cases":records}),
     )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn assisted_qr_retry_scores_recovered_bytes_and_attaches_them() -> Result<()> {
+    let corpus: Corpus = serde_json::from_slice(include_bytes!(
+        "../../tests/fixtures/payment-slips/pilot-manifest.json"
+    ))?;
+    let case = corpus
+        .cases
+        .iter()
+        .find(|case| case.file == "matched.pdf")
+        .unwrap();
+    let pdf = include_bytes!("../../tests/fixtures/payment-slips/matched.pdf");
+    let (_, decoded) = exact_qr(pdf, case).await?;
+    let evidence = &decoded[0].evidence;
+    let mut analysis = layout::analyze(Vec::new(), case.transcript.len() as u32, "fixture".into())?;
+    analysis.qr_locations.push(qr::Location {
+        page: evidence.page,
+        region: evidence.region.unwrap(),
+    });
+    let baseline = score_qr(case, &[], 0);
+    let assisted = attach_assisted_qr(pdf, case, &mut analysis, Vec::new()).await;
+    assert_eq!(baseline["exact"], 0);
+    assert_eq!(assisted["exact"], 1);
+    assert_eq!(assisted["unexpected"], 0);
+    assert_eq!(analysis.instructions.len(), 1);
+    assert!(!analysis.instructions[0].qr.is_empty());
     Ok(())
 }
 

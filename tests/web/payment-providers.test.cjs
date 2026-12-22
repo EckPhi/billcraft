@@ -4,13 +4,14 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 function harness(settings) {
   const nodes=[],calls=[];
-  const h=(tag,attrs={},...children)=>{const n={tag,...attrs,value:attrs.value??'',children,append(...x){this.children.push(...x);},replaceChildren(...x){this.children=x;}};nodes.push(n);return n;};
+  let focused;
+  const h=(tag,attrs={},...children)=>{const n={tag,...attrs,value:attrs.value??'',children,append(...x){this.children.push(...x);},replaceChildren(...x){this.children=x;},focus(){focused=this;}};nodes.push(n);return n;};
   const context=vm.createContext({h,icon:()=>'',inp:(v,a)=>h('input',{value:v,...a}),sel:(v,options,attrs)=>h('select',{value:v,options,...attrs}),rowItem:(...x)=>x,fail:()=>{},
     api:async(method,url,body)=>{calls.push({method,url,body});return method==='GET'?settings:{};}});
   const source=fs.readFileSync('web/app.js','utf8');
   vm.runInContext(source.slice(source.indexOf('function paymentOcrSettings()'),source.indexOf('function apiCredentialsSettings()')),context);
   context.paymentOcrSettings();
-  return {nodes,calls};
+  return {nodes,calls,get focused(){return focused;}};
 }
 test('provider selection exposes only relevant configuration and saves Azure F0',async()=>{
   const app=harness({enabled:false,provider:'mistral',region:'eu',key_env:'BC_MISTRAL_KEY'}); await new Promise(setImmediate);
@@ -80,15 +81,14 @@ test('Mistral template supports removing, adding, reordering and restoring facto
   const control = (label) => org.nodes.findLast(n => n['aria-label'] === label);
   const button = (label) => org.nodes.findLast(n => n.tag === 'button' && n.children.includes(label));
   control('Remove Line items · Quantity').onclick();
-  const add = control('Add invoice template field');
-  assert.ok(add.options.some(([id]) => id === 'items.quantity'));
-  add.value = 'items.quantity';
-  button('Add field').onclick();
-  control('Move Totals · Subtotal up').onclick();
+  control('Add Line items · Quantity').onclick();
+  control('Move Totals section up').onclick();
+  await control('Show response schema').onclick();
+  assert.equal(org.calls.at(-1).url, '/api/payment-ocr/template-schema');
   await button('Save recognition settings').onclick();
   assert.deepEqual(Array.from(org.calls.at(-1).body.mistral_template),
     ['totals.subtotal', 'invoice_details.due_date', 'items.quantity']);
-  button('Reset to factory defaults').onclick();
+  control('Reset to factory defaults').onclick();
   await button('Save recognition settings').onclick();
   assert.equal(org.calls.at(-1).body.mistral_template, null);
 
@@ -96,4 +96,27 @@ test('Mistral template supports removing, adding, reordering and restoring facto
   control('OCR provider').onchange();
   await button('Save recognition settings').onclick();
   assert.equal(org.calls.at(-1).body.mistral_template, undefined);
+});
+
+test('Mistral template keeps focus on the moved section or field at either boundary', async () => {
+  const org = harness({
+    provider: 'mistral', region: 'eu',
+    mistral_template_fields: [
+      ['issuer.name', 'Vendor name'],
+      ['invoice_details.issue_date', 'Issue date'],
+      ['invoice_details.due_date', 'Explicit due date'],
+    ],
+  });
+  await new Promise(setImmediate);
+  const control = (label) => org.nodes.findLast(node => node['aria-label'] === label);
+  for (const name of ['Invoice details section', 'Invoice details · Due date']) {
+    const up = `Move ${name} up`;
+    const down = `Move ${name} down`;
+    control(up).onclick();
+    assert.equal(control(up).disabled, true);
+    assert.equal(org.focused, control(down));
+    control(down).onclick();
+    assert.equal(control(down).disabled, true);
+    assert.equal(org.focused, control(up));
+  }
 });

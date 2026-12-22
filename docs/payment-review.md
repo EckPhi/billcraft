@@ -86,6 +86,10 @@ Spaces therefore do not enforce grouping. Monetary comparison uses exact decimal
 printed suggestions retain their source text for inspection.
 Previously saved values remain visible and can be corrected or cleared in review.
 
+ZXing decodes QR symbols locally. When Mistral provides a QR location, BillCraft may use it
+to crop the original rendered page for another local scan. The decoder supplies the payload
+and the highlighted region used for review.
+
 QR decoding is local, works with printed OCR disabled, and scans rendered pages even when the PDF
 has native text. The exact decoded bytes and their page region are retained with QR evidence.
 If printed OCR is unavailable on retry, review pairs the new QR scan with printed evidence

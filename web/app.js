@@ -2318,45 +2318,91 @@ function paymentOcrSettings() {
 }
 
 function mistralTemplateEditor(draft, catalog) {
+  const factory = catalog.map(([path]) => path);
+  const descriptions = new Map(catalog);
+  const groups = {
+    invoice_details: "Invoice details", issuer: "Vendor details", recipient: "Bill to",
+    totals: "Totals", items: "Line items", tax_breakdown: "Tax breakdown", payment_details: "Printed accounts",
+  };
+  const labels = { iban: "IBAN", bic: "BIC", po_number: "Purchase order number", vat_number: "VAT number", total_due: "Outstanding balance" };
+  const title = (name) => groups[name] || labels[name] || name.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
+  const groupOf = (path) => path.split(".")[0];
   const body = h("div", { class: "invoice-template-editor" });
+  const preview = h("div", { class: "invoice-schema-preview", "aria-live": "polite" });
   const editor = h("details", { class: "invoice-template" },
     h("summary", { class: "rowi" }, h("span", { class: "t" },
       "Invoice template", h("span", { class: "d" }, "Choose and reorder the invoice fields Mistral extracts."))),
     h("div", { class: "invoice-template-content" },
-      h("p", { class: "muted small" }, "The first field of a detail section sets that section’s order. Payment slip and QR review have their own fields. Save recognition settings to apply changes."),
-      body));
-  const factory = catalog.map(([path]) => path);
-  const labels = new Map(catalog);
-  const title = (path) => {
-    const names = { invoice_details: "Invoice details", issuer: "Vendor details", recipient: "Bill to",
-      totals: "Totals", items: "Line items", tax_breakdown: "Tax breakdown", payment_details: "Printed accounts",
-      iban: "IBAN", bic: "BIC", po_number: "Purchase order number", vat_number: "VAT number", total_due: "Outstanding balance" };
-    return names[path] || path.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
-  };
-  const describe = (path) => path.split(".").map(title).join(" · ");
-  const refresh = () => {
+      h("p", { class: "muted small" }, "Save recognition settings to apply the template."),
+      body, preview));
+  const refresh = (focusLabel, fallbackLabel) => {
     const selected = draft.mistral_template ?? factory;
-    const missing = factory.filter((key) => !selected.includes(key));
-    const add = sel("", [["", "Choose a field"], ...missing.map((path) => [path, describe(path)])], { "aria-label": "Add invoice template field" });
-    const set = (next) => { draft.mistral_template = next; refresh(); };
+    const activeGroups = [...new Set(selected.map(groupOf))];
+    const sectionNames = [...new Set([...activeGroups, ...factory.map(groupOf)])];
+    const set = (next, label, fallback) => { draft.mistral_template = next; refresh(label, fallback); };
+    const controls = [];
+    const button = (label, text, disabled, onclick) => {
+      const control = h("button", { type: "button", class: "btn sm", "aria-label": label, disabled, onclick }, text);
+      controls.push([label, control]);
+      return control;
+    };
+    preview.replaceChildren();
     body.replaceChildren(
-      h("div", { class: "row" }, add, h("button", { type: "button", class: "btn sm", disabled: !missing.length,
-        onclick: () => { if (missing.includes(add.value)) set([...selected, add.value]); } }, "Add field"),
-        h("button", { type: "button", class: "btn sm", onclick: () => set(null) }, "Reset to factory defaults")),
-      h("ol", {}, ...selected.map((path, index) => {
-        const label = describe(path);
-        const move = (offset) => {
-          const next = [...selected];
-          [next[index], next[index + offset]] = [next[index + offset], next[index]];
-          set(next);
+      h("div", { class: "row invoice-template-toolbar" },
+        h("strong", {}, `${selected.length} of ${factory.length} fields selected`), h("span", { class: "spacer" }),
+        button("Reset to factory defaults", "Reset defaults", draft.mistral_template == null, () => set(null)),
+        button("Show response schema", "Show JSON schema", false, async () => {
+          const fields = draft.mistral_template ?? null;
+          try {
+            const schema = await api("POST", "/api/payment-ocr/template-schema", { mistral_template: fields });
+            if ((draft.mistral_template ?? null) === fields) preview.replaceChildren(h("pre", {}, JSON.stringify(schema, null, 2)));
+          } catch (error) { fail(error); }
+        })),
+      ...sectionNames.map((group) => {
+        const enabled = selected.filter((path) => groupOf(path) === group);
+        const available = factory.filter((path) => groupOf(path) === group && !selected.includes(path));
+        const index = activeGroups.indexOf(group);
+        const up = `Move ${title(group)} section up`;
+        const down = `Move ${title(group)} section down`;
+        const moveGroup = (step, label, fallback) => {
+          const order = [...activeGroups];
+          [order[index], order[index + step]] = [order[index + step], order[index]];
+          set(order.flatMap((name) => selected.filter((path) => groupOf(path) === name)), label, fallback);
         };
-        return h("li", { title: labels.get(path) }, h("div", { class: "row" },
-          h("span", { class: "invoice-template-field" }, label),
-          h("div", { class: "row" },
-            h("button", { type: "button", class: "btn sm", "aria-label": `Move ${label} up`, disabled: index === 0, onclick: () => move(-1) }, "↑"),
-            h("button", { type: "button", class: "btn sm", "aria-label": `Move ${label} down`, disabled: index === selected.length - 1, onclick: () => move(1) }, "↓"),
-            h("button", { type: "button", class: "btn sm", "aria-label": `Remove ${label}`, onclick: () => set(selected.filter((id) => id !== path)) }, "Remove"))));
-      })));
+        return h("section", { class: "invoice-template-group" },
+          h("div", { class: "row invoice-template-group-header" },
+            h("h4", {}, title(group)),
+            h("span", { class: "muted small" }, `${enabled.length} selected`),
+            h("span", { class: "spacer" }),
+            button(up, "↑", index < 1, () => moveGroup(-1, up, down)),
+            button(down, "↓", index < 0 || index === activeGroups.length - 1, () => moveGroup(1, down, up))),
+          h("ul", {}, ...[...enabled, ...available].map((path) => {
+            const name = title(path.split(".")[1]);
+            const label = `${title(group)} · ${name}`;
+            const position = enabled.indexOf(path);
+            const up = `Move ${label} up`;
+            const down = `Move ${label} down`;
+            const move = (step, focus, fallback) => {
+              const next = [...selected];
+              const from = next.indexOf(path);
+              const to = next.indexOf(enabled[position + step]);
+              [next[from], next[to]] = [next[to], next[from]];
+              set(next, focus, fallback);
+            };
+            const included = position !== -1;
+            return h("li", { class: "invoice-template-row" },
+              h("div", {}, h("strong", {}, name), h("div", { class: "muted small" }, descriptions.get(path))),
+              h("div", { class: "row" },
+                included ? button(up, "↑", position === 0, () => move(-1, up, down)) : null,
+                included ? button(down, "↓", position === enabled.length - 1, () => move(1, down, up)) : null,
+                included
+                  ? button(`Remove ${label}`, "Remove", false, () => set(selected.filter((id) => id !== path), `Add ${label}`))
+                  : button(`Add ${label}`, "Add", false, () => set([...selected, path], `Remove ${label}`))));
+          })));
+      }),
+      h("p", { class: "muted small" }, "Payment-slip fields and QR location hints are included automatically."));
+    const enabledControl = (target) => controls.find(([label, control]) => label === target && !control.disabled)?.[1];
+    (enabledControl(focusLabel) ?? enabledControl(fallbackLabel))?.focus();
   };
   refresh();
   return editor;

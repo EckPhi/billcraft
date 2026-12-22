@@ -38,6 +38,39 @@ async fn body(response: Response) -> Value {
     .unwrap()
 }
 #[tokio::test]
+async fn mistral_schema_preview_uses_draft_fields_and_includes_qr_locations() -> anyhow::Result<()>
+{
+    let (_dir, store, router, org) = setup().await?;
+    let result = router
+        .clone()
+        .oneshot(req(
+            "POST",
+            "/api/payment-ocr/template-schema",
+            &org,
+            json!({"mistral_template":["invoice_details.due_date"]}),
+        ))
+        .await?;
+    assert_eq!(result.status(), StatusCode::OK);
+    let schema = body(result).await;
+    assert_eq!(schema["properties"]["qr_locations"]["type"], "array");
+    assert_eq!(
+        schema["properties"]["invoice_detail"]["properties"]["invoice_details"]["required"],
+        json!(["due_date"])
+    );
+    assert!(store.org(&org).payment_ocr.mistral_template.is_none());
+    let invalid = router
+        .oneshot(req(
+            "POST",
+            "/api/payment-ocr/template-schema",
+            &org,
+            json!({"mistral_template":["unknown"]}),
+        ))
+        .await?;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
 async fn review_requires_current_revision_and_never_changes_export_state() -> anyhow::Result<()> {
     let (_dir, store, router, org) = setup().await?;
     let before = store.read(|s| s.documents[0].clone());
@@ -484,6 +517,7 @@ async fn local_invoice_and_qr_conflict_keeps_both_sources_adoptable() -> anyhow:
         &fingerprint,
         &Analysis {
             detailed_invoice: Default::default(),
+            qr_locations: Vec::new(),
             invoice: Default::default(),
             classification: "ordinary_invoice".into(),
             pages: 1,
@@ -571,6 +605,7 @@ async fn cached_invalid_suggestions_and_legacy_review_survive_upgrade() -> anyho
         &fingerprint,
         &Analysis {
             detailed_invoice: Default::default(),
+            qr_locations: Vec::new(),
             invoice: Default::default(),
             classification: "standalone_slip".into(),
             pages: 1,
@@ -1214,6 +1249,7 @@ async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -
             instructions: vec![],
             warnings: vec![],
             detailed_invoice: Default::default(),
+            qr_locations: Vec::new(),
             invoice: [(
                 "amount".into(),
                 Suggestion {

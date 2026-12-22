@@ -18,7 +18,7 @@ a Swiss QR symbol with the Swiss cross, and a native-text PDF with EPC, Swiss an
 QR codes on the same page.
 
 Regenerate with `python generate.py` from a temporary environment containing ReportLab,
-Pillow and qrcode; Poppler must be installed. The original generation used ReportLab 5.1.3,
+Pillow, qrcode, and Segno 1.6.6; Poppler must be installed. The original generation used ReportLab 5.1.3,
 Pillow 13.0.0 and qrcode 8.2. PDFs/PNGs are small and contain no customer data. Inspect the
 rendered PDFs when updating the generator. Real-provider checks require a configured API key
 and a separate approved anonymized corpus; no hosted requests are part of the test suite.

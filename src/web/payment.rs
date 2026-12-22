@@ -72,6 +72,22 @@ pub(super) async fn put_settings(
         .map_err(storage_failure)?;
     get_settings(State(web), headers).await
 }
+pub(super) async fn template_schema(
+    State(web): S,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> ApiResult {
+    org_for_write(&web, &headers)?;
+    let fields = serde_json::from_value::<Option<Vec<String>>>(payload["mistral_template"].clone())
+        .map_err(bad)?;
+    if let Some(fields) = fields.as_deref() {
+        crate::payment::mistral_template::validate(fields).map_err(bad)?;
+    }
+    Ok(Json(crate::payment::mistral_template::response_schema(
+        fields.as_deref(),
+    )))
+}
+
 pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
     let doc = document(&web, &headers, &id)?;
     let settings = config(&web, &doc.org_id);

@@ -1,5 +1,5 @@
 """Synthetic, non-payable test forms; never customer documents. Regenerate in a temporary venv.
-Dependencies: reportlab, pillow, qrcode. Poppler required for raster variants.
+Dependencies: reportlab, pillow, qrcode, segno. Poppler required for raster variants.
 """
 
 import json
@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 import qrcode
+import segno
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
@@ -192,3 +193,12 @@ for index, text in enumerate([
 ]):
     c.drawString(40, 775 - index * 19, text)
 c.save()
+
+
+# Only the first symbol is retained. Its bytes are a valid-looking EPC prefix
+# through the test IBAN, but the code declares it is part of a larger message.
+prefix = f"BCD\n002\n1\nSCT\n\nExample\n{IBAN.replace(' ', '')}"
+suffix = "\nEUR15.00\n\n\nTEST-001".ljust(len(prefix), "X")
+segno.make_sequence(prefix + suffix, symbol_count=2, mode="byte")[0].save(
+    ROOT / "qr-structured-append.png", scale=8
+)

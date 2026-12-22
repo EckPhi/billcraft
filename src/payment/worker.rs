@@ -14,6 +14,19 @@ pub fn tools() -> crate::pdf_text::Tools {
     crate::pdf_text::Tools::from_env()
 }
 
+pub(super) async fn refine_codes(
+    pdf: &[u8],
+    analysis: &mut Analysis,
+    codes: &mut Vec<Instruction>,
+) {
+    let hints = std::mem::take(&mut analysis.qr_locations);
+    let _ = timeout(
+        Duration::from_secs(25),
+        qr::refine_locations(pdf, hints, codes),
+    )
+    .await;
+}
+
 /// Group a single slip and QR on the same page for an unverified comparison.
 pub fn attach_codes(analysis: &mut Analysis, codes: Vec<Instruction>) {
     let mut by_page: BTreeMap<u32, Vec<Instruction>> = BTreeMap::new();
@@ -90,6 +103,7 @@ pub async fn analyze(
     let pages = qr::page_count(pdf).await?;
     let mut local = Analysis {
         detailed_invoice: Default::default(),
+        qr_locations: Vec::new(),
         invoice: Default::default(),
         classification: "uncertain".into(),
         pages,
@@ -120,6 +134,7 @@ pub async fn analyze(
         Ok(Ok(mut printed)) => {
             printed.partial |= local.partial;
             printed.warnings.extend(local.warnings);
+            refine_codes(pdf, &mut printed, &mut local.instructions).await;
             attach_codes(&mut printed, local.instructions);
             Ok(printed)
         }
@@ -271,6 +286,7 @@ mod tests {
         );
         let mut analysis = Analysis {
             detailed_invoice: Default::default(),
+            qr_locations: Vec::new(),
             invoice: Default::default(),
             classification: "attached_slip".into(),
             pages: 3,
@@ -311,6 +327,7 @@ mod tests {
     fn multiple_forms_or_codes_are_never_combined() {
         let mut a = Analysis {
             detailed_invoice: Default::default(),
+            qr_locations: Vec::new(),
             invoice: Default::default(),
             classification: "attached_slip".into(),
             pages: 2,

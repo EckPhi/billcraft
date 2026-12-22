@@ -257,6 +257,16 @@ pub(super) fn observe(payload: Option<&[u8]>, mut evidence: Evidence) -> Instruc
         Some(payload) => payment(payload, &mut evidence, &mut warnings),
         None => (Status::Unreadable, BTreeMap::new()),
     };
+    observed(payload, evidence, status, fields, warnings)
+}
+
+fn observed(
+    payload: Option<&[u8]>,
+    evidence: Evidence,
+    status: Status,
+    fields: BTreeMap<String, Candidate>,
+    warnings: Vec<String>,
+) -> Instruction {
     let mut instruction = Instruction::new(evidence.page, evidence.quote.clone());
     instruction.evidence = evidence.clone();
     instruction.qr = fields;
@@ -325,23 +335,57 @@ pub async fn render_page(pdf: &[u8], page: u32) -> Result<Vec<u8>> {
     Ok(tokio::fs::read(prefix.with_extension("png")).await?)
 }
 
+pub const LOCATION_LIMIT: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Location {
+    pub page: u32,
+    pub region: [f64; 4],
+}
+
+impl Location {
+    pub(super) fn valid(&self, pages: u32) -> bool {
+        let [left, top, right, bottom] = self.region;
+        (1..=pages).contains(&self.page)
+            && self.region.iter().all(|n| (0.0..=1.0).contains(n))
+            && left < right
+            && top < bottom
+    }
+}
+
 pub fn decode_image(bytes: &[u8], page: u32) -> Result<Vec<Instruction>> {
     let image = crate::scan::decode_image(bytes)?.into_luma8();
-    let largest = image.width().max(image.height());
-    // Retain the original pixels for one bounded retry if a page render enlarged
-    // a low-resolution scan enough to obscure its module boundaries.
-    let mut results = detect(image.clone(), page);
-    if largest > 640 && (results.is_empty() || results.iter().any(is_unreadable)) {
-        let scale = 320.0 / f64::from(largest);
-        let reduced = image::imageops::resize(
-            &image,
-            ((f64::from(image.width()) * scale).round() as u32).max(1),
-            ((f64::from(image.height()) * scale).round() as u32).max(1),
-            image::imageops::FilterType::Triangle,
-        );
-        for code in detect(reduced, page) {
+    detect(&image, page, [0, 0], [image.width(), image.height()])
+}
+
+pub(super) fn decode_locations(
+    bytes: &[u8],
+    page: u32,
+    locations: &[Location],
+    mut results: Vec<Instruction>,
+) -> Result<Vec<Instruction>> {
+    let image = crate::scan::decode_image(bytes)?.into_luma8();
+    let (width, height) = image.dimensions();
+    for hint in locations
+        .iter()
+        .filter(|hint| hint.page == page && hint.valid(page))
+        .take(LOCATION_LIMIT)
+    {
+        let [left, top, right, bottom] = hint.region;
+        // Include some quiet zone and account for approximate model coordinates.
+        let margin_x = ((right - left) * 0.25).max(12.0 / f64::from(width));
+        let margin_y = ((bottom - top) * 0.25).max(12.0 / f64::from(height));
+        let x = ((left - margin_x).max(0.0) * f64::from(width)).floor() as u32;
+        let y = ((top - margin_y).max(0.0) * f64::from(height)).floor() as u32;
+        let right = ((right + margin_x).min(1.0) * f64::from(width)).ceil() as u32;
+        let bottom = ((bottom + margin_y).min(1.0) * f64::from(height)).ceil() as u32;
+        let crop = image::imageops::crop_imm(&image, x, y, right - x, bottom - y).to_image();
+        for code in detect(&crop, page, [x, y], [width, height])?
+            .into_iter()
+            .filter(|code| !is_unreadable(code))
+        {
             if let Some(prior) = results.iter_mut().find(|prior| overlaps(prior, &code)) {
-                if is_unreadable(prior) && !is_unreadable(&code) {
+                if is_unreadable(prior) {
                     *prior = code;
                 }
             } else {
@@ -350,6 +394,35 @@ pub fn decode_image(bytes: &[u8], page: u32) -> Result<Vec<Instruction>> {
         }
     }
     Ok(results)
+}
+
+/// Retry bounded model hints, merging detected symbols with the full-page scan.
+pub(super) async fn refine_locations(
+    pdf: &[u8],
+    locations: Vec<Location>,
+    codes: &mut Vec<Instruction>,
+) {
+    let mut pending = BTreeMap::<_, Vec<_>>::new();
+    for hint in locations.into_iter().take(LOCATION_LIMIT) {
+        pending.entry(hint.page).or_default().push(hint);
+    }
+    for (page, hints) in pending {
+        let Ok(bytes) = render_page(pdf, page).await else {
+            continue;
+        };
+        let existing = codes
+            .iter()
+            .filter(|code| code.evidence.page == page)
+            .cloned()
+            .collect();
+        if let Ok(Ok(found)) =
+            tokio::task::spawn_blocking(move || decode_locations(&bytes, page, &hints, existing))
+                .await
+        {
+            codes.retain(|code| code.evidence.page != page);
+            codes.extend(found);
+        }
+    }
 }
 
 fn is_unreadable(code: &Instruction) -> bool {
@@ -368,32 +441,72 @@ fn overlaps(a: &Instruction, b: &Instruction) -> bool {
     intersection > union * 0.5
 }
 
-fn detect(image: image::GrayImage, page: u32) -> Vec<Instruction> {
-    let (width, height) = image.dimensions();
-    let mut prepared = rqrr::PreparedImage::prepare(image);
-    let mut results = Vec::new();
-    for grid in prepared.detect_grids() {
-        let mut payload = Vec::new();
-        let mut region = [1_f64, 1_f64, 0_f64, 0_f64];
-        for point in grid.bounds {
-            let x = (f64::from(point.x) / f64::from(width)).clamp(0., 1.);
-            let y = (f64::from(point.y) / f64::from(height)).clamp(0., 1.);
-            region = [
-                region[0].min(x),
-                region[1].min(y),
-                region[2].max(x),
-                region[3].max(y),
-            ];
-        }
-        let decoded = grid.decode_to(&mut payload).is_ok();
-        results.push(observe(
-            decoded.then_some(payload.as_slice()),
-            Evidence {
+fn detect(
+    image: &image::GrayImage,
+    page: u32,
+    origin: [u32; 2],
+    full: [u32; 2],
+) -> Result<Vec<Instruction>> {
+    use zxingcpp::{BarcodeFormat, BarcodeReader, ImageFormat, ImageView};
+    let reader = BarcodeReader::new()
+        .formats([BarcodeFormat::QRCode])
+        .return_errors(true)
+        .max_number_of_symbols(20);
+    let view = ImageView::from_slice(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        ImageFormat::Lum,
+    )?;
+    Ok(reader
+        .from(view)?
+        .into_iter()
+        .filter_map(|code| {
+            if !matches!(
+                code.format(),
+                BarcodeFormat::QRCode | BarcodeFormat::QRCodeModel1 | BarcodeFormat::QRCodeModel2
+            ) {
+                return None;
+            }
+            let pos = code.position();
+            let mut region = [1_f64, 1_f64, 0_f64, 0_f64];
+            for point in [
+                pos.top_left,
+                pos.top_right,
+                pos.bottom_right,
+                pos.bottom_left,
+            ] {
+                let x = ((f64::from(point.x) + f64::from(origin[0])) / f64::from(full[0]))
+                    .clamp(0., 1.);
+                let y = ((f64::from(point.y) + f64::from(origin[1])) / f64::from(full[1]))
+                    .clamp(0., 1.);
+                region = [
+                    region[0].min(x),
+                    region[1].min(y),
+                    region[2].max(x),
+                    region[3].max(y),
+                ];
+            }
+            if region[0] >= region[2] || region[1] >= region[3] {
+                return None;
+            }
+            let payload = code.is_valid().then(|| code.bytes());
+            let evidence = Evidence {
                 page,
                 quote: "QR code".into(),
                 region: Some(region),
-            },
-        ));
-    }
-    results
+            };
+            if payload.is_some() && code.sequence_size() >= 0 && code.sequence_index() >= 0 {
+                Some(observed(
+                    payload.as_deref(),
+                    evidence,
+                    Status::Unsupported,
+                    BTreeMap::new(),
+                    vec!["Multipart QR symbol; review separately.".into()],
+                ))
+            } else {
+                Some(observe(payload.as_deref(), evidence))
+            }
+        })
+        .collect())
 }
