@@ -1,5 +1,8 @@
 //! Mistral-specific transport and response mapping. No provider types escape this boundary.
-use super::*;
+use super::{
+    ocr::{OcrProvider, OcrRequest, Submit},
+    *,
+};
 use anyhow::{ensure, Context, Result};
 use base64::Engine;
 use serde_json::json;
@@ -69,25 +72,32 @@ pub fn request(pdf: &[u8], pages: u32) -> Value {
     })
 }
 
-/// Response bodies and transport errors are never shown to the user (may contain secrets).
-pub async fn extract(
-    pdf: &[u8],
-    pages: u32,
-    settings: &Settings,
-    submit: super::transport::Submit<'_>,
-) -> Result<Analysis> {
-    let key = settings
-        .key()
-        .context("Mistral API key is not configured")?;
-    send(
-        pdf,
-        pages,
-        settings.endpoint(),
-        key,
-        settings.mistral_template.as_deref(),
-        submit,
-    )
-    .await
+pub(super) struct Mistral;
+
+impl OcrProvider for Mistral {
+    async fn extract(request: OcrRequest<'_>) -> Result<Analysis> {
+        let OcrRequest {
+            pdf,
+            pages,
+            settings,
+            permit,
+            submit,
+            ..
+        } = request;
+        permit()?;
+        let key = settings
+            .key()
+            .context("Mistral API key is not configured")?;
+        send(
+            pdf,
+            pages,
+            settings.endpoint(),
+            key,
+            settings.mistral_template.as_deref(),
+            submit,
+        )
+        .await
+    }
 }
 
 async fn send(
@@ -96,7 +106,7 @@ async fn send(
     endpoint: &str,
     key: String,
     fields: Option<&[String]>,
-    submit: super::transport::Submit<'_>,
+    submit: Submit<'_>,
 ) -> Result<Analysis> {
     let request = mistral_template::production_request(pdf, pages, fields);
     let response = send_response(request, pages, endpoint, key, submit).await?;
@@ -105,12 +115,13 @@ async fn send(
     Ok(analysis)
 }
 
+/// Response bodies and transport errors are never shown to the user (may contain secrets).
 pub(super) async fn send_response(
     body: Value,
     pages: u32,
     endpoint: &str,
     key: String,
-    submit: super::transport::Submit<'_>,
+    submit: Submit<'_>,
 ) -> Result<Value> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(90))

@@ -1,6 +1,7 @@
 //! Docling Serve standard pipeline adapter. No fallback to a hosted provider.
 use super::{
     layout::{self, Line, Page},
+    ocr::{OcrProvider, OcrRequest},
     transport, Analysis, Settings,
 };
 use anyhow::{ensure, Context, Result};
@@ -52,56 +53,61 @@ pub fn credentials_configured(settings: &Settings) -> bool {
     settings.validate().is_ok()
         && (settings.key_env.is_empty() || key_origin_matches(settings) && settings.key().is_some())
 }
-pub async fn extract(
-    pdf: &[u8],
-    pages: u32,
-    settings: &Settings,
-    permit: transport::Permit<'_>,
-    submit: transport::Submit<'_>,
-) -> Result<Analysis> {
-    settings.validate()?;
-    settings.validate_document(pages, pdf.len())?;
-    ensure!(settings.key_env.is_empty() || key_origin_matches(settings), "Docling credential origin is not configured; set the credential variable's _ORIGIN companion on the server");
-    let url = endpoint(&settings.docling_endpoint)?.join("/v1/convert/file")?;
-    let part = reqwest::multipart::Part::bytes(pdf.to_vec())
-        .file_name("document.pdf")
-        .mime_str("application/pdf")?;
-    let mut form = reqwest::multipart::Form::new().part("files", part);
-    for (name, value) in [
-        ("to_formats", "json"),
-        ("image_export_mode", "placeholder"),
-        ("do_ocr", "true"),
-        ("pipeline", "standard"),
-        ("include_images", "false"),
-        ("include_page_images", "false"),
-        ("do_picture_description", "false"),
-        ("do_code_enrichment", "false"),
-        ("do_formula_enrichment", "false"),
-        ("document_timeout", "80"),
-    ] {
-        form = form.text(name, value);
+pub(super) struct Docling;
+
+impl OcrProvider for Docling {
+    async fn extract(request: OcrRequest<'_>) -> Result<Analysis> {
+        let OcrRequest {
+            pdf,
+            pages,
+            settings,
+            permit,
+            submit,
+            ..
+        } = request;
+        ensure!(settings.key_env.is_empty() || key_origin_matches(settings), "Docling credential origin is not configured; set the credential variable's _ORIGIN companion on the server");
+        let url = endpoint(&settings.docling_endpoint)?.join("/v1/convert/file")?;
+        let part = reqwest::multipart::Part::bytes(pdf.to_vec())
+            .file_name("document.pdf")
+            .mime_str("application/pdf")?;
+        let mut form = reqwest::multipart::Form::new().part("files", part);
+        for (name, value) in [
+            ("to_formats", "json"),
+            ("image_export_mode", "placeholder"),
+            ("do_ocr", "true"),
+            ("pipeline", "standard"),
+            ("include_images", "false"),
+            ("include_page_images", "false"),
+            ("do_picture_description", "false"),
+            ("do_code_enrichment", "false"),
+            ("do_formula_enrichment", "false"),
+            ("document_timeout", "80"),
+        ] {
+            form = form.text(name, value);
+        }
+        if !settings.docling_preset.is_empty() {
+            form = form.text("ocr_preset", settings.docling_preset.clone());
+        }
+        let mut request = transport::client()?.post(url).multipart(form);
+        if !settings.key_env.is_empty() {
+            request = request.header(
+                "X-Api-Key",
+                settings
+                    .key()
+                    .context("Docling API key is not configured")?,
+            );
+        }
+        permit()?;
+        submit(pages)?;
+        let response = request
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("Docling submission outcome unknown; retry manually"))?;
+        let response = transport::json(response, "Docling").await?;
+        parse_response(&response, pages, settings.model())
     }
-    if !settings.docling_preset.is_empty() {
-        form = form.text("ocr_preset", settings.docling_preset.clone());
-    }
-    let mut request = transport::client()?.post(url).multipart(form);
-    if !settings.key_env.is_empty() {
-        request = request.header(
-            "X-Api-Key",
-            settings
-                .key()
-                .context("Docling API key is not configured")?,
-        );
-    }
-    permit()?;
-    submit(pages)?;
-    let response = request
-        .send()
-        .await
-        .map_err(|_| anyhow::anyhow!("Docling submission outcome unknown; retry manually"))?;
-    let response = transport::json(response, "Docling").await?;
-    parse_response(&response, pages, settings.model())
 }
+
 fn region(bbox: &Value, size: &Value) -> Option<[f64; 4]> {
     let w = size["width"].as_f64()?;
     let h = size["height"].as_f64()?;
@@ -732,17 +738,27 @@ mod tests {
             docling_version: "test".into(),
             ..Default::default()
         };
-        let error = extract(b"%PDF-1.7", 1, &config, &|| Ok(()), &|_| {
-            anyhow::bail!("monthly limit reached")
-        })
-        .await
-        .unwrap_err();
+        let request = OcrRequest {
+            pdf: b"%PDF-1.7",
+            pages: 1,
+            settings: &config,
+            resume: None,
+            persist: &|_| panic!("Docling should not persist an operation"),
+            permit: &|| Ok(()),
+            submit: &|_| anyhow::bail!("monthly limit reached"),
+        };
+        let error = super::super::ocr::extract(OcrRequest { ..request })
+            .await
+            .unwrap_err();
         assert_eq!(error.to_string(), "monthly limit reached");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let reserved = AtomicUsize::new(0);
-        let result = extract(b"%PDF-1.7", 1, &config, &|| Ok(()), &|n| {
-            reserved.fetch_add(n as usize, Ordering::SeqCst);
-            Ok(())
+        let result = super::super::ocr::extract(OcrRequest {
+            submit: &|n| {
+                reserved.fetch_add(n as usize, Ordering::SeqCst);
+                Ok(())
+            },
+            ..request
         })
         .await?;
         assert_eq!(result.classification, "standalone_slip");

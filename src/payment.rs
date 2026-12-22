@@ -5,6 +5,7 @@ pub mod google;
 pub mod invoice;
 pub mod layout;
 pub(crate) mod mistral_template;
+mod ocr;
 pub mod provider;
 pub mod qr;
 pub mod storage;

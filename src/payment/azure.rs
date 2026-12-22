@@ -1,6 +1,7 @@
 //! Azure Document Intelligence prebuilt-layout. F0 cannot silently truncate long PDFs.
 use super::{
     layout::{self, Line, Page},
+    ocr::{OcrProvider, OcrRequest, Permit, Submit},
     transport, Analysis, Settings,
 };
 use anyhow::{ensure, Context, Result};
@@ -9,33 +10,37 @@ use serde_json::{json, Value};
 use std::time::Duration;
 const MODEL: &str = "azure:prebuilt-layout:2024-11-30";
 const PATH: &str = "/documentintelligence/documentModels/prebuilt-layout/analyzeResults/";
-pub async fn extract(
-    pdf: &[u8],
-    pages: u32,
-    settings: &Settings,
-    resume: Option<&str>,
-    persist: impl Fn(&str) -> Result<()>,
-    permit: transport::Permit<'_>,
-    submit: transport::Submit<'_>,
-) -> Result<Analysis> {
-    settings.validate()?;
-    settings.validate_document(pages, pdf.len())?;
-    let key = settings.key().context("Azure API key is not configured")?;
-    let root = Settings::azure_url(&settings.azure_endpoint)?;
-    run(
-        &transport::client()?,
-        &root,
-        &key,
-        pdf,
-        pages,
-        resume,
-        persist,
-        Duration::from_secs(1),
-        permit,
-        submit,
-    )
-    .await
+pub(super) struct Azure;
+
+impl OcrProvider for Azure {
+    async fn extract(request: OcrRequest<'_>) -> Result<Analysis> {
+        let OcrRequest {
+            pdf,
+            pages,
+            settings,
+            resume,
+            persist,
+            permit,
+            submit,
+        } = request;
+        let key = settings.key().context("Azure API key is not configured")?;
+        let root = Settings::azure_url(&settings.azure_endpoint)?;
+        run(
+            &transport::client()?,
+            &root,
+            &key,
+            pdf,
+            pages,
+            resume,
+            persist,
+            Duration::from_secs(1),
+            permit,
+            submit,
+        )
+        .await
+    }
 }
+
 pub fn operation_url(root: &reqwest::Url, raw: &str) -> Result<reqwest::Url> {
     let url = reqwest::Url::parse(raw)
         .map_err(|_| anyhow::anyhow!("Invalid Azure operation location"))?;
@@ -64,8 +69,8 @@ async fn run(
     resume: Option<&str>,
     persist: impl Fn(&str) -> Result<()>,
     minimum_delay: Duration,
-    permit: transport::Permit<'_>,
-    submit: transport::Submit<'_>,
+    permit: Permit<'_>,
+    submit: Submit<'_>,
 ) -> Result<Analysis> {
     permit()?;
     let mut delay = minimum_delay;
@@ -184,9 +189,63 @@ mod tests {
     use super::*;
     use axum::{routing::post, Json, Router};
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     };
+
+    #[tokio::test]
+    async fn dispatch_resumes_saved_operation_without_reserving_pages() -> Result<()> {
+        const KEY_ENV: &str = "BC_AZURE_OCR_RESUME_TEST_KEY";
+        const TEST: &str =
+            "payment::azure::tests::dispatch_resumes_saved_operation_without_reserving_pages";
+        if std::env::var_os(KEY_ENV).is_none() {
+            // Give the test a dummy credential without changing the parallel runner's environment.
+            let status = tokio::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", TEST])
+                .env(KEY_ENV, "unused-test-key")
+                .status()
+                .await?;
+            ensure!(status.success(), "Azure resume test subprocess failed");
+            return Ok(());
+        }
+
+        let endpoint = "https://test.cognitiveservices.azure.com";
+        let operation = format!("{endpoint}{PATH}test?api-version=2024-11-30");
+        let settings = Settings {
+            enabled: true,
+            provider: super::super::Provider::Azure,
+            key_env: KEY_ENV.into(),
+            azure_endpoint: endpoint.into(),
+            ..Default::default()
+        };
+        let revoked = AtomicBool::new(false);
+        let permit = || {
+            ensure!(
+                !revoked.load(Ordering::Relaxed),
+                "test poll permission revoked"
+            );
+            Ok(())
+        };
+        let result = super::super::ocr::extract(OcrRequest {
+            pdf: b"%PDF-1.7",
+            pages: 1,
+            settings: &settings,
+            resume: Some(&operation),
+            persist: &|_| panic!("resume must not persist a new operation"),
+            permit: &permit,
+            submit: &|_| panic!("resume must not reserve pages for a new upload"),
+        });
+        tokio::pin!(result);
+        // The resumed job waits for its first poll. A fresh upload would already reserve pages.
+        assert!(futures_util::poll!(result.as_mut()).is_pending());
+        revoked.store(true, Ordering::Relaxed);
+        assert_eq!(
+            result.await.unwrap_err().to_string(),
+            "test poll permission revoked"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn submit_persists_operation_and_resume_only_polls() -> Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
