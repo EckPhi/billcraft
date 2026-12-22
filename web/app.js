@@ -2657,6 +2657,18 @@ const pluginKindLabel = (kind) => kind === "supplier-data-provider" ? "Supplier 
 const pluginCheckable = (p) => !!(p.source_file || (p.source_url && p.source_url !== "demo"));
 let pluginUpdateCheck = null;
 
+function supplierDestinations(capability) {
+  if (capability?.kind === "https_endpoints") {
+    return h("ul", {}, capability.endpoints.map((endpoint) =>
+      h("li", {}, `${endpoint.name} · ${endpoint.method} ${endpoint.url} · ${endpoint.content_type}`)));
+  }
+  if (capability?.kind === "https") {
+    return h("ul", {}, h("li", {}, `Lookup endpoint ${capability.lookup}`),
+      capability.reconcile ? h("li", {}, `Charge status endpoint ${capability.reconcile}`) : null);
+  }
+  return null;
+}
+
 async function checkAllPluginUpdates(providers = false) {
   if (pluginUpdateCheck?.running) return;
   const plugins = S.plugins.filter((p) => isInvoiceCollector(p) !== providers && pluginCheckable(p));
@@ -2757,7 +2769,7 @@ function pluginsSettings(providers = false) {
       }
       const installedFiles = new Set(S.plugins.filter((p) => p.source_category === source.id).map((p) => p.source_file));
       const available = catalog.plugins.filter((p) => catalogIsCollector(p) !== providers && !installedFiles.has(p.file) && matches(p.file, p.location));
-      list.append(available.length ? h("div", { class: "rows" }, available.map((p) => rowItem(p.file, h("div", {}, p.location, providers && p.kind ? h("div", {}, pluginKindLabel(p.kind)) : null, p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
+      list.append(available.length ? h("div", { class: "rows" }, available.map((p) => rowItem(p.file, h("div", {}, p.location, providers && p.kind ? h("div", {}, pluginKindLabel(p.kind)) : null, supplierDestinations(p.host_capability), p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
         p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : button("Install", async () => {
           await api("POST", "/api/plugins/install", { source: source.id, file: p.file });
           await refreshPlugins("Plugin installed");
@@ -2985,9 +2997,7 @@ function supplierActivation(plugin) {
     const charge = provider.capabilities.policy.charge;
     const capability = provider.host_capability;
     const simulated = !capability || capability.kind === "synthetic_receipt";
-    const destinations = capability?.kind === "https" ? h("ul", {},
-      h("li", {}, `Lookup endpoint ${capability.lookup}`),
-      capability.reconcile ? h("li", {}, `Charge status endpoint ${capability.reconcile}`) : null) : null;
+    const destinations = supplierDestinations(capability);
     const limit = charge ? inp(provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
     const approve = checkbox("Allow transient supplier evidence in invoice review", provider.active);
     const status = h("p", { class: "small muted", role: "status" }, provider.active ? "Active for this organization" : "Inactive for this organization");
@@ -3016,7 +3026,8 @@ function supplierActivation(plugin) {
       } catch (error) { status.textContent = error.message; }
       finally { reconcile.disabled = false; }
     } }, "Reconcile pending charge");
-    body.replaceChildren(h("div", {}, status, destinations, approve,
+    body.replaceChildren(h("div", {}, status, destinations,
+      destinations ? h("p", {}, "Activation allows this provider to send required supplier fields to the listed endpoints.") : null, approve,
       limit ? field(`Monthly cap (${charge.currency} minor units${simulated ? ", simulated" : ""})`, limit) : null,
       h("div", { class: "row" },
         h("button", { class: "btn sm", onclick: () => save(true) }, provider.active ? "Save activation" : "Activate"),
@@ -3038,6 +3049,7 @@ function supplierActivation(plugin) {
 }
 
 const SUPPLIER_STATUS = {
+  inactive: "The source reported an inactive or dormant trade. Continue with invoice evidence.",
   no_result: "No record returned. Continue with the invoice evidence.",
   ambiguous: "Multiple records returned. Compare each candidate.",
   unavailable: "The provider is unavailable. Continue with the invoice evidence.",
@@ -3086,6 +3098,13 @@ function supplierReview(doc) {
         h("option", { value: item.namespace }, item.namespace.replaceAll("-", " "))));
       const identifier = inp("", { maxlength: 300, "aria-label": "Seller identifier" });
       const legalName = inp("", { maxlength: 300, "aria-label": "Legal name or holder" });
+      const lookupHolder = inp("", { maxlength: 300, "aria-label": "Lookup holder name" });
+      const holderField = h("div", {}, field("Registered company name or holder surname for lookup", lookupHolder));
+      const syncHolder = () => {
+        holderField.hidden = !caps.identifiers.find((item) => item.namespace === namespace.value)?.requires_holder;
+      };
+      namespace.addEventListener("change", syncHolder);
+      syncHolder();
       const locality = inp("", { maxlength: 300, "aria-label": "Locality" });
       const tradingName = inp("", { maxlength: 300, "aria-label": "Trading name" });
       const office = inp("", { maxlength: 300, "aria-label": "Registered office" });
@@ -3106,6 +3125,7 @@ function supplierReview(doc) {
             (byte) => byte.toString(16).padStart(2, "0")).join("");
           const seller = {
             jurisdiction: caps.jurisdiction, legal_name: legalName.value, locality: locality.value,
+            lookup_holder: !holderField.hidden && lookupHolder.value.trim() ? lookupHolder.value : null,
             trading_name: tradingName.value, registered_office: office.value, branch: branch.value,
             trade_location: tradeLocation.value, identifier: identifier.value.trim() ? { namespace: namespace.value, value: identifier.value } : null,
           };
@@ -3159,13 +3179,13 @@ function supplierReview(doc) {
         } catch (error) { result.textContent = error.message; }
         finally { busy = false; }
       };
-      for (const input of [namespace, identifier, legalName, locality, tradingName, office, branch, tradeLocation]) {
+      for (const input of [namespace, identifier, legalName, lookupHolder, locality, tradingName, office, branch, tradeLocation]) {
         input.addEventListener("input", clear);
       }
       form.replaceChildren(h("div", {},
         h("p", { class: "small muted" }, `Confirm the printed seller details before lookup. Jurisdiction ${caps.jurisdiction}.`),
         h("div", { class: "grid2" }, field("Identifier type", namespace), field("Seller identifier", identifier),
-          field("Legal name or holder", legalName), caps.name_and_locality ? field("Locality", locality) : null),
+          field("Legal name or holder", legalName), holderField, caps.name_and_locality ? field("Locality", locality) : null),
         h("details", {}, h("summary", {}, "Additional invoice fields to compare"),
           field("Trading name", tradingName), field("Registered office", office), field("Branch address", branch),
           field("Trade location", tradeLocation)),
@@ -3181,8 +3201,10 @@ function supplierReview(doc) {
 
 function supplierCandidate(candidate) {
   const record = candidate.record;
+  const holder = candidate.registered_holder;
   return h("div", { class: "vendor-lookup-result" },
     h("p", {}, `${record.source} · ${record.kind.replaceAll("_", " ")} · ${record.namespace} ${record.id}`),
+    holder ? h("p", {}, `Registered holder reference reported by ${holder.source} · ${holder.namespace} ${holder.id}`) : null,
     h("ul", {}, candidate.fields.map(supplierObservation)));
 }
 
@@ -3211,7 +3233,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
   const body = [
     detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice before creating the vendor.") : null,
-    inputField("name"), vendor ? null : vendorLookup(inputs),
+    inputField("name"),
     h("div", { class: "grid2" }, inputField("contact_email"), inputField("website")),
     inputField("postal_address"),
     h("div", { class: "grid2" }, inputField("tax_id"), inputField("vat_id"), inputField("iban"), inputField("bic")),
@@ -3239,39 +3261,6 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
       }
     },
   }], false, undefined, { nativeDialog: true });
-}
-
-function vendorLookup(inputs) {
-  const number = inp("", { inputmode: "numeric", maxlength: 10, "aria-label": "GISA number" });
-  const holder = inp("", { "aria-label": "Registered name or holder surname" });
-  const status = h("div", { class: "small muted", role: "status" });
-  const results = h("div");
-  const lookup = h("button", { class: "btn sm", onclick: async () => {
-    lookup.disabled = true;
-    results.replaceChildren();
-    status.textContent = "Looking up GISA…";
-    try {
-      const record = await api("POST", "/api/vendors/lookup", { number: number.value, holder: holder.value || inputs.name.value });
-      status.textContent = record ? "" : "No active GISA record matched these details.";
-      if (record) {
-        results.append(h("p", { class: "small" }, record.source, ` · GISA ${record.number} · Retrieved ${fmtTime(record.retrieved_at)}`));
-        for (const [label, field, value] of [["Vendor name", "name", record.name], ["Trade location", "postal_address", record.trade_location]]) {
-          if (!value) continue;
-          results.append(h("div", { class: "row vendor-lookup-result" },
-            h("div", {}, h("b", {}, label), h("div", { class: "small" }, value)),
-            h("button", { class: "btn sm", onclick: () => { inputs[field].value = value; } }, `Copy ${label.toLowerCase()}`)));
-        }
-      }
-    } catch (error) {
-      status.textContent = error.message;
-    } finally { lookup.disabled = false; }
-  } }, "Look up");
-  const panel = h("details", { class: "vendor-lookup" }, h("summary", {}, "Look up Austrian company"),
-    h("p", { class: "small muted" }, "GISA searches by licence number and registered name."),
-    h("div", { class: "grid2" }, field("GISA number", number), field("Registered name or holder surname", holder)),
-    lookup, status, results);
-  panel.addEventListener("toggle", () => { if (panel.open && !holder.value) holder.value = inputs.name.value; });
-  return panel;
 }
 
 function vendorsPage() {

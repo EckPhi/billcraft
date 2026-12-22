@@ -18,6 +18,7 @@ use wasmtime::{
 
 pub const MAX_MODULE: usize = 1024 * 1024;
 pub const MAX_INPUT: usize = 16 * 1024;
+pub const MAX_ENDPOINTS: usize = 8;
 pub const MAX_OUTPUT: usize = 128 * 1024;
 const MAX_MEMORY: usize = 16 * 1024 * 1024;
 const FUEL: u64 = 10_000_000;
@@ -32,15 +33,46 @@ pub const RECONCILE: i32 = 2;
 pub enum Capability {
     Local,
     SyntheticReceipt,
+    HttpsEndpoints {
+        endpoints: Vec<HttpsEndpoint>,
+    },
     Https {
         lookup: String,
         reconcile: Option<String>,
     },
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpsEndpoint {
+    pub name: String,
+    pub url: String,
+    pub method: HttpMethod,
+    pub content_type: ContentType,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    Get,
+    Post,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub enum ContentType {
+    #[serde(rename = "application/json")]
+    Json,
+    #[serde(rename = "application/xml")]
+    Xml,
+}
+
 impl Capability {
-    fn exchange(&self) -> bool {
-        !matches!(self, Self::Local)
+    fn import(&self) -> Option<(&'static str, usize)> {
+        match self {
+            Self::Local => None,
+            Self::HttpsEndpoints { .. } => Some(("https_request", 6)),
+            _ => Some(("exchange", 2)),
+        }
     }
 }
 
@@ -113,6 +145,26 @@ impl Package {
                         .is_some_and(|c| c.currency == "EUR" && c.maximum_minor == 2),
                 "Synthetic receipts are reserved for the synthetic company provider"
             ),
+            Capability::HttpsEndpoints { endpoints } => {
+                ensure!(
+                    !policy.requires_credential && policy.charge.is_none(),
+                    "Named endpoints support public, free requests only"
+                );
+                ensure!(
+                    (1..=MAX_ENDPOINTS).contains(&endpoints.len()),
+                    "Invalid supplier endpoint count"
+                );
+                for (index, endpoint) in endpoints.iter().enumerate() {
+                    super::host::endpoint(&endpoint.url)?;
+                    ensure!(
+                        label(&endpoint.name)
+                            && !endpoints[..index]
+                                .iter()
+                                .any(|other| other.name == endpoint.name),
+                        "Invalid or duplicate supplier endpoint name"
+                    );
+                }
+            }
             Capability::Https { lookup, reconcile } => {
                 let lookup = super::host::endpoint(lookup)?;
                 ensure!(
@@ -200,12 +252,18 @@ impl Package {
 
     pub fn validate(&self, def: &Value) -> Result<()> {
         let module = self.module(def)?;
-        let imports = module.imports().collect::<Vec<_>>();
+        let mut imports = module.imports();
+        let declared = match (self.access.import(), imports.next()) {
+            (None, None) => true,
+            (Some((name, params)), Some(import)) => {
+                import.module() == "billcraft_supplier_v1"
+                    && import.name() == name
+                    && signature(import.ty(), params, ValType::I32)
+            }
+            _ => false,
+        };
         ensure!(
-            imports.len() == usize::from(self.access.exchange())
-                && imports.iter().all(|i| i.module() == "billcraft_supplier_v1"
-                    && i.name() == "exchange"
-                    && signature(i.ty(), 2, ValType::I32)),
+            declared && imports.next().is_none(),
             "Unsupported or undeclared supplier Wasm import"
         );
         ensure!(
@@ -277,7 +335,12 @@ fn engine() -> Result<&'static Engine> {
         .map_err(|error| anyhow!("Supplier runtime unavailable: {error:#}"))
 }
 
-pub type Exchange = Box<dyn FnOnce(&mut Settlement) -> Result<Vec<u8>> + Send>;
+pub struct HttpRequest {
+    pub name: String,
+    pub body: Vec<u8>,
+}
+
+pub type Exchange = Box<dyn FnOnce(&mut Settlement, Option<HttpRequest>) -> Result<Vec<u8>> + Send>;
 struct Invocation {
     limits: StoreLimits,
     exchange: Option<Exchange>,
@@ -307,7 +370,7 @@ fn invoke(
             .tables(1)
             .trap_on_grow_failure(true)
             .build(),
-        exchange,
+        exchange: None,
         called: false,
         settlement: if operation == RECONCILE {
             Settlement::Unknown
@@ -323,43 +386,42 @@ fn invoke(
         );
         ensure!(Instant::now() < deadline, "Supplier Wasm deadline elapsed");
         let mut linker = Linker::new(module.engine());
-        if module.imports().len() != 0 {
-            linker.func_wrap(
-                "billcraft_supplier_v1",
-                "exchange",
-                move |mut caller: Caller<'_, Invocation>, ptr: u32, capacity: u32| -> Result<i32> {
-                    let len = capacity as usize;
-                    ensure!(
-                        len <= MAX_OUTPUT && Instant::now() < deadline,
-                        "Supplier host call exceeds limits"
-                    );
-                    let memory = caller
-                        .get_export("memory")
-                        .and_then(|export| export.into_memory())
-                        .context("Missing guest memory")?;
-                    let start = ptr as usize;
-                    ensure!(
-                        start
-                            .checked_add(len)
-                            .is_some_and(|end| end <= memory.data_size(&caller)),
-                        "Invalid supplier host output buffer"
-                    );
-                    let call = caller
-                        .data_mut()
-                        .exchange
-                        .take()
-                        .context("Supplier host capability is unavailable or already used")?;
-                    caller.data_mut().called = true;
-                    let payload = call(&mut caller.data_mut().settlement)?;
-                    ensure!(
-                        payload.len() <= len,
-                        "Supplier host output exceeds guest buffer"
-                    );
-                    memory.write(&mut caller, start, &payload)?;
-                    Ok(payload.len() as i32)
-                },
-            )?;
-        }
+        linker.func_wrap(
+            "billcraft_supplier_v1",
+            "exchange",
+            move |caller: Caller<'_, Invocation>, ptr: u32, capacity: u32| {
+                exchange_bytes(caller, ptr, capacity, None, deadline)
+            },
+        )?;
+        linker.func_wrap(
+            "billcraft_supplier_v1",
+            "https_request",
+            move |mut caller: Caller<'_, Invocation>,
+                  name: u32,
+                  name_len: u32,
+                  body: u32,
+                  body_len: u32,
+                  output: u32,
+                  capacity: u32|
+                  -> Result<i32> {
+                ensure!(
+                    name_len <= 64 && body_len as usize <= MAX_INPUT,
+                    "Supplier request exceeds limits"
+                );
+                let memory = caller
+                    .get_export("memory")
+                    .and_then(|export| export.into_memory())
+                    .context("Missing guest memory")?;
+                let data = memory.data(&caller);
+                let name = std::str::from_utf8(guest_bytes(data, name, name_len)?)?;
+                ensure!(label(name), "Invalid supplier endpoint name");
+                let request = HttpRequest {
+                    name: name.to_owned(),
+                    body: guest_bytes(data, body, body_len)?.to_vec(),
+                };
+                exchange_bytes(caller, output, capacity, Some(request), deadline)
+            },
+        )?;
         // Instantiate and call with the same fuel, memory and deadline.
         store.limiter(|s| &mut s.limits);
         store.set_fuel(FUEL)?;
@@ -378,6 +440,7 @@ fn invoke(
             .context("Missing guest memory")?;
         let ptr = alloc.call(&mut store, input.len() as u32)?;
         memory.write(&mut store, ptr as usize, input)?;
+        store.data_mut().exchange = exchange;
         let result = invoke.call(&mut store, (operation, ptr, input.len() as u32))?;
         ensure!(Instant::now() <= deadline, "Supplier Wasm deadline elapsed");
         let offset = (result >> 32) as usize;
@@ -398,6 +461,46 @@ fn invoke(
         called: state.called,
         settlement: state.settlement,
     }
+}
+
+fn guest_bytes(data: &[u8], ptr: u32, len: u32) -> Result<&[u8]> {
+    let start = ptr as usize;
+    let end = start
+        .checked_add(len as usize)
+        .context("Invalid supplier guest buffer")?;
+    data.get(start..end)
+        .context("Invalid supplier guest buffer")
+}
+
+fn exchange_bytes(
+    mut caller: Caller<'_, Invocation>,
+    ptr: u32,
+    capacity: u32,
+    request: Option<HttpRequest>,
+    deadline: Instant,
+) -> Result<i32> {
+    ensure!(
+        capacity as usize <= MAX_OUTPUT && Instant::now() < deadline,
+        "Supplier host call exceeds limits"
+    );
+    let memory = caller
+        .get_export("memory")
+        .and_then(|export| export.into_memory())
+        .context("Missing guest memory")?;
+    guest_bytes(memory.data(&caller), ptr, capacity)?;
+    let call = caller
+        .data_mut()
+        .exchange
+        .take()
+        .context("Supplier host capability is unavailable or already used")?;
+    caller.data_mut().called = true;
+    let payload = call(&mut caller.data_mut().settlement, request)?;
+    ensure!(
+        payload.len() <= capacity as usize,
+        "Supplier host output exceeds guest buffer"
+    );
+    memory.write(&mut caller, ptr as usize, &payload)?;
+    Ok(payload.len() as i32)
 }
 
 pub async fn run_blocking<T: Send + 'static>(
@@ -472,7 +575,16 @@ pub fn evidence(
         "Inconsistent supplier result"
     );
     for candidate in &mut result.candidates {
+        use super::contract::RecordKind;
         ensure!(valid_record(&candidate.record), "Invalid supplier record");
+        ensure!(
+            candidate.registered_holder.as_ref().is_none_or(|holder| {
+                candidate.record.kind == RecordKind::TradeRegistration
+                    && valid_record(holder)
+                    && holder.kind == RecordKind::LegalEntity
+            }),
+            "Invalid supplier registered holder reference"
+        );
     }
     if let Some(vat) = &mut result.vat {
         ensure!(
@@ -609,7 +721,7 @@ mod tests {
         let invoked = Arc::clone(&counter);
         let outcome = call(
             &guest,
-            Some(Box::new(move |settlement| {
+            Some(Box::new(move |settlement, _| {
                 invoked.fetch_add(1, Ordering::Relaxed);
                 *settlement = Settlement::Uncharged;
                 Ok(b"{}".to_vec())
@@ -617,6 +729,52 @@ mod tests {
         );
         assert!(outcome.output.is_err());
         assert_eq!(counter.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn wasm_named_https_passes_only_the_endpoint_name_and_bounded_body() {
+        let import = r#"(import "billcraft_supplier_v1" "https_request" (func $request (param i32 i32 i32 i32 i32 i32) (result i32)))"#;
+        let request = "i32.const 16 i32.const 2 i32.const 16 i32.const 2 i32.const 32 i32.const 10 call $request drop";
+        let guest = module(&format!("{request} i64.const 137438953474"), import);
+        let outcome = call(
+            &guest,
+            Some(Box::new(|_, request| {
+                let request = request.context("missing named request")?;
+                assert_eq!(request.name, "ok");
+                assert_eq!(request.body, b"ok");
+                Ok(b"{}".to_vec())
+            })),
+        );
+        assert_eq!(outcome.output.unwrap(), b"{}");
+
+        let oversized_request = request.replace(
+            "i32.const 16 i32.const 2 i32.const 32",
+            "i32.const 16 i32.const 16385 i32.const 32",
+        );
+        let oversized = module(&format!("{oversized_request} i64.const 0"), import);
+        assert!(!call(&oversized, Some(Box::new(|_, _| unreachable!()))).called);
+    }
+
+    #[test]
+    fn named_https_manifest_requires_explicit_public_endpoints() {
+        let mut def: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/plugins/synthetic-trade.json"
+        ))
+        .unwrap();
+        let endpoint = serde_json::json!({
+            "name": "lookup", "url": "https://registry.example/search",
+            "method": "POST", "content_type": "application/xml",
+        });
+        def["hostCapability"] = serde_json::json!({
+            "kind": "https_endpoints", "endpoints": [endpoint],
+        });
+        assert!(Package::from_definition(&def).is_ok());
+        def["hostCapability"]["endpoints"] = serde_json::json!([endpoint, endpoint]);
+        assert!(Package::from_definition(&def).is_err());
+        def["hostCapability"]["endpoints"] = serde_json::json!([endpoint]);
+        def["hostCapability"]["endpoints"][0]["url"] =
+            serde_json::json!("http://registry.example/search");
+        assert!(Package::from_definition(&def).is_err());
     }
 
     #[test]

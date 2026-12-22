@@ -200,6 +200,7 @@ impl Adapter {
             observations.push(observation(Field::TradingName, "Example", Origin::Returned));
         }
         Candidate {
+            registered_holder: None,
             observations,
             record,
         }

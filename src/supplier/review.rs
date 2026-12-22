@@ -15,6 +15,8 @@ pub struct Review {
 #[derive(Serialize)]
 pub struct ReviewedCandidate {
     pub record: Record,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registered_holder: Option<Record>,
     pub fields: Vec<ReviewedObservation>,
 }
 
@@ -41,6 +43,7 @@ pub fn assess(
             .into_iter()
             .map(|candidate| ReviewedCandidate {
                 record: candidate.record,
+                registered_holder: candidate.registered_holder,
                 fields: candidate
                     .observations
                     .into_iter()

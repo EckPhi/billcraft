@@ -1,6 +1,6 @@
 use super::{
     contract::Settlement,
-    wasm::{Capability, Exchange, MAX_OUTPUT},
+    wasm::{Capability, ContentType, Exchange, HttpMethod, HttpRequest, MAX_OUTPUT},
 };
 use crate::store::Store;
 use anyhow::{bail, ensure, Context, Result};
@@ -109,8 +109,8 @@ impl Call {
             return None;
         }
         let runtime = tokio::runtime::Handle::current();
-        Some(Box::new(move |settlement| {
-            self.dispatch(runtime, settlement)
+        Some(Box::new(move |settlement, request| {
+            self.dispatch(runtime, settlement, request)
         }))
     }
 
@@ -123,7 +123,7 @@ impl Call {
         let runtime = tokio::runtime::Handle::current();
         super::wasm::run_blocking(self.deadline, move || {
             let mut settlement = Settlement::Unknown;
-            let _ = self.dispatch(runtime, &mut settlement);
+            let _ = self.dispatch(runtime, &mut settlement, None);
             settlement
         })
         .await
@@ -202,8 +202,13 @@ impl Call {
         self,
         runtime: tokio::runtime::Handle,
         settlement: &mut Settlement,
+        guest_request: Option<HttpRequest>,
     ) -> Result<Vec<u8>> {
         let reconciliation = self.input.is_none();
+        ensure!(
+            matches!(self.access, Capability::HttpsEndpoints { .. }) == guest_request.is_some(),
+            "Invalid supplier host request"
+        );
         match &self.access {
             Capability::Local => bail!("Supplier host capability is unavailable"),
             Capability::SyntheticReceipt => self.authorized(|db, _| {
@@ -228,6 +233,28 @@ impl Call {
                 };
                 Ok(b"{}".to_vec())
             }),
+            Capability::HttpsEndpoints { endpoints } => {
+                ensure!(!reconciliation && self.charge.is_none() && !self.requires_credential, "Invalid named supplier operation");
+                let guest = guest_request.context("Missing supplier request")?;
+                let target = endpoints.iter().find(|endpoint| endpoint.name == guest.name)
+                    .context("Supplier endpoint was not approved")?;
+                let url = endpoint(&target.url)?;
+                let body = match target.method {
+                    HttpMethod::Get => {
+                        ensure!(guest.body.is_empty(), "Supplier GET cannot have a request body");
+                        RequestBody::Get
+                    }
+                    HttpMethod::Post => RequestBody::Bytes(target.content_type, guest.body),
+                };
+                let timeout = self.deadline.saturating_duration_since(Instant::now());
+                let (payload, confirmed) = runtime.block_on(async {
+                    tokio::time::timeout(timeout, request(url, body, None, false, || {
+                        self.authorized(|_, _| Ok(None))
+                    })).await?
+                })?;
+                *settlement = confirmed;
+                Ok(payload)
+            }
             Capability::Https { lookup, reconcile } => {
                 let address = if reconciliation {
                     reconcile
@@ -250,7 +277,7 @@ impl Call {
                 let (payload, confirmed) = runtime.block_on(async {
                     tokio::time::timeout(
                         timeout,
-                        request(url, body, self.charge, reconciliation, || {
+                        request(url, RequestBody::Json(body), self.charge, reconciliation, || {
                             self.authorized(|_, credential| {
                                 if self.charge.is_some() {
                                     *settlement = Settlement::Unknown;
@@ -311,9 +338,15 @@ struct PaidResponse {
     evidence: Option<serde_json::Value>,
 }
 
+enum RequestBody {
+    Get,
+    Json(serde_json::Value),
+    Bytes(ContentType, Vec<u8>),
+}
+
 async fn request(
     url: Url,
-    body: serde_json::Value,
+    body: RequestBody,
     reserved: Option<i64>,
     status: bool,
     authorize: impl FnOnce() -> Result<Option<HeaderValue>>,
@@ -339,7 +372,20 @@ async fn request(
         .retry(reqwest::retry::never())
         .resolve_to_addrs(host, &addresses)
         .build()?;
-    let mut request = client.post(url).json(&body);
+    let mut request = match body {
+        RequestBody::Get => client.get(url),
+        RequestBody::Json(body) => client.post(url).json(&body),
+        RequestBody::Bytes(content_type, body) => client
+            .post(url)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                match content_type {
+                    ContentType::Json => "application/json",
+                    ContentType::Xml => "application/xml; charset=utf-8",
+                },
+            )
+            .body(body),
+    };
     if let Some(header) = authorize()? {
         request = request.header(reqwest::header::AUTHORIZATION, header);
     }
@@ -449,7 +495,7 @@ mod tests {
         let pending = call.clone();
         let worker = std::thread::spawn(move || {
             let mut settlement = contract::Settlement::Uncharged;
-            send.send((pending.dispatch(handle, &mut settlement), settlement))
+            send.send((pending.dispatch(handle, &mut settlement, None), settlement))
                 .unwrap();
         });
         let result = receive.recv_timeout(Duration::from_secs(1));
@@ -466,7 +512,7 @@ mod tests {
         };
         let mut settlement = Settlement::Uncharged;
         assert!(expired
-            .dispatch(runtime.handle().clone(), &mut settlement)
+            .dispatch(runtime.handle().clone(), &mut settlement, None)
             .is_err());
         assert_eq!(settlement, Settlement::Uncharged);
         let receipts: i64 = store.db.lock().unwrap().query_row(
