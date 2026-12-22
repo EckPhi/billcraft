@@ -1,0 +1,8 @@
+{
+  "id": "synthetic-supplier",
+  "name": "Synthetic supplier provider",
+  "version": "1.0.0",
+  "kind": "supplier-data-provider",
+  "schemaVersion": 1,
+  "description": "A sample package for testing distribution."
+}

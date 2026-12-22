@@ -102,7 +102,7 @@ async fn container_logs_include_git_exit_status_and_individual_file_failures() -
         let script = if operation == "clone" {
             "#!/bin/sh\necho 'fatal: Could not resolve host: example.com' >&2\nexit 128\n"
         } else {
-            "#!/bin/sh\ncase \"$1\" in clone) exit 0;; esac\ncase \"$3\" in\nls-tree) printf '100644 blob deadbeef\\tbroken.json\\0';;\nshow) echo 'fatal: cannot read plugin blob' >&2; exit 128;;\nesac\n"
+            "#!/bin/sh\ncase \"$1\" in clone) exit 0;; esac\ncase \"$3\" in\nls-tree) printf '100644 blob deadbeef\\t%s\\000' plugins/broken.json plugins-v2/broken.json;;\nshow) echo 'fatal: cannot read plugin blob' >&2; exit 128;;\nesac\n"
         };
         std::fs::write(&git, script)?;
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755))?;
@@ -149,7 +149,11 @@ async fn container_logs_include_git_exit_status_and_individual_file_failures() -
         assert!(error.contains("128"));
         assert!(error.contains("fatal:"));
         if operation == "show" {
-            assert_eq!(failure["file"], "broken.json");
+            for file in ["broken.json", "plugins-v2/broken.json"] {
+                assert!(records
+                    .iter()
+                    .any(|r| r["event"] == event && r["file"] == file));
+            }
         }
     }
     Ok(())

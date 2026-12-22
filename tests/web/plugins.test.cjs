@@ -137,3 +137,44 @@ test('bulk check stays disabled across renders while running and when no plugins
   app.context.S.plugins = [];
   assert.equal(nodes(app.context.pluginsSettings()).find((node) => node.children.includes('Check all for updates')).attrs.disabled, true);
 });
+
+test('the provider view lists provider packages and incompatible future kinds without collector actions', async () => {
+  const app = harness('official', {
+    official: { plugins: [
+      { file: 'legacy.json', kind: 'invoice-collector' },
+      { file: 'plugins-v2/collector.json', kind: 'invoice-collector' },
+      { file: 'plugins-v2/supplier.json', kind: 'supplier-data-provider' },
+      { file: 'plugins-v2/ocr.json', kind: 'ocr-provider', incompatibility: 'Unsupported plugin kind' },
+    ] },
+  });
+  app.context.S.plugins.push({
+    id: 'installed-provider', name: 'Installed supplier', version: '1', kind: 'supplier-data-provider',
+    collector: false, source_category: 'official', source_file: 'plugins-v2/installed.json',
+  });
+  await app.settle();
+  assert.match(text(app.tree), /plugins-v2\/collector\.json/);
+  assert.doesNotMatch(text(app.tree), /supplier\.json|Installed supplier/);
+  const providers = app.context.pluginsSettings(true);
+  assert.match(text(providers), /Installed supplier/);
+  assert.match(text(providers), /plugins-v2\/supplier\.json/);
+  assert.match(text(providers), /Unsupported plugin kind/);
+  assert.doesNotMatch(text(providers), /Add integration|Email integration|legacy\.json|collector\.json/);
+});
+
+test('a provider view opened during a collector catalog fetch refreshes when the request settles', async () => {
+  let finishCatalog;
+  const pending = new Promise((resolve) => { finishCatalog = resolve; });
+  const app = harness('official', { official: pending });
+  for (const node of nodes(app.tree)) node.isConnected = false;
+  app.context.location = { hash: '#/settings/provider-plugins' };
+  let providerView = app.context.pluginsSettings(true);
+  app.context.render = () => { providerView = app.context.pluginsSettings(true); };
+
+  assert.match(text(providerView), /Loading catalog/);
+  finishCatalog({ plugins: [{ file: 'supplier.json', kind: 'supplier-data-provider' }] });
+  await app.settle();
+
+  assert.match(text(providerView), /supplier\.json/);
+  assert.doesNotMatch(text(providerView), /Loading catalog/);
+  assert.equal(app.calls.length, 1);
+});

@@ -2,6 +2,7 @@
 //! runs on a schedule so a server keeps collecting, and sends new documents to exports.
 use crate::cdp::Browser;
 use crate::model::*;
+use crate::plugin_store::package::is_collector;
 use crate::store::Store;
 use anyhow::Result;
 use chrono::Utc;
@@ -265,7 +266,11 @@ impl App {
                     reason = "Not part of this run".into();
                 } else if mode == "options" && i.kind != "plugin" {
                     reason = "Only website integrations have choices to load".into();
-                } else if i.kind == "plugin" && !plugins.iter().any(|p| p.id == i.plugin_id) {
+                } else if i.kind == "plugin"
+                    && !plugins
+                        .iter()
+                        .any(|p| p.id == i.plugin_id && is_collector(&p.definition))
+                {
                     reason = "Unavailable".into();
                 } else if i.kind == "email"
                     && i.email
@@ -394,7 +399,7 @@ impl App {
                 let plugin = self.store.read(|s| {
                     s.plugins
                         .iter()
-                        .find(|p| p.id == integration.plugin_id)
+                        .find(|p| p.id == integration.plugin_id && is_collector(&p.definition))
                         .map(|p| p.definition.clone())
                 });
                 match plugin {
