@@ -405,6 +405,7 @@ pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis>
             analysis.invoice.insert(
                 field.into(),
                 invoice::Suggestion {
+                    ocr: false,
                     value,
                     evidence: Evidence {
                         page: number,

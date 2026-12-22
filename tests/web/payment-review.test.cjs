@@ -11,6 +11,7 @@ function harness(data) {
   const context=vm.createContext({h,inp:(value,attrs={})=>h('input',{value,...attrs}),field:(label,input)=>h('label',{},label,input),sel:(value)=>({value}),Map,atob,TextDecoder,currentOrg:'org',S:{},icon:()=>'',modal:()=>{},toast:()=>{},fail:()=>{},setTimeout:()=>{},
     api:async(method,url,body)=>{calls.push({method,url,body}); if(method==='PATCH') return {revision:1,fields:body.fields}; return data;}});
   const source=fs.readFileSync('web/app.js','utf8');
+  vm.runInContext(source.slice(source.indexOf('function fieldSource('), source.indexOf('function docPane(')),context);
   vm.runInContext(source.slice(source.indexOf('// ---------- payment review ----------'),source.indexOf('// ---------- tags ----------')),context);
   return {context,nodes,calls};
 }

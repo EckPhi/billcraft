@@ -14,7 +14,7 @@ pub mod worker;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const FIELDS: &[&str] = &[
     "payee",
@@ -358,6 +358,8 @@ impl Candidate {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Instruction {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub printed_ocr: bool,
     pub id: String,
     pub evidence: Evidence,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -372,6 +374,7 @@ impl Instruction {
     pub fn new(page: u32, label: String) -> Self {
         Self {
             id: format!("page-{page}"),
+            printed_ocr: false,
             evidence: Evidence {
                 page,
                 quote: label,
@@ -386,10 +389,13 @@ impl Instruction {
     }
     pub fn bind_identity(&mut self) {
         use sha2::{Digest, Sha256};
+        // Source annotation does not change the identity of the underlying evidence.
+        let printed_ocr = std::mem::take(&mut self.printed_ocr);
         self.id.clear();
         self.id = crate::store::hex(&Sha256::digest(
             serde_json::to_vec(self).expect("serializable evidence"),
         ));
+        self.printed_ocr = printed_ocr;
     }
     pub fn comparison(&self, field: &str) -> &'static str {
         let printed = self.printed.get(field).and_then(|c| c.normalized(field));
@@ -424,6 +430,8 @@ pub struct Analysis {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Review {
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub manual_fields: BTreeSet<String>,
     pub revision: u64,
     /// Missing key: untouched. Null: explicitly cleared by the user.
     pub fields: BTreeMap<String, Option<String>>,
@@ -454,6 +462,7 @@ impl Review {
             if !raw.is_empty() {
                 anyhow::ensure!(normalize(field, raw).is_some(), "Invalid {field}");
             }
+            next.manual_fields.insert(field.clone());
             next.sources.remove(field);
             next.source_kinds.remove(field);
             next.fields.insert(

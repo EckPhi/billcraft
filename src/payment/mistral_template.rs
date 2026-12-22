@@ -413,6 +413,7 @@ pub(super) fn apply_annotations(
         .and_then(|source| {
             let value = invoice::invoice_currency_from_quote(&source.evidence.quote)?;
             Some(invoice::Suggestion {
+                ocr: false,
                 value,
                 evidence: source.evidence.clone(),
             })
@@ -438,6 +439,7 @@ pub(super) fn apply_annotations(
             continue;
         }
         let source = invoice::Suggestion {
+            ocr: false,
             value: value.normalized,
             evidence: value.evidence,
         };

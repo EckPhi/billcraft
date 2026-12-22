@@ -24,6 +24,8 @@ pub const FIELDS: &[&str] = &[
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Suggestion {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ocr: bool,
     pub value: String,
     pub evidence: Evidence,
 }
@@ -188,7 +190,15 @@ fn pdf_pages(extraction: &crate::pdf_text::Extraction) -> Vec<layout::Page> {
 }
 
 pub fn from_pdf_text(extraction: &crate::pdf_text::Extraction) -> Suggestions {
-    from_layout(&pdf_pages(extraction))
+    let mut suggestions = from_layout(&pdf_pages(extraction));
+    if all_pages_ocr(extraction) {
+        suggestions.values_mut().for_each(|field| field.ocr = true);
+    }
+    suggestions
+}
+
+fn all_pages_ocr(text: &crate::pdf_text::Extraction) -> bool {
+    text.pages > 0 && text.pages == text.ocr_pages
 }
 
 pub fn include_local_payments(
@@ -203,7 +213,13 @@ pub fn include_local_payments(
     }
     let pages = pdf_pages(text);
     let mut printed = payment_from_layout(&pages);
-    let detailed = details_from_layout(&pages);
+    let mut detailed = details_from_layout(&pages);
+    if all_pages_ocr(text) {
+        detailed.mark_ocr();
+        printed
+            .iter_mut()
+            .for_each(|instruction| instruction.printed_ocr = true);
+    }
     if printed.is_empty() && detailed.is_empty() {
         return;
     }
@@ -466,6 +482,7 @@ pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
                 };
                 let mut add = |field: &str, value: String| {
                     let candidate = Suggestion {
+                        ocr: false,
                         value,
                         evidence: evidence.clone(),
                     };
@@ -943,4 +960,190 @@ fn detailed_invoice_extracts_rows_accounts_and_page_evidence() {
     assert!(payment_from_layout(&pages)
         .iter()
         .all(|instruction| !instruction.printed.contains_key("amount")));
+}
+
+pub(crate) const FIELD_SOURCES: &str = "invoice_field_sources";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum FieldSource {
+    Manual,
+    Ocr { page: u32 },
+    PdfText { page: u32 },
+}
+
+impl FieldSource {
+    pub(crate) fn page(&self) -> Option<u32> {
+        match self {
+            Self::Ocr { page } | Self::PdfText { page } => Some(*page),
+            Self::Manual => None,
+        }
+    }
+}
+
+pub(crate) type FieldSources = BTreeMap<String, FieldSource>;
+
+fn detail_cells(value: &serde_json::Value) -> Vec<(String, &serde_json::Value)> {
+    let mut cells = Vec::new();
+    if let Some(fields) = value["fields"].as_object() {
+        cells.extend(
+            fields
+                .iter()
+                .map(|(key, value)| (format!("fields.{key}"), value)),
+        );
+    }
+    for group in ["items", "tax_breakdown", "accounts"] {
+        if let Some(rows) = value[group].as_array() {
+            for (index, row) in rows.iter().enumerate() {
+                if let Some(row) = row.as_object() {
+                    cells.extend(
+                        row.iter()
+                            .map(|(key, value)| (format!("{group}.{index}.{key}"), value)),
+                    );
+                }
+            }
+        }
+    }
+    cells
+}
+
+pub(crate) fn field_values(doc: &crate::model::Document) -> BTreeMap<String, String> {
+    let details = serde_json::to_value(&doc.invoice_details).expect("serializable invoice details");
+    let mut values: BTreeMap<_, _> = detail_cells(&details)
+        .into_iter()
+        .map(|(key, value)| (key, value.as_str().unwrap_or_default().into()))
+        .collect();
+    let amount = values.remove("fields.total").unwrap_or_else(|| {
+        doc.amount
+            .map(|amount| amount.to_string())
+            .unwrap_or_default()
+    });
+    values.extend([
+        ("amount".into(), amount),
+        ("vendor".into(), doc.vendor.clone()),
+        ("invoice_id".into(), doc.invoice_id.clone()),
+        ("date".into(), doc.date.clone()),
+        ("currency".into(), doc.currency.clone().unwrap_or_default()),
+        ("type".into(), doc.doc_type.clone()),
+        ("note".into(), doc.note.clone()),
+    ]);
+    for field in FIELDS
+        .iter()
+        .copied()
+        .filter(|field| field.starts_with("vendor_"))
+    {
+        let value = doc
+            .metadata
+            .get("invoice_vendor_details")
+            .and_then(|details| details[field].as_str());
+        values.insert(field.into(), value.unwrap_or_default().into());
+    }
+    values
+}
+
+/// Row candidates can be adopted in any order. Keep the group and column when checking evidence.
+fn candidate_key(path: &str) -> String {
+    if let Some((group, rest)) = path.split_once('.') {
+        if let Some((_, column)) = rest.split_once('.') {
+            return format!("{group}.{column}");
+        }
+    }
+    path.to_owned()
+}
+
+pub(crate) fn record_field_sources(
+    doc: &mut crate::model::Document,
+    previous: &BTreeMap<String, String>,
+    requested: BTreeMap<String, Option<FieldSource>>,
+    evidence: &serde_json::Value,
+) {
+    let current = field_values(doc);
+    let saved: FieldSources = doc
+        .metadata
+        .get(FIELD_SOURCES)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default();
+    let mut candidates = BTreeSet::new();
+    let mut add_candidate = |path: &str, value: &serde_json::Value| {
+        if let (Some(text), Some(page)) =
+            (value["value"].as_str(), value["evidence"]["page"].as_u64())
+        {
+            candidates.insert((
+                candidate_key(path),
+                text.to_owned(),
+                page,
+                value["ocr"].as_bool() == Some(true),
+            ));
+        }
+    };
+    let details = &evidence["invoice_detail_suggestions"]["details"];
+    if let Some(fields) = evidence["invoice_suggestions"].as_object() {
+        for (path, value) in fields {
+            if path != "amount"
+                || details["fields"]["total"].is_null()
+                    && details["fields"]["outstanding_balance"].is_null()
+            {
+                add_candidate(path, value);
+            }
+        }
+    }
+    for (path, value) in detail_cells(details) {
+        add_candidate(
+            if path == "fields.total" {
+                "amount"
+            } else {
+                &path
+            },
+            value,
+        );
+    }
+    for (path, source) in &saved {
+        if let (Some(page), Some(value)) = (source.page(), previous.get(path)) {
+            candidates.insert((
+                candidate_key(path),
+                value.clone(),
+                u64::from(page),
+                matches!(source, FieldSource::Ocr { .. }),
+            ));
+        }
+    }
+    let mut next = saved;
+    next.retain(|path, _| {
+        current
+            .get(path)
+            .is_some_and(|value| previous.get(path) == Some(value))
+    });
+    for (path, source) in requested {
+        let Some(value) = current.get(&path) else {
+            continue;
+        };
+        match source {
+            None => {
+                next.remove(&path);
+            }
+            Some(FieldSource::Manual) => {
+                next.insert(path, FieldSource::Manual);
+            }
+            Some(source @ (FieldSource::Ocr { page } | FieldSource::PdfText { page })) => {
+                if candidates.contains(&(
+                    candidate_key(&path),
+                    value.clone(),
+                    u64::from(page),
+                    matches!(source, FieldSource::Ocr { .. }),
+                )) {
+                    next.insert(path, source);
+                } else {
+                    next.remove(&path);
+                }
+            }
+        }
+    }
+    if next.is_empty() {
+        doc.metadata.remove(FIELD_SOURCES);
+    } else {
+        doc.metadata.insert(
+            FIELD_SOURCES.into(),
+            serde_json::to_value(next).expect("serializable field sources"),
+        );
+    }
 }

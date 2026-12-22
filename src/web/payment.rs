@@ -90,7 +90,11 @@ pub(super) async fn template_schema(
 
 pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
     let doc = document(&web, &headers, &id)?;
-    let settings = config(&web, &doc.org_id);
+    Ok(Json(review_data(&web, &doc)?))
+}
+
+pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCode, Json<Value>)> {
+    let settings = config(web, &doc.org_id);
     let fingerprint = settings.fingerprint();
     let job = web
         .app
@@ -109,14 +113,14 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         analysis: None,
         error: None,
     });
-    let local_text = web.app.store.pdf_text(&doc);
+    let local_text = web.app.store.pdf_text(doc);
     if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
         crate::payment::invoice::include_local_payments(&mut job.analysis, text);
     }
     if let Some(analysis) = &mut job.analysis {
         crate::payment::invoice::enforce_invoice_transfer_amounts(analysis);
     }
-    let review = doc.payment_review.unwrap_or_default();
+    let review = doc.payment_review.clone().unwrap_or_default();
     let source_stale = review
         .sources
         .values()
@@ -126,7 +130,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
                 || job
                     .analysis
                     .as_ref()
-                    .is_none_or(|a| !a.instructions.iter().any(|i| i == source))
+                    .is_none_or(|a| !a.instructions.iter().any(|i| i.id == source.id))
         });
     // Refresh cached suggestions for display while preserving the identities and
     // stored records used to match adoptions and saved source snapshots.
@@ -186,9 +190,9 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
             )
         })
         .collect();
-    Ok(Json(
-        json!({"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"mistral_template":if settings.provider == crate::payment::Provider::Mistral { &settings.mistral_template } else { &None },"invoice_detail_suggestions":job.analysis.as_ref().map(|analysis| &analysis.detailed_invoice),"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
-    ))
+    Ok(
+        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"mistral_template":if settings.provider == crate::payment::Provider::Mistral { &settings.mistral_template } else { &None },"invoice_detail_suggestions":job.analysis.as_ref().map(|analysis| &analysis.detailed_invoice),"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
+    )
 }
 pub(super) async fn analyze(
     State(web): S,
@@ -241,19 +245,38 @@ pub(super) async fn source(
         .store
         .payment_job(&doc.org_id, &doc.pdf_sha256, &settings.fingerprint())
         .map_err(storage_failure)?;
-    let pages = job
-        .and_then(|j| j.analysis)
-        .map(|a| a.pages)
-        .or_else(|| {
-            doc.payment_review.as_ref().and_then(|r| {
-                r.sources
-                    .values()
-                    .chain(r.source.iter())
-                    .map(|i| i.evidence.page)
-                    .max()
-            })
+    let saved_payment_pages = doc
+        .payment_review
+        .iter()
+        .flat_map(|review| review.sources.values().chain(review.source.iter()))
+        .map(|source| {
+            source
+                .printed
+                .values()
+                .chain(source.qr.values())
+                .map(|candidate| candidate.evidence.page)
+                .chain(source.qr_code.iter().map(|code| code.evidence.page))
+                .chain([source.evidence.page])
+                .max()
+                .unwrap_or_default()
+        });
+    let saved_invoice_pages = doc
+        .metadata
+        .get(crate::payment::invoice::FIELD_SOURCES)
+        .and_then(|value| {
+            serde_json::from_value::<crate::payment::invoice::FieldSources>(value.clone()).ok()
         })
-        .unwrap_or(0);
+        .into_iter()
+        .flat_map(|sources| sources.into_values())
+        .filter_map(|source| source.page());
+    let pages = job
+        .and_then(|job| job.analysis)
+        .map(|analysis| analysis.pages)
+        .into_iter()
+        .chain(saved_payment_pages)
+        .chain(saved_invoice_pages)
+        .max()
+        .unwrap_or_default();
     let local_pages = match web.app.store.pdf_text(&doc) {
         Ok(crate::pdf_text::PdfText::Read(text))
             if matches!(

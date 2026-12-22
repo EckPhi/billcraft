@@ -1019,6 +1019,11 @@ async fn documents(
                 if let Some(object) = v.as_object_mut() {
                     object.remove("payment_review");
                     object.remove("invoice_details");
+                    if let Some(metadata) =
+                        object.get_mut("metadata").and_then(Value::as_object_mut)
+                    {
+                        metadata.remove(crate::payment::invoice::FIELD_SOURCES);
+                    }
                 }
                 catalog.annotate(&mut v);
                 v
@@ -1080,6 +1085,11 @@ async fn invoice_list(
                 if let Some(object) = d.as_object_mut() {
                     object.remove("payment_review");
                     object.remove("invoice_details");
+                    if let Some(metadata) =
+                        object.get_mut("metadata").and_then(Value::as_object_mut)
+                    {
+                        metadata.remove(crate::payment::invoice::FIELD_SOURCES);
+                    }
                 }
                 catalog.annotate(d)
             });
@@ -1462,6 +1472,13 @@ async fn doc_patch(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     use crate::invoice_details::{Details, Field};
+    use crate::payment::invoice::{field_values, record_field_sources, FieldSource};
+    let mut field_sources: BTreeMap<String, Option<FieldSource>> = v
+        .get("invoice_field_sources")
+        .map(|sources| serde_json::from_value(sources.clone()))
+        .transpose()
+        .map_err(bad)?
+        .unwrap_or_default();
     let invoice_details = v
         .get("invoice_details")
         .map(Details::parse_patch)
@@ -1489,16 +1506,26 @@ async fn doc_patch(
         .get("vendor")
         .and_then(|x| x.as_str())
         .map(|s| s.trim().to_string());
-    let current_vendor = web
+    let current = web
         .app
         .store
         .read(|s| {
             s.documents
                 .iter()
                 .find(|doc| doc.id == id && doc.org_id == org.id)
-                .map(|doc| (doc.vendor.clone(), doc.vendor_id.is_some()))
+                .cloned()
         })
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Not found"))?;
+    let evidence = if current.status == DocStatus::Pending
+        && field_sources
+            .values()
+            .flatten()
+            .any(|source| source.page().is_some())
+    {
+        payment::review_data(&web, &current)?
+    } else {
+        Value::Null
+    };
     let fields = v["invoice_ocr_reviewed"].as_array();
     let reviewed = |field: &str| {
         fields.is_some_and(|fields| fields.iter().any(|value| value.as_str() == Some(field)))
@@ -1506,7 +1533,8 @@ async fn doc_patch(
     let vendor = vendor_name
         .as_ref()
         .filter(|name| {
-            !name.is_empty() && !(current_vendor.1 && current_vendor.0.eq_ignore_ascii_case(name))
+            !name.is_empty()
+                && !(current.vendor_id.is_some() && current.vendor.eq_ignore_ascii_case(name))
         })
         .map(|name| {
             web.app
@@ -1531,6 +1559,7 @@ async fn doc_patch(
             else {
                 return false;
             };
+            let previous_fields = field_values(d);
             crate::payment::invoice::record_review(&mut d.metadata, &v["invoice_ocr_reviewed"]);
             crate::payment::invoice::record_vendor_details(
                 &mut d.metadata,
@@ -1576,6 +1605,10 @@ async fn doc_patch(
                 d.vendor.clear();
                 vendor_changed = d.vendor_id.take().is_some();
             }
+            if d.status != DocStatus::Pending {
+                field_sources.clear();
+            }
+            record_field_sources(d, &previous_fields, field_sources, &evidence);
             if vendor_changed {
                 let doc = d.clone();
                 let index = s.documents.iter().position(|x| x.id == doc.id).unwrap();

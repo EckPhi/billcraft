@@ -683,6 +683,7 @@ async fn cached_invalid_suggestions_and_legacy_review_survive_upgrade() -> anyho
     let review: Review = serde_json::from_value(body(response).await)?;
     let mut expected = legacy;
     expected.revision += 1;
+    expected.manual_fields.insert("payee".into());
     expected
         .fields
         .insert("payee".into(), Some("Example".into()));
@@ -1253,6 +1254,7 @@ async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -
             invoice: [(
                 "amount".into(),
                 Suggestion {
+                    ocr: false,
                     value: "1234".into(),
                     evidence: Evidence {
                         page: 1,
@@ -1331,5 +1333,211 @@ async fn mistral_template_validates_saves_and_resets_per_organization() -> anyho
     )
     .await;
     assert!(reset["mistral_template"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Chromium and Poppler; run explicitly in browser CI"]
+async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> anyhow::Result<()> {
+    use crate::payment::{invoice::Suggestion, Analysis, Candidate, Evidence, Instruction};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(dir.path())?);
+    let org = store.org("").id;
+    let doc = store.add_document(
+        serde_json::from_value(json!({
+            "id": "sources-inbox", "org_id": org, "type": "invoice", "date": "",
+            "provider": "scan", "pdf_file": "", "status": "pending", "created_at": "2026-12-01T00:00:00Z",
+        }))?,
+        include_bytes!("../../tests/fixtures/payment-slips/conflict.pdf"),
+    ).ok_or_else(|| anyhow::anyhow!("Could not store the Inbox invoice fixture"))?;
+    let fingerprint = store.org(&org).payment_ocr.fingerprint();
+    let mut instruction = Instruction::new(1, "Payment slip".into());
+    instruction.printed.insert(
+        "amount".into(),
+        Candidate::printed("value", "12.30", "Amount to pay: 12.30", 1),
+    );
+    instruction
+        .qr
+        .insert("amount".into(), Candidate::decoded("amount", "15.00", 2));
+    instruction.bind_identity();
+    let suggestion = |value: &str| Suggestion {
+        value: value.into(),
+        evidence: Evidence {
+            page: 1,
+            quote: format!("Invoice number: {value}"),
+            region: None,
+        },
+        ocr: true,
+    };
+    let mut analysis = Analysis {
+        classification: "attached_slip".into(),
+        pages: 2,
+        partial: false,
+        model: crate::payment::MODEL.into(),
+        invoice: [("invoice_id".into(), suggestion("007"))].into(),
+        detailed_invoice: Default::default(),
+        instructions: vec![instruction],
+        warnings: vec![],
+    };
+    store.save_payment_analysis(&org, &doc.pdf_sha256, &fingerprint, &analysis)?;
+
+    let (app, _rx) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/#/inbox", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let browser =
+        crate::cdp::Browser::launch(&dir.path().join("browser"), true, None, None).await?;
+    let wait = async |expression: &str| -> anyhow::Result<()> {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if browser.eval(expression).await? == true {
+                    return Ok::<(), anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("Timed out waiting for: {expression}"))?
+    };
+    browser.navigate(&url).await?;
+    wait("!!document.querySelector('.inbox-open')").await?;
+    browser.eval(r#"(() => {
+        window.input = label => document.querySelector(`.pane input[aria-label="${label}"]`);
+        window.source = label => input(label)?.closest('.field').querySelector('[data-field-source]')?.textContent;
+        window.button = label => [...document.querySelectorAll('.pane button')].find(button => button.textContent === label);
+        document.querySelector('.inbox-open').click();
+    })()"#).await?;
+    wait(
+        r#"input('Invoice ID')?.value === '007' && source('Invoice ID') === 'OCR' &&
+        !!document.querySelector('[aria-label="Source for Invoice ID, page 1"]') &&
+        !source('Invoice total')"#,
+    )
+    .await?;
+    browser
+        .eval(r#"document.querySelector('[aria-label="Use QR Amount to pay"]').click()"#)
+        .await?;
+    wait(r#"input('Your Amount to pay')?.value === '15.00' &&
+        source('Your Amount to pay') === 'QR' &&
+        [...document.querySelectorAll('.payment-selection')].some(marker =>
+          marker.textContent === 'Selected' && marker.parentElement.textContent.includes('Use QR')) &&
+        !!document.querySelector('[aria-label="Source for Amount to pay, page 2"]')"#).await?;
+    browser
+        .eval("input('Invoice ID').dispatchEvent(new Event('input'))")
+        .await?;
+    wait("input('Invoice ID').value === '007' && source('Invoice ID') === 'Manual'").await?;
+    browser
+        .eval("button('Save payment details').click()")
+        .await?;
+    wait(
+        "document.querySelector('.payment-review').textContent.includes('Payment details saved.')",
+    )
+    .await?;
+    browser.eval("button('Save').click()").await?;
+    wait("S.docs.find(doc => doc.id === 'sources-inbox')?.invoice_id === '007' && source('Invoice ID') === 'Manual'").await?;
+    analysis
+        .invoice
+        .insert("invoice_id".into(), suggestion("099"));
+    store.save_payment_analysis(&org, &doc.pdf_sha256, &fingerprint, &analysis)?;
+    browser.eval("button('Refresh evidence').click()").await?;
+    wait(
+        r#"!!button('Use OCR value · 099') && source('Invoice ID') === 'Manual' &&
+        input('Invoice ID').value === '007' && input('Your Amount to pay').value === '15.00' &&
+        source('Your Amount to pay') === 'QR'"#,
+    )
+    .await?;
+
+    browser.eval("button('Accept').click()").await?;
+    wait("S.docs.some(doc => doc.id === 'sources-inbox' && doc.status === 'accepted')").await?;
+    browser.eval("location.hash = '#/invoices'").await?;
+    wait("!!document.querySelector('.inv-row .v')").await?;
+    browser
+        .eval("document.querySelector('.inv-row .v').click()")
+        .await?;
+    wait(r#"input('Invoice ID')?.value === '007' && input('Your Amount to pay')?.value === '15.00' &&
+        !document.querySelector('.pane [data-field-source], .pane .payment-selection') &&
+        [...document.querySelectorAll('.payment-review summary')].some(summary => summary.textContent === 'Payment evidence')"#).await?;
+    browser
+        .eval("document.querySelector('.payment-review summary').click()")
+        .await?;
+    wait(r#"document.querySelector('.payment-review details[open]')?.textContent.includes('Saved QR Amount to pay')"#).await?;
+    browser
+        .eval("button('Saved Amount to pay evidence · page 2').click()")
+        .await?;
+    wait("document.querySelector('dialog[open]')?.textContent.includes('Open original PDF') === true").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invoice_field_sources_follow_saved_values_and_require_ocr_evidence() -> anyhow::Result<()>
+{
+    use crate::payment::{invoice::Suggestion, Analysis, Evidence, MODEL};
+
+    let (_dir, store, router, org) = setup().await?;
+    let hash = store.update_documents(|state| {
+        let doc = state
+            .documents
+            .iter_mut()
+            .find(|doc| doc.id == "mine")
+            .unwrap();
+        doc.status = DocStatus::Pending;
+        doc.currency = Some("EUR".into());
+        doc.pdf_sha256.clone()
+    })?;
+    let fingerprint = store.org(&org).payment_ocr.fingerprint();
+    store.save_payment_analysis(
+        &org,
+        &hash,
+        &fingerprint,
+        &Analysis {
+            classification: "ordinary_invoice".into(),
+            pages: 2,
+            partial: false,
+            model: MODEL.into(),
+            instructions: vec![],
+            warnings: vec![],
+            detailed_invoice: Default::default(),
+            invoice: [(
+                "invoice_id".into(),
+                Suggestion {
+                    value: "0042".into(),
+                    ocr: true,
+                    evidence: Evidence {
+                        page: 2,
+                        quote: "Invoice number: 0042".into(),
+                        region: None,
+                    },
+                },
+            )]
+            .into(),
+        },
+    )?;
+    let get = || req("GET", "/api/documents/mine/payment", &org, json!({}));
+    let patch = |payload| req("PATCH", "/api/documents/mine", &org, payload);
+
+    for (payload, expected) in [
+        (
+            json!({"invoice_id":"0042","invoice_field_sources":{"invoice_id":{"kind":"ocr","page":1}}}),
+            Value::Null,
+        ),
+        (
+            json!({"invoice_id":"0042","invoice_field_sources":{"invoice_id":{"kind":"ocr","page":2}}}),
+            json!({"kind":"ocr","page":2}),
+        ),
+        (
+            json!({"invoice_id":"0042","invoice_field_sources":{"invoice_id":{"kind":"manual"}}}),
+            json!({"kind":"manual"}),
+        ),
+        (json!({"invoice_id":"0043"}), Value::Null),
+    ] {
+        let response = router.clone().oneshot(patch(payload)).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let review = body(router.clone().oneshot(get()).await?).await;
+        assert_eq!(review["invoice_field_sources"]["invoice_id"], expected);
+        assert!(review["invoice_field_sources"]["currency"].is_null());
+    }
     Ok(())
 }
