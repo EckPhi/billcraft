@@ -1371,16 +1371,15 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
         },
         ocr: true,
     };
-    let mut analysis = Analysis {
-        classification: "attached_slip".into(),
-        pages: 2,
-        partial: false,
-        model: crate::payment::MODEL.into(),
-        invoice: [("invoice_id".into(), suggestion("007"))].into(),
-        detailed_invoice: Default::default(),
-        instructions: vec![instruction],
-        warnings: vec![],
-    };
+    let mut analysis: Analysis = serde_json::from_value(json!({
+        "classification": "attached_slip",
+        "pages": 2,
+        "partial": false,
+        "model": crate::payment::MODEL,
+        "invoice": { "invoice_id": suggestion("007") },
+        "instructions": [instruction],
+        "warnings": [],
+    }))?;
     store.save_payment_analysis(&org, &doc.pdf_sha256, &fingerprint, &analysis)?;
 
     let (app, _rx) = App::new(store.clone(), true);
@@ -1474,7 +1473,7 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
 #[tokio::test]
 async fn invoice_field_sources_follow_saved_values_and_require_ocr_evidence() -> anyhow::Result<()>
 {
-    use crate::payment::{invoice::Suggestion, Analysis, Evidence, MODEL};
+    use crate::payment::MODEL;
 
     let (_dir, store, router, org) = setup().await?;
     let hash = store.update_documents(|state| {
@@ -1492,28 +1491,21 @@ async fn invoice_field_sources_follow_saved_values_and_require_ocr_evidence() ->
         &org,
         &hash,
         &fingerprint,
-        &Analysis {
-            classification: "ordinary_invoice".into(),
-            pages: 2,
-            partial: false,
-            model: MODEL.into(),
-            instructions: vec![],
-            warnings: vec![],
-            detailed_invoice: Default::default(),
-            invoice: [(
-                "invoice_id".into(),
-                Suggestion {
-                    value: "0042".into(),
-                    ocr: true,
-                    evidence: Evidence {
-                        page: 2,
-                        quote: "Invoice number: 0042".into(),
-                        region: None,
-                    },
+        &serde_json::from_value(json!({
+            "classification": "ordinary_invoice",
+            "pages": 2,
+            "partial": false,
+            "model": MODEL,
+            "instructions": [],
+            "warnings": [],
+            "invoice": {
+                "invoice_id": {
+                    "value": "0042",
+                    "ocr": true,
+                    "evidence": { "page": 2, "quote": "Invoice number: 0042" },
                 },
-            )]
-            .into(),
-        },
+            },
+        }))?,
     )?;
     let get = || req("GET", "/api/documents/mine/payment", &org, json!({}));
     let patch = |payload| req("PATCH", "/api/documents/mine", &org, payload);
