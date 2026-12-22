@@ -4,6 +4,10 @@ use crate::supplier::service::{self, AccessError, ActivationInput, LookupInput};
 fn access_error(error: AccessError) -> (StatusCode, Json<Value>) {
     match error {
         AccessError::Missing => err(StatusCode::NOT_FOUND, "Invoice or organization unavailable"),
+        AccessError::PackageChanged => err(
+            StatusCode::CONFLICT,
+            "The provider package changed. Reopen Organization activation to review the current revision.",
+        ),
         AccessError::Ineligible(reason) => bad(reason),
         AccessError::Storage(error) => {
             eprintln!("Supplier operation storage failed: {error:#}");

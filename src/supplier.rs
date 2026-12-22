@@ -1,4 +1,5 @@
 pub mod contract;
+pub(crate) mod fallback;
 mod review;
 pub mod service;
 pub(crate) mod storage;

@@ -12,7 +12,7 @@ pub const SCHEMA: &str = "
         org_id TEXT NOT NULL, adapter TEXT NOT NULL, request_id TEXT NOT NULL,
         operation_key TEXT NOT NULL UNIQUE, started_at INTEGER NOT NULL, period TEXT NOT NULL,
         currency TEXT, reserved INTEGER NOT NULL, charged INTEGER NOT NULL DEFAULT 0,
-        state TEXT NOT NULL, retry_until INTEGER, fallback_document TEXT,
+        state TEXT NOT NULL, retry_until INTEGER,
         PRIMARY KEY (org_id, adapter, request_id)
     );
     CREATE INDEX IF NOT EXISTS supplier_operations_usage
@@ -98,6 +98,26 @@ pub enum Reservation {
     Blocked(&'static str),
 }
 
+pub fn existing_request(
+    db: &Connection,
+    scope: &Scope<'_>,
+    request: &str,
+) -> rusqlite::Result<Option<&'static str>> {
+    db.query_row(
+        "SELECT currency IS NOT NULL AND state != 'settled' FROM supplier_operations
+         WHERE org_id=?1 AND adapter=?2 AND request_id=?3",
+        params![scope.org, scope.adapter, request],
+        |r| {
+            Ok(if r.get::<_, bool>(0)? {
+                "charge_pending"
+            } else {
+                "duplicate_request"
+            })
+        },
+    )
+    .optional()
+}
+
 pub fn reserve(
     tx: &Transaction<'_>,
     scope: &Scope<'_>,
@@ -116,12 +136,8 @@ pub fn reserve(
     if active_charge {
         return blocked("charge_pending");
     }
-    let duplicate: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM supplier_operations WHERE org_id=?1 AND adapter=?2 AND request_id=?3)",
-        params![scope.org, scope.adapter, request], |r| r.get(0),
-    )?;
-    if duplicate {
-        return blocked("duplicate_request");
+    if let Some(reason) = existing_request(tx, scope, request)? {
+        return blocked(reason);
     }
     let timestamp = now.timestamp();
     let (recent, retry_until): (i64, Option<i64>) = tx.query_row(
@@ -182,7 +198,6 @@ pub fn settle(
     operation: &str,
     settlement: Settlement,
     retry_until: Option<i64>,
-    fallback_document: Option<&str>,
 ) -> rusqlite::Result<bool> {
     let reserved: i64 = db.query_row(
         "SELECT reserved FROM supplier_operations WHERE operation_key=?1",
@@ -196,7 +211,7 @@ pub fn settle(
         _ => None,
     };
     db.execute(
-        "UPDATE supplier_operations SET state=?2, charged=?3, retry_until=coalesce(?4, retry_until), fallback_document=?5
+        "UPDATE supplier_operations SET state=?2, charged=?3, retry_until=coalesce(?4, retry_until)
          WHERE operation_key=?1 AND state != 'settled'",
         params![
             operation,
@@ -206,8 +221,7 @@ pub fn settle(
                 "uncertain"
             },
             charge.unwrap_or(0),
-            retry_until,
-            fallback_document
+            retry_until
         ],
     )?;
     Ok(charge.is_some())
@@ -218,18 +232,4 @@ pub fn uncertain_operation(db: &Connection, scope: &Scope<'_>) -> rusqlite::Resu
         "SELECT operation_key FROM supplier_operations WHERE org_id=?1 AND adapter=?2 AND state='uncertain'",
         params![scope.org, scope.adapter], |r| r.get(0),
     ).optional()
-}
-
-pub fn permits_name_fallback(
-    db: &Connection,
-    scope: &Scope<'_>,
-    request: &str,
-    doc: &str,
-) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM supplier_operations
-         WHERE org_id=?1 AND adapter=?2 AND request_id=?3 AND fallback_document=?4 AND state='settled')",
-        params![scope.org, scope.adapter, request, doc],
-        |r| r.get(0),
-    )
 }

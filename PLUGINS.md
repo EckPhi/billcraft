@@ -422,6 +422,13 @@ before submission, records operation metadata for quota and spend enforcement, a
 paid lookups while a charge is unresolved. Use **Reconcile pending charge** before starting
 another lookup. The accounting record excludes query values and provider evidence.
 
+Portable backups include the selected documents and application settings. Supplier activation,
+usage totals, and pending charges live in the instance database and are excluded from those
+backups. After a portable restore, these synthetic providers start inactive. Activating them
+starts with empty simulated usage totals and no access to pending lookups from the original
+instance. Before enabling a live paid provider on a restored instance, BillCraft will need
+to restore or reconcile its accounting state.
+
 `runSnippet` supports `getInvoiceFromStripeUrl`, `getInvoicesFromStripeBillingPortal`, and
 `getInvoicesFromChargebeePortal`. Pass the invoice or portal URL in `args.url`. Calls can appear
 inside `forEach`, where arguments are resolved from the current item. An explicit `steps` array

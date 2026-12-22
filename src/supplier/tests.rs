@@ -134,20 +134,17 @@ fn supplier_unsettled_charge_survives_restart_and_month_boundary() -> anyhow::Re
         &operation,
         contract::Settlement::Unknown,
         None,
-        None,
     )?);
     assert!(!storage::settle(
         &db,
         &operation,
         contract::Settlement::Charged(3),
         None,
-        None,
     )?);
     assert!(storage::settle(
         &db,
         &operation,
         contract::Settlement::Charged(2),
-        None,
         None,
     )?);
     let tx = db.transaction()?;

@@ -15,6 +15,7 @@ use std::time::Duration;
 pub struct Provider {
     id: String,
     name: String,
+    package_revision: String,
     capabilities: Capabilities,
     active: bool,
     monthly_limit: Option<i64>,
@@ -24,6 +25,7 @@ pub struct Provider {
 #[serde(deny_unknown_fields)]
 pub struct ActivationInput {
     pub enabled: bool,
+    pub package_revision: Option<String>,
     #[serde(default)]
     pub allow_transient_evidence: bool,
     pub monthly_limit: Option<i64>,
@@ -45,14 +47,16 @@ pub enum LookupReply {
     Blocked {
         status: LookupStatus,
         reason: &'static str,
+        submitted: bool,
     },
 }
 
 impl LookupReply {
-    fn unavailable(reason: &'static str) -> Self {
+    fn unavailable(reason: &'static str, submitted: bool) -> Self {
         Self::Blocked {
             status: LookupStatus::Unavailable,
             reason,
+            submitted,
         }
     }
 }
@@ -63,12 +67,14 @@ impl Provider {
         adapter: Adapter,
         activation: Option<storage::Activation>,
     ) -> Self {
-        let active = activation.as_ref().is_some_and(|a| {
-            a.fingerprint == fingerprint(entry, adapter) && credential(adapter, a).is_ok()
-        });
+        let package_revision = fingerprint(entry, adapter);
+        let active = activation
+            .as_ref()
+            .is_some_and(|a| a.fingerprint == package_revision && credential(adapter, a).is_ok());
         Self {
             id: entry.id.clone(),
             name: entry.name.clone(),
+            package_revision,
             capabilities: adapter.capabilities(),
             active,
             monthly_limit: activation.and_then(|a| a.monthly_limit),
@@ -103,6 +109,7 @@ fn organization_exists(state: &State, org: &str) -> bool {
 
 pub enum AccessError {
     Missing,
+    PackageChanged,
     Ineligible(&'static str),
     Storage(anyhow::Error),
 }
@@ -141,6 +148,10 @@ pub fn configure(
         let (entry, adapter) = installed(state, org, plugin)?;
         let policy = adapter.capabilities().policy;
         let activation = if input.enabled {
+            let package_revision = fingerprint(entry, adapter);
+            if input.package_revision.as_deref() != Some(package_revision.as_str()) {
+                return Err(AccessError::PackageChanged);
+            }
             if !input.allow_transient_evidence {
                 return Err(AccessError::Ineligible(
                     "Approve transient supplier evidence display",
@@ -164,7 +175,7 @@ pub fn configure(
                 _ => {}
             }
             Some(storage::Activation {
-                fingerprint: fingerprint(entry, adapter),
+                fingerprint: package_revision,
                 revision: new_id(),
                 // A synthetic grant is issued by the host for this organization and adapter.
                 credential_scope: policy.requires_credential.then(|| adapter.key().to_owned()),
@@ -251,28 +262,37 @@ pub async fn lookup(
         let caps = adapter.capabilities();
         let mut db = store.db.lock().unwrap();
         let tx = db.transaction()?;
-        let (activation, credential) = approved(&tx, org, entry, adapter)?;
         let request_id = uuid::Uuid::parse_str(&input.request_id)
-            .map_err(|_| AccessError::Ineligible("invalid_request_id"))?;
+            .map_err(|_| AccessError::Ineligible("invalid_request_id"))?
+            .to_string();
         let scope = storage::Scope {
             org,
             adapter: adapter.key(),
         };
-        let query = if let Some(previous) = &input.fallback_after {
-            let previous = uuid::Uuid::parse_str(previous)
-                .map_err(|_| AccessError::Ineligible("invalid_request_id"))?;
-            if !storage::permits_name_fallback(&tx, &scope, &previous.to_string(), doc)? {
+        if let Some(reason) = storage::existing_request(&tx, &scope, &request_id)? {
+            return Err(AccessError::Ineligible(reason));
+        }
+        let (activation, credential) = approved(&tx, org, entry, adapter)?;
+        let exact_or_name = select_query(&input.seller, &caps).map_err(AccessError::Ineligible)?;
+        let query = if let Some(proof) = &input.fallback_after {
+            if !matches!(exact_or_name, SupplierQuery::Identifier { .. })
+                || !store.supplier_fallbacks.verify(
+                    proof,
+                    Utc::now(),
+                    [org, doc, &entry.id, &activation.revision],
+                    &exact_or_name,
+                )
+            {
                 return Err(AccessError::Ineligible("identifier_lookup_required"));
             }
-            select_name_query(&input.seller, &caps)
+            select_name_query(&input.seller, &caps).map_err(AccessError::Ineligible)?
         } else {
-            select_query(&input.seller, &caps)
-        }
-        .map_err(AccessError::Ineligible)?;
+            exact_or_name
+        };
         let reserved = storage::reserve(
             &tx,
             &scope,
-            &request_id.to_string(),
+            &request_id,
             caps.policy,
             activation.monthly_limit,
             Utc::now(),
@@ -300,7 +320,7 @@ pub async fn lookup(
         operation,
     } = match ready {
         Ok(ready) => ready,
-        Err(AccessError::Ineligible(reason)) => return Ok(LookupReply::unavailable(reason)),
+        Err(AccessError::Ineligible(reason)) => return Ok(LookupReply::unavailable(reason, false)),
         Err(error) => return Err(error),
     };
     let policy = adapter.capabilities().policy;
@@ -320,16 +340,11 @@ pub async fn lookup(
             .timestamp()
             .saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
     });
-    let fallback_document = (result.status == LookupStatus::NoResult
-        && matches!(query, SupplierQuery::Identifier { .. })
-        && adapter.capabilities().name_and_locality)
-        .then_some(doc);
     let settled = storage::settle(
         &store.db.lock().unwrap(),
         &operation,
         result.settlement,
         retry_until,
-        fallback_document,
     );
     let response = store.read(|state| {
         let current_date = invoice_date(state, org, doc)?;
@@ -345,16 +360,23 @@ pub async fn lookup(
             return Ok(LookupReply::Blocked {
                 status: result.status,
                 reason: "charge_pending",
+                submitted: true,
             });
         }
-        Ok(LookupReply::Review(review::assess(
-            &input.seller,
-            date,
-            result,
-        )))
+        let name_fallback = (result.status == LookupStatus::NoResult
+            && matches!(query, SupplierQuery::Identifier { .. })
+            && adapter.capabilities().name_and_locality)
+            .then(|| {
+                store
+                    .supplier_fallbacks
+                    .issue(Utc::now(), [org, doc, &entry.id, &revision], &query)
+            });
+        let mut review = review::assess(&input.seller, date, result);
+        review.name_fallback = name_fallback;
+        Ok(LookupReply::Review(review))
     });
     match response {
-        Err(AccessError::Ineligible(reason)) => Ok(LookupReply::unavailable(reason)),
+        Err(AccessError::Ineligible(reason)) => Ok(LookupReply::unavailable(reason, true)),
         other => other,
     }
 }
@@ -384,7 +406,6 @@ pub async fn reconcile(store: &Store, org: &str, plugin: &str) -> Result<bool, A
         &store.db.lock().unwrap(),
         &operation,
         settlement,
-        None,
         None,
     )?)
 }

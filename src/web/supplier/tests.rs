@@ -119,14 +119,43 @@ impl Fixture {
         })
     }
 
+    async fn revision(&self, plugin: &str) -> Value {
+        let (status, providers) = call(
+            &self.router,
+            &self.org,
+            "GET",
+            "/api/supplier-providers",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        providers
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == plugin)
+            .unwrap()["package_revision"]
+            .clone()
+    }
+
     async fn activate(&self, plugin: &str, limit: Option<i64>) -> StatusCode {
+        self.activate_revision(plugin, limit, self.revision(plugin).await)
+            .await
+    }
+
+    async fn activate_revision(
+        &self,
+        plugin: &str,
+        limit: Option<i64>,
+        revision: Value,
+    ) -> StatusCode {
         call(
             &self.router,
             &self.org,
             "PUT",
             &format!("/api/supplier-providers/{plugin}"),
             json!({
-                "enabled":true, "allow_transient_evidence":true, "monthly_limit":limit,
+                "enabled":true, "allow_transient_evidence":true, "monthly_limit":limit, "package_revision": revision,
             }),
         )
         .await
@@ -375,6 +404,12 @@ async fn supplier_name_fallback_requires_an_empty_exact_lookup_and_preserves_id_
     assert_eq!(reply["reason"], "identifier_lookup_required");
     let (_, reply) = f.lookup(&f.org, "invoice", exact).await;
     assert_eq!(reply["status"], "no_result");
+    fallback["fallback_after"] = reply["name_fallback"].clone();
+    assert!(fallback["fallback_after"].is_string());
+    let mut corrected = fallback.clone();
+    corrected["seller"]["identifier"]["value"] = json!("0017");
+    let (_, reply) = f.lookup(&f.org, "invoice", corrected).await;
+    assert_eq!(reply["reason"], "identifier_lookup_required");
     let (_, reply) = f.lookup(&f.org, "invoice", fallback).await;
     assert_eq!(reply["status"], "ambiguous");
     assert_eq!(reply["candidates"][0]["fields"][2]["field"], "identifier");
@@ -382,6 +417,30 @@ async fn supplier_name_fallback_requires_an_empty_exact_lookup_and_preserves_id_
         reply["candidates"][0]["fields"][2]["assessment"],
         "conflicting"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_activation_rejects_a_package_changed_after_discovery() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let old = f.revision(&f.trade).await;
+    f.store.update(|state| {
+        let plugin = state.plugins.iter_mut().find(|p| p.id == f.trade).unwrap();
+        plugin.definition["version"] = json!("2.0.0");
+    });
+    assert_eq!(
+        f.activate_revision(&f.trade, None, old).await,
+        StatusCode::CONFLICT
+    );
+    let (_, reply) = f
+        .lookup(&f.org, "invoice", trade_request(&f.trade, "0012"))
+        .await;
+    assert_eq!(reply["reason"], "provider_inactive");
+    assert_eq!(f.activate(&f.trade, None).await, StatusCode::OK);
+    let (_, reply) = f
+        .lookup(&f.org, "invoice", trade_request(&f.trade, "0012"))
+        .await;
+    assert_eq!(reply["status"], "candidates");
     Ok(())
 }
 
@@ -435,7 +494,7 @@ async fn supplier_review_shows_both_synthetic_providers_in_browser() -> anyhow::
         &format!("({trade_settings}).textContent.includes('Active for this organization')"),
     )
     .await?;
-    assert_eq!(f.activate(&f.company, Some(2)).await, StatusCode::OK);
+    assert_eq!(f.activate(&f.company, Some(6)).await, StatusCode::OK);
     browser.navigate(&format!("{url}/#/inbox")).await?;
     wait_for(&browser, "!!document.querySelector('.inbox-open')").await?;
     browser
@@ -463,6 +522,23 @@ async fn supplier_review_shows_both_synthetic_providers_in_browser() -> anyhow::
         }})()
     "#, serde_json::to_string(&f.trade)?)).await?;
     wait_for(&browser, &format!("({panel}).textContent.includes('trade registration') && ({panel}).textContent.includes('matching')")).await?;
+    browser
+        .eval(
+            r#"
+        (() => {
+            const fetchOriginal = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await fetchOriginal(...args);
+                if (String(args[0]).endsWith('/supplier-lookup')) {
+                    window.fetch = fetchOriginal;
+                    throw new Error('Supplier response deliberately dropped');
+                }
+                return response;
+            };
+        })()
+    "#,
+        )
+        .await?;
     browser.eval(&format!(r#"
         (() => {{
             const panel = {panel};
@@ -476,9 +552,32 @@ async fn supplier_review_shows_both_synthetic_providers_in_browser() -> anyhow::
     "#, serde_json::to_string(&f.company)?)).await?;
     wait_for(
         &browser,
+        &format!("({panel}).textContent.includes('Supplier response deliberately dropped')"),
+    )
+    .await?;
+    let spent = || {
+        f.store.db.lock().unwrap().query_row(
+        "SELECT coalesce(sum(charged),0) FROM supplier_operations WHERE adapter='synthetic-company'",
+        [], |row| row.get::<_, i64>(0),
+    ).unwrap()
+    };
+    assert_eq!(spent(), 2);
+    let click_lookup = format!("[...({panel}).querySelectorAll('button')].find(button => button.textContent === 'Look up supplier').click()");
+    browser.eval(&click_lookup).await?;
+    wait_for(
+        &browser,
+        &format!("({panel}).textContent.includes('This request was already submitted')"),
+    )
+    .await?;
+    assert_eq!(spent(), 2);
+    browser.eval(&click_lookup).await?;
+    wait_for(
+        &browser,
         &format!("({panel}).querySelectorAll('.vendor-lookup-result').length === 2"),
     )
     .await?;
+    assert_eq!(spent(), 4);
+
     assert!(f.store.read(|s| s
         .documents
         .iter()

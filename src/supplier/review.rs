@@ -8,6 +8,8 @@ pub struct Review {
     pub candidates: Vec<ReviewedCandidate>,
     pub vat: Option<VatCheck<ReviewedObservation>>,
     pub retry_after_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_fallback: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -59,6 +61,7 @@ pub fn assess(
                 .collect(),
         }),
         retry_after_seconds: result.retry_after_seconds,
+        name_fallback: None,
     }
 }
 

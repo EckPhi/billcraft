@@ -2836,7 +2836,7 @@ function supplierActivation(plugin) {
       }
       try {
         const updated = await api("PUT", `/api/supplier-providers/${encodeURIComponent(plugin.id)}`, {
-          enabled, allow_transient_evidence: approve.input.checked,
+          enabled, package_revision: provider.package_revision, allow_transient_evidence: approve.input.checked,
           monthly_limit: enabled && limit ? Number(limit.value) : null,
         });
         if (org === currentOrg) draw(updated);
@@ -2875,7 +2875,7 @@ const SUPPLIER_STATUS = {
   quota_reached: "The provider request limit was reached. Try again later.",
   provider_cooldown: "The provider requested a pause before another lookup.",
   spend_limit: "This lookup exceeds the organization's monthly cap.",
-  duplicate_request: "This request was already submitted.",
+  duplicate_request: "This request was already submitted. Its evidence is no longer available. A new lookup may incur another charge.",
   identifier_lookup_required: "Check the identifier before starting a name search.",
   charge_pending: "The previous lookup may have incurred a charge. Reconcile it before trying again.",
   activation_changed: "The provider settings changed during the lookup.",
@@ -2918,23 +2918,45 @@ function supplierReview(doc) {
       const tradeLocation = inp("", { maxlength: 300, "aria-label": "Trade location" });
       const result = h("div", { class: "small", "aria-live": "polite" });
       let busy = false;
+      let previousRequest;
+      const pendingKey = caps.policy.charge ? JSON.stringify(["supplier-lookup", org, doc.id, provider.id]) : null;
       const clear = () => result.replaceChildren();
       const lookup = async (fallbackAfter = null) => {
         if (busy || org !== currentOrg) return;
         busy = true;
-        const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
-          (byte) => byte.toString(16).padStart(2, "0")).join("");
-        const seller = {
-          jurisdiction: caps.jurisdiction, legal_name: legalName.value, locality: locality.value,
-          trading_name: tradingName.value, registered_office: office.value, branch: branch.value,
-          trade_location: tradeLocation.value, identifier: identifier.value.trim() ? { namespace: namespace.value, value: identifier.value } : null,
-        };
         result.textContent = "Looking up supplier…";
         try {
-          const reply = await api("POST", `/api/documents/${encodeURIComponent(doc.id)}/supplier-lookup`, {
-            provider_id: provider.id, request_id: requestId, fallback_after: fallbackAfter, seller,
-          });
+          const pendingId = pendingKey ? sessionStorage.getItem(pendingKey) : null;
+          const requestId = pendingId || Array.from(crypto.getRandomValues(new Uint8Array(16)),
+            (byte) => byte.toString(16).padStart(2, "0")).join("");
+          const seller = {
+            jurisdiction: caps.jurisdiction, legal_name: legalName.value, locality: locality.value,
+            trading_name: tradingName.value, registered_office: office.value, branch: branch.value,
+            trade_location: tradeLocation.value, identifier: identifier.value.trim() ? { namespace: namespace.value, value: identifier.value } : null,
+          };
+          const request = pendingId && previousRequest?.request_id === pendingId ? previousRequest
+            : { provider_id: provider.id, request_id: requestId, fallback_after: fallbackAfter, seller };
+          if (pendingKey) {
+            sessionStorage.setItem(pendingKey, requestId);
+            previousRequest = request;
+          }
+          const reply = await api("POST", `/api/documents/${encodeURIComponent(doc.id)}/supplier-lookup`, request);
+          if (typeof reply?.status !== "string" || (!reply.reason && !Array.isArray(reply.candidates))) {
+            throw new Error("The supplier lookup response could not be read.");
+          }
+          if (pendingKey && sessionStorage.getItem(pendingKey) === requestId
+            && (!reply.reason || reply.reason === "duplicate_request" || (!pendingId && reply.submitted === false && reply.reason !== "charge_pending"))) {
+            sessionStorage.removeItem(pendingKey);
+            previousRequest = undefined;
+          } else if (pendingId && reply.submitted === false && reply.reason !== "charge_pending") {
+            // Keep the request ID, but let the reviewer correct a rejected submission.
+            previousRequest = undefined;
+          }
           if (org !== currentOrg || !result.isConnected || result.textContent !== "Looking up supplier…") return;
+          if (request.seller !== seller && JSON.stringify(request.seller) !== JSON.stringify(seller) && !reply.reason) {
+            result.textContent = "The previous lookup finished. Run a new lookup to compare the current seller fields.";
+            return;
+          }
           const status = SUPPLIER_STATUS[reply.reason || reply.status];
           result.replaceChildren(h("div", {}, status ? h("p", {}, status) : null,
             reply.retry_after_seconds ? h("p", {}, `Try again in ${reply.retry_after_seconds} seconds.`) : null,
@@ -2942,9 +2964,8 @@ function supplierReview(doc) {
               h("p", {}, `VAT check · ${reply.vat.validity} · ${reply.vat.registration.source} · ${fmtTime(reply.vat.checked_at)}`),
               h("ul", {}, reply.vat.respondent_observations.map(supplierObservation))) : null,
             ...(reply.candidates || []).map(supplierCandidate)));
-          if (reply.status === "no_result" && !fallbackAfter && seller.identifier
-            && caps.name_and_locality && caps.identifiers.some((type) => type.namespace === seller.identifier.namespace)) {
-            result.append(h("button", { class: "btn sm", onclick: () => lookup(requestId) }, "Search by legal name and locality"));
+          if (reply.name_fallback) {
+            result.append(h("button", { class: "btn sm", onclick: () => lookup(reply.name_fallback) }, "Search by legal name and locality"));
           }
           if (reply.reason === "charge_pending") {
             const message = h("p", {});
@@ -2953,7 +2974,7 @@ function supplierReview(doc) {
               reconcile.disabled = true;
               try {
                 const outcome = await api("POST", `/api/supplier-providers/${encodeURIComponent(provider.id)}/reconcile`);
-                message.textContent = outcome.settled ? "The charge was reconciled. You can start a new lookup." : "A definitive charge outcome is unavailable. Continue with invoice evidence.";
+                message.textContent = outcome.settled ? "The charge was reconciled. You can retry the lookup." : "A definitive charge outcome is unavailable. Continue with invoice evidence.";
                 if (outcome.settled) reconcile.remove();
               } catch (error) { message.textContent = error.message; }
               finally { reconcile.disabled = false; }

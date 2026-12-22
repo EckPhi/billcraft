@@ -20,6 +20,7 @@ pub struct Store {
     /// Signals the tagging rule worker that PDF text was read or rules changed.
     pub rules_wanted: tokio::sync::Notify,
     pub payment_wanted: tokio::sync::Notify,
+    pub(crate) supplier_fallbacks: crate::supplier::fallback::FallbackProofs,
     _lock_file: std::fs::File,
 }
 
@@ -53,6 +54,7 @@ impl Store {
             text_wanted: tokio::sync::Notify::new(),
             rules_wanted: tokio::sync::Notify::new(),
             payment_wanted: tokio::sync::Notify::new(),
+            supplier_fallbacks: crate::supplier::fallback::FallbackProofs::new()?,
             _lock_file: lock_file,
         })
     }
