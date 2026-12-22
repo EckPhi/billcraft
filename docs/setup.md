@@ -98,10 +98,11 @@ remote-only window and browser screenshot tools for captures.
 
 ### Linux desktop dependencies
 
-Desktop builds require GTK 3 and WebKitGTK 4.1. On Ubuntu 24.04:
+Source builds require CMake and a C++ compiler for the bundled ZXing QR decoder.
+Linux desktop builds also require GTK 3 and WebKitGTK 4.1. On Ubuntu 24.04:
 
 ```sh
-sudo apt-get install libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
+sudo apt-get install cmake g++ libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
 cargo build --release
 ```
 

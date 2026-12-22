@@ -167,6 +167,11 @@ pub(super) fn production_request(pdf: &[u8], pages: u32, fields: Option<&[String
     build_request(pdf, pages, fields, false)
 }
 
+pub(crate) fn response_schema(fields: Option<&[String]>) -> Value {
+    let mut request = production_request(&[], 1, fields);
+    std::mem::take(&mut request["document_annotation_format"]["json_schema"]["schema"])
+}
+
 fn build_request(pdf: &[u8], pages: u32, fields: Option<&[String]>, keep_standard: bool) -> Value {
     let mut request = provider::request(pdf, pages);
     request["document_annotation_prompt"] = json!(provider::annotation_prompt(keep_standard));

@@ -417,10 +417,14 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .invoice-template[open] > summary::after { transform: rotate(225deg); }
 .invoice-template-content { padding: 14px 18px; }
 .invoice-template-content > p { margin: 0 0 12px; }
-.invoice-template-editor select { max-width: 100%; }
-.invoice-template-editor ol { margin: 12px 0 0; padding-inline-start: 28px; max-height: 26rem; overflow: auto; }
-.invoice-template-editor li { padding: 8px 0 8px 4px; border-top: 1px solid var(--border); }
-.invoice-template-field { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.invoice-template-editor { display: grid; gap: 12px; }
+.invoice-template-toolbar { flex-wrap: wrap; }
+.invoice-template-group { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.invoice-template-group-header { padding: 8px 12px; background: var(--sidebar); }
+.invoice-template-group-header h4 { margin: 0; }
+.invoice-template-group ul { margin: 0; padding: 0; list-style: none; }
+.invoice-template-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border); }
+.invoice-schema-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow: auto; padding: 12px; background: var(--sidebar); border: 1px solid var(--border); border-radius: 8px; }
 
 .vendor-toolbar { margin-bottom: 14px; }
 .vendor-toolbar input { max-width: 100%; }

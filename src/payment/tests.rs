@@ -929,3 +929,37 @@ async fn local_qr_retry_preserves_cached_printed_evidence() -> anyhow::Result<()
     assert!(uncached.instructions.iter().all(|i| i.printed.is_empty()));
     Ok(())
 }
+
+#[test]
+fn qr_location_is_only_a_crop_hint_and_evidence_uses_the_detected_position() -> anyhow::Result<()> {
+    use image::{DynamicImage, GrayImage, ImageFormat, Luma};
+    use std::io::Cursor;
+    let qr_image = image::load_from_memory(include_bytes!(
+        "../../tests/fixtures/payment-slips/epc-qr.png"
+    ))?
+    .into_luma8();
+    let mut page = GrayImage::from_pixel(1000, 1000, Luma([255]));
+    image::imageops::replace(&mut page, &qr_image, 500, 140);
+    let mut bytes = Cursor::new(Vec::new());
+    DynamicImage::ImageLuma8(page).write_to(&mut bytes, ImageFormat::Png)?;
+    let hint = qr::Location {
+        page: 1,
+        region: [0.50, 0.14, 0.92, 0.56],
+    };
+    let result = qr::decode_locations(bytes.get_ref(), 1, std::slice::from_ref(&hint), vec![])?;
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].qr_code.as_ref().unwrap().status, qr::Status::Epc);
+    let detected = result[0].evidence.region.unwrap();
+    assert!(detected[0] >= 0.50 && detected[1] >= 0.14);
+    assert_ne!(detected, hint.region);
+    let bad_hint = qr::Location {
+        page: 1,
+        region: [0.01, 0.01, 0.08, 0.08],
+    };
+    assert!(qr::decode_locations(bytes.get_ref(), 1, &[bad_hint], vec![])?.is_empty());
+    assert_eq!(
+        qr::decode_locations(bytes.get_ref(), 1, &[hint], result)?.len(),
+        1
+    );
+    Ok(())
+}

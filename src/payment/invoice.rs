@@ -220,6 +220,7 @@ pub fn include_local_payments(
         instructions: Vec::new(),
         warnings: Vec::new(),
         detailed_invoice: Default::default(),
+        qr_locations: Vec::new(),
         invoice: Suggestions::new(),
     });
     analysis.detailed_invoice = std::mem::take(&mut analysis.detailed_invoice).with_local(detailed);

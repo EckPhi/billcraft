@@ -80,15 +80,14 @@ test('Mistral template supports removing, adding, reordering and restoring facto
   const control = (label) => org.nodes.findLast(n => n['aria-label'] === label);
   const button = (label) => org.nodes.findLast(n => n.tag === 'button' && n.children.includes(label));
   control('Remove Line items · Quantity').onclick();
-  const add = control('Add invoice template field');
-  assert.ok(add.options.some(([id]) => id === 'items.quantity'));
-  add.value = 'items.quantity';
-  button('Add field').onclick();
-  control('Move Totals · Subtotal up').onclick();
+  control('Add Line items · Quantity').onclick();
+  control('Move Totals section up').onclick();
+  await control('Show response schema').onclick();
+  assert.equal(org.calls.at(-1).url, '/api/payment-ocr/template-schema');
   await button('Save recognition settings').onclick();
   assert.deepEqual(Array.from(org.calls.at(-1).body.mistral_template),
     ['totals.subtotal', 'invoice_details.due_date', 'items.quantity']);
-  button('Reset to factory defaults').onclick();
+  control('Reset to factory defaults').onclick();
   await button('Save recognition settings').onclick();
   assert.equal(org.calls.at(-1).body.mistral_template, null);
 

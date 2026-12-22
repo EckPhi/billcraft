@@ -37,7 +37,7 @@ sha2 = "0.10"
 getrandom = "0.3"
 gcp_auth = "0.13"
 regex = "1"
-rqrr = "0.11"
+zxing-cpp = { version = "0.5.6", default-features = false, features = ["bundled"] }
 encoding_rs = "0.8"
 html5ever = "0.40"
 roxmltree = "0.21"

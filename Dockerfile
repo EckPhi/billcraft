@@ -9,6 +9,9 @@ COPY src ./src
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends cmake \
+ && rm -rf /var/lib/apt/lists/*
 # Keep dependency compilation in a layer keyed by the Cargo recipe.
 COPY --from=planner /src/recipe.json ./recipe.json
 RUN cargo chef cook --locked --release --no-default-features --recipe-path recipe.json

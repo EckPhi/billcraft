@@ -409,6 +409,8 @@ pub struct Analysis {
     pub partial: bool,
     pub model: String,
     pub instructions: Vec<Instruction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub qr_locations: Vec<qr::Location>,
     #[serde(default)]
     pub invoice: invoice::Suggestions,
     #[serde(

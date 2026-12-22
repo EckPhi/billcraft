@@ -235,6 +235,10 @@ fn router_with_credentials(
             "/api/payment-ocr",
             get(payment::get_settings).put(payment::put_settings),
         )
+        .route(
+            "/api/payment-ocr/template-schema",
+            post(payment::template_schema),
+        )
         .route("/api/documents/{id}/payment", get(payment::get))
         .route(
             "/api/documents/{id}/payment/analyze",

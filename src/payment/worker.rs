@@ -90,6 +90,7 @@ pub async fn analyze(
     let pages = qr::page_count(pdf).await?;
     let mut local = Analysis {
         detailed_invoice: Default::default(),
+        qr_locations: Vec::new(),
         invoice: Default::default(),
         classification: "uncertain".into(),
         pages,
@@ -120,6 +121,12 @@ pub async fn analyze(
         Ok(Ok(mut printed)) => {
             printed.partial |= local.partial;
             printed.warnings.extend(local.warnings);
+            let hints = std::mem::take(&mut printed.qr_locations);
+            let _ = timeout(
+                Duration::from_secs(25),
+                qr::refine_locations(pdf, hints, &mut local.instructions),
+            )
+            .await;
             attach_codes(&mut printed, local.instructions);
             Ok(printed)
         }
@@ -271,6 +278,7 @@ mod tests {
         );
         let mut analysis = Analysis {
             detailed_invoice: Default::default(),
+            qr_locations: Vec::new(),
             invoice: Default::default(),
             classification: "attached_slip".into(),
             pages: 3,
@@ -311,6 +319,7 @@ mod tests {
     fn multiple_forms_or_codes_are_never_combined() {
         let mut a = Analysis {
             detailed_invoice: Default::default(),
+            qr_locations: Vec::new(),
             invoice: Default::default(),
             classification: "attached_slip".into(),
             pages: 2,

@@ -130,6 +130,7 @@ pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysi
         model,
         instructions: vec![],
         detailed_invoice: Default::default(),
+        qr_locations: Vec::new(),
         invoice: Default::default(),
         warnings: vec!["Printed fields are interpreted from recognized form labels. Unfamiliar layouts require manual review.".into()],
     };
