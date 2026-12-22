@@ -394,6 +394,8 @@ pub struct PluginEntry {
     #[serde(default)]
     pub is_modified: bool,
     pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_revision: Option<String>,
     /// Built-in marker or original URL for direct imports.
     #[serde(default)]
     pub source_url: String,

@@ -75,7 +75,7 @@ fn compare(
         || !seller
             .jurisdiction
             .trim()
-            .eq_ignore_ascii_case(obs.provenance.jurisdiction)
+            .eq_ignore_ascii_case(&obs.provenance.jurisdiction)
         || !invoice_date.is_some_and(|date| {
             let retrieved = obs.retrieved_at.date_naive();
             date >= obs.effective_from.unwrap_or(retrieved)

@@ -2653,6 +2653,7 @@ async fn plugins(State(web): S) -> Json<Value> {
             // The config fields "getConfigOptions" offers choices for, so the settings form
             // doesn't repeat the walk.
             let collector = package::is_collector(&p.definition);
+            p.definition = package::public_definition(p.definition);
             let mut v = json!(p);
             v["collector"] = json!(collector);
             v["kind"] = json!(package::catalog_kind(&p.definition, false));
@@ -2720,11 +2721,17 @@ struct InstallBody {
     file: String,
 }
 
+fn plugin_response(mut plugin: PluginEntry) -> Value {
+    plugin.definition = package::public_definition(plugin.definition);
+    plugin.original_definition = plugin.original_definition.map(package::public_definition);
+    json!(plugin)
+}
+
 async fn plugin_install(State(web): S, Json(body): Json<InstallBody>) -> ApiResult {
     let plugin = crate::plugin_store::install(&web.app.store, &body.source, &body.file)
         .await
         .map_err(bad)?;
-    Ok(Json(json!(plugin)))
+    Ok(Json(plugin_response(plugin)))
 }
 
 #[derive(Deserialize)]
@@ -2736,7 +2743,7 @@ async fn plugin_import(State(web): S, Json(body): Json<ImportBody>) -> ApiResult
     let plugin = crate::plugin_store::import(&web.app.store, &body.url)
         .await
         .map_err(bad)?;
-    Ok(Json(json!(plugin)))
+    Ok(Json(plugin_response(plugin)))
 }
 
 #[derive(Deserialize)]
@@ -2746,7 +2753,7 @@ struct PluginBody {
 
 async fn plugin_save(State(web): S, Json(body): Json<PluginBody>) -> ApiResult {
     let plugin = crate::plugin_store::save(&web.app.store, None, body.definition).map_err(bad)?;
-    Ok(Json(json!(plugin)))
+    Ok(Json(plugin_response(plugin)))
 }
 
 async fn plugin_edit(
@@ -2756,7 +2763,7 @@ async fn plugin_edit(
 ) -> ApiResult {
     let plugin =
         crate::plugin_store::save(&web.app.store, Some(&id), body.definition).map_err(bad)?;
-    Ok(Json(json!(plugin)))
+    Ok(Json(plugin_response(plugin)))
 }
 
 #[derive(Deserialize)]
@@ -2792,14 +2799,14 @@ async fn plugin_reset(
 ) -> ApiResult {
     let plugin =
         crate::plugin_store::reset(&web.app.store, &id, query.token.as_deref()).map_err(bad)?;
-    Ok(Json(json!(plugin)))
+    Ok(Json(plugin_response(plugin)))
 }
 
 async fn plugin_check(State(web): S, Path(id): Path<String>) -> ApiResult {
     let plugin = crate::plugin_store::check(&web.app.store, &id, None, None)
         .await
         .map_err(bad)?;
-    Ok(Json(json!(plugin)))
+    Ok(Json(plugin_response(plugin)))
 }
 
 #[derive(Deserialize)]
@@ -2821,7 +2828,7 @@ async fn plugin_update(
     )
     .await
     .map_err(bad)?;
-    Ok(Json(json!(plugin)))
+    Ok(Json(plugin_response(plugin)))
 }
 
 async fn plugin_delete(State(web): S, Path(id): Path<String>) -> ApiResult {

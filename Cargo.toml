@@ -46,6 +46,7 @@ anyhow = "1"
 tempfile = "3"
 rusqlite = { version = "0.42", features = ["bundled"] }
 flate2 = "1"
+wasmtime = { version = "=36.0.12", default-features = false, features = ["cranelift", "runtime", "std"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 wry = { version = "0.58.2", optional = true }
 tao = { version = "0.38", optional = true }
@@ -63,6 +64,7 @@ muda = { version = "0.22", optional = true, default-features = false }
 gtk = { version = "0.19", optional = true }
 
 [dev-dependencies]
+wat = "1"
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]

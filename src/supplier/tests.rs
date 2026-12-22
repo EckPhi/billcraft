@@ -109,7 +109,7 @@ fn supplier_unsettled_charge_survives_restart_and_month_boundary() -> anyhow::Re
         let mut db = store.db.lock().unwrap();
         let tx = db.transaction()?;
         let Reservation::Ready(operation) =
-            storage::reserve(&tx, &scope, "first", policy, Some(2), now)?
+            storage::reserve(&tx, &scope, "first", policy.clone(), Some(2), now)?
         else {
             panic!("expected a durable reservation");
         };
@@ -125,7 +125,7 @@ fn supplier_unsettled_charge_survives_restart_and_month_boundary() -> anyhow::Re
     );
     let tx = db.transaction()?;
     assert!(matches!(
-        storage::reserve(&tx, &scope, "second", policy, Some(2), next_month)?,
+        storage::reserve(&tx, &scope, "second", policy.clone(), Some(2), next_month)?,
         Reservation::Blocked("charge_pending")
     ));
     tx.commit()?;
@@ -149,11 +149,11 @@ fn supplier_unsettled_charge_survives_restart_and_month_boundary() -> anyhow::Re
     )?);
     let tx = db.transaction()?;
     assert!(matches!(
-        storage::reserve(&tx, &scope, "first", policy, Some(2), next_month)?,
+        storage::reserve(&tx, &scope, "first", policy.clone(), Some(2), next_month)?,
         Reservation::Blocked("duplicate_request")
     ));
     assert!(matches!(
-        storage::reserve(&tx, &scope, "second", policy, Some(2), next_month)?,
+        storage::reserve(&tx, &scope, "second", policy.clone(), Some(2), next_month)?,
         Reservation::Ready(_)
     ));
     Ok(())

@@ -2709,10 +2709,10 @@ function pluginsSettings(providers = false) {
       const checkable = pluginCheckable(p);
       return h("div", { class: "rowi plugin-row" }, avatar(p.name, "avatar", p.homepage),
         h("div", { class: "t" }, h("b", {}, p.name), h("div", { class: "d" }, p.file_path),
-          h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : ""].filter(Boolean).join(" · "))),
+          h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · "))),
         h("div", { class: "row plugin-actions" },
-          providers ? (p.definition?.adapter ? supplierActivation(p) : null) : button("Add integration", () => newPluginIntegration(p), "primary"),
-          button("Edit", () => editPlugin(p.definition, p)),
+          providers ? (p.definition?.adapter || p.definition?.wasmAbiVersion ? supplierActivation(p) : null) : button("Add integration", () => newPluginIntegration(p), "primary"),
+          p.definition?.wasmAbiVersion ? null : button("Edit", () => editPlugin(p.definition, p)),
           checkable ? button("Check for update", async () => {
             const result = await api("POST", path + "/check");
             await refreshPlugins(result.latest_version ? `Version ${displayVersion(result.latest_version)} available` : "Plugin is up to date");
@@ -2983,6 +2983,11 @@ function supplierActivation(plugin) {
   const control = h("details", {}, h("summary", {}, "Organization activation"), body);
   const draw = (provider) => {
     const charge = provider.capabilities.policy.charge;
+    const capability = provider.host_capability;
+    const simulated = !capability || capability.kind === "synthetic_receipt";
+    const destinations = capability?.kind === "https" ? h("ul", {},
+      h("li", {}, `Lookup endpoint ${capability.lookup}`),
+      capability.reconcile ? h("li", {}, `Charge status endpoint ${capability.reconcile}`) : null) : null;
     const limit = charge ? inp(provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
     const approve = checkbox("Allow transient supplier evidence in invoice review", provider.active);
     const status = h("p", { class: "small muted", role: "status" }, provider.active ? "Active for this organization" : "Inactive for this organization");
@@ -3000,11 +3005,23 @@ function supplierActivation(plugin) {
         if (org === currentOrg) draw(updated);
       } catch (error) { status.textContent = error.message; }
     };
-    body.replaceChildren(h("div", {}, status, approve,
-      limit ? field(`Monthly cap (${charge.currency} minor units, simulated)`, limit) : null,
+    const reconcile = h("button", { class: "btn sm", onclick: async () => {
+      if (org !== currentOrg) return;
+      reconcile.disabled = true;
+      try {
+        const outcome = await api("POST", `/api/supplier-providers/${encodeURIComponent(plugin.id)}/reconcile`);
+        if (org !== currentOrg) return;
+        status.textContent = outcome.settled ? "The charge was reconciled." : "A definitive charge outcome is unavailable.";
+        if (outcome.settled) reconcile.remove();
+      } catch (error) { status.textContent = error.message; }
+      finally { reconcile.disabled = false; }
+    } }, "Reconcile pending charge");
+    body.replaceChildren(h("div", {}, status, destinations, approve,
+      limit ? field(`Monthly cap (${charge.currency} minor units${simulated ? ", simulated" : ""})`, limit) : null,
       h("div", { class: "row" },
         h("button", { class: "btn sm", onclick: () => save(true) }, provider.active ? "Save activation" : "Activate"),
-        provider.active ? h("button", { class: "btn sm", onclick: () => save(false) }, "Deactivate") : null)));
+        provider.active ? h("button", { class: "btn sm", onclick: () => save(false) }, "Deactivate") : null,
+        provider.pending_charge ? reconcile : null)));
   };
   control.addEventListener("toggle", async () => {
     if (!control.open || org !== currentOrg) return;
@@ -3153,7 +3170,7 @@ function supplierReview(doc) {
           field("Trading name", tradingName), field("Registered office", office), field("Branch address", branch),
           field("Trade location", tradeLocation)),
         caps.policy.charge ? h("p", { class: "small muted" },
-          `Simulated maximum per lookup ${caps.policy.charge.maximum_minor} ${caps.policy.charge.currency} minor units.`) : null,
+          `Maximum per lookup ${caps.policy.charge.maximum_minor} ${caps.policy.charge.currency} minor units${provider.host_capability?.kind === "https" ? "" : " (simulated)"}.`) : null,
         h("button", { class: "btn sm", onclick: () => lookup() }, "Look up supplier"), result));
     };
     providerSelect.addEventListener("change", drawForm);

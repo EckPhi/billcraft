@@ -387,11 +387,56 @@ compatibility reason for unsupported kinds and schema versions.
 
 ### Supplier lookup packages
 
-A runnable supplier package adds both `adapter` and `contractVersion: 1` to the metadata.
-The adapter identifies a built-in BillCraft implementation. The adapter supplies the supported
-jurisdiction, identifier namespaces, required fields, timeout, quota and billing policy.
-Metadata-only packages can still be installed. Keep endpoints, credentials and organization
-activation settings outside the package.
+Publish runnable supplier packages as JSON using schema version 2. They add
+`contractVersion: 1`, `wasmAbiVersion: 1`, a `capabilities` object, a `hostCapability`
+object, and `wasm: {"sha256": "...", "base64": "..."}`. Use the fixture manifests below
+as examples. Publish a new `version` whenever the package changes. BillCraft displays the
+module digest and capability changes in the update preview and asks each organization to
+approve the installed revision. Legacy schema 1 packages can update through the same source
+and package ID. Their built-in adapters remain available until upgraded.
+
+The ABI uses a self-contained core Wasm module. Export 32-bit `memory`, an
+`alloc(i32 length) -> i32 offset` function, and
+`invoke(i32 operation, i32 offset, i32 length) -> i64`. Buffers contain UTF-8 JSON.
+The returned high 32 bits are the byte offset and the low 32 bits are the byte length.
+Each operation gets a fresh instance.
+
+| Operation | Input | Output |
+| --- | --- | --- |
+| 0, discover | `{}` | The typed `capabilities` object from the manifest |
+| 1, lookup | `{"query": {...}, "retrieved_at": "..."}` | Supplier outcome with typed candidates, field observations, and optional VAT evidence |
+| 2, reconcile | `{}` | `{}` after requesting status from the host |
+
+The Rust schema for discovery, supplier queries and evidence is in
+[`src/supplier/contract.rs`](src/supplier/contract.rs). BillCraft stamps retrieval time
+and enforces transient evidence handling. Guest output does not settle charges. The
+module limit is 1 MiB and the package JSON limit is 2 MiB. The invocation limits are
+16 MiB of linear memory, 10 million fuel, 16 KiB input, 128 KiB output, and a
+provider deadline up to 2 seconds. BillCraft supplies no WASI imports.
+
+A local provider declares `"hostCapability": {"kind":"local"}` and needs no imports.
+The company fixture uses the host's deterministic `synthetic_receipt` capability.
+For HTTPS, declare `{"kind":"https","lookup":"https://provider.example/lookup","reconcile":null}`.
+Import only `billcraft_supplier_v1.exchange(i32 output_offset, i32 capacity) -> i32`.
+Call it at most once per lookup or reconciliation. BillCraft writes the response to the
+guest's buffer and returns its length. Discovery has no host calls. BillCraft can request
+charge status directly when the guest exits before reaching the status capability.
+BillCraft selects the destination and request body and makes a POST to the approved endpoint
+with the selected supplier query. Redirects, proxies, and restricted network addresses
+are denied. Organization activation shows the endpoints before disclosure is authorized.
+
+An authenticated provider also requires a host-operator grant. Configure
+`BILLCRAFT_SUPPLIER_HTTPS_GRANTS` with a JSON array of records with `organization`
+(the BillCraft organization ID), `package` (the manifest ID), exact `lookup` and
+`reconcile` URLs (or `null` for reconcile), and `bearer`. Keep that configuration
+in deployment secrets. BillCraft attaches the credential at dispatch and omits it from
+the guest and package. A paid endpoint needs a credential, a declared maximum and currency,
+and a separate status endpoint on the same origin. BillCraft sends `{"operation_key":"...",
+"query":{...}}` for submission and just `{"operation_key":"..."}` for status. A paid
+endpoint must treat the operation key as idempotent and return
+`{"receipt":{"status":"charged","minor":2},"evidence":{...}}` for a known charge.
+The other receipt statuses are `uncharged` and `pending`. Status responses omit evidence.
+BillCraft records the receipt and blocks new paid lookups when the charge is uncertain.
 
 To try the fictional providers, copy
 [`synthetic-trade.json`](tests/fixtures/plugins/synthetic-trade.json) and
@@ -415,12 +460,18 @@ registration validity separately from any respondent identity evidence. Lookups 
 to invoices, vendor records, assignments, payments or exports. Document-only review is always
 available.
 
-Both adapters run locally in BillCraft without external requests. Use `OUTAGE`, `ERROR` or
+Both Wasm fixtures run locally in BillCraft without external requests. Use `OUTAGE`, `ERROR` or
 `TIMEOUT` as an identifier to exercise provider unavailability, service failure or timeout.
-The company adapter simulates charges and their reconciliation. BillCraft reserves the maximum
+The company package simulates charges and their reconciliation. BillCraft reserves the maximum
 before submission, records operation metadata for quota and spend enforcement, and blocks further
 paid lookups while a charge is unresolved. Use **Reconcile pending charge** before starting
-another lookup. The accounting record excludes query values and provider evidence.
+another lookup. Package updates and removal wait for pending charges in all organizations. An
+organization that disabled lookups can still explicitly reconcile from the activation panel. The
+accounting record excludes query values and provider evidence.
+
+To rebuild the fixtures, install the `wasm32-unknown-unknown` target for Rust 1.93.0
+and run `tests/fixtures/plugins/guests/build.sh` with that Rust toolchain.
+BillCraft and plugin users consume the published manifests directly.
 
 Portable backups include the selected documents and application settings. Supplier activation,
 usage totals, and pending charges live in the instance database and are excluded from those

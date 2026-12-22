@@ -152,7 +152,7 @@ async fn supplier_package_install_and_update_are_independent_of_integrations() -
         unknown_kind.to_string(),
     )?;
     let mut unknown_schema = provider.clone();
-    unknown_schema["schemaVersion"] = json!(2);
+    unknown_schema["schemaVersion"] = json!(3);
     std::fs::write(
         folder.path().join("unknown-schema.json"),
         unknown_schema.to_string(),

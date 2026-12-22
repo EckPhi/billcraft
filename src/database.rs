@@ -155,6 +155,16 @@ pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> R
             .iter()
             .any(|current| current.id == org.id)
     }) {
+        let pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM supplier_operations
+             WHERE org_id=?1 AND currency IS NOT NULL AND state!='settled')",
+            [&org.id],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(
+            !pending,
+            "Reconcile pending supplier charges before deleting this organization"
+        );
         tx.execute(
             "DELETE FROM supplier_activations WHERE org_id = ?1",
             [&org.id],
@@ -412,6 +422,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
          PRAGMA user_version = {SCHEMA_VERSION};"
     ))?;
     tx.execute_batch(crate::supplier::storage::SCHEMA)?;
+    crate::supplier::storage::migrate(&tx)?;
     let has_operation: bool = tx.query_row(
         "SELECT count(*) > 0 FROM pragma_table_info('payment_analysis') WHERE name = 'operation'",
         [],
