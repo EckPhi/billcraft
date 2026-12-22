@@ -1118,23 +1118,21 @@ pub(crate) fn record_field_sources(
             continue;
         };
         match source {
-            None => {
-                next.remove(&path);
-            }
             Some(FieldSource::Manual) => {
                 next.insert(path, FieldSource::Manual);
             }
-            Some(source @ (FieldSource::Ocr { page } | FieldSource::PdfText { page })) => {
+            Some(source @ (FieldSource::Ocr { page } | FieldSource::PdfText { page }))
                 if candidates.contains(&(
                     candidate_key(&path),
                     value.clone(),
                     u64::from(page),
                     matches!(source, FieldSource::Ocr { .. }),
-                )) {
-                    next.insert(path, source);
-                } else {
-                    next.remove(&path);
-                }
+                )) =>
+            {
+                next.insert(path, source);
+            }
+            _ => {
+                next.remove(&path);
             }
         }
     }
