@@ -872,7 +872,7 @@ function docPane(d, extra, review) {
     sourceOrg = org;
     savedSources = data.invoice_field_sources || {};
     if (review) Object.keys(f).forEach(paintSource);
-    const layout = review ? data.mistral_template ?? null : null;
+    const layout = data.mistral_template ?? null;
     const layoutKey = JSON.stringify(layout);
     if (currentLayout !== layoutKey) {
       currentLayout = layoutKey;
@@ -1230,7 +1230,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     receive(data, org) {
       sourceOrg = org;
       savedSources = data.invoice_field_sources || {};
-      layout = review ? data.mistral_template ?? null : null;
+      layout = data.mistral_template ?? null;
       const key = JSON.stringify(layout);
       if (layoutKey !== key) {
         layoutKey = key;
