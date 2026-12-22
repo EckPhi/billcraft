@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 5;
+const SCHEMA_VERSION: u32 = 6;
 
 pub fn open(dir: &Path) -> Result<(Connection, State)> {
     let path = dir.join("billcraft.sqlite3");
@@ -90,7 +90,7 @@ pub fn open(dir: &Path) -> Result<(Connection, State)> {
         return Ok((db, state));
     }
 
-    if version < SCHEMA_VERSION {
+    if version < 5 {
         fill_checksums(&mut db, dir)?;
     }
     migrate(&mut db)?;
@@ -148,6 +148,21 @@ pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> R
     }
     for id in old.keys() {
         tx.execute("DELETE FROM documents WHERE id = ?1", [id])?;
+    }
+    for org in before.organizations.iter().filter(|org| {
+        !after
+            .organizations
+            .iter()
+            .any(|current| current.id == org.id)
+    }) {
+        tx.execute(
+            "DELETE FROM supplier_activations WHERE org_id = ?1",
+            [&org.id],
+        )?;
+        tx.execute(
+            "DELETE FROM supplier_operations WHERE org_id = ?1",
+            [&org.id],
+        )?;
     }
     if !old.is_empty() {
         drop_unused_texts(&tx)?;
@@ -396,6 +411,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
          );
          PRAGMA user_version = {SCHEMA_VERSION};"
     ))?;
+    tx.execute_batch(crate::supplier::storage::SCHEMA)?;
     let has_operation: bool = tx.query_row(
         "SELECT count(*) > 0 FROM pragma_table_info('payment_analysis') WHERE name = 'operation'",
         [],

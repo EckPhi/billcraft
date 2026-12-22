@@ -1,0 +1,10 @@
+{
+  "id": "synthetic-company",
+  "name": "Synthetic company register",
+  "version": "1.0.0",
+  "kind": "supplier-data-provider",
+  "schemaVersion": 1,
+  "contractVersion": 1,
+  "adapter": "synthetic-company",
+  "description": "Demonstrates company and VAT lookup, ambiguous results and simulated costs."
+}

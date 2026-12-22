@@ -8,7 +8,7 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
@@ -22,6 +22,7 @@ mod mcp_tests;
 mod payment;
 #[cfg(test)]
 mod payment_tests;
+mod supplier;
 mod vendors;
 
 const INDEX: &str = include_str!("../web/index.html");
@@ -252,6 +253,16 @@ fn router_with_credentials(
         .route(
             "/api/documents/{id}/payment/pages/{page}",
             get(payment::source),
+        )
+        .route("/api/supplier-providers", get(supplier::providers))
+        .route("/api/supplier-providers/{plugin}", put(supplier::configure))
+        .route(
+            "/api/supplier-providers/{plugin}/reconcile",
+            post(supplier::reconcile),
+        )
+        .route(
+            "/api/documents/{id}/supplier-lookup",
+            post(supplier::lookup).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/api/vendors", get(vendors::list).post(vendors::create))
         .route("/api/vendors/lookup", post(vendors::lookup))

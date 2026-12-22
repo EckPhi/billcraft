@@ -4,7 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const COLLECTOR: &str = "invoice-collector";
-const SUPPLIER_PROVIDER: &str = "supplier-data-provider";
+pub(crate) const SUPPLIER_PROVIDER: &str = "supplier-data-provider";
 
 #[derive(Serialize)]
 pub struct Metadata {
@@ -74,13 +74,38 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
         for field in fields.keys() {
             if !matches!(
                 field.as_str(),
-                "id" | "name" | "version" | "kind" | "schemaVersion" | "description" | "homepage"
+                "id" | "name"
+                    | "version"
+                    | "kind"
+                    | "schemaVersion"
+                    | "description"
+                    | "homepage"
+                    | "adapter"
+                    | "contractVersion"
             ) {
                 bail!("Unsupported field in {kind} package: {field}");
             }
-            if field != "schemaVersion" && !fields[field].is_string() {
+            if !matches!(field.as_str(), "schemaVersion" | "contractVersion")
+                && !fields[field].is_string()
+            {
                 bail!("Plugin {field} must be a string");
             }
+        }
+        match (def.get("adapter"), def.get("contractVersion")) {
+            (None, None) => {}
+            (Some(adapter), Some(contract)) => {
+                if contract.as_u64() != Some(crate::supplier::contract::CONTRACT_VERSION) {
+                    bail!("Unsupported supplier lookup contract version");
+                }
+                if adapter
+                    .as_str()
+                    .and_then(crate::supplier::synthetic::Adapter::from_key)
+                    .is_none()
+                {
+                    bail!("Unsupported supplier adapter");
+                }
+            }
+            _ => bail!("A runnable supplier package requires adapter and contractVersion"),
         }
         let required = |field: &str| {
             def[field]

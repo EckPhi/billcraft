@@ -2555,7 +2555,7 @@ function pluginsSettings(providers = false) {
         h("div", { class: "t" }, h("b", {}, p.name), h("div", { class: "d" }, p.file_path),
           h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : ""].filter(Boolean).join(" · "))),
         h("div", { class: "row plugin-actions" },
-          providers ? null : button("Add integration", () => newPluginIntegration(p), "primary"),
+          providers ? (p.definition?.adapter ? supplierActivation(p) : null) : button("Add integration", () => newPluginIntegration(p), "primary"),
           button("Edit", () => editPlugin(p.definition, p)),
           checkable ? button("Check for update", async () => {
             const result = await api("POST", path + "/check");
@@ -2816,7 +2816,184 @@ function inboxVendorPicker(doc, assign, detected) {
   suggest();
   return { suggest, element: field("Vendor", h("div", {},
     doc.metadata?.vendor_match_ambiguous ? h("p", { class: "notice small" }, "Multiple vendors match this invoice. Choose the correct vendor below.") : null,
-    dropdown, suggestion)) };
+    dropdown, suggestion, supplierReview(doc))) };
+}
+
+function supplierActivation(plugin) {
+  const org = currentOrg;
+  const body = h("div", { class: "small" });
+  const control = h("details", {}, h("summary", {}, "Organization activation"), body);
+  const draw = (provider) => {
+    const charge = provider.capabilities.policy.charge;
+    const limit = charge ? inp(provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
+    const approve = checkbox("Allow transient supplier evidence in invoice review", provider.active);
+    const status = h("p", { class: "small muted", role: "status" }, provider.active ? "Active for this organization" : "Inactive for this organization");
+    const save = async (enabled) => {
+      if (org !== currentOrg) return;
+      if (enabled && limit && !Number.isSafeInteger(Number(limit.value))) {
+        status.textContent = "Enter a whole number of minor units.";
+        return;
+      }
+      try {
+        const updated = await api("PUT", `/api/supplier-providers/${encodeURIComponent(plugin.id)}`, {
+          enabled, allow_transient_evidence: approve.input.checked,
+          monthly_limit: enabled && limit ? Number(limit.value) : null,
+        });
+        if (org === currentOrg) draw(updated);
+      } catch (error) { status.textContent = error.message; }
+    };
+    body.replaceChildren(h("div", {}, status, approve,
+      limit ? field(`Monthly cap (${charge.currency} minor units, simulated)`, limit) : null,
+      h("div", { class: "row" },
+        h("button", { class: "btn sm", onclick: () => save(true) }, provider.active ? "Save activation" : "Activate"),
+        provider.active ? h("button", { class: "btn sm", onclick: () => save(false) }, "Deactivate") : null)));
+  };
+  control.addEventListener("toggle", async () => {
+    if (!control.open || org !== currentOrg) return;
+    body.textContent = "Loading provider settings…";
+    try {
+      const providers = await api("GET", "/api/supplier-providers");
+      if (org !== currentOrg || !control.open) return;
+      const provider = providers.find((p) => p.id === plugin.id);
+      if (provider) draw(provider);
+      else body.textContent = "Lookup adapter unavailable.";
+    } catch (error) { body.textContent = error.message; }
+  });
+  return control;
+}
+
+const SUPPLIER_STATUS = {
+  no_result: "No record returned. Continue with the invoice evidence.",
+  ambiguous: "Multiple records returned. Compare each candidate.",
+  unavailable: "The provider is unavailable. Continue with the invoice evidence.",
+  service_error: "The provider could not complete the lookup. Continue with the invoice evidence.",
+  provider_inactive: "Activate this provider for the organization in Provider Plugins.",
+  provider_unavailable: "The installed provider is unavailable.",
+  credential_scope_required: "This organization needs a scoped provider credential.",
+  identifier_or_holder_required: "Enter the identifier and the required registered holder name.",
+  supported_identifier_or_targeted_name_required: "Enter a supported identifier or a legal name and locality.",
+  quota_reached: "The provider request limit was reached. Try again later.",
+  provider_cooldown: "The provider requested a pause before another lookup.",
+  spend_limit: "This lookup exceeds the organization's monthly cap.",
+  duplicate_request: "This request was already submitted.",
+  identifier_lookup_required: "Check the identifier before starting a name search.",
+  charge_pending: "The previous lookup may have incurred a charge. Reconcile it before trying again.",
+  activation_changed: "The provider settings changed during the lookup.",
+  invoice_changed: "The invoice date changed during the lookup.",
+};
+
+function supplierReview(doc) {
+  const org = currentOrg;
+  const content = h("div", {});
+  const panel = h("details", { class: "vendor-lookup" }, h("summary", {}, "Supplier evidence"), content);
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || content.dataset.loaded || org !== currentOrg) return;
+    content.textContent = "Loading supplier providers…";
+    try {
+      const providers = await api("GET", "/api/supplier-providers");
+      if (!panel.open || org !== currentOrg) return;
+      content.dataset.loaded = "true";
+      draw(providers.filter((provider) => provider.active));
+    } catch (error) { content.textContent = error.message; }
+  });
+  function draw(providers) {
+    if (!providers.length) {
+      content.replaceChildren(h("p", { class: "small muted" }, "Activate a supplier provider in Provider Plugins to run a lookup."));
+      return;
+    }
+    const providerSelect = h("select", { "aria-label": "Supplier provider" }, providers.map((p) => h("option", { value: p.id }, p.name)));
+    const form = h("div", {});
+    content.replaceChildren(field("Provider", providerSelect), form);
+    const drawForm = () => {
+      const provider = providers.find((p) => p.id === providerSelect.value);
+      const caps = provider.capabilities;
+      const namespace = h("select", { "aria-label": "Identifier type" }, caps.identifiers.map((item) =>
+        h("option", { value: item.namespace }, item.namespace.replaceAll("-", " "))));
+      const identifier = inp("", { maxlength: 300, "aria-label": "Seller identifier" });
+      const legalName = inp("", { maxlength: 300, "aria-label": "Legal name or holder" });
+      const locality = inp("", { maxlength: 300, "aria-label": "Locality" });
+      const tradingName = inp("", { maxlength: 300, "aria-label": "Trading name" });
+      const office = inp("", { maxlength: 300, "aria-label": "Registered office" });
+      const branch = inp("", { maxlength: 300, "aria-label": "Branch address" });
+      const tradeLocation = inp("", { maxlength: 300, "aria-label": "Trade location" });
+      const result = h("div", { class: "small", "aria-live": "polite" });
+      let busy = false;
+      const clear = () => result.replaceChildren();
+      const lookup = async (fallbackAfter = null) => {
+        if (busy || org !== currentOrg) return;
+        busy = true;
+        const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+          (byte) => byte.toString(16).padStart(2, "0")).join("");
+        const seller = {
+          jurisdiction: caps.jurisdiction, legal_name: legalName.value, locality: locality.value,
+          trading_name: tradingName.value, registered_office: office.value, branch: branch.value,
+          trade_location: tradeLocation.value, identifier: identifier.value.trim() ? { namespace: namespace.value, value: identifier.value } : null,
+        };
+        result.textContent = "Looking up supplier…";
+        try {
+          const reply = await api("POST", `/api/documents/${encodeURIComponent(doc.id)}/supplier-lookup`, {
+            provider_id: provider.id, request_id: requestId, fallback_after: fallbackAfter, seller,
+          });
+          if (org !== currentOrg || !result.isConnected || result.textContent !== "Looking up supplier…") return;
+          const status = SUPPLIER_STATUS[reply.reason || reply.status];
+          result.replaceChildren(h("div", {}, status ? h("p", {}, status) : null,
+            reply.retry_after_seconds ? h("p", {}, `Try again in ${reply.retry_after_seconds} seconds.`) : null,
+            reply.vat ? h("div", {},
+              h("p", {}, `VAT check · ${reply.vat.validity} · ${reply.vat.registration.source} · ${fmtTime(reply.vat.checked_at)}`),
+              h("ul", {}, reply.vat.respondent_observations.map(supplierObservation))) : null,
+            ...(reply.candidates || []).map(supplierCandidate)));
+          if (reply.status === "no_result" && !fallbackAfter && seller.identifier
+            && caps.name_and_locality && caps.identifiers.some((type) => type.namespace === seller.identifier.namespace)) {
+            result.append(h("button", { class: "btn sm", onclick: () => lookup(requestId) }, "Search by legal name and locality"));
+          }
+          if (reply.reason === "charge_pending") {
+            const message = h("p", {});
+            const reconcile = h("button", { class: "btn sm", onclick: async () => {
+              if (org !== currentOrg) return;
+              reconcile.disabled = true;
+              try {
+                const outcome = await api("POST", `/api/supplier-providers/${encodeURIComponent(provider.id)}/reconcile`);
+                message.textContent = outcome.settled ? "The charge was reconciled. You can start a new lookup." : "A definitive charge outcome is unavailable. Continue with invoice evidence.";
+                if (outcome.settled) reconcile.remove();
+              } catch (error) { message.textContent = error.message; }
+              finally { reconcile.disabled = false; }
+            } }, "Reconcile pending charge");
+            result.append(reconcile, message);
+          }
+        } catch (error) { result.textContent = error.message; }
+        finally { busy = false; }
+      };
+      for (const input of [namespace, identifier, legalName, locality, tradingName, office, branch, tradeLocation]) {
+        input.addEventListener("input", clear);
+      }
+      form.replaceChildren(h("div", {},
+        h("p", { class: "small muted" }, `Confirm the printed seller details before lookup. Jurisdiction ${caps.jurisdiction}.`),
+        h("div", { class: "grid2" }, field("Identifier type", namespace), field("Seller identifier", identifier),
+          field("Legal name or holder", legalName), caps.name_and_locality ? field("Locality", locality) : null),
+        h("details", {}, h("summary", {}, "Additional invoice fields to compare"),
+          field("Trading name", tradingName), field("Registered office", office), field("Branch address", branch),
+          field("Trade location", tradeLocation)),
+        caps.policy.charge ? h("p", { class: "small muted" },
+          `Simulated maximum per lookup ${caps.policy.charge.maximum_minor} ${caps.policy.charge.currency} minor units.`) : null,
+        h("button", { class: "btn sm", onclick: () => lookup() }, "Look up supplier"), result));
+    };
+    providerSelect.addEventListener("change", drawForm);
+    drawForm();
+  }
+  return panel;
+}
+
+function supplierCandidate(candidate) {
+  const record = candidate.record;
+  return h("div", { class: "vendor-lookup-result" },
+    h("p", {}, `${record.source} · ${record.kind.replaceAll("_", " ")} · ${record.namespace} ${record.id}`),
+    h("ul", {}, candidate.fields.map(supplierObservation)));
+}
+
+function supplierObservation(field) {
+  return h("li", {}, `${field.field.replaceAll("_", " ")} · ${field.value} · ${field.assessment}`,
+    h("div", { class: "muted" },
+      `Retrieved ${fmtTime(field.retrieved_at)}${field.effective_from ? ` · Effective from ${field.effective_from}` : ""}${field.effective_to ? ` through ${field.effective_to}` : ""}`));
 }
 
 function vendorForm({ vendor, detected, sender, assign } = {}) {
