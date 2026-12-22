@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 
+pub(super) const MAX_DEFINITION: usize = 2 * 1024 * 1024;
+
 pub const OFFICIAL: &str = "official";
 
 mod http_source;
@@ -166,6 +168,7 @@ fn entry(
         description: def["description"].as_str().unwrap_or("").into(),
         homepage: def["homepage"].as_str().unwrap_or("").into(),
         version: metadata.version,
+        installed_revision: package::is_wasm_supplier(&def).then(new_id),
         definition: def,
         latest_version: None,
         file_path: location,
@@ -267,45 +270,79 @@ fn regular_git_paths(output: &[u8]) -> impl Iterator<Item = &str> {
 }
 
 async fn git(args: &[&str]) -> Result<Vec<u8>> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
     let operation = if args.first() == Some(&"clone") {
         "clone"
     } else {
         args.get(2).copied().unwrap_or("command")
     };
-    let output = tokio::time::timeout(
-        Duration::from_secs(45),
-        Command::new("git")
-            .env_clear()
-            .envs(std::env::vars_os().filter(|(key, _)| {
-                matches!(
-                    key.to_str(),
-                    Some("PATH" | "SYSTEMROOT" | "TMPDIR" | "TEMP" | "TMP")
-                )
-            }))
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
+    let mut child = Command::new("git")
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(key, _)| {
+            matches!(
+                key.to_str(),
+                Some("PATH" | "SYSTEMROOT" | "TMPDIR" | "TEMP" | "TMP")
             )
-            .env("GIT_ALLOW_PROTOCOL", "https")
-            .kill_on_drop(true)
-            .args(args)
-            .output(),
-    )
+        }))
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_ALLOW_PROTOCOL", "https")
+        .kill_on_drop(true)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| {
+            format!("Could not run Git {operation}; install git on the BillCraft server")
+        })?;
+    let limit = if operation == "show" {
+        MAX_DEFINITION
+    } else {
+        8 * MAX_DEFINITION
+    };
+    let mut stdout = child.stdout.take().unwrap().take(limit as u64 + 1);
+    let mut stderr = child.stderr.take().unwrap().take(64 * 1024 + 1);
+    let mut bytes = Vec::new();
+    let mut errors = Vec::new();
+    let status = tokio::time::timeout(Duration::from_secs(45), async {
+        tokio::try_join!(
+            async {
+                stdout.read_to_end(&mut bytes).await?;
+                anyhow::ensure!(
+                    bytes.len() <= limit,
+                    "Git {operation} output exceeds size limit"
+                );
+                Ok::<_, anyhow::Error>(())
+            },
+            async {
+                stderr.read_to_end(&mut errors).await?;
+                anyhow::ensure!(
+                    errors.len() <= 64 * 1024,
+                    "Git {operation} error output exceeds size limit"
+                );
+                Ok::<_, anyhow::Error>(())
+            },
+            async { Ok::<_, anyhow::Error>(child.wait().await?) },
+        )
+        .map(|(_, _, status)| status)
+    })
     .await
-    .with_context(|| format!("Git {operation} timed out after 45 seconds"))?
-    .with_context(|| {
-        format!("Could not run Git {operation}; install git on the BillCraft server")
-    })?;
-    if !output.status.success() {
+    .with_context(|| format!("Git {operation} timed out after 45 seconds"))??;
+
+    if !status.success() {
         bail!(
             "Git {operation} failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            status,
+            String::from_utf8_lossy(&errors).trim()
         );
     }
-    Ok(output.stdout)
+    Ok(bytes)
 }
 
 async fn clone_source(source: &PluginSource) -> Result<tempfile::TempDir> {
@@ -462,7 +499,7 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
                     source_bytes(source, &file, git_dir).await
                 };
                 let (kind, incompatibility) = match bytes {
-                    Ok(bytes) => compatibility(&bytes, &file),
+                    Ok(bytes) => catalog_compatibility(bytes, &file).await,
                     Err(error) => {
                         eprintln!(
                             "{}",
@@ -488,6 +525,32 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
         .await;
     items.sort_by_cached_key(|item| item.file.to_lowercase());
     Ok(items)
+}
+
+async fn validate_wasm(definition: Value) -> Result<Value> {
+    if !package::is_wasm_supplier(&definition) {
+        return Ok(definition);
+    }
+    let permit = crate::supplier::wasm::VALIDATIONS.acquire().await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let package = crate::supplier::wasm::Package::from_definition(&definition)?;
+        package.validate(&definition)?;
+        Ok(definition)
+    })
+    .await?
+}
+
+async fn catalog_compatibility(bytes: Vec<u8>, file: &str) -> (Option<String>, Option<String>) {
+    let (kind, error) = compatibility(&bytes, file);
+    if error.is_some() || kind.as_deref() != Some(package::SUPPLIER_PROVIDER) {
+        return (kind, error);
+    }
+    let result = match serde_json::from_slice(&bytes) {
+        Ok(definition) => validate_wasm(definition).await.map(|_| ()),
+        Err(error) => Err(error.into()),
+    };
+    (kind, result.err().map(|error| error.to_string()))
 }
 
 fn compatibility(bytes: &[u8], file: &str) -> (Option<String>, Option<String>) {
@@ -522,7 +585,8 @@ async fn read_source(source: &PluginSource, file: &str) -> Result<Value> {
         }
     }
     let bytes = source_bytes(source, file, git_dir).await?;
-    serde_json::from_slice(&bytes).context("Invalid plugin JSON")
+    let definition = serde_json::from_slice(&bytes).context("Invalid plugin JSON")?;
+    validate_wasm(definition).await
 }
 
 async fn source_bytes(source: &PluginSource, file: &str, git_dir: Option<&str>) -> Result<Vec<u8>> {
@@ -542,7 +606,25 @@ async fn source_bytes(source: &PluginSource, file: &str, git_dir: Option<&str>) 
     if !tokio::fs::symlink_metadata(&path).await?.is_file() {
         bail!("Choose a regular plugin file");
     }
-    Ok(tokio::fs::read(path).await?)
+    use tokio::io::AsyncReadExt;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path).await?;
+    anyhow::ensure!(
+        file.metadata().await?.is_file(),
+        "Choose a regular plugin file"
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_DEFINITION as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    anyhow::ensure!(
+        bytes.len() <= MAX_DEFINITION,
+        "Plugin definition exceeds size limit"
+    );
+    Ok(bytes)
 }
 
 fn normalized_url(url: &str) -> Result<reqwest::Url> {
@@ -567,14 +649,41 @@ async fn read_url(url: &str) -> Result<Value> {
         .https_only(true)
         .timeout(Duration::from_secs(20))
         .build()?;
-    Ok(client
+    let response = client
         .get(normalized_url(url)?)
         .header("User-Agent", "billcraft")
         .send()
         .await?
-        .error_for_status()?
-        .json()
-        .await?)
+        .error_for_status()?;
+    let bytes = response_bytes(response).await?;
+    let definition = serde_json::from_slice(&bytes).context("Invalid plugin JSON")?;
+    validate_wasm(definition).await
+}
+
+pub(super) async fn response_bytes(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(
+            chunk.len() <= MAX_DEFINITION - bytes.len(),
+            "Plugin source response exceeds size limit"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn check_supplier_duplicate(plugins: &[PluginEntry], definition: &Value) -> Result<()> {
+    if definition["kind"] == package::SUPPLIER_PROVIDER
+        && plugins.iter().any(|entry| {
+            entry.definition["kind"] == package::SUPPLIER_PROVIDER
+                && entry.definition["id"] == definition["id"]
+                && (package::is_wasm_supplier(definition)
+                    || package::is_wasm_supplier(&entry.definition))
+        })
+    {
+        bail!("This supplier package ID is already installed");
+    }
+    Ok(())
 }
 
 fn insert(plugins: &mut Vec<PluginEntry>, mut plugin: PluginEntry) -> PluginEntry {
@@ -596,7 +705,7 @@ pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<Plugi
         display_location(&source, file),
         String::new(),
     )?;
-    store.update(|state| {
+    store.try_update(|state| {
         if get_source(&state.settings, source_id)? != source {
             bail!("Plugin source changed; refresh the catalog");
         }
@@ -607,6 +716,7 @@ pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<Plugi
         {
             bail!("This plugin is already installed. Check it for updates from the installed list");
         }
+        check_supplier_duplicate(&state.plugins, &plugin.definition)?;
         Ok(insert(&mut state.plugins, plugin))
     })
 }
@@ -615,7 +725,7 @@ pub async fn import(store: &Store, url: &str) -> Result<PluginEntry> {
     let url = normalized_url(url)?.to_string();
     let def = read_url(&url).await?;
     let mut plugin = entry(None, def, "local", "", url.clone(), url.clone())?;
-    store.update(|state| {
+    store.try_update(|state| {
         migrate_url(&mut plugin, &state.settings);
         if is_v2_file(&plugin.source_file) {
             package::validate(&plugin.definition, true)?;
@@ -628,6 +738,7 @@ pub async fn import(store: &Store, url: &str) -> Result<PluginEntry> {
         }) {
             bail!("This plugin is already installed. Check it for updates from the installed list");
         }
+        check_supplier_duplicate(&state.plugins, &plugin.definition)?;
         Ok(insert(&mut state.plugins, plugin))
     })
 }
@@ -637,9 +748,15 @@ pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<Plugin
         Value::String(s) => serde_json::from_str(&s).context("Invalid plugin JSON")?,
         v => v,
     };
-    store.update(|state| {
+    if package::is_wasm_supplier(&def) {
+        bail!("Install Wasm supplier packages through a plugin source");
+    }
+    store.try_update(|state| {
         if let Some(id) = id {
             let previous = find_mut(&mut state.plugins, id)?;
+            if package::is_wasm_supplier(&previous.definition) {
+                bail!("Update Wasm supplier packages through their source");
+            }
             package::ensure_same_package(&previous.definition, &def)?;
             let original = previous
                 .original_definition
@@ -691,8 +808,11 @@ fn replace(p: &PluginEntry, def: Value) -> Result<PluginEntry> {
 }
 
 pub fn reset(store: &Store, id: &str, token: Option<&str>) -> Result<PluginEntry> {
-    store.update(|state| {
+    store.try_update(|state| {
         let current = find_mut(&mut state.plugins, id)?;
+        if package::is_wasm_supplier(&current.definition) {
+            bail!("Wasm supplier packages do not support local reset");
+        }
         let original = current
             .original_definition
             .clone()
@@ -707,8 +827,9 @@ pub fn reset(store: &Store, id: &str, token: Option<&str>) -> Result<PluginEntry
 }
 
 pub fn delete(store: &Store, id: &str) -> Result<()> {
-    store.update(|state| {
-        find_mut(&mut state.plugins, id)?;
+    store.try_update(|state| {
+        let current = find_mut(&mut state.plugins, id)?;
+        crate::supplier::service::ensure_replaceable(store, current)?;
         if state.integrations.iter().any(|i| i.plugin_id == id) {
             bail!("Remove the integrations that use this plugin first");
         }
@@ -727,6 +848,7 @@ pub struct Preview {
 fn preview_token(installed: &PluginEntry, target: &Value) -> String {
     let content = (
         &installed.id,
+        &installed.installed_revision,
         installed.updated_at,
         &installed.definition,
         target,
@@ -792,7 +914,12 @@ pub async fn preview(store: &Store, id: &str, update: bool) -> Result<Preview> {
         bail!("The plugin is up to date");
     }
     let mut diff = String::new();
-    append_diff("", Some(&installed.definition), Some(&def), &mut diff);
+    append_diff(
+        "",
+        Some(&package::public_definition(installed.definition.clone())),
+        Some(&package::public_definition(def.clone())),
+        &mut diff,
+    );
     Ok(Preview {
         token: preview_token(&installed, &def),
         version,
@@ -810,6 +937,15 @@ async fn upstream(installed: &PluginEntry, source: Option<&PluginSource>) -> Res
     };
     package::validate(&def, is_v2_file(&installed.source_file))?;
     package::ensure_same_package(&installed.definition, &def)?;
+    if package::is_wasm_supplier(&installed.definition) && !package::is_wasm_supplier(&def) {
+        bail!("A Wasm supplier package cannot update to a legacy adapter");
+    }
+    if package::is_wasm_supplier(&def)
+        && version(&def) == installed.version
+        && def != installed.definition
+    {
+        bail!("Published supplier package content changed without a version bump");
+    }
     Ok(def)
 }
 
@@ -838,14 +974,27 @@ pub async fn check(
     let (installed, source) = update_context(store, id)?;
     let def = upstream(&installed, source.as_ref()).await?;
     let latest = version(&def);
-    store.update(|state| {
+    store.try_update(|state| {
         if let Some(source) = &source {
             if get_source(&state.settings, &source.id)? != *source {
                 bail!("Plugin source changed; check again");
             }
         }
+        if apply_version.is_some()
+            && package::is_wasm_supplier(&def)
+            && state.plugins.iter().any(|entry| {
+                entry.id != id
+                    && entry.definition["kind"] == package::SUPPLIER_PROVIDER
+                    && entry.definition["id"] == def["id"]
+            })
+        {
+            bail!("Remove the duplicate supplier package before updating");
+        }
         let current = find_mut(&mut state.plugins, id)?;
-        if current.updated_at != installed.updated_at || current.version != installed.version {
+        if current.updated_at != installed.updated_at
+            || current.version != installed.version
+            || current.installed_revision != installed.installed_revision
+        {
             bail!("The installed plugin changed; check again");
         }
         let available = (current.version != latest).then_some(latest);
@@ -853,7 +1002,11 @@ pub async fn check(
             if available.as_deref() != Some(expected) {
                 bail!("The available version changed; check again");
             }
+            if package::is_wasm_supplier(&def) && token.is_none() {
+                bail!("Preview and confirm the supplier package update");
+            }
             verify_preview(current, &def, token)?;
+            crate::supplier::service::ensure_replaceable(store, current)?;
             *current = replace(current, def)?;
         } else {
             current.latest_version = available;

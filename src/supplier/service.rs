@@ -1,4 +1,4 @@
-use super::{contract::*, review, storage, synthetic::Adapter};
+use super::{contract::*, host, review, storage, synthetic::Adapter, wasm};
 use crate::{
     model::{new_id, PluginEntry, State},
     plugin_store::package,
@@ -9,7 +9,10 @@ use chrono::{NaiveDate, Utc};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(Serialize)]
 pub struct Provider {
@@ -17,6 +20,8 @@ pub struct Provider {
     name: String,
     package_revision: String,
     capabilities: Capabilities,
+    host_capability: Option<wasm::Capability>,
+    pending_charge: bool,
     active: bool,
     monthly_limit: Option<i64>,
 }
@@ -43,7 +48,7 @@ pub struct LookupInput {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum LookupReply {
-    Review(review::Review),
+    Review(Box<review::Review>),
     Blocked {
         status: LookupStatus,
         reason: &'static str,
@@ -61,46 +66,125 @@ impl LookupReply {
     }
 }
 
-impl Provider {
-    fn from_package(
-        entry: &PluginEntry,
-        adapter: Adapter,
-        activation: Option<storage::Activation>,
-    ) -> Self {
-        let package_revision = fingerprint(entry, adapter);
-        let active = activation
-            .as_ref()
-            .is_some_and(|a| a.fingerprint == package_revision && credential(adapter, a).is_ok());
-        Self {
-            id: entry.id.clone(),
-            name: entry.name.clone(),
-            package_revision,
-            capabilities: adapter.capabilities(),
-            active,
-            monthly_limit: activation.and_then(|a| a.monthly_limit),
+enum Runtime {
+    Legacy(Adapter),
+    Wasm(wasm::Package),
+}
+
+impl Runtime {
+    fn capabilities(&self) -> Capabilities {
+        match self {
+            Self::Legacy(adapter) => adapter.capabilities(),
+            Self::Wasm(package) => package.capabilities.clone(),
         }
+    }
+
+    fn scope<'a>(&self, entry: &'a PluginEntry) -> &'a str {
+        match self {
+            Self::Legacy(adapter) => adapter.key(),
+            Self::Wasm(_) => entry.definition["id"]
+                .as_str()
+                .expect("installed supplier package ID"),
+        }
+    }
+
+    fn credential_scope(
+        &self,
+        entry: &PluginEntry,
+        org: &str,
+    ) -> Result<Option<String>, AccessError> {
+        if !self.capabilities().policy.requires_credential {
+            return Ok(None);
+        }
+        let scope = self.scope(entry);
+        if let Self::Wasm(package) = self {
+            host::credential(org, scope, &package.access, true)
+                .map_err(|_| AccessError::Ineligible("credential_scope_required"))?;
+        }
+        Ok(Some(scope.to_owned()))
     }
 }
 
-fn adapter(entry: &PluginEntry) -> Option<Adapter> {
+impl Provider {
+    fn from_package(
+        entry: &PluginEntry,
+        runtime: &Runtime,
+        org: &str,
+        db: &Connection,
+        activation: Option<storage::Activation>,
+    ) -> Result<Self, AccessError> {
+        let package_revision = fingerprint(entry, runtime);
+        let active = activation.as_ref().is_some_and(|a| {
+            a.fingerprint == package_revision
+                && runtime
+                    .credential_scope(entry, org)
+                    .is_ok_and(|scope| scope == a.credential_scope)
+        });
+        let pending_charge = storage::uncertain_operation(
+            db,
+            &storage::Scope {
+                org,
+                adapter: runtime.scope(entry),
+            },
+        )?
+        .is_some();
+        Ok(Self {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            package_revision,
+            capabilities: runtime.capabilities(),
+            host_capability: match runtime {
+                Runtime::Legacy(_) => None,
+                Runtime::Wasm(package) => Some(package.access.clone()),
+            },
+            pending_charge,
+            active,
+            monthly_limit: activation.and_then(|a| a.monthly_limit),
+        })
+    }
+}
+
+fn runtime(entry: &PluginEntry) -> Option<Runtime> {
     let def = &entry.definition;
     if def["kind"].as_str() != Some(package::SUPPLIER_PROVIDER)
-        || def["contractVersion"].as_u64() != Some(CONTRACT_VERSION)
         || package::validate(def, true).is_err()
     {
         return None;
     }
-    Adapter::from_key(def["adapter"].as_str()?)
+    if package::is_wasm_supplier(def) {
+        return wasm::Package::from_definition(def).ok().map(Runtime::Wasm);
+    }
+    Adapter::from_key(def["adapter"].as_str()?).map(Runtime::Legacy)
 }
 
-fn fingerprint(entry: &PluginEntry, adapter: Adapter) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&(entry.updated_at, &entry.definition, adapter.revision(),))
-                .expect("package is JSON")
-        )
-    )
+fn fingerprint(entry: &PluginEntry, runtime: &Runtime) -> String {
+    let encoded = match runtime {
+        Runtime::Legacy(adapter) => {
+            serde_json::to_vec(&(entry.updated_at, &entry.definition, adapter.revision()))
+        }
+        Runtime::Wasm(_) => serde_json::to_vec(&(
+            entry.updated_at,
+            &entry.id,
+            &entry.installed_revision,
+            package::public_definition(entry.definition.clone()),
+        )),
+    }
+    .expect("package is JSON");
+    format!("{:x}", Sha256::digest(encoded))
+}
+
+pub fn revision(entry: &PluginEntry) -> Option<String> {
+    runtime(entry).map(|runtime| fingerprint(entry, &runtime))
+}
+
+pub fn ensure_replaceable(store: &Store, entry: &PluginEntry) -> anyhow::Result<()> {
+    if let Some(runtime) = runtime(entry) {
+        anyhow::ensure!(
+            !storage::has_pending_charge(&store.db.lock().unwrap(), runtime.scope(entry))?,
+            "Reconcile pending supplier charges in each organization before changing the package"
+        );
+    }
+    Ok(())
 }
 
 fn organization_exists(state: &State, org: &str) -> bool {
@@ -129,10 +213,10 @@ pub fn providers(store: &Store, org: &str) -> Result<Vec<Provider>, AccessError>
         state
             .plugins
             .iter()
-            .filter_map(|entry| adapter(entry).map(|adapter| (entry, adapter)))
-            .map(|(entry, adapter)| {
+            .filter_map(|entry| runtime(entry).map(|runtime| (entry, runtime)))
+            .map(|(entry, runtime)| {
                 let active = storage::activation(&db, org, &entry.id)?;
-                Ok(Provider::from_package(entry, adapter, active))
+                Provider::from_package(entry, &runtime, org, &db, active)
             })
             .collect()
     })
@@ -145,10 +229,10 @@ pub fn configure(
     input: ActivationInput,
 ) -> Result<Provider, AccessError> {
     store.read(|state| {
-        let (entry, adapter) = installed(state, org, plugin)?;
-        let policy = adapter.capabilities().policy;
+        let (entry, runtime) = installed(state, org, plugin)?;
+        let policy = runtime.capabilities().policy;
         let activation = if input.enabled {
-            let package_revision = fingerprint(entry, adapter);
+            let package_revision = fingerprint(entry, &runtime);
             if input.package_revision.as_deref() != Some(package_revision.as_str()) {
                 return Err(AccessError::PackageChanged);
             }
@@ -177,8 +261,7 @@ pub fn configure(
             Some(storage::Activation {
                 fingerprint: package_revision,
                 revision: new_id(),
-                // A synthetic grant is issued by the host for this organization and adapter.
-                credential_scope: policy.requires_credential.then(|| adapter.key().to_owned()),
+                credential_scope: runtime.credential_scope(entry, org)?,
                 monthly_limit: input.monthly_limit,
             })
         } else {
@@ -186,7 +269,7 @@ pub fn configure(
         };
         let db = store.db.lock().unwrap();
         storage::set_activation(&db, org, plugin, activation.as_ref())?;
-        Ok(Provider::from_package(entry, adapter, activation))
+        Provider::from_package(entry, &runtime, org, &db, activation)
     })
 }
 
@@ -194,7 +277,7 @@ fn installed<'a>(
     state: &'a State,
     org: &str,
     plugin: &str,
-) -> Result<(&'a PluginEntry, Adapter), AccessError> {
+) -> Result<(&'a PluginEntry, Runtime), AccessError> {
     if !organization_exists(state, org) {
         return Err(AccessError::Missing);
     }
@@ -202,34 +285,23 @@ fn installed<'a>(
         .plugins
         .iter()
         .find(|entry| entry.id == plugin)
-        .and_then(|entry| adapter(entry).map(|adapter| (entry, adapter)))
+        .and_then(|entry| runtime(entry).map(|runtime| (entry, runtime)))
         .ok_or(AccessError::Ineligible("provider_unavailable"))
-}
-
-fn credential(
-    adapter: Adapter,
-    activation: &storage::Activation,
-) -> Result<Option<&'static str>, AccessError> {
-    if !adapter.capabilities().policy.requires_credential {
-        return Ok(None);
-    }
-    if activation.credential_scope.as_deref() == Some(adapter.key()) {
-        return Ok(Some(adapter.key()));
-    }
-    Err(AccessError::Ineligible("credential_scope_required"))
 }
 
 fn approved(
     db: &Connection,
     org: &str,
     entry: &PluginEntry,
-    adapter: Adapter,
-) -> Result<(storage::Activation, Option<&'static str>), AccessError> {
+    runtime: &Runtime,
+) -> Result<storage::Activation, AccessError> {
     let activation = storage::activation(db, org, &entry.id)?
-        .filter(|a| a.fingerprint == fingerprint(entry, adapter))
+        .filter(|a| a.fingerprint == fingerprint(entry, runtime))
         .ok_or(AccessError::Ineligible("provider_inactive"))?;
-    let credential = credential(adapter, &activation)?;
-    Ok((activation, credential))
+    if runtime.credential_scope(entry, org)? != activation.credential_scope {
+        return Err(AccessError::Ineligible("credential_scope_required"));
+    }
+    Ok(activation)
 }
 
 fn invoice_date(state: &State, org: &str, doc: &str) -> Result<Option<NaiveDate>, AccessError> {
@@ -241,25 +313,25 @@ fn invoice_date(state: &State, org: &str, doc: &str) -> Result<Option<NaiveDate>
     Ok(NaiveDate::parse_from_str(&invoice.date, "%Y-%m-%d").ok())
 }
 
-struct Ready<'a> {
+struct Ready {
     date: Option<NaiveDate>,
-    adapter: Adapter,
-    query: SupplierQuery<'a>,
-    revision: String,
-    credential: Option<&'static str>,
+    entry: PluginEntry,
+    runtime: Runtime,
+    query: SupplierQuery,
+    activation: storage::Activation,
     operation: String,
 }
 
 pub async fn lookup(
-    store: &Store,
+    store: &Arc<Store>,
     org: &str,
     doc: &str,
     input: LookupInput,
 ) -> Result<LookupReply, AccessError> {
     let ready = store.read(|state| {
         let date = invoice_date(state, org, doc)?;
-        let (entry, adapter) = installed(state, org, &input.provider_id)?;
-        let caps = adapter.capabilities();
+        let (entry, runtime) = installed(state, org, &input.provider_id)?;
+        let caps = runtime.capabilities();
         let mut db = store.db.lock().unwrap();
         let tx = db.transaction()?;
         let request_id = uuid::Uuid::parse_str(&input.request_id)
@@ -267,12 +339,12 @@ pub async fn lookup(
             .to_string();
         let scope = storage::Scope {
             org,
-            adapter: adapter.key(),
+            adapter: runtime.scope(entry),
         };
         if let Some(reason) = storage::existing_request(&tx, &scope, &request_id)? {
             return Err(AccessError::Ineligible(reason));
         }
-        let (activation, credential) = approved(&tx, org, entry, adapter)?;
+        let activation = approved(&tx, org, entry, &runtime)?;
         let exact_or_name = select_query(&input.seller, &caps).map_err(AccessError::Ineligible)?;
         let query = if let Some(proof) = &input.fallback_after {
             if !matches!(exact_or_name, SupplierQuery::Identifier { .. })
@@ -301,40 +373,103 @@ pub async fn lookup(
             storage::Reservation::Ready(operation) => operation,
             storage::Reservation::Blocked(reason) => return Err(AccessError::Ineligible(reason)),
         };
+        storage::set_operation_revision(&tx, &operation, &activation.fingerprint)?;
         tx.commit()?;
         Ok(Ready {
             date,
-            adapter,
+            entry: entry.clone(),
+            runtime,
             query,
-            revision: activation.revision,
-            credential,
+            activation,
             operation,
         })
     });
     let Ready {
         date,
-        adapter,
+        entry,
+        runtime,
         query,
-        revision,
-        credential,
+        activation,
         operation,
     } = match ready {
         Ok(ready) => ready,
         Err(AccessError::Ineligible(reason)) => return Ok(LookupReply::unavailable(reason, false)),
         Err(error) => return Err(error),
     };
-    let policy = adapter.capabilities().policy;
-    let context = LookupContext {
-        operation_key: &operation,
-        retrieved_at: Utc::now(),
-        credential,
+    let caps = runtime.capabilities();
+    let policy = &caps.policy;
+    let retrieved_at = Utc::now();
+    let revision = activation.revision;
+    let result = match &runtime {
+        Runtime::Legacy(adapter) => {
+            let context = LookupContext {
+                operation_key: &operation,
+                retrieved_at,
+                credential: activation.credential_scope.as_deref(),
+            };
+            tokio::time::timeout(
+                Duration::from_millis(policy.timeout_ms),
+                adapter.bind(&store.db).lookup(&query, &context),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                ProviderResult::empty(LookupStatus::ServiceError, Settlement::Unknown)
+            })
+        }
+        Runtime::Wasm(package) => {
+            let deadline = Instant::now() + Duration::from_millis(policy.timeout_ms);
+            let input = serde_json::to_value(&query).expect("supplier query is serializable");
+            let guest_input = serde_json::to_vec(
+                &serde_json::json!({"query": input, "retrieved_at": retrieved_at}),
+            )
+            .expect("supplier query is serializable");
+            let exchange = host::Call {
+                store: Arc::clone(store),
+                org: org.to_owned(),
+                installed: entry.id.clone(),
+                package: runtime.scope(&entry).to_owned(),
+                package_revision: activation.fingerprint,
+                activation_revision: Some(revision.clone()),
+                access: package.access.clone(),
+                requires_credential: policy.requires_credential,
+                operation: operation.clone(),
+                charge: policy.charge.as_ref().map(|charge| charge.maximum_minor),
+                input: Some(input),
+                deadline,
+            }
+            .exchange();
+            let outcome = run_guest(
+                package,
+                entry.definition,
+                wasm::LOOKUP,
+                guest_input,
+                exchange,
+                deadline,
+            )
+            .await;
+            let evidence = outcome
+                .output
+                .and_then(|bytes| wasm::evidence(&bytes, &caps, retrieved_at));
+            let (mut result, fulfilled) = match evidence {
+                Ok(result) => (result, true),
+                Err(_) => (
+                    ProviderResult::empty(LookupStatus::ServiceError, Settlement::Unknown),
+                    false,
+                ),
+            };
+            result.settlement = if !outcome.called || policy.charge.is_none() {
+                Settlement::Uncharged
+            } else if fulfilled
+                || matches!(package.access, wasm::Capability::Https { .. })
+                || outcome.settlement == Settlement::Uncharged
+            {
+                outcome.settlement
+            } else {
+                Settlement::Unknown
+            };
+            result
+        }
     };
-    let result = tokio::time::timeout(
-        Duration::from_millis(policy.timeout_ms),
-        adapter.bind(&store.db).lookup(&query, &context),
-    )
-    .await
-    .unwrap_or_else(|_| ProviderResult::empty(LookupStatus::ServiceError, Settlement::Unknown));
     let retry_until = result.retry_after_seconds.map(|seconds| {
         Utc::now()
             .timestamp()
@@ -351,8 +486,8 @@ pub async fn lookup(
         if date != current_date {
             return Err(AccessError::Ineligible("invoice_changed"));
         }
-        let (entry, adapter) = installed(state, org, &input.provider_id)?;
-        let (activation, _) = approved(&store.db.lock().unwrap(), org, entry, adapter)?;
+        let (entry, runtime) = installed(state, org, &input.provider_id)?;
+        let activation = approved(&store.db.lock().unwrap(), org, entry, &runtime)?;
         if activation.revision != revision {
             return Err(AccessError::Ineligible("activation_changed"));
         }
@@ -365,7 +500,7 @@ pub async fn lookup(
         }
         let name_fallback = (result.status == LookupStatus::NoResult
             && matches!(query, SupplierQuery::Identifier { .. })
-            && adapter.capabilities().name_and_locality)
+            && caps.name_and_locality)
             .then(|| {
                 store
                     .supplier_fallbacks
@@ -373,7 +508,7 @@ pub async fn lookup(
             });
         let mut review = review::assess(&input.seller, date, result);
         review.name_fallback = name_fallback;
-        Ok(LookupReply::Review(review))
+        Ok(LookupReply::Review(Box::new(review)))
     });
     match response {
         Err(AccessError::Ineligible(reason)) => Ok(LookupReply::unavailable(reason, true)),
@@ -381,27 +516,116 @@ pub async fn lookup(
     }
 }
 
-pub async fn reconcile(store: &Store, org: &str, plugin: &str) -> Result<bool, AccessError> {
-    let (adapter, credential, operation) = store.read(|state| {
-        let (entry, adapter) = installed(state, org, plugin)?;
-        let db = store.db.lock().unwrap();
-        let (_, credential) = approved(&db, org, entry, adapter)?;
+async fn run_guest(
+    package: &wasm::Package,
+    definition: serde_json::Value,
+    operation: i32,
+    input: Vec<u8>,
+    exchange: Option<wasm::Exchange>,
+    deadline: Instant,
+) -> wasm::Outcome {
+    if let Some(module) = package.cached_module() {
+        return wasm::run(module, operation, input, exchange, deadline).await;
+    }
+    let package = package.clone();
+    let loaded = async move {
+        let permit = wasm::VALIDATIONS.acquire().await?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            package.module(&definition)
+        })
+        .await?
+    };
+    let module = match tokio::time::timeout_at(deadline.into(), loaded).await {
+        Ok(Ok(module)) => module,
+        _ => {
+            return wasm::Outcome {
+                output: Err(anyhow::anyhow!(
+                    "Supplier Wasm module unavailable within deadline"
+                )),
+                called: false,
+                settlement: Settlement::Unknown,
+            }
+        }
+    };
+    wasm::run(module, operation, input, exchange, deadline).await
+}
+
+pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bool, AccessError> {
+    let pending = store.read(|state| {
+        let (entry, runtime) = installed(state, org, plugin)?;
+        let mut db = store.db.lock().unwrap();
+        let tx = db.transaction()?;
         let scope = storage::Scope {
             org,
-            adapter: adapter.key(),
+            adapter: runtime.scope(entry),
         };
-        let operation = storage::uncertain_operation(&db, &scope)?;
-        Ok::<_, AccessError>((adapter, credential, operation))
+        let package_revision = fingerprint(entry, &runtime);
+        let policy = runtime.capabilities().policy;
+        let credential = runtime.credential_scope(entry, org)?;
+        // An explicit reconciliation authorizes a status request for an already
+        // submitted operation, even if the organization deactivated lookups.
+        let operation = storage::claim_reconciliation(
+            &tx,
+            &scope,
+            &package_revision,
+            Utc::now().timestamp(),
+            (60 + policy.requests_per_minute - 1) / policy.requests_per_minute,
+        )?;
+        tx.commit()?;
+        Ok::<_, AccessError>(operation.map(|operation| {
+            (
+                entry.clone(),
+                runtime,
+                credential,
+                policy,
+                package_revision,
+                operation,
+            )
+        }))
     })?;
-    let Some(operation) = operation else {
+    let Some((entry, runtime, credential, policy, package_revision, operation)) = pending else {
         return Ok(false);
     };
-    let settlement = tokio::time::timeout(
-        Duration::from_millis(adapter.capabilities().policy.timeout_ms),
-        adapter.bind(&store.db).reconcile(&operation, credential),
-    )
-    .await
-    .unwrap_or(Settlement::Unknown);
+    let settlement = match &runtime {
+        Runtime::Legacy(adapter) => tokio::time::timeout(
+            Duration::from_millis(policy.timeout_ms),
+            adapter
+                .bind(&store.db)
+                .reconcile(&operation, credential.as_deref()),
+        )
+        .await
+        .unwrap_or(Settlement::Unknown),
+        Runtime::Wasm(package) => {
+            let deadline = Instant::now() + Duration::from_millis(policy.timeout_ms);
+            let exchange = host::Call {
+                store: Arc::clone(store),
+                org: org.to_owned(),
+                installed: entry.id.clone(),
+                package: runtime.scope(&entry).to_owned(),
+                package_revision,
+                activation_revision: None,
+                access: package.access.clone(),
+                requires_credential: policy.requires_credential,
+                operation: operation.clone(),
+                charge: policy.charge.as_ref().map(|charge| charge.maximum_minor),
+                input: None,
+                deadline,
+            }
+            .exchange();
+            let outcome = run_guest(
+                package,
+                entry.definition,
+                wasm::RECONCILE,
+                b"{}".to_vec(),
+                exchange,
+                deadline,
+            )
+            .await;
+            // Host receipts are authoritative even if a guest traps after requesting status.
+            outcome.settlement
+        }
+    };
     Ok(storage::settle(
         &store.db.lock().unwrap(),
         &operation,

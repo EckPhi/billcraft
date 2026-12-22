@@ -56,18 +56,17 @@ impl Directory {
     }
 
     async fn get(&self, url: Url) -> Result<Vec<u8>> {
-        Ok(self
+        let response = self
             .client
             .get(url)
             .send()
             .await
             .context("Plugin directory HTTP request failed")?
             .error_for_status()
-            .context("Plugin directory returned an HTTP error")?
-            .bytes()
+            .context("Plugin directory returned an HTTP error")?;
+        super::response_bytes(response)
             .await
-            .context("Could not read the HTTP plugin source")?
-            .to_vec())
+            .context("Could not read the HTTP plugin source")
     }
 
     pub(super) async fn files(&self) -> Result<Vec<String>> {

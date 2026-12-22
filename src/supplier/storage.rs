@@ -233,3 +233,65 @@ pub fn uncertain_operation(db: &Connection, scope: &Scope<'_>) -> rusqlite::Resu
         params![scope.org, scope.adapter], |r| r.get(0),
     ).optional()
 }
+
+pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
+    for (column, schema) in [
+        (
+            "package_revision",
+            "ALTER TABLE supplier_operations ADD COLUMN package_revision TEXT",
+        ),
+        (
+            "reconcile_after",
+            "ALTER TABLE supplier_operations ADD COLUMN reconcile_after INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        let exists: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('supplier_operations') WHERE name=?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            db.execute_batch(schema)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn set_operation_revision(
+    db: &Connection,
+    operation: &str,
+    revision: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE supplier_operations SET package_revision=?2 WHERE operation_key=?1",
+        params![operation, revision],
+    )?;
+    Ok(())
+}
+
+pub fn has_pending_charge(db: &Connection, scope: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM supplier_operations
+        WHERE adapter=?1 AND currency IS NOT NULL AND state!='settled')",
+        [scope],
+        |row| row.get(0),
+    )
+}
+
+pub fn claim_reconciliation(
+    db: &Connection,
+    scope: &Scope<'_>,
+    revision: &str,
+    now: i64,
+    interval: i64,
+) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "UPDATE supplier_operations SET reconcile_after=?5
+        WHERE org_id=?1 AND adapter=?2 AND state='uncertain'
+         AND (package_revision=?3 OR package_revision IS NULL) AND reconcile_after<=?4
+        RETURNING operation_key",
+        params![scope.org, scope.adapter, revision, now, now + interval],
+        |row| row.get(0),
+    )
+    .optional()
+}

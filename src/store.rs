@@ -83,6 +83,26 @@ impl Store {
         out
     }
 
+    pub fn try_update<T>(
+        &self,
+        f: impl FnOnce(&mut State) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let mut state = self.lock();
+        let documents = std::mem::take(&mut state.documents);
+        let before = state.clone();
+        state.documents = documents;
+        let result = f(&mut state).and_then(|value| {
+            database::save_state(&self.db.lock().unwrap(), &mut state)?;
+            Ok(value)
+        });
+        if result.is_err() {
+            let documents = std::mem::take(&mut state.documents);
+            *state = before;
+            state.documents = documents;
+        }
+        result
+    }
+
     pub fn update_documents<T>(&self, f: impl FnOnce(&mut State) -> T) -> anyhow::Result<T> {
         let mut state = self.lock();
         let before = state.clone();

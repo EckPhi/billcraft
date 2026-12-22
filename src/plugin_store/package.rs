@@ -50,6 +50,19 @@ pub fn is_collector(def: &Value) -> bool {
         && schema_version(def, COLLECTOR).is_ok_and(|version| version == 1)
 }
 
+pub fn is_wasm_supplier(def: &Value) -> bool {
+    def["kind"] == SUPPLIER_PROVIDER && def["schemaVersion"].as_u64() == Some(2)
+}
+
+pub fn public_definition(mut def: Value) -> Value {
+    if is_wasm_supplier(&def) {
+        if let Some(artifact) = def["wasm"].as_object_mut() {
+            artifact.remove("base64");
+        }
+    }
+    def
+}
+
 pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
     let fields = def
         .as_object()
@@ -62,7 +75,7 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
         bail!("Unsupported plugin kind: {kind}");
     }
     let schema_version = schema_version(def, kind)?;
-    if schema_version != 1 {
+    if schema_version != 1 && !is_wasm_supplier(def) {
         bail!("Unsupported schema version {schema_version} for {kind}");
     }
     if (explicit || kind != COLLECTOR) && declared_version(def).is_none() {
@@ -71,18 +84,29 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
     let (id, name) = if kind == COLLECTOR {
         crate::plugin::validate(def)?
     } else {
+        let wasm = is_wasm_supplier(def);
         for field in fields.keys() {
-            if !matches!(
-                field.as_str(),
-                "id" | "name"
-                    | "version"
-                    | "kind"
-                    | "schemaVersion"
-                    | "description"
-                    | "homepage"
-                    | "adapter"
-                    | "contractVersion"
-            ) {
+            if wasm
+                && matches!(
+                    field.as_str(),
+                    "wasm" | "wasmAbiVersion" | "capabilities" | "hostCapability"
+                )
+            {
+                continue;
+            }
+            if (wasm && field == "adapter")
+                || !matches!(
+                    field.as_str(),
+                    "id" | "name"
+                        | "version"
+                        | "kind"
+                        | "schemaVersion"
+                        | "description"
+                        | "homepage"
+                        | "adapter"
+                        | "contractVersion"
+                )
+            {
                 bail!("Unsupported field in {kind} package: {field}");
             }
             if !matches!(field.as_str(), "schemaVersion" | "contractVersion")
@@ -91,21 +115,25 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
                 bail!("Plugin {field} must be a string");
             }
         }
-        match (def.get("adapter"), def.get("contractVersion")) {
-            (None, None) => {}
-            (Some(adapter), Some(contract)) => {
-                if contract.as_u64() != Some(crate::supplier::contract::CONTRACT_VERSION) {
-                    bail!("Unsupported supplier lookup contract version");
+        if wasm {
+            crate::supplier::wasm::Package::from_definition(def)?;
+        } else {
+            match (def.get("adapter"), def.get("contractVersion")) {
+                (None, None) => {}
+                (Some(adapter), Some(contract)) => {
+                    if contract.as_u64() != Some(crate::supplier::contract::CONTRACT_VERSION) {
+                        bail!("Unsupported supplier lookup contract version");
+                    }
+                    if adapter
+                        .as_str()
+                        .and_then(crate::supplier::synthetic::Adapter::from_key)
+                        .is_none()
+                    {
+                        bail!("Unsupported supplier adapter");
+                    }
                 }
-                if adapter
-                    .as_str()
-                    .and_then(crate::supplier::synthetic::Adapter::from_key)
-                    .is_none()
-                {
-                    bail!("Unsupported supplier adapter");
-                }
+                _ => bail!("A runnable supplier package requires adapter and contractVersion"),
             }
-            _ => bail!("A runnable supplier package requires adapter and contractVersion"),
         }
         let required = |field: &str| {
             def[field]
