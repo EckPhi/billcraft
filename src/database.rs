@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 
 pub fn open(dir: &Path) -> Result<(Connection, State)> {
     let path = dir.join("billcraft.sqlite3");
@@ -420,6 +420,16 @@ fn migrate(db: &mut Connection) -> Result<()> {
     if !has_operation {
         tx.execute_batch("ALTER TABLE payment_analysis ADD COLUMN operation TEXT;")?;
     }
+    let has_ocr_text_pages: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('document_text') WHERE name = 'ocr_text_pages'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_ocr_text_pages {
+        tx.execute_batch(
+            "ALTER TABLE document_text ADD COLUMN ocr_text_pages TEXT NOT NULL DEFAULT '[]';",
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -459,14 +469,15 @@ pub fn save_text(db: &Connection, org_id: &str, hash: &str, text: &Extraction) -
     db.execute(
         "INSERT INTO document_text
            (org_id, pdf_sha256, status, text, pages, ocr_pages, unread_pages, missing_tool,
-            error, version, updated_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+            error, version, updated_at, ocr_text_pages)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
          WHERE EXISTS (SELECT 1 FROM documents WHERE org_id = ?1 AND pdf_hash = ?2)
          ON CONFLICT(org_id, pdf_sha256) DO UPDATE SET
            status = excluded.status, text = excluded.text, pages = excluded.pages,
            ocr_pages = excluded.ocr_pages, unread_pages = excluded.unread_pages,
            missing_tool = excluded.missing_tool, error = excluded.error,
-           version = excluded.version, updated_at = excluded.updated_at",
+           version = excluded.version, updated_at = excluded.updated_at,
+           ocr_text_pages = excluded.ocr_text_pages",
         params![
             org_id,
             hash,
@@ -479,6 +490,7 @@ pub fn save_text(db: &Connection, org_id: &str, hash: &str, text: &Extraction) -
             text.error,
             EXTRACTOR_VERSION,
             chrono::Utc::now().to_rfc3339(),
+            serde_json::to_string(&text.ocr_text_pages)?,
         ],
     )?;
     Ok(())
@@ -487,17 +499,19 @@ pub fn save_text(db: &Connection, org_id: &str, hash: &str, text: &Extraction) -
 pub fn pdf_text(db: &Connection, org_id: &str, hash: &str) -> Result<PdfText> {
     let row = db
         .query_row(
-            "SELECT status, text, pages, ocr_pages, unread_pages, missing_tool, error
+            "SELECT status, text, pages, ocr_pages, unread_pages, missing_tool, error, ocr_text_pages
              FROM document_text WHERE org_id = ?1 AND pdf_sha256 = ?2 AND version >= ?3",
             params![org_id, hash, EXTRACTOR_VERSION],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
+                    row.get::<_, String>(7)?,
                     Extraction {
                         status: TextStatus::Failed,
                         text: row.get(1)?,
                         pages: row.get(2)?,
                         ocr_pages: row.get(3)?,
+                        ocr_text_pages: Vec::new(),
                         unread_pages: row.get(4)?,
                         missing_tool: row.get(5)?,
                         error: row.get(6)?,
@@ -506,11 +520,12 @@ pub fn pdf_text(db: &Connection, org_id: &str, hash: &str) -> Result<PdfText> {
             },
         )
         .optional()?;
-    let Some((status, mut extraction)) = row else {
+    let Some((status, ocr_text_pages, mut extraction)) = row else {
         return Ok(PdfText::Pending);
     };
     extraction.status =
         TextStatus::parse(&status).with_context(|| format!("Unknown PDF text status {status}"))?;
+    extraction.ocr_text_pages = serde_json::from_str(&ocr_text_pages)?;
     Ok(PdfText::Read(extraction))
 }
 

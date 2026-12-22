@@ -365,7 +365,7 @@ fn schema_four_upgrade_adds_operation_state_without_losing_review() -> anyhow::R
         );
         let db = store.db.lock().unwrap();
         let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let count: u32 = db.query_row(
             "SELECT count(*) FROM pragma_table_info('payment_analysis') WHERE name='operation'",
             [],

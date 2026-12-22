@@ -203,14 +203,23 @@ test('copying invoice bank details keeps each account together and requires sele
   assert.deepEqual(fields, { iban: { value: 'first-iban' }, bic: { value: '' } });
 });
 
-test('the Inbox vendor picker opens the OCR evidence for the detected name', () => {
+test('the Inbox vendor picker shows the selected source, detected-name OCR evidence, and supplier review', () => {
   const { ctx, nodes, receive } = harness();
   const sources = [];
   ctx.paymentSource = (...args) => sources.push(args);
-  const invoice = { id: 'inbox', status: 'pending', metadata: {} };
+  ctx.S.vendors = [{ id: 'selected', name: 'Selected seller' }];
+  const invoice = { id: 'inbox', status: 'pending', metadata: {}, vendor_id: 'selected' };
   ctx.docPane(invoice, undefined, {});
   const evidence = { page: 2, quote: 'Extracted seller' };
-  receive({ invoice_suggestions: { vendor: { value: 'Extracted seller', evidence } } });
+  receive({
+    invoice_field_sources: { vendor: { kind: 'manual' } },
+    invoice_suggestions: { vendor: { value: 'Extracted seller', ocr: true, evidence } },
+  });
+  const selected = nodes.findLast((node) => node.attrs['aria-label'] === 'Source for Vendor');
+  assert.equal(selected.children[0].children[0], 'Manual');
+  const detected = nodes.findLast((node) => node.children.includes('Detected vendor: Extracted seller'));
+  assert.ok(detected.children.some((node) => node?.attrs?.['data-field-source'] === 'ocr'));
+  assert.ok(nodes.some((node) => node.tag === 'summary' && node.children.includes('Supplier evidence')));
   nodes.find((node) => node.attrs["aria-label"] === 'Source for detected vendor, page 2').attrs.onclick();
   assert.deepEqual(sources, [[invoice, evidence, 'org', null, 'Invoice source']]);
 });

@@ -38,7 +38,7 @@ impl Store {
                                 .invoice
                                 .values_mut()
                                 .for_each(|field| field.ocr = true);
-                            analysis.detailed_invoice.mark_ocr();
+                            analysis.detailed_invoice.mark_ocr(|_| true);
                             analysis.instructions.iter_mut().for_each(|instruction| {
                                 instruction.printed_ocr = !instruction.printed.is_empty()
                             });

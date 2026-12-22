@@ -748,6 +748,7 @@ async fn readers_get_pdf_text_of_their_own_organization_only() -> anyhow::Result
                 text: format!("Text of {id}"),
                 pages: 1,
                 ocr_pages: 0,
+                ocr_text_pages: Vec::new(),
                 unread_pages: 0,
                 missing_tool: false,
                 error: None,

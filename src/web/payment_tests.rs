@@ -495,16 +495,17 @@ async fn local_invoice_and_qr_conflict_keeps_both_sources_adoptable() -> anyhow:
         pdf_text::{Extraction, TextStatus},
     };
 
-    let (_dir, store, router, org) = setup().await?;
+    let (dir, store, router, org) = setup().await?;
     let hash = store.read(|s| s.documents[0].pdf_sha256.clone());
     store.save_text(
         &org,
         &hash,
         &Extraction {
             status: TextStatus::Extracted,
-            text: "Invoice number: A\nAmount to pay: 12.30 EUR".into(),
-            pages: 1,
-            ocr_pages: 0,
+            text: "Invoice number: A\u{c}Due date: 2026-12-30\nAmount to pay: 12.30 EUR".into(),
+            pages: 2,
+            ocr_pages: 1,
+            ocr_text_pages: vec![2],
             unread_pages: 0,
             missing_tool: false,
             error: None,
@@ -520,22 +521,52 @@ async fn local_invoice_and_qr_conflict_keeps_both_sources_adoptable() -> anyhow:
             qr_locations: Vec::new(),
             invoice: Default::default(),
             classification: "ordinary_invoice".into(),
-            pages: 1,
+            pages: 2,
             partial: false,
             model: "local-qr".into(),
             warnings: vec![],
             instructions: qr::decode_image(
                 include_bytes!("../../tests/fixtures/payment-slips/epc-qr.png"),
-                1,
+                2,
             )?,
         },
     )?;
     let get = || req("GET", "/api/documents/mine/payment", &org, json!({}));
+    // Simulate a cache row from before page-level provenance was recorded.
+    store.db.lock().unwrap().execute_batch(
+        "ALTER TABLE document_text DROP COLUMN ocr_text_pages; PRAGMA user_version=6;",
+    )?;
+    let (db, _) = crate::database::open(dir.path())?;
+    let cached = crate::database::pdf_text(&db, &org, &hash)?;
+    let crate::pdf_text::PdfText::Read(mut cached) = cached else {
+        anyhow::bail!("Expected cached PDF text after schema upgrade");
+    };
+    assert_eq!(cached.ocr_pages, 1);
+    assert!(cached.ocr_text_pages.is_empty());
+    let legacy = body(router.clone().oneshot(get()).await?).await;
+    assert_ne!(legacy["analysis"]["instructions"][0]["printed_ocr"], true);
+    assert_eq!(
+        legacy["analysis"]["instructions"][0]["printed"]["amount"]["evidence"]["page"],
+        2
+    );
+    cached.ocr_text_pages = vec![2];
+    store.save_text(&org, &hash, &cached)?;
+
     let shown = body(router.clone().oneshot(get()).await?).await;
     assert_eq!(
         shown["analysis"]["instructions"].as_array().unwrap().len(),
         1
     );
+    assert_eq!(
+        shown["invoice_suggestions"]["invoice_id"]["evidence"]["page"],
+        1
+    );
+    assert_ne!(shown["invoice_suggestions"]["invoice_id"]["ocr"], true);
+    assert_eq!(
+        shown["invoice_detail_suggestions"]["details"]["fields"]["due_date"]["ocr"],
+        true
+    );
+    assert_eq!(shown["analysis"]["instructions"][0]["printed_ocr"], true);
     let id = shown["analysis"]["instructions"][0]["id"].as_str().unwrap();
     assert_eq!(shown["comparisons"][id]["amount"], "conflict");
     let result = router.clone().oneshot(req(
@@ -545,6 +576,7 @@ async fn local_invoice_and_qr_conflict_keeps_both_sources_adoptable() -> anyhow:
     assert_eq!(result.status(), StatusCode::OK);
     let reviewed = body(router.oneshot(get()).await?).await;
     assert_eq!(reviewed["source_stale"], false);
+    assert_eq!(reviewed["review"]["sources"]["amount"]["printed_ocr"], true);
     assert_eq!(reviewed["review"]["source_kinds"]["amount"], "printed");
     Ok(())
 }
@@ -1230,6 +1262,7 @@ async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -
             text: format!("Invoice number: A\n{quote}"),
             pages: 1,
             ocr_pages: 0,
+            ocr_text_pages: Vec::new(),
             unread_pages: 0,
             missing_tool: false,
             error: None,
@@ -1416,6 +1449,15 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
         !source('Invoice total')"#,
     )
     .await?;
+    wait(
+        r#"['OCR', 'QR'].every((kind, index) => {
+        const candidate = document.querySelector(`[aria-label="Use ${kind} Amount to pay"]`);
+        return candidate?.textContent === `Use ${kind}` &&
+            [...candidate.closest('td').querySelectorAll('button')].some(button =>
+                button.textContent === `Page ${index + 1}`);
+    })"#,
+    )
+    .await?;
     browser
         .eval(r#"document.querySelector('[aria-label="Use QR Amount to pay"]').click()"#)
         .await?;
@@ -1435,8 +1477,6 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
         "document.querySelector('.payment-review').textContent.includes('Payment details saved.')",
     )
     .await?;
-    browser.eval("button('Save').click()").await?;
-    wait("S.docs.find(doc => doc.id === 'sources-inbox')?.invoice_id === '007' && source('Invoice ID') === 'Manual'").await?;
     analysis
         .invoice
         .insert("invoice_id".into(), suggestion("099"));
@@ -1448,6 +1488,30 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
         source('Your Amount to pay') === 'QR'"#,
     )
     .await?;
+    assert_eq!(
+        store.read(|state| state.documents[0].invoice_id.clone()),
+        doc.invoice_id
+    );
+
+    browser.eval("button('Analyze again').click()").await?;
+    wait(r#"document.querySelector('.payment-review').textContent.includes('Payment analysis queued.') &&
+        source('Invoice ID') === 'Manual' && input('Invoice ID').value === '007'"#).await?;
+    analysis
+        .invoice
+        .insert("invoice_id".into(), suggestion("101"));
+    store.save_payment_analysis(&org, &doc.pdf_sha256, &fingerprint, &analysis)?;
+    browser.eval("button('Refresh evidence').click()").await?;
+    wait(
+        r#"!!button('Use OCR value · 101') && source('Invoice ID') === 'Manual' &&
+        input('Invoice ID').value === '007' && source('Your Amount to pay') === 'QR'"#,
+    )
+    .await?;
+    assert_eq!(
+        store.read(|state| state.documents[0].invoice_id.clone()),
+        doc.invoice_id
+    );
+    browser.eval("button('Save').click()").await?;
+    wait("S.docs.find(doc => doc.id === 'sources-inbox')?.invoice_id === '007' && source('Invoice ID') === 'Manual'").await?;
 
     browser.eval("button('Accept').click()").await?;
     wait("S.docs.some(doc => doc.id === 'sources-inbox' && doc.status === 'accepted')").await?;

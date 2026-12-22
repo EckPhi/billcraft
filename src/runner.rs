@@ -1010,6 +1010,7 @@ mod tests {
                 text: "Rechnung\nProjekt  Apollo".into(),
                 pages: 1,
                 ocr_pages: 0,
+                ocr_text_pages: Vec::new(),
                 unread_pages: 0,
                 missing_tool: false,
                 error: None,

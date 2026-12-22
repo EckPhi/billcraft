@@ -14,21 +14,27 @@ pub(crate) struct DetailedSuggestions {
 }
 
 impl DetailedSuggestions {
-    pub fn mark_ocr(&mut self) {
-        fn mark<K>(fields: &mut Fields<K, Suggestion>) {
-            fields
-                .values_mut()
-                .flatten()
-                .for_each(|field| field.ocr = true);
+    pub fn mark_ocr(&mut self, is_ocr_page: impl Fn(u32) -> bool) {
+        let mark = |field: &mut Suggestion| field.ocr = is_ocr_page(field.evidence.page);
+        fn mark_fields<K>(fields: &mut Fields<K, Suggestion>, mark: impl Fn(&mut Suggestion)) {
+            fields.values_mut().flatten().for_each(mark);
         }
-        mark(&mut self.details.fields);
-        self.details.items.iter_mut().flatten().for_each(mark);
+        mark_fields(&mut self.details.fields, mark);
+        self.details
+            .items
+            .iter_mut()
+            .flatten()
+            .for_each(|row| mark_fields(row, mark));
         self.details
             .tax_breakdown
             .iter_mut()
             .flatten()
-            .for_each(mark);
-        self.details.accounts.iter_mut().flatten().for_each(mark);
+            .for_each(|row| mark_fields(row, mark));
+        self.details
+            .accounts
+            .iter_mut()
+            .flatten()
+            .for_each(|row| mark_fields(row, mark));
     }
 
     pub fn is_empty(&self) -> bool {

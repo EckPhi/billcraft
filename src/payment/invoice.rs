@@ -191,14 +191,10 @@ fn pdf_pages(extraction: &crate::pdf_text::Extraction) -> Vec<layout::Page> {
 
 pub fn from_pdf_text(extraction: &crate::pdf_text::Extraction) -> Suggestions {
     let mut suggestions = from_layout(&pdf_pages(extraction));
-    if all_pages_ocr(extraction) {
-        suggestions.values_mut().for_each(|field| field.ocr = true);
+    for field in suggestions.values_mut() {
+        field.ocr = extraction.ocr_text_pages.contains(&field.evidence.page);
     }
     suggestions
-}
-
-fn all_pages_ocr(text: &crate::pdf_text::Extraction) -> bool {
-    text.pages > 0 && text.pages == text.ocr_pages
 }
 
 pub fn include_local_payments(
@@ -214,11 +210,9 @@ pub fn include_local_payments(
     let pages = pdf_pages(text);
     let mut printed = payment_from_layout(&pages);
     let mut detailed = details_from_layout(&pages);
-    if all_pages_ocr(text) {
-        detailed.mark_ocr();
-        printed
-            .iter_mut()
-            .for_each(|instruction| instruction.printed_ocr = true);
+    detailed.mark_ocr(|page| text.ocr_text_pages.contains(&page));
+    for instruction in &mut printed {
+        instruction.printed_ocr = text.ocr_text_pages.contains(&instruction.evidence.page);
     }
     if printed.is_empty() && detailed.is_empty() {
         return;
