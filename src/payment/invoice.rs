@@ -1050,7 +1050,7 @@ pub(crate) fn record_field_sources(
     previous: &BTreeMap<String, String>,
     requested: BTreeMap<String, Option<FieldSource>>,
     evidence: &serde_json::Value,
-) {
+) -> Result<(), String> {
     let current = field_values(doc);
     let saved: FieldSources = doc
         .metadata
@@ -1108,21 +1108,21 @@ pub(crate) fn record_field_sources(
             .is_some_and(|value| previous.get(path) == Some(value))
     });
     for (path, source) in requested {
-        let Some(value) = current.get(&path) else {
-            continue;
-        };
         match source {
-            Some(FieldSource::Manual) => {
+            Some(FieldSource::Manual) if current.contains_key(&path) => {
                 next.insert(path, FieldSource::Manual);
             }
-            Some(source @ (FieldSource::Ocr { page } | FieldSource::PdfText { page }))
-                if candidates.contains(&(
-                    candidate_key(&path),
-                    value.clone(),
-                    u64::from(page),
-                    matches!(source, FieldSource::Ocr { .. }),
-                )) =>
-            {
+            Some(source @ (FieldSource::Ocr { page } | FieldSource::PdfText { page })) => {
+                if !current.get(&path).is_some_and(|value| {
+                    candidates.contains(&(
+                        candidate_key(&path),
+                        value.clone(),
+                        u64::from(page),
+                        matches!(source, FieldSource::Ocr { .. }),
+                    ))
+                }) {
+                    return Err(path);
+                }
                 next.insert(path, source);
             }
             _ => {
@@ -1138,4 +1138,5 @@ pub(crate) fn record_field_sources(
             serde_json::to_value(next).expect("serializable field sources"),
         );
     }
+    Ok(())
 }

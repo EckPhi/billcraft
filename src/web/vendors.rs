@@ -268,7 +268,8 @@ pub(super) async fn assign(
                 &previous_fields,
                 [("vendor".into(), Some(FieldSource::Manual))].into(),
                 &Value::Null,
-            );
+            )
+            .expect("manual source requires no extraction evidence");
             let doc = doc.clone();
             crate::rules::refresh(state, index, &|| pdf_text_for_rules(&web.app.store, &doc));
             Ok(vendor)

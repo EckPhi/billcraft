@@ -1548,17 +1548,19 @@ async fn doc_patch(
                 })
         })
         .transpose()?;
-    let found = web
+    web
         .app
         .store
         .update_documents(|s| {
-            let Some(d) = s
+            let Some(index) = s
                 .documents
-                .iter_mut()
-                .find(|d| d.id == id && d.org_id == org.id)
+                .iter()
+                .position(|d| d.id == id && d.org_id == org.id)
             else {
-                return false;
+                return Err(err(StatusCode::NOT_FOUND, "Not found"));
             };
+            let mut draft = s.documents[index].clone();
+            let d = &mut draft;
             let previous_fields = field_values(d);
             crate::payment::invoice::record_review(&mut d.metadata, &v["invoice_ocr_reviewed"]);
             crate::payment::invoice::record_vendor_details(
@@ -1608,23 +1610,25 @@ async fn doc_patch(
             if d.status != DocStatus::Pending {
                 field_sources.clear();
             }
-            record_field_sources(d, &previous_fields, field_sources, &evidence);
+            record_field_sources(d, &previous_fields, field_sources, &evidence).map_err(|field| {
+                let field = if field == "invoice_id" { "Invoice ID".into() } else { field.replace('_', " ") };
+                err(
+                    StatusCode::CONFLICT,
+                    format!("The extraction source for {field} changed. Refresh evidence and choose a current suggestion, or edit the field to save it as Manual."),
+                )
+            })?;
+            s.documents[index] = draft;
             if vendor_changed {
-                let doc = d.clone();
-                let index = s.documents.iter().position(|x| x.id == doc.id).unwrap();
+                let doc = s.documents[index].clone();
                 crate::rules::refresh(s, index, &|| pdf_text_for_rules(&web.app.store, &doc));
             }
-            true
+            Ok(())
         })
-        .map_err(storage_failure)?;
-    if found {
-        if vendor.is_some() {
-            requeue_unblocked(&web.app);
-        }
-        ok()
-    } else {
-        Err(err(StatusCode::NOT_FOUND, "Not found"))
+        .map_err(storage_failure)??;
+    if vendor.is_some() {
+        requeue_unblocked(&web.app);
     }
+    ok()
 }
 
 // ---------- tags ----------

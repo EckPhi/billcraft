@@ -1467,10 +1467,6 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
           marker.textContent === 'Selected' && marker.parentElement.textContent.includes('Use QR')) &&
         !!document.querySelector('[aria-label="Source for Amount to pay, page 2"]')"#).await?;
     browser
-        .eval("input('Invoice ID').dispatchEvent(new Event('input'))")
-        .await?;
-    wait("input('Invoice ID').value === '007' && source('Invoice ID') === 'Manual'").await?;
-    browser
         .eval("button('Save payment details').click()")
         .await?;
     wait(
@@ -1483,15 +1479,21 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
     store.save_payment_analysis(&org, &doc.pdf_sha256, &fingerprint, &analysis)?;
     browser.eval("button('Refresh evidence').click()").await?;
     wait(
-        r#"!!button('Use OCR value · 099') && source('Invoice ID') === 'Manual' &&
+        r#"!!button('Use OCR value · 099') && source('Invoice ID') === 'OCR' &&
         input('Invoice ID').value === '007' && input('Your Amount to pay').value === '15.00' &&
         source('Your Amount to pay') === 'QR'"#,
     )
     .await?;
+    browser.eval("button('Save').click()").await?;
+    wait(r#"document.querySelector('.pane [role="alert"]:not([hidden])')?.textContent.includes('The extraction source for Invoice ID changed.')"#).await?;
     assert_eq!(
         store.read(|state| state.documents[0].invoice_id.clone()),
         doc.invoice_id
     );
+    browser
+        .eval("input('Invoice ID').dispatchEvent(new Event('input'))")
+        .await?;
+    wait("input('Invoice ID').value === '007' && source('Invoice ID') === 'Manual'").await?;
 
     browser.eval("button('Analyze again').click()").await?;
     wait(r#"document.querySelector('.payment-review').textContent.includes('Payment analysis queued.') &&
@@ -1574,11 +1576,25 @@ async fn invoice_field_sources_follow_saved_values_and_require_ocr_evidence() ->
     let get = || req("GET", "/api/documents/mine/payment", &org, json!({}));
     let patch = |payload| req("PATCH", "/api/documents/mine", &org, payload);
 
+    let response = router
+        .clone()
+        .oneshot(patch(json!({
+            "invoice_id": "0042",
+            "note": "unsaved",
+            "invoice_field_sources": { "invoice_id": { "kind": "ocr", "page": 1 } },
+        })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    store.read(|state| {
+        let doc = state.documents.iter().find(|doc| doc.id == "mine").unwrap();
+        assert_ne!(doc.invoice_id, "0042");
+        assert_ne!(doc.note, "unsaved");
+        assert!(!doc
+            .metadata
+            .contains_key(crate::payment::invoice::FIELD_SOURCES));
+    });
+
     for (payload, expected) in [
-        (
-            json!({"invoice_id":"0042","invoice_field_sources":{"invoice_id":{"kind":"ocr","page":1}}}),
-            Value::Null,
-        ),
         (
             json!({"invoice_id":"0042","invoice_field_sources":{"invoice_id":{"kind":"ocr","page":2}}}),
             json!({"kind":"ocr","page":2}),

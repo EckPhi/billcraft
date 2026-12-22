@@ -979,9 +979,11 @@ function docPane(d, extra, review) {
       return true;
     };
   }
+  const saveError = review ? h("p", { class: "notice small", role: "alert", hidden: true }) : null;
   const save = async () => {
     if (saving) return;
     saving = true;
+    if (saveError) saveError.hidden = true;
     const patch = draft();
     try {
       await api("PATCH", `/api/documents/${d.id}`, patch);
@@ -989,7 +991,12 @@ function docPane(d, extra, review) {
       toast("Saved");
       await reload("docs", "vendors");
       if (pane.isConnected !== false && JSON.stringify(draft()) === JSON.stringify(patch)) render();
-    } catch (e) { fail(e); }
+    } catch (e) {
+      if (saveError) {
+        saveError.textContent = e.message;
+        saveError.hidden = false;
+      } else fail(e);
+    }
     finally { saving = false; }
   };
   const exports = Object.entries(d.exports || {}).map(([id, e]) => {
@@ -1013,6 +1020,7 @@ function docPane(d, extra, review) {
       field("Note", h("div", {}, f.note, selectedSlots.note)),
       field("Tags", tagEditor(d)),
       exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null,
+      saveError,
       h("div", { class: "row" }, extra, h("span", { class: "spacer" }),
         h("button", { class: "btn sm", onclick: () => exportDialog([d.id]) }, "Export"),
         h("button", { class: "btn sm danger", onclick: async () => { await api("POST", "/api/documents/delete", { ids: [d.id] }); toast("Moved to Recently Deleted"); await reload("docs", "state"); render(); } }, "Delete"),
