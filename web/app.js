@@ -2189,14 +2189,14 @@ function backupSettings() {
 
   return h("div", { class: "content", style: "max-width:820px" },
     h("div", { class: "section-title" }, icon("download"), "Backup"),
-    h("div", { class: "rows" }, h("div", { class: "card" },
+    h("div", { class: "card" },
       h("p", {}, "Download one ZIP for this installation, including every organization."),
       documents, settings, credentials,
-      h("div", { style: "margin-top:12px" }, download))),
+      h("div", { style: "margin-top:12px" }, download)),
     h("div", { class: "section-title" }, icon("upload"), "Restore"),
-    h("div", { class: "rows" }, h("div", { class: "card" },
+    h("div", { class: "card" },
       h("p", {}, "Restore a trusted BillCraft ZIP to a separate data folder. This installation stays active."),
-      h("div", { class: "row" }, file, restore), result)));
+      h("div", { class: "row" }, file, restore), result));
 }
 
 function generalSettings() {
@@ -2236,7 +2236,7 @@ function generalSettings() {
 }
 
 function paymentOcrSettings() {
-  const section = h("section", {}, h("div", { class: "section-title" }, icon("scan"), "Payment slip recognition"));
+  const section = h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("scan"), "Payment slip recognition"));
   api("GET", "/api/payment-ocr").then((settings) => {
     if (!settings) return;
     let active = settings.provider || "mistral";
@@ -2318,11 +2318,13 @@ function paymentOcrSettings() {
 }
 
 function mistralTemplateEditor(draft, catalog) {
-  const editor = h("details", {},
-    h("summary", {}, "Invoice template"),
-    h("p", { class: "muted small" }, "Choose which invoice fields Mistral extracts. Move fields to change their order within each section. The first field of a detail section also sets that section’s order. Payment slip and QR review have their own fields. Save recognition settings to apply changes."));
   const body = h("div", { class: "invoice-template-editor" });
-  editor.append(body);
+  const editor = h("details", { class: "invoice-template" },
+    h("summary", { class: "rowi" }, h("span", { class: "t" },
+      "Invoice template", h("span", { class: "d" }, "Choose and reorder the invoice fields Mistral extracts."))),
+    h("div", { class: "invoice-template-content" },
+      h("p", { class: "muted small" }, "The first field of a detail section sets that section’s order. Payment slip and QR review have their own fields. Save recognition settings to apply changes."),
+      body));
   const factory = catalog.map(([path]) => path);
   const labels = new Map(catalog);
   const title = (path) => {
@@ -2348,11 +2350,12 @@ function mistralTemplateEditor(draft, catalog) {
           [next[index], next[index + offset]] = [next[index + offset], next[index]];
           set(next);
         };
-        return h("li", { title: labels.get(path) },
+        return h("li", { title: labels.get(path) }, h("div", { class: "row" },
           h("span", { class: "invoice-template-field" }, label),
-          h("button", { type: "button", class: "btn sm", "aria-label": `Move ${label} up`, disabled: index === 0, onclick: () => move(-1) }, "↑"),
-          h("button", { type: "button", class: "btn sm", "aria-label": `Move ${label} down`, disabled: index === selected.length - 1, onclick: () => move(1) }, "↓"),
-          h("button", { type: "button", class: "btn sm", "aria-label": `Remove ${label}`, onclick: () => set(selected.filter((id) => id !== path)) }, "Remove"));
+          h("div", { class: "row" },
+            h("button", { type: "button", class: "btn sm", "aria-label": `Move ${label} up`, disabled: index === 0, onclick: () => move(-1) }, "↑"),
+            h("button", { type: "button", class: "btn sm", "aria-label": `Move ${label} down`, disabled: index === selected.length - 1, onclick: () => move(1) }, "↓"),
+            h("button", { type: "button", class: "btn sm", "aria-label": `Remove ${label}`, onclick: () => set(selected.filter((id) => id !== path)) }, "Remove"))));
       })));
   };
   refresh();
@@ -2360,7 +2363,7 @@ function mistralTemplateEditor(draft, catalog) {
 }
 
 function apiCredentialsSettings() {
-  const section = h("section", {}, h("div", { class: "section-title" }, icon("key"), "Automation credentials"));
+  const section = h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), "Automation credentials"));
   if (!S.state.passwordProtected) {
     section.append(h("p", { class: "muted" }, "Set BC_PASSWORD and sign in to create organization-scoped automation credentials."));
     return section;
@@ -2431,7 +2434,10 @@ function serverSettings() {
       rowItem("Status", null, h("span", { class: "badge " + (s.mcp?.running ? "green" : "") }, s.mcp?.running ? "Running" : "Stopped")),
       s.mcp?.running ? rowItem("MCP URL", "Use Streamable HTTP in your MCP client. Remote connections should use HTTPS or a private tunnel.", inp(mcpUrl, { readonly: true })) : null,
       s.mcp?.running ? rowItem("Bearer token", "Treat this token like a password. It grants access to plugins, runs, and signed-in browser pages.", h("input", { type: "password", value: s.mcp.token, readonly: true, onclick: (event) => event.target.select() })) : null,
-      s.mcp?.running ? rowItem("Client configuration", "Copy into a client that supports mcpServers with HTTP headers.", h("textarea", { readonly: true, rows: 8, style: "width:100%;font-family:monospace", value: JSON.stringify({ mcpServers: { "billcraft-plugins": { url: mcpUrl, headers: { Authorization: `Bearer ${s.mcp.token}` } } } }, null, 2), onclick: (event) => event.target.select() })) : null),
+      s.mcp?.running ? h("div", { class: "rowi rowi-stacked" },
+        h("div", { class: "t" }, h("label", { for: "mcp-client-config" }, "Client configuration"),
+          h("div", { class: "d", id: "mcp-client-config-hint" }, "Copy into a client that supports mcpServers with HTTP headers.")),
+        h("textarea", { id: "mcp-client-config", class: "mono", "aria-describedby": "mcp-client-config-hint", readonly: true, rows: 8, value: JSON.stringify({ mcpServers: { "billcraft-plugins": { url: mcpUrl, headers: { Authorization: `Bearer ${s.mcp.token}` } } } }, null, 2), onclick: (event) => event.target.select() })) : null),
     h("div", { class: "row", style: "margin-top:14px" }, h("button", { class: "btn primary", onclick: save }, "Save")),
     h("div", { class: "section-title" }, icon("server"), "About this server"),
     h("div", { class: "rows" },
@@ -3152,7 +3158,7 @@ function integrationPage(id) {
         rowItem("Show invoices", "Only this integration's invoices in the invoice list.", h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, "Open ↗")),
         i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : rowItem("Read emails again", "Look at all emails since the start date again on the next run.", h("button", { class: "btn sm", onclick: async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Done"); } }, "Reset")),
         rowItem("Remove integration", "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
-      plugin ? h("div", {}, h("div", { class: "section-title" }, icon("code"), "Plugin steps"), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, "Edit plugin")) : null);
+      plugin ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), "Plugin steps"), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, "Edit plugin")) : null);
   } else {
     tabBody = h("div", { class: "card", style: "background:var(--muted)" }, els, h("div", { class: "row", style: "margin-top:12px" }, h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: save }, "Save")));
   }
