@@ -1,5 +1,10 @@
 # Plugin development MCP
 
+`plugin_list` includes the resolved package kind. `plugin_validate` checks the same package
+contract as the store and returns its kind and schema version. Provider packages can be
+installed independently of integrations. The reference example and browser tools describe
+invoice collectors. See [Package metadata](../PLUGINS.md#package-metadata).
+
 BillCraft includes an optional MCP server for developing and fixing vendor plugins.
 It is **disabled by default**, including when upgrading an existing data folder.
 MCP uses `/mcp` on the existing web server. While disabled, that endpoint returns

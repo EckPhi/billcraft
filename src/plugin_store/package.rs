@@ -1,0 +1,118 @@
+use anyhow::{anyhow, bail, Result};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+pub const COLLECTOR: &str = "invoice-collector";
+const SUPPLIER_PROVIDER: &str = "supplier-data-provider";
+
+#[derive(Serialize)]
+pub struct Metadata {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub kind: String,
+    pub schema_version: u64,
+}
+
+pub fn version(def: &Value) -> String {
+    declared_version(def)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("sha256:{:x}", Sha256::digest(def.to_string())))
+}
+
+fn declared_version(def: &Value) -> Option<&str> {
+    def["version"].as_str().filter(|v| !v.trim().is_empty())
+}
+
+fn kind(def: &Value) -> Result<&str> {
+    match def.get("kind") {
+        None => Ok(COLLECTOR),
+        Some(value) => value
+            .as_str()
+            .filter(|kind| !kind.trim().is_empty())
+            .ok_or_else(|| anyhow!("Plugin kind must be a non-empty string")),
+    }
+}
+
+fn schema_version(def: &Value, kind: &str) -> Result<u64> {
+    match def.get("schemaVersion") {
+        None if kind == COLLECTOR => Ok(1),
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| anyhow!("Plugin schemaVersion must be an integer")),
+        None => bail!("Plugin schemaVersion is required for {kind}"),
+    }
+}
+
+pub fn is_collector(def: &Value) -> bool {
+    kind(def).is_ok_and(|kind| kind == COLLECTOR)
+        && schema_version(def, COLLECTOR).is_ok_and(|version| version == 1)
+}
+
+pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
+    let fields = def
+        .as_object()
+        .ok_or_else(|| anyhow!("Plugin definition must be a JSON object"))?;
+    if explicit && (!fields.contains_key("kind") || !fields.contains_key("schemaVersion")) {
+        bail!("Packages in plugins-v2/ require kind and schemaVersion");
+    }
+    let kind = kind(def)?;
+    if !matches!(kind, COLLECTOR | SUPPLIER_PROVIDER) {
+        bail!("Unsupported plugin kind: {kind}");
+    }
+    let schema_version = schema_version(def, kind)?;
+    if schema_version != 1 {
+        bail!("Unsupported schema version {schema_version} for {kind}");
+    }
+    if (explicit || kind != COLLECTOR) && declared_version(def).is_none() {
+        bail!("Plugin version must be a non-empty string");
+    }
+    let (id, name) = if kind == COLLECTOR {
+        crate::plugin::validate(def)?
+    } else {
+        for field in fields.keys() {
+            if !matches!(
+                field.as_str(),
+                "id" | "name" | "version" | "kind" | "schemaVersion" | "description" | "homepage"
+            ) {
+                bail!("Unsupported field in {kind} package: {field}");
+            }
+            if field != "schemaVersion" && !fields[field].is_string() {
+                bail!("Plugin {field} must be a string");
+            }
+        }
+        let required = |field: &str| {
+            def[field]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow!("The plugin needs a non-empty {field}"))
+        };
+        (required("id")?, required("name")?)
+    };
+    Ok(Metadata {
+        id,
+        name,
+        version: version(def),
+        kind: kind.into(),
+        schema_version,
+    })
+}
+
+pub fn catalog_kind(def: &Value, explicit: bool) -> Option<&str> {
+    if explicit && def.get("kind").is_none() {
+        return None;
+    }
+    kind(def).ok()
+}
+
+pub fn ensure_same_package(before: &Value, after: &Value) -> Result<()> {
+    if before["id"] != after["id"] {
+        bail!("The replacement defines a different plugin ID");
+    }
+    if kind(before)? != kind(after)? {
+        bail!("The replacement defines a different plugin kind");
+    }
+    Ok(())
+}

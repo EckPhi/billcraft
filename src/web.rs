@@ -1,6 +1,7 @@
 //! The web interface: a small JSON API plus the single-page app in `web/`.
 use crate::api_auth::Credential;
 use crate::model::*;
+use crate::plugin_store::package;
 use crate::runner::App;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
@@ -2413,7 +2414,7 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
     let plugin_name = web.app.store.read(|s| {
         s.plugins
             .iter()
-            .find(|p| p.id == plugin_id)
+            .find(|p| p.id == plugin_id && package::is_collector(&p.definition))
             .map(|p| p.name.clone())
     });
     if kind == "plugin" && plugin_name.is_none() {
@@ -2448,7 +2449,12 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
     apply_integration(&mut i, &v).map_err(bad)?;
     let out = mask_integration(&i);
     web.app.store.update(|s| {
-        if i.kind == "plugin" && !s.plugins.iter().any(|p| p.id == i.plugin_id) {
+        if i.kind == "plugin"
+            && !s
+                .plugins
+                .iter()
+                .any(|p| p.id == i.plugin_id && package::is_collector(&p.definition))
+        {
             return Err(bad("Choose a plugin"));
         }
         s.integrations.push(i);
@@ -2536,6 +2542,7 @@ async fn integration_load_options(State(web): S, Path(id): Path<String>) -> ApiR
         }
         let has_steps = s.plugins.iter().any(|p| {
             p.id == i.plugin_id
+                && package::is_collector(&p.definition)
                 && p.definition["getConfigOptions"]
                     .as_array()
                     .is_some_and(|a| !a.is_empty())
@@ -2597,9 +2604,15 @@ async fn plugins(State(web): S) -> Json<Value> {
             p.original_definition = None;
             // The config fields "getConfigOptions" offers choices for, so the settings form
             // doesn't repeat the walk.
-            let keys = crate::plugin::option_keys(&p.definition["getConfigOptions"]);
+            let collector = package::is_collector(&p.definition);
             let mut v = json!(p);
-            v["option_keys"] = json!(keys);
+            v["collector"] = json!(collector);
+            v["kind"] = json!(package::catalog_kind(&p.definition, false));
+            if collector {
+                v["option_keys"] = json!(crate::plugin::option_keys(
+                    &p.definition["getConfigOptions"]
+                ));
+            }
             v
         })
         .collect::<Vec<_>>())))

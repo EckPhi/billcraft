@@ -122,3 +122,152 @@ async fn invalid_source_edits_leave_the_saved_source_unchanged() -> anyhow::Resu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn supplier_package_install_and_update_are_independent_of_integrations() -> anyhow::Result<()>
+{
+    let directory = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let source = crate::plugin_store::add_source(
+        &store,
+        crate::plugin_store::SourceInput {
+            name: "Local packages".into(),
+            source_type: "local".into(),
+            location: folder.path().display().to_string(),
+        },
+    )?;
+    let fixture = include_str!("../../tests/fixtures/plugins/synthetic-supplier.json");
+    let provider_file = folder.path().join("supplier.json");
+    std::fs::write(&provider_file, fixture)?;
+    std::fs::write(
+        folder.path().join("collector.json"),
+        crate::plugin::example_plugin().to_string(),
+    )?;
+    let provider: Value = serde_json::from_str(fixture)?;
+    let mut unknown_kind = provider.clone();
+    unknown_kind["kind"] = json!("ocr-provider");
+    std::fs::write(
+        folder.path().join("unknown-kind.json"),
+        unknown_kind.to_string(),
+    )?;
+    let mut unknown_schema = provider.clone();
+    unknown_schema["schemaVersion"] = json!(2);
+    std::fs::write(
+        folder.path().join("unknown-schema.json"),
+        unknown_schema.to_string(),
+    )?;
+
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let (status, catalog) = call(
+        &router,
+        Method::GET,
+        &format!("/api/plugins/catalog?source={}", source.id),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let rows = catalog["plugins"].as_array().unwrap();
+    assert_eq!(rows[0]["kind"], "invoice-collector");
+    assert!(rows[0]["incompatibility"].is_null());
+    assert_eq!(rows[1]["kind"], "supplier-data-provider");
+    assert!(rows[1]["incompatibility"].is_null());
+    assert!(rows[2]["incompatibility"]
+        .as_str()
+        .unwrap()
+        .contains("Unsupported plugin kind"));
+    assert!(rows[3]["incompatibility"]
+        .as_str()
+        .unwrap()
+        .contains("Unsupported schema version"));
+
+    let install = |file: &str| {
+        call(
+            &router,
+            Method::POST,
+            "/api/plugins/install",
+            json!({"source": source.id, "file": file}),
+        )
+    };
+    for file in ["unknown-kind.json", "unknown-schema.json"] {
+        assert_eq!(install(file).await?.0, StatusCode::BAD_REQUEST);
+    }
+    let (status, collector) = install("collector.json").await?;
+    assert_eq!(status, StatusCode::OK);
+    let create = |plugin: &Value| {
+        call(
+            &router,
+            Method::POST,
+            "/api/integrations",
+            json!({"plugin_id": plugin["id"]}),
+        )
+    };
+    assert_eq!(create(&collector).await?.0, StatusCode::OK);
+    let (status, installed) = install("supplier.json").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(create(&installed).await?.0, StatusCode::BAD_REQUEST);
+    let (_, listed) = call(&router, Method::GET, "/api/plugins", Value::Null).await?;
+    assert_eq!(listed[1]["kind"], "supplier-data-provider");
+    assert_eq!(listed[1]["collector"], false);
+
+    let package_path = format!("/api/plugins/{}", installed["id"].as_str().unwrap());
+    std::fs::write(&provider_file, unknown_schema.to_string())?;
+    assert_eq!(
+        call(
+            &router,
+            Method::POST,
+            &format!("{package_path}/check"),
+            Value::Null
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut switched = crate::plugin::example_plugin();
+    switched["id"] = provider["id"].clone();
+    std::fs::write(&provider_file, switched.to_string())?;
+    assert_eq!(
+        call(
+            &router,
+            Method::GET,
+            &format!("{package_path}/preview?operation=update"),
+            Value::Null
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut updated = provider;
+    updated["version"] = json!("2.0.0");
+    std::fs::write(&provider_file, updated.to_string())?;
+    let (status, preview) = call(
+        &router,
+        Method::GET,
+        &format!("{package_path}/preview?operation=update"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["version"], "2.0.0");
+    assert!(preview["diff"].as_str().unwrap().contains("/version"));
+    let (status, final_package) = call(
+        &router,
+        Method::POST,
+        &format!("{package_path}/update"),
+        json!({"version": preview["version"], "token": preview["token"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(final_package["id"], installed["id"]);
+    assert_eq!(final_package["definition"], updated);
+    drop(router);
+    drop(store);
+    let store = crate::store::Store::open(directory.path())?;
+    store.read(|state| {
+        assert_eq!(state.integrations.len(), 1);
+        assert_eq!(state.integrations[0].plugin_id, collector["id"]);
+        assert_eq!(state.plugins[1].version, "2.0.0");
+    });
+    Ok(())
+}

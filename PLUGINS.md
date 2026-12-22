@@ -317,14 +317,17 @@ field the runner happens to tolerate.
 
 ## Plugin stores
 
-Open **Settings → Plugins** in the web interface or **Plugins** in the desktop sidebar.
+Open **Settings → Invoice Collectors** for website integrations or **Settings → Provider Plugins**
+for supplier data packages. Both views share source settings and the installation and update workflow.
 
-- **All** shows installed definitions across all stores.
+- **All** shows packages of the current view across all sources.
 - **Official** browses the public Invoice Radar collection.
 - **Manage sources** in the web interface or **Add source** in the desktop app adds a named store.
   A local source is an absolute folder on the machine running BillCraft, with JSON files directly
-  inside it. A Git source is an HTTPS repository with JSON definitions in the default branch's
-  `plugins/` directory. Git sources require the `git` executable on the BillCraft server. The Docker
+  inside it. A Git source is an HTTPS repository with JSON files directly inside `plugins/`,
+  `plugins-v2/`, or both on the default branch. The existing `plugins/` layout keeps legacy
+  collectors at their original update paths. Use `plugins-v2/` for typed packages, including
+  new collectors. Git sources require the `git` executable on the BillCraft server. The Docker
   image includes it. Mount local source folders into the container before configuring their paths.
   An **HTTP(S) directory** source points directly at a browsable directory such as
   `https://plugins.example.com/plugins/`. Enable an HTML directory index (for example Apache's
@@ -352,6 +355,36 @@ without a version, BillCraft compares a fingerprint of the parsed JSON. **Reset*
 definition from the last install or update and discards local edits. Both actions show a diff before
 you confirm. Catalogs identify incompatible files and explain why they cannot be installed. Edits are saved in BillCraft's
 data folder and do not write back to source files.
+
+### Package metadata
+
+Package JSON uses a flat object with `id`, `name`, `version`, `kind`, and integer
+`schemaVersion`. Packages in `plugins-v2/` supply all five fields. Existing definitions with
+no `kind` are invoice collectors and default to schema version 1. Collectors also support the
+explicit kind `invoice-collector` with schema version 1 and the existing collector step schema.
+
+Supplier data providers use `supplier-data-provider` with schema version 1. This schema supports
+the five metadata fields and the optional string fields `description` and `homepage`. Save this
+example as `synthetic-supplier.json` directly in a server-local source to try the workflow.
+
+```json
+{
+  "id": "synthetic-supplier",
+  "name": "Synthetic supplier provider",
+  "version": "1.0.0",
+  "kind": "supplier-data-provider",
+  "schemaVersion": 1
+}
+```
+
+Source settings, filenames, locations, and installed definitions are shared across the BillCraft
+instance. Switching organizations does not change catalog visibility. Use a server-local source for
+packages that can be shared across the instance. Keep credentials and organization configuration in
+their respective runtime settings and out of distributable JSON.
+
+Installing a provider makes its package available on the instance. Supplier lookup, OCR, and email
+providers will define their own activation, execution, data access, and authorization contracts.
+The catalog displays a compatibility reason for unsupported kinds and schema versions.
 
 `runSnippet` supports `getInvoiceFromStripeUrl`, `getInvoicesFromStripeBillingPortal`, and
 `getInvoicesFromChargebeePortal`. Pass the invoice or portal URL in `args.url`. Calls can appear
