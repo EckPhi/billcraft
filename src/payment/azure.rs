@@ -189,9 +189,63 @@ mod tests {
     use super::*;
     use axum::{routing::post, Json, Router};
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     };
+
+    #[tokio::test]
+    async fn dispatch_resumes_saved_operation_without_reserving_pages() -> Result<()> {
+        const KEY_ENV: &str = "BC_AZURE_OCR_RESUME_TEST_KEY";
+        const TEST: &str =
+            "payment::azure::tests::dispatch_resumes_saved_operation_without_reserving_pages";
+        if std::env::var_os(KEY_ENV).is_none() {
+            // Give the test a dummy credential without changing the parallel runner's environment.
+            let status = tokio::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", TEST])
+                .env(KEY_ENV, "unused-test-key")
+                .status()
+                .await?;
+            ensure!(status.success(), "Azure resume test subprocess failed");
+            return Ok(());
+        }
+
+        let endpoint = "https://test.cognitiveservices.azure.com";
+        let operation = format!("{endpoint}{PATH}test?api-version=2024-11-30");
+        let settings = Settings {
+            enabled: true,
+            provider: super::super::Provider::Azure,
+            key_env: KEY_ENV.into(),
+            azure_endpoint: endpoint.into(),
+            ..Default::default()
+        };
+        let revoked = AtomicBool::new(false);
+        let permit = || {
+            ensure!(
+                !revoked.load(Ordering::Relaxed),
+                "test poll permission revoked"
+            );
+            Ok(())
+        };
+        let result = super::super::ocr::extract(OcrRequest {
+            pdf: b"%PDF-1.7",
+            pages: 1,
+            settings: &settings,
+            resume: Some(&operation),
+            persist: &|_| panic!("resume must not persist a new operation"),
+            permit: &permit,
+            submit: &|_| panic!("resume must not reserve pages for a new upload"),
+        });
+        tokio::pin!(result);
+        // The resumed job waits for its first poll. A fresh upload would already reserve pages.
+        assert!(futures_util::poll!(result.as_mut()).is_pending());
+        revoked.store(true, Ordering::Relaxed);
+        assert_eq!(
+            result.await.unwrap_err().to_string(),
+            "test poll permission revoked"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn submit_persists_operation_and_resume_only_polls() -> Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

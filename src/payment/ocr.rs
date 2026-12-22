@@ -35,3 +35,53 @@ pub(super) async fn extract(request: OcrRequest<'_>) -> Result<Analysis> {
         Provider::Docling => super::docling::Docling::extract(request).await,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dispatch_rejects_provider_page_limits_before_extraction() -> Result<()> {
+        let azure = Settings {
+            enabled: true,
+            provider: Provider::Azure,
+            key_env: "BC_AZURE_OCR_PAGE_LIMIT_TEST".into(),
+            azure_endpoint: "https://test.cognitiveservices.azure.com".into(),
+            azure_tier: "f0".into(),
+            ..Default::default()
+        };
+        let google = Settings {
+            enabled: true,
+            provider: Provider::Google,
+            key_env: "BC_GOOGLE_OCR_PAGE_LIMIT_TEST".into(),
+            region: "eu".into(),
+            google_project: "test-project".into(),
+            google_processor: "test-processor".into(),
+            ..Default::default()
+        };
+
+        for (settings, pages, expected) in [
+            (&azure, 3, "Azure F0 supports up to 2 pages"),
+            (
+                &google,
+                16,
+                "Google synchronous OCR supports up to 15 pages",
+            ),
+        ] {
+            settings.validate()?;
+            let error = extract(OcrRequest {
+                pdf: b"%PDF-1.7",
+                pages,
+                settings,
+                resume: None,
+                persist: &|_| panic!("invalid requests must not persist operations"),
+                permit: &|| Ok(()),
+                submit: &|_| panic!("invalid requests must not reserve pages"),
+            })
+            .await
+            .unwrap_err();
+            assert!(error.to_string().starts_with(expected), "{error}");
+        }
+        Ok(())
+    }
+}
