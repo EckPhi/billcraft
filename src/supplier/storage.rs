@@ -1,0 +1,235 @@
+use super::contract::{Policy, Settlement};
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+
+pub const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS supplier_activations (
+        org_id TEXT NOT NULL, plugin_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        revision TEXT NOT NULL, credential_scope TEXT, monthly_limit INTEGER,
+        PRIMARY KEY (org_id, plugin_id)
+    );
+    CREATE TABLE IF NOT EXISTS supplier_operations (
+        org_id TEXT NOT NULL, adapter TEXT NOT NULL, request_id TEXT NOT NULL,
+        operation_key TEXT NOT NULL UNIQUE, started_at INTEGER NOT NULL, period TEXT NOT NULL,
+        currency TEXT, reserved INTEGER NOT NULL, charged INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL, retry_until INTEGER,
+        PRIMARY KEY (org_id, adapter, request_id)
+    );
+    CREATE INDEX IF NOT EXISTS supplier_operations_usage
+        ON supplier_operations (org_id, adapter, started_at);
+    CREATE TABLE IF NOT EXISTS synthetic_supplier_receipts (
+        operation_key TEXT PRIMARY KEY NOT NULL, charged INTEGER NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS supplier_receipt_after_settlement
+        AFTER UPDATE OF state ON supplier_operations WHEN new.state = 'settled'
+        BEGIN DELETE FROM synthetic_supplier_receipts WHERE operation_key = new.operation_key; END;
+    CREATE TRIGGER IF NOT EXISTS supplier_receipt_after_deletion
+        AFTER DELETE ON supplier_operations
+        BEGIN DELETE FROM synthetic_supplier_receipts WHERE operation_key = old.operation_key; END;
+    UPDATE supplier_operations SET state = 'uncertain' WHERE state = 'in_flight' AND currency IS NOT NULL;
+    UPDATE supplier_operations SET state = 'settled' WHERE state = 'in_flight' AND currency IS NULL;
+";
+
+#[derive(Debug)]
+pub struct Activation {
+    pub fingerprint: String,
+    pub revision: String,
+    pub credential_scope: Option<String>,
+    pub monthly_limit: Option<i64>,
+}
+
+pub fn activation(
+    db: &Connection,
+    org: &str,
+    plugin: &str,
+) -> rusqlite::Result<Option<Activation>> {
+    db.query_row(
+        "SELECT fingerprint, revision, credential_scope, monthly_limit FROM supplier_activations
+         WHERE org_id = ?1 AND plugin_id = ?2",
+        params![org, plugin],
+        |r| {
+            Ok(Activation {
+                fingerprint: r.get(0)?,
+                revision: r.get(1)?,
+                credential_scope: r.get(2)?,
+                monthly_limit: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn set_activation(
+    db: &Connection,
+    org: &str,
+    plugin: &str,
+    activation: Option<&Activation>,
+) -> rusqlite::Result<()> {
+    match activation {
+        Some(a) => db.execute(
+            "INSERT INTO supplier_activations VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(org_id, plugin_id) DO UPDATE SET fingerprint=excluded.fingerprint,
+                 revision=excluded.revision, credential_scope=excluded.credential_scope,
+                 monthly_limit=excluded.monthly_limit",
+            params![
+                org,
+                plugin,
+                a.fingerprint,
+                a.revision,
+                a.credential_scope,
+                a.monthly_limit
+            ],
+        )?,
+        None => db.execute(
+            "DELETE FROM supplier_activations WHERE org_id = ?1 AND plugin_id = ?2",
+            params![org, plugin],
+        )?,
+    };
+    Ok(())
+}
+
+pub struct Scope<'a> {
+    pub org: &'a str,
+    pub adapter: &'a str,
+}
+
+pub enum Reservation {
+    Ready(String),
+    Blocked(&'static str),
+}
+
+pub fn existing_request(
+    db: &Connection,
+    scope: &Scope<'_>,
+    request: &str,
+) -> rusqlite::Result<Option<&'static str>> {
+    db.query_row(
+        "SELECT currency IS NOT NULL AND state != 'settled' FROM supplier_operations
+         WHERE org_id=?1 AND adapter=?2 AND request_id=?3",
+        params![scope.org, scope.adapter, request],
+        |r| {
+            Ok(if r.get::<_, bool>(0)? {
+                "charge_pending"
+            } else {
+                "duplicate_request"
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn reserve(
+    tx: &Transaction<'_>,
+    scope: &Scope<'_>,
+    request: &str,
+    policy: Policy,
+    monthly_limit: Option<i64>,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<Reservation> {
+    let blocked = |reason| Ok(Reservation::Blocked(reason));
+    let active_charge: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM supplier_operations
+         WHERE org_id=?1 AND adapter=?2 AND currency IS NOT NULL AND state != 'settled')",
+        params![scope.org, scope.adapter],
+        |r| r.get(0),
+    )?;
+    if active_charge {
+        return blocked("charge_pending");
+    }
+    if let Some(reason) = existing_request(tx, scope, request)? {
+        return blocked(reason);
+    }
+    let timestamp = now.timestamp();
+    let (recent, retry_until): (i64, Option<i64>) = tx.query_row(
+        "SELECT count(*), max(retry_until) FROM supplier_operations
+         WHERE org_id=?1 AND adapter=?2 AND (started_at > ?3 OR retry_until > ?4)",
+        params![scope.org, scope.adapter, timestamp - 60, timestamp],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if retry_until.is_some_and(|until| until > timestamp) {
+        return blocked("provider_cooldown");
+    }
+    if recent >= policy.requests_per_minute {
+        return blocked("quota_reached");
+    }
+
+    let period = now.format("%Y-%m").to_string();
+    let (currency, reserved) = match policy.charge {
+        Some(charge) => {
+            let spent: i64 = tx.query_row(
+                "SELECT coalesce(sum(charged), 0) FROM supplier_operations
+                 WHERE org_id=?1 AND adapter=?2 AND period=?3 AND currency=?4",
+                params![scope.org, scope.adapter, period, charge.currency],
+                |r| r.get(0),
+            )?;
+            if !monthly_limit.is_some_and(|limit| {
+                charge.maximum_minor > 0
+                    && spent
+                        .checked_add(charge.maximum_minor)
+                        .is_some_and(|next| next <= limit)
+            }) {
+                return blocked("spend_limit");
+            }
+            (Some(charge.currency), charge.maximum_minor)
+        }
+        None => (None, 0),
+    };
+    let operation = crate::model::new_id();
+    tx.execute(
+        "INSERT INTO supplier_operations
+         (org_id, adapter, request_id, operation_key, started_at, period, currency, reserved, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'in_flight')",
+        params![
+            scope.org,
+            scope.adapter,
+            request,
+            operation,
+            timestamp,
+            period,
+            currency,
+            reserved
+        ],
+    )?;
+    Ok(Reservation::Ready(operation))
+}
+
+pub fn settle(
+    db: &Connection,
+    operation: &str,
+    settlement: Settlement,
+    retry_until: Option<i64>,
+) -> rusqlite::Result<bool> {
+    let reserved: i64 = db.query_row(
+        "SELECT reserved FROM supplier_operations WHERE operation_key=?1",
+        [operation],
+        |r| r.get(0),
+    )?;
+    let charge = match settlement {
+        Settlement::Uncharged => Some(0),
+        Settlement::Charged(amount) if (0..=reserved).contains(&amount) => Some(amount),
+        _ if reserved == 0 => Some(0),
+        _ => None,
+    };
+    db.execute(
+        "UPDATE supplier_operations SET state=?2, charged=?3, retry_until=coalesce(?4, retry_until)
+         WHERE operation_key=?1 AND state != 'settled'",
+        params![
+            operation,
+            if charge.is_some() {
+                "settled"
+            } else {
+                "uncertain"
+            },
+            charge.unwrap_or(0),
+            retry_until
+        ],
+    )?;
+    Ok(charge.is_some())
+}
+
+pub fn uncertain_operation(db: &Connection, scope: &Scope<'_>) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT operation_key FROM supplier_operations WHERE org_id=?1 AND adapter=?2 AND state='uncertain'",
+        params![scope.org, scope.adapter], |r| r.get(0),
+    ).optional()
+}

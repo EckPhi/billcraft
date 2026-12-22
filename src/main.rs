@@ -32,6 +32,7 @@ mod rules;
 mod runner;
 mod scan;
 mod store;
+mod supplier;
 mod tags;
 mod template;
 mod totp;

@@ -382,9 +382,52 @@ instance. Switching organizations does not change catalog visibility. Use a serv
 packages that can be shared across the instance. Keep credentials and organization configuration in
 their respective runtime settings and out of distributable JSON.
 
-Installing a provider makes its package available on the instance. Supplier lookup, OCR, and email
-providers will define their own activation, execution, data access, and authorization contracts.
-The catalog displays a compatibility reason for unsupported kinds and schema versions.
+Installing a provider makes its package available on the instance. The catalog displays a
+compatibility reason for unsupported kinds and schema versions.
+
+### Supplier lookup packages
+
+A runnable supplier package adds both `adapter` and `contractVersion: 1` to the metadata.
+The adapter identifies a built-in BillCraft implementation. The adapter supplies the supported
+jurisdiction, identifier namespaces, required fields, timeout, quota and billing policy.
+Metadata-only packages can still be installed. Keep endpoints, credentials and organization
+activation settings outside the package.
+
+To try the fictional providers, copy
+[`synthetic-trade.json`](tests/fixtures/plugins/synthetic-trade.json) and
+[`synthetic-company.json`](tests/fixtures/plugins/synthetic-company.json) into a server-local
+plugin source. Install them in **Settings → Provider Plugins**, then open **Organization activation** on each
+installed provider for the selected organization. The company provider issues a synthetic
+credential grant scoped to that organization and adapter. Set a monthly cap of at least two EUR
+minor units for the simulated billing. A changed package requires approval again.
+
+Open **Supplier evidence** in the invoice review vendor picker. Confirm supplier details from
+the invoice. Try trade number `0012` with holder `Example Trade GmbH`, or search the company
+provider for `Example Register GmbH` in `Linz` to see two candidates. The company provider also
+accepts company number `0017` or the fictional VAT number `ATU00000017` in their respective
+namespaces. A supported identifier is checked first. After a successful empty result, you can
+request a targeted name and locality lookup where supported.
+
+Lookups send only the supplier fields required by the adapter. BillCraft displays the dated
+observations alongside the review and retains them only for the current response. Current data
+with uncertain applicability to an older invoice is inconclusive. A VAT result describes
+registration validity separately from any respondent identity evidence. Lookups make no changes
+to invoices, vendor records, assignments, payments or exports. Document-only review is always
+available.
+
+Both adapters run locally in BillCraft without external requests. Use `OUTAGE`, `ERROR` or
+`TIMEOUT` as an identifier to exercise provider unavailability, service failure or timeout.
+The company adapter simulates charges and their reconciliation. BillCraft reserves the maximum
+before submission, records operation metadata for quota and spend enforcement, and blocks further
+paid lookups while a charge is unresolved. Use **Reconcile pending charge** before starting
+another lookup. The accounting record excludes query values and provider evidence.
+
+Portable backups include the selected documents and application settings. Supplier activation,
+usage totals, and pending charges live in the instance database and are excluded from those
+backups. After a portable restore, these synthetic providers start inactive. Activating them
+starts with empty simulated usage totals and no access to pending lookups from the original
+instance. Before enabling a live paid provider on a restored instance, BillCraft will need
+to restore or reconcile its accounting state.
 
 `runSnippet` supports `getInvoiceFromStripeUrl`, `getInvoicesFromStripeBillingPortal`, and
 `getInvoicesFromChargebeePortal`. Pass the invoice or portal URL in `args.url`. Calls can appear

@@ -1,0 +1,10 @@
+{
+  "id": "synthetic-trade",
+  "name": "Synthetic trade register",
+  "version": "1.0.0",
+  "kind": "supplier-data-provider",
+  "schemaVersion": 1,
+  "contractVersion": 1,
+  "adapter": "synthetic-trade",
+  "description": "Demonstrates exact trade registration and holder lookup with fictional records."
+}
