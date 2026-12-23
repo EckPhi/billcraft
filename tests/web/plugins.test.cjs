@@ -202,3 +202,20 @@ test('exporter view lists only exporter packages and uses the store install acti
     method: 'POST', path: '/api/plugins/install', body: { source: 'official', file: 'plugins-v2/new-exporter.zip' },
   });
 });
+
+test('a settling catalog leaves the installed plugin rows in place', async () => {
+  let finishCatalog;
+  const app = harness('official', { official: new Promise((resolve) => { finishCatalog = resolve; }) });
+  app.context.S.plugins.push({ id: 'kept', name: 'Kept plugin', kind: 'exporter', version: '1',
+    source_category: 'official', definition: { id: 'kept', wasmAbiVersion: 1 } });
+  app.context.location = { hash: '#/settings/exporter-plugins' };
+  let view = app.context.pluginsSettings('exporter');
+  app.context.render = () => { view = app.context.pluginsSettings('exporter'); };
+  const row = () => nodes(view).find((node) => node.attrs?.class === 'rowi plugin-row');
+  const before = row();
+  assert.ok(before);
+  finishCatalog({ plugins: [{ file: 'plugins-v2/new.zip', kind: 'exporter' }] });
+  await app.settle();
+  assert.match(text(view), /plugins-v2\/new\.zip/);
+  assert.ok(row() === before, 'the installed row was rebuilt');
+});

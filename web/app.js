@@ -2651,6 +2651,8 @@ function serverSettings() {
 
 // ---------- plugins ----------
 const pluginCatalogs = new Map();
+// Updates the available plugins in the current view when a catalog request settles.
+let drawPluginCatalogs = null;
 const isInvoiceCollector = (p) => p.collector ?? ((p.kind ?? p.definition?.kind ?? "invoice-collector") === "invoice-collector");
 const catalogIsCollector = (p) => (p.kind ?? (p.file.startsWith("plugins-v2/") ? "" : "invoice-collector")) === "invoice-collector";
 const isExporter = (p) => (p.kind ?? p.definition?.kind) === "exporter";
@@ -2721,14 +2723,14 @@ function pluginsSettings(providers = false) {
   const kindPlugins = S.plugins.filter((p) => inPluginView(p, providers, isInvoiceCollector));
   const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
   const search = inp(S.ui.pluginSearch || "", { placeholder: "Search name or location" });
-  const list = h("div");
+  const installed = h("div"), available = h("div");
   const button = (label, action, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: async (event) => {
     const target = event.currentTarget;
     target.disabled = true;
     try { await action(); } catch (e) { fail(e); } finally { target.disabled = false; }
   } }, label);
   const matches = (...values) => values.join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
-  const draw = () => {
+  const drawInstalled = () => {
     const plugins = kindPlugins.filter((p) => (tab === "all" || p.source_category === tab) && matches(p.name, p.file_path, p.description));
     const rows = plugins.map((p) => {
       const path = pluginPath(p);
@@ -2750,47 +2752,44 @@ function pluginsSettings(providers = false) {
             await refreshPlugins("Plugin deleted");
           }), "danger")));
     });
-    list.replaceChildren(h("h3", {}, "Installed"), rows.length ? h("div", { class: "rows" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
+    installed.replaceChildren(h("h3", {}, "Installed"), rows.length ? h("div", { class: "rows" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
+  };
+  const drawAvailable = () => {
     if (!sources.length) return;
-    list.append(h("div", { class: "row", style: "margin-top:16px" }, h("h3", {}, "Available"),
-      button("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); draw(); })));
+    available.replaceChildren(h("div", { class: "row", style: "margin-top:16px" }, h("h3", {}, "Available"),
+      button("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); drawAvailable(); })));
     for (const source of sources) {
       const catalog = pluginCatalogs.get(source.id);
-      if (tab === "all") list.append(h("h4", {}, source.name));
+      if (tab === "all") available.append(h("h4", {}, source.name));
       if (!catalog) {
         const request = { loading: true };
         pluginCatalogs.set(source.id, request);
         const settled = (result) => {
           if (pluginCatalogs.get(source.id) !== request) return;
           pluginCatalogs.set(source.id, result);
-          if (list.isConnected && S.ui.pluginTab === tab) {
-            draw();
-          } else if (["#/settings/plugins", "#/settings/provider-plugins", "#/settings/exporter-plugins"].includes(location.hash)
-            && (S.ui.pluginTab === "all" || S.ui.pluginTab === source.id)) {
-            render();
-          }
+          drawPluginCatalogs();
         };
         api("GET", `/api/plugins/catalog?source=${encodeURIComponent(source.id)}`)
           .then(settled, (error) => settled({ error: error.message }));
       }
       if (!catalog || catalog.loading) {
-        list.append(h("p", { class: "muted" }, "Loading catalog…"));
+        available.append(h("p", { class: "muted" }, "Loading catalog…"));
         continue;
       }
       if (catalog.error) {
-        list.append(h("p", { class: "notice" }, catalog.error));
+        available.append(h("p", { class: "notice" }, catalog.error));
         continue;
       }
       const installedFiles = new Set(S.plugins.filter((p) => p.source_category === source.id).map((p) => p.source_file));
-      const available = catalog.plugins.filter((p) => inPluginView(p, providers, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.file, p.location));
-      list.append(available.length ? h("div", { class: "rows" }, available.map((p) => rowItem(p.file, h("div", {}, p.location, providers && p.kind ? h("div", {}, pluginKindLabel(p.kind)) : null, (exporter ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability)), p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
+      const plugins = catalog.plugins.filter((p) => inPluginView(p, providers, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.file, p.location));
+      available.append(plugins.length ? h("div", { class: "rows" }, plugins.map((p) => rowItem(p.file, h("div", {}, p.location, providers && p.kind ? h("div", {}, pluginKindLabel(p.kind)) : null, (exporter ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability)), p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
         p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : button("Install", async () => {
           await api("POST", "/api/plugins/install", { source: source.id, file: p.file });
           await refreshPlugins("Plugin installed");
         }, "primary")))) : h("p", { class: "muted" }, "No matching plugins available"));
     }
   };
-  search.addEventListener("input", () => { S.ui.pluginSearch = search.value; draw(); });
+  search.addEventListener("input", () => { S.ui.pluginSearch = search.value; drawInstalled(); drawAvailable(); });
   const stores = [["all", "All"], ...S.pluginSources.map((s) => [s.id, s.name])];
   const wrap = h("div", { class: "content", style: "max-width:1100px" },
     providers ? null : h("div", { class: "rows", style: "margin-bottom:16px" },
@@ -2822,8 +2821,10 @@ function pluginsSettings(providers = false) {
       pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
         h("p", {}, "Some plugins could not be checked. Try checking them again."),
         h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
-    list);
-  draw();
+    installed, available);
+  drawPluginCatalogs = drawAvailable;
+  drawInstalled();
+  drawAvailable();
   return wrap;
 }
 
