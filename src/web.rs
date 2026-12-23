@@ -2809,12 +2809,15 @@ async fn plugin_reset(
 }
 
 async fn plugin_check(State(web): S, Path(id): Path<String>) -> ApiResult {
-    let (plugin, warning) = crate::plugin_store::check_for_updates(&web.app.store, &id)
+    let checked = crate::plugin_store::check_for_updates(&web.app.store, &id)
         .await
         .map_err(bad)?;
-    let mut response = plugin_response(plugin);
-    if let Some(warning) = warning {
+    let mut response = plugin_response(checked.plugin);
+    if let Some(warning) = checked.catalog_warning {
         response["catalog_warning"] = json!(warning);
+    }
+    if let Some(blocked) = checked.blocked_update {
+        response["blocked_update"] = json!(blocked);
     }
     Ok(Json(response))
 }

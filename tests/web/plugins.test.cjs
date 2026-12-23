@@ -268,3 +268,29 @@ test('failed official refresh leaves cached offers visible and counts plugins as
   await click(nodes(tree).find((node) => node.children.includes('Check for update')));
   assert.equal(app.messages.at(-1), 'Could not refresh the catalog. Cached update to version 1.1.0 is available.');
 });
+
+test('updates that need a newer BillCraft are reported separately from failures', async () => {
+  const publisher = 'billcraft-exporters';
+  const blocked = { version: '2.0.0', minimum: '2.9.0' };
+  const message = 'Version 2.0.0 requires BillCraft 2.9.0 or later';
+  let reply = { latest_version: null, blocked_update: blocked };
+  const app = harness('all', { ...catalogs, [publisher]: { plugins: [], updates: {}, blocked_updates: { installed: blocked } } },
+    async () => reply);
+  app.context.S.pluginSources = [...sources, { id: publisher, name: 'BillCraft Plugins', source_type: 'index' }];
+  app.context.S.plugins[0].source_category = publisher;
+  app.context.S.plugins.push({ id: 'custom', name: 'Custom plugin', version: '1', source_category: 'custom/id', source_file: 'custom.zip' });
+
+  await app.context.checkAllPluginUpdates();
+  const result = text(app.context.pluginsSettings());
+  assert.match(result, /0 updates available, 0 up to date, 0 failed/);
+  assert.ok(result.includes(`Installed plugin: ${message}`));
+  assert.ok(result.includes(`Custom plugin: ${message}`));
+
+  const checkOne = () => click(nodes(app.context.pluginsSettings()).find((node) => node.children.includes('Check for update')));
+  await checkOne();
+  assert.equal(app.messages.at(-1), message);
+  reply = { latest_version: '1.1.0', blocked_update: blocked };
+  await checkOne();
+  assert.equal(app.messages.at(-1), `Version 1.1.0 available · ${message}`);
+  assert.deepEqual(app.errors, []);
+});

@@ -130,7 +130,7 @@ impl Index {
                 CatalogFile {
                     file: plugin.file(),
                     location: location.download_url.clone(),
-                    incompatibility: release.is_none().then(|| plugin.incompatibility()),
+                    incompatibility: release.is_none().then(|| plugin.incompatibility(&host)),
                     kind: Some(plugin.kind.clone()),
                     host_capability: None,
                     name: Some(plugin.name.clone()),
@@ -154,6 +154,13 @@ impl Release {
 
     pub fn location(&self) -> &str {
         &self.download_url
+    }
+
+    fn as_blocked(&self) -> package::Blocked {
+        package::Blocked {
+            version: self.version.to_string(),
+            minimum: self.min_billcraft_version.clone(),
+        }
     }
 }
 
@@ -216,18 +223,33 @@ impl Plugin {
         }
     }
 
-    /// Why no release is compatible. Every release in a known format is then waiting for a
-    /// newer BillCraft, so name the first version that can install one.
-    pub(super) fn incompatibility(&self) -> String {
+    /// Releases waiting for a newer BillCraft. An unknown format is expected here, because
+    /// the minimum names the first version that supports it.
+    fn blocked(&self, host: &Version) -> impl Iterator<Item = &Release> {
+        let host = host.clone();
         self.releases
             .iter()
-            .filter(|release| self.supports_format(release))
-            .map(|release| &release.min_billcraft_version)
-            .min()
+            .filter(move |release| !package::meets_minimum(&host, &release.min_billcraft_version))
+    }
+
+    /// Why no release is compatible, naming the first version that can install one.
+    fn incompatibility(&self, host: &Version) -> String {
+        self.blocked(host)
+            .min_by_key(|release| &release.min_billcraft_version)
             .map_or_else(
                 || "No release is compatible with this BillCraft version".into(),
-                package::requires,
+                |release| release.as_blocked().to_string(),
             )
+    }
+
+    /// The newest release that would replace the installed one on a newer BillCraft, unless
+    /// this version can already install something newer.
+    pub fn blocked_update(&self, installed: &str, host: &Version) -> Option<package::Blocked> {
+        let release = self.blocked(host).max_by_key(|release| &release.version)?;
+        let superseded = self
+            .compatible(host)
+            .is_some_and(|compatible| compatible.version > release.version);
+        Some(release.as_blocked()).filter(|blocked| !superseded && blocked.updates(installed))
     }
 
     pub fn update(&self, installed: &str) -> Option<&Release> {

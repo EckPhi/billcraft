@@ -194,12 +194,25 @@ async fn stores_report_an_unmet_minimum_and_keep_the_installed_version() -> Resu
         write(&future)?;
         let error = preview(&store, &installed.id, true).await.unwrap_err();
         assert_eq!(error.to_string(), FUTURE);
-        for version in [None, Some("99.0.0")] {
-            let error = check(&store, &installed.id, version, None)
-                .await
-                .unwrap_err();
-            assert_eq!(error.to_string(), FUTURE);
-        }
+        let error = check(&store, &installed.id, Some("99.0.0"), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), FUTURE);
+        store.update(|state| {
+            let entry = state.plugins.iter_mut().find(|p| p.id == installed.id);
+            entry.unwrap().latest_version = Some("1.5.0".into());
+        });
+        let checked = check_for_updates(&store, &installed.id).await?;
+        assert_eq!(checked.plugin.latest_version, None, "the old offer is gone");
+        let blocked = checked.blocked_update.unwrap();
+        assert_eq!(blocked.version, "99.0.0");
+        assert_eq!(blocked.to_string(), FUTURE);
+        // The installed version itself is not an update, even if it now needs a newer host.
+        let mut same = future.clone();
+        same["version"] = definition["version"].clone();
+        write(&same)?;
+        let checked = check_for_updates(&store, &installed.id).await?;
+        assert_eq!(checked.blocked_update, None);
         let current = store.read(|state| {
             let entry = state.plugins.iter().find(|p| p.id == installed.id);
             entry.cloned().unwrap()

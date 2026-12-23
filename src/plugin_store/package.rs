@@ -108,15 +108,41 @@ pub(super) fn meets_minimum(host: &semver::Version, minimum: &semver::Version) -
     host.cmp_precedence(minimum).is_ge()
 }
 
-pub(super) fn requires(minimum: &semver::Version) -> String {
-    format!("Requires BillCraft {minimum} or later")
+/// A package that this BillCraft version is too old to install.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Blocked {
+    pub version: String,
+    pub minimum: semver::Version,
+}
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Requires BillCraft {} or later", self.minimum)
+    }
+}
+
+impl std::error::Error for Blocked {}
+
+impl Blocked {
+    pub(super) fn updates(&self, installed: &str) -> bool {
+        match (
+            semver::Version::parse(&self.version),
+            semver::Version::parse(installed),
+        ) {
+            (Ok(blocked), Ok(installed)) => blocked.cmp_precedence(&installed).is_gt(),
+            _ => self.version != installed,
+        }
+    }
 }
 
 /// Run this before any check that a newer package format could fail. Installed packages are
 /// not checked again, so only adding or updating a package depends on its minimum.
 pub(super) fn ensure_host_supported(def: &Value, host: &semver::Version) -> Result<()> {
     match minimum_version(def)? {
-        Some(minimum) if !meets_minimum(host, &minimum) => bail!(requires(&minimum)),
+        Some(minimum) if !meets_minimum(host, &minimum) => bail!(Blocked {
+            version: version(def),
+            minimum,
+        }),
         _ => Ok(()),
     }
 }

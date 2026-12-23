@@ -396,7 +396,8 @@ BillCraft release that supports the package:
 
 Use a stable version with three numbers. The field is optional. BillCraft checks it before the
 rest of the package when it lists a source, installs, imports, or updates. An older BillCraft
-shows "Requires BillCraft 2.9.0 or later" and keeps the installed version active. A release
+shows "Requires BillCraft 2.9.0 or later" and keeps the installed version active. Update checks
+name the version that is waiting for a newer BillCraft and still offer a compatible one. A release
 candidate such as `2.9.0-rc.1` does not meet a minimum of `2.9.0`. If the official catalog
 also lists a minimum for the release, both values must match.
 

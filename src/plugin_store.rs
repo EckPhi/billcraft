@@ -414,31 +414,34 @@ fn display_location(source: &PluginSource, file: &str) -> String {
 pub async fn catalog_response(store: &Store, id: &str, refresh: bool) -> Result<Value> {
     if id == crate::export::package::SOURCE {
         let snapshot = store.official_plugins.snapshot(&store.dir, refresh).await?;
-        let updates = store.read(|state| {
-            state
-                .plugins
-                .iter()
-                .filter(|plugin| plugin.source_category == id)
-                .filter_map(|plugin| {
-                    let release = official_plugin(&snapshot.index, plugin)
-                        .ok()
-                        .flatten()?
-                        .update(&plugin.version)?;
-                    Some((
+        let host = catalog_index::host_version();
+        let mut updates = serde_json::Map::new();
+        let mut blocked_updates = serde_json::Map::new();
+        store.read(|state| {
+            for plugin in state.plugins.iter().filter(|p| p.source_category == id) {
+                let Ok(Some(indexed)) = official_plugin(&snapshot.index, plugin) else {
+                    continue;
+                };
+                if let Some(release) = indexed.update(&plugin.version) {
+                    updates.insert(
                         plugin.id.clone(),
                         json!({
                             "installed": plugin.version,
                             "version": release.version.to_string(),
                             "sha256": release.sha256,
                         }),
-                    ))
-                })
-                .collect::<serde_json::Map<String, Value>>()
+                    );
+                }
+                if let Some(blocked) = indexed.blocked_update(&plugin.version, &host) {
+                    blocked_updates.insert(plugin.id.clone(), json!(blocked));
+                }
+            }
         });
         return Ok(json!({
             "plugins": snapshot.index.rows(),
             "warning": snapshot.warning,
             "updates": updates,
+            "blocked_updates": blocked_updates,
             "verified_at": snapshot.verified_at,
         }));
     }
@@ -1171,6 +1174,24 @@ fn update_context(store: &Store, id: &str) -> Result<(PluginEntry, Option<Plugin
     Ok((installed, source))
 }
 
+/// The result of an update check.
+pub struct Checked {
+    pub plugin: PluginEntry,
+    pub catalog_warning: Option<String>,
+    /// A newer version that needs a newer BillCraft.
+    pub blocked_update: Option<package::Blocked>,
+}
+
+fn ensure_unchanged(current: &PluginEntry, installed: &PluginEntry) -> Result<()> {
+    anyhow::ensure!(
+        current.updated_at == installed.updated_at
+            && current.version == installed.version
+            && current.installed_revision == installed.installed_revision,
+        "The installed plugin changed; check again"
+    );
+    Ok(())
+}
+
 pub async fn check(
     store: &Store,
     id: &str,
@@ -1179,10 +1200,10 @@ pub async fn check(
 ) -> Result<PluginEntry> {
     check_with_catalog_status(store, id, apply_version, token)
         .await
-        .map(|(plugin, _)| plugin)
+        .map(|checked| checked.plugin)
 }
 
-pub async fn check_for_updates(store: &Store, id: &str) -> Result<(PluginEntry, Option<String>)> {
+pub async fn check_for_updates(store: &Store, id: &str) -> Result<Checked> {
     check_with_catalog_status(store, id, None, None).await
 }
 
@@ -1191,23 +1212,41 @@ async fn check_with_catalog_status(
     id: &str,
     apply_version: Option<&str>,
     token: Option<&str>,
-) -> Result<(PluginEntry, Option<String>)> {
+) -> Result<Checked> {
     let (installed, source) = update_context(store, id)?;
     if installed.source_category == crate::export::package::SOURCE {
         return check_official(store, &installed, apply_version, token).await;
     }
-    let package = upstream(&installed, source.as_ref()).await?;
-    let SourcePackage {
-        definition: def,
-        module,
-    } = package;
-    let latest = version(&def);
+    let upstream = match upstream(&installed, source.as_ref()).await {
+        Ok(package) => Ok(package),
+        // Checking found a version, so report it. Applying it is still an error.
+        Err(error) if apply_version.is_none() => Err(error.downcast::<package::Blocked>()?),
+        Err(error) => return Err(error),
+    };
     store.try_update(|state| {
         if let Some(source) = &source {
             if get_source(&state.settings, &source.id)? != *source {
                 bail!("Plugin source changed; check again");
             }
         }
+        let SourcePackage {
+            definition: def,
+            module,
+        } = match upstream {
+            Ok(package) => package,
+            Err(blocked) => {
+                let current = find_mut(&mut state.plugins, id)?;
+                ensure_unchanged(current, &installed)?;
+                // The source no longer offers a version found by an earlier check.
+                current.latest_version = None;
+                return Ok(Checked {
+                    plugin: current.clone(),
+                    catalog_warning: None,
+                    blocked_update: Some(blocked).filter(|b| b.updates(&installed.version)),
+                });
+            }
+        };
+        let latest = version(&def);
         if apply_version.is_some()
             && package::is_wasm_supplier(&def)
             && state.plugins.iter().any(|entry| {
@@ -1219,12 +1258,7 @@ async fn check_with_catalog_status(
             bail!("Remove the duplicate supplier package before updating");
         }
         let current = find_mut(&mut state.plugins, id)?;
-        if current.updated_at != installed.updated_at
-            || current.version != installed.version
-            || current.installed_revision != installed.installed_revision
-        {
-            bail!("The installed plugin changed; check again");
-        }
+        ensure_unchanged(current, &installed)?;
         let available = package::is_update(&def, &current.version).then_some(latest);
         if let Some(expected) = apply_version {
             if available.as_deref() != Some(expected) {
@@ -1242,7 +1276,11 @@ async fn check_with_catalog_status(
         } else {
             current.latest_version = available;
         }
-        Ok((current.clone(), None))
+        Ok(Checked {
+            plugin: current.clone(),
+            catalog_warning: None,
+            blocked_update: None,
+        })
     })
 }
 
@@ -1299,10 +1337,13 @@ async fn check_official(
     installed: &PluginEntry,
     apply_version: Option<&str>,
     token: Option<&str>,
-) -> Result<(PluginEntry, Option<String>)> {
+) -> Result<Checked> {
     let snapshot = store.official_plugins.snapshot(&store.dir, false).await?;
-    let available = official_plugin(&snapshot.index, installed)?
-        .and_then(|plugin| plugin.update(&installed.version));
+    let indexed = official_plugin(&snapshot.index, installed)?;
+    let available = indexed.and_then(|plugin| plugin.update(&installed.version));
+    let blocked_update = indexed.and_then(|plugin| {
+        plugin.blocked_update(&installed.version, &catalog_index::host_version())
+    });
     let latest = available.map(|release| release.version.to_string());
     let staged = if let Some(expected) = apply_version {
         let release = available.context("There is no compatible update")?;
@@ -1334,12 +1375,7 @@ async fn check_official(
             bail!("Remove the duplicate supplier package before updating");
         }
         let current = find_mut(&mut state.plugins, &installed.id)?;
-        anyhow::ensure!(
-            current.updated_at == installed.updated_at
-                && current.version == installed.version
-                && current.installed_revision == installed.installed_revision,
-            "The installed plugin changed; check again"
-        );
+        ensure_unchanged(current, installed)?;
         if let Some((release, preview)) = staged {
             verify_preview(
                 current,
@@ -1354,7 +1390,11 @@ async fn check_official(
         } else {
             current.latest_version = latest;
         }
-        Ok((current.clone(), snapshot.warning))
+        Ok(Checked {
+            plugin: current.clone(),
+            catalog_warning: snapshot.warning,
+            blocked_update,
+        })
     })
 }
 
