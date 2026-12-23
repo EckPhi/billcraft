@@ -13,6 +13,7 @@ pub enum IntakeError {
 
 pub struct Store {
     pub dir: PathBuf,
+    pub(crate) official_plugins: crate::plugin_store::catalog_index::Official,
     state: Mutex<State>,
     pub(crate) db: Mutex<rusqlite::Connection>,
     /// Signals the PDF text worker that a new invoice may need its text read.
@@ -54,6 +55,7 @@ impl Store {
         }
         Ok(Self {
             dir: dir.to_path_buf(),
+            official_plugins: Default::default(),
             state: Mutex::new(state),
             db: Mutex::new(db),
             text_wanted: tokio::sync::Notify::new(),
@@ -101,7 +103,10 @@ impl Store {
         let before = state.clone();
         state.documents = documents;
         let result = f(&mut state).and_then(|value| {
-            database::save_state(&self.db.lock().unwrap(), &mut state)?;
+            let mut db = self.db.lock().unwrap();
+            let tx = db.transaction()?;
+            database::save_state(&tx, &mut state)?;
+            tx.commit()?;
             Ok(value)
         });
         if result.is_err() {

@@ -1,0 +1,72 @@
+use super::catalog_index::{Index, REPOSITORY};
+use serde_json::json;
+
+fn catalog() -> serde_json::Value {
+    let release = |version: &str, abi: u32| {
+        json!({
+            "version": version,
+            "minBillCraftVersion": "2.8.0",
+            "packageSchemaVersion": 1,
+            "contractVersion": 1,
+            "wasmAbiVersion": abi,
+            "downloadUrl": format!("https://github.com/{REPOSITORY}/releases/download/folder-v{version}/folder.zip"),
+            "sha256": "a".repeat(64),
+        })
+    };
+    json!({
+        "schemaVersion": 1,
+        "generation": 1,
+        "plugins": [{
+            "id": "folder", "name": "Folder", "kind": "exporter",
+            "releases": [release("1.0.0", 1), release("2.0.0", 2), release("1.1.0", 1)]
+        }]
+    })
+}
+
+#[test]
+fn selects_highest_compatible_release() -> anyhow::Result<()> {
+    let index = Index::parse(&serde_json::to_vec(&catalog())?)?;
+    let host = semver::Version::new(2, 8, 0);
+    let release = index.plugins[0].compatible(&host).unwrap();
+    assert_eq!(release.version, semver::Version::new(1, 1, 0));
+    assert!(index.plugins[0]
+        .compatible(&semver::Version::new(2, 7, 1))
+        .is_none());
+    Ok(())
+}
+
+#[test]
+fn rejects_duplicate_versions_and_unexpected_asset_url() -> anyhow::Result<()> {
+    let mut invalid = catalog();
+    invalid["plugins"][0]["releases"][1] = invalid["plugins"][0]["releases"][0].clone();
+    assert!(Index::parse(&serde_json::to_vec(&invalid)?).is_err());
+    let mut invalid = catalog();
+    invalid["plugins"][0]["releases"][0]["downloadUrl"] = json!("https://example.org/folder.zip");
+    assert!(Index::parse(&serde_json::to_vec(&invalid)?).is_err());
+    Ok(())
+}
+
+#[test]
+fn generated_official_index_matches_the_published_exporter_archives() -> anyhow::Result<()> {
+    // Produced by the companion build-catalog-index.py from the legacy catalog
+    // branch snapshot used to source the checked-in exporter ZIPs.
+    let index = Index::parse(include_bytes!(
+        "../../tests/fixtures/plugins/official-catalog-v1.json"
+    ))?;
+    assert_eq!(index.plugins.len(), 14);
+    let host = semver::Version::new(2, 8, 0);
+    for id in [
+        "billcraft-email",
+        "billcraft-folder",
+        "billcraft-webhook",
+        "billcraft-paperless",
+        "billcraft-sevdesk",
+        "billcraft-lexware",
+    ] {
+        let plugin = index.plugin(&format!("plugins-v2/{id}.zip")).unwrap();
+        let release = plugin.compatible(&host).unwrap();
+        let package = plugin.read_package(release, crate::export::package::fixture(id))?;
+        assert_eq!(package.definition["id"], id);
+    }
+    Ok(())
+}

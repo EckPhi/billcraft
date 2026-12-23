@@ -366,7 +366,7 @@ pub struct OptionPrompt {
 pub struct PluginSource {
     pub id: String,
     pub name: String,
-    /// "git", "local", or "http" (HTTP/HTTPS directory); the official store uses git.
+    /// "git", "local", "http" (HTTP/HTTPS directory), or the first-party "index".
     pub source_type: String,
     pub location: String,
 }

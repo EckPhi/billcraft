@@ -2700,24 +2700,21 @@ async fn plugin_source_update(
 }
 
 async fn plugin_catalog(State(web): S, Query(query): Query<CatalogQuery>) -> ApiResult {
-    let plugins = crate::plugin_store::catalog(
+    crate::plugin_store::catalog_response(
         &web.app.store,
         query.source.as_deref().unwrap_or("official"),
+        query.refresh,
     )
     .await
-    .map_err(bad)?;
-    Ok(Json(json!({ "plugins": plugins })))
+    .map(Json)
+    .map_err(bad)
 }
 
 #[derive(Deserialize)]
 struct CatalogQuery {
     source: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct InstallBody {
-    source: String,
-    file: String,
+    #[serde(default)]
+    refresh: bool,
 }
 
 fn plugin_response(mut plugin: PluginEntry) -> Value {
@@ -2725,8 +2722,11 @@ fn plugin_response(mut plugin: PluginEntry) -> Value {
     json!(plugin)
 }
 
-async fn plugin_install(State(web): S, Json(body): Json<InstallBody>) -> ApiResult {
-    let plugin = crate::plugin_store::install(&web.app.store, &body.source, &body.file)
+async fn plugin_install(
+    State(web): S,
+    Json(body): Json<crate::plugin_store::InstallRequest>,
+) -> ApiResult {
+    let plugin = crate::plugin_store::install_selected(&web.app.store, body)
         .await
         .map_err(bad)?;
     Ok(Json(plugin_response(plugin)))
@@ -2767,6 +2767,8 @@ async fn plugin_edit(
 #[derive(Deserialize)]
 struct PluginPreviewQuery {
     operation: String,
+    version: Option<String>,
+    sha256: Option<String>,
 }
 
 async fn plugin_preview(
@@ -2779,9 +2781,15 @@ async fn plugin_preview(
         "reset" => false,
         _ => return Err(bad("Choose update or reset")),
     };
-    let preview = crate::plugin_store::preview(&web.app.store, &id, update)
-        .await
-        .map_err(bad)?;
+    let preview = crate::plugin_store::preview_selected(
+        &web.app.store,
+        &id,
+        update,
+        query.version.as_deref(),
+        query.sha256.as_deref(),
+    )
+    .await
+    .map_err(bad)?;
     Ok(Json(json!(preview)))
 }
 

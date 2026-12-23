@@ -86,6 +86,15 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
         bail!("Packages in plugins-v2/ require kind and schemaVersion");
     }
     let kind = kind(def)?;
+    if let Some(minimum) = fields.get("minBillCraftVersion") {
+        let minimum = minimum
+            .as_str()
+            .ok_or_else(|| anyhow!("minBillCraftVersion must be a version string"))?;
+        let version = semver::Version::parse(minimum)?;
+        if !version.pre.is_empty() || !version.build.is_empty() {
+            bail!("minBillCraftVersion must be a stable version");
+        }
+    }
     if !matches!(kind, COLLECTOR | SUPPLIER_PROVIDER | EXPORTER) {
         bail!("Unsupported plugin kind: {kind}");
     }
@@ -110,7 +119,11 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
             if wasm
                 && matches!(
                     field.as_str(),
-                    "wasm" | "wasmAbiVersion" | "capabilities" | "hostCapability"
+                    "wasm"
+                        | "wasmAbiVersion"
+                        | "capabilities"
+                        | "hostCapability"
+                        | "minBillCraftVersion"
                 )
             {
                 continue;

@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const KIND: &str = "exporter";
 pub const SOURCE: &str = "billcraft-exporters";
-pub const CATALOG_URL: &str = "https://github.com/EckPhi/billcraft-plugins.git";
 const BUNDLED: &[(&str, &[u8])] = &[
     (
         "billcraft-email",
@@ -42,6 +41,8 @@ struct LegacyScope {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Manifest {
+    #[serde(rename = "minBillCraftVersion")]
+    _min_billcraft_version: Option<semver::Version>,
     pub id: String,
     pub name: String,
     pub version: String,
