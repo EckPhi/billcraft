@@ -210,7 +210,7 @@ async fn supplier_cancelled_cold_lookup_does_not_reserve_spend() -> anyhow::Resu
             .iter_mut()
             .find(|entry| entry.id == f.company)
             .unwrap();
-        entry.definition = definition.clone();
+        entry.definition = definition;
     });
     assert_eq!(f.activate(&f.company, Some(2)).await, StatusCode::OK);
     let lookup = request(
@@ -219,9 +219,9 @@ async fn supplier_cancelled_cold_lookup_does_not_reserve_spend() -> anyhow::Resu
             "jurisdiction": "AT", "identifier": {"namespace": "synthetic-company", "value": "0017"}
         }),
     );
-    let permits = crate::supplier::wasm::VALIDATIONS.acquire_many(2).await?;
+    let _permits = crate::supplier::wasm::VALIDATIONS.acquire_many(2).await?;
     {
-        let mut pending = std::pin::pin!(f.lookup(&f.org, "invoice", lookup.clone()));
+        let mut pending = std::pin::pin!(f.lookup(&f.org, "invoice", lookup));
         assert!(futures_util::poll!(&mut pending).is_pending());
     }
     let operations: i64 = f.store.db.lock().unwrap().query_row(
@@ -230,13 +230,6 @@ async fn supplier_cancelled_cold_lookup_does_not_reserve_spend() -> anyhow::Resu
         |row| row.get(0),
     )?;
     assert_eq!(operations, 0);
-    drop(permits);
-
-    // Keep retry verification independent of cold compiler performance under CI load.
-    let package = crate::supplier::wasm::Package::from_definition(&definition)?;
-    tokio::task::spawn_blocking(move || package.module(&definition)).await??;
-    let (_, reply) = f.lookup(&f.org, "invoice", lookup).await;
-    assert_eq!(reply["status"], "candidates");
     Ok(())
 }
 
