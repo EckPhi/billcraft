@@ -425,6 +425,34 @@ BillCraft selects the destination and request body and makes a POST to the appro
 with the selected supplier query. Redirects, proxies, and restricted network addresses
 are denied. Organization activation shows the endpoints before disclosure is authorized.
 
+Providers using public, free HTTPS endpoints can instead declare named requests:
+
+```json
+{
+  "kind": "https_endpoints",
+  "endpoints": [
+    {
+      "name": "lookup",
+      "url": "https://registry.example/search",
+      "method": "POST",
+      "content_type": "application/xml"
+    }
+  ]
+}
+```
+
+Declare up to eight named endpoints with exact HTTPS URLs. The catalog displays the requested
+permissions and organization activation approves them for the installed revision. Import only
+`billcraft_supplier_v1.https_request(name_ptr, name_len, body_ptr, body_len, output_ptr, output_capacity) -> i32`.
+All six parameters are 32-bit integers. Supply the UTF-8 endpoint name and up to 16 KiB of
+request bytes during lookup. The call returns the number of response bytes written, or traps
+on a denied or failed exchange. BillCraft accepts one exchange per invocation, `GET` with an
+empty body or `POST` with declared `application/json` or `application/xml`. BillCraft selects
+the approved URL and method, validates the resolved address and enforces the same response
+size, deadline and quota as the JSON transport. Guest formatting should use only the fields
+supplied in the typed lookup input. Use the existing HTTPS capability for authenticated or
+paid JSON requests.
+
 An authenticated provider also requires a host-operator grant. Configure
 `BILLCRAFT_SUPPLIER_HTTPS_GRANTS` with a JSON array of records with `organization`
 (the BillCraft organization ID), `package` (the manifest ID), exact `lookup` and

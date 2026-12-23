@@ -265,7 +265,6 @@ fn router_with_credentials(
             post(supplier::lookup).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/api/vendors", get(vendors::list).post(vendors::create))
-        .route("/api/vendors/lookup", post(vendors::lookup))
         .route(
             "/api/vendors/{id}",
             patch(vendors::edit).delete(vendors::remove),

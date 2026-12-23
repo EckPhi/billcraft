@@ -27,6 +27,8 @@ pub struct CatalogFile {
     pub location: String,
     pub incompatibility: Option<String>,
     pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_capability: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -498,7 +500,7 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
                 } else {
                     source_bytes(source, &file, git_dir).await
                 };
-                let (kind, incompatibility) = match bytes {
+                let (kind, incompatibility, host_capability) = match bytes {
                     Ok(bytes) => catalog_compatibility(bytes, &file).await,
                     Err(error) => {
                         eprintln!(
@@ -509,7 +511,7 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
                                 "file": file, "error": format!("{error:#}"),
                             })
                         );
-                        (None, Some(error.to_string()))
+                        (None, Some(error.to_string()), None)
                     }
                 };
                 CatalogFile {
@@ -517,6 +519,7 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
                     file,
                     incompatibility,
                     kind,
+                    host_capability,
                 }
             }
         })
@@ -541,16 +544,22 @@ async fn validate_wasm(definition: Value) -> Result<Value> {
     .await?
 }
 
-async fn catalog_compatibility(bytes: Vec<u8>, file: &str) -> (Option<String>, Option<String>) {
+async fn catalog_compatibility(
+    bytes: Vec<u8>,
+    file: &str,
+) -> (Option<String>, Option<String>, Option<Value>) {
     let (kind, error) = compatibility(&bytes, file);
     if error.is_some() || kind.as_deref() != Some(package::SUPPLIER_PROVIDER) {
-        return (kind, error);
+        return (kind, error, None);
     }
     let result = match serde_json::from_slice(&bytes) {
-        Ok(definition) => validate_wasm(definition).await.map(|_| ()),
+        Ok(definition) => validate_wasm(definition).await,
         Err(error) => Err(error.into()),
     };
-    (kind, result.err().map(|error| error.to_string()))
+    match result {
+        Ok(definition) => (kind, None, definition.get("hostCapability").cloned()),
+        Err(error) => (kind, Some(error.to_string()), None),
+    }
 }
 
 fn compatibility(bytes: &[u8], file: &str) -> (Option<String>, Option<String>) {

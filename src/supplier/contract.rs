@@ -42,6 +42,7 @@ pub struct SellerEvidence {
     pub jurisdiction: String,
     pub identifier: Option<Identifier>,
     pub legal_name: String,
+    pub lookup_holder: Option<String>,
     pub trading_name: String,
     pub locality: String,
     pub registered_office: String,
@@ -90,8 +91,12 @@ pub fn select_query(
             .iter()
             .find(|i| i.namespace == id.namespace)
         {
+            let holder = seller
+                .lookup_holder
+                .as_deref()
+                .unwrap_or(&seller.legal_name);
             if !valid_query_text(&id.value)
-                || (supported.requires_holder && !valid_query_text(&seller.legal_name))
+                || (supported.requires_holder && !valid_query_text(holder))
             {
                 return Err("identifier_or_holder_required");
             }
@@ -99,9 +104,7 @@ pub fn select_query(
                 jurisdiction: capabilities.jurisdiction.clone(),
                 namespace: supported.namespace.clone(),
                 value: id.value.trim().to_owned(),
-                holder: supported
-                    .requires_holder
-                    .then(|| seller.legal_name.trim().to_owned()),
+                holder: supported.requires_holder.then(|| holder.trim().to_owned()),
             });
         }
     }
@@ -143,6 +146,7 @@ pub enum LookupStatus {
     Checked,
     Ambiguous,
     NoResult,
+    Inactive,
     Unavailable,
     ServiceError,
 }
@@ -206,6 +210,8 @@ pub struct Observation {
 #[serde(deny_unknown_fields)]
 pub struct Candidate {
     pub record: Record,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_holder: Option<Record>,
     pub observations: Vec<Observation>,
 }
 
