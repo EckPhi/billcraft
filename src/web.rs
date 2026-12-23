@@ -3693,6 +3693,7 @@ mod tag_tests {
     ) -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(directory.path())?);
+        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-webhook"));
         let (app, _) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, None);
         let org = store.org("").id;
@@ -4339,6 +4340,7 @@ mod tag_tests {
     async fn export_patterns_reject_foreign_groups_on_save_and_preview() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(dir.path())?);
+        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-folder"));
         let org = store.org("").id;
         let (app, _rx) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, None);
@@ -4664,6 +4666,7 @@ mod tag_tests {
         )
         .await;
 
+        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-folder"));
         call(
             &router,
             "POST",

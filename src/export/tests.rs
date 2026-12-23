@@ -24,19 +24,8 @@ fn document(org: &str, id: &str) -> Document {
     .unwrap()
 }
 
-fn bundled(store: &Store, id: &str) -> Value {
-    store.read(|s| {
-        s.plugins
-            .iter()
-            .find(|p| p.definition["id"] == id)
-            .unwrap()
-            .definition
-            .clone()
-    })
-}
-
-#[test]
-fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> Result<()> {
+#[tokio::test]
+async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> Result<()> {
     for legacy_json in [false, true] {
         let dir = tempfile::tempdir()?;
         let mut state = State::default();
@@ -93,32 +82,52 @@ fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> Result<
             database::save_state(&db, &mut state)?;
             database::write_document(&db, &doc, false)?;
         }
-        for _ in 0..2 {
-            let store = Store::open(dir.path())?;
+        let store = Store::open(dir.path())?;
+        let source_folder = tempfile::tempdir()?;
+        let source = plugin_store::add_source(
+            &store,
+            plugin_store::SourceInput {
+                name: "Exporter catalog".into(),
+                source_type: "local".into(),
+                location: source_folder.path().display().to_string(),
+            },
+        )?;
+        store.read(|s| {
+            assert!(s.plugins.is_empty(), "opening old data installed exporters");
+            assert_eq!(s.documents[0].exports, doc.exports);
+            for (migrated, old) in s.destinations.iter().zip(&state.destinations) {
+                let mut expected = old.clone();
+                expected.org_id = org.clone();
+                expected.exporter_grant.clone_from(&migrated.exporter_grant);
+                expected.secret_fields.clone_from(&migrated.secret_fields);
+                assert_eq!(*migrated, expected);
+                assert!(package::resolve(s, migrated).is_err());
+            }
+        });
+        for (index, old) in state.destinations.iter().enumerate() {
+            let id = package::legacy_id(&old.kind);
+            let name = format!("{id}.zip");
+            std::fs::write(source_folder.path().join(&name), package::fixture(id))?;
+            plugin_store::install(&store, &source.id, &name).await?;
             store.read(|s| -> Result<()> {
-                assert_eq!(s.plugins.len(), 6);
-                assert!(s.plugins.iter().all(|plugin| {
-                    plugin.source_category == package::SOURCE
-                        && plugin.source_file.starts_with("plugins-v2/billcraft-")
-                        && plugin
-                            .file_path
-                            .starts_with("https://github.com/EckPhi/billcraft-plugins.git/")
-                }));
-                assert_eq!(s.documents[0].exports, doc.exports);
-                for (migrated, old) in s.destinations.iter().zip(&state.destinations) {
-                    let (_, manifest) = package::resolve(s, migrated)?;
-                    package::approved(&manifest, migrated)?;
-                    let mut expected = old.clone();
-                    expected.org_id = org.clone();
-                    expected.exporter_grant.clone_from(&migrated.exporter_grant);
-                    expected.secret_fields.clone_from(&migrated.secret_fields);
-                    assert_eq!(*migrated, expected);
-                    assert!(!manifest.public_settings(migrated).contains_key("apiKey"));
-                    assert!(!manifest.public_settings(migrated).contains_key("headers"));
-                }
+                assert_eq!(s.plugins.len(), index + 1);
+                let migrated = &s.destinations[index];
+                let (_, manifest) = package::resolve(s, migrated)?;
+                package::approved(&manifest, migrated)?;
+                assert_eq!(migrated.fields, old.fields);
+                assert!(!manifest.public_settings(migrated).contains_key("apiKey"));
+                assert!(!manifest.public_settings(migrated).contains_key("headers"));
                 Ok(())
             })?;
         }
+        let destinations = store.read(|s| s.destinations.clone());
+        drop(store);
+        let reopened = Store::open(dir.path())?;
+        reopened.read(|s| {
+            assert_eq!(s.plugins.len(), 6);
+            assert_eq!(s.destinations, destinations);
+            assert_eq!(s.documents[0].exports, doc.exports);
+        });
     }
     Ok(())
 }
@@ -128,18 +137,12 @@ async fn exporter_catalog_rejects_bad_modules_and_requires_update_confirmation()
     let data = tempfile::tempdir()?;
     let store = Store::open(data.path())?;
     let dir = tempfile::tempdir()?;
-    let mut definition = bundled(&store, "billcraft-folder");
+    let archive = wasm_archive::Package::from_archive(package::fixture("billcraft-folder"))?;
+    let mut definition = archive.definition;
     definition["id"] = json!("catalog-exporter");
     definition["name"] = json!("Catalog exporter");
     let file = dir.path().join("exporter.zip");
-    let bytes = store.read(|s| {
-        s.plugins
-            .iter()
-            .find(|p| p.definition["id"] == "billcraft-folder")
-            .unwrap()
-            .wasm_module
-            .clone()
-    });
+    let bytes = archive.module;
     std::fs::write(&file, test_archive(&definition, &bytes))?;
     let mut invalid = definition.clone();
     let module =
@@ -217,18 +220,11 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         .store_document(document(&org, "inv"), PDF)
         .ok()
         .unwrap();
-    let original = bundled(&store, "billcraft-folder");
-    let bytes = store.read(|s| {
-        s.plugins
-            .iter()
-            .find(|p| p.definition["id"] == "billcraft-folder")
-            .unwrap()
-            .wasm_module
-            .clone()
-    });
+    let archive = wasm_archive::Package::from_archive(package::fixture("billcraft-folder"))?;
+    let original = archive.definition;
     let package = |definition| wasm_archive::Package {
         definition,
-        module: bytes.clone(),
+        module: archive.module.clone(),
     };
     store.update(|s| {
         package::add_test_destination(
@@ -243,7 +239,7 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         denied["id"] = json!("denied-exporter");
         denied["hostCapability"] = json!({"kind":"local"});
         denied["fields"] = json!([]);
-        plugin_store::install_bundled_exporter(s, package(denied), "denied-exporter").unwrap();
+        plugin_store::install_test_exporter(s, package(denied), "denied-exporter").unwrap();
         package::add_test_destination(
             s,
             destination(
@@ -254,7 +250,7 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         );
         let mut incompatible = original.clone();
         incompatible["id"] = json!("incompatible-exporter");
-        plugin_store::install_bundled_exporter(s, package(incompatible), "incompatible-exporter")
+        plugin_store::install_test_exporter(s, package(incompatible), "incompatible-exporter")
             .unwrap();
         package::add_test_destination(
             s,
@@ -293,8 +289,7 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
     store.update(|s| {
         let mut installed = original.clone();
         installed["id"] = json!("unavailable-exporter");
-        plugin_store::install_bundled_exporter(s, package(installed), "unavailable-exporter")
-            .unwrap();
+        plugin_store::install_test_exporter(s, package(installed), "unavailable-exporter").unwrap();
     });
     export_job(store.clone(), &["inv"], None, true).await;
     store.read(|s| {
@@ -384,6 +379,7 @@ async fn network_exporters_keep_legacy_request_shapes_and_host_injects_credentia
             ("billcraft-sevdesk", vec![("upload","/uploadTempFile"),("save","/saveVoucher")]),
             ("billcraft-lexware", vec![("create","/vouchers"),("attach","/vouchers")]),
         ] {
+            package::install_test_fixture(state, id);
             let plugin = state.plugins.iter_mut().find(|p| p.definition["id"] == id).unwrap();
             for (endpoint, path) in names {
                 plugin.definition["hostCapability"]["endpoints"][endpoint]["url"] = json!(format!("{origin}{path}"));

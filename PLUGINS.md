@@ -570,13 +570,13 @@ and sign-in behavior.
 
 ## Exporter packages
 
-**Settings → Exporter Plugins** installs and updates exporter packages for the server.
-**Settings → Export** creates destinations for the selected organization. A destination binds
-one package to its own configuration and allowed target. BillCraft bundles Folder, Webhook,
-Paperless-ngx, sevdesk, Lexware Office, and Email. Existing destinations retain their IDs and
-history. Upgrades provision the first-party packages from the application without a network
-request. The BillCraft Plugins source installs and updates packages from
-[BillCraft Plugins](https://github.com/EckPhi/billcraft-plugins).
+Install Folder, Webhook, Paperless-ngx, sevdesk, Lexware Office, and Email individually
+under **Settings → Exporter Plugins**. The official catalog comes from
+[BillCraft Plugins](https://github.com/EckPhi/billcraft-plugins). Use **Settings → Export**
+to configure destinations for the selected organization. An upgraded installation keeps its
+destination IDs, settings, credentials, and history. Install the matching exporter to
+resume delivery. If the package requests a different scope, review and save that destination
+before sending documents.
 
 An exporter package is a ZIP containing `manifest.json` and the raw `plugin.wasm`.
 Its manifest has `kind: "exporter"`, `schemaVersion: 1`, `contractVersion: 1`,
@@ -636,7 +636,5 @@ before delivery resumes. Missing or incompatible packages and denied grants appe
 failures. Installing or updating a package does not modify destination settings or history.
 
 The [BillCraft Plugins repository](https://github.com/EckPhi/billcraft-plugins) owns the guest
-sources and manifest templates. Its CI builds and publishes the ZIP packages on its generated
-`catalog` branch. The six archives in `src/export/bundled/` are release snapshots. When updating
-the offline baseline for a BillCraft release, copy the corresponding archives from the generated
-catalog's `plugins-v2/` directory, keeping the IDs and versions intact.
+sources and manifest templates. Its CI builds and publishes the individual ZIP packages on its
+generated `catalog` branch.

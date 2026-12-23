@@ -1,0 +1,130 @@
+{
+  "filesystem": {
+    "id": "billcraft-folder",
+    "hostCapability": {
+      "kind": "folder",
+      "directory": "directoryPath"
+    },
+    "secretFields": []
+  },
+  "webhook": {
+    "id": "billcraft-webhook",
+    "hostCapability": {
+      "kind": "http",
+      "endpoints": {
+        "send": {
+          "method": "POST",
+          "body": "json_pdf",
+          "urlField": "url",
+          "headersField": "headers"
+        }
+      }
+    },
+    "secretFields": [
+      "headers"
+    ]
+  },
+  "paperless": {
+    "id": "billcraft-paperless",
+    "hostCapability": {
+      "kind": "http",
+      "endpoints": {
+        "probe": {
+          "method": "GET",
+          "body": "none",
+          "suffix": "/api/",
+          "urlField": "url",
+          "credentialField": "apiToken",
+          "credentialPrefix": "Token ",
+          "headers": {
+            "Accept": "application/json; version=9"
+          }
+        },
+        "send": {
+          "method": "POST",
+          "body": "multipart",
+          "suffix": "/api/documents/post_document/",
+          "urlField": "url",
+          "credentialField": "apiToken",
+          "credentialPrefix": "Token ",
+          "headers": {
+            "Accept": "application/json; version=9"
+          }
+        }
+      }
+    },
+    "secretFields": [
+      "apiToken"
+    ]
+  },
+  "sevdesk": {
+    "id": "billcraft-sevdesk",
+    "hostCapability": {
+      "kind": "http",
+      "endpoints": {
+        "upload": {
+          "method": "POST",
+          "body": "multipart",
+          "url": "https://my.sevdesk.de/api/v1/Voucher/Factory/uploadTempFile",
+          "credentialField": "apiKey",
+          "headers": {
+            "User-Agent": "BillCraft"
+          }
+        },
+        "save": {
+          "method": "POST",
+          "body": "json",
+          "url": "https://my.sevdesk.de/api/v1/Voucher/Factory/saveVoucher",
+          "credentialField": "apiKey",
+          "headers": {
+            "User-Agent": "BillCraft"
+          }
+        }
+      }
+    },
+    "secretFields": [
+      "apiKey"
+    ]
+  },
+  "lexware": {
+    "id": "billcraft-lexware",
+    "hostCapability": {
+      "kind": "http",
+      "endpoints": {
+        "create": {
+          "method": "POST",
+          "body": "json",
+          "url": "https://api.lexware.io/v1/vouchers",
+          "credentialField": "apiKey",
+          "credentialPrefix": "Bearer ",
+          "headers": {
+            "Accept": "application/json"
+          }
+        },
+        "attach": {
+          "method": "POST",
+          "body": "multipart",
+          "responseIdFrom": "create",
+          "suffix": "/files",
+          "url": "https://api.lexware.io/v1/vouchers",
+          "credentialField": "apiKey",
+          "credentialPrefix": "Bearer ",
+          "headers": {
+            "Accept": "application/json"
+          }
+        }
+      }
+    },
+    "secretFields": [
+      "apiKey"
+    ]
+  },
+  "email": {
+    "id": "billcraft-email",
+    "hostCapability": {
+      "kind": "mail",
+      "recipient": "recipientEmail"
+    },
+    "secretFields": []
+  }
+}

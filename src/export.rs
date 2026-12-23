@@ -242,6 +242,7 @@ async fn export_one(
     dest: &Destination,
     context: &ExportContext,
 ) -> Result<String> {
+    store.update(|state| package::install_test_fixture(state, package::legacy_id(&dest.kind)));
     let (_, manifest) = plan(store, dest)?;
     let mut dest = dest.clone();
     dest.exporter_grant = Some(manifest.grant(&dest));

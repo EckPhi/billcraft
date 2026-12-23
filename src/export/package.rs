@@ -1,5 +1,5 @@
 use crate::model::{Destination, PluginEntry, State};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -8,38 +8,21 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const KIND: &str = "exporter";
 pub const SOURCE: &str = "billcraft-exporters";
 pub const CATALOG_URL: &str = "https://github.com/EckPhi/billcraft-plugins.git";
-const LEGACY: &[(&str, &str, &[u8])] = &[
-    (
-        "filesystem",
-        "billcraft-folder",
-        include_bytes!("bundled/billcraft-folder.zip"),
-    ),
-    (
-        "webhook",
-        "billcraft-webhook",
-        include_bytes!("bundled/billcraft-webhook.zip"),
-    ),
-    (
-        "paperless",
-        "billcraft-paperless",
-        include_bytes!("bundled/billcraft-paperless.zip"),
-    ),
-    (
-        "sevdesk",
-        "billcraft-sevdesk",
-        include_bytes!("bundled/billcraft-sevdesk.zip"),
-    ),
-    (
-        "lexware",
-        "billcraft-lexware",
-        include_bytes!("bundled/billcraft-lexware.zip"),
-    ),
-    (
-        "email",
-        "billcraft-email",
-        include_bytes!("bundled/billcraft-email.zip"),
-    ),
-];
+// The scopes of the former built-in destinations, used only to carry forward
+// existing grants. The catalog supplies every runnable exporter.
+static LEGACY: std::sync::LazyLock<BTreeMap<String, LegacyScope>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("legacy_scopes.json"))
+            .expect("Valid legacy exporter scopes")
+    });
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyScope {
+    id: String,
+    host_capability: Access,
+    secret_fields: BTreeSet<String>,
+}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -361,20 +344,7 @@ impl Manifest {
     }
 
     pub fn grant(&self, dest: &Destination) -> String {
-        let targets = match &self.host_capability {
-            Access::Local => Value::Null,
-            Access::Folder { directory } => json!(dest.fields.get(directory)),
-            Access::Mail { recipient } => json!(dest.fields.get(recipient)),
-            Access::Http { endpoints } => json!(endpoints
-                .iter()
-                .filter_map(|(name, endpoint)| endpoint
-                    .url_field
-                    .as_ref()
-                    .map(|field| (name, dest.fields.get(field))))
-                .collect::<BTreeMap<_, _>>()),
-        };
-        let scope = json!([dest.org_id, dest.id, self.id, self.host_capability, targets]);
-        crate::store::hex(&Sha256::digest(scope.to_string()))
+        grant(&self.id, &self.host_capability, dest)
     }
 
     pub fn batches(&self, dest: &Destination) -> bool {
@@ -386,18 +356,32 @@ impl Manifest {
     }
 }
 
+fn grant(id: &str, host_capability: &Access, dest: &Destination) -> String {
+    let targets = match host_capability {
+        Access::Local => Value::Null,
+        Access::Folder { directory } => json!(dest.fields.get(directory)),
+        Access::Mail { recipient } => json!(dest.fields.get(recipient)),
+        Access::Http { endpoints } => json!(endpoints
+            .iter()
+            .filter_map(|(name, endpoint)| endpoint
+                .url_field
+                .as_ref()
+                .map(|field| (name, dest.fields.get(field))))
+            .collect::<BTreeMap<_, _>>()),
+    };
+    let scope = json!([dest.org_id, dest.id, id, host_capability, targets]);
+    crate::store::hex(&Sha256::digest(scope.to_string()))
+}
+
 pub fn legacy_id(kind: &str) -> &str {
-    LEGACY
-        .iter()
-        .find(|(old, _, _)| *old == kind)
-        .map_or(kind, |(_, id, _)| id)
+    LEGACY.get(kind).map_or(kind, |scope| scope.id.as_str())
 }
 
 pub fn public_type(id: &str) -> &str {
     LEGACY
         .iter()
-        .find(|(_, package, _)| *package == id)
-        .map_or(id, |(kind, _, _)| kind)
+        .find(|(_, scope)| scope.id == id)
+        .map_or(id, |(kind, _)| kind)
 }
 
 pub fn resolve(state: &State, dest: &Destination) -> Result<(PluginEntry, Manifest)> {
@@ -419,44 +403,67 @@ pub fn approved(manifest: &Manifest, dest: &Destination) -> Result<()> {
     Ok(())
 }
 
-pub fn provision(state: &mut State) -> Result<bool> {
-    if state.exporters_provisioned {
-        return Ok(false);
-    }
-    for (old, id, archive) in LEGACY {
-        let package = crate::plugin_store::wasm_archive::Package::from_archive(archive)?;
-        let manifest = Manifest::parse(&package.definition)?;
-        ensure!(manifest.id == *id, "Bundled exporter ID mismatch");
-        if state
-            .plugins
-            .iter()
-            .any(|p| p.definition["kind"] == KIND && p.definition["id"] == *id)
-        {
-            bail!("The installed package {id} conflicts with BillCraft's bundled exporter");
-        }
-        crate::plugin_store::install_bundled_exporter(state, package, id)?;
-        for dest in state
-            .destinations
-            .iter_mut()
-            .filter(|d| d.kind == *old || d.kind == *id)
-        {
-            dest.secret_fields.extend(
-                manifest
-                    .fields
-                    .iter()
-                    .filter(|f| f.kind.secret())
-                    .map(|f| f.key.clone()),
-            );
-            dest.exporter_grant = Some(manifest.grant(dest));
+pub fn migrate_legacy_destinations(state: &mut State) -> bool {
+    let mut changed = false;
+    for dest in &mut state.destinations {
+        // Only the old type strings represent former built-in destinations.
+        // A newly configured package must be granted access at setup time.
+        if let Some(scope) = LEGACY.get(&dest.kind) {
+            let previous = dest.secret_fields.len();
+            dest.secret_fields
+                .extend(scope.secret_fields.iter().cloned());
+            changed |= previous != dest.secret_fields.len();
+            if dest.exporter_grant.is_none() {
+                dest.exporter_grant = Some(grant(&scope.id, &scope.host_capability, dest));
+                changed = true;
+            }
         }
     }
-    state.exporters_provisioned = true;
-    Ok(true)
+    changed
+}
+
+#[cfg(test)]
+pub fn fixture(id: &str) -> &'static [u8] {
+    match id {
+        "billcraft-folder" => {
+            include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-folder.zip")
+        }
+        "billcraft-webhook" => {
+            include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-webhook.zip")
+        }
+        "billcraft-paperless" => {
+            include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-paperless.zip")
+        }
+        "billcraft-sevdesk" => {
+            include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-sevdesk.zip")
+        }
+        "billcraft-lexware" => {
+            include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-lexware.zip")
+        }
+        "billcraft-email" => {
+            include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-email.zip")
+        }
+        _ => panic!("No test archive for {id}"),
+    }
+}
+
+#[cfg(test)]
+pub fn install_test_fixture(state: &mut State, id: &str) {
+    if !state
+        .plugins
+        .iter()
+        .any(|entry| entry.definition["kind"] == KIND && entry.definition["id"] == id)
+    {
+        let package =
+            crate::plugin_store::wasm_archive::Package::from_archive(fixture(id)).unwrap();
+        crate::plugin_store::install_test_exporter(state, package, id).unwrap();
+    }
 }
 
 #[cfg(test)]
 pub fn add_test_destination(state: &mut State, value: Value) {
     let mut dest: Destination = serde_json::from_value(value).unwrap();
+    install_test_fixture(state, legacy_id(&dest.kind));
     let (_, manifest) = resolve(state, &dest).unwrap();
     dest.exporter_grant = Some(manifest.grant(&dest));
     state.destinations.push(dest);

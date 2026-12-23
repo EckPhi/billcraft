@@ -3346,13 +3346,18 @@ function exportSettings() {
   const box = h("div", { style: "display:grid;gap:10px" });
   const definitions = exporterDefinitions();
   const ids = new Set([...definitions.keys(), ...S.destinations.map((d) => d.exporter_id)]);
+  if (!ids.size) {
+    box.append(h("div", { class: "rows" }, rowItem("Add an exporter", "Install a plugin to set up automatic delivery.",
+      h("a", { class: "btn primary", href: "#/settings/exporter-plugins" }, "Browse exporter plugins"))));
+  }
   for (const id of ids) {
     const definition = definitions.get(id);
     const title = definition?.name || "Unavailable exporter";
     const mine = S.destinations.filter((d) => d.exporter_id === id);
     box.append(h("div", { class: "rows" },
       h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition?.description)),
-        definition ? h("button", { class: "btn", onclick: () => editDestination({ type: id, exporter_id: id, name: title, fields: {} }, true) }, icon("plus"), "Add destination") : null),
+        definition ? h("button", { class: "btn", onclick: () => editDestination({ type: id, exporter_id: id, name: title, fields: {} }, true) }, icon("plus"), "Add destination")
+          : h("a", { class: "btn", href: "#/settings/exporter-plugins" }, "Browse exporter plugins")),
       mine.map((d) => {
         const sent = S.docs.filter((x) => x.exports?.[d.id]?.status === "completed").length;
         const failedIds = S.docs.filter((x) => x.exports?.[d.id]?.status === "failed").map((x) => x.id);
@@ -3362,8 +3367,8 @@ function exportSettings() {
             h("div", { class: "d" }, `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
             d.exporter_error ? h("div", { class: "plugin-incompatible" }, d.exporter_error) : null),
           h("label", { class: "row small" }, tog, "On"),
-          h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(r.message); } catch (e) { fail(e); } } }, "Test"),
-          failedIds.length ? h("button", { class: "btn sm", onclick: () => exportDialog(failedIds, d.id) }, "Retry failed") : null,
+          definition ? h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(r.message); } catch (e) { fail(e); } } }, "Test") : null,
+          definition && failedIds.length ? h("button", { class: "btn sm", onclick: () => exportDialog(failedIds, d.id) }, "Retry failed") : null,
           definition ? h("button", { class: "btn sm", onclick: () => editDestination(d) }, "Settings") : null,
           h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Remove destination", "Remove this destination?", "Remove", async () => { await api("DELETE", `/api/destinations/${d.id}`); await reload("destinations", "state"); render(); }) }, "Remove"));
       })));

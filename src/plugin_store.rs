@@ -741,7 +741,8 @@ fn insert(plugins: &mut Vec<PluginEntry>, mut plugin: PluginEntry) -> PluginEntr
     plugin
 }
 
-pub(crate) fn install_bundled_exporter(
+#[cfg(test)]
+pub(crate) fn install_test_exporter(
     state: &mut crate::model::State,
     package: SourcePackage,
     id: &str,

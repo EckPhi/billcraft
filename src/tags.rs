@@ -695,12 +695,15 @@ fn pattern_users(s: &State, group: &TagGroup) -> Vec<String> {
     }
     for d in s.destinations.iter().filter(|d| {
         d.org_id == org.id
-            && crate::export::package::resolve(s, d).is_ok_and(|(_, manifest)| {
-                matches!(
-                    manifest.host_capability,
-                    crate::export::package::Access::Folder { .. }
-                )
-            })
+            && crate::export::package::resolve(s, d).map_or_else(
+                |_| crate::export::package::legacy_id(&d.kind) == "billcraft-folder",
+                |(_, manifest)| {
+                    matches!(
+                        manifest.host_capability,
+                        crate::export::package::Access::Folder { .. }
+                    )
+                },
+            )
     }) {
         let p = crate::export::pattern_for(d, org);
         if p != org.export_pattern && uses(&p) {

@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn archive_requires_two_bounded_regular_entries_with_a_valid_digest() -> Result<()> {
-        let path = include_bytes!("../export/bundled/billcraft-folder.zip");
+        let path = crate::export::package::fixture("billcraft-folder");
         let package = Package::from_archive(path)?;
         assert!(Package::json(package.definition.clone()).is_err());
         let mut invalid = package.definition.clone();
