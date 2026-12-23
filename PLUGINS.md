@@ -691,6 +691,38 @@ BillCraft uses the highest release compatible with its version and the package c
 ABI. If refresh fails, the store can browse the most recent verified index and the installed
 plugins remain available.
 
+#### Official index compatibility
+
+BillCraft skips index entries that it does not understand and keeps reading the rest. A plugin
+of an unknown `kind` is listed as incompatible and cannot be installed. If its
+`minBillCraftVersion` is not met, the store shows "Requires BillCraft X or later". BillCraft
+offers a release only if its version is unique within the plugin, it supports the release's
+format, and the release has the expected download URL and a valid digest. Other releases of the
+same plugin stay available.
+
+BillCraft rejects the whole index if its signature is invalid, its `schemaVersion` is unsupported,
+its `generation` is invalid, goes backwards, or stays the same after a change, or a plugin has an
+invalid or duplicate `id` or lacks a required field. It then keeps using the last verified index. A
+new installation has none, so its official store does not load.
+
+Increase `generation` with every change to the index, including the additive ones below.
+
+| Index change | What to publish |
+| --- | --- |
+| Add an optional field to the index, a plugin, or a release | Nothing else. Older versions ignore it. |
+| Add a plugin kind | Set `minBillCraftVersion` on its releases to the first BillCraft release that supports the kind. |
+| Add a release with a new package schema, contract, or ABI version, other release fields, or a different asset | Set `minBillCraftVersion` to the first BillCraft release that supports it. |
+| Remove or rename `generation`, `plugins`, a plugin's `id`, `name`, `kind`, or `releases`, or a release's `version` or `minBillCraftVersion`, or change its type | A new index `schemaVersion`. |
+| Change the meaning of an existing field | A new index `schemaVersion`. |
+
+Every release needs a stable `version` and `minBillCraftVersion`, because older versions read them
+to name the version to install. Older versions ignore new fields, so do not rely on one to restrict
+a release that they can already install. Raise `minBillCraftVersion` instead.
+
+Publish an index with a new `schemaVersion` at a new URL, and keep the current one available for
+released versions. They also depend on the current index URL and publisher identity, and reject an
+index larger than 2 MiB.
+
 BillCraft downloads the selected asset and its Sigstore bundle when you install a plugin or
 open an update preview. It checks the publisher and release workflow, the SHA-256 digest,
 and the package identity and compatibility before installation. The confirmation applies the

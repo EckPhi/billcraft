@@ -29,7 +29,8 @@ Registry fetches write JSON records to stderr, captured by Docker without extra 
 `plugin_catalog_started` identifies the source and registry URL. `plugin_catalog_completed` reports
 the plugin count, incompatible count, and elapsed milliseconds. `plugin_catalog_failed` includes
 the full error chain; `plugin_catalog_file_failed` identifies an individual plugin that could not
-be read. Git failures identify the operation (`clone`, `ls-tree`, or `show`), exit
+be read. `plugin_catalog_releases_skipped` lists releases in the official index that this BillCraft
+version should support but cannot install, with the reason for each. Git failures identify the operation (`clone`, `ls-tree`, or `show`), exit
 status and stderr; stalled Git operations time out after 45 seconds. These records distinguish
 missing Git, DNS/network or certificate errors, and repositories without a `plugins/` directory.
 

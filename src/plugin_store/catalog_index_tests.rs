@@ -1,7 +1,9 @@
-use super::catalog_index::{Index, REPOSITORY};
-use serde_json::json;
+use super::catalog_index::{Index, Official, TestSource, REPOSITORY, URL};
+use semver::Version;
+use serde_json::{json, Value};
+use std::sync::Arc;
 
-fn catalog() -> serde_json::Value {
+fn catalog() -> Value {
     let release = |version: &str, abi: u32| {
         json!({
             "version": version,
@@ -101,14 +103,255 @@ fn blocked_updates_name_the_newest_release_that_needs_a_newer_version() -> anyho
     Ok(())
 }
 
+fn parse(value: &Value) -> anyhow::Result<Index> {
+    Index::parse(&serde_json::to_vec(value)?)
+}
+
+/// The supported folder plugin next to one whose kind this version does not know.
+fn mixed_catalog(minimum: &str) -> Value {
+    let mut value = catalog();
+    value["plugins"].as_array_mut().unwrap().push(json!({
+        "id": "scanner", "name": "Scanner", "kind": "ocr-provider",
+        "releases": [{
+            "version": "1.0.0",
+            "minBillCraftVersion": minimum,
+            "packageSchemaVersion": 1,
+            "runtime": {"name": "future"},
+            "downloadUrl": "https://example.org/scanner.tar",
+            "sha256": "b".repeat(64),
+        }]
+    }));
+    value
+}
+
 #[test]
-fn rejects_duplicate_versions_and_unexpected_asset_url() -> anyhow::Result<()> {
-    let mut invalid = catalog();
-    invalid["plugins"][0]["releases"][1] = invalid["plugins"][0]["releases"][0].clone();
-    assert!(Index::parse(&serde_json::to_vec(&invalid)?).is_err());
-    let mut invalid = catalog();
-    invalid["plugins"][0]["releases"][0]["downloadUrl"] = json!("https://example.org/folder.zip");
-    assert!(Index::parse(&serde_json::to_vec(&invalid)?).is_err());
+fn unknown_kinds_are_listed_as_incompatible_next_to_supported_plugins() -> anyhow::Result<()> {
+    for (minimum, reason) in [
+        ("999.0.0", "Requires BillCraft 999.0.0 or later"),
+        (
+            "2.7.1",
+            "No release is compatible with this BillCraft version",
+        ),
+    ] {
+        let index = parse(&mixed_catalog(minimum))?;
+        let host = Version::new(2, 8, 0);
+        assert_eq!(
+            index.plugins[0].compatible(&host).unwrap().version,
+            Version::new(1, 1, 0)
+        );
+        assert!(index.plugins[1]
+            .compatible(&Version::new(999, 0, 0))
+            .is_none());
+        let row = &index.rows()[1];
+        assert_eq!(row.kind.as_deref(), Some("ocr-provider"));
+        assert_eq!(row.incompatibility.as_deref(), Some(reason));
+        assert_eq!((&row.version, &row.sha256), (&None, &None));
+        assert_eq!(row.location, format!("https://github.com/{REPOSITORY}"));
+    }
+    // Even fields that match a supported kind do not make an unknown one installable.
+    let mut value = catalog();
+    value["plugins"][0]["kind"] = json!("ocr-provider");
+    assert!(parse(&value)?.plugins[0]
+        .compatible(&Version::new(999, 0, 0))
+        .is_none());
+    Ok(())
+}
+
+#[test]
+fn skips_only_releases_that_cannot_be_interpreted() -> anyhow::Result<()> {
+    let host = Version::new(2, 8, 0);
+    for (field, invalid) in [
+        ("wasmAbiVersion", Value::Null),
+        ("wasmAbiVersion", json!("component")),
+        ("contractVersion", json!(0)),
+        ("packageSchemaVersion", json!({"major": 1})),
+        ("minBillCraftVersion", json!("soon")),
+        ("minBillCraftVersion", json!("2.8.0-rc.1")),
+        ("version", json!(110)),
+        ("downloadUrl", json!("https://example.org/folder.zip")),
+        ("downloadUrl", Value::Null),
+        ("sha256", json!("A".repeat(64))),
+        ("sha256", json!("a".repeat(63))),
+    ] {
+        let mut value = catalog();
+        // The newest otherwise compatible release, so that skipping it is visible.
+        value["plugins"][0]["releases"][2][field] = invalid.clone();
+        let index = parse(&value)?;
+        assert_eq!(
+            index.plugins[0].compatible(&host).unwrap().version,
+            Version::new(1, 0, 0),
+            "{field}: {invalid}"
+        );
+    }
+    let mut value = catalog();
+    value["plugins"][0]["releases"][2] = json!("not an object");
+    assert!(parse(&value)?.plugins[0].compatible(&host).is_some());
+
+    // Without a wasmAbiVersion the release still names the version that supports it.
+    let mut value = catalog();
+    let release = value["plugins"][0]["releases"][1].as_object_mut().unwrap();
+    release.remove("wasmAbiVersion");
+    release.insert("minBillCraftVersion".into(), json!("2.9.0"));
+    let index = parse(&value)?;
+    let blocked = index.plugins[0].blocked_update("1.1.0", &host).unwrap();
+    assert_eq!(blocked.version, "2.0.0");
+    assert_eq!(blocked.to_string(), "Requires BillCraft 2.9.0 or later");
+    Ok(())
+}
+
+#[test]
+fn plugins_without_a_usable_release_stay_listed() -> anyhow::Result<()> {
+    for releases in [json!([]), json!([{"version": "1.0.0"}])] {
+        let mut value = catalog();
+        value["plugins"][0]["releases"] = releases;
+        assert_eq!(
+            parse(&value)?.rows()[0].incompatibility.as_deref(),
+            Some("No release is compatible with this BillCraft version")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn duplicate_versions_are_not_installable() -> anyhow::Result<()> {
+    let host = Version::new(2, 8, 0);
+    // A copy that cannot be interpreted makes the version just as ambiguous.
+    for (field, changed) in [
+        ("sha256", json!("b".repeat(64))),
+        ("wasmAbiVersion", Value::Null),
+        ("minBillCraftVersion", json!("soon")),
+    ] {
+        let mut value = catalog();
+        let mut copy = value["plugins"][0]["releases"][2].clone();
+        copy[field] = changed;
+        let releases = value["plugins"][0]["releases"].as_array_mut().unwrap();
+        releases.push(copy);
+        assert_eq!(
+            parse(&value)?.plugins[0].compatible(&host).unwrap().version,
+            Version::new(1, 0, 0),
+            "{field}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn reports_skipped_releases_that_this_version_should_support() -> anyhow::Result<()> {
+    let host = Version::new(2, 8, 0);
+    let mut value = mixed_catalog("999.0.0");
+    let releases = &mut value["plugins"][0]["releases"];
+    releases[0]["sha256"] = json!("invalid");
+    // Release 2.0.0 has an unknown ABI, which is expected once it needs a newer version.
+    releases[1]["minBillCraftVersion"] = json!("2.9.0");
+    releases[2]["minBillCraftVersion"] = json!("soon");
+    let skipped = parse(&value)?.unexpected_skips(&host);
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert_eq!(
+        skipped[0],
+        json!({"plugin": "folder", "version": "1.0.0", "reason": "Invalid SHA-256 digest"})
+    );
+    assert_eq!(skipped[1]["version"], "1.1.0");
+    let reason = skipped[1]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("Unreadable release: "), "{reason}");
+
+    let unknown = parse(&mixed_catalog("2.8.0"))?.unexpected_skips(&host);
+    assert_eq!(
+        unknown.last().unwrap()["reason"],
+        "Unknown plugin kind ocr-provider"
+    );
+    Ok(())
+}
+
+#[test]
+fn known_plugins_that_need_a_newer_version_show_their_expected_asset() -> anyhow::Result<()> {
+    let mut value = catalog();
+    for release in value["plugins"][0]["releases"].as_array_mut().unwrap() {
+        release["minBillCraftVersion"] = json!("999.0.0");
+        release["downloadUrl"] = json!("https://example.org/folder.zip");
+    }
+    assert_eq!(
+        parse(&value)?.rows()[0].location,
+        format!("https://github.com/{REPOSITORY}/releases/download/folder-v2.0.0/folder.zip")
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_an_index_with_an_invalid_envelope() {
+    let error = |change: &dyn Fn(&mut Value)| {
+        let mut value = mixed_catalog("999.0.0");
+        change(&mut value);
+        format!("{:#}", parse(&value).err().expect("the index is rejected"))
+    };
+    // A later schema may change everything else, and must still be reported as such.
+    let schema = error(&|v| *v = json!({"schemaVersion": 2, "plugins": {"by": "id"}}));
+    assert_eq!(schema, "Unsupported official plugin index schema");
+    let generation = error(&|v| v["generation"] = json!(0));
+    assert_eq!(generation, "Invalid official plugin index generation");
+    error(&|v| v["generation"] = json!("1"));
+    for id in ["folder", "", "Scanner", "../scanner"] {
+        let message = error(&|v| v["plugins"][1]["id"] = json!(id));
+        assert_eq!(message, "Invalid or duplicate official plugin ID", "{id}");
+    }
+    for field in ["id", "name", "kind", "releases"] {
+        error(&|v| v["plugins"][1][field] = Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn refreshes_an_index_with_unknown_entries_with_and_without_a_cache() -> anyhow::Result<()> {
+    let mut future = mixed_catalog("999.0.0");
+    future["generation"] = json!(2);
+    future["plugins"][0]["releases"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("wasmAbiVersion");
+    let bundle = format!("{URL}.sigstore.json");
+    for cached in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let source = Arc::new(TestSource::default());
+        let publish = |value: &Value, signature: &[u8]| {
+            let mut files = source.files.lock().unwrap();
+            files.insert(URL.into(), serde_json::to_vec(value).unwrap());
+            files.insert(bundle.clone(), signature.to_vec());
+        };
+        let official = Official::with_fixture(source.clone());
+        if cached {
+            publish(&catalog(), b"verified fixture");
+            let snapshot = official.snapshot(dir.path(), true).await?;
+            assert_eq!(snapshot.index.plugins.len(), 1);
+        }
+        publish(&future, b"wrong signer");
+        let untrusted = official.snapshot(dir.path(), true).await;
+        if cached {
+            let untrusted = untrusted?;
+            assert!(untrusted.warning.unwrap().contains("signature"));
+            assert_eq!(untrusted.index.plugins.len(), 1);
+        } else {
+            assert!(untrusted.is_err());
+        }
+        publish(&future, b"verified fixture");
+        let fresh = official.snapshot(dir.path(), true).await?;
+        assert_eq!(fresh.warning, None);
+
+        // A restart without a connection reads the same entries from the cache.
+        source.files.lock().unwrap().clear();
+        let offline = Official::with_fixture(source.clone())
+            .snapshot(dir.path(), false)
+            .await?;
+        assert!(offline.warning.is_some());
+        for snapshot in [fresh, offline] {
+            let rows = snapshot.index.rows();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(
+                rows[1].incompatibility.as_deref(),
+                Some("Requires BillCraft 999.0.0 or later")
+            );
+            let folder = &snapshot.index.plugins[0];
+            let release = folder.compatible(&Version::new(2, 8, 0)).unwrap();
+            assert_eq!(release.version, Version::new(1, 1, 0));
+        }
+    }
     Ok(())
 }
 
