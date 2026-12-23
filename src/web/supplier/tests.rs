@@ -192,6 +192,55 @@ fn trade_request(provider: &str, number: &str) -> Value {
 }
 
 #[tokio::test]
+async fn supplier_cancelled_cold_lookup_does_not_reserve_spend() -> anyhow::Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+
+    let f = Fixture::new().await?;
+    let mut definition: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/plugins/synthetic-company.json"
+    ))?;
+    let mut module = STANDARD.decode(definition["wasm"]["base64"].as_str().unwrap())?;
+    module.extend_from_slice(b"\0\x05\x04cold"); // Unique valid module, intentionally uncached.
+    definition["wasm"]["base64"] = json!(STANDARD.encode(&module));
+    definition["wasm"]["sha256"] = json!(format!("{:x}", Sha256::digest(&module)));
+    f.store.update(|state| {
+        let entry = state
+            .plugins
+            .iter_mut()
+            .find(|entry| entry.id == f.company)
+            .unwrap();
+        entry.definition = definition.clone();
+    });
+    assert_eq!(f.activate(&f.company, Some(2)).await, StatusCode::OK);
+    let lookup = request(
+        &f.company,
+        json!({
+            "jurisdiction": "AT", "identifier": {"namespace": "synthetic-company", "value": "0017"}
+        }),
+    );
+    let permits = crate::supplier::wasm::VALIDATIONS.acquire_many(2).await?;
+    {
+        let mut pending = std::pin::pin!(f.lookup(&f.org, "invoice", lookup.clone()));
+        assert!(futures_util::poll!(&mut pending).is_pending());
+    }
+    let operations: i64 = f.store.db.lock().unwrap().query_row(
+        "SELECT count(*) FROM supplier_operations",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(operations, 0);
+    drop(permits);
+
+    // Keep retry verification independent of cold compiler performance under CI load.
+    let package = crate::supplier::wasm::Package::from_definition(&definition)?;
+    tokio::task::spawn_blocking(move || package.module(&definition)).await??;
+    let (_, reply) = f.lookup(&f.org, "invoice", lookup).await;
+    assert_eq!(reply["status"], "candidates");
+    Ok(())
+}
+
+#[tokio::test]
 async fn supplier_packages_require_activation_and_keep_review_advisory() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     let before = f

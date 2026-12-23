@@ -64,6 +64,8 @@ pub enum ContentType {
     Json,
     #[serde(rename = "application/xml")]
     Xml,
+    #[serde(rename = "application/soap+xml")]
+    SoapXml,
 }
 
 impl Capability {
@@ -147,8 +149,10 @@ impl Package {
             ),
             Capability::HttpsEndpoints { endpoints } => {
                 ensure!(
-                    !policy.requires_credential && policy.charge.is_none(),
-                    "Named endpoints support public, free requests only"
+                    policy.charge.is_none()
+                        && (!policy.requires_credential
+                            || matches!(endpoints.as_slice(), [HttpsEndpoint { method: HttpMethod::Post, .. }])),
+                    "Named endpoints support free requests and require one POST endpoint for an API key"
                 );
                 ensure!(
                     (1..=MAX_ENDPOINTS).contains(&endpoints.len()),
@@ -753,6 +757,28 @@ mod tests {
         );
         let oversized = module(&format!("{oversized_request} i64.const 0"), import);
         assert!(!call(&oversized, Some(Box::new(|_, _| unreachable!()))).called);
+    }
+
+    #[test]
+    fn wasm_named_https_preserves_upstream_throttling() {
+        let import = r#"(import "billcraft_supplier_v1" "https_request" (func $request (param i32 i32 i32 i32 i32 i32) (result i32)))"#;
+        let guest = module(
+            "i32.const 16 i32.const 2 i32.const 16 i32.const 2 i32.const 32 i32.const 10 call $request drop i64.const 0",
+            import,
+        );
+        let run = |error| call(&guest, Some(Box::new(|_, _| Err(error))));
+        let throttled = run(super::super::host::Throttled {
+            retry_after_seconds: 31,
+        }
+        .into());
+        let reply = super::super::service::guest_failure(throttled.output.unwrap_err());
+        assert_eq!(reply.status, LookupStatus::Unavailable);
+        assert_eq!(reply.retry_after_seconds, Some(31));
+
+        let failed = run(anyhow!("Invalid SOAP response"));
+        let reply = super::super::service::guest_failure(failed.output.unwrap_err());
+        assert_eq!(reply.status, LookupStatus::ServiceError);
+        assert_eq!(reply.retry_after_seconds, None);
     }
 
     #[test]
