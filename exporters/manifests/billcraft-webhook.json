@@ -1,0 +1,37 @@
+{
+  "id": "billcraft-webhook",
+  "name": "Webhook",
+  "version": "1.0.1",
+  "kind": "exporter",
+  "schemaVersion": 1,
+  "contractVersion": 1,
+  "wasmAbiVersion": 1,
+  "description": "Send invoices to a custom webhook endpoint",
+  "fields": [
+    {
+      "key": "url",
+      "label": "Webhook address",
+      "type": "url",
+      "hint": "Documents are sent as JSON with the PDF in pdfBase64.",
+      "required": true
+    },
+    {
+      "key": "headers",
+      "label": "Extra headers",
+      "type": "headers",
+      "hint": "One per line. Leave empty to keep saved headers.",
+      "required": false
+    }
+  ],
+  "hostCapability": {
+    "kind": "http",
+    "endpoints": {
+      "send": {
+        "method": "POST",
+        "body": "json_pdf",
+        "urlField": "url",
+        "headersField": "headers"
+      }
+    }
+  }
+}

@@ -177,7 +177,6 @@ fn selected_state(mut state: State, contents: Contents) -> State {
         state.settings.remote_instance_url.clear();
         state.settings.desktop_default_instance = None;
         state.plugins.clear();
-        state.bundled_exporters_provisioned = false;
         for integration in &mut state.integrations {
             integration.credentials = Credentials::default();
             integration.config.clear();

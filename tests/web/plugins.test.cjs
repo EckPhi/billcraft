@@ -294,3 +294,32 @@ test('updates that need a newer BillCraft are reported separately from failures'
   assert.equal(app.messages.at(-1), `Version 1.1.0 available · ${message}`);
   assert.deepEqual(app.errors, []);
 });
+
+test('included exporters have no actions and conflicts are explained', async () => {
+  const app = harness();
+  app.context.S.plugins = [
+    { id: 'included:billcraft-folder', name: 'Folder', kind: 'exporter', version: '1.0.1', included: true, source_category: 'included',
+      source_file: '', file_path: 'Included with BillCraft', definition: { id: 'billcraft-folder', wasmAbiVersion: 1 } },
+  ];
+  let tree = app.context.pluginsSettings('exporter');
+  const row = () => nodes(tree).find((node) => node.attrs?.class === 'rowi plugin-row');
+  assert.match(text(row()), /Included with BillCraft/);
+  assert.equal(nodes(row()).filter((node) => node.tag === 'button').length, 0);
+  assert.equal(nodes(tree).find((node) => node.children.includes('Check all for updates')).attrs.disabled, true);
+  await app.context.checkAllPluginUpdates('exporter');
+  assert.ok(app.calls.every((call) => !call.path.endsWith('/check')));
+
+  const copy = { id: 'copy', name: 'Folder copy', kind: 'exporter', version: '1', latest_version: '2', source_category: 'custom/id',
+    source_file: 'copy.zip', file_path: '/copy.zip', conflict: 'The plugin ID is reserved', definition: { id: 'billcraft-folder', wasmAbiVersion: 1 } };
+  app.context.S.plugins = [copy];
+  tree = app.context.pluginsSettings('exporter');
+  assert.match(text(row()), /The plugin ID is reserved/);
+  assert.deepEqual(nodes(row()).filter((node) => node.tag === 'button').flatMap((node) => node.children), ['Delete']);
+  await app.context.checkAllPluginUpdates('exporter');
+  assert.ok(app.calls.every((call) => !call.path.endsWith('/check')));
+
+  // A conflicting collector still runs, so it can still be updated.
+  app.context.S.plugins = [{ ...copy, kind: 'invoice-collector', definition: { id: 'billcraft-folder' } }];
+  tree = app.context.pluginsSettings();
+  assert.ok(nodes(row()).some((node) => node.children.includes('Check for update')));
+});

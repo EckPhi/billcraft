@@ -691,8 +691,7 @@ async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
     s["passwordProtected"] = json!(web.password.is_some());
     s["vnc"] = json!(app.vnc.get().is_some());
     s["docTypes"] = json!(DOC_TYPES);
-    s["destinationKinds"] = json!(app.store.read(|state| state.plugins.iter()
-        .filter(|p| p.definition["kind"] == package::EXPORTER)
+    s["destinationKinds"] = json!(app.store.read(|state| crate::export::package::exporters(state)
         .map(|p| json!({"type": crate::export::package::public_type(p.definition["id"].as_str().unwrap_or_default()), "name": p.name}))
         .collect::<Vec<_>>()));
     Ok(Json(s))
@@ -2644,10 +2643,15 @@ async fn email_test(Json(v): Json<Value>) -> ApiResult {
 
 async fn plugins(State(web): S) -> Json<Value> {
     Json(json!(web.app.store.read(|s| s
-        .plugins
+        .included_exporters
         .iter()
-        .cloned()
-        .map(|mut p| {
+        .map(|p| (p, true))
+        .chain(s.plugins.iter().map(|p| (p, false)))
+        .map(|(p, included)| {
+            let mut p = p.clone();
+            let conflict = (!included)
+                .then(|| crate::export::package::conflict(&p))
+                .flatten();
             p.original_definition = None;
             // The config fields "getConfigOptions" offers choices for, so the settings form
             // doesn't repeat the walk.
@@ -2655,6 +2659,10 @@ async fn plugins(State(web): S) -> Json<Value> {
             p.wasm_module = Default::default();
             let mut v = json!(p);
             v["collector"] = json!(collector);
+            v["included"] = json!(included);
+            if let Some(conflict) = conflict {
+                v["conflict"] = json!(conflict);
+            }
             v["kind"] = json!(package::catalog_kind(&p.definition, false));
             if collector {
                 v["option_keys"] = json!(crate::plugin::option_keys(
@@ -3714,7 +3722,6 @@ mod tag_tests {
     ) -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(directory.path())?);
-        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-webhook"));
         store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-paperless"));
         let (app, _) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, None);
@@ -3779,7 +3786,7 @@ mod tag_tests {
 
         store.update(|s| {
             let plugin = s
-                .plugins
+                .included_exporters
                 .iter_mut()
                 .find(|p| p.definition["id"] == "billcraft-webhook")
                 .unwrap();
@@ -3813,6 +3820,24 @@ mod tag_tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{updated}");
         assert!(updated.get("exporter_error").is_none());
+
+        store.update(|s| {
+            let mut copy = s.included_exporters[0].clone();
+            copy.id = "copy".into();
+            s.plugins.push(copy);
+        });
+        let (_, plugins) = call(&router, "GET", "/api/plugins", &org, Value::Null).await;
+        let plugins = plugins.as_array().unwrap();
+        let included: Vec<_> = plugins.iter().filter(|p| p["included"] == true).collect();
+        assert_eq!(included.len(), 3);
+        assert!(included
+            .iter()
+            .all(|p| p["file_path"] == "Included with BillCraft" && p["conflict"].is_null()));
+        let copy = plugins.iter().find(|p| p["id"] == "copy").unwrap();
+        assert!(copy["conflict"].as_str().unwrap().contains("is reserved"));
+        let path = "/api/plugins/included%3Abillcraft-email";
+        let (status, _) = call(&router, "DELETE", path, &org, Value::Null).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         Ok(())
     }
 
@@ -4383,7 +4408,6 @@ mod tag_tests {
     async fn export_patterns_reject_foreign_groups_on_save_and_preview() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(dir.path())?);
-        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-folder"));
         let org = store.org("").id;
         let (app, _rx) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, None);
@@ -4709,7 +4733,6 @@ mod tag_tests {
         )
         .await;
 
-        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-folder"));
         call(
             &router,
             "POST",

@@ -24,103 +24,305 @@ fn document(org: &str, id: &str) -> Document {
     .unwrap()
 }
 
-const BUNDLED_IDS: [&str; 3] = ["billcraft-email", "billcraft-folder", "billcraft-webhook"];
+const INCLUDED_IDS: [&str; 3] = ["billcraft-email", "billcraft-folder", "billcraft-webhook"];
+
+fn change_included(state: &mut State, id: &str, change: impl FnOnce(&mut Value)) {
+    let entry = state
+        .included_exporters
+        .iter_mut()
+        .find(|p| p.definition["id"] == id)
+        .unwrap();
+    change(&mut entry.definition);
+    entry.version = entry.definition["version"].as_str().unwrap().into();
+}
+
+#[test]
+fn a_new_installation_includes_exporters_without_saving_them() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for _ in 0..2 {
+        let store = Store::open(dir.path())?;
+        store.update(|s| s.settings.organization_name = "Saved".into());
+        store.read(|s| -> Result<()> {
+            assert!(s.plugins.is_empty());
+            let ids: Vec<_> = package::exporters(s)
+                .map(|p| p.definition["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, INCLUDED_IDS);
+            for entry in &s.included_exporters {
+                let manifest = package::Manifest::parse(&entry.definition)?;
+                runtime::module(&manifest, &entry.wasm_module)?;
+            }
+            Ok(())
+        })?;
+        let db = rusqlite::Connection::open(dir.path().join("billcraft.sqlite3"))?;
+        let saved: String = db.query_row("SELECT data FROM app_state", [], |row| row.get(0))?;
+        assert!(INCLUDED_IDS.iter().all(|id| !saved.contains(id)));
+        let modules: i64 =
+            db.query_row("SELECT count(*) FROM wasm_modules", [], |row| row.get(0))?;
+        assert_eq!(modules, 0);
+    }
+    Ok(())
+}
 
 #[tokio::test]
-async fn offline_bootstrap_keeps_catalog_updates_and_removed_exporters() -> Result<()> {
+async fn saved_copies_are_replaced_by_the_included_exporters() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;
-    store.read(|s| {
-        let ids: Vec<_> = s.plugins.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, BUNDLED_IDS);
-        assert!(s
-            .plugins
-            .iter()
-            .all(|p| p.source_category == package::SOURCE));
+    let org = store.org("").id;
+    store.update(|s| {
+        for id in INCLUDED_IDS.iter().chain(&["billcraft-paperless"]) {
+            let mut package = wasm_archive::Package::from_archive(package::fixture(id)).unwrap();
+            if *id == "billcraft-folder" {
+                // A copy that was updated from the official catalog.
+                package.definition["version"] = json!("9.0.0");
+            }
+            plugin_store::install_exporter_snapshot(s, package, id).unwrap();
+        }
+        for (kind, fields) in [
+            (
+                "billcraft-folder",
+                json!({"directoryPath": dir.path().join("out")}),
+            ),
+            ("email", json!({"recipientEmail": "books@example.test"})),
+            (
+                "webhook",
+                json!({"url": "https://example.test", "headers": {"Authorization": "secret"}}),
+            ),
+        ] {
+            package::add_test_destination(s, destination(kind, &org, fields));
+        }
+        package::migrate_legacy_destinations(s);
     });
+    store
+        .store_document(document(&org, "invoice"), PDF)
+        .ok()
+        .unwrap();
+    let destinations = store.read(|s| s.destinations.clone());
+    let backup = serde_json::to_vec(&store.read(|s| s.clone()))?;
+    drop(store);
 
-    let catalog = tempfile::tempdir()?;
-    let file = "billcraft-folder.zip";
-    let unpacked = wasm_archive::Package::from_archive(package::fixture("billcraft-folder"))?;
-    let mut definition = unpacked.definition;
-    definition["version"] = json!("2.0.0");
+    let restored = tempfile::tempdir()?;
+    std::fs::create_dir(restored.path().join("documents"))?;
+    for name in std::fs::read_dir(dir.path().join("documents"))? {
+        let name = name?;
+        std::fs::copy(
+            name.path(),
+            restored.path().join("documents").join(name.file_name()),
+        )?;
+    }
+    std::fs::write(restored.path().join("state.json"), backup)?;
+    for path in [dir.path(), restored.path()] {
+        let store = Arc::new(Store::open(path)?);
+        store.read(|s| -> Result<()> {
+            let installed: Vec<_> = s.plugins.iter().map(|p| p.id.as_str()).collect();
+            assert_eq!(installed, ["billcraft-paperless"]);
+            assert_eq!(s.destinations, destinations);
+            for dest in &s.destinations {
+                let (entry, manifest) = package::resolve(s, dest)?;
+                assert!(entry.id.starts_with("included:"));
+                assert_ne!(entry.version, "9.0.0");
+                package::approved(&manifest, dest)?;
+            }
+            Ok(())
+        })?;
+        let modules: i64 =
+            store
+                .db
+                .lock()
+                .unwrap()
+                .query_row("SELECT count(*) FROM wasm_modules", [], |row| row.get(0))?;
+        assert_eq!(modules, 1);
+        export_job(
+            store.clone(),
+            &["invoice"],
+            Some("destination-billcraft-folder"),
+            false,
+        )
+        .await;
+        store.read(|s| {
+            let record = &s.documents[0].exports["destination-billcraft-folder"];
+            assert_eq!(record.status, "completed", "{record:?}");
+        });
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_conflicting_package_never_runs_in_place_of_an_included_exporter() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let org = store.org("").id;
+    store
+        .store_document(document(&org, "invoice"), PDF)
+        .ok()
+        .unwrap();
+    // A valid exporter module that fails as soon as it runs.
+    let failing = wat::parse_str(
+        r#"(module (memory (export "memory") 1)
+            (func (export "alloc") (param i32) (result i32) unreachable)
+            (func (export "invoke") (param i32 i32 i32) (result i64) unreachable))"#,
+    )?;
+    store.update(|s| {
+        // Installed from a custom source by a development build.
+        let mut package =
+            wasm_archive::Package::from_archive(package::fixture("billcraft-folder")).unwrap();
+        package.definition["version"] = json!("9.0.0");
+        package.definition["wasm"] = test_digest(&failing);
+        package.module = failing;
+        plugin_store::install_exporter_snapshot(s, package, "billcraft-folder").unwrap();
+        s.plugins[0].source_category = "custom".into();
+        // An invoice collector that happens to use a reserved ID.
+        let mut collector = s.plugins[0].clone();
+        collector.id = "collector".into();
+        collector.definition = crate::plugin::example_plugin();
+        collector.definition["id"] = json!("billcraft-email");
+        collector.wasm_module = Default::default();
+        s.plugins.push(collector);
+        package::add_test_destination(
+            s,
+            destination(
+                "filesystem",
+                &org,
+                json!({"directoryPath": dir.path().join("out")}),
+            ),
+        );
+    });
+    drop(store);
+
+    let store = Arc::new(Store::open(dir.path())?);
+    store.read(|s| -> Result<()> {
+        assert_eq!(s.plugins.len(), 2);
+        let conflicts: Vec<_> = s.plugins.iter().filter_map(package::conflict).collect();
+        assert!(conflicts[0].ends_with("You can delete it."));
+        assert!(conflicts[1].contains("This plugin keeps working"));
+        assert_eq!(package::exporters(s).count(), 3);
+        let (entry, manifest) = package::resolve(s, &s.destinations[0])?;
+        assert_eq!(entry.id, "included:billcraft-folder");
+        package::approved(&manifest, &s.destinations[0])
+    })?;
+    export_job(
+        store.clone(),
+        &["invoice"],
+        Some("destination-filesystem"),
+        false,
+    )
+    .await;
+    store.read(|s| {
+        let record = &s.documents[0].exports["destination-filesystem"];
+        assert_eq!(record.status, "completed", "{record:?}");
+    });
+    assert_eq!(
+        std::fs::read(dir.path().join("out/Acme Ltd/invoice.pdf"))?,
+        PDF
+    );
+    // The destination uses the included exporter, so it does not block the removal.
+    plugin_store::delete(&store, "billcraft-folder")?;
+    plugin_store::delete(&store, "collector")?;
+    store.read(|s| package::resolve(s, &s.destinations[0]).map(|_| ()))
+}
+
+#[tokio::test]
+async fn reserved_ids_cannot_be_installed_and_included_exporters_cannot_change() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let folder = tempfile::tempdir()?;
     std::fs::write(
-        catalog.path().join(file),
-        test_archive(&definition, &unpacked.module),
+        folder.path().join("exporter.zip"),
+        package::fixture("billcraft-folder"),
+    )?;
+    let mut collector = crate::plugin::example_plugin();
+    collector["id"] = json!("billcraft-email");
+    std::fs::write(
+        folder.path().join("collector.json"),
+        serde_json::to_vec(&collector)?,
     )?;
     let source = plugin_store::add_source(
         &store,
         plugin_store::SourceInput {
-            name: "Test update catalog".into(),
+            name: "Copies".into(),
             source_type: "local".into(),
-            location: catalog.path().display().to_string(),
+            location: folder.path().display().to_string(),
         },
     )?;
-    store.update(|s| {
-        let folder = s
-            .plugins
-            .iter_mut()
-            .find(|p| p.id == "billcraft-folder")
-            .unwrap();
-        folder.source_category = source.id.clone();
-        folder.source_file = file.into();
-    });
-    let preview = plugin_store::preview(&store, "billcraft-folder", true).await?;
-    let updated = plugin_store::check(
-        &store,
-        "billcraft-folder",
-        Some(&preview.version),
-        Some(&preview.token),
-    )
-    .await?;
-    assert_eq!(updated.version, "2.0.0");
-    // Model an upgrade from a release that already had this exporter installed.
-    store.update(|s| s.bundled_exporters_provisioned = false);
-    drop(store);
+    let files = plugin_store::catalog(&store, &source.id).await?;
+    assert_eq!(files.len(), 2);
+    for file in files {
+        assert!(file.incompatibility.unwrap().contains("is reserved for"));
+        let refused = plugin_store::install(&store, &source.id, &file.file).await;
+        assert!(refused.unwrap_err().to_string().contains("is reserved for"));
+    }
+    let refused = plugin_store::save(&store, None, collector.clone());
+    assert!(refused.unwrap_err().to_string().contains("is reserved for"));
 
-    let store = Store::open(dir.path())?;
+    let id = "included:billcraft-folder";
+    let errors = [
+        plugin_store::delete(&store, id).err(),
+        plugin_store::check(&store, id, None, None).await.err(),
+        plugin_store::preview(&store, id, true).await.err(),
+        plugin_store::reset(&store, id, None).err(),
+        plugin_store::save(&store, Some(id), collector).err(),
+    ];
+    for error in errors {
+        assert!(error
+            .unwrap()
+            .to_string()
+            .contains("included with BillCraft"));
+    }
     store.read(|s| {
-        let folder = s
-            .plugins
-            .iter()
-            .find(|p| p.id == "billcraft-folder")
-            .unwrap();
-        assert_eq!(folder.version, "2.0.0");
-        assert_eq!(folder.definition, definition);
-        assert_eq!(folder.wasm_module, updated.wasm_module);
-        assert_eq!(s.plugins.len(), 3);
-    });
-    plugin_store::delete(&store, "billcraft-webhook")?;
-    drop(store);
-    let store = Store::open(dir.path())?;
-    store.read(|s| {
-        assert_eq!(s.plugins.len(), 2);
-        assert!(s.plugins.iter().all(|p| p.id != "billcraft-webhook"));
+        assert!(s.plugins.is_empty());
+        assert_eq!(package::exporters(s).count(), 3);
     });
     Ok(())
 }
 
-#[test]
-fn offline_bootstrap_leaves_a_conflicting_id_intact() -> Result<()> {
+#[tokio::test]
+async fn an_upgrade_asks_for_a_review_only_when_the_requested_access_changes() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path())?;
-    plugin_store::delete(&store, "billcraft-email")?;
-    let mut collector = crate::plugin::example_plugin();
-    collector["id"] = json!("billcraft-email");
-    let conflict = plugin_store::save(&store, None, collector)?;
-    store.update(|s| s.bundled_exporters_provisioned = false);
-    drop(store);
-
-    let store = Store::open(dir.path())?;
-    store.read(|s| {
-        let claims: Vec<_> = s
-            .plugins
-            .iter()
-            .filter(|p| p.definition["id"] == "billcraft-email")
-            .collect();
-        assert_eq!(claims.len(), 1);
-        assert_eq!(claims[0].definition, conflict.definition);
+    let store = Arc::new(Store::open(dir.path())?);
+    let org = store.org("").id;
+    store
+        .store_document(document(&org, "invoice"), PDF)
+        .ok()
+        .unwrap();
+    store.update(|s| {
+        package::add_test_destination(
+            s,
+            destination(
+                "filesystem",
+                &org,
+                json!({"directoryPath": dir.path().join("out")}),
+            ),
+        );
+        // Stand in for a BillCraft release that includes a newer exporter.
+        change_included(s, "billcraft-folder", |definition| {
+            definition["version"] = json!("2.0.0");
+            definition["description"] = json!("A newer version");
+        });
     });
+    let job = || {
+        export_job(
+            store.clone(),
+            &["invoice"],
+            Some("destination-filesystem"),
+            false,
+        )
+    };
+    let record = || store.read(|s| s.documents[0].exports["destination-filesystem"].clone());
+    job().await;
+    assert_eq!(record().status, "completed", "{:?}", record());
+
+    let before = store.read(|s| s.destinations.clone());
+    store.update(|s| {
+        change_included(s, "billcraft-folder", |definition| {
+            definition["version"] = json!("3.0.0");
+            definition["hostCapability"] = json!({"kind": "local"});
+            definition["fields"].as_array_mut().unwrap().pop();
+        });
+    });
+    job().await;
+    assert_eq!(record().status, "failed");
+    assert!(record().error.unwrap().contains("access changed"));
+    assert_eq!(store.read(|s| s.destinations.clone()), before);
     Ok(())
 }
 
@@ -193,8 +395,7 @@ async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> R
             },
         )?;
         store.read(|s| {
-            let installed: Vec<_> = s.plugins.iter().map(|p| p.id.as_str()).collect();
-            assert_eq!(installed, BUNDLED_IDS);
+            assert!(s.plugins.is_empty());
             assert_eq!(s.documents[0].exports, doc.exports);
             for (migrated, old) in s.destinations.iter().zip(&state.destinations) {
                 let mut expected = old.clone();
@@ -202,7 +403,7 @@ async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> R
                 expected.exporter_grant.clone_from(&migrated.exporter_grant);
                 expected.secret_fields.clone_from(&migrated.secret_fields);
                 assert_eq!(*migrated, expected);
-                if BUNDLED_IDS.contains(&package::legacy_id(&old.kind)) {
+                if INCLUDED_IDS.contains(&package::legacy_id(&old.kind)) {
                     let (_, manifest) = package::resolve(s, migrated).unwrap();
                     package::approved(&manifest, migrated).unwrap();
                 } else {
@@ -210,10 +411,10 @@ async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> R
                 }
             }
         });
-        let mut installed = 3;
+        let mut installed = 0;
         for (index, old) in state.destinations.iter().enumerate() {
             let id = package::legacy_id(&old.kind);
-            if BUNDLED_IDS.contains(&id) {
+            if INCLUDED_IDS.contains(&id) {
                 continue;
             }
             let name = format!("{id}.zip");
@@ -235,7 +436,7 @@ async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> R
         drop(store);
         let reopened = Arc::new(Store::open(dir.path())?);
         reopened.read(|s| {
-            assert_eq!(s.plugins.len(), 6);
+            assert_eq!(s.plugins.len(), 3);
             assert_eq!(s.destinations, destinations);
             assert_eq!(s.documents[0].exports, doc.exports);
         });
@@ -1003,14 +1204,9 @@ async fn a_running_job_uses_the_current_destination_and_stops_when_it_is_removed
                 let request = requests.fetch_add(1, Ordering::SeqCst);
                 store.update(|s| match request {
                     0 => s.destinations[0].name = "Renamed".into(),
-                    1 => {
-                        let plugin = s
-                            .plugins
-                            .iter_mut()
-                            .find(|p| p.definition["id"] == "billcraft-webhook")
-                            .unwrap();
-                        plugin.definition["version"] = json!("1.0.1");
-                    }
+                    1 => change_included(s, "billcraft-webhook", |definition| {
+                        definition["version"] = json!("2.0.0");
+                    }),
                     _ => s.destinations.clear(),
                 });
                 async { "received" }
@@ -1067,14 +1263,19 @@ fn plugin_modules_are_stored_once_outside_the_saved_state() -> Result<()> {
         Ok((modules, db.query_row(inline, [], |row| row.get(0))?))
     };
     let store = Store::open(dir.path())?;
+    store.update(|s| {
+        for id in ["billcraft-paperless", "billcraft-sevdesk"] {
+            package::install_test_fixture(s, id);
+        }
+    });
     let before = store.read(|s| s.plugins[0].wasm_module.clone());
     assert!(!before.is_empty());
-    assert_eq!(stored(dir.path())?, (3, false));
+    assert_eq!(stored(dir.path())?, (2, false));
     drop(store);
     let store = Store::open(dir.path())?;
     assert_eq!(store.read(|s| s.plugins[0].wasm_module.clone()), before);
-    plugin_store::delete(&store, "billcraft-webhook")?;
-    assert_eq!(stored(dir.path())?, (2, false));
+    plugin_store::delete(&store, "billcraft-sevdesk")?;
+    assert_eq!(stored(dir.path())?, (1, false));
 
     // A backup carries its own copy of the modules.
     let backup = serde_json::to_vec(&store.read(|s| s.clone()))?;
@@ -1086,6 +1287,6 @@ fn plugin_modules_are_stored_once_outside_the_saved_state() -> Result<()> {
         restored_store.read(|s| s.plugins[0].wasm_module.clone()),
         before
     );
-    assert_eq!(stored(restored.path())?, (2, false));
+    assert_eq!(stored(restored.path())?, (1, false));
     Ok(())
 }

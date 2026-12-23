@@ -49,8 +49,9 @@ impl Store {
         }
         let (db, mut state) = database::open(dir)?;
         let migrated = crate::export::package::migrate_legacy_destinations(&mut state);
-        let provisioned = crate::export::package::provision_bundled(&mut state)?;
-        if migrated || provisioned {
+        let cleaned = crate::export::package::remove_saved_copies(&mut state);
+        state.included_exporters = crate::export::package::included()?;
+        if migrated || cleaned {
             database::save_state(&db, &mut state)?;
         }
         Ok(Self {

@@ -2658,7 +2658,8 @@ const catalogIsCollector = (p) => (p.kind ?? (p.file.startsWith("plugins-v2/") ?
 const isExporter = (p) => (p.kind ?? p.definition?.kind) === "exporter";
 const inPluginView = (p, view, collector) => view === "exporter" ? isExporter(p) : !isExporter(p) && collector(p) !== view;
 const pluginKindLabel = (kind) => kind === "supplier-data-provider" ? "Supplier data provider" : kind;
-const pluginCheckable = (p) => !!(p.source_file || (p.source_url && p.source_url !== "demo"));
+// BillCraft never runs an exporter that conflicts with an included one, so updating it is pointless.
+const pluginCheckable = (p) => !(p.conflict && isExporter(p)) && !!(p.source_file || (p.source_url && p.source_url !== "demo"));
 let pluginUpdateCheck = null;
 
 function exporterAccess(capability, fields) {
@@ -2766,16 +2767,17 @@ function pluginsSettings(providers = false, focus = "") {
     const rows = plugins.map((p) => {
       const path = pluginPath(p);
       const checkable = pluginCheckable(p);
-      const indexed = S.pluginSources.some((source) => source.id === p.source_category && source.source_type === "index");
-      const update = indexed || p.latest_version ? button("Update", () => {
+      const indexed = checkable && S.pluginSources.some((source) => source.id === p.source_category && source.source_type === "index");
+      const update = checkable && (indexed || p.latest_version) ? button("Update", () => {
         const selected = indexed ? indexedUpdate(p) : null;
         if (!indexed || selected) return previewPlugin(p, "update", selected);
       }) : null;
       if (indexed) indexedButtons.set(p, update);
       return h("div", { class: "rowi plugin-row" }, avatar(p.name, "avatar", p.homepage),
         h("div", { class: "t" }, h("b", {}, p.name), h("div", { class: "d" }, p.file_path),
-          h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · "))),
-        h("div", { class: "row plugin-actions" },
+          h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · ")),
+          p.conflict ? h("div", { class: "plugin-incompatible" }, p.conflict) : null),
+        p.included ? null : h("div", { class: "row plugin-actions" },
           exporter ? null : providers ? (p.definition?.adapter || p.definition?.wasmAbiVersion ? supplierActivation(p) : null) : button("Add integration", () => newPluginIntegration(p), "primary"),
           p.definition?.wasmAbiVersion ? null : button("Edit", () => editPlugin(p.definition, p)),
           checkable ? button("Check for update", async () => {
@@ -3399,7 +3401,7 @@ function vendorsPage() {
 
 // ---------- export ----------
 function exporterDefinitions() {
-  return new Map(S.plugins.filter(isExporter).map((p) => [p.definition.id, p.definition]));
+  return new Map(S.plugins.filter((p) => isExporter(p) && !p.conflict).map((p) => [p.definition.id, p.definition]));
 }
 
 function exportSettings() {

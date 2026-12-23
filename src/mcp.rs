@@ -302,15 +302,20 @@ fn browser(app: &App, args: &Value) -> Result<Arc<Browser>> {
 async fn call(app: &Arc<App>, name: &str, args: &Value) -> Result<Value> {
     match name {
         "plugin_reference" => text(json!({"guide":include_str!("../PLUGINS.md"),"actions":crate::plugin::STEP_ACTIONS,"example":crate::plugin::example_plugin()})),
-        "plugin_list" => text(app.store.read(|s| json!(s.plugins.iter().map(|p| json!({"id":p.id,"name":p.name,"description":p.description,"source":p.file_path,"is_modified":p.is_modified,"kind":crate::plugin_store::package::catalog_kind(&p.definition, false)})).collect::<Vec<_>>()))),
+        "plugin_list" => text(app.store.read(|s| json!(s.included_exporters.iter().chain(&s.plugins).map(|p| json!({"id":p.id,"name":p.name,"description":p.description,"source":p.file_path,"is_modified":p.is_modified,"kind":crate::plugin_store::package::catalog_kind(&p.definition, false)})).collect::<Vec<_>>()))),
         "plugin_get" => {
             let id = string(args, "plugin_id")?;
-            text(app.store.read(|s| s.plugins.iter().find(|p| p.id == id).map(|p| { let mut p = p.clone(); p.wasm_module = Default::default(); json!(p) })).context("Plugin not found")?)
+            text(app.store.read(|s| s.included_exporters.iter().chain(&s.plugins).find(|p| p.id == id).map(|p| { let mut p = p.clone(); p.wasm_module = Default::default(); json!(p) })).context("Plugin not found")?)
         }
         "plugin_validate" => {
             let definition = args.get("definition").context("Expected definition")?;
             let metadata = crate::plugin_store::package::validate(definition, false)?;
-            text(json!({"valid":true,"id":metadata.id,"name":metadata.name,"kind":metadata.kind,"schema_version":metadata.schema_version,"version":metadata.version}))
+            let mut result = json!({"valid":true,"id":metadata.id,"name":metadata.name,"kind":metadata.kind,"schema_version":metadata.schema_version,"version":metadata.version});
+            // An installed plugin with a reserved ID can still be edited, so this is not an error.
+            if crate::export::package::reserved(&definition["id"]) {
+                result["warning"] = json!(format!("{}. A new plugin with this ID cannot be saved.", crate::export::package::reserved_message(&definition["id"])));
+            }
+            text(result)
         }
         "plugin_save" => {
             // Same lock order as start_run: reserve the idle worker through the save

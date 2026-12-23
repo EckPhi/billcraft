@@ -64,6 +64,8 @@ test('export settings offer a catalog link until an exporter is installed', () =
 
   context.S.destinations.push({ id: 'legacy', exporter_id: 'billcraft-webhook', name: 'Saved webhook' });
   context.S.plugins.push({ kind: 'exporter', definition: { id: 'billcraft-folder', name: 'Folder' } });
+  // A package that conflicts with an included exporter does not run, so it adds no destinations.
+  context.S.plugins.push({ kind: 'exporter', conflict: 'Reserved', definition: { id: 'billcraft-webhook', name: 'Copy' } });
   const partial = nodes(context.exportSettings());
   assert.ok(partial.some((node) => node.attrs.href === '#/settings/exporter-plugins/billcraft-webhook'));
   assert.ok(partial.some((node) => node.children.includes('Saved webhook')));

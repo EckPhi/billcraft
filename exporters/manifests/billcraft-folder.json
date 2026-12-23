@@ -1,0 +1,30 @@
+{
+  "id": "billcraft-folder",
+  "name": "Folder",
+  "version": "1.0.1",
+  "kind": "exporter",
+  "schemaVersion": 1,
+  "contractVersion": 1,
+  "wasmAbiVersion": 1,
+  "description": "Save invoices to a folder on this server",
+  "fields": [
+    {
+      "key": "directoryPath",
+      "label": "Folder",
+      "type": "text",
+      "hint": "Inside Docker, use a folder under /data or a mounted volume. Empty: the data folder’s exports/.",
+      "required": false
+    },
+    {
+      "key": "folderPattern",
+      "label": "Export pattern",
+      "type": "folder_pattern",
+      "hint": "",
+      "required": false
+    }
+  ],
+  "hostCapability": {
+    "kind": "folder",
+    "directory": "directoryPath"
+  }
+}

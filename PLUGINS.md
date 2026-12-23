@@ -605,8 +605,9 @@ and sign-in behavior.
 
 ## Exporter packages
 
-BillCraft includes Email, Folder, and Webhook. It installs those three packages locally on
-first startup after installation or upgrade. Install Paperless-ngx, sevdesk, and Lexware Office
+Email, Folder, and Webhook are part of BillCraft. They run from the packages in its binary, with
+the same validation, sandbox, and permission checks as other exporters, and work without a network
+connection. Install Paperless-ngx, sevdesk, and Lexware Office
 individually under **Settings → Exporter Plugins**. The official catalog comes from
 [BillCraft Plugins](https://github.com/EckPhi/billcraft-plugins).
 
@@ -615,11 +616,15 @@ installation keeps destination IDs, settings, credentials, approvals, and histor
 that need an exporter display a link to it in the store. Delivery can resume after installation
 when the package requests the previous scope. Review and save the destination if its scope changes.
 
-A bundled exporter can be updated from the catalog. Startup keeps the version already installed.
-If its package ID is already in use by another source or kind, BillCraft reports the conflict in
-the server log and keeps the existing package. Deleting a bundled exporter from the store
-requires removing its destinations first. Once deleted, it stays removed across restarts and can
-be reinstalled from the catalog.
+The included exporters change only with a BillCraft update. The store lists them as "Included with
+BillCraft". They cannot be installed, updated, or deleted, and update checks skip them. After a
+BillCraft update, a destination needs a review only if its exporter requests different access.
+
+The IDs `billcraft-email`, `billcraft-folder`, and `billcraft-webhook` are reserved. BillCraft
+rejects any other package with one of these IDs. If one is already installed, BillCraft keeps it,
+reports the conflict in the server log and the settings, and uses the included exporter for
+destinations. On startup, BillCraft removes copies of the included exporters that development
+builds installed from the official catalog.
 
 An exporter package is a ZIP containing `manifest.json` and the raw `plugin.wasm`.
 Its manifest has `kind: "exporter"`, `schemaVersion: 1`, `contractVersion: 1`,
@@ -685,7 +690,7 @@ before delivery resumes. Missing or incompatible packages and denied grants appe
 failures. Installing or updating a package does not modify destination settings or history.
 
 The [BillCraft Plugins repository](https://github.com/EckPhi/billcraft-plugins) owns the guest
-sources and manifest templates. BillCraft refreshes its official store from the signed
+sources and manifest templates of the other exporters. BillCraft refreshes its official store from the signed
 `catalog.json` over HTTPS. Browsing the store and checking for updates transfer no packages.
 BillCraft uses the highest release compatible with its version and the package contract and
 ABI. If refresh fails, the store can browse the most recent verified index and the installed
@@ -730,8 +735,24 @@ verified package shown in the preview. BillCraft's release distributions include
 For a source build, install Cosign 3.1.6 or newer on the server's PATH for official catalog
 verification. Manual imports and custom Git, HTTP, and local sources use their existing paths.
 
-To refresh the bundled release snapshots, use the signed official index to select the
-`billcraft-email.zip`, `billcraft-folder.zip`, and `billcraft-webhook.zip` release assets.
-Verify the publisher and asset digests before copying them into `src/export/bundled/`.
-Keep the published IDs and versions intact and run the offline bootstrap and legacy-upgrade
-tests before releasing BillCraft.
+#### Included exporter packages
+
+The source of Email, Folder, and Webhook is in `exporters/`, with one manifest per exporter in
+`exporters/manifests/`. The BillCraft binary contains the packages in `src/export/bundled/`. CI
+rebuilds them and fails if they do not match the source, or if a pull request changes a package
+without raising its manifest version.
+
+After a change, raise the `version` in the manifest and rebuild the packages. The result depends
+on the compiler and its host, so this needs x86-64 Linux with the Rust version from
+`exporters/rust-toolchain.toml`:
+
+```bash
+python3 scripts/build_exporters.py
+```
+
+On other systems, run it in a container:
+
+```bash
+docker run --rm --platform linux/amd64 -v "$PWD:/repo" rust:1.93.0-bookworm sh -c \
+  'apt-get update && apt-get install -y python3 && python3 /repo/scripts/build_exporters.py'
+```
