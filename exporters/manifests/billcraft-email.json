@@ -1,0 +1,38 @@
+{
+  "id": "billcraft-email",
+  "name": "Email",
+  "version": "1.0.1",
+  "kind": "exporter",
+  "schemaVersion": 1,
+  "contractVersion": 1,
+  "wasmAbiVersion": 1,
+  "description": "Forward invoices to an email address",
+  "fields": [
+    {
+      "key": "recipientEmail",
+      "label": "Send to",
+      "type": "email",
+      "hint": "For example, the upload address of your accountant or bookkeeping tool.",
+      "required": true
+    },
+    {
+      "key": "subject",
+      "label": "Subject",
+      "type": "text",
+      "hint": "Variables include {{vendor}}, {{invoiceId}}, {{year}}, {{month}}, {{day}}, {{amount}}, {{currency}}, {{documentCount}}.",
+      "required": false
+    },
+    {
+      "key": "sendAllDocumentsInSingleEmail",
+      "label": "Send all documents in one email",
+      "type": "bool",
+      "hint": "Documents are attached as one ZIP file.",
+      "required": false
+    }
+  ],
+  "hostCapability": {
+    "kind": "mail",
+    "recipient": "recipientEmail"
+  },
+  "batchField": "sendAllDocumentsInSingleEmail"
+}

@@ -209,11 +209,7 @@ pub async fn dispatch(
             );
         }
         let id = package::legacy_id(&dest.kind);
-        let current = state
-            .plugins
-            .iter()
-            .find(|p| p.definition["kind"] == package::KIND && p.definition["id"] == id)
-            .context("Exporter is missing. Install it from the plugin store")?;
+        let current = package::find(state, id)?;
         ensure!(
             current.definition["version"] == manifest.version
                 && current.definition["wasm"]["sha256"] == manifest.wasm.sha256,

@@ -643,8 +643,9 @@ pub struct State {
     pub plugins: Vec<PluginEntry>,
     #[serde(default)]
     pub destinations: Vec<Destination>,
-    #[serde(default)]
-    pub bundled_exporters_provisioned: bool,
+    /// The exporters in this binary. They are read on every start and never saved.
+    #[serde(skip)]
+    pub included_exporters: Vec<PluginEntry>,
     #[serde(default)]
     pub tag_groups: Vec<TagGroup>,
     #[serde(default)]

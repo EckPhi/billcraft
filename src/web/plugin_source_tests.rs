@@ -297,13 +297,13 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     let fixture = Arc::new(TestSource::default());
     let index_bundle = format!("{URL}.sigstore.json");
     let source = crate::export::package::SOURCE;
-    let folder_id = "billcraft-folder";
+    let lexware_id = "billcraft-lexware";
     let paperless_id = "billcraft-paperless";
-    let folder = wasm_archive::Package::from_archive(crate::export::package::fixture(folder_id))?;
+    let lexware = wasm_archive::Package::from_archive(crate::export::package::fixture(lexware_id))?;
     let paperless = crate::export::package::fixture(paperless_id);
-    let mut definition = folder.definition.clone();
+    let mut definition = lexware.definition.clone();
     definition["version"] = json!("1.1.0");
-    let updated = test_archive(&definition, &folder.module);
+    let updated = test_archive(&definition, &lexware.module);
     // Keep this HTTP fixture compatible with both stable and 2.8 release-candidate builds.
     let make_release = |id: &str, version: &str, abi: u32, bytes: &[u8]| {
         json!({
@@ -313,23 +313,23 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
             "sha256": crate::store::hex(&Sha256::digest(bytes)),
         })
     };
-    let folder_release = make_release(folder_id, "1.1.0", 1, &updated);
+    let lexware_release = make_release(lexware_id, "1.1.0", 1, &updated);
     let paperless_release = make_release(paperless_id, "1.0.0", 1, paperless);
     // Installable in every respect except its kind.
     let scanner_release = make_release("scanner", "1.0.0", 1, b"scanner");
     let index = json!({
         "schemaVersion": 1, "generation": 1,
         "plugins": [
-            {"id": folder_id, "name": "Folder", "kind": "exporter",
-             "releases": [make_release(folder_id, "2.0.0", 2, &[]), folder_release]},
+            {"id": lexware_id, "name": "Lexware Office", "kind": "exporter",
+             "releases": [make_release(lexware_id, "2.0.0", 2, &[]), lexware_release]},
             {"id": paperless_id, "name": "Paperless-ngx", "kind": "exporter",
              "releases": [paperless_release]},
             {"id": "scanner", "name": "Scanner", "kind": "ocr-provider",
              "releases": [scanner_release, {"version": "2.0.0", "minBillCraftVersion": "999.0.0"}]},
         ]
     });
-    let folder_url = folder_release["downloadUrl"].as_str().unwrap();
-    let folder_bundle = format!("{folder_url}.sigstore.json");
+    let lexware_url = lexware_release["downloadUrl"].as_str().unwrap();
+    let lexware_bundle = format!("{lexware_url}.sigstore.json");
     let paperless_url = paperless_release["downloadUrl"].as_str().unwrap();
     let paperless_bundle = format!("{paperless_url}.sigstore.json");
     {
@@ -353,6 +353,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         "fields": {"url": "https://paperless.example.com", "apiToken": "keep-secret"},
     }))?;
     store.try_update(|state| {
+        crate::export::package::install_test_fixture(state, lexware_id);
         state.destinations.push(destination);
         crate::export::package::migrate_legacy_destinations(state);
         assert!(crate::export::package::resolve(state, &state.destinations[0]).is_err());
@@ -362,11 +363,11 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     let catalog = format!("/api/plugins/catalog?source={source}&refresh=true");
     let (status, available) = call(&router, Method::GET, &catalog, Value::Null).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(available["updates"][folder_id]["version"], "1.1.0");
+    assert_eq!(available["updates"][lexware_id]["version"], "1.1.0");
     let (_, checked) = call(
         &router,
         Method::POST,
-        "/api/plugins/billcraft-folder/check",
+        "/api/plugins/billcraft-lexware/check",
         Value::Null,
     )
     .await?;
@@ -400,10 +401,10 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         [URL, &index_bundle, paperless_url, &paperless_bundle]
     );
 
-    let preview_base = "/api/plugins/billcraft-folder/preview?operation=update";
+    let preview_base = "/api/plugins/billcraft-lexware/preview?operation=update";
     let stale = format!(
         "{preview_base}&version=1.0.0&sha256={}",
-        folder_release["sha256"].as_str().unwrap()
+        lexware_release["sha256"].as_str().unwrap()
     );
     assert_eq!(
         call(&router, Method::GET, &stale, Value::Null).await?.0,
@@ -416,7 +417,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     );
     let preview_path = format!(
         "{preview_base}&version=1.1.0&sha256={}",
-        folder_release["sha256"].as_str().unwrap()
+        lexware_release["sha256"].as_str().unwrap()
     );
     assert_eq!(
         call(&router, Method::GET, &preview_path, Value::Null)
@@ -426,8 +427,8 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     );
     {
         let mut files = fixture.files.lock().unwrap();
-        files.insert(folder_url.into(), updated.clone());
-        files.insert(folder_bundle.clone(), b"invalid signature".to_vec());
+        files.insert(lexware_url.into(), updated.clone());
+        files.insert(lexware_bundle.clone(), b"invalid signature".to_vec());
     }
     assert_eq!(
         call(&router, Method::GET, &preview_path, Value::Null)
@@ -435,11 +436,11 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
             .0,
         StatusCode::BAD_REQUEST
     );
-    let wrong = test_archive(&folder.definition, &folder.module);
+    let wrong = test_archive(&lexware.definition, &lexware.module);
     {
         let mut files = fixture.files.lock().unwrap();
-        files.insert(folder_url.into(), wrong.clone());
-        files.insert(folder_bundle.clone(), b"verified fixture".to_vec());
+        files.insert(lexware_url.into(), wrong.clone());
+        files.insert(lexware_bundle.clone(), b"verified fixture".to_vec());
     }
     assert_eq!(
         call(&router, Method::GET, &preview_path, Value::Null)
@@ -474,9 +475,9 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         StatusCode::BAD_REQUEST
     );
     store.read(|state| {
-        let current = state.plugins.iter().find(|p| p.id == folder_id).unwrap();
-        assert_eq!(current.definition, folder.definition);
-        assert_eq!(*current.wasm_module, folder.module);
+        let current = state.plugins.iter().find(|p| p.id == lexware_id).unwrap();
+        assert_eq!(current.definition, lexware.definition);
+        assert_eq!(*current.wasm_module, lexware.module);
     });
 
     let mut recovered = index.clone();
@@ -485,7 +486,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     {
         let mut files = fixture.files.lock().unwrap();
         files.insert(URL.into(), serde_json::to_vec(&recovered)?);
-        files.insert(folder_url.into(), updated);
+        files.insert(lexware_url.into(), updated);
     }
     assert_eq!(
         call(&router, Method::GET, &catalog, Value::Null).await?.0,
@@ -493,12 +494,12 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     );
     let (_, blocked) = call(&router, Method::GET, &catalog, Value::Null).await?;
     let expected = json!({"version": "2.0.0", "minimum": "999.0.0"});
-    assert_eq!(blocked["updates"][folder_id]["version"], "1.1.0");
-    assert_eq!(blocked["blocked_updates"], json!({folder_id: expected}));
+    assert_eq!(blocked["updates"][lexware_id]["version"], "1.1.0");
+    assert_eq!(blocked["blocked_updates"], json!({lexware_id: expected}));
     let (_, checked) = call(
         &router,
         Method::POST,
-        "/api/plugins/billcraft-folder/check",
+        "/api/plugins/billcraft-lexware/check",
         Value::Null,
     )
     .await?;
@@ -515,7 +516,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         call(
             &router,
             Method::POST,
-            "/api/plugins/billcraft-folder/update",
+            "/api/plugins/billcraft-lexware/update",
             failed_confirm
         )
         .await?
@@ -528,9 +529,9 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         .unwrap()
         .execute_batch("DROP TRIGGER reject_plugin_update")?;
     store.read(|state| {
-        let plugin = state.plugins.iter().find(|p| p.id == folder_id).unwrap();
-        assert_eq!(plugin.definition, folder.definition);
-        assert_eq!(*plugin.wasm_module, folder.module);
+        let plugin = state.plugins.iter().find(|p| p.id == lexware_id).unwrap();
+        assert_eq!(plugin.definition, lexware.definition);
+        assert_eq!(*plugin.wasm_module, lexware.module);
     });
     let (status, preview) = call(&router, Method::GET, &preview_path, Value::Null).await?;
     assert_eq!(status, StatusCode::OK);
@@ -541,12 +542,12 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     let (status, applied) = call(
         &router,
         Method::POST,
-        "/api/plugins/billcraft-folder/update",
+        "/api/plugins/billcraft-lexware/update",
         confirm,
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(applied["id"], folder_id);
+    assert_eq!(applied["id"], lexware_id);
     assert_eq!(applied["version"], "1.1.0");
     assert_eq!(requests, fixture.requests.lock().unwrap().len());
 
@@ -561,7 +562,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     let (status, checked) = call(
         &router,
         Method::POST,
-        "/api/plugins/billcraft-folder/check",
+        "/api/plugins/billcraft-lexware/check",
         Value::Null,
     )
     .await?;
@@ -574,7 +575,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         assert!(state
             .plugins
             .iter()
-            .any(|p| p.id == folder_id && p.version == "1.1.0"));
+            .any(|p| p.id == lexware_id && p.version == "1.1.0"));
     });
     fixture
         .files

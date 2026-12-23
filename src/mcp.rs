@@ -302,10 +302,10 @@ fn browser(app: &App, args: &Value) -> Result<Arc<Browser>> {
 async fn call(app: &Arc<App>, name: &str, args: &Value) -> Result<Value> {
     match name {
         "plugin_reference" => text(json!({"guide":include_str!("../PLUGINS.md"),"actions":crate::plugin::STEP_ACTIONS,"example":crate::plugin::example_plugin()})),
-        "plugin_list" => text(app.store.read(|s| json!(s.plugins.iter().map(|p| json!({"id":p.id,"name":p.name,"description":p.description,"source":p.file_path,"is_modified":p.is_modified,"kind":crate::plugin_store::package::catalog_kind(&p.definition, false)})).collect::<Vec<_>>()))),
+        "plugin_list" => text(app.store.read(|s| json!(s.included_exporters.iter().chain(&s.plugins).map(|p| json!({"id":p.id,"name":p.name,"description":p.description,"source":p.file_path,"is_modified":p.is_modified,"kind":crate::plugin_store::package::catalog_kind(&p.definition, false)})).collect::<Vec<_>>()))),
         "plugin_get" => {
             let id = string(args, "plugin_id")?;
-            text(app.store.read(|s| s.plugins.iter().find(|p| p.id == id).map(|p| { let mut p = p.clone(); p.wasm_module = Default::default(); json!(p) })).context("Plugin not found")?)
+            text(app.store.read(|s| s.included_exporters.iter().chain(&s.plugins).find(|p| p.id == id).map(|p| { let mut p = p.clone(); p.wasm_module = Default::default(); json!(p) })).context("Plugin not found")?)
         }
         "plugin_validate" => {
             let definition = args.get("definition").context("Expected definition")?;

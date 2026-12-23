@@ -157,6 +157,33 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  exporters:
+    name: Included exporter packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install the pinned Rust version
+        working-directory: exporters
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Test the package build
+        run: python3 -m unittest discover -s tests/exporter_packages -p 'test_*.py'
+
+      - name: Check formatting
+        run: rustfmt --check --edition 2021 exporters/src/lib.rs
+
+      - name: Check that the bundled packages match their source
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          args=(--check)
+          if [ -n "$BASE_REF" ]; then
+            git fetch --depth=1 origin "$BASE_REF"
+            args+=(--base FETCH_HEAD)
+          fi
+          python3 scripts/build_exporters.py "${args[@]}"
+
   lint:
     name: Lint and format check
     runs-on: ubuntu-24.04
@@ -241,7 +268,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, docker, lint, coverage]
+    needs: [build, docker, exporters, lint, coverage]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

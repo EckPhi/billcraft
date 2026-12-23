@@ -2774,8 +2774,9 @@ function pluginsSettings(providers = false, focus = "") {
       if (indexed) indexedButtons.set(p, update);
       return h("div", { class: "rowi plugin-row" }, avatar(p.name, "avatar", p.homepage),
         h("div", { class: "t" }, h("b", {}, p.name), h("div", { class: "d" }, p.file_path),
-          h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · "))),
-        h("div", { class: "row plugin-actions" },
+          h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · ")),
+          p.conflict ? h("div", { class: "plugin-incompatible" }, p.conflict) : null),
+        p.included ? null : h("div", { class: "row plugin-actions" },
           exporter ? null : providers ? (p.definition?.adapter || p.definition?.wasmAbiVersion ? supplierActivation(p) : null) : button("Add integration", () => newPluginIntegration(p), "primary"),
           p.definition?.wasmAbiVersion ? null : button("Edit", () => editPlugin(p.definition, p)),
           checkable ? button("Check for update", async () => {
@@ -3399,7 +3400,7 @@ function vendorsPage() {
 
 // ---------- export ----------
 function exporterDefinitions() {
-  return new Map(S.plugins.filter(isExporter).map((p) => [p.definition.id, p.definition]));
+  return new Map(S.plugins.filter((p) => isExporter(p) && !p.conflict).map((p) => [p.definition.id, p.definition]));
 }
 
 function exportSettings() {

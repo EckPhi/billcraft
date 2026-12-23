@@ -23,7 +23,7 @@ const BUNDLED: &[(&str, &[u8])] = &[
 ];
 
 // The scopes of the former built-in destinations, used only to carry forward
-// existing grants. The catalog supplies every runnable exporter.
+// existing grants.
 static LEGACY: std::sync::LazyLock<BTreeMap<String, LegacyScope>> =
     std::sync::LazyLock::new(|| {
         serde_json::from_str(include_str!("legacy_scopes.json"))
@@ -404,13 +404,25 @@ pub fn public_type(id: &str) -> &str {
         .map_or(id, |(kind, _)| kind)
 }
 
+/// Every exporter that can run: the included ones, then installed ones with other IDs.
+pub fn exporters(state: &State) -> impl Iterator<Item = &PluginEntry> {
+    state.included_exporters.iter().chain(
+        state
+            .plugins
+            .iter()
+            .filter(|p| p.definition["kind"] == KIND && !reserved(&p.definition["id"])),
+    )
+}
+
+pub fn find<'a>(state: &'a State, id: &str) -> Result<&'a PluginEntry> {
+    exporters(state)
+        .find(|p| p.definition["id"] == id)
+        .context("Exporter is missing. Install it from the plugin store")
+}
+
 pub fn resolve(state: &State, dest: &Destination) -> Result<(PluginEntry, Manifest)> {
     let id = legacy_id(&dest.kind);
-    let entry = state
-        .plugins
-        .iter()
-        .find(|p| p.definition["kind"] == KIND && p.definition["id"] == id)
-        .context("Exporter is missing. Install it from the plugin store")?;
+    let entry = find(state, id)?;
     let manifest = Manifest::parse(&entry.definition)?;
     Ok((entry.clone(), manifest))
 }
@@ -442,31 +454,69 @@ pub fn migrate_legacy_destinations(state: &mut State) -> bool {
     changed
 }
 
-/// Provision the release snapshot once. A later uninstall remains an uninstall, and
-/// an explicit catalog installation always takes precedence over the release snapshot.
-pub fn provision_bundled(state: &mut State) -> Result<bool> {
-    if state.bundled_exporters_provisioned {
-        return Ok(false);
-    }
-    for (id, archive) in BUNDLED {
-        if let Some(installed) = state.plugins.iter().find(|p| p.definition["id"] == *id) {
-            if installed.definition["kind"] != KIND
-                || installed.source_category != SOURCE
-                || installed.source_file != format!("plugins-v2/{id}.zip")
-            {
-                eprintln!("Bundled exporter {id} conflicts with installed plugin {}; kept the installed package", installed.id);
-            }
-            continue;
+/// The exporters in this binary, ready to run without a network request. Their modules are
+/// compiled and checked when they first run, like those of installed exporters.
+pub fn included() -> Result<Vec<PluginEntry>> {
+    BUNDLED
+        .iter()
+        .map(|(id, archive)| {
+            let package = crate::plugin_store::wasm_archive::Package::from_archive(archive)
+                .with_context(|| format!("Invalid included exporter {id}"))?;
+            ensure!(
+                package.definition["id"] == *id,
+                "Included exporter ID mismatch"
+            );
+            crate::plugin_store::included_entry(package)
+        })
+        .collect()
+}
+
+/// Whether a plugin ID belongs to an included exporter. No other package may use it.
+pub fn reserved(id: &Value) -> bool {
+    BUNDLED.iter().any(|(name, _)| id == name)
+}
+
+pub fn reserved_message(id: &Value) -> String {
+    format!(
+        "The plugin ID {} is reserved for an exporter included with BillCraft",
+        id.as_str().unwrap_or_default()
+    )
+}
+
+/// Why an installed plugin conflicts with an included exporter, if it does.
+pub fn conflict(entry: &PluginEntry) -> Option<String> {
+    let id = &entry.definition["id"];
+    reserved(id).then(|| {
+        let mut message = reserved_message(id);
+        if entry.definition["kind"] == KIND {
+            message.push_str(". BillCraft uses the included exporter instead of this package");
         }
-        let package = crate::plugin_store::wasm_archive::Package::from_archive(archive)?;
-        ensure!(
-            package.definition["id"] == *id,
-            "Bundled exporter ID mismatch"
-        );
-        crate::plugin_store::install_exporter_snapshot(state, package, id)?;
+        message
+    })
+}
+
+/// Development builds installed the included exporters as plugins and could update them from
+/// the official catalog. Drop those copies. Any other plugin with a reserved ID stays installed.
+pub fn remove_saved_copies(state: &mut State) -> bool {
+    let before = state.plugins.len();
+    state.plugins.retain(|p| {
+        let id = &p.definition["id"];
+        !(reserved(id)
+            && p.definition["kind"] == KIND
+            && p.source_category == SOURCE
+            && id
+                .as_str()
+                .is_some_and(|id| p.source_file == format!("plugins-v2/{id}.zip")))
+    });
+    for plugin in &state.plugins {
+        if let Some(message) = conflict(plugin) {
+            eprintln!(
+                "Plugin conflict in {} ({}): {message}",
+                plugin.name, plugin.id
+            );
+        }
     }
-    state.bundled_exporters_provisioned = true;
-    Ok(true)
+    state.plugins.len() != before
 }
 
 #[cfg(test)]
@@ -490,11 +540,7 @@ pub fn fixture(id: &str) -> &'static [u8] {
 
 #[cfg(test)]
 pub fn install_test_fixture(state: &mut State, id: &str) {
-    if !state
-        .plugins
-        .iter()
-        .any(|entry| entry.definition["kind"] == KIND && entry.definition["id"] == id)
-    {
+    if find(state, id).is_err() {
         let package =
             crate::plugin_store::wasm_archive::Package::from_archive(fixture(id)).unwrap();
         crate::plugin_store::install_exporter_snapshot(state, package, id).unwrap();

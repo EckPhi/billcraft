@@ -652,6 +652,7 @@ async fn catalog_compatibility(
     };
     let result = async {
         let package = definition?;
+        ensure_not_reserved(&package.definition)?;
         if !file.ends_with(".zip") {
             package::validate(&package.definition, is_v2_file(file))?;
         }
@@ -775,7 +776,17 @@ pub(super) async fn response_bytes(mut response: reqwest::Response) -> Result<Ve
     Ok(bytes)
 }
 
+fn ensure_not_reserved(definition: &Value) -> Result<()> {
+    let id = &definition["id"];
+    anyhow::ensure!(
+        !crate::export::package::reserved(id),
+        crate::export::package::reserved_message(id)
+    );
+    Ok(())
+}
+
 fn check_package_duplicate(plugins: &[PluginEntry], definition: &Value) -> Result<()> {
+    ensure_not_reserved(definition)?;
     if definition["kind"] == package::EXPORTER
         && plugins.iter().any(|entry| {
             entry.definition["kind"] == package::EXPORTER
@@ -805,6 +816,31 @@ fn insert(plugins: &mut Vec<PluginEntry>, mut plugin: PluginEntry) -> PluginEntr
     plugin
 }
 
+/// Prefix of the row IDs of included exporters, which are listed next to installed plugins.
+const INCLUDED: &str = "included:";
+
+pub(crate) fn included_entry(package: SourcePackage) -> Result<PluginEntry> {
+    let id = package.definition["id"].as_str().unwrap_or_default();
+    let mut plugin = entry(
+        Some(format!("{INCLUDED}{id}")),
+        package.definition,
+        "included",
+        "",
+        "Included with BillCraft".into(),
+        String::new(),
+    )?;
+    plugin.wasm_module = package.module.into();
+    Ok(plugin)
+}
+
+fn ensure_installed(id: &str) -> Result<()> {
+    if id.starts_with(INCLUDED) {
+        bail!("This exporter is included with BillCraft and changes only with a BillCraft update");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub(crate) fn install_exporter_snapshot(
     state: &mut crate::model::State,
     package: SourcePackage,
@@ -956,6 +992,7 @@ pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<Plugin
             *previous = updated.clone();
             Ok(updated)
         } else {
+            ensure_not_reserved(&def)?;
             if state.plugins.iter().any(|p| {
                 p.source_category == "local"
                     && p.source_url.is_empty()
@@ -976,6 +1013,7 @@ pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<Plugin
 }
 
 fn find_mut<'a>(plugins: &'a mut [PluginEntry], id: &str) -> Result<&'a mut PluginEntry> {
+    ensure_installed(id)?;
     plugins
         .iter_mut()
         .find(|p| p.id == id)
@@ -1021,10 +1059,13 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
         crate::supplier::service::ensure_replaceable(store, current)?;
         if current.definition["kind"] == package::EXPORTER {
             let package_id = current.definition["id"].as_str().unwrap_or_default();
-            if state
-                .destinations
-                .iter()
-                .any(|d| crate::export::package::legacy_id(&d.kind) == package_id)
+            // Destinations never use an installed package with a reserved ID.
+            let in_use = !crate::export::package::reserved(&current.definition["id"]);
+            if in_use
+                && state
+                    .destinations
+                    .iter()
+                    .any(|d| crate::export::package::legacy_id(&d.kind) == package_id)
             {
                 bail!("Remove the destinations that use this exporter first");
             }
@@ -1159,6 +1200,7 @@ async fn upstream(installed: &PluginEntry, source: Option<&PluginSource>) -> Res
 }
 
 fn update_context(store: &Store, id: &str) -> Result<(PluginEntry, Option<PluginSource>)> {
+    ensure_installed(id)?;
     let (installed, settings) = store.read(|state| {
         (
             state.plugins.iter().find(|p| p.id == id).cloned(),

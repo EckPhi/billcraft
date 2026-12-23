@@ -365,9 +365,6 @@ fn generated_official_index_matches_the_published_exporter_archives() -> anyhow:
     assert_eq!(index.plugins.len(), 14);
     let host = semver::Version::new(2, 8, 0);
     for id in [
-        "billcraft-email",
-        "billcraft-folder",
-        "billcraft-webhook",
         "billcraft-paperless",
         "billcraft-sevdesk",
         "billcraft-lexware",
@@ -377,5 +374,18 @@ fn generated_official_index_matches_the_published_exporter_archives() -> anyhow:
         let package = plugin.read_package(release, crate::export::package::fixture(id))?;
         assert_eq!(package.definition["id"], id);
     }
+
+    // The store looks the same whether or not the index still lists the included exporters.
+    let mut without: Value = serde_json::from_slice(include_bytes!(
+        "../../tests/fixtures/plugins/official-catalog-v1.json"
+    ))?;
+    without["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|plugin| !crate::export::package::reserved(&plugin["id"]));
+    let without = Index::parse(&serde_json::to_vec(&without)?)?;
+    let files = |index: &Index| -> Vec<_> { index.rows().into_iter().map(|p| p.file).collect() };
+    assert_eq!(files(&without).len(), 11);
+    assert_eq!(files(&index), files(&without));
     Ok(())
 }
