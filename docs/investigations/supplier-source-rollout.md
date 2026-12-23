@@ -17,8 +17,16 @@ Issue [#35](https://github.com/EckPhi/billcraft/issues/35) starts with GISA v1. 
 
 ## Local GISA pilot
 
-The server-local package declares one approved HTTPS endpoint and formats XML in its Wasm module. Its source, module and package are kept locally. A synthetic module run exercised discovery, an exact query with XML escaping and a positive response with a trade record and explicit Firmenbuch reference. Additional synthetic parser tests distinguished inactive and no-hit responses and rejected malformed data. The live sample is **0**. There are no measured live field-coverage, ambiguity or latency results. GISA v1 has an estimated provider fee of €0 per lookup.
+The server-local package declares one approved HTTPS endpoint and formats XML in its Wasm module. Its source, module and package are kept locally.
 
-For the next run, select an opted-in organization and up to 12 explicitly approved examples. Include known active trades, suitable sole traders and company-held trades where available. Confirm the effective request budget across instances sharing an egress IP and keep evidence transient. Record attempted count, candidate count and ambiguity, no-hit and inactive counts, service failures, field coverage, end-to-end latency and estimated total cost. Report aggregate measurements. Keep invoice and vendor evidence intact. Treat no-hit and inactive results as inconclusive for supplier identity and preserve document-only review during denial or outage. Invoice authenticity and bank-account ownership require independent evidence.
+On 23 December 2026, a temporary BillCraft organization ran five approved exact GISA v1 queries. Four returned a single trade with a GISA number, holder name, trade location and explicit Firmenbuch reference. All four references agreed with the public search. The fifth query returned inactive or dormant status while the public search showed the trade as active. Treat this as inconclusive. The sample had no ambiguous results or transport failures. End-to-end latency was 153–338 ms, with a median of 228 ms. Provider fees were €0. The sample used registered holder names from GISA and consisted of corporate holders.
+
+BillCraft denied requests before activation and after deactivation. Document access continued and the invoice and vendor state matched their pre-trial state. Keep GISA supplementary for trade evidence and explicit links to the Firmenbuch.
+
+## Business register pilot
+
+Prioritize legal name, registered business address and UID. Use the four confirmed Firmenbuch references to measure company-name and street-address coverage through the free JustizOnline HVD interface. Its published short-extract schema models the company name, street address and registered seat separately. The schema defines EUID and other identifiers but specifies no VAT UID field. Evaluate invoice UID as separate VAT evidence and use a licensed enrichment source if UID discovery is required. The HVD request and field-coverage logic passed a synthetic test. Live testing requires an approved JustizOnline HVD API key.
+
+[JustizOnline HVD access and specification](https://justizonline.gv.at/jop/web/iwg) · [Official dataset and schema](https://www.data.gv.at/datasets/e91bd464-be86-453c-b693-2ab818e11df2?locale=de)
 
 Before evaluating a paid route, confirm access, explicit organizational spend approval and a working charge reconciliation and idempotency protocol. Use an explicitly selected provider and keep review available from the document when the provider is unavailable.
