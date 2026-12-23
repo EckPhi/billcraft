@@ -116,9 +116,15 @@ fn manifests_ignore_unknown_metadata_but_not_unknown_access() -> Result<()> {
             reject_unknown_field(&current, &module, pointer);
         }
 
-        let mut misspelled = definition.clone();
-        misspelled["minBillcraftVersion"] = json!("2.7.1");
-        assert!(error(&misspelled, &module).contains("Use minBillCraftVersion"));
+        for key in [
+            "minBillcraftVersion",
+            "min_billcraft_version",
+            "min-billcraft-version",
+        ] {
+            let mut misspelled = definition.clone();
+            misspelled[key] = json!("2.7.1");
+            assert!(error(&misspelled, &module).contains("Use minBillCraftVersion"));
+        }
         let mut malformed = definition;
         malformed["minBillCraftVersion"] = json!("soon");
         assert!(error(&malformed, &module).contains("must be a stable version"));

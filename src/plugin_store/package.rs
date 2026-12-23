@@ -86,10 +86,12 @@ fn minimum_version(def: &Value) -> Result<Option<semver::Version>> {
         return Ok(None);
     };
     // Unknown metadata is ignored, so a misspelled minimum would silently skip the check.
-    if let Some(key) = fields
-        .keys()
-        .find(|key| *key != MIN_VERSION && key.eq_ignore_ascii_case(MIN_VERSION))
-    {
+    if let Some(key) = fields.keys().find(|key| {
+        *key != MIN_VERSION
+            && key
+                .replace(['_', '-'], "")
+                .eq_ignore_ascii_case(MIN_VERSION)
+    }) {
         bail!("Use {MIN_VERSION} instead of {key}");
     }
     fields
