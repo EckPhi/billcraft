@@ -210,7 +210,7 @@ async fn supplier_cancelled_cold_lookup_does_not_reserve_spend() -> anyhow::Resu
             .iter_mut()
             .find(|entry| entry.id == f.company)
             .unwrap();
-        entry.definition = definition;
+        entry.definition = definition.clone();
     });
     assert_eq!(f.activate(&f.company, Some(2)).await, StatusCode::OK);
     let lookup = request(
@@ -231,6 +231,10 @@ async fn supplier_cancelled_cold_lookup_does_not_reserve_spend() -> anyhow::Resu
     )?;
     assert_eq!(operations, 0);
     drop(permits);
+
+    // Keep retry verification independent of cold compiler performance under CI load.
+    let package = crate::supplier::wasm::Package::from_definition(&definition)?;
+    tokio::task::spawn_blocking(move || package.module(&definition)).await??;
     let (_, reply) = f.lookup(&f.org, "invoice", lookup).await;
     assert_eq!(reply["status"], "candidates");
     Ok(())
