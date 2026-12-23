@@ -385,6 +385,39 @@ their respective runtime settings and out of distributable JSON.
 Installing a provider makes its package available on the instance. The catalog displays a
 compatibility reason for unsupported kinds and schema versions.
 
+### Wasm manifest compatibility
+
+Exporter manifests and Wasm supplier manifests can set `minBillCraftVersion` to the oldest
+BillCraft release that supports the package:
+
+```json
+"minBillCraftVersion": "2.9.0"
+```
+
+Use a stable version with three numbers. The field is optional. BillCraft checks it before the
+rest of the package when it lists a source, installs, imports, or updates. An older BillCraft
+shows "Requires BillCraft 2.9.0 or later" and keeps the installed version active. A release
+candidate such as `2.9.0-rc.1` does not meet a minimum of `2.9.0`. If the official catalog
+also lists a minimum for the release, both values must match.
+
+BillCraft ignores unknown fields at the top level of these manifests. It rejects unknown fields
+in `hostCapability` and its endpoints, settings `fields`, supplier `capabilities`, and `wasm`.
+
+| Manifest change | What to publish |
+| --- | --- |
+| Add descriptive top-level metadata | Nothing extra. Older versions ignore it. |
+| Add a top-level field that the package needs to work | Set `minBillCraftVersion` to the first release that supports it. |
+| Add a field type, or an option in a settings field, `hostCapability`, an endpoint, or `capabilities` | Set `minBillCraftVersion` to the first release that supports it. |
+| Remove, rename, or change the meaning of an existing manifest field | A new `schemaVersion`. |
+| Change the JSON exchanged with the module, or the meaning of an operation | A new `contractVersion`. |
+| Change required exports, imports, function signatures, or how buffers are passed | A new `wasmAbiVersion`. |
+
+Also set `minBillCraftVersion` when you move to a new schema, contract, or ABI version, so older
+releases can name the version to install. Request access only through `hostCapability`. Older
+versions silently ignore a new top-level field, so users could not review access requested there.
+The archive must keep a readable `manifest.json` of at most 64 KiB in a ZIP of at most 2 MiB,
+because older versions need to read the minimum.
+
 ### Supplier lookup packages
 
 Publish runnable supplier packages as ZIP archives with manifest schema version 2. They add
@@ -596,6 +629,7 @@ with the module's `sha256`. It declares `fields`, an optional
 `url`, `email`, `password`, `headers`, `number`, `bool`, and `folder_pattern`. The latter
 uses the built-in pattern editor with folder access. Passwords, custom headers, and network
 addresses are resolved by the host rather than passed as settings to the guest.
+See [Wasm manifest compatibility](#wasm-manifest-compatibility) before changing the manifest format.
 
 ### Exporter Wasm ABI 1
 

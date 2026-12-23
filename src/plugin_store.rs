@@ -22,6 +22,8 @@ use package::version;
 use wasm_archive::Package as SourcePackage;
 
 #[cfg(test)]
+mod compatibility_tests;
+#[cfg(test)]
 mod http_tests;
 
 #[derive(Serialize)]
@@ -626,10 +628,10 @@ async fn catalog_compatibility(
     file: &str,
 ) -> (Option<String>, Option<String>, Option<Value>) {
     let (definition, kind) = if file.ends_with(".zip") {
-        match SourcePackage::read_archive(&bytes) {
-            Ok(package) => {
-                let kind = package::catalog_kind(&package.definition, true).map(str::to_owned);
-                (Ok(package), kind)
+        match SourcePackage::read_manifest(&bytes) {
+            Ok(definition) => {
+                let kind = package::catalog_kind(&definition, true).map(str::to_owned);
+                (SourcePackage::from_manifest(&bytes, definition), kind)
             }
             Err(error) => {
                 // A malformed archive still belongs in the catalog with its error.
@@ -647,9 +649,7 @@ async fn catalog_compatibility(
     };
     let result = async {
         let package = definition?;
-        if file.ends_with(".zip") {
-            package.validate_archive()?;
-        } else {
+        if !file.ends_with(".zip") {
             package::validate(&package.definition, is_v2_file(file))?;
         }
         validate_wasm(package).await

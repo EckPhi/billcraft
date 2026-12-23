@@ -130,9 +130,7 @@ impl Index {
                 CatalogFile {
                     file: plugin.file(),
                     location: location.download_url.clone(),
-                    incompatibility: release
-                        .is_none()
-                        .then(|| "No release is compatible with this BillCraft version".into()),
+                    incompatibility: release.is_none().then(|| plugin.incompatibility()),
                     kind: Some(plugin.kind.clone()),
                     host_capability: None,
                     name: Some(plugin.name.clone()),
@@ -194,24 +192,42 @@ impl Plugin {
         self.releases
             .iter()
             .filter(|release| {
-                host.cmp_precedence(&release.min_billcraft_version).is_ge()
-                    && match self.kind.as_str() {
-                        package::COLLECTOR => release.package_schema_version == 1,
-                        package::EXPORTER => {
-                            release.package_schema_version == 1
-                                && release.contract_version == Some(1)
-                                && release.wasm_abi_version == Some(1)
-                        }
-                        package::SUPPLIER_PROVIDER => {
-                            release.package_schema_version == 2
-                                && release.contract_version.map(u64::from)
-                                    == Some(crate::supplier::contract::CONTRACT_VERSION)
-                                && release.wasm_abi_version == Some(1)
-                        }
-                        _ => false,
-                    }
+                package::meets_minimum(host, &release.min_billcraft_version)
+                    && self.supports_format(release)
             })
             .max_by_key(|release| &release.version)
+    }
+
+    fn supports_format(&self, release: &Release) -> bool {
+        match self.kind.as_str() {
+            package::COLLECTOR => release.package_schema_version == 1,
+            package::EXPORTER => {
+                release.package_schema_version == 1
+                    && release.contract_version == Some(1)
+                    && release.wasm_abi_version == Some(1)
+            }
+            package::SUPPLIER_PROVIDER => {
+                release.package_schema_version == 2
+                    && release.contract_version.map(u64::from)
+                        == Some(crate::supplier::contract::CONTRACT_VERSION)
+                    && release.wasm_abi_version == Some(1)
+            }
+            _ => false,
+        }
+    }
+
+    /// Why no release is compatible. Every release in a known format is then waiting for a
+    /// newer BillCraft, so name the first version that can install one.
+    pub(super) fn incompatibility(&self) -> String {
+        self.releases
+            .iter()
+            .filter(|release| self.supports_format(release))
+            .map(|release| &release.min_billcraft_version)
+            .min()
+            .map_or_else(
+                || "No release is compatible with this BillCraft version".into(),
+                package::requires,
+            )
     }
 
     pub fn update(&self, installed: &str) -> Option<&Release> {

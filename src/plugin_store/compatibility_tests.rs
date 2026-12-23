@@ -1,0 +1,227 @@
+use super::catalog_index::host_version;
+use super::wasm_archive::{test_archive, Package};
+use super::*;
+
+const FUTURE: &str = "Requires BillCraft 999.0.0 or later";
+
+/// An exporter with HTTP endpoints and settings, one with local access, and a Wasm supplier.
+fn packages() -> Vec<(Value, Vec<u8>)> {
+    let exporter =
+        Package::from_archive(crate::export::package::fixture("billcraft-paperless")).unwrap();
+    let mut local = exporter.definition.clone();
+    local["id"] = json!("local-exporter");
+    local["hostCapability"] = json!({"kind": "local"});
+    let supplier = serde_json::from_str(include_str!(
+        "../../tests/fixtures/plugins/synthetic-trade.json"
+    ))
+    .unwrap();
+    vec![
+        (exporter.definition, exporter.module.clone()),
+        (local, exporter.module),
+        (
+            supplier,
+            include_bytes!("../../tests/fixtures/plugins/synthetic-trade.wasm").to_vec(),
+        ),
+    ]
+}
+
+fn read(definition: &Value, module: &[u8]) -> Result<Package> {
+    // URL imports and every custom source read archives through this function.
+    Package::from_source(&test_archive(definition, module), "package.zip")
+}
+
+fn error(definition: &Value, module: &[u8]) -> String {
+    format!("{:#}", read(definition, module).err().unwrap())
+}
+
+#[test]
+fn minimum_versions_accept_supported_hosts_and_reject_malformed_values() -> Result<()> {
+    let host = |text| semver::Version::parse(text).unwrap();
+    let check = |minimum: Value, version| {
+        package::ensure_host_supported(&json!({"minBillCraftVersion": minimum}), &host(version))
+    };
+    package::ensure_host_supported(&json!({}), &host("2.8.0"))?;
+    for version in ["2.9.0", "2.9.1", "2.10.0-rc.1", "3.0.0"] {
+        check(json!("2.9.0"), version)?;
+    }
+    for version in ["2.8.9", "2.9.0-rc.1"] {
+        assert_eq!(
+            check(json!("2.9.0"), version).unwrap_err().to_string(),
+            "Requires BillCraft 2.9.0 or later"
+        );
+    }
+    for minimum in [
+        json!("2.9"),
+        json!("v2.9.0"),
+        json!("2.9.0-rc.1"),
+        json!("2.9.0+build"),
+        json!(""),
+        json!(2),
+        Value::Null,
+    ] {
+        assert!(check(minimum, "999.0.0")
+            .unwrap_err()
+            .to_string()
+            .contains("must be a stable version"));
+    }
+    Ok(())
+}
+
+#[test]
+fn manifests_ignore_unknown_metadata_but_not_unknown_access() -> Result<()> {
+    for (definition, module) in packages() {
+        read(&definition, &module)?;
+        let mut current = definition.clone();
+        // A release candidate only meets the minimum of an earlier stable version.
+        current["minBillCraftVersion"] = json!("2.7.1");
+        current["license"] = json!("MIT");
+        current["screenshots"] = json!([{"url": "https://example.com/a.png"}]);
+        let package = read(&current, &module)?;
+        assert_eq!(package.definition, current, "the metadata is kept");
+
+        for (pointer, key) in [
+            ("/hostCapability", "future"),
+            ("/hostCapability/endpoints/upload", "future"),
+            ("/fields/0", "future"),
+            ("/capabilities", "future"),
+            ("/capabilities/policy", "future"),
+            ("/wasm", "future"),
+        ] {
+            let mut invalid = current.clone();
+            let Some(object) = invalid.pointer_mut(pointer) else {
+                continue;
+            };
+            object[key] = json!(true);
+            assert!(read(&invalid, &module).is_err(), "accepted {pointer}/{key}");
+        }
+
+        let mut misspelled = definition.clone();
+        misspelled["minBillcraftVersion"] = json!("2.7.1");
+        assert!(error(&misspelled, &module).contains("Use minBillCraftVersion"));
+        let mut malformed = definition;
+        malformed["minBillCraftVersion"] = json!("soon");
+        assert!(error(&malformed, &module).contains("must be a stable version"));
+    }
+    Ok(())
+}
+
+#[test]
+fn host_capabilities_without_settings_reject_unknown_fields() {
+    for kind in ["local", "synthetic_receipt"] {
+        let capability = json!({"kind": kind});
+        let extended = json!({"kind": kind, "endpoints": {}});
+        let supplier = |value: &Value| {
+            serde_json::from_value::<crate::supplier::wasm::Capability>(value.clone())
+        };
+        assert_eq!(json!(supplier(&capability).unwrap()), capability);
+        assert!(supplier(&extended).is_err());
+    }
+    let exporter = |value: Value| serde_json::from_value::<crate::export::package::Access>(value);
+    // Destination approvals hash this value, so its serialized form must not change.
+    assert_eq!(
+        json!(exporter(json!({"kind": "local"})).unwrap()),
+        json!({"kind": "local"})
+    );
+    assert!(exporter(json!({"kind": "local", "endpoints": {}})).is_err());
+}
+
+#[test]
+fn an_unmet_minimum_is_reported_before_any_format_check() {
+    for (definition, module) in packages() {
+        let mut future = definition;
+        future["minBillCraftVersion"] = json!("999.0.0");
+        future["schemaVersion"] = json!(99);
+        future["wasmAbiVersion"] = json!(99);
+        future["hostCapability"] = json!({"kind": "future"});
+        assert_eq!(error(&future, b"not a module"), FUTURE);
+        future["kind"] = json!("future-kind");
+        assert_eq!(error(&future, &module), FUTURE);
+
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, body) in [
+            ("manifest.json", future.to_string()),
+            ("future.bin", "future".into()),
+            ("another.bin", "future".into()),
+        ] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(body.as_bytes()).unwrap();
+        }
+        let archive = writer.finish().unwrap().into_inner();
+        assert_eq!(
+            Package::from_archive(&archive).err().unwrap().to_string(),
+            FUTURE
+        );
+    }
+}
+
+#[tokio::test]
+async fn stores_report_an_unmet_minimum_and_keep_the_installed_version() -> Result<()> {
+    for (definition, module) in packages() {
+        let data = tempfile::tempdir()?;
+        let folder = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let source = add_source(
+            &store,
+            SourceInput {
+                name: "Compatibility".into(),
+                source_type: "local".into(),
+                location: folder.path().display().to_string(),
+            },
+        )?;
+        let file = folder.path().join("package.zip");
+        let write = |definition: &Value| std::fs::write(&file, test_archive(definition, &module));
+        let mut future = definition.clone();
+        future["version"] = json!("99.0.0");
+        future["minBillCraftVersion"] = json!("999.0.0");
+        future["hostCapability"] = json!({"kind": "future"});
+
+        write(&future)?;
+        let rows = catalog(&store, &source.id).await?;
+        assert_eq!(rows[0].incompatibility.as_deref(), Some(FUTURE));
+        assert_eq!(rows[0].kind.as_deref(), definition["kind"].as_str());
+        let error = install(&store, &source.id, "package.zip")
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), FUTURE);
+
+        write(&definition)?;
+        let rows = catalog(&store, &source.id).await?;
+        assert_eq!(rows[0].incompatibility, None);
+        let installed = install(&store, &source.id, "package.zip").await?;
+
+        write(&future)?;
+        let error = preview(&store, &installed.id, true).await.unwrap_err();
+        assert_eq!(error.to_string(), FUTURE);
+        for version in [None, Some("99.0.0")] {
+            let error = check(&store, &installed.id, version, None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), FUTURE);
+        }
+        let current = store.read(|state| {
+            let entry = state.plugins.iter().find(|p| p.id == installed.id);
+            entry.cloned().unwrap()
+        });
+        assert_eq!(current.definition, definition);
+        assert_eq!(current.version, installed.version);
+        assert_eq!(current.updated_at, installed.updated_at);
+        assert!(current.wasm_module == installed.wasm_module);
+
+        // The next release supports this host again and still carries unknown metadata.
+        let mut next = definition.clone();
+        next["version"] = json!("99.0.1");
+        next["minBillCraftVersion"] = json!("2.7.1");
+        next["license"] = json!("MIT");
+        assert!(package::meets_minimum(
+            &host_version(),
+            &semver::Version::new(2, 7, 1)
+        ));
+        write(&next)?;
+        let token = preview(&store, &installed.id, true).await?.token;
+        let updated = check(&store, &installed.id, Some("99.0.1"), Some(&token)).await?;
+        assert_eq!(updated.definition, next);
+    }
+    Ok(())
+}
