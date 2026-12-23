@@ -152,7 +152,9 @@ fn runtime(entry: &PluginEntry) -> Option<Runtime> {
         return None;
     }
     if package::is_wasm_supplier(def) {
-        return wasm::Package::from_definition(def).ok().map(Runtime::Wasm);
+        return wasm::Package::from_definition(def)
+            .ok()
+            .map(|package| Runtime::Wasm(package.bind_module(entry.wasm_module.clone())));
     }
     Adapter::from_key(def["adapter"].as_str()?).map(Runtime::Legacy)
 }
@@ -440,7 +442,7 @@ pub async fn lookup(
             .exchange();
             let outcome = run_guest(
                 package,
-                entry.wasm_module,
+                entry.definition,
                 wasm::LOOKUP,
                 guest_input,
                 exchange,
@@ -518,7 +520,7 @@ pub async fn lookup(
 
 async fn run_guest(
     package: &wasm::Package,
-    bytes: Vec<u8>,
+    definition: serde_json::Value,
     operation: i32,
     input: Vec<u8>,
     exchange: Option<wasm::Exchange>,
@@ -532,7 +534,7 @@ async fn run_guest(
         let permit = wasm::VALIDATIONS.acquire().await?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            package.module(&bytes)
+            package.module(&definition)
         })
         .await?
     };
@@ -614,7 +616,7 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
             };
             let outcome = run_guest(
                 package,
-                entry.wasm_module,
+                entry.definition,
                 wasm::RECONCILE,
                 b"{}".to_vec(),
                 call.clone().exchange(),

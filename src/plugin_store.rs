@@ -551,8 +551,9 @@ async fn validate_wasm(package: SourcePackage) -> Result<SourcePackage> {
             let manifest = crate::export::package::Manifest::parse(&package.definition)?;
             crate::export::runtime::module(&manifest, &package.module)?;
         } else {
-            let manifest = crate::supplier::wasm::Package::from_definition(&package.definition)?;
-            manifest.validate(&package.module)?;
+            let manifest = crate::supplier::wasm::Package::from_definition(&package.definition)?
+                .bind_module(package.module.clone());
+            manifest.validate(&package.definition)?;
         }
         Ok(package)
     })

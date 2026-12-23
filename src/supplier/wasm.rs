@@ -78,6 +78,7 @@ pub struct Package {
     pub capabilities: Capabilities,
     pub access: Capability,
     pub digest: String,
+    bytes: Vec<u8>,
 }
 
 impl Package {
@@ -183,15 +184,26 @@ impl Package {
             capabilities: caps,
             access,
             digest,
+            bytes: Vec::new(),
         })
     }
 
-    pub fn module(&self, bytes: &[u8]) -> Result<Module> {
-        crate::plugin_store::wasm_archive::verify_module(bytes, &self.digest)?;
+    pub fn bind_module(mut self, bytes: Vec<u8>) -> Self {
+        self.bytes = bytes;
+        self
+    }
+
+    pub fn module(&self, definition: &Value) -> Result<Module> {
+        use crate::plugin_store::wasm_archive::{manifest_digest, verify_module};
+        ensure!(
+            manifest_digest(definition)? == self.digest,
+            "Supplier module does not match the manifest"
+        );
+        verify_module(&self.bytes, &self.digest)?;
         if let Some(module) = self.cached_module() {
             return Ok(module);
         }
-        let module = Module::new(engine()?, bytes).context("Invalid supplier Wasm module")?;
+        let module = Module::new(engine()?, &self.bytes).context("Invalid supplier Wasm module")?;
         let mut cache = MODULES.lock().unwrap();
         if !cache.iter().any(|(digest, _)| digest == &self.digest) {
             if cache.len() == 16 {
@@ -213,8 +225,8 @@ impl Package {
         Some(module)
     }
 
-    pub fn validate(&self, bytes: &[u8]) -> Result<()> {
-        let module = self.module(bytes)?;
+    pub fn validate(&self, definition: &Value) -> Result<()> {
+        let module = self.module(definition)?;
         let mut imports = module.imports();
         let declared = match (self.access.import(), imports.next()) {
             (None, None) => true,
@@ -753,9 +765,9 @@ mod tests {
         ))
         .unwrap();
         def["wasm"] = crate::plugin_store::wasm_archive::test_digest(&guest);
-        let package = Package::from_definition(&def).unwrap();
+        let package = Package::from_definition(&def).unwrap().bind_module(guest);
         assert!(package
-            .validate(&guest)
+            .validate(&def)
             .unwrap_err()
             .to_string()
             .contains("undeclared"));
