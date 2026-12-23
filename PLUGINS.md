@@ -425,7 +425,7 @@ BillCraft selects the destination and request body and makes a POST to the appro
 with the selected supplier query. Redirects, proxies, and restricted network addresses
 are denied. Organization activation shows the endpoints before disclosure is authorized.
 
-Providers using public, free HTTPS endpoints can instead declare named requests:
+Providers using free HTTPS endpoints can instead declare named requests:
 
 ```json
 {
@@ -447,13 +447,17 @@ permissions and organization activation approves them for the installed revision
 All six parameters are 32-bit integers. Supply the UTF-8 endpoint name and up to 16 KiB of
 request bytes during lookup. The call returns the number of response bytes written, or traps
 on a denied or failed exchange. BillCraft accepts one exchange per invocation, `GET` with an
-empty body or `POST` with declared `application/json` or `application/xml`. BillCraft selects
+empty body or `POST` with declared `application/json`, `application/xml`, or
+`application/soap+xml`. BillCraft selects
 the approved URL and method, validates the resolved address and enforces the same response
 size, deadline and quota as the JSON transport. Guest formatting should use only the fields
-supplied in the typed lookup input. Use the existing HTTPS capability for authenticated or
-paid JSON requests.
+supplied in the typed lookup input. A named capability with `requires_credential: true`
+must declare exactly one POST endpoint. Grant its key with an `api_key` field in
+`BILLCRAFT_SUPPLIER_HTTPS_GRANTS` and set `reconcile` to `null`. BillCraft sends the key
+as `X-API-KEY` to the exact granted URL. Use the existing HTTPS capability for bearer
+authentication or paid JSON requests.
 
-An authenticated provider also requires a host-operator grant. Configure
+A bearer-authenticated provider also requires a host-operator grant. Configure
 `BILLCRAFT_SUPPLIER_HTTPS_GRANTS` with a JSON array of records with `organization`
 (the BillCraft organization ID), `package` (the manifest ID), exact `lookup` and
 `reconcile` URLs (or `null` for reconcile), and `bearer`. Keep that configuration

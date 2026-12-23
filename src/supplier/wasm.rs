@@ -64,6 +64,8 @@ pub enum ContentType {
     Json,
     #[serde(rename = "application/xml")]
     Xml,
+    #[serde(rename = "application/soap+xml")]
+    SoapXml,
 }
 
 impl Capability {
@@ -147,8 +149,10 @@ impl Package {
             ),
             Capability::HttpsEndpoints { endpoints } => {
                 ensure!(
-                    !policy.requires_credential && policy.charge.is_none(),
-                    "Named endpoints support public, free requests only"
+                    policy.charge.is_none()
+                        && (!policy.requires_credential
+                            || matches!(endpoints.as_slice(), [HttpsEndpoint { method: HttpMethod::Post, .. }])),
+                    "Named endpoints support free requests and require one POST endpoint for an API key"
                 );
                 ensure!(
                     (1..=MAX_ENDPOINTS).contains(&endpoints.len()),

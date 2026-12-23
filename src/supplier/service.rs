@@ -417,36 +417,37 @@ pub async fn lookup(
             })
         }
         Runtime::Wasm(package) => {
-            let deadline = Instant::now() + Duration::from_millis(policy.timeout_ms);
-            let input = serde_json::to_value(&query).expect("supplier query is serializable");
-            let guest_input = serde_json::to_vec(
-                &serde_json::json!({"query": input, "retrieved_at": retrieved_at}),
-            )
-            .expect("supplier query is serializable");
-            let exchange = host::Call {
-                store: Arc::clone(store),
-                org: org.to_owned(),
-                installed: entry.id.clone(),
-                package: runtime.scope(&entry).to_owned(),
-                package_revision: activation.fingerprint,
-                activation_revision: Some(revision.clone()),
-                access: package.access.clone(),
-                requires_credential: policy.requires_credential,
-                operation: operation.clone(),
-                charge: policy.charge.as_ref().map(|charge| charge.maximum_minor),
-                input: Some(input),
-                deadline,
-            }
-            .exchange();
-            let outcome = run_guest(
-                package,
-                entry.definition,
-                wasm::LOOKUP,
-                guest_input,
-                exchange,
-                deadline,
-            )
-            .await;
+            // Compilation after a restart has its own bound. Start the dispatch
+            // deadline only once the already-approved module is ready to invoke.
+            let load_deadline = Instant::now() + Duration::from_secs(5);
+            let outcome = match load_guest(package, entry.definition.clone(), load_deadline).await {
+                Some(module) => {
+                    let deadline = Instant::now() + Duration::from_millis(policy.timeout_ms);
+                    let input =
+                        serde_json::to_value(&query).expect("supplier query is serializable");
+                    let guest_input = serde_json::to_vec(
+                        &serde_json::json!({"query": input, "retrieved_at": retrieved_at}),
+                    )
+                    .expect("supplier query is serializable");
+                    let exchange = host::Call {
+                        store: Arc::clone(store),
+                        org: org.to_owned(),
+                        installed: entry.id.clone(),
+                        package: runtime.scope(&entry).to_owned(),
+                        package_revision: activation.fingerprint,
+                        activation_revision: Some(revision.clone()),
+                        access: package.access.clone(),
+                        requires_credential: policy.requires_credential,
+                        operation: operation.clone(),
+                        charge: policy.charge.as_ref().map(|charge| charge.maximum_minor),
+                        input: Some(input),
+                        deadline,
+                    }
+                    .exchange();
+                    wasm::run(module, wasm::LOOKUP, guest_input, exchange, deadline).await
+                }
+                None => unloaded_guest(),
+            };
             let evidence = outcome
                 .output
                 .and_then(|bytes| wasm::evidence(&bytes, &caps, retrieved_at));
@@ -516,16 +517,13 @@ pub async fn lookup(
     }
 }
 
-async fn run_guest(
+async fn load_guest(
     package: &wasm::Package,
     definition: serde_json::Value,
-    operation: i32,
-    input: Vec<u8>,
-    exchange: Option<wasm::Exchange>,
     deadline: Instant,
-) -> wasm::Outcome {
+) -> Option<wasmtime::Module> {
     if let Some(module) = package.cached_module() {
-        return wasm::run(module, operation, input, exchange, deadline).await;
+        return Some(module);
     }
     let package = package.clone();
     let loaded = async move {
@@ -536,19 +534,20 @@ async fn run_guest(
         })
         .await?
     };
-    let module = match tokio::time::timeout_at(deadline.into(), loaded).await {
-        Ok(Ok(module)) => module,
-        _ => {
-            return wasm::Outcome {
-                output: Err(anyhow::anyhow!(
-                    "Supplier Wasm module unavailable within deadline"
-                )),
-                called: false,
-                settlement: Settlement::Unknown,
-            }
-        }
-    };
-    wasm::run(module, operation, input, exchange, deadline).await
+    tokio::time::timeout_at(deadline.into(), loaded)
+        .await
+        .ok()?
+        .ok()
+}
+
+fn unloaded_guest() -> wasm::Outcome {
+    wasm::Outcome {
+        output: Err(anyhow::anyhow!(
+            "Supplier Wasm module unavailable within deadline"
+        )),
+        called: false,
+        settlement: Settlement::Unknown,
+    }
 }
 
 pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bool, AccessError> {
@@ -612,15 +611,19 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
                 input: None,
                 deadline,
             };
-            let outcome = run_guest(
-                package,
-                entry.definition,
-                wasm::RECONCILE,
-                b"{}".to_vec(),
-                call.clone().exchange(),
-                deadline,
-            )
-            .await;
+            let outcome = match load_guest(package, entry.definition, deadline).await {
+                Some(module) => {
+                    wasm::run(
+                        module,
+                        wasm::RECONCILE,
+                        b"{}".to_vec(),
+                        call.clone().exchange(),
+                        deadline,
+                    )
+                    .await
+                }
+                None => unloaded_guest(),
+            };
             if outcome.called {
                 // A failed status request can be retried on the next claim.
                 outcome.settlement

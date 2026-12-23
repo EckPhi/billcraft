@@ -4,7 +4,10 @@ use super::{
 };
 use crate::store::Store;
 use anyhow::{bail, ensure, Context, Result};
-use reqwest::{header::HeaderValue, Url};
+use reqwest::{
+    header::{HeaderName, HeaderValue, AUTHORIZATION},
+    Url,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use std::{
@@ -33,7 +36,8 @@ struct Grant {
     package: String,
     lookup: String,
     reconcile: Option<String>,
-    bearer: String,
+    bearer: Option<String>,
+    api_key: Option<String>,
 }
 
 // The host operator provisions credentials for exact endpoints. Organization
@@ -44,15 +48,20 @@ pub fn credential(
     access: &Capability,
     required: bool,
 ) -> Result<Option<HeaderValue>> {
-    let Capability::Https { lookup, reconcile } = access else {
-        return Ok(None);
-    };
     if !required {
         return Ok(None);
     }
+    let (lookup, reconcile, api_key) = match access {
+        Capability::Https { lookup, reconcile } => (lookup.as_str(), reconcile.as_deref(), false),
+        Capability::HttpsEndpoints { endpoints } => match endpoints.as_slice() {
+            [endpoint] => (endpoint.url.as_str(), None, true),
+            _ => bail!("A supplier API key requires one endpoint"),
+        },
+        _ => return Ok(None),
+    };
     let raw = std::env::var("BILLCRAFT_SUPPLIER_HTTPS_GRANTS")
         .context("Supplier credential grant unavailable")?;
-    select_grant(org, package, lookup, reconcile.as_deref(), &raw).map(Some)
+    select_grant(org, package, lookup, reconcile, api_key, &raw).map(Some)
 }
 
 fn select_grant(
@@ -60,6 +69,7 @@ fn select_grant(
     package: &str,
     lookup: &str,
     reconcile: Option<&str>,
+    api_key: bool,
     raw: &str,
 ) -> Result<HeaderValue> {
     ensure!(
@@ -78,10 +88,19 @@ fn select_grant(
         .next()
         .context("Supplier credential grant unavailable")?;
     ensure!(
-        matching.next().is_none() && !grant.bearer.is_empty() && grant.bearer.len() <= 4096,
+        matching.next().is_none(),
         "Invalid supplier credential configuration"
     );
-    let mut header = HeaderValue::from_str(&format!("Bearer {}", grant.bearer))
+    let (secret, prefix) = match (api_key, grant.api_key, grant.bearer) {
+        (true, Some(key), None) => (key, ""),
+        (false, None, Some(token)) => (token, "Bearer "),
+        _ => bail!("Invalid supplier credential configuration"),
+    };
+    ensure!(
+        !secret.trim().is_empty() && secret.len() <= 4096,
+        "Invalid supplier credential configuration"
+    );
+    let mut header = HeaderValue::from_str(&format!("{prefix}{secret}"))
         .map_err(|_| anyhow::anyhow!("Invalid supplier credential"))?;
     header.set_sensitive(true);
     Ok(header)
@@ -234,7 +253,7 @@ impl Call {
                 Ok(b"{}".to_vec())
             }),
             Capability::HttpsEndpoints { endpoints } => {
-                ensure!(!reconciliation && self.charge.is_none() && !self.requires_credential, "Invalid named supplier operation");
+                ensure!(!reconciliation && self.charge.is_none(), "Invalid named supplier operation");
                 let guest = guest_request.context("Missing supplier request")?;
                 let target = endpoints.iter().find(|endpoint| endpoint.name == guest.name)
                     .context("Supplier endpoint was not approved")?;
@@ -249,7 +268,7 @@ impl Call {
                 let timeout = self.deadline.saturating_duration_since(Instant::now());
                 let (payload, confirmed) = runtime.block_on(async {
                     tokio::time::timeout(timeout, request(url, body, None, false, || {
-                        self.authorized(|_, _| Ok(None))
+                        self.authorized(|_, credential| Ok(credential.map(|value| (HeaderName::from_static("x-api-key"), value))))
                     })).await?
                 })?;
                 *settlement = confirmed;
@@ -282,7 +301,7 @@ impl Call {
                                 if self.charge.is_some() {
                                     *settlement = Settlement::Unknown;
                                 }
-                                Ok(credential)
+                                Ok(credential.map(|value| (AUTHORIZATION, value)))
                             })
                         }),
                     )
@@ -349,7 +368,7 @@ async fn request(
     body: RequestBody,
     reserved: Option<i64>,
     status: bool,
-    authorize: impl FnOnce() -> Result<Option<HeaderValue>>,
+    authorize: impl FnOnce() -> Result<Option<(HeaderName, HeaderValue)>>,
 ) -> Result<(Vec<u8>, Settlement)> {
     let host = url.host_str().context("Missing supplier hostname")?;
     let mut addresses = Vec::<SocketAddr>::new();
@@ -382,12 +401,13 @@ async fn request(
                 match content_type {
                     ContentType::Json => "application/json",
                     ContentType::Xml => "application/xml; charset=utf-8",
+                    ContentType::SoapXml => "application/soap+xml; charset=utf-8",
                 },
             )
             .body(body),
     };
-    if let Some(header) = authorize()? {
-        request = request.header(reqwest::header::AUTHORIZATION, header);
+    if let Some((name, value)) = authorize()? {
+        request = request.header(name, value);
     }
     let mut response = request.send().await?;
     ensure!(
@@ -564,13 +584,37 @@ mod grants_tests {
     use super::*;
 
     #[test]
+    fn named_api_key_is_scoped_and_never_used_as_a_bearer() {
+        let url = "https://registry.example/soap";
+        let grants = serde_json::json!([{
+            "organization":"org", "package":"company", "lookup":url,
+            "reconcile":null, "api_key":"test-key"
+        }])
+        .to_string();
+        let credential = select_grant("org", "company", url, None, true, &grants).unwrap();
+        assert_eq!(credential, "test-key");
+        assert!(credential.is_sensitive());
+        assert!(select_grant("org", "company", url, None, false, &grants).is_err());
+        assert!(select_grant("other", "company", url, None, true, &grants).is_err());
+        assert!(select_grant(
+            "org",
+            "company",
+            "https://registry.example/other",
+            None,
+            true,
+            &grants
+        )
+        .is_err());
+    }
+
+    #[test]
     fn supplier_https_grants_bind_organization_package_and_exact_endpoints() {
         let lookup = "https://registry.example/search";
         let reconcile = "https://registry.example/status";
         let grant = serde_json::json!({"organization":"org", "package":"company",
             "lookup":lookup, "reconcile":reconcile, "bearer":"fixture-token"});
         let raw = serde_json::json!([grant]).to_string();
-        let header = select_grant("org", "company", lookup, Some(reconcile), &raw).unwrap();
+        let header = select_grant("org", "company", lookup, Some(reconcile), false, &raw).unwrap();
         assert_eq!(header.to_str().unwrap(), "Bearer fixture-token");
         assert!(header.is_sensitive());
         for (org, id, url, status) in [
@@ -579,9 +623,11 @@ mod grants_tests {
             ("org", "company", reconcile, Some(reconcile)),
             ("org", "company", lookup, None),
         ] {
-            assert!(select_grant(org, id, url, status, &raw).is_err());
+            assert!(select_grant(org, id, url, status, false, &raw).is_err());
         }
         let duplicate = serde_json::json!([grant, grant]).to_string();
-        assert!(select_grant("org", "company", lookup, Some(reconcile), &duplicate).is_err());
+        assert!(
+            select_grant("org", "company", lookup, Some(reconcile), false, &duplicate).is_err()
+        );
     }
 }
