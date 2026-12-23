@@ -310,7 +310,12 @@ async fn call(app: &Arc<App>, name: &str, args: &Value) -> Result<Value> {
         "plugin_validate" => {
             let definition = args.get("definition").context("Expected definition")?;
             let metadata = crate::plugin_store::package::validate(definition, false)?;
-            text(json!({"valid":true,"id":metadata.id,"name":metadata.name,"kind":metadata.kind,"schema_version":metadata.schema_version,"version":metadata.version}))
+            let mut result = json!({"valid":true,"id":metadata.id,"name":metadata.name,"kind":metadata.kind,"schema_version":metadata.schema_version,"version":metadata.version});
+            // An installed plugin with a reserved ID can still be edited, so this is not an error.
+            if crate::export::package::reserved(&definition["id"]) {
+                result["warning"] = json!(format!("{}. A new plugin with this ID cannot be saved.", crate::export::package::reserved_message(&definition["id"])));
+            }
+            text(result)
         }
         "plugin_save" => {
             // Same lock order as start_run: reserve the idle worker through the save

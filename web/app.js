@@ -2658,7 +2658,8 @@ const catalogIsCollector = (p) => (p.kind ?? (p.file.startsWith("plugins-v2/") ?
 const isExporter = (p) => (p.kind ?? p.definition?.kind) === "exporter";
 const inPluginView = (p, view, collector) => view === "exporter" ? isExporter(p) : !isExporter(p) && collector(p) !== view;
 const pluginKindLabel = (kind) => kind === "supplier-data-provider" ? "Supplier data provider" : kind;
-const pluginCheckable = (p) => !!(p.source_file || (p.source_url && p.source_url !== "demo"));
+// BillCraft never runs an exporter that conflicts with an included one, so updating it is pointless.
+const pluginCheckable = (p) => !(p.conflict && isExporter(p)) && !!(p.source_file || (p.source_url && p.source_url !== "demo"));
 let pluginUpdateCheck = null;
 
 function exporterAccess(capability, fields) {
@@ -2766,8 +2767,8 @@ function pluginsSettings(providers = false, focus = "") {
     const rows = plugins.map((p) => {
       const path = pluginPath(p);
       const checkable = pluginCheckable(p);
-      const indexed = S.pluginSources.some((source) => source.id === p.source_category && source.source_type === "index");
-      const update = indexed || p.latest_version ? button("Update", () => {
+      const indexed = checkable && S.pluginSources.some((source) => source.id === p.source_category && source.source_type === "index");
+      const update = checkable && (indexed || p.latest_version) ? button("Update", () => {
         const selected = indexed ? indexedUpdate(p) : null;
         if (!indexed || selected) return previewPlugin(p, "update", selected);
       }) : null;

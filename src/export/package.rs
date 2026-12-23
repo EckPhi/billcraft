@@ -487,11 +487,12 @@ pub fn reserved_message(id: &Value) -> String {
 pub fn conflict(entry: &PluginEntry) -> Option<String> {
     let id = &entry.definition["id"];
     reserved(id).then(|| {
-        let mut message = reserved_message(id);
-        if entry.definition["kind"] == KIND {
-            message.push_str(". BillCraft uses the included exporter instead of this package");
-        }
-        message
+        let advice = if entry.definition["kind"] == KIND {
+            "BillCraft uses the included exporter instead of this package. You can delete it."
+        } else {
+            "This plugin keeps working. To resolve the conflict, replace it with a copy that has a different ID."
+        };
+        format!("{}. {advice}", reserved_message(id))
     })
 }
 

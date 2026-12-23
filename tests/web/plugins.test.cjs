@@ -309,9 +309,17 @@ test('included exporters have no actions and conflicts are explained', async () 
   await app.context.checkAllPluginUpdates('exporter');
   assert.ok(app.calls.every((call) => !call.path.endsWith('/check')));
 
-  app.context.S.plugins = [{ id: 'copy', name: 'Folder copy', kind: 'exporter', version: '1', source_category: 'local',
-    file_path: '/copy.zip', conflict: 'The plugin ID is reserved', definition: { id: 'billcraft-folder', wasmAbiVersion: 1 } }];
+  const copy = { id: 'copy', name: 'Folder copy', kind: 'exporter', version: '1', latest_version: '2', source_category: 'custom/id',
+    source_file: 'copy.zip', file_path: '/copy.zip', conflict: 'The plugin ID is reserved', definition: { id: 'billcraft-folder', wasmAbiVersion: 1 } };
+  app.context.S.plugins = [copy];
   tree = app.context.pluginsSettings('exporter');
   assert.match(text(row()), /The plugin ID is reserved/);
-  assert.ok(nodes(row()).some((node) => node.children.includes('Delete')));
+  assert.deepEqual(nodes(row()).filter((node) => node.tag === 'button').flatMap((node) => node.children), ['Delete']);
+  await app.context.checkAllPluginUpdates('exporter');
+  assert.ok(app.calls.every((call) => !call.path.endsWith('/check')));
+
+  // A conflicting collector still runs, so it can still be updated.
+  app.context.S.plugins = [{ ...copy, kind: 'invoice-collector', definition: { id: 'billcraft-folder' } }];
+  tree = app.context.pluginsSettings();
+  assert.ok(nodes(row()).some((node) => node.children.includes('Check for update')));
 });

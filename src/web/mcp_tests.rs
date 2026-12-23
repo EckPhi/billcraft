@@ -341,6 +341,22 @@ async fn mcp_plugin_edits_are_validated_and_persisted() -> anyhow::Result<()> {
         .iter()
         .any(|p| package::is_collector(&p.definition))));
     let mut definition = crate::plugin::example_plugin();
+    let validate = |definition: Value| {
+        rpc(
+            &client,
+            &config,
+            "plugin_validate",
+            json!({"definition":definition}),
+        )
+    };
+    let valid = tool_value(&validate(definition.clone()).await);
+    assert_eq!(valid["valid"], true);
+    assert!(valid.get("warning").is_none());
+    let mut reserved = definition.clone();
+    reserved["id"] = json!("billcraft-email");
+    let warned = tool_value(&validate(reserved).await);
+    assert_eq!(warned["valid"], true);
+    assert!(warned["warning"].as_str().unwrap().contains("is reserved"));
     let created = tool_value(
         &rpc(
             &client,

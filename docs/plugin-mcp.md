@@ -67,7 +67,8 @@ delete that file, enable MCP again, and update your client configuration.
 
 1. Read `plugin_reference` for the plugin format, supported actions, and an example.
 2. Use `plugin_list` and `plugin_get` to inspect an installed plugin, or start a new
-   definition from the example. `plugin_validate` checks it without saving.
+   definition from the example. `plugin_validate` checks it without saving, and warns if
+   its ID is reserved for an exporter included with BillCraft.
 3. Use `plugin_save` to create a local plugin or edit an installed plugin by its
    `plugin_id`. Edits use the same validation and modified-source tracking as the UI.
    They update BillCraft's installed copy; they do not write to the source repository.

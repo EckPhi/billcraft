@@ -152,11 +152,23 @@ async fn a_conflicting_package_never_runs_in_place_of_an_included_exporter() -> 
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;
     let org = store.org("").id;
+    store
+        .store_document(document(&org, "invoice"), PDF)
+        .ok()
+        .unwrap();
+    // A valid exporter module that fails as soon as it runs.
+    let failing = wat::parse_str(
+        r#"(module (memory (export "memory") 1)
+            (func (export "alloc") (param i32) (result i32) unreachable)
+            (func (export "invoke") (param i32 i32 i32) (result i64) unreachable))"#,
+    )?;
     store.update(|s| {
         // Installed from a custom source by a development build.
         let mut package =
             wasm_archive::Package::from_archive(package::fixture("billcraft-folder")).unwrap();
         package.definition["version"] = json!("9.0.0");
+        package.definition["wasm"] = test_digest(&failing);
+        package.module = failing;
         plugin_store::install_exporter_snapshot(s, package, "billcraft-folder").unwrap();
         s.plugins[0].source_category = "custom".into();
         // An invoice collector that happens to use a reserved ID.
@@ -168,22 +180,41 @@ async fn a_conflicting_package_never_runs_in_place_of_an_included_exporter() -> 
         s.plugins.push(collector);
         package::add_test_destination(
             s,
-            destination("filesystem", &org, json!({"directoryPath": dir.path()})),
+            destination(
+                "filesystem",
+                &org,
+                json!({"directoryPath": dir.path().join("out")}),
+            ),
         );
     });
     drop(store);
 
-    let store = Store::open(dir.path())?;
+    let store = Arc::new(Store::open(dir.path())?);
     store.read(|s| -> Result<()> {
         assert_eq!(s.plugins.len(), 2);
         let conflicts: Vec<_> = s.plugins.iter().filter_map(package::conflict).collect();
-        assert!(conflicts[0].contains("uses the included exporter instead"));
-        assert!(conflicts[1].ends_with("reserved for an exporter included with BillCraft"));
+        assert!(conflicts[0].ends_with("You can delete it."));
+        assert!(conflicts[1].contains("This plugin keeps working"));
         assert_eq!(package::exporters(s).count(), 3);
         let (entry, manifest) = package::resolve(s, &s.destinations[0])?;
         assert_eq!(entry.id, "included:billcraft-folder");
         package::approved(&manifest, &s.destinations[0])
     })?;
+    export_job(
+        store.clone(),
+        &["invoice"],
+        Some("destination-filesystem"),
+        false,
+    )
+    .await;
+    store.read(|s| {
+        let record = &s.documents[0].exports["destination-filesystem"];
+        assert_eq!(record.status, "completed", "{record:?}");
+    });
+    assert_eq!(
+        std::fs::read(dir.path().join("out/Acme Ltd/invoice.pdf"))?,
+        PDF
+    );
     // The destination uses the included exporter, so it does not block the removal.
     plugin_store::delete(&store, "billcraft-folder")?;
     plugin_store::delete(&store, "collector")?;
