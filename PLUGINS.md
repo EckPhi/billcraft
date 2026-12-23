@@ -325,7 +325,7 @@ for supplier data packages. Both views share source settings and the installatio
 - **Manage sources** in the web interface or **Add source** in the desktop app adds a named store.
   A local source is an absolute folder on the machine running BillCraft, with JSON files directly
   inside it. A Git source is an HTTPS repository with JSON files directly inside `plugins/`,
-  `plugins-v2/`, or both on the default branch. The existing `plugins/` layout keeps legacy
+  `plugins-v2/`, or both on the catalog branch. For custom Git sources this is the default branch. The existing `plugins/` layout keeps legacy
   collectors at their original update paths. Use `plugins-v2/` for typed packages, including
   new collectors. Git sources require the `git` executable on the BillCraft server. The Docker
   image includes it. Mount local source folders into the container before configuring their paths.
@@ -387,10 +387,10 @@ compatibility reason for unsupported kinds and schema versions.
 
 ### Supplier lookup packages
 
-Publish runnable supplier packages as JSON using schema version 2. They add
-`contractVersion: 1`, `wasmAbiVersion: 1`, a `capabilities` object, a `hostCapability`
-object, and `wasm: {"sha256": "...", "base64": "..."}`. Use the fixture manifests below
-as examples. Publish a new `version` whenever the package changes. BillCraft displays the
+Publish runnable supplier packages as ZIP archives with manifest schema version 2. They add
+`contractVersion: 1`, `wasmAbiVersion: 1`, a `capabilities` object, and a `hostCapability`
+object. Publish a ZIP with `manifest.json` and the raw `plugin.wasm`. The manifest's `wasm`
+object contains the module's `sha256`. Use the fixture manifests below as examples. Publish a new `version` whenever the package changes. BillCraft displays the
 module digest and capability changes in the update preview and asks each organization to
 approve the installed revision. Legacy schema 1 packages can update through the same source
 and package ID. Their built-in adapters remain available until upgraded.
@@ -410,7 +410,7 @@ Each operation gets a fresh instance.
 The Rust schema for discovery, supplier queries and evidence is in
 [`src/supplier/contract.rs`](src/supplier/contract.rs). BillCraft stamps retrieval time
 and enforces transient evidence handling. Guest output does not settle charges. The
-module limit is 1 MiB and the package JSON limit is 2 MiB. The invocation limits are
+module limit is 1 MiB and the package ZIP limit is 2 MiB, with up to 64 KiB for the manifest. The invocation limits are
 16 MiB of linear memory, 10 million fuel, 16 KiB input, 128 KiB output, and a
 provider deadline up to 2 seconds. BillCraft supplies no WASI imports.
 
@@ -575,9 +575,10 @@ history. Upgrades provision the first-party packages from the application withou
 request. The BillCraft Plugins source installs and updates packages from
 [BillCraft Plugins](https://github.com/EckPhi/billcraft-plugins).
 
-An exporter package is a JSON object with `kind: "exporter"`, `schemaVersion: 1`,
-`contractVersion: 1`, `wasmAbiVersion: 1`, a stable `id`, a `name`, a release `version`, and a
-`wasm` object with the module's `sha256` and `base64`. It declares `fields`, an optional
+An exporter package is a ZIP containing `manifest.json` and the raw `plugin.wasm`.
+Its manifest has `kind: "exporter"`, `schemaVersion: 1`, `contractVersion: 1`,
+`wasmAbiVersion: 1`, a stable `id`, a `name`, a release `version`, and a `wasm` object
+with the module's `sha256`. It declares `fields`, an optional
 `batchField` referring to a boolean field, and a `hostCapability`. Each field has a `key`,
 `label`, `type`, optional `hint`, and optional `required` flag. Supported types are `text`,
 `url`, `email`, `password`, `headers`, `number`, `bool`, and `folder_pattern`. The latter
@@ -631,8 +632,8 @@ that changes that scope requires the organization to review and save its destina
 before delivery resumes. Missing or incompatible packages and denied grants appear as export
 failures. Installing or updating a package does not modify destination settings or history.
 
-The guest sources, build script, and published manifests live in the
-[BillCraft Plugins repository](https://github.com/EckPhi/billcraft-plugins). The JSON files in
-`src/export/bundled/` are release snapshots of the six published manifests. When updating the
-offline baseline for a BillCraft release, copy the corresponding published files from the
+The [BillCraft Plugins repository](https://github.com/EckPhi/billcraft-plugins) owns the guest
+sources and manifest templates. Its CI builds and publishes the ZIP packages on its generated
+`catalog` branch. The six archives in `src/export/bundled/` are release snapshots. When updating
+the offline baseline for a BillCraft release, copy the corresponding archives from the generated
 catalog's `plugins-v2/` directory, keeping the IDs and versions intact.

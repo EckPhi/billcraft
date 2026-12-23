@@ -166,7 +166,7 @@ fn fingerprint(entry: &PluginEntry, runtime: &Runtime) -> String {
             entry.updated_at,
             &entry.id,
             &entry.installed_revision,
-            package::public_definition(entry.definition.clone()),
+            &entry.definition,
         )),
     }
     .expect("package is JSON");
@@ -440,7 +440,7 @@ pub async fn lookup(
             .exchange();
             let outcome = run_guest(
                 package,
-                entry.definition,
+                entry.wasm_module,
                 wasm::LOOKUP,
                 guest_input,
                 exchange,
@@ -518,7 +518,7 @@ pub async fn lookup(
 
 async fn run_guest(
     package: &wasm::Package,
-    definition: serde_json::Value,
+    bytes: Vec<u8>,
     operation: i32,
     input: Vec<u8>,
     exchange: Option<wasm::Exchange>,
@@ -532,7 +532,7 @@ async fn run_guest(
         let permit = wasm::VALIDATIONS.acquire().await?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            package.module(&definition)
+            package.module(&bytes)
         })
         .await?
     };
@@ -614,7 +614,7 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
             };
             let outcome = run_guest(
                 package,
-                entry.definition,
+                entry.wasm_module,
                 wasm::RECONCILE,
                 b"{}".to_vec(),
                 call.clone().exchange(),

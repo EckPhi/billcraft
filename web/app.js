@@ -2804,7 +2804,7 @@ function pluginsSettings(providers = false) {
       button("Manage sources", managePluginSources),
       button("Import URL", () => {
         const url = inp("", { placeholder: "https://…" });
-        modal("Import plugin", field("Plugin JSON URL", url), [{ label: "Import", class: "primary", onclick: async () => {
+        modal("Import plugin", field("Plugin JSON or ZIP URL", url), [{ label: "Import", class: "primary", onclick: async () => {
           const installed = await api("POST", "/api/plugins/import", { url: url.value });
           S.ui.pluginTab = "all";
           if (!inPluginView(installed, providers, isInvoiceCollector)) {
@@ -2880,7 +2880,7 @@ async function managePluginSources() {
           } catch (e) { fail(e); }
         } }, "Remove"))))),
     field("Name", name), field("Source type", type),
-    field("Location", location, "Local: an absolute server folder. HTTP(S): a directory URL listing plugin JSON files. Git: an HTTPS repository containing plugins/."),
+    field("Location", location, "Local: an absolute server folder. HTTP(S): a directory URL listing plugin files. Git: an HTTPS repository containing plugins/ or plugins-v2/."),
   ], [{ label: "Add source", class: "primary", onclick: async () => {
     const source = await api("POST", "/api/plugin-sources", { name: name.value, source_type: type.value, location: location.value });
     S.ui.pluginTab = source.id;

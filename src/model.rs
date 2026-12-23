@@ -381,6 +381,9 @@ pub struct PluginEntry {
     pub homepage: String,
     /// The plugin definition (JSON plugin format).
     pub definition: Value,
+    /// Verified module bytes, persisted separately from the package manifest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wasm_module: Vec<u8>,
     /// Declared version or fingerprint of the last installed source definition.
     #[serde(default)]
     pub version: String,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::plugin_store::wasm_archive::{self, test_archive, test_digest};
 use crate::{database, plugin_store, runner};
 use anyhow::Result;
 use serde_json::Value;
@@ -124,22 +125,30 @@ fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> Result<
 
 #[tokio::test]
 async fn exporter_catalog_rejects_bad_modules_and_requires_update_confirmation() -> Result<()> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use sha2::{Digest, Sha256};
-
     let data = tempfile::tempdir()?;
     let store = Store::open(data.path())?;
     let dir = tempfile::tempdir()?;
     let mut definition = bundled(&store, "billcraft-folder");
     definition["id"] = json!("catalog-exporter");
     definition["name"] = json!("Catalog exporter");
-    let file = dir.path().join("exporter.json");
-    std::fs::write(&file, definition.to_string())?;
+    let file = dir.path().join("exporter.zip");
+    let bytes = store.read(|s| {
+        s.plugins
+            .iter()
+            .find(|p| p.definition["id"] == "billcraft-folder")
+            .unwrap()
+            .wasm_module
+            .clone()
+    });
+    std::fs::write(&file, test_archive(&definition, &bytes))?;
     let mut invalid = definition.clone();
     let module =
         wat::parse_str(r#"(module (import "wasi_snapshot_preview1" "path_open" (func)))"#)?;
-    invalid["wasm"] = json!({"base64":STANDARD.encode(&module),"sha256":crate::store::hex(&Sha256::digest(&module))});
-    std::fs::write(dir.path().join("invalid.json"), invalid.to_string())?;
+    invalid["wasm"] = test_digest(&module);
+    std::fs::write(
+        dir.path().join("invalid.zip"),
+        test_archive(&invalid, &module),
+    )?;
     let source = plugin_store::add_source(
         &store,
         plugin_store::SourceInput {
@@ -153,17 +162,17 @@ async fn exporter_catalog_rejects_bad_modules_and_requires_update_confirmation()
     assert!(files
         .iter()
         .any(|f| f.kind.as_deref() == Some("exporter") && f.incompatibility.is_none()));
-    assert!(files.iter().any(|f| f.file == "invalid.json"
+    assert!(files.iter().any(|f| f.file == "invalid.zip"
         && f.incompatibility
             .as_deref()
             .is_some_and(|s| s.contains("import"))));
-    assert!(plugin_store::install(&store, &source.id, "invalid.json")
+    assert!(plugin_store::install(&store, &source.id, "invalid.zip")
         .await
         .is_err());
-    let plugin = plugin_store::install(&store, &source.id, "exporter.json").await?;
+    let plugin = plugin_store::install(&store, &source.id, "exporter.zip").await?;
     definition["version"] = json!("1.1.0");
     definition["description"] = json!("Updated exporter");
-    std::fs::write(&file, definition.to_string())?;
+    std::fs::write(&file, test_archive(&definition, &bytes))?;
     assert!(plugin_store::check(&store, &plugin.id, Some("1.1.0"), None)
         .await
         .is_err());
@@ -209,6 +218,18 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         .ok()
         .unwrap();
     let original = bundled(&store, "billcraft-folder");
+    let bytes = store.read(|s| {
+        s.plugins
+            .iter()
+            .find(|p| p.definition["id"] == "billcraft-folder")
+            .unwrap()
+            .wasm_module
+            .clone()
+    });
+    let package = |definition| wasm_archive::Package {
+        definition,
+        module: bytes.clone(),
+    };
     store.update(|s| {
         package::add_test_destination(
             s,
@@ -222,7 +243,7 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         denied["id"] = json!("denied-exporter");
         denied["hostCapability"] = json!({"kind":"local"});
         denied["fields"] = json!([]);
-        plugin_store::install_bundled_exporter(s, denied, "denied-exporter").unwrap();
+        plugin_store::install_bundled_exporter(s, package(denied), "denied-exporter").unwrap();
         package::add_test_destination(
             s,
             destination(
@@ -233,7 +254,8 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         );
         let mut incompatible = original.clone();
         incompatible["id"] = json!("incompatible-exporter");
-        plugin_store::install_bundled_exporter(s, incompatible, "incompatible-exporter").unwrap();
+        plugin_store::install_bundled_exporter(s, package(incompatible), "incompatible-exporter")
+            .unwrap();
         package::add_test_destination(
             s,
             destination(
@@ -271,7 +293,8 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
     store.update(|s| {
         let mut installed = original.clone();
         installed["id"] = json!("unavailable-exporter");
-        plugin_store::install_bundled_exporter(s, installed, "unavailable-exporter").unwrap();
+        plugin_store::install_bundled_exporter(s, package(installed), "unavailable-exporter")
+            .unwrap();
     });
     export_job(store.clone(), &["inv"], None, true).await;
     store.read(|s| {

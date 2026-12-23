@@ -2652,7 +2652,7 @@ async fn plugins(State(web): S) -> Json<Value> {
             // The config fields "getConfigOptions" offers choices for, so the settings form
             // doesn't repeat the walk.
             let collector = package::is_collector(&p.definition);
-            p.definition = package::public_definition(p.definition);
+            p.wasm_module.clear();
             let mut v = json!(p);
             v["collector"] = json!(collector);
             v["kind"] = json!(package::catalog_kind(&p.definition, false));
@@ -2721,8 +2721,7 @@ struct InstallBody {
 }
 
 fn plugin_response(mut plugin: PluginEntry) -> Value {
-    plugin.definition = package::public_definition(plugin.definition);
-    plugin.original_definition = plugin.original_definition.map(package::public_definition);
+    plugin.wasm_module.clear();
     json!(plugin)
 }
 

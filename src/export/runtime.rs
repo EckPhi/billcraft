@@ -1,10 +1,8 @@
 use super::host::Invocation;
 use super::package::Manifest;
 use anyhow::{ensure, Context, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -12,7 +10,6 @@ use wasmtime::{
     Caller, ExternType, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, ValType,
 };
 
-pub const MAX_ARTIFACT: usize = (1024 * 1024usize).div_ceil(3) * 4;
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 static MODULES: Mutex<VecDeque<(String, Module)>> = Mutex::new(VecDeque::new());
 static RUNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
@@ -55,16 +52,8 @@ impl Report {
     }
 }
 
-pub fn module(manifest: &Manifest) -> Result<Module> {
-    let bytes = STANDARD
-        .decode(&manifest.wasm.base64)
-        .context("Invalid exporter Wasm bytes")?;
-    ensure!(
-        bytes.len() <= 1024 * 1024
-            && bytes.starts_with(b"\0asm\x01\0\0\0")
-            && crate::store::hex(&Sha256::digest(&bytes)) == manifest.wasm.sha256,
-        "Invalid exporter Wasm artifact"
-    );
+pub fn module(manifest: &Manifest, bytes: &[u8]) -> Result<Module> {
+    crate::plugin_store::wasm_archive::verify_module(bytes, &manifest.wasm.sha256)?;
     {
         let mut cache = MODULES.lock().unwrap();
         if let Some(index) = cache
@@ -78,7 +67,7 @@ pub fn module(manifest: &Manifest) -> Result<Module> {
         }
     }
     use crate::supplier::wasm::{engine, signature};
-    let module = Module::new(engine()?, &bytes).context("Invalid exporter module")?;
+    let module = Module::new(engine()?, bytes).context("Invalid exporter module")?;
     let mut imports = module.imports();
     if let Some(import) = imports.next() {
         ensure!(
@@ -157,13 +146,14 @@ fn guest_call(
 
 fn invoke(
     manifest: Manifest,
+    bytes: Vec<u8>,
     host: Invocation,
     operation: Operation,
     input: Value,
 ) -> Result<Report> {
     let input = serde_json::to_vec(&input)?;
     ensure!(input.len() <= MAX_MESSAGE, "Exporter input exceeds limit");
-    let module = module(&manifest)?;
+    let module = module(&manifest, &bytes)?;
     let mut linker = Linker::new(module.engine());
     linker.func_wrap("billcraft_exporter_v1", "call", guest_call)?;
     let deadline = host.deadline;
@@ -269,6 +259,7 @@ pub async fn acquire() -> Result<tokio::sync::SemaphorePermit<'static>> {
 pub async fn run(
     permit: tokio::sync::SemaphorePermit<'static>,
     manifest: Manifest,
+    bytes: Vec<u8>,
     mut host: Invocation,
     operation: Operation,
     input: Value,
@@ -281,7 +272,7 @@ pub async fn run(
         };
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        invoke(manifest, host, operation, input)
+        invoke(manifest, bytes, host, operation, input)
     })
     .await?
 }

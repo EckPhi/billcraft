@@ -184,8 +184,8 @@ test('exporter view lists only exporter packages and uses the store install acti
     official: { plugins: [
       { file: 'collector.json', kind: 'invoice-collector' },
       { file: 'plugins-v2/provider.json', kind: 'supplier-data-provider' },
-      { file: 'plugins-v2/new-exporter.json', kind: 'exporter' },
-      { file: 'plugins-v2/incompatible-exporter.json', kind: 'exporter', incompatibility: 'Unsupported exporter ABI' },
+      { file: 'plugins-v2/new-exporter.zip', kind: 'exporter' },
+      { file: 'plugins-v2/incompatible-exporter.zip', kind: 'exporter', incompatibility: 'Unsupported exporter ABI' },
     ] },
   });
   app.context.S.plugins.push({ id: 'existing', name: 'Installed exporter', kind: 'exporter', version: '1',
@@ -199,6 +199,6 @@ test('exporter view lists only exporter packages and uses the store install acti
   assert.equal(buttons.length, 1);
   await click(buttons[0]);
   assert.deepEqual(app.calls.at(-1), {
-    method: 'POST', path: '/api/plugins/install', body: { source: 'official', file: 'plugins-v2/new-exporter.json' },
+    method: 'POST', path: '/api/plugins/install', body: { source: 'official', file: 'plugins-v2/new-exporter.zip' },
   });
 });

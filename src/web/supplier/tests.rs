@@ -1,4 +1,9 @@
 use super::*;
+use crate::plugin_store::wasm_archive::{self, test_archive, test_digest};
+
+const TRADE_WASM: &[u8] = include_bytes!("../../../tests/fixtures/plugins/synthetic-trade.wasm");
+const COMPANY_WASM: &[u8] =
+    include_bytes!("../../../tests/fixtures/plugins/synthetic-company.wasm");
 use axum::http::Request;
 use tower::ServiceExt;
 
@@ -43,22 +48,22 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> anyhow::Result<Self> {
-        Self::with_company(include_str!(
+        let definition = serde_json::from_str(include_str!(
             "../../../tests/fixtures/plugins/synthetic-company.json"
-        ))
-        .await
+        ))?;
+        Self::with_company(&definition, COMPANY_WASM).await
     }
 
-    async fn with_company(company: &str) -> anyhow::Result<Self> {
+    async fn with_company(company: &Value, bytes: &[u8]) -> anyhow::Result<Self> {
         let directory = tempfile::tempdir()?;
         let source_folder = directory.path().join("packages");
         std::fs::create_dir(&source_folder)?;
+        let trade = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/plugins/synthetic-trade.json"
+        ))?;
         for (file, body) in [
-            (
-                "synthetic-trade.json",
-                include_str!("../../../tests/fixtures/plugins/synthetic-trade.json"),
-            ),
-            ("synthetic-company.json", company),
+            ("synthetic-trade.zip", test_archive(&trade, TRADE_WASM)),
+            ("synthetic-company.zip", test_archive(company, bytes)),
         ] {
             std::fs::write(source_folder.join(file), body)?;
         }
@@ -84,7 +89,7 @@ impl Fixture {
         .await;
         assert_eq!(status, StatusCode::OK, "{source}");
         let mut installed = Vec::new();
-        for file in ["synthetic-trade.json", "synthetic-company.json"] {
+        for file in ["synthetic-trade.zip", "synthetic-company.zip"] {
             let (status, plugin) = call(
                 &router,
                 &org,
@@ -328,7 +333,7 @@ async fn supplier_timeout_reconciles_before_retry_and_outage_differs_from_no_res
         &f.org,
         "POST",
         "/api/plugins/install",
-        json!({"source":source, "file":"synthetic-company.json"}),
+        json!({"source":source, "file":"synthetic-company.zip"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{reinstalled}");
@@ -636,27 +641,25 @@ async fn supplier_review_shows_both_synthetic_providers_in_browser() -> anyhow::
 
 #[tokio::test]
 async fn supplier_wasm_store_update_pins_code_permissions_and_activation() -> anyhow::Result<()> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use sha2::{Digest, Sha256};
-
     let f = Fixture::new().await?;
     assert_eq!(f.activate(&f.trade, None).await, StatusCode::OK);
     let initial_activation = f.revision(&f.trade).await;
     let route = format!("/api/plugins/{}", f.trade);
-    let artifact = f._directory.path().join("packages/synthetic-trade.json");
-    let mut definition: Value = serde_json::from_slice(&std::fs::read(&artifact)?)?;
+    let artifact = f._directory.path().join("packages/synthetic-trade.zip");
+    let wasm_archive::Package {
+        mut definition,
+        mut module,
+    } = wasm_archive::Package::from_archive(&std::fs::read(&artifact)?)?;
     let (_, entries) = call(&f.router, &f.org, "GET", "/api/plugins", Value::Null).await;
     assert!(entries
         .as_array()
         .unwrap()
         .iter()
-        .all(|entry| entry["definition"]["wasm"]["base64"].is_null()));
+        .all(|entry| entry.get("wasm_module").is_none()));
 
-    let mut module = STANDARD.decode(definition["wasm"]["base64"].as_str().unwrap())?;
     module.extend_from_slice(b"\0\x02\x01x"); // A custom section changes the module revision.
-    definition["wasm"]["base64"] = json!(STANDARD.encode(&module));
-    definition["wasm"]["sha256"] = json!(format!("{:x}", Sha256::digest(&module)));
-    std::fs::write(&artifact, serde_json::to_vec(&definition)?)?;
+    definition["wasm"] = test_digest(&module);
+    std::fs::write(&artifact, test_archive(&definition, &module))?;
     let (status, error) = call(
         &f.router,
         &f.org,
@@ -669,7 +672,7 @@ async fn supplier_wasm_store_update_pins_code_permissions_and_activation() -> an
     assert!(error.to_string().contains("version bump"));
 
     definition["version"] = json!("2.1.0");
-    std::fs::write(&artifact, serde_json::to_vec(&definition)?)?;
+    std::fs::write(&artifact, test_archive(&definition, &module))?;
     let (status, update) = call(
         &f.router,
         &f.org,
@@ -705,9 +708,8 @@ async fn supplier_wasm_store_update_pins_code_permissions_and_activation() -> an
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     module.extend_from_slice(b"\0\x02\x01y");
-    definition["wasm"]["base64"] = json!(STANDARD.encode(&module));
-    definition["wasm"]["sha256"] = json!(format!("{:x}", Sha256::digest(&module)));
-    std::fs::write(&artifact, serde_json::to_vec(&definition)?)?;
+    definition["wasm"] = test_digest(&module);
+    std::fs::write(&artifact, test_archive(&definition, &module))?;
     let (status, _) = call(
         &f.router,
         &f.org,
@@ -734,7 +736,7 @@ async fn supplier_wasm_store_update_pins_code_permissions_and_activation() -> an
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
-    assert!(updated["definition"]["wasm"]["base64"].is_null());
+    assert!(updated.get("wasm_module").is_none());
     assert_eq!(
         f.activate_revision(&f.trade, None, initial_activation)
             .await,
@@ -758,19 +760,17 @@ async fn supplier_wasm_store_reports_incompatible_artifacts_and_previews_permiss
     let f = Fixture::new().await?;
     assert_eq!(f.activate(&f.company, Some(4)).await, StatusCode::OK);
     let folder = f._directory.path().join("packages");
-    let file = folder.join("synthetic-company.json");
-    let original: Value = serde_json::from_slice(&std::fs::read(&file)?)?;
+    let file = folder.join("synthetic-company.zip");
+    let original = wasm_archive::Package::from_archive(&std::fs::read(&file)?)?.definition;
     let mut invalid = original.clone();
     invalid["wasmAbiVersion"] = json!(999);
     std::fs::write(
-        folder.join("unsupported.json"),
-        serde_json::to_vec(&invalid)?,
+        folder.join("unsupported.zip"),
+        test_archive(&invalid, COMPANY_WASM),
     )?;
-    invalid["wasmAbiVersion"] = json!(1);
-    invalid["wasm"]["base64"] = json!("AGFzbQEAAAA=");
     std::fs::write(
-        folder.join("wrong-digest.json"),
-        serde_json::to_vec(&invalid)?,
+        folder.join("wrong-digest.zip"),
+        test_archive(&original, b"\0asm\x01\0\0\0"),
     )?;
     let source = f.store.read(|s| {
         s.plugins
@@ -795,15 +795,15 @@ async fn supplier_wasm_store_reports_incompatible_artifacts_and_previews_permiss
             .as_str()
             .unwrap()
     };
-    assert!(error("unsupported.json").contains("ABI version"));
-    assert!(error("wrong-digest.json").contains("digest mismatch"));
+    assert!(error("unsupported.zip").contains("ABI version"));
+    assert!(error("wrong-digest.zip").contains("digest mismatch"));
 
     let mut updated = original;
     updated["version"] = json!("2.1.0");
     updated["hostCapability"] = json!({
         "kind":"https", "lookup":"https://registry.example/search", "reconcile":"https://registry.example/status"
     });
-    std::fs::write(&file, serde_json::to_vec(&updated)?)?;
+    std::fs::write(&file, test_archive(&updated, COMPANY_WASM))?;
     let route = format!("/api/plugins/{}", f.company);
     let (status, preview) = call(
         &f.router,
@@ -886,9 +886,6 @@ async fn supplier_legacy_charge_blocks_edit_and_reset_until_reconciled() -> anyh
 
 #[tokio::test]
 async fn supplier_recovers_charge_when_guest_cannot_request_status() -> anyhow::Result<()> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use sha2::{Digest, Sha256};
-
     let mut definition: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/plugins/synthetic-company.json"
     ))?;
@@ -912,10 +909,8 @@ async fn supplier_recovers_charge_when_guest_cannot_request_status() -> anyhow::
             )
         )"#
     ))?;
-    definition["wasm"] = json!({
-        "base64": STANDARD.encode(&module), "sha256": format!("{:x}", Sha256::digest(&module))
-    });
-    let f = Fixture::with_company(&definition.to_string()).await?;
+    definition["wasm"] = test_digest(&module);
+    let f = Fixture::with_company(&definition, &module).await?;
     assert_eq!(f.activate(&f.company, Some(2)).await, StatusCode::OK);
     let lookup = || {
         request(

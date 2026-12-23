@@ -56,13 +56,8 @@ pub fn is_wasm_supplier(def: &Value) -> bool {
     def["kind"] == SUPPLIER_PROVIDER && def["schemaVersion"].as_u64() == Some(2)
 }
 
-pub fn public_definition(mut def: Value) -> Value {
-    if is_wasm_supplier(&def) || def["kind"] == EXPORTER {
-        if let Some(artifact) = def["wasm"].as_object_mut() {
-            artifact.remove("base64");
-        }
-    }
-    def
+pub fn is_wasm(def: &Value) -> bool {
+    is_wasm_supplier(def) || def["kind"] == EXPORTER
 }
 
 pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {

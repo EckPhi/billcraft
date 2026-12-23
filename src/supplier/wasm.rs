@@ -1,9 +1,7 @@
 use super::contract::{Capabilities, LookupStatus, ProviderResult, Record, Settlement};
 use anyhow::{anyhow, ensure, Context, Result};
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -16,7 +14,6 @@ use wasmtime::{
     ValType,
 };
 
-pub const MAX_MODULE: usize = 1024 * 1024;
 pub const MAX_INPUT: usize = 16 * 1024;
 pub const MAX_ENDPOINTS: usize = 8;
 pub const MAX_OUTPUT: usize = 128 * 1024;
@@ -181,15 +178,7 @@ impl Package {
                 }
             }
         }
-        let digest = def["wasm"]["sha256"]
-            .as_str()
-            .filter(|s| {
-                s.len() == 64
-                    && s.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
-            .context("Invalid supplier Wasm digest")?
-            .to_owned();
+        let digest = crate::plugin_store::wasm_archive::manifest_digest(def)?.to_owned();
         Ok(Self {
             capabilities: caps,
             access,
@@ -197,38 +186,12 @@ impl Package {
         })
     }
 
-    pub fn module(&self, definition: &Value) -> Result<Module> {
-        let artifact = definition["wasm"]
-            .as_object()
-            .context("Missing supplier Wasm artifact")?;
-        ensure!(
-            artifact.len() == 2,
-            "Unsupported supplier Wasm artifact field"
-        );
-        let raw = artifact
-            .get("base64")
-            .and_then(Value::as_str)
-            .context("Missing supplier Wasm bytes")?;
-        ensure!(
-            raw.len() <= MAX_MODULE.div_ceil(3) * 4,
-            "Supplier Wasm artifact is too large"
-        );
-        let bytes = STANDARD
-            .decode(raw)
-            .context("Invalid base64 supplier Wasm artifact")?;
-        ensure!(
-            bytes.len() <= MAX_MODULE && bytes.starts_with(b"\0asm\x01\0\0\0"),
-            "Invalid core Wasm module"
-        );
-        ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == self.digest,
-            "Supplier Wasm digest mismatch"
-        );
-
+    pub fn module(&self, bytes: &[u8]) -> Result<Module> {
+        crate::plugin_store::wasm_archive::verify_module(bytes, &self.digest)?;
         if let Some(module) = self.cached_module() {
             return Ok(module);
         }
-        let module = Module::new(engine()?, &bytes).context("Invalid supplier Wasm module")?;
+        let module = Module::new(engine()?, bytes).context("Invalid supplier Wasm module")?;
         let mut cache = MODULES.lock().unwrap();
         if !cache.iter().any(|(digest, _)| digest == &self.digest) {
             if cache.len() == 16 {
@@ -250,8 +213,8 @@ impl Package {
         Some(module)
     }
 
-    pub fn validate(&self, def: &Value) -> Result<()> {
-        let module = self.module(def)?;
+    pub fn validate(&self, bytes: &[u8]) -> Result<()> {
+        let module = self.module(bytes)?;
         let mut imports = module.imports();
         let declared = match (self.access.import(), imports.next()) {
             (None, None) => true,
@@ -789,10 +752,10 @@ mod tests {
             "../../tests/fixtures/plugins/synthetic-trade.json"
         ))
         .unwrap();
-        def["wasm"] = serde_json::json!({"base64":STANDARD.encode(&guest), "sha256":format!("{:x}", Sha256::digest(&guest))});
+        def["wasm"] = crate::plugin_store::wasm_archive::test_digest(&guest);
         let package = Package::from_definition(&def).unwrap();
         assert!(package
-            .validate(&def)
+            .validate(&guest)
             .unwrap_err()
             .to_string()
             .contains("undeclared"));

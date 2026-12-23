@@ -8,36 +8,36 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const KIND: &str = "exporter";
 pub const SOURCE: &str = "billcraft-exporters";
 pub const CATALOG_URL: &str = "https://github.com/EckPhi/billcraft-plugins.git";
-const LEGACY: &[(&str, &str, &str)] = &[
+const LEGACY: &[(&str, &str, &[u8])] = &[
     (
         "filesystem",
         "billcraft-folder",
-        include_str!("bundled/billcraft-folder.json"),
+        include_bytes!("bundled/billcraft-folder.zip"),
     ),
     (
         "webhook",
         "billcraft-webhook",
-        include_str!("bundled/billcraft-webhook.json"),
+        include_bytes!("bundled/billcraft-webhook.zip"),
     ),
     (
         "paperless",
         "billcraft-paperless",
-        include_str!("bundled/billcraft-paperless.json"),
+        include_bytes!("bundled/billcraft-paperless.zip"),
     ),
     (
         "sevdesk",
         "billcraft-sevdesk",
-        include_str!("bundled/billcraft-sevdesk.json"),
+        include_bytes!("bundled/billcraft-sevdesk.zip"),
     ),
     (
         "lexware",
         "billcraft-lexware",
-        include_str!("bundled/billcraft-lexware.json"),
+        include_bytes!("bundled/billcraft-lexware.zip"),
     ),
     (
         "email",
         "billcraft-email",
-        include_str!("bundled/billcraft-email.json"),
+        include_bytes!("bundled/billcraft-email.zip"),
     ),
 ];
 
@@ -63,7 +63,6 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct Artifact {
     pub sha256: String,
-    pub base64: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -184,12 +183,8 @@ impl Manifest {
                 && !m.version.trim().is_empty(),
             "Invalid exporter identity"
         );
-        ensure!(
-            m.fields.len() <= 32
-                && m.wasm.sha256.len() == 64
-                && m.wasm.base64.len() <= super::runtime::MAX_ARTIFACT,
-            "Exporter manifest exceeds its limits"
-        );
+        ensure!(m.fields.len() <= 32, "Exporter manifest exceeds its limits");
+        crate::plugin_store::wasm_archive::manifest_digest(value)?;
         ensure!(
             m.description
                 .as_ref()
@@ -428,9 +423,9 @@ pub fn provision(state: &mut State) -> Result<bool> {
     if state.exporters_provisioned {
         return Ok(false);
     }
-    for (old, id, json) in LEGACY {
-        let definition: Value = serde_json::from_str(json)?;
-        let manifest = Manifest::parse(&definition)?;
+    for (old, id, archive) in LEGACY {
+        let package = crate::plugin_store::wasm_archive::Package::from_archive(archive)?;
+        let manifest = Manifest::parse(&package.definition)?;
         ensure!(manifest.id == *id, "Bundled exporter ID mismatch");
         if state
             .plugins
@@ -439,7 +434,7 @@ pub fn provision(state: &mut State) -> Result<bool> {
         {
             bail!("The installed package {id} conflicts with BillCraft's bundled exporter");
         }
-        crate::plugin_store::install_bundled_exporter(state, definition, id)?;
+        crate::plugin_store::install_bundled_exporter(state, package, id)?;
         for dest in state
             .destinations
             .iter_mut()

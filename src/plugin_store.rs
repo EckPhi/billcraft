@@ -16,7 +16,9 @@ pub const OFFICIAL: &str = "official";
 
 mod http_source;
 pub mod package;
+pub(crate) mod wasm_archive;
 use package::version;
+use wasm_archive::Package as SourcePackage;
 
 #[cfg(test)]
 mod http_tests;
@@ -178,6 +180,7 @@ fn entry(
         version: metadata.version,
         installed_revision: package::is_wasm_supplier(&def).then(new_id),
         definition: def,
+        wasm_module: Vec::new(),
         latest_version: None,
         file_path: location,
         is_modified: false,
@@ -245,7 +248,7 @@ fn migrate_url(p: &mut PluginEntry, settings: &Settings) {
 }
 
 fn valid_file(file: &str) -> bool {
-    !file.contains(['/', '\\', ':']) && file.ends_with(".json")
+    !file.contains(['/', '\\', ':']) && (file.ends_with(".json") || file.ends_with(".zip"))
 }
 
 const V2_PREFIX: &str = "plugins-v2/";
@@ -366,17 +369,16 @@ async fn clone_source(source: &PluginSource) -> Result<tempfile::TempDir> {
         bail!("Enter an HTTPS Git repository URL without credentials");
     }
     let dir = tempfile::tempdir()?;
-    git(&[
-        "clone",
-        "--quiet",
-        "--bare",
-        "--depth=1",
-        "--no-tags",
+    let mut args = vec!["clone", "--quiet", "--bare", "--depth=1", "--no-tags"];
+    if source.id == crate::export::package::SOURCE {
+        args.extend(["--branch", "catalog"]);
+    }
+    args.extend([
         "--",
         url.as_str(),
         dir.path().to_str().context("Invalid temporary directory")?,
-    ])
-    .await?;
+    ]);
+    git(&args).await?;
     Ok(dir)
 }
 
@@ -538,26 +540,21 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
     Ok(items)
 }
 
-async fn validate_wasm(definition: Value) -> Result<Value> {
-    if definition["kind"] == package::EXPORTER {
-        let permit = crate::supplier::wasm::VALIDATIONS.acquire().await?;
-        return tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let manifest = crate::export::package::Manifest::parse(&definition)?;
-            crate::export::runtime::module(&manifest)?;
-            Ok(definition)
-        })
-        .await?;
-    }
-    if !package::is_wasm_supplier(&definition) {
-        return Ok(definition);
+async fn validate_wasm(package: SourcePackage) -> Result<SourcePackage> {
+    if !package::is_wasm(&package.definition) {
+        return Ok(package);
     }
     let permit = crate::supplier::wasm::VALIDATIONS.acquire().await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let package = crate::supplier::wasm::Package::from_definition(&definition)?;
-        package.validate(&definition)?;
-        Ok(definition)
+        if package.definition["kind"] == package::EXPORTER {
+            let manifest = crate::export::package::Manifest::parse(&package.definition)?;
+            crate::export::runtime::module(&manifest, &package.module)?;
+        } else {
+            let manifest = crate::supplier::wasm::Package::from_definition(&package.definition)?;
+            manifest.validate(&package.module)?;
+        }
+        Ok(package)
     })
     .await?
 }
@@ -566,40 +563,47 @@ async fn catalog_compatibility(
     bytes: Vec<u8>,
     file: &str,
 ) -> (Option<String>, Option<String>, Option<Value>) {
-    let (kind, error) = compatibility(&bytes, file);
-    if error.is_some()
-        || !matches!(
-            kind.as_deref(),
-            Some(package::SUPPLIER_PROVIDER | package::EXPORTER)
-        )
-    {
-        return (kind, error, None);
-    }
-    let result = match serde_json::from_slice(&bytes) {
-        Ok(definition) => validate_wasm(definition).await,
-        Err(error) => Err(error.into()),
-    };
-    match result {
-        Ok(definition) => (kind, None, definition.get("hostCapability").cloned()),
-        Err(error) => (kind, Some(error.to_string()), None),
-    }
-}
-
-fn compatibility(bytes: &[u8], file: &str) -> (Option<String>, Option<String>) {
-    match serde_json::from_slice::<Value>(bytes).context("Invalid plugin JSON") {
-        Ok(definition) => {
-            let explicit = is_v2_file(file);
-            let kind = package::catalog_kind(&definition, explicit).map(str::to_owned);
-            let error = package::validate(&definition, explicit)
-                .err()
-                .map(|error| format!("{error:#}"));
-            (kind, error)
+    let (definition, kind) = if file.ends_with(".zip") {
+        match SourcePackage::read_archive(&bytes) {
+            Ok(package) => {
+                let kind = package::catalog_kind(&package.definition, true).map(str::to_owned);
+                (Ok(package), kind)
+            }
+            Err(error) => {
+                // A malformed archive still belongs in the catalog with its error.
+                return (None, Some(format!("{error:#}")), None);
+            }
         }
-        Err(error) => (None, Some(format!("{error:#}"))),
+    } else {
+        match serde_json::from_slice::<Value>(&bytes).context("Invalid plugin JSON") {
+            Ok(definition) => {
+                let kind = package::catalog_kind(&definition, is_v2_file(file)).map(str::to_owned);
+                (SourcePackage::json(definition), kind)
+            }
+            Err(error) => return (None, Some(format!("{error:#}")), None),
+        }
+    };
+    let result = async {
+        let package = definition?;
+        if file.ends_with(".zip") {
+            package.validate_archive()?;
+        } else {
+            package::validate(&package.definition, is_v2_file(file))?;
+        }
+        validate_wasm(package).await
+    }
+    .await;
+    match result {
+        Ok(package) => (
+            kind,
+            None,
+            package.definition.get("hostCapability").cloned(),
+        ),
+        Err(error) => (kind, Some(format!("{error:#}")), None),
     }
 }
 
-async fn read_source(source: &PluginSource, file: &str) -> Result<Value> {
+async fn read_source(source: &PluginSource, file: &str) -> Result<SourcePackage> {
     let checkout = if source.source_type == "git" {
         Some(clone_source(source).await?)
     } else {
@@ -610,24 +614,23 @@ async fn read_source(source: &PluginSource, file: &str) -> Result<Value> {
         .map(|dir| dir.path().to_str().context("Invalid temporary directory"))
         .transpose()?;
     if let Some(dir) = git_dir {
-        let path = git_path(file).context("Choose a plugin JSON file from this source")?;
+        let path = git_path(file).context("Choose a plugin JSON or ZIP file from this source")?;
         let output = git(&["--git-dir", dir, "ls-tree", "-z", "HEAD", "--", &path]).await?;
         if !regular_git_paths(&output).any(|entry| entry == path) {
             bail!("Choose a regular plugin file");
         }
     }
     let bytes = source_bytes(source, file, git_dir).await?;
-    let definition = serde_json::from_slice(&bytes).context("Invalid plugin JSON")?;
-    validate_wasm(definition).await
+    validate_wasm(SourcePackage::from_source(&bytes, file)?).await
 }
 
 async fn source_bytes(source: &PluginSource, file: &str, git_dir: Option<&str>) -> Result<Vec<u8>> {
     if let Some(dir) = git_dir {
-        let path = git_path(file).context("Choose a plugin JSON file from this source")?;
+        let path = git_path(file).context("Choose a plugin JSON or ZIP file from this source")?;
         return git(&["--git-dir", dir, "show", &format!("HEAD:{path}")]).await;
     }
     if !valid_file(file) {
-        bail!("Choose a plugin JSON file from this source");
+        bail!("Choose a plugin JSON or ZIP file from this source");
     }
     if source.source_type == "http" {
         return http_source::Directory::new(&source.location)?
@@ -661,7 +664,10 @@ async fn source_bytes(source: &PluginSource, file: &str, git_dir: Option<&str>) 
 
 fn normalized_url(url: &str) -> Result<reqwest::Url> {
     let url = url.trim();
-    let raw = if let Some(rest) = url.strip_prefix("https://github.com/") {
+    let raw = if let Some(rest) = url
+        .strip_prefix("https://github.com/")
+        .filter(|rest| !rest.contains("/releases/download/"))
+    {
         format!(
             "https://raw.githubusercontent.com/{}",
             rest.replacen("/blob/", "/", 1)
@@ -669,14 +675,14 @@ fn normalized_url(url: &str) -> Result<reqwest::Url> {
     } else {
         url.into()
     };
-    let url = reqwest::Url::parse(&raw).context("Enter an HTTPS plugin JSON address")?;
+    let url = reqwest::Url::parse(&raw).context("Enter an HTTPS plugin package address")?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        bail!("Enter an HTTPS plugin JSON address without credentials");
+        bail!("Enter an HTTPS plugin package address without credentials");
     }
     Ok(url)
 }
 
-async fn read_url(url: &str) -> Result<Value> {
+async fn read_url(url: &str) -> Result<SourcePackage> {
     let client = reqwest::Client::builder()
         .https_only(true)
         .timeout(Duration::from_secs(20))
@@ -687,9 +693,9 @@ async fn read_url(url: &str) -> Result<Value> {
         .send()
         .await?
         .error_for_status()?;
+    let file = normalized_url(url)?.path().to_owned();
     let bytes = response_bytes(response).await?;
-    let definition = serde_json::from_slice(&bytes).context("Invalid plugin JSON")?;
-    validate_wasm(definition).await
+    validate_wasm(SourcePackage::from_source(&bytes, &file)?).await
 }
 
 pub(super) async fn response_bytes(mut response: reqwest::Response) -> Result<Vec<u8>> {
@@ -736,34 +742,36 @@ fn insert(plugins: &mut Vec<PluginEntry>, mut plugin: PluginEntry) -> PluginEntr
 
 pub(crate) fn install_bundled_exporter(
     state: &mut crate::model::State,
-    def: Value,
+    package: SourcePackage,
     id: &str,
 ) -> Result<()> {
     let source = get_source(&state.settings, crate::export::package::SOURCE)?;
-    let file = format!("plugins-v2/{id}.json");
-    let plugin = entry(
+    let file = format!("plugins-v2/{id}.zip");
+    let mut plugin = entry(
         None,
-        def,
+        package.definition,
         &source.id,
         &file,
         display_location(&source, &file),
         String::new(),
     )?;
+    plugin.wasm_module = package.module;
     insert(&mut state.plugins, plugin);
     Ok(())
 }
 
 pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<PluginEntry> {
     let source = store.read(|state| get_source(&state.settings, source_id))?;
-    let def = read_source(&source, file).await?;
-    let plugin = entry(
+    let package = read_source(&source, file).await?;
+    let mut plugin = entry(
         None,
-        def,
+        package.definition,
         source_id,
         file,
         display_location(&source, file),
         String::new(),
     )?;
+    plugin.wasm_module = package.module;
     store.try_update(|state| {
         if get_source(&state.settings, source_id)? != source {
             bail!("Plugin source changed; refresh the catalog");
@@ -782,8 +790,16 @@ pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<Plugi
 
 pub async fn import(store: &Store, url: &str) -> Result<PluginEntry> {
     let url = normalized_url(url)?.to_string();
-    let def = read_url(&url).await?;
-    let mut plugin = entry(None, def, "local", "", url.clone(), url.clone())?;
+    let package = read_url(&url).await?;
+    let mut plugin = entry(
+        None,
+        package.definition,
+        "local",
+        "",
+        url.clone(),
+        url.clone(),
+    )?;
+    plugin.wasm_module = package.module;
     store.try_update(|state| {
         migrate_url(&mut plugin, &state.settings);
         if is_v2_file(&plugin.source_file) {
@@ -971,7 +987,7 @@ fn append_diff(path: &str, before: Option<&Value>, after: Option<&Value>, diff: 
 pub async fn preview(store: &Store, id: &str, update: bool) -> Result<Preview> {
     let (installed, source) = update_context(store, id)?;
     let def = if update {
-        upstream(&installed, source.as_ref()).await?
+        upstream(&installed, source.as_ref()).await?.definition
     } else {
         installed
             .original_definition
@@ -987,12 +1003,7 @@ pub async fn preview(store: &Store, id: &str, update: bool) -> Result<Preview> {
         bail!("The plugin is up to date");
     }
     let mut diff = String::new();
-    append_diff(
-        "",
-        Some(&package::public_definition(installed.definition.clone())),
-        Some(&package::public_definition(def.clone())),
-        &mut diff,
-    );
+    append_diff("", Some(&installed.definition), Some(&def), &mut diff);
     Ok(Preview {
         token: preview_token(&installed, &def),
         version,
@@ -1000,26 +1011,27 @@ pub async fn preview(store: &Store, id: &str, update: bool) -> Result<Preview> {
     })
 }
 
-async fn upstream(installed: &PluginEntry, source: Option<&PluginSource>) -> Result<Value> {
-    let def = if let Some(source) = source {
+async fn upstream(installed: &PluginEntry, source: Option<&PluginSource>) -> Result<SourcePackage> {
+    let package = if let Some(source) = source {
         read_source(source, &installed.source_file).await?
     } else if !installed.source_url.is_empty() && installed.source_url != "demo" {
         read_url(&installed.source_url).await?
     } else {
         bail!("This plugin has no update source");
     };
-    package::validate(&def, is_v2_file(&installed.source_file))?;
-    package::ensure_same_package(&installed.definition, &def)?;
-    if package::is_wasm_supplier(&installed.definition) && !package::is_wasm_supplier(&def) {
+    let def = &package.definition;
+    package::validate(def, is_v2_file(&installed.source_file))?;
+    package::ensure_same_package(&installed.definition, def)?;
+    if package::is_wasm_supplier(&installed.definition) && !package::is_wasm_supplier(def) {
         bail!("A Wasm supplier package cannot update to a legacy adapter");
     }
-    if (package::is_wasm_supplier(&def) || def["kind"] == package::EXPORTER)
-        && version(&def) == installed.version
-        && def != installed.definition
+    if (package::is_wasm_supplier(def) || def["kind"] == package::EXPORTER)
+        && version(def) == installed.version
+        && def != &installed.definition
     {
         bail!("Published package content changed without a version bump");
     }
-    Ok(def)
+    Ok(package)
 }
 
 fn update_context(store: &Store, id: &str) -> Result<(PluginEntry, Option<PluginSource>)> {
@@ -1045,7 +1057,11 @@ pub async fn check(
     token: Option<&str>,
 ) -> Result<PluginEntry> {
     let (installed, source) = update_context(store, id)?;
-    let def = upstream(&installed, source.as_ref()).await?;
+    let package = upstream(&installed, source.as_ref()).await?;
+    let SourcePackage {
+        definition: def,
+        module,
+    } = package;
     let latest = version(&def);
     store.try_update(|state| {
         if let Some(source) = &source {
@@ -1083,6 +1099,7 @@ pub async fn check(
             verify_preview(current, &def, token)?;
             crate::supplier::service::ensure_replaceable(store, current)?;
             *current = replace(current, def)?;
+            current.wasm_module = module;
         } else {
             current.latest_version = available;
         }
@@ -1095,8 +1112,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn git_catalog_paths_preserve_legacy_keys_and_distinguish_v2_packages() {
+    #[tokio::test]
+    async fn git_catalog_paths_preserve_legacy_keys_and_distinguish_v2_packages() {
         let listing = concat!(
             "100644 blob a\tplugins/acme.json\0",
             "100644 blob b\tplugins-v2/acme.json\0",
@@ -1114,22 +1131,34 @@ mod tests {
         assert_eq!(git_path("plugins-v2/../acme.json"), None);
 
         let mut def = crate::plugin::example_plugin();
-        assert!(compatibility(def.to_string().as_bytes(), files[0])
-            .1
-            .is_none());
-        assert!(compatibility(def.to_string().as_bytes(), files[1])
-            .1
-            .is_some());
+        assert!(
+            catalog_compatibility(def.to_string().into_bytes(), files[0])
+                .await
+                .1
+                .is_none()
+        );
+        assert!(
+            catalog_compatibility(def.to_string().into_bytes(), files[1])
+                .await
+                .1
+                .is_some()
+        );
         def["kind"] = json!("invoice-collector");
         def["schemaVersion"] = json!(1);
         def["version"] = json!("1");
-        assert!(compatibility(def.to_string().as_bytes(), files[1])
-            .1
-            .is_none());
+        assert!(
+            catalog_compatibility(def.to_string().into_bytes(), files[1])
+                .await
+                .1
+                .is_none()
+        );
         def["schemaVersion"] = json!(2);
-        assert!(compatibility(def.to_string().as_bytes(), files[1])
-            .1
-            .is_some());
+        assert!(
+            catalog_compatibility(def.to_string().into_bytes(), files[1])
+                .await
+                .1
+                .is_some()
+        );
     }
 
     #[test]

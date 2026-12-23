@@ -201,25 +201,25 @@ pub async fn dispatch(
         .collect();
     let input = json!({"settings": manifest.public_settings(dest), "documents": documents});
     let permit = runtime::acquire().await?;
-    let smtp = store.read(|state| -> Result<_> {
+    let (smtp, bytes) = store.read(|state| -> Result<_> {
         if operation != Validate {
             ensure!(
                 state.destinations.iter().any(|current| current == dest),
                 "Destination changed before export began"
             );
-            let id = package::legacy_id(&dest.kind);
-            let current = state
-                .plugins
-                .iter()
-                .find(|p| p.definition["kind"] == package::KIND && p.definition["id"] == id)
-                .context("Exporter is missing. Install it from the plugin store")?;
-            ensure!(
-                current.definition["version"] == manifest.version
-                    && current.definition["wasm"]["sha256"] == manifest.wasm.sha256,
-                "Exporter changed before export began"
-            );
         }
-        Ok(state.settings.smtp.clone())
+        let id = package::legacy_id(&dest.kind);
+        let current = state
+            .plugins
+            .iter()
+            .find(|p| p.definition["kind"] == package::KIND && p.definition["id"] == id)
+            .context("Exporter is missing. Install it from the plugin store")?;
+        ensure!(
+            current.definition["version"] == manifest.version
+                && current.definition["wasm"]["sha256"] == manifest.wasm.sha256,
+            "Exporter changed before export began"
+        );
+        Ok((state.settings.smtp.clone(), current.wasm_module.clone()))
     })?;
     let host = host::Invocation::new(
         &manifest,
@@ -232,7 +232,7 @@ pub async fn dispatch(
             .map(|d| (d.id.clone(), contexts[&d.id].clone()))
             .collect(),
     );
-    runtime::run(permit, manifest, host, operation, input).await
+    runtime::run(permit, manifest, bytes, host, operation, input).await
 }
 
 #[cfg(test)]
