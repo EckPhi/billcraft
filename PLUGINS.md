@@ -325,7 +325,7 @@ for supplier data packages. Both views share source settings and the installatio
 - **Manage sources** in the web interface or **Add source** in the desktop app adds a named store.
   A local source is an absolute folder on the machine running BillCraft, with JSON files directly
   inside it. A Git source is an HTTPS repository with JSON files directly inside `plugins/`,
-  `plugins-v2/`, or both on the default branch. The existing `plugins/` layout keeps legacy
+  `plugins-v2/`, or both on the catalog branch. For custom Git sources this is the default branch. The existing `plugins/` layout keeps legacy
   collectors at their original update paths. Use `plugins-v2/` for typed packages, including
   new collectors. Git sources require the `git` executable on the BillCraft server. The Docker
   image includes it. Mount local source folders into the container before configuring their paths.
@@ -387,13 +387,13 @@ compatibility reason for unsupported kinds and schema versions.
 
 ### Supplier lookup packages
 
-Publish runnable supplier packages as JSON using schema version 2. They add
-`contractVersion: 1`, `wasmAbiVersion: 1`, a `capabilities` object, a `hostCapability`
-object, and `wasm: {"sha256": "...", "base64": "..."}`. Use the fixture manifests below
-as examples. Publish a new `version` whenever the package changes. BillCraft displays the
-module digest and capability changes in the update preview and asks each organization to
-approve the installed revision. Legacy schema 1 packages can update through the same source
-and package ID. Their built-in adapters remain available until upgraded.
+Publish runnable supplier packages as ZIP archives with manifest schema version 2. They add
+`contractVersion: 1`, `wasmAbiVersion: 1`, a `capabilities` object, and a `hostCapability`
+object. Publish a ZIP with `manifest.json` and the raw `plugin.wasm`. The manifest's `wasm`
+object contains the module's `sha256`. Publish a new `version` such as `1.2.3` whenever the
+package changes. BillCraft offers a Wasm package as an update only when its version is newer.
+BillCraft displays the digest and capability changes in the update preview and asks each
+organization to approve the installed revision.
 
 The ABI uses a self-contained core Wasm module. Export 32-bit `memory`, an
 `alloc(i32 length) -> i32 offset` function, and
@@ -410,9 +410,9 @@ Each operation gets a fresh instance.
 The Rust schema for discovery, supplier queries and evidence is in
 [`src/supplier/contract.rs`](src/supplier/contract.rs). BillCraft stamps retrieval time
 and enforces transient evidence handling. Guest output does not settle charges. The
-module limit is 1 MiB and the package JSON limit is 2 MiB. The invocation limits are
-16 MiB of linear memory, 10 million fuel, 16 KiB input, 128 KiB output, and a
-provider deadline up to 2 seconds. BillCraft supplies no WASI imports.
+module limit is 1 MiB and the package ZIP limit is 2 MiB, with up to 64 KiB for the manifest.
+The invocation limits are 16 MiB of linear memory, 10 million fuel, 16 KiB input, 128 KiB output,
+and a provider deadline up to 2 seconds. BillCraft supplies no WASI imports.
 
 A local provider declares `"hostCapability": {"kind":"local"}` and needs no imports.
 The company fixture uses the host's deterministic `synthetic_receipt` capability.
@@ -568,3 +568,90 @@ When you save or import a plugin, BillCraft checks the step structure and points
 the invalid field, for example `getDocuments[0].forEach[1].url`. Indexes start at
 zero. Run an integration against the target portal to check selectors, scripts,
 and sign-in behavior.
+
+## Exporter packages
+
+BillCraft includes Email, Folder, and Webhook. It installs those three packages locally on
+first startup after installation or upgrade. Install Paperless-ngx, sevdesk, and Lexware Office
+individually under **Settings → Exporter Plugins**. The official catalog comes from
+[BillCraft Plugins](https://github.com/EckPhi/billcraft-plugins).
+
+Use **Settings → Export** to configure destinations for the selected organization. An upgraded
+installation keeps destination IDs, settings, credentials, approvals, and history. Destinations
+that need an exporter display a link to it in the store. Delivery can resume after installation
+when the package requests the previous scope. Review and save the destination if its scope changes.
+
+A bundled exporter can be updated from the catalog. Startup keeps the version already installed.
+If its package ID is already in use by another source or kind, BillCraft reports the conflict in
+the server log and keeps the existing package. Deleting a bundled exporter from the store
+requires removing its destinations first. Once deleted, it stays removed across restarts and can
+be reinstalled from the catalog.
+
+An exporter package is a ZIP containing `manifest.json` and the raw `plugin.wasm`.
+Its manifest has `kind: "exporter"`, `schemaVersion: 1`, `contractVersion: 1`,
+`wasmAbiVersion: 1`, a stable `id`, a `name`, a release `version`, and a `wasm` object
+with the module's `sha256`. It declares `fields`, an optional
+`batchField` referring to a boolean field, and a `hostCapability`. Each field has a `key`,
+`label`, `type`, optional `hint`, and optional `required` flag. Supported types are `text`,
+`url`, `email`, `password`, `headers`, `number`, `bool`, and `folder_pattern`. The latter
+uses the built-in pattern editor with folder access. Passwords, custom headers, and network
+addresses are resolved by the host rather than passed as settings to the guest.
+
+### Exporter Wasm ABI 1
+
+The core module exports `memory`, `alloc(size: i32) -> i32`, and
+`invoke(operation: i32, input: i32, length: i32) -> i64`. The result packs the output pointer in
+the high 32 bits and the byte count in the low 32 bits. Input and output are UTF-8 JSON.
+The input object holds `settings` and an ordered `documents` array with document ID, invoice ID,
+type, vendor, date, amount, currency, tax amount, BillCraft filename, and effective classification.
+BillCraft attaches the matching original PDFs during host calls.
+
+| Operation | Input | Result |
+| --- | --- | --- |
+| 0, validate configuration | Settings and an empty document array | A reference or an error. Host calls are denied. |
+| 1, test connection | Settings and an empty document array | A reference displayed as the test message or an error. Only probes are permitted. |
+| 2, deliver one | Settings and one document | A reference or an error. |
+| 3, deliver batch | Settings and at least two documents | A shared reference or error, or one outcome per input document ID. |
+
+Return `{"reference":"…"}` or `{"error":"…"}`. For per-document batch results, return
+`{"documents":[{"id":"…","reference":"…"},{"id":"…","error":"…"}]}` with every ID present
+exactly once. BillCraft owns selection, scheduling, and retries. The guest should report partial
+delivery accurately so a retry can target failed documents.
+
+The optional import `billcraft_exporter_v1.call(input: i32, length: i32, output: i32, capacity: i32) -> i32`
+takes a JSON request and copies the JSON reply into the caller's output buffer. The return value
+is its length. Calls are bounded, and the same operation or HTTP endpoint can be used once per
+invocation. The sandbox exposes no WASI imports.
+
+An invocation may use 32 MiB of linear memory, 2 MiB of input, and 25 million fuel plus 1,000
+per input byte. A delivery has 90 seconds, and an email gets more time for large attachments.
+Once a server answers with a 2xx status, a reply that breaks off still counts as delivered.
+
+| Capability | Host requests |
+| --- | --- |
+| `local` | None. |
+| `folder` | `folder_probe` or `folder_write`. The `directory` setting and BillCraft's resolved pattern determine the path. Existing symbolic links below that folder are followed. |
+| `mail` | `mail_probe` or `mail_send`, with `subject` and `body` for the send. BillCraft renders subject variables and uses the configured `recipient` and server SMTP profile. It attaches one PDF or a ZIP of the batch. |
+| `http` | `http`, with an `endpoint` name and a `json` or `multipart` body as declared by that endpoint. The reply contains `status` and `text` or an `error`. |
+
+HTTP endpoints name an exact `url` or a destination `urlField`. They can append a fixed
+`suffix` or, for a multipart follow-up, insert a prior response's `id` path segment using
+`responseIdFrom`. GET with `body: "none"` is for probes. POST accepts `json`, `json_pdf`
+(injects `pdfBase64`), `json_pdf_batch` (injects it into each object in the ordered
+`documents` array), or `multipart` (takes a `field`, `filename` and optional text
+`fields` and attaches the original PDF). The host supplies declared headers, including
+`headersField` and `credentialField`. Users may set `Host` in their own headers. BillCraft
+rejects `Content-Length`, `Transfer-Encoding`, and `Upgrade`. Redirects are disabled. Configured HTTP and HTTPS
+targets may be on private networks, including a locally hosted Paperless instance.
+
+The destination grant covers the approved target and declared operations. A package update
+that changes that scope requires the organization to review and save its destination settings
+before delivery resumes. Missing or incompatible packages and denied grants appear as export
+failures. Installing or updating a package does not modify destination settings or history.
+
+The [BillCraft Plugins repository](https://github.com/EckPhi/billcraft-plugins) owns the guest
+sources and manifest templates. Its CI builds and publishes the individual ZIP packages on its
+generated `catalog` branch. To refresh the release snapshots, copy the published
+`billcraft-email.zip`, `billcraft-folder.zip`, and `billcraft-webhook.zip` from that branch
+into `src/export/bundled/`. Keep the published IDs and versions intact and run the offline
+bootstrap and legacy-upgrade tests before releasing BillCraft.

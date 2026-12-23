@@ -68,7 +68,7 @@ impl LookupReply {
 
 enum Runtime {
     Legacy(Adapter),
-    Wasm(wasm::Package),
+    Wasm(Box<wasm::Package>),
 }
 
 impl Runtime {
@@ -152,7 +152,9 @@ fn runtime(entry: &PluginEntry) -> Option<Runtime> {
         return None;
     }
     if package::is_wasm_supplier(def) {
-        return wasm::Package::from_definition(def).ok().map(Runtime::Wasm);
+        return wasm::Package::from_definition(def).ok().map(|package| {
+            Runtime::Wasm(Box::new(package.bind_module(entry.wasm_module.clone())))
+        });
     }
     Adapter::from_key(def["adapter"].as_str()?).map(Runtime::Legacy)
 }
@@ -166,7 +168,7 @@ fn fingerprint(entry: &PluginEntry, runtime: &Runtime) -> String {
             entry.updated_at,
             &entry.id,
             &entry.installed_revision,
-            package::public_definition(entry.definition.clone()),
+            &entry.definition,
         )),
     }
     .expect("package is JSON");

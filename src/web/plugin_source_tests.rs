@@ -47,21 +47,21 @@ async fn custom_sources_can_be_listed_edited_and_removed() -> anyhow::Result<()>
     assert_eq!(updated["id"], added["id"]);
     assert_eq!(updated["location"], changed["location"]);
     let (_, listed) = call(&router, Method::GET, "/api/plugin-sources", Value::Null).await?;
-    assert_eq!(listed.as_array().unwrap().len(), 2);
-    assert_eq!(listed[1], updated);
+    assert_eq!(listed.as_array().unwrap().len(), 3);
+    assert_eq!(listed[2], updated);
     drop(router);
     drop(store);
     let store = Arc::new(crate::store::Store::open(directory.path())?);
     let (app, _) = App::new(store, true);
     let router = router_with_credentials(app, None, None);
     let (_, listed) = call(&router, Method::GET, "/api/plugin-sources", Value::Null).await?;
-    assert_eq!(listed[1], updated, "source edits must survive a restart");
+    assert_eq!(listed[2], updated, "source edits must survive a restart");
     assert_eq!(
         call(&router, Method::DELETE, &path, Value::Null).await?.0,
         StatusCode::OK
     );
     let (_, listed) = call(&router, Method::GET, "/api/plugin-sources", Value::Null).await?;
-    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed.as_array().unwrap().len(), 2);
     assert_eq!(listed[0]["id"], "official");
     Ok(())
 }
@@ -97,7 +97,7 @@ async fn invalid_source_edits_leave_the_saved_source_unchanged() -> anyhow::Resu
         );
     }
     let (_, listed) = call(&router, Method::GET, "/api/plugin-sources", Value::Null).await?;
-    assert_eq!(listed[1], added);
+    assert_eq!(listed[2], added);
     assert_eq!(
         call(
             &router,
@@ -208,8 +208,14 @@ async fn supplier_package_install_and_update_are_independent_of_integrations() -
     assert_eq!(status, StatusCode::OK);
     assert_eq!(create(&installed).await?.0, StatusCode::BAD_REQUEST);
     let (_, listed) = call(&router, Method::GET, "/api/plugins", Value::Null).await?;
-    assert_eq!(listed[1]["kind"], "supplier-data-provider");
-    assert_eq!(listed[1]["collector"], false);
+    let listed = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == installed["id"])
+        .unwrap();
+    assert_eq!(listed["kind"], "supplier-data-provider");
+    assert_eq!(listed["collector"], false);
 
     let package_path = format!("/api/plugins/{}", installed["id"].as_str().unwrap());
     std::fs::write(&provider_file, unknown_schema.to_string())?;
@@ -267,7 +273,15 @@ async fn supplier_package_install_and_update_are_independent_of_integrations() -
     store.read(|state| {
         assert_eq!(state.integrations.len(), 1);
         assert_eq!(state.integrations[0].plugin_id, collector["id"]);
-        assert_eq!(state.plugins[1].version, "2.0.0");
+        assert_eq!(
+            state
+                .plugins
+                .iter()
+                .find(|p| p.id == installed["id"])
+                .unwrap()
+                .version,
+            "2.0.0"
+        );
     });
     Ok(())
 }

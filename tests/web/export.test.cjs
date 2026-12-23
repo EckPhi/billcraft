@@ -42,3 +42,30 @@ test('warning-only offers proceed; all-blocked offers correction only', async ()
     assert.ok(scope.some(x=>x.id==='w'));
   }
 });
+
+test('export settings offer a catalog link until an exporter is installed', () => {
+  const h = (tag, attrs, ...children) => ({
+    tag, attrs, children: children.flat(Infinity),
+    append(...nodes) { this.children.push(...nodes.flat(Infinity)); },
+  });
+  const context = vm.createContext({
+    S: { plugins: [], destinations: [], docs: [] },
+    h, icon: () => null, rowItem: (...children) => h('div', {}, ...children),
+    isExporter: (plugin) => plugin.kind === 'exporter',
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('function exporterDefinitions('),
+    source.indexOf('// ---------- integrations ----------')), context);
+  const nodes = (node) => node && typeof node === 'object'
+    ? [node, ...node.children.flatMap(nodes)] : [];
+  const first = nodes(context.exportSettings());
+  assert.ok(first.some((node) => node.attrs.href === '#/settings/exporter-plugins'));
+  assert.ok(first.every((node) => !node.children.includes('Add destination')));
+
+  context.S.destinations.push({ id: 'legacy', exporter_id: 'billcraft-webhook', name: 'Saved webhook' });
+  context.S.plugins.push({ kind: 'exporter', definition: { id: 'billcraft-folder', name: 'Folder' } });
+  const partial = nodes(context.exportSettings());
+  assert.ok(partial.some((node) => node.attrs.href === '#/settings/exporter-plugins/billcraft-webhook'));
+  assert.ok(partial.some((node) => node.children.includes('Saved webhook')));
+  assert.equal(partial.filter((node) => node.children.includes('Add destination')).length, 1);
+});

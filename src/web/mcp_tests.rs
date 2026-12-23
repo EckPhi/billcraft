@@ -336,7 +336,10 @@ async fn mcp_plugin_edits_are_validated_and_persisted() -> anyhow::Result<()> {
     )
     .await;
     assert_eq!(invalid["result"]["isError"], true);
-    assert_eq!(store.read(|s| s.plugins.len()), 0);
+    assert!(!store.read(|s| s
+        .plugins
+        .iter()
+        .any(|p| package::is_collector(&p.definition))));
     let mut definition = crate::plugin::example_plugin();
     let created = tool_value(
         &rpc(
@@ -360,7 +363,10 @@ async fn mcp_plugin_edits_are_validated_and_persisted() -> anyhow::Result<()> {
     );
     let read = tool_value(&rpc(&client, &config, "plugin_get", json!({"plugin_id":id})).await);
     assert_eq!(read["definition"]["name"], "Fixed portal");
-    assert_eq!(store.read(|s| s.plugins[0].name.clone()), "Fixed portal");
+    assert_eq!(
+        store.read(|s| s.plugins.iter().find(|p| p.id == id).unwrap().name.clone()),
+        "Fixed portal"
+    );
     *app.current.lock().unwrap() = Some(RunRecord {
         id: "active-run".into(),
         org_id: String::new(),
@@ -380,7 +386,10 @@ async fn mcp_plugin_edits_are_validated_and_persisted() -> anyhow::Result<()> {
     )
     .await;
     assert_eq!(blocked["result"]["isError"], true);
-    assert_eq!(store.read(|s| s.plugins[0].name.clone()), "Fixed portal");
+    assert_eq!(
+        store.read(|s| s.plugins.iter().find(|p| p.id == id).unwrap().name.clone()),
+        "Fixed portal"
+    );
     app.current.lock().unwrap().take();
     let unknown = rpc(&client, &config, "not_a_tool", json!({})).await;
     assert_eq!(unknown["error"]["code"], -32602);

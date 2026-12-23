@@ -46,7 +46,12 @@ impl Store {
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        let (db, state) = database::open(dir)?;
+        let (db, mut state) = database::open(dir)?;
+        let migrated = crate::export::package::migrate_legacy_destinations(&mut state);
+        let provisioned = crate::export::package::provision_bundled(&mut state)?;
+        if migrated || provisioned {
+            database::save_state(&db, &mut state)?;
+        }
         Ok(Self {
             dir: dir.to_path_buf(),
             state: Mutex::new(state),

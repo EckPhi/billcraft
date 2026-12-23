@@ -3,6 +3,8 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub use crate::export::package::KIND as EXPORTER;
+
 pub const COLLECTOR: &str = "invoice-collector";
 pub(crate) const SUPPLIER_PROVIDER: &str = "supplier-data-provider";
 
@@ -19,6 +21,24 @@ pub fn version(def: &Value) -> String {
     declared_version(def)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("sha256:{:x}", Sha256::digest(def.to_string())))
+}
+
+/// Does this definition replace the installed version? Wasm packages only move forward, so a
+/// catalog that lags behind cannot offer an older one. Collectors may use any version text.
+pub fn is_update(def: &Value, installed: &str) -> bool {
+    let latest = version(def);
+    if !is_wasm(def) {
+        return latest != installed;
+    }
+    match (
+        semver::Version::parse(&latest),
+        semver::Version::parse(installed),
+    ) {
+        (Ok(latest), Ok(installed)) => latest.cmp_precedence(&installed).is_gt(),
+        // A legacy supplier definition may carry free text before its first Wasm package.
+        (Ok(_), Err(_)) => true,
+        (Err(_), _) => false,
+    }
 }
 
 fn declared_version(def: &Value) -> Option<&str> {
@@ -54,13 +74,8 @@ pub fn is_wasm_supplier(def: &Value) -> bool {
     def["kind"] == SUPPLIER_PROVIDER && def["schemaVersion"].as_u64() == Some(2)
 }
 
-pub fn public_definition(mut def: Value) -> Value {
-    if is_wasm_supplier(&def) {
-        if let Some(artifact) = def["wasm"].as_object_mut() {
-            artifact.remove("base64");
-        }
-    }
-    def
+pub fn is_wasm(def: &Value) -> bool {
+    is_wasm_supplier(def) || def["kind"] == EXPORTER
 }
 
 pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
@@ -71,7 +86,7 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
         bail!("Packages in plugins-v2/ require kind and schemaVersion");
     }
     let kind = kind(def)?;
-    if !matches!(kind, COLLECTOR | SUPPLIER_PROVIDER) {
+    if !matches!(kind, COLLECTOR | SUPPLIER_PROVIDER | EXPORTER) {
         bail!("Unsupported plugin kind: {kind}");
     }
     let schema_version = schema_version(def, kind)?;
@@ -81,8 +96,14 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
     if (explicit || kind != COLLECTOR) && declared_version(def).is_none() {
         bail!("Plugin version must be a non-empty string");
     }
+    if is_wasm(def) && semver::Version::parse(&version(def)).is_err() {
+        bail!("Wasm package versions must look like 1.2.3");
+    }
     let (id, name) = if kind == COLLECTOR {
         crate::plugin::validate(def)?
+    } else if kind == EXPORTER {
+        let manifest = crate::export::package::Manifest::parse(def)?;
+        (manifest.id, manifest.name)
     } else {
         let wasm = is_wasm_supplier(def);
         for field in fields.keys() {

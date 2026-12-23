@@ -1,33 +1,18 @@
-//! Export destinations: folder, webhook, Paperless, sevdesk, Lexware and email.
-//! Request shapes match Invoice Radar's, so existing receivers keep working.
+//! BillCraft's export selection, naming and exporter dispatch.
 use crate::classification::ExportContext;
 use crate::model::*;
 use crate::store::Store;
-use crate::template::{export_path, export_vars, render};
-use anyhow::{anyhow, bail, Context, Result};
-use base64::Engine;
-use serde_json::{json, Value};
+use crate::template::export_path;
+use anyhow::{ensure, Context, Result};
+use serde_json::json;
 use std::collections::HashMap;
 use std::io::Write;
-use std::time::Duration;
 
-pub const SEVDESK_UPLOAD: &str = "https://my.sevdesk.de/api/v1/Voucher/Factory/uploadTempFile";
-pub const SEVDESK_SAVE: &str = "https://my.sevdesk.de/api/v1/Voucher/Factory/saveVoucher";
-pub const LEXWARE_VOUCHERS: &str = "https://api.lexware.io/v1/vouchers";
-/// Tax rates sevdesk accepts when a rate is worked out from a tax amount.
-pub const SEVDESK_TAX_RATES: [f64; 6] = [0.0, 7.0, 10.0, 13.0, 19.0, 20.0];
-/// Default subjects of the email destination.
-pub const DEFAULT_EMAIL_SUBJECT: &str = "Invoice {{invoiceId}} from {{vendor}}";
-pub const DEFAULT_BATCH_SUBJECT: &str = "BillCraft export ({{documentCount}} documents)";
-
-pub const KINDS: &[(&str, &str)] = &[
-    ("filesystem", "Folder"),
-    ("webhook", "Webhook"),
-    ("paperless", "Paperless-ngx"),
-    ("sevdesk", "sevdesk"),
-    ("lexware", "Lexware Office"),
-    ("email", "Email"),
-];
+mod host;
+pub mod package;
+pub mod runtime;
+#[cfg(test)]
+mod tests;
 
 fn f(dest: &Destination, key: &str) -> String {
     dest.fields
@@ -71,13 +56,6 @@ pub fn applies(doc: &Document, dest: &Destination, manual: bool) -> bool {
         return false;
     }
     true
-}
-
-fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_default()
 }
 
 /// The pattern a folder destination uses: its own, or the organization's.
@@ -182,444 +160,112 @@ fn write_folder_pdf(path: &std::path::Path, document_id: &str, pdf: &[u8]) -> Re
     }
 }
 
-/// Send one document to one destination. Returns a reference (path, id) on success.
-pub async fn export_one(
+pub fn plan(store: &Store, dest: &Destination) -> Result<(PluginEntry, package::Manifest)> {
+    store.read(|state| package::resolve(state, dest))
+}
+
+pub async fn dispatch(
     store: &Store,
-    doc: &Document,
     dest: &Destination,
-    ctx: &ExportContext,
-) -> Result<String> {
-    let org = &ctx.org;
-    let pdf = store.read_pdf(doc).context("The PDF file is missing")?;
-    let name = file_name(doc, ctx);
-    match dest.kind.as_str() {
-        "filesystem" => {
-            let dir = f(dest, "directoryPath");
-            let base = if dir.is_empty() {
-                store.dir.join("exports")
-            } else {
-                dir.into()
-            };
-            let rel = export_path(doc, &pattern_for(dest, org), &ctx.classification)?;
-            let path = rel.split('/').fold(base, |p, seg| p.join(seg));
-            write_folder_pdf(&path, &doc.id, &pdf)
-        }
-        "webhook" => {
-            let url = f(dest, "url");
-            let body = json!({
-                "id": doc.id,
-                "documentId": if doc.invoice_id.is_empty() { &doc.id } else { &doc.invoice_id },
-                "type": doc.doc_type,
-                "amount": doc.amount,
-                "currency": doc.currency,
-                "vendor": doc.vendor,
-                "date": doc.date,
-                "classification": ctx.classification,
-                "pdfBase64": base64::engine::general_purpose::STANDARD.encode(&pdf),
-            });
-            let mut req = client().post(&url).json(&body);
-            if let Some(Value::Object(h)) = dest.fields.get("headers") {
-                for (k, v) in h {
-                    req = req.header(k.as_str(), crate::template::value_to_text(v));
-                }
-            }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| anyhow!("Request failed: {e}"))?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                bail!(
-                    "Webhook answered {status}: {}",
-                    text.chars().take(200).collect::<String>()
-                );
-            }
-            Ok(text.chars().take(500).collect())
-        }
-        "paperless" => {
-            let base = f(dest, "url").trim_end_matches('/').to_string();
-            let token = f(dest, "apiToken");
-            let id = if doc.invoice_id.is_empty() {
-                doc.id.clone()
-            } else {
-                doc.invoice_id.clone()
-            };
-            let clean = |s: &str| {
-                s.chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                    .collect::<String>()
-            };
-            let fname = format!("{}-{}.pdf", clean(&doc.vendor), clean(&id));
-            let part = reqwest::multipart::Part::bytes(pdf)
-                .file_name(fname)
-                .mime_str("application/pdf")?;
-            let form = reqwest::multipart::Form::new()
-                .part("document", part)
-                .text("title", format!("{} - {}", doc.vendor, id))
-                .text("created", doc.date.clone());
-            let resp = client()
-                .post(format!("{base}/api/documents/post_document/"))
-                .header("Authorization", format!("Token {token}"))
-                .header("Accept", "application/json; version=9")
-                .multipart(form)
-                .send()
-                .await
-                .map_err(|e| anyhow!("Request failed: {e}"))?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                bail!("Paperless request failed with status {status}: {text}");
-            }
-            Ok(text.trim_matches('"').to_string())
-        }
-        "sevdesk" => sevdesk(doc, dest, pdf, &name).await,
-        "lexware" => lexware(doc, dest, pdf, &name).await,
-        "email" => {
-            send_email(
-                store,
-                std::slice::from_ref(doc),
-                dest,
-                &HashMap::from([(doc.id.clone(), ctx.clone())]),
-            )
-            .await
-        }
-        other => bail!("Unknown destination type {other}"),
-    }
-}
-
-/// The tax rate for sevdesk: from the tax amount when known (nearest allowed rate within 0.5),
-/// else the destination's default rate.
-pub fn sevdesk_tax_rate(amount: Option<f64>, tax: Option<f64>, default_rate: f64) -> f64 {
-    let fallback = if default_rate.is_finite() && (0.0..=100.0).contains(&default_rate) {
-        (default_rate * 100.0).round() / 100.0
-    } else {
-        0.0
-    };
-    if tax == Some(0.0) {
-        return 0.0;
-    }
-    let (Some(a), Some(t)) = (amount, tax) else {
-        return fallback;
-    };
-    if !a.is_finite() || a <= t || t < 0.0 {
-        return fallback;
-    }
-    let rate = t / (a - t) * 100.0;
-    let nearest = SEVDESK_TAX_RATES.iter().copied().fold(0.0, |best, r| {
-        if (r - rate).abs() < (best - rate).abs() {
-            r
-        } else {
-            best
-        }
-    });
-    if (nearest - rate).abs() <= 0.5 {
-        nearest
-    } else {
-        fallback
-    }
-}
-
-async fn sevdesk(doc: &Document, dest: &Destination, pdf: Vec<u8>, name: &str) -> Result<String> {
-    let key = f(dest, "apiKey");
-    let ua = "BillCraft";
-    let part = reqwest::multipart::Part::bytes(pdf)
-        .file_name(name.to_string())
-        .mime_str("application/pdf")?;
-    let resp = client()
-        .post(SEVDESK_UPLOAD)
-        .header("Authorization", &key)
-        .header("User-Agent", ua)
-        .multipart(reqwest::multipart::Form::new().part("file", part))
-        .send()
-        .await?;
-    if resp.status().as_u16() >= 300 {
-        let t = resp.text().await.unwrap_or_default();
-        bail!(
-            "sevdesk upload failed: {}",
-            t.chars().take(100).collect::<String>()
-        );
-    }
-    let v: Value = resp.json().await?;
-    let filename = v["objects"]["filename"]
-        .as_str()
-        .ok_or_else(|| anyhow!("sevdesk upload did not return filename"))?
-        .to_string();
-    let date = chrono::NaiveDate::parse_from_str(&doc.date, "%Y-%m-%d")
-        .map(|d| d.format("%d.%m.%Y").to_string())
-        .unwrap_or_default();
-    let default_rate = dest
-        .fields
-        .get("defaultTaxRate")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    let tax_amount = doc
-        .metadata
-        .get("taxAmount")
-        .and_then(|v| v.as_f64())
-        .map(f64::abs);
-    let rate = sevdesk_tax_rate(doc.amount, tax_amount, default_rate);
-    let mut body = json!({
-        "voucher": {
-            "objectName": "Voucher", "mapAll": true, "voucherDate": date, "supplier": null,
-            "supplierName": doc.vendor, "description": if doc.invoice_id.is_empty() { &doc.id } else { &doc.invoice_id },
-            "payDate": null, "status": 50, "taxRule": {"id": "9", "objectName": "TaxRule"},
-            "creditDebit": "C", "voucherType": "VOU"
-        },
-        "voucherPosSave": [{"objectName": "VoucherPos", "mapAll": true, "sumGross": doc.amount.unwrap_or(0.0), "taxRate": rate, "net": false}],
-        "voucherPosDelete": null,
-        "filename": filename,
-    });
-    if let Some(c) = &doc.currency {
-        if c != "EUR" {
-            body["voucher"]["currency"] = json!(c);
-            body["voucher"]["propertyForeignCurrencyDeadline"] = json!(date);
-        }
-    }
-    let resp = client()
-        .post(SEVDESK_SAVE)
-        .header("Authorization", &key)
-        .header("User-Agent", ua)
-        .json(&body)
-        .send()
-        .await?;
-    let status = resp.status().as_u16();
-    if status != 200 && status != 201 {
-        let t = resp.text().await.unwrap_or_default();
-        bail!(
-            "sevdesk voucher creation failed: {}",
-            t.chars().take(100).collect::<String>()
-        );
-    }
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
-    Ok(v["objects"]["voucher"]["voucherNumber"]
-        .as_str()
-        .or(v["objects"]["voucher"]["id"].as_str())
-        .unwrap_or("created")
-        .to_string())
-}
-
-/// Lexware voucher type for a document type.
-pub fn lexware_type(doc_type: &str) -> &'static str {
-    match doc_type {
-        "outgoing_invoice" => "salesinvoice",
-        "outgoing_credit_note" => "salescreditnote",
-        "refund" => "purchasecreditnote",
-        _ => "purchaseinvoice",
-    }
-}
-
-async fn lexware(doc: &Document, dest: &Destination, pdf: Vec<u8>, name: &str) -> Result<String> {
-    let key = f(dest, "apiKey");
-    let mut body = json!({
-        "type": lexware_type(&doc.doc_type),
-        "voucherStatus": "unchecked",
-        "taxType": "gross",
-        "useCollectiveContact": true,
-        "voucherNumber": if doc.invoice_id.is_empty() { &doc.id } else { &doc.invoice_id },
-        "contactName": doc.vendor,
-        "voucherDate": doc.date,
-    });
-    if let Some(a) = doc.amount {
-        body["totalGrossAmount"] = json!(format!("{a:.2}"));
-    }
-    let resp = client()
-        .post(LEXWARE_VOUCHERS)
-        .bearer_auth(&key)
-        .header("Accept", "application/json")
-        .json(&body)
-        .send()
-        .await?;
-    let status = resp.status().as_u16();
-    if status != 200 && status != 201 {
-        let t = resp.text().await.unwrap_or_default();
-        bail!("Lexware voucher creation failed: {t}");
-    }
-    let v: Value = resp.json().await?;
-    let id = v["id"]
-        .as_str()
-        .ok_or_else(|| anyhow!("Lexware voucher creation did not return voucher ID"))?
-        .to_string();
-    let part = reqwest::multipart::Part::bytes(pdf)
-        .file_name(name.to_string())
-        .mime_str("application/pdf")?;
-    let resp = client()
-        .post(format!("{LEXWARE_VOUCHERS}/{id}/files"))
-        .bearer_auth(&key)
-        .header("Accept", "application/json")
-        .multipart(reqwest::multipart::Form::new().part("file", part))
-        .send()
-        .await?;
-    if resp.status().as_u16() >= 300 {
-        let t = resp.text().await.unwrap_or_default();
-        bail!("Lexware file upload failed: {t}");
-    }
-    Ok(id)
-}
-
-/// Email one or several documents (several: one message with a ZIP when the destination says so).
-pub async fn send_email(
-    store: &Store,
+    manifest: package::Manifest,
+    operation: runtime::Operation,
     docs: &[Document],
-    dest: &Destination,
     contexts: &HashMap<String, ExportContext>,
-) -> Result<String> {
-    use lettre::message::{header::ContentType, Attachment, MultiPart, SinglePart};
-    use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
-    let smtp = store.read(|s| s.settings.smtp.clone());
-    if smtp.host.is_empty() {
-        bail!("Set up the outgoing mail server (SMTP) in Settings first");
+) -> Result<runtime::Report> {
+    use runtime::Operation::*;
+    if operation != Validate {
+        package::approved(&manifest, dest)?;
     }
-    let to = f(dest, "recipientEmail");
-    let subject_t = {
-        let s = f(dest, "subject");
-        if !s.is_empty() {
-            s
-        } else if docs.len() > 1 {
-            DEFAULT_BATCH_SUBJECT.to_string()
-        } else {
-            DEFAULT_EMAIL_SUBJECT.to_string()
+    manifest.config(dest, operation != Validate)?;
+    ensure!(
+        matches!((operation, docs.len()), (Validate | Test, 0) | (One, 1))
+            || (operation == Batch && docs.len() > 1 && manifest.batches(dest)),
+        "Invalid exporter invocation"
+    );
+    ensure!(
+        docs.iter().all(|d| d.org_id == dest.org_id
+            && contexts.get(&d.id).is_some_and(|c| c.org.id == dest.org_id)),
+        "Document is outside the export destination organization"
+    );
+    let documents: Vec<_> = docs
+        .iter()
+        .map(|d| {
+            let context = &contexts[&d.id];
+            json!({
+                "id": d.id, "invoiceId": d.invoice_id, "type": d.doc_type,
+                "vendor": d.vendor, "date": d.date, "amount": d.amount, "currency": d.currency,
+                "taxAmount": d.metadata.get("taxAmount"), "filename": file_name(d, context),
+                "classification": context.classification,
+            })
+        })
+        .collect();
+    let input = json!({"settings": manifest.public_settings(dest), "documents": documents});
+    let permit = runtime::acquire().await?;
+    let (smtp, bytes) = store.read(|state| -> Result<_> {
+        if operation != Validate {
+            ensure!(
+                state.destinations.iter().any(|current| current == dest),
+                "Destination changed before export began"
+            );
         }
-    };
-    let mut vars = export_vars(&docs[0]);
-    vars["documentCount"] = json!(docs.len());
-    let subject = render(&subject_t, &vars);
-    let from = if smtp.from.is_empty() {
-        smtp.username.clone()
-    } else {
-        smtp.from.clone()
-    };
-    let mut multipart = MultiPart::mixed().singlepart(SinglePart::plain(format!(
-        "{} document(s) from BillCraft.\n\n{}",
-        docs.len(),
+        let id = package::legacy_id(&dest.kind);
+        let current = state
+            .plugins
+            .iter()
+            .find(|p| p.definition["kind"] == package::KIND && p.definition["id"] == id)
+            .context("Exporter is missing. Install it from the plugin store")?;
+        ensure!(
+            current.definition["version"] == manifest.version
+                && current.definition["wasm"]["sha256"] == manifest.wasm.sha256,
+            "Exporter changed before export began"
+        );
+        Ok((state.settings.smtp.clone(), current.wasm_module.clone()))
+    })?;
+    let host = host::Invocation::new(
+        &manifest,
+        operation,
+        dest.clone(),
+        store.dir.clone(),
+        smtp,
+        docs.to_vec(),
         docs.iter()
-            .map(|d| format!(
-                "- {} {} {} {}",
-                d.date,
-                d.vendor,
-                d.invoice_id,
-                d.amount.map(|a| format!("{a:.2}")).unwrap_or_default()
-            ))
-            .collect::<Vec<_>>()
-            .join("\n")
-    )));
-    if docs.len() > 1 {
-        let mut buf = std::io::Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut buf);
-            let opts = zip::write::SimpleFileOptions::default();
-            for d in docs {
-                let pdf = store.read_pdf(d)?;
-                zip.start_file(file_name(d, &contexts[&d.id]), opts)?;
-                zip.write_all(&pdf)?;
-            }
-            zip.finish()?;
-        }
-        multipart = multipart.singlepart(
-            Attachment::new("invoices.zip".into())
-                .body(buf.into_inner(), ContentType::parse("application/zip")?),
-        );
-    } else {
-        let pdf = store.read_pdf(&docs[0])?;
-        multipart = multipart.singlepart(
-            Attachment::new(file_name(&docs[0], &contexts[&docs[0].id]))
-                .body(pdf, ContentType::parse("application/pdf")?),
-        );
-    }
-    let email = Message::builder()
-        .from(
-            from.parse()
-                .map_err(|e| anyhow!("Bad sender address: {e}"))?,
-        )
-        .to(to
-            .parse()
-            .map_err(|e| anyhow!("Bad recipient address: {e}"))?)
-        .subject(subject)
-        .multipart(multipart)?;
-    let builder = match smtp.security.as_str() {
-        "none" => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host),
-        "starttls" => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host)?,
-        _ => AsyncSmtpTransport::<Tokio1Executor>::relay(&smtp.host)?,
-    };
-    let mut builder = builder;
-    if smtp.port != 0 {
-        builder = builder.port(smtp.port);
-    }
-    if !smtp.username.is_empty() {
-        builder = builder.credentials(lettre::transport::smtp::authentication::Credentials::new(
-            smtp.username.clone(),
-            smtp.password.clone(),
-        ));
-    }
-    let resp = builder
-        .build()
-        .send(email)
-        .await
-        .map_err(|e| anyhow!("Sending failed: {e}"))?;
-    Ok(resp.message().collect::<Vec<_>>().join(" "))
-}
-
-/// Check a destination's settings without exporting anything.
-pub async fn test(dest: &Destination, store: &Store) -> Result<String> {
-    match dest.kind.as_str() {
-        "filesystem" => {
-            let dir = f(dest, "directoryPath");
-            let base = if dir.is_empty() {
-                store.dir.join("exports")
-            } else {
-                dir.into()
-            };
-            std::fs::create_dir_all(&base)?;
-            let probe = base.join(".billcraft-test");
-            std::fs::write(&probe, b"ok").context("The folder can't be written to")?;
-            let _ = std::fs::remove_file(probe);
-            Ok(format!("{} can be written to", base.display()))
-        }
-        "paperless" => {
-            let base = f(dest, "url").trim_end_matches('/').to_string();
-            let r = client()
-                .get(format!("{base}/api/"))
-                .header("Authorization", format!("Token {}", f(dest, "apiToken")))
-                .header("Accept", "application/json; version=9")
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .map_err(|e| anyhow!("Connection failed: {e}"))?;
-            match r.status().as_u16() {
-                401 | 403 => bail!("Invalid API token"),
-                s if !(200..300).contains(&s) => bail!("Connection failed with status {s}"),
-                _ => Ok("Connected".into()),
-            }
-        }
-        "webhook" => {
-            if !f(dest, "url").starts_with("http") {
-                bail!("The webhook address must start with http:// or https://");
-            }
-            Ok("Address looks right; it is checked on the first export".into())
-        }
-        "email" => {
-            if !f(dest, "recipientEmail").contains('@') {
-                bail!("Enter the address documents are sent to");
-            }
-            let smtp = store.read(|s| s.settings.smtp.clone());
-            if smtp.host.is_empty() {
-                bail!("Set up the outgoing mail server (SMTP) in Settings first");
-            }
-            Ok("Ready".into())
-        }
-        "sevdesk" | "lexware" => {
-            if f(dest, "apiKey").is_empty() {
-                bail!("Enter the API key");
-            }
-            Ok("API key saved; it is checked on the first export".into())
-        }
-        _ => Ok("Ready".into()),
-    }
+            .map(|d| (d.id.clone(), contexts[&d.id].clone()))
+            .collect(),
+    );
+    runtime::run(permit, manifest, bytes, host, operation, input).await
 }
 
 #[cfg(test)]
+async fn export_one(
+    store: &Store,
+    doc: &Document,
+    dest: &Destination,
+    context: &ExportContext,
+) -> Result<String> {
+    store.update(|state| package::install_test_fixture(state, package::legacy_id(&dest.kind)));
+    let (_, manifest) = plan(store, dest)?;
+    let mut dest = dest.clone();
+    dest.exporter_grant = Some(manifest.grant(&dest));
+    store.try_update(|state| {
+        state.destinations.retain(|d| d.id != dest.id);
+        state.destinations.push(dest.clone());
+        Ok(())
+    })?;
+    dispatch(
+        store,
+        &dest,
+        manifest,
+        runtime::Operation::One,
+        std::slice::from_ref(doc),
+        &HashMap::from([(doc.id.clone(), context.clone())]),
+    )
+    .await?
+    .shared()
+}
+#[cfg(test)]
 mod classification_tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn folder_collision_names_fit_component_limits_and_preserve_utf8() -> Result<()> {

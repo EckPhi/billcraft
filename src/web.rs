@@ -691,10 +691,10 @@ async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
     s["passwordProtected"] = json!(web.password.is_some());
     s["vnc"] = json!(app.vnc.get().is_some());
     s["docTypes"] = json!(DOC_TYPES);
-    s["destinationKinds"] = json!(crate::export::KINDS
-        .iter()
-        .map(|(k, n)| json!({"type": k, "name": n}))
-        .collect::<Vec<_>>());
+    s["destinationKinds"] = json!(app.store.read(|state| state.plugins.iter()
+        .filter(|p| p.definition["kind"] == package::EXPORTER)
+        .map(|p| json!({"type": crate::export::package::public_type(p.definition["id"].as_str().unwrap_or_default()), "name": p.name}))
+        .collect::<Vec<_>>()));
     Ok(Json(s))
 }
 
@@ -1273,7 +1273,7 @@ async fn docs_export(
     headers: HeaderMap,
     Json(mut b): Json<ExportBody>,
 ) -> ApiResult {
-    let org = org_of(&web, &headers)?;
+    let org = org_for_write(&web, &headers)?;
     b.for_zip = false;
     let mut selection = export_selection(&web, &org.id, &b)?;
     if selection.report["validation_required"] != true && !selection.docs.is_empty() {
@@ -2652,7 +2652,7 @@ async fn plugins(State(web): S) -> Json<Value> {
             // The config fields "getConfigOptions" offers choices for, so the settings form
             // doesn't repeat the walk.
             let collector = package::is_collector(&p.definition);
-            p.definition = package::public_definition(p.definition);
+            p.wasm_module = Default::default();
             let mut v = json!(p);
             v["collector"] = json!(collector);
             v["kind"] = json!(package::catalog_kind(&p.definition, false));
@@ -2721,8 +2721,7 @@ struct InstallBody {
 }
 
 fn plugin_response(mut plugin: PluginEntry) -> Value {
-    plugin.definition = package::public_definition(plugin.definition);
-    plugin.original_definition = plugin.original_definition.map(package::public_definition);
+    plugin.wasm_module = Default::default();
     json!(plugin)
 }
 
@@ -2837,16 +2836,57 @@ async fn plugin_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
 
 // ---------- destinations ----------
 
-fn mask_destination(d: &Destination) -> Value {
+fn mask_destination(state: &crate::model::State, d: &Destination) -> Value {
+    use crate::export::package as exporter;
     let mut v = serde_json::to_value(d).unwrap_or_default();
-    for k in ["apiKey", "apiToken"] {
-        if v["fields"][k]
-            .as_str()
-            .map(|s| !s.is_empty())
-            .unwrap_or(false)
-        {
-            v["fields"][k] = json!(MASK);
+    v["exporter_id"] = json!(exporter::legacy_id(&d.kind));
+    if let Some(fields) = v.as_object_mut() {
+        fields.remove("secret_fields");
+        fields.remove("exporter_grant");
+    }
+    let Ok((_, manifest)) = exporter::resolve(state, d) else {
+        v["fields"] = json!({});
+        v["exporter_error"] = json!("Install a compatible exporter for this destination");
+        return v;
+    };
+    if let Some(fields) = v["fields"].as_object_mut() {
+        fields.retain(|key, _| {
+            manifest.fields.iter().any(|field| field.key == *key)
+                || (matches!(manifest.host_capability, exporter::Access::Folder { .. })
+                    && matches!(
+                        key.as_str(),
+                        "patternMode" | "subPathPattern" | "filePattern"
+                    ))
+        });
+        for (key, value) in fields {
+            let empty = value.is_null()
+                || value.as_str().is_some_and(str::is_empty)
+                || value.as_object().is_some_and(serde_json::Map::is_empty);
+            if empty {
+                continue;
+            }
+            if d.secret_fields.contains(key)
+                || manifest.fields.iter().any(|field| {
+                    field.key == *key
+                        && (field.kind.secret()
+                            || (field.kind == exporter::FieldType::Url
+                                && value
+                                    .as_str()
+                                    .and_then(|value| exporter::http_url(value).ok())
+                                    .is_some_and(|url| {
+                                        !url.username().is_empty()
+                                            || url.password().is_some()
+                                            || url.query().is_some()
+                                    })))
+                })
+            {
+                *value = json!(MASK);
+            }
         }
+    }
+    if exporter::approved(&manifest, d).is_err() {
+        v["exporter_error"] =
+            json!("Exporter access changed. Review and save the destination settings");
     }
     v
 }
@@ -2857,149 +2897,261 @@ async fn destinations(State(web): S, headers: HeaderMap) -> ApiResult {
         .destinations
         .iter()
         .filter(|d| d.org_id == org.id)
-        .map(mask_destination)
+        .map(|d| mask_destination(s, d))
         .collect::<Vec<_>>()))))
 }
 
-fn apply_destination(d: &mut Destination, v: &Value) -> Result<(), String> {
-    if let Some(n) = v.get("name").and_then(|x| x.as_str()) {
+fn apply_destination(d: &mut Destination, v: &Value) -> anyhow::Result<()> {
+    if let Some(n) = v.get("name").and_then(Value::as_str) {
         d.name = n.trim().into();
     }
-    if let Some(b) = v.get("enabled").and_then(|x| x.as_bool()) {
+    if let Some(b) = v.get("enabled").and_then(Value::as_bool) {
         d.enabled = b;
     }
-    if let Some(b) = v.get("manual_only").and_then(|x| x.as_bool()) {
+    if let Some(b) = v.get("manual_only").and_then(Value::as_bool) {
         d.manual_only = b;
     }
-    if let Some(s) = v.get("start_date").and_then(|x| x.as_str()) {
-        if !s.is_empty() && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_err() {
-            return Err("The start date must look like 2025-01-31".into());
-        }
+    if let Some(s) = v.get("start_date").and_then(Value::as_str) {
+        anyhow::ensure!(
+            s.is_empty() || chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok(),
+            "The start date must look like 2025-01-31"
+        );
         d.start_date = s.into();
     }
-    if let Some(t) = v.get("document_types").and_then(|x| x.as_array()) {
+    if let Some(t) = v.get("document_types").and_then(Value::as_array) {
         d.document_types = t
             .iter()
             .filter_map(|x| x.as_str().map(String::from))
             .collect();
     }
-    if let Some(f) = v.get("fields").and_then(|x| x.as_object()) {
-        for (k, x) in f {
-            if x == &json!(MASK) {
-                continue;
+    Ok(())
+}
+
+async fn configure_destination(
+    store: &crate::store::Store,
+    dest: &mut Destination,
+    manifest: crate::export::package::Manifest,
+    fields: &Value,
+) -> anyhow::Result<()> {
+    use crate::export::package::Access;
+    if let Some(fields) = fields.as_object() {
+        for (key, value) in fields {
+            let field = manifest.fields.iter().find(|field| field.key == *key);
+            anyhow::ensure!(
+                field.is_some()
+                    || (matches!(manifest.host_capability, Access::Folder { .. })
+                        && matches!(
+                            key.as_str(),
+                            "patternMode" | "subPathPattern" | "filePattern"
+                        )),
+                "Unknown exporter setting {key}"
+            );
+            if value != &json!(MASK) {
+                dest.fields.insert(key.clone(), value.clone());
             }
-            d.fields.insert(k.clone(), x.clone());
         }
     }
-    let field = |k: &str| {
-        d.fields
-            .get(k)
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string()
-    };
-    match d.kind.as_str() {
-        "webhook" if !field("url").starts_with("http") => {
-            return Err("Enter the webhook address (https://...)".into())
+    for field in &manifest.fields {
+        if field.kind.secret() {
+            dest.secret_fields.insert(field.key.clone());
         }
-        "paperless" if !field("url").starts_with("http") => {
-            return Err("Enter your Paperless address (https://...)".into())
+        if field.required && !field.kind.secret() {
+            anyhow::ensure!(
+                dest.fields
+                    .get(&field.key)
+                    .is_some_and(|value| !value.is_null()
+                        && value.as_str().is_none_or(|value| !value.trim().is_empty())),
+                "Enter {}",
+                field.label
+            );
         }
-        "email" if !field("recipientEmail").contains('@') => {
-            return Err("Enter the address documents are sent to".into())
-        }
-        _ => {}
     }
+    dest.exporter_grant = Some(manifest.grant(dest));
+    crate::export::dispatch(
+        store,
+        dest,
+        manifest,
+        crate::export::runtime::Operation::Validate,
+        &[],
+        &Default::default(),
+    )
+    .await?;
     Ok(())
 }
 
 async fn destination_create(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    let kind = v["type"].as_str().unwrap_or("").to_string();
-    if !crate::export::KINDS.iter().any(|(k, _)| *k == kind) {
-        return Err(bad("Unknown destination type"));
-    }
-    let mut d = Destination {
+    let mut dest = Destination {
         id: new_id(),
         org_id: org.id.clone(),
-        kind: kind.clone(),
-        name: crate::export::KINDS
-            .iter()
-            .find(|(k, _)| *k == kind)
-            .map(|x| x.1.to_string())
-            .unwrap_or_default(),
+        kind: v["type"].as_str().unwrap_or("").into(),
+        name: String::new(),
         enabled: true,
         manual_only: false,
         start_date: String::new(),
         document_types: vec![],
         fields: Default::default(),
+        secret_fields: Default::default(),
+        exporter_grant: None,
         created_at: Utc::now(),
     };
-    apply_destination(&mut d, &v).map_err(bad)?;
-    if d.kind == "filesystem" {
-        web.app
-            .store
-            .read(|s| validate_org_pattern(s, &org.id, &crate::export::pattern_for(&d, &org)))
-            .map_err(bad)?;
+    let store = &web.app.store;
+    let (entry, manifest) = crate::export::plan(store, &dest).map_err(bad)?;
+    check_exporter_version(&v, &entry, false)?;
+    dest.name = manifest.name.clone();
+    apply_destination(&mut dest, &v).map_err(bad)?;
+    configure_destination(store, &mut dest, manifest, &v["fields"])
+        .await
+        .map_err(bad)?;
+    store
+        .try_update(|s| {
+            check_destination_update(s, &dest, &entry, None)?;
+            let value = mask_destination(s, &dest);
+            s.destinations.push(dest);
+            Ok(Json(value))
+        })
+        .map_err(bad)
+}
+
+fn check_exporter_version(
+    body: &Value,
+    entry: &PluginEntry,
+    approval_required: bool,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let version = body.get("exporter_version").and_then(Value::as_str);
+    if (version.is_some() || approval_required) && version != Some(entry.version.as_str()) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Review the installed exporter and reopen destination settings",
+        ));
     }
-    let out = mask_destination(&d);
-    web.app.store.update(|s| s.destinations.push(d));
-    Ok(Json(out))
+    Ok(())
+}
+
+fn check_destination_update(
+    state: &crate::model::State,
+    dest: &Destination,
+    entry: &PluginEntry,
+    previous: Option<&Destination>,
+) -> anyhow::Result<()> {
+    let (current, manifest) = crate::export::package::resolve(state, dest)?;
+    anyhow::ensure!(
+        current.definition == entry.definition,
+        "The exporter changed. Reopen destination settings"
+    );
+    let org = state
+        .organizations
+        .iter()
+        .find(|org| org.id == dest.org_id)
+        .ok_or_else(|| anyhow::anyhow!("Unknown organization"))?;
+    if matches!(
+        manifest.host_capability,
+        crate::export::package::Access::Folder { .. }
+    ) {
+        let pattern = crate::export::pattern_for(dest, org);
+        if previous.is_none_or(|old| pattern != crate::export::pattern_for(old, org)) {
+            validate_org_pattern(state, &org.id, &pattern)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        }
+    }
+    Ok(())
 }
 
 async fn destination_patch(
     State(web): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(v): Json<Value>,
 ) -> ApiResult {
-    web.app
-        .store
-        .update(|s| {
+    let org = org_for_write(&web, &headers)?;
+    let store = &web.app.store;
+    let previous = store
+        .read(|s| {
+            s.destinations
+                .iter()
+                .find(|d| d.id == id && d.org_id == org.id)
+                .cloned()
+        })
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Destination not found"))?;
+    let mut dest = previous.clone();
+    apply_destination(&mut dest, &v).map_err(bad)?;
+    let entry = if v.get("fields").is_some() {
+        let (entry, manifest) = crate::export::plan(store, &dest).map_err(bad)?;
+        check_exporter_version(
+            &v,
+            &entry,
+            crate::export::package::approved(&manifest, &previous).is_err(),
+        )?;
+        configure_destination(store, &mut dest, manifest, &v["fields"])
+            .await
+            .map_err(bad)?;
+        Some(entry)
+    } else {
+        None
+    };
+    store
+        .try_update(|s| {
             let index = s
                 .destinations
                 .iter()
-                .position(|d| d.id == id)
-                .ok_or("Not found")?;
-            let mut dest = s.destinations[index].clone();
-            apply_destination(&mut dest, &v)?;
-            if dest.kind == "filesystem" {
-                let org = s
-                    .organizations
-                    .iter()
-                    .find(|o| o.id == dest.org_id)
-                    .ok_or("Unknown organization")?;
-                let pattern = crate::export::pattern_for(&dest, org);
-                // Toggling or renaming a destination must not fail on an unchanged pattern.
-                if pattern != crate::export::pattern_for(&s.destinations[index], org) {
-                    validate_org_pattern(s, &org.id, &pattern)?;
-                }
+                .position(|d| d == &previous)
+                .ok_or_else(|| anyhow::anyhow!("The destination changed. Reopen its settings"))?;
+            if let Some(entry) = &entry {
+                check_destination_update(s, &dest, entry, Some(&previous))?;
             }
-            let out = mask_destination(&dest);
+            let value = mask_destination(s, &dest);
             s.destinations[index] = dest;
-            Ok::<_, String>(out)
+            Ok(Json(value))
         })
-        .map(Json)
         .map_err(bad)
 }
 
-async fn destination_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
-    web.app
+async fn destination_delete(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let removed = web
+        .app
         .store
-        .update(|s| s.destinations.retain(|d| d.id != id));
+        .try_update(|s| {
+            let count = s.destinations.len();
+            s.destinations
+                .retain(|d| !(d.id == id && d.org_id == org.id));
+            Ok(s.destinations.len() < count)
+        })
+        .map_err(bad)?;
+    if !removed {
+        return Err(err(StatusCode::NOT_FOUND, "Destination not found"));
+    }
     ok()
 }
 
-async fn destination_test(State(web): S, Path(id): Path<String>) -> ApiResult {
-    let d = web
-        .app
-        .store
-        .read(|s| s.destinations.iter().find(|d| d.id == id).cloned())
-        .ok_or_else(|| bad("Not found"))?;
-    match crate::export::test(&d, &web.app.store).await {
-        Ok(m) => Ok(Json(json!({"ok": true, "message": m}))),
-        Err(e) => Err(bad(format!("{e:#}"))),
-    }
+async fn destination_test(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let store = &web.app.store;
+    let dest = store
+        .read(|s| {
+            s.destinations
+                .iter()
+                .find(|d| d.id == id && d.org_id == org.id)
+                .cloned()
+        })
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Destination not found"))?;
+    let (_, manifest) = crate::export::plan(store, &dest).map_err(bad)?;
+    let message = crate::export::dispatch(
+        store,
+        &dest,
+        manifest,
+        crate::export::runtime::Operation::Test,
+        &[],
+        &Default::default(),
+    )
+    .await
+    .and_then(crate::export::runtime::Report::shared)
+    .map_err(bad)?;
+    Ok(Json(json!({"ok": true, "message": message})))
 }
 
 async fn export_preview(
@@ -3543,6 +3695,113 @@ mod tag_tests {
     }
 
     #[tokio::test]
+    async fn exporter_credentials_and_actions_are_scoped_to_the_destination_org(
+    ) -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-webhook"));
+        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-paperless"));
+        let (app, _) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        let (_, other) = call(&router, "POST", "/api/orgs", &org, json!({"name":"Other"})).await;
+        let other = other["id"].as_str().unwrap();
+        let fields = json!({
+            "url":"https://example.test/export?token=private-url",
+            "headers":{"Authorization":"Bearer private-header"}
+        });
+        let (status, created) = call(
+            &router,
+            "POST",
+            "/api/destinations",
+            &org,
+            json!({"type":"billcraft-webhook","fields": fields}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(created["fields"], json!({"url":MASK,"headers":MASK}));
+        let id = created["id"].as_str().unwrap();
+        let path = format!("/api/destinations/{id}");
+        let (status, _) = call(&router, "POST", &format!("{path}/test"), other, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&router, "DELETE", &path, other, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&router, "PATCH", &path, other, json!({"name":"Wrong org"})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (_, listed) = call(&router, "GET", "/api/destinations", other, Value::Null).await;
+        assert_eq!(listed, json!([]));
+        let (status, saved) = call(
+            &router,
+            "PATCH",
+            &path,
+            &org,
+            json!({"fields":{"headers":MASK,"url":MASK}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(store.read(|s| json!(s.destinations[0].fields)), fields);
+
+        // Nothing is saved for a cleared secret, so it must not look saved.
+        let (status, blank) = call(
+            &router,
+            "POST",
+            "/api/destinations",
+            &org,
+            json!({"type":"billcraft-paperless","fields":{"url":"https://example.test","apiToken":""}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{blank}");
+        assert_eq!(blank["fields"]["apiToken"], "");
+        let (_, blank) = call(
+            &router,
+            "POST",
+            "/api/destinations",
+            &org,
+            json!({"type":"billcraft-webhook","fields":{"url":"https://example.test","headers":{}}}),
+        )
+        .await;
+        assert_eq!(blank["fields"]["headers"], json!({}));
+
+        store.update(|s| {
+            let plugin = s
+                .plugins
+                .iter_mut()
+                .find(|p| p.definition["id"] == "billcraft-webhook")
+                .unwrap();
+            plugin.definition["hostCapability"]["endpoints"]["send"]["suffix"] = json!("/new");
+            plugin.definition["version"] = json!("2.0.0");
+            plugin.version = "2.0.0".into();
+        });
+        let (status, error) =
+            call(&router, "POST", &format!("{path}/test"), &org, Value::Null).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error["error"]
+            .as_str()
+            .unwrap()
+            .contains("Exporter access changed"));
+        let (status, _) = call(
+            &router,
+            "PATCH",
+            &path,
+            &org,
+            json!({"fields":{},"exporter_version":"1.0.0"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, updated) = call(
+            &router,
+            "PATCH",
+            &path,
+            &org,
+            json!({"fields":{},"exporter_version":"2.0.0"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+        assert!(updated.get("exporter_error").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn vendors_inbox_assignment_and_creation_are_scoped() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(directory.path())?);
@@ -3865,13 +4124,13 @@ mod tag_tests {
             let group =
                 crate::tags::create_group(s, &org, "Cost center", Requirement::Error).unwrap();
             let tag = crate::tags::create_tag(s, &org, "Hosting", Some(&group.id)).unwrap();
-            s.destinations.push(
-                serde_json::from_value(json!({
+            crate::export::package::add_test_destination(
+                s,
+                json!({
                     "id": "folder", "org_id": org, "type": "filesystem", "enabled": true,
                     "fields": {"directoryPath": directory.path().join("out")},
                     "created_at": "2026-12-01T00:00:00Z"
-                }))
-                .unwrap(),
+                }),
             );
             tag
         });
@@ -4109,6 +4368,7 @@ mod tag_tests {
     async fn export_patterns_reject_foreign_groups_on_save_and_preview() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(dir.path())?);
+        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-folder"));
         let org = store.org("").id;
         let (app, _rx) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, None);
@@ -4434,6 +4694,7 @@ mod tag_tests {
         )
         .await;
 
+        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-folder"));
         call(
             &router,
             "POST",

@@ -2284,12 +2284,12 @@ function settingsShell(page, arg) {
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
       h("div", { class: "side-head" }, "General"),
-      link("general", "sliders", "Settings"), link("plugins", "box", "Invoice Collectors"), link("provider-plugins", "box", "Provider Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
+      link("general", "sliders", "Settings"), link("plugins", "box", "Invoice Collectors"), link("provider-plugins", "box", "Provider Plugins"), link("exporter-plugins", "box", "Exporter Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i)))),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), tags: tagsSettings, export: exportSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
-  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, page === "plugins" ? "Invoice Collectors" : page === "provider-plugins" ? "Provider Plugins" : "Settings")), (pages[page] || generalSettings)()));
+  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), "exporter-plugins": () => pluginsSettings("exporter", arg), tags: tagsSettings, export: exportSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, page === "plugins" ? "Invoice Collectors" : page === "provider-plugins" ? "Provider Plugins" : page === "exporter-plugins" ? "Exporter Plugins" : "Settings")), (pages[page] || generalSettings)()));
 }
 
 function backupSettings() {
@@ -2651,11 +2651,26 @@ function serverSettings() {
 
 // ---------- plugins ----------
 const pluginCatalogs = new Map();
+// Updates the available plugins in the current view when a catalog request settles.
+let drawPluginCatalogs = null;
 const isInvoiceCollector = (p) => p.collector ?? ((p.kind ?? p.definition?.kind ?? "invoice-collector") === "invoice-collector");
 const catalogIsCollector = (p) => (p.kind ?? (p.file.startsWith("plugins-v2/") ? "" : "invoice-collector")) === "invoice-collector";
+const isExporter = (p) => (p.kind ?? p.definition?.kind) === "exporter";
+const inPluginView = (p, view, collector) => view === "exporter" ? isExporter(p) : !isExporter(p) && collector(p) !== view;
 const pluginKindLabel = (kind) => kind === "supplier-data-provider" ? "Supplier data provider" : kind;
 const pluginCheckable = (p) => !!(p.source_file || (p.source_url && p.source_url !== "demo"));
 let pluginUpdateCheck = null;
+
+function exporterAccess(capability, fields) {
+  const name = (key) => fields.find((field) => field.key === key)?.label || key;
+  if (capability?.kind === "folder") return h("div", {}, `Writes PDF files under ${name(capability.directory)}`);
+  if (capability?.kind === "mail") return h("div", {}, `Uses the server’s outgoing mail profile to send to ${name(capability.recipient)}`);
+  if (capability?.kind === "http") {
+    return h("ul", {}, Object.values(capability.endpoints).map((endpoint) =>
+      h("li", {}, `${endpoint.method} ${endpoint.url || name(endpoint.urlField)}${endpoint.responseIdFrom ? "/{response ID}" : ""}${endpoint.suffix || ""}`)));
+  }
+  return null;
+}
 
 function supplierDestinations(capability) {
   if (capability?.kind === "https_endpoints") {
@@ -2671,7 +2686,7 @@ function supplierDestinations(capability) {
 
 async function checkAllPluginUpdates(providers = false) {
   if (pluginUpdateCheck?.running) return;
-  const plugins = S.plugins.filter((p) => isInvoiceCollector(p) !== providers && pluginCheckable(p));
+  const plugins = S.plugins.filter((p) => inPluginView(p, providers, isInvoiceCollector) && pluginCheckable(p));
   if (!plugins.length) return;
   const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, errors: [] };
   render();
@@ -2697,24 +2712,25 @@ const pluginPath = (p) => `/api/plugins/${encodeURIComponent(p.id)}`;
 const displayVersion = (version) => version.startsWith("sha256:") ? version.slice(7, 19) : version;
 
 async function refreshPlugins(message) {
-  await reload("plugins", "state");
+  await reload("plugins", "state", "destinations");
   render();
   toast(message);
 }
 
-function pluginsSettings(providers = false) {
-  const tab = S.ui.pluginTab;
-  const kindPlugins = S.plugins.filter((p) => isInvoiceCollector(p) !== providers);
+function pluginsSettings(providers = false, focus = "") {
+  const exporter = providers === "exporter";
+  const tab = focus ? "all" : S.ui.pluginTab;
+  const kindPlugins = S.plugins.filter((p) => inPluginView(p, providers, isInvoiceCollector));
   const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
-  const search = inp(S.ui.pluginSearch || "", { placeholder: "Search name or location" });
-  const list = h("div");
+  const search = inp(focus || S.ui.pluginSearch || "", { placeholder: "Search name or location" });
+  const installed = h("div"), available = h("div");
   const button = (label, action, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: async (event) => {
     const target = event.currentTarget;
     target.disabled = true;
     try { await action(); } catch (e) { fail(e); } finally { target.disabled = false; }
   } }, label);
   const matches = (...values) => values.join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
-  const draw = () => {
+  const drawInstalled = () => {
     const plugins = kindPlugins.filter((p) => (tab === "all" || p.source_category === tab) && matches(p.name, p.file_path, p.description));
     const rows = plugins.map((p) => {
       const path = pluginPath(p);
@@ -2723,7 +2739,7 @@ function pluginsSettings(providers = false) {
         h("div", { class: "t" }, h("b", {}, p.name), h("div", { class: "d" }, p.file_path),
           h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · "))),
         h("div", { class: "row plugin-actions" },
-          providers ? (p.definition?.adapter || p.definition?.wasmAbiVersion ? supplierActivation(p) : null) : button("Add integration", () => newPluginIntegration(p), "primary"),
+          exporter ? null : providers ? (p.definition?.adapter || p.definition?.wasmAbiVersion ? supplierActivation(p) : null) : button("Add integration", () => newPluginIntegration(p), "primary"),
           p.definition?.wasmAbiVersion ? null : button("Edit", () => editPlugin(p.definition, p)),
           checkable ? button("Check for update", async () => {
             const result = await api("POST", path + "/check");
@@ -2736,53 +2752,61 @@ function pluginsSettings(providers = false) {
             await refreshPlugins("Plugin deleted");
           }), "danger")));
     });
-    list.replaceChildren(h("h3", {}, "Installed"), rows.length ? h("div", { class: "rows" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
+    installed.replaceChildren(h("h3", {}, "Installed"), rows.length ? h("div", { class: "rows" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
+  };
+  const drawAvailable = () => {
     if (!sources.length) return;
-    list.append(h("div", { class: "row", style: "margin-top:16px" }, h("h3", {}, "Available"),
-      button("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); draw(); })));
+    available.replaceChildren(h("div", { class: "row", style: "margin-top:16px" }, h("h3", {}, "Available"),
+      button("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); drawAvailable(); })));
     for (const source of sources) {
       const catalog = pluginCatalogs.get(source.id);
-      if (tab === "all") list.append(h("h4", {}, source.name));
+      if (tab === "all") available.append(h("h4", {}, source.name));
       if (!catalog) {
         const request = { loading: true };
         pluginCatalogs.set(source.id, request);
         const settled = (result) => {
           if (pluginCatalogs.get(source.id) !== request) return;
           pluginCatalogs.set(source.id, result);
-          if (list.isConnected && S.ui.pluginTab === tab) {
-            draw();
-          } else if (["#/settings/plugins", "#/settings/provider-plugins"].includes(location.hash)
-            && (S.ui.pluginTab === "all" || S.ui.pluginTab === source.id)) {
-            render();
-          }
+          drawPluginCatalogs();
         };
         api("GET", `/api/plugins/catalog?source=${encodeURIComponent(source.id)}`)
           .then(settled, (error) => settled({ error: error.message }));
       }
       if (!catalog || catalog.loading) {
-        list.append(h("p", { class: "muted" }, "Loading catalog…"));
+        available.append(h("p", { class: "muted" }, "Loading catalog…"));
         continue;
       }
       if (catalog.error) {
-        list.append(h("p", { class: "notice" }, catalog.error));
+        available.append(h("p", { class: "notice" }, catalog.error));
         continue;
       }
       const installedFiles = new Set(S.plugins.filter((p) => p.source_category === source.id).map((p) => p.source_file));
-      const available = catalog.plugins.filter((p) => catalogIsCollector(p) !== providers && !installedFiles.has(p.file) && matches(p.file, p.location));
-      list.append(available.length ? h("div", { class: "rows" }, available.map((p) => rowItem(p.file, h("div", {}, p.location, providers && p.kind ? h("div", {}, pluginKindLabel(p.kind)) : null, supplierDestinations(p.host_capability), p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
+      const plugins = catalog.plugins.filter((p) => inPluginView(p, providers, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.file, p.location));
+      available.append(plugins.length ? h("div", { class: "rows" }, plugins.map((p) => rowItem(p.file, h("div", {}, p.location, providers && p.kind ? h("div", {}, pluginKindLabel(p.kind)) : null, (exporter ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability)), p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
         p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : button("Install", async () => {
           await api("POST", "/api/plugins/install", { source: source.id, file: p.file });
           await refreshPlugins("Plugin installed");
         }, "primary")))) : h("p", { class: "muted" }, "No matching plugins available"));
     }
   };
-  search.addEventListener("input", () => { S.ui.pluginSearch = search.value; draw(); });
+  search.addEventListener("input", () => {
+    S.ui.pluginSearch = search.value;
+    if (focus) history.replaceState(null, "", "#/settings/exporter-plugins");
+    drawInstalled();
+    drawAvailable();
+  });
   const stores = [["all", "All"], ...S.pluginSources.map((s) => [s.id, s.name])];
   const wrap = h("div", { class: "content", style: "max-width:1100px" },
     providers ? null : h("div", { class: "rows", style: "margin-bottom:16px" },
       rowItem("Email integration", "Collect invoices from an IMAP inbox.", button("Set up", newEmailIntegration))),
     h("div", { class: "row plugin-actions", style: "margin-bottom:12px" },
-      field("Store", sel(tab, stores, { onchange: (e) => { S.ui.pluginTab = e.target.value; render(); } })),
+      field("Store", sel(tab, stores, { onchange: (e) => {
+        S.ui.pluginTab = e.target.value;
+        if (focus) {
+          S.ui.pluginSearch = search.value;
+          location.hash = "#/settings/exporter-plugins";
+        } else render();
+      } })),
       field("Search", search),
       h("span", { class: "spacer" }),
       h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !kindPlugins.some(pluginCheckable), onclick: () => checkAllPluginUpdates(providers).catch(fail) },
@@ -2790,11 +2814,12 @@ function pluginsSettings(providers = false) {
       button("Manage sources", managePluginSources),
       button("Import URL", () => {
         const url = inp("", { placeholder: "https://…" });
-        modal("Import plugin", field("Plugin JSON URL", url), [{ label: "Import", class: "primary", onclick: async () => {
+        modal("Import plugin", field("Plugin JSON or ZIP URL", url), [{ label: "Import", class: "primary", onclick: async () => {
           const installed = await api("POST", "/api/plugins/import", { url: url.value });
           S.ui.pluginTab = "all";
-          if (isInvoiceCollector(installed) === providers) {
-            location.hash = isInvoiceCollector(installed) ? "#/settings/plugins" : "#/settings/provider-plugins";
+          if (!inPluginView(installed, providers, isInvoiceCollector)) {
+            location.hash = isExporter(installed) ? "#/settings/exporter-plugins"
+              : isInvoiceCollector(installed) ? "#/settings/plugins" : "#/settings/provider-plugins";
           }
           await refreshPlugins("Plugin imported");
         } }]);
@@ -2807,8 +2832,10 @@ function pluginsSettings(providers = false) {
       pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
         h("p", {}, "Some plugins could not be checked. Try checking them again."),
         h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
-    list);
-  draw();
+    installed, available);
+  drawPluginCatalogs = drawAvailable;
+  drawInstalled();
+  drawAvailable();
   return wrap;
 }
 
@@ -2853,7 +2880,7 @@ async function managePluginSources() {
   };
   const close = modal("Plugin sources", [
     h("div", { class: "rows" }, S.pluginSources.map((s) => rowItem(s.name, s.location,
-      s.id === "official" ? null : h("div", { class: "row" },
+      ["official", "billcraft-exporters"].includes(s.id) ? null : h("div", { class: "row" },
         h("button", { class: "btn sm", onclick: () => edit(s) }, "Edit"),
         h("button", { class: "btn sm danger", onclick: async () => {
           try {
@@ -2865,7 +2892,7 @@ async function managePluginSources() {
           } catch (e) { fail(e); }
         } }, "Remove"))))),
     field("Name", name), field("Source type", type),
-    field("Location", location, "Local: an absolute server folder. HTTP(S): a directory URL listing plugin JSON files. Git: an HTTPS repository containing plugins/."),
+    field("Location", location, "Local: an absolute server folder. HTTP(S): a directory URL listing plugin files. Git: an HTTPS repository containing plugins/ or plugins-v2/."),
   ], [{ label: "Add source", class: "primary", onclick: async () => {
     const source = await api("POST", "/api/plugin-sources", { name: name.value, source_type: type.value, location: location.value });
     S.ui.pluginTab = source.id;
@@ -3316,22 +3343,10 @@ function vendorsPage() {
 }
 
 // ---------- export ----------
-const DEST_FIELDS = {
-  filesystem: [["directoryPath", "Folder", "text", "Inside Docker, use a folder under /data or a mounted volume. Empty: the data folder's exports/."]],
-  webhook: [["url", "Webhook address", "url", "Documents are sent as JSON with the PDF in pdfBase64."], ["headers", "Extra headers", "headers", "One per line, like  Authorization: Bearer abc"]],
-  paperless: [["url", "Paperless address", "url", "For example https://paperless.example.com"], ["apiToken", "API token", "password", "Paperless → Settings → API token"]],
-  sevdesk: [["apiKey", "API token", "password", "sevdesk → Settings → Users → API token"], ["defaultTaxRate", "Default tax rate (%)", "number", "Used for vouchers when no tax amount is known."]],
-  lexware: [["apiKey", "API key", "password", "Create one at app.lexware.de/addons/public-api"]],
-  email: [["recipientEmail", "Send to", "email", "For example the upload address of your accountant or bookkeeping tool."], ["subject", "Subject", "text", "Available variables: {{vendor}}, {{invoiceId}}, {{year}}, {{month}}, {{day}}, {{amount}}, {{currency}}, {{documentCount}}"], ["sendAllDocumentsInSingleEmail", "Send all documents in one email", "bool", "Exportable documents are attached as a single ZIP file."]],
-};
-const DEST_META = {
-  filesystem: ["folder", "Folder", "Automatic export to a folder on this server"],
-  email: ["mail", "Email", "Forward documents to an email address"],
-  webhook: ["hook", "Webhook", "Send documents to a custom webhook endpoint"],
-  sevdesk: ["calc", "sevdesk", "Upload documents to sevdesk"],
-  lexware: ["calc", "Lexware Office", "Upload documents to Lexware"],
-  paperless: ["leaf", "Paperless-ngx", "Upload documents to your Paperless-ngx instance"],
-};
+function exporterDefinitions() {
+  return new Map(S.plugins.filter(isExporter).map((p) => [p.definition.id, p.definition]));
+}
+
 function exportSettings() {
   const wrap = h("div", { class: "content", style: "max-width:900px" });
   wrap.append(h("h2", { style: "margin:0 0 4px" }, "One-time export"), h("div", { class: "muted", style: "margin-bottom:12px" }, "Download invoices as a ZIP and choose how files are named and organized."),
@@ -3341,22 +3356,32 @@ function exportSettings() {
     h("hr", { style: "border:0;border-top:1px dashed var(--border);margin:26px 0" }),
     h("h2", { style: "margin:0 0 4px" }, "Automatic export"), h("div", { class: "muted", style: "margin-bottom:12px" }, "Automatically export documents to a folder or accounting software."));
   const box = h("div", { style: "display:grid;gap:10px" });
-  for (const [kind, [ic, title, desc]] of Object.entries(DEST_META)) {
-    const mine = S.destinations.filter((d) => d.type === kind);
+  const definitions = exporterDefinitions();
+  const ids = new Set([...definitions.keys(), ...S.destinations.map((d) => d.exporter_id)]);
+  if (!ids.size) {
+    box.append(h("div", { class: "rows" }, rowItem("Add an exporter", "Install a plugin to set up automatic delivery.",
+      h("a", { class: "btn primary", href: "#/settings/exporter-plugins" }, "Browse exporter plugins"))));
+  }
+  for (const id of ids) {
+    const definition = definitions.get(id);
+    const title = definition?.name || "Unavailable exporter";
+    const mine = S.destinations.filter((d) => d.exporter_id === id);
     box.append(h("div", { class: "rows" },
-      h("div", { class: "rowi" }, icon(ic), h("div", { class: "t" }, h("div", {}, h("b", {}, title)), h("div", { class: "d" }, desc)),
-        h("button", { class: "btn", onclick: () => editDestination({ type: kind, name: title, enabled: true, manual_only: false, start_date: "", document_types: [], fields: {} }, true) }, icon("plus"), "Add destination")),
+      h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition?.description)),
+        definition ? h("button", { class: "btn", onclick: () => editDestination({ type: id, exporter_id: id, name: title, fields: {} }, true) }, icon("plus"), "Add destination")
+          : h("a", { class: "btn", href: "#/settings/exporter-plugins/" + encodeURIComponent(id) }, "Find exporter")),
       mine.map((d) => {
         const sent = S.docs.filter((x) => x.exports?.[d.id]?.status === "completed").length;
         const failedIds = S.docs.filter((x) => x.exports?.[d.id]?.status === "failed").map((x) => x.id);
         const tog = h("input", { type: "checkbox", role: "switch", checked: d.enabled, title: "On", "aria-label": `Enable ${d.name || title}`, onchange: async (e) => { await api("PATCH", `/api/destinations/${d.id}`, { enabled: e.target.checked }); await reload("destinations"); } });
         return h("div", { class: "rowi", style: "background:var(--muted)" }, h("span", { style: "width:18px" }),
           h("div", { class: "t" }, h("div", {}, d.name || title, d.manual_only ? h("span", { class: "pill", style: "margin-left:6px" }, "only when asked") : null),
-            h("div", { class: "d" }, `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : "")),
+            h("div", { class: "d" }, `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
+            d.exporter_error ? h("div", { class: "plugin-incompatible" }, d.exporter_error) : null),
           h("label", { class: "row small" }, tog, "On"),
-          h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(r.message); } catch (e) { fail(e); } } }, "Test"),
-          failedIds.length ? h("button", { class: "btn sm", onclick: () => exportDialog(failedIds, d.id) }, "Retry failed") : null,
-          h("button", { class: "btn sm", onclick: () => editDestination(d) }, "Settings"),
+          definition ? h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(r.message); } catch (e) { fail(e); } } }, "Test") : null,
+          definition && failedIds.length ? h("button", { class: "btn sm", onclick: () => exportDialog(failedIds, d.id) }, "Retry failed") : null,
+          definition ? h("button", { class: "btn sm", onclick: () => editDestination(d) }, "Settings") : null,
           h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Remove destination", "Remove this destination?", "Remove", async () => { await api("DELETE", `/api/destinations/${d.id}`); await reload("destinations", "state"); render(); }) }, "Remove"));
       })));
   }
@@ -3414,20 +3439,36 @@ function patternDialog() {
 function editDestination(d, isNew) {
   const name = inp(d.name);
   const inputs = {};
-  const fieldEls = (DEST_FIELDS[d.type] || []).map(([k, label, type, hint]) => {
+  const definition = exporterDefinitions().get(d.exporter_id);
+  const fields = definition?.fields || [];
+  const fieldEls = fields.filter((f) => f.type !== "folder_pattern").map(({key: k, label, type, hint}) => {
     const v = d.fields?.[k];
     if (type === "bool") { const c = checkbox(label, !!v, hint, true); inputs[k] = () => c.input.checked; return c; }
     if (type === "headers") {
-      const ta = h("textarea", { style: "min-height:60px", class: "mono" }, Object.entries(v || {}).map(([a, b]) => `${a}: ${b}`).join("\n"));
-      inputs[k] = () => Object.fromEntries(ta.value.split("\n").map((l) => { const i = l.indexOf(":"); return i > 0 ? [l.slice(0, i).trim(), l.slice(i + 1).trim()] : null; }).filter(Boolean));
-      return field(label, ta, hint);
+      const ta = h("textarea", { style: "min-height:60px", class: "mono", "aria-label": label });
+      const clear = Object.keys(v || {}).length ? checkbox("Clear saved headers", false) : null;
+      inputs[k] = () => {
+        if (clear?.input.checked) return {};
+        if (!ta.value.trim()) return undefined;
+        return Object.fromEntries(ta.value.split("\n").filter((line) => line.trim()).map((line) => {
+          const colon = line.indexOf(":");
+          if (colon < 1) throw new Error("Enter each header as Name: Value.");
+          return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
+        }));
+      };
+      return h("div", {}, field(label, ta, hint), clear);
     }
-    const el = h("input", { type: type === "password" ? "password" : type === "number" ? "number" : "text", value: v ?? "", autocomplete: "off" });
-    inputs[k] = () => (type === "number" ? (el.value === "" ? null : Number(el.value)) : el.value);
-    return field(label, el, hint);
+    const saved = (type === "password" && !!v) || (type === "url" && v === "********");
+    const el = h("input", { type: type === "password" || type === "number" ? type : "text",
+      value: saved ? "" : v ?? "", placeholder: saved ? "Saved" : undefined, autocomplete: "off" });
+    const clear = type === "password" && saved ? checkbox(`Clear saved ${label.toLowerCase()}`, false) : null;
+    inputs[k] = () => type === "number" ? (el.value === "" ? null : Number(el.value))
+      : clear?.input.checked ? "" : saved && !el.value ? undefined : el.value;
+    const input = field(label, el, hint);
+    return clear ? h("div", {}, input, clear) : input;
   });
   let patternEls = [];
-  if (d.type === "filesystem") {
+  if (fields.some((f) => f.type === "folder_pattern")) {
     const mode = sel(d.fields?.patternMode || "inherit", [["inherit", "Same as organization default"], ["custom", "Custom pattern"]]);
     const sp = inp(d.fields?.subPathPattern || "", { placeholder: "{{year}}/{{month}}" }), fp = inp(d.fields?.filePattern || "", { placeholder: "{{vendor}}-{{invoiceId}}" });
     inputs.patternMode = () => mode.value; inputs.subPathPattern = () => sp.value; inputs.filePattern = () => fp.value;
@@ -3439,9 +3480,11 @@ function editDestination(d, isNew) {
   const manual = checkbox("Only export when I ask", d.manual_only, "Otherwise every new accepted invoice is sent automatically.", true);
   const start = h("input", { type: "date", value: d.start_date || "" });
   const types = Object.entries(TYPE_LABELS).map(([k, l]) => { const c = checkbox(l, (d.document_types || []).includes(k)); c.key = k; return c; });
-  modal(isNew ? `Add ${d.name}` : `${d.name || d.type} settings`, [field("Name", name), fieldEls, patternEls, manual, field("Only documents from", start, "Empty: all documents."), field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
+  modal(isNew ? `Add ${d.name}` : `${d.name || d.type} settings`, [field("Name", name), fieldEls, patternEls,
+      d.exporter_error ? h("div", { class: "notice" }, d.exporter_error) : null, exporterAccess(definition?.hostCapability, fields),
+      manual, field("Only documents from", start, "Empty: all documents."), field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
     [{ label: "Save", class: "primary", onclick: async () => {
-      const body = { type: d.type, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), fields: Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()])) };
+      const body = { type: d.type, exporter_version: definition?.version, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), fields: Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()])) };
       if (isNew) await api("POST", "/api/destinations", { ...body, enabled: true }); else await api("PATCH", `/api/destinations/${d.id}`, body);
       toast("Saved"); await reload("destinations", "state"); render();
     } }], true);

@@ -178,3 +178,44 @@ test('a provider view opened during a collector catalog fetch refreshes when the
   assert.doesNotMatch(text(providerView), /Loading catalog/);
   assert.equal(app.calls.length, 1);
 });
+
+test('exporter view lists only exporter packages and uses the store install action', async () => {
+  const app = harness('official', {
+    official: { plugins: [
+      { file: 'collector.json', kind: 'invoice-collector' },
+      { file: 'plugins-v2/provider.json', kind: 'supplier-data-provider' },
+      { file: 'plugins-v2/new-exporter.zip', kind: 'exporter' },
+      { file: 'plugins-v2/incompatible-exporter.zip', kind: 'exporter', incompatibility: 'Unsupported exporter ABI' },
+    ] },
+  });
+  app.context.S.plugins.push({ id: 'existing', name: 'Installed exporter', kind: 'exporter', version: '1',
+    source_category: 'official', definition: { id: 'installed-exporter', wasmAbiVersion: 1 } });
+  await app.settle();
+  const tree = app.context.pluginsSettings('exporter');
+  assert.match(text(tree), /Installed exporter/);
+  assert.match(text(tree), /Unsupported exporter ABI/);
+  assert.doesNotMatch(text(tree), /Add integration|Set up|collector\.json|provider\.json/);
+  const buttons = nodes(tree).filter((node) => node.tag === 'button' && node.children.includes('Install'));
+  assert.equal(buttons.length, 1);
+  await click(buttons[0]);
+  assert.deepEqual(app.calls.at(-1), {
+    method: 'POST', path: '/api/plugins/install', body: { source: 'official', file: 'plugins-v2/new-exporter.zip' },
+  });
+});
+
+test('a settling catalog leaves the installed plugin rows in place', async () => {
+  let finishCatalog;
+  const app = harness('official', { official: new Promise((resolve) => { finishCatalog = resolve; }) });
+  app.context.S.plugins.push({ id: 'kept', name: 'Kept plugin', kind: 'exporter', version: '1',
+    source_category: 'official', definition: { id: 'kept', wasmAbiVersion: 1 } });
+  app.context.location = { hash: '#/settings/exporter-plugins' };
+  let view = app.context.pluginsSettings('exporter');
+  app.context.render = () => { view = app.context.pluginsSettings('exporter'); };
+  const row = () => nodes(view).find((node) => node.attrs?.class === 'rowi plugin-row');
+  const before = row();
+  assert.ok(before);
+  finishCatalog({ plugins: [{ file: 'plugins-v2/new.zip', kind: 'exporter' }] });
+  await app.settle();
+  assert.match(text(view), /plugins-v2\/new\.zip/);
+  assert.ok(row() === before, 'the installed row was rebuilt');
+});

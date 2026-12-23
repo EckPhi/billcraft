@@ -371,6 +371,28 @@ pub struct PluginSource {
     pub location: String,
 }
 
+fn module_is_empty(module: &std::sync::Arc<Vec<u8>>) -> bool {
+    module.is_empty()
+}
+
+mod module_base64 {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+    use std::sync::Arc;
+
+    pub fn serialize<S: Serializer>(module: &Arc<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(module.as_slice()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<u8>>, D::Error> {
+        let text = String::deserialize(d)?;
+        STANDARD
+            .decode(text)
+            .map(Arc::new)
+            .map_err(D::Error::custom)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginEntry {
     pub id: String,
@@ -381,6 +403,14 @@ pub struct PluginEntry {
     pub homepage: String,
     /// The plugin definition (JSON plugin format).
     pub definition: Value,
+    /// Verified module bytes, shared between copies of the state. The database keeps them in
+    /// `wasm_modules`; only backups serialize them here.
+    #[serde(
+        default,
+        skip_serializing_if = "module_is_empty",
+        with = "module_base64"
+    )]
+    pub wasm_module: std::sync::Arc<Vec<u8>>,
     /// Declared version or fingerprint of the last installed source definition.
     #[serde(default)]
     pub version: String,
@@ -408,12 +438,12 @@ pub struct PluginEntry {
     pub original_definition: Option<Value>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Destination {
     pub id: String,
     #[serde(default)]
     pub org_id: String,
-    /// email | sevdesk | lexware | filesystem | webhook | paperless
+    /// Exporter package ID or a legacy first-party destination type.
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default)]
@@ -431,6 +461,10 @@ pub struct Destination {
     /// Kind-specific fields (apiKey, url, headers, directoryPath, recipientEmail...).
     #[serde(default)]
     pub fields: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub secret_fields: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub exporter_grant: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -609,6 +643,8 @@ pub struct State {
     pub plugins: Vec<PluginEntry>,
     #[serde(default)]
     pub destinations: Vec<Destination>,
+    #[serde(default)]
+    pub bundled_exporters_provisioned: bool,
     #[serde(default)]
     pub tag_groups: Vec<TagGroup>,
     #[serde(default)]

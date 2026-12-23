@@ -27,7 +27,7 @@ pub(super) fn directory_url(location: &str) -> Result<Url> {
 
 pub(super) fn file_url(location: &str, file: &str) -> Result<Url> {
     if !valid_file(file) {
-        bail!("Choose a plugin JSON file from this source");
+        bail!("Choose a plugin JSON or ZIP file from this source");
     }
     let mut url = directory_url(location)?;
     url.path_segments_mut()

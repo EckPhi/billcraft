@@ -589,7 +589,7 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                 })
                 .cloned()
                 .collect();
-            let (held, todo): (Vec<Document>, Vec<Document>) =
+            let (held, mut todo): (Vec<Document>, Vec<Document>) =
                 todo.into_iter().partition(|d| blocked.contains_key(&d.id));
             // Automatic exports that wait for a tag stay visible and are sent once tagged
             // (see `crate::web::requeue_unblocked`); manual exports report them to the person.
@@ -611,30 +611,48 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                     );
                 }
             }
-            if todo.is_empty() {
-                continue;
-            }
-            let batch = dest.kind == "email"
-                && dest
-                    .fields
-                    .get("sendAllDocumentsInSingleEmail")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-                && todo.len() > 1;
-            if batch {
-                mark(
-                    &app,
-                    &contexts,
-                    &todo.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
-                    &dest.id,
-                    "in-progress",
-                    None,
-                    None,
-                );
-                let r = crate::export::send_email(&app.store, &todo, &dest, &contexts).await;
-                let ids: Vec<String> = todo.iter().map(|d| d.id.clone()).collect();
-                match r {
-                    Ok(reference) => mark(
+            while !todo.is_empty() {
+                // The destination or its exporter can change while a long job runs. Use the
+                // current settings for each delivery, and stop once the destination is gone.
+                let current = app
+                    .store
+                    .read(|s| s.destinations.iter().find(|d| d.id == dest.id).cloned());
+                let Some(dest) = current else { break };
+                todo.retain(|d| crate::export::applies(d, &dest, manual));
+                let plugin = crate::export::plan(&app.store, &dest).map(|(_, manifest)| manifest);
+                let batch = todo.len() > 1
+                    && plugin
+                        .as_ref()
+                        .is_ok_and(|manifest| manifest.batches(&dest));
+                let rest = todo.split_off(if batch { todo.len() } else { todo.len().min(1) });
+                let docs = std::mem::replace(&mut todo, rest);
+                if docs.is_empty() {
+                    break;
+                }
+                let ids: Vec<_> = docs.iter().map(|d| d.id.clone()).collect();
+                mark(&app, &contexts, &ids, &dest.id, "in-progress", None, None);
+                let result = match &plugin {
+                    Ok(manifest) => {
+                        let operation = if batch {
+                            crate::export::runtime::Operation::Batch
+                        } else {
+                            crate::export::runtime::Operation::One
+                        };
+                        crate::export::dispatch(
+                            &app.store,
+                            &dest,
+                            manifest.clone(),
+                            operation,
+                            &docs,
+                            &contexts,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(anyhow::anyhow!("{error:#}")),
+                };
+                use crate::export::runtime::Report;
+                match result {
+                    Ok(Report::Shared(reference)) => mark(
                         &app,
                         &contexts,
                         &ids,
@@ -643,50 +661,24 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                         None,
                         Some(reference),
                     ),
-                    Err(e) => mark(
+                    Ok(Report::Documents(reports)) => {
+                        for (id, report) in reports {
+                            let (status, error, reference) = match report {
+                                Ok(reference) => ("completed", None, Some(reference)),
+                                Err(error) => ("failed", Some(error), None),
+                            };
+                            mark(&app, &contexts, &[id], &dest.id, status, error, reference);
+                        }
+                    }
+                    Err(error) => mark(
                         &app,
                         &contexts,
                         &ids,
                         &dest.id,
                         "failed",
-                        Some(e.to_string()),
+                        Some(format!("{error:#}")),
                         None,
                     ),
-                }
-                continue;
-            }
-            for d in todo {
-                mark(
-                    &app,
-                    &contexts,
-                    std::slice::from_ref(&d.id),
-                    &dest.id,
-                    "in-progress",
-                    None,
-                    None,
-                );
-                match crate::export::export_one(&app.store, &d, &dest, &contexts[&d.id]).await {
-                    Ok(reference) => mark(
-                        &app,
-                        &contexts,
-                        std::slice::from_ref(&d.id),
-                        &dest.id,
-                        "completed",
-                        None,
-                        Some(reference),
-                    ),
-                    Err(e) => {
-                        eprintln!("Export of {} to {} failed: {e:#}", d.id, dest.kind);
-                        mark(
-                            &app,
-                            &contexts,
-                            std::slice::from_ref(&d.id),
-                            &dest.id,
-                            "failed",
-                            Some(format!("{e:#}")),
-                            None,
-                        )
-                    }
                 }
             }
         }
@@ -815,10 +807,10 @@ mod tests {
             s.documents[0].tags.manual = vec![b.id.clone()];
             s.organizations[0].export_pattern.sub_path_pattern = format!("{{{{groups.{}}}}}",g.id);
             for id in ["one","two"] {
-                s.destinations.push(serde_json::from_value(json!({
+                crate::export::package::add_test_destination(s, json!({
                     "id":id,"org_id":org,"type":"filesystem","enabled":id=="one",
                     "fields":{"directoryPath":dir.path().join(id)},"created_at":"2026-12-01T00:00:00Z"
-                })).unwrap());
+                }));
             }
             (g.id,b.id)
         })?;
@@ -897,13 +889,13 @@ mod tests {
                 for d in s.documents.iter_mut().filter(|d| d.id != "blocked") {
                     catalog.assign(d, &tag.id)?;
                 }
-                s.destinations.push(
-                    serde_json::from_value(json!({
+                crate::export::package::add_test_destination(
+                    s,
+                    json!({
                         "id": "folder", "org_id": org, "type": "filesystem", "enabled": true,
                         "fields": {"directoryPath": dir.path().join("out")},
                         "created_at": "2026-12-01T00:00:00Z"
-                    }))
-                    .unwrap(),
+                    }),
                 );
                 Ok::<_, String>(())
             })?
@@ -972,13 +964,13 @@ mod tests {
                     }))
                     .unwrap(),
                 )?;
-                s.destinations.push(
-                    serde_json::from_value(json!({
+                crate::export::package::add_test_destination(
+                    s,
+                    json!({
                         "id": "folder", "org_id": org, "type": "filesystem", "enabled": true,
                         "fields": {"directoryPath": out},
                         "created_at": "2026-12-01T00:00:00Z"
-                    }))
-                    .unwrap(),
+                    }),
                 );
                 Ok(())
             })

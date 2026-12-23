@@ -7,7 +7,6 @@ build() {
 }
 publish() {
     python3 - "$1" "$target_dir/wasm32-unknown-unknown/release/billcraft_synthetic_supplier.wasm" <<'PY'
-import base64
 import hashlib
 import json
 from pathlib import Path
@@ -18,9 +17,9 @@ definition = json.loads(manifest.read_text())
 module = Path(sys.argv[2]).read_bytes()
 definition["wasm"] = {
     "sha256": hashlib.sha256(module).hexdigest(),
-    "base64": base64.b64encode(module).decode("ascii"),
 }
 manifest.write_text(json.dumps(definition, indent=2) + "\n")
+manifest.with_suffix(".wasm").write_bytes(module)
 PY
 }
 build
