@@ -67,6 +67,29 @@ fn minimum_versions_accept_supported_hosts_and_reject_malformed_values() -> Resu
     Ok(())
 }
 
+fn reject_unknown_field(definition: &Value, module: &[u8], pointer: &str) {
+    let mut invalid = definition.clone();
+    invalid
+        .pointer_mut(pointer)
+        .and_then(Value::as_object_mut)
+        .unwrap_or_else(|| panic!("{} has no {pointer}", definition["id"]))
+        .insert("future".into(), json!(true));
+    assert!(read(&invalid, module).is_err(), "accepted {pointer}/future");
+}
+
+#[test]
+fn supplier_endpoints_reject_unknown_fields() -> Result<()> {
+    let (mut definition, module) = packages().pop().unwrap();
+    definition["hostCapability"] = json!({"kind": "https_endpoints", "endpoints": [{
+        "name": "lookup", "url": "https://registry.example/search",
+        "method": "POST", "content_type": "application/json",
+    }]});
+    read(&definition, &module)?;
+    reject_unknown_field(&definition, &module, "/hostCapability");
+    reject_unknown_field(&definition, &module, "/hostCapability/endpoints/0");
+    Ok(())
+}
+
 #[test]
 fn manifests_ignore_unknown_metadata_but_not_unknown_access() -> Result<()> {
     for (definition, module) in packages() {
@@ -79,20 +102,18 @@ fn manifests_ignore_unknown_metadata_but_not_unknown_access() -> Result<()> {
         let package = read(&current, &module)?;
         assert_eq!(package.definition, current, "the metadata is kept");
 
-        for (pointer, key) in [
-            ("/hostCapability", "future"),
-            ("/hostCapability/endpoints/upload", "future"),
-            ("/fields/0", "future"),
-            ("/capabilities", "future"),
-            ("/capabilities/policy", "future"),
-            ("/wasm", "future"),
-        ] {
-            let mut invalid = current.clone();
-            let Some(object) = invalid.pointer_mut(pointer) else {
-                continue;
-            };
-            object[key] = json!(true);
-            assert!(read(&invalid, &module).is_err(), "accepted {pointer}/{key}");
+        let mut strict = vec!["/hostCapability", "/wasm"];
+        if definition["kind"] == package::EXPORTER {
+            strict.push("/fields/0");
+        } else {
+            strict.extend(["/capabilities", "/capabilities/identifiers/0"]);
+            strict.push("/capabilities/policy");
+        }
+        if definition["hostCapability"]["kind"] == "http" {
+            strict.push("/hostCapability/endpoints/send");
+        }
+        for pointer in strict {
+            reject_unknown_field(&current, &module, pointer);
         }
 
         let mut misspelled = definition.clone();
