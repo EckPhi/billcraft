@@ -2717,10 +2717,9 @@ async function refreshPlugins(message) {
 
 function pluginsSettings(providers = false) {
   const exporter = providers === "exporter";
-  const visibleSources = S.pluginSources.filter((p) => exporter || p.id !== "billcraft-exporters");
-  const tab = visibleSources.some((p) => p.id === S.ui.pluginTab) ? S.ui.pluginTab : "all";
+  const tab = S.ui.pluginTab;
   const kindPlugins = S.plugins.filter((p) => inPluginView(p, providers, isInvoiceCollector));
-  const sources = visibleSources.filter((s) => tab === "all" || s.id === tab);
+  const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
   const search = inp(S.ui.pluginSearch || "", { placeholder: "Search name or location" });
   const list = h("div");
   const button = (label, action, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: async (event) => {
@@ -2792,7 +2791,7 @@ function pluginsSettings(providers = false) {
     }
   };
   search.addEventListener("input", () => { S.ui.pluginSearch = search.value; draw(); });
-  const stores = [["all", "All"], ...visibleSources.map((s) => [s.id, s.name])];
+  const stores = [["all", "All"], ...S.pluginSources.map((s) => [s.id, s.name])];
   const wrap = h("div", { class: "content", style: "max-width:1100px" },
     providers ? null : h("div", { class: "rows", style: "margin-bottom:16px" },
       rowItem("Email integration", "Collect invoices from an IMAP inbox.", button("Set up", newEmailIntegration))),

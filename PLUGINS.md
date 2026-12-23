@@ -572,7 +572,8 @@ and sign-in behavior.
 one package to its own configuration and allowed target. BillCraft bundles Folder, Webhook,
 Paperless-ngx, sevdesk, Lexware Office, and Email. Existing destinations retain their IDs and
 history. Upgrades provision the first-party packages from the application without a network
-request. The BillCraft Exporters source checks this repository's `plugins-v2/` for updates.
+request. The BillCraft Plugins source installs and updates packages from
+[BillCraft Plugins](https://github.com/EckPhi/billcraft-plugins).
 
 An exporter package is a JSON object with `kind: "exporter"`, `schemaVersion: 1`,
 `contractVersion: 1`, `wasmAbiVersion: 1`, a stable `id`, a `name`, a release `version`, and a
@@ -630,7 +631,8 @@ that changes that scope requires the organization to review and save its destina
 before delivery resumes. Missing or incompatible packages and denied grants appear as export
 failures. Installing or updating a package does not modify destination settings or history.
 
-The shipped guest sources are in `plugins-v2/exporter-guests/`. With the
-`wasm32-unknown-unknown` target installed, run `plugins-v2/exporter-guests/build.sh` to rebuild
-the modules and record their digests in the manifests. Bump a package's version when publishing
-changed code, settings, or capabilities.
+The guest sources, build script, and published manifests live in the
+[BillCraft Plugins repository](https://github.com/EckPhi/billcraft-plugins). The JSON files in
+`src/export/bundled/` are release snapshots of the six published manifests. When updating the
+offline baseline for a BillCraft release, copy the corresponding published files from the
+catalog's `plugins-v2/` directory, keeping the IDs and versions intact.

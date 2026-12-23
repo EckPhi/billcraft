@@ -96,6 +96,13 @@ fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> Result<
             let store = Store::open(dir.path())?;
             store.read(|s| -> Result<()> {
                 assert_eq!(s.plugins.len(), 6);
+                assert!(s.plugins.iter().all(|plugin| {
+                    plugin.source_category == package::SOURCE
+                        && plugin.source_file.starts_with("plugins-v2/billcraft-")
+                        && plugin
+                            .file_path
+                            .starts_with("https://github.com/EckPhi/billcraft-plugins.git/")
+                }));
                 assert_eq!(s.documents[0].exports, doc.exports);
                 for (migrated, old) in s.destinations.iter().zip(&state.destinations) {
                     let (_, manifest) = package::resolve(s, migrated)?;

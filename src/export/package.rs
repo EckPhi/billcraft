@@ -7,36 +7,37 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const KIND: &str = "exporter";
 pub const SOURCE: &str = "billcraft-exporters";
+pub const CATALOG_URL: &str = "https://github.com/EckPhi/billcraft-plugins.git";
 const LEGACY: &[(&str, &str, &str)] = &[
     (
         "filesystem",
         "billcraft-folder",
-        include_str!("../../plugins-v2/billcraft-folder.json"),
+        include_str!("bundled/billcraft-folder.json"),
     ),
     (
         "webhook",
         "billcraft-webhook",
-        include_str!("../../plugins-v2/billcraft-webhook.json"),
+        include_str!("bundled/billcraft-webhook.json"),
     ),
     (
         "paperless",
         "billcraft-paperless",
-        include_str!("../../plugins-v2/billcraft-paperless.json"),
+        include_str!("bundled/billcraft-paperless.json"),
     ),
     (
         "sevdesk",
         "billcraft-sevdesk",
-        include_str!("../../plugins-v2/billcraft-sevdesk.json"),
+        include_str!("bundled/billcraft-sevdesk.json"),
     ),
     (
         "lexware",
         "billcraft-lexware",
-        include_str!("../../plugins-v2/billcraft-lexware.json"),
+        include_str!("bundled/billcraft-lexware.json"),
     ),
     (
         "email",
         "billcraft-email",
-        include_str!("../../plugins-v2/billcraft-email.json"),
+        include_str!("bundled/billcraft-email.json"),
     ),
 ];
 

@@ -53,9 +53,9 @@ pub fn sources(settings: &Settings) -> Vec<PluginSource> {
     }];
     stores.push(PluginSource {
         id: crate::export::package::SOURCE.into(),
-        name: "BillCraft Exporters".into(),
+        name: "BillCraft Plugins".into(),
         source_type: "git".into(),
-        location: "https://github.com/EckPhi/billcraft.git".into(),
+        location: crate::export::package::CATALOG_URL.into(),
     });
     stores.extend(settings.plugin_sources.clone());
     stores
@@ -198,6 +198,8 @@ pub fn seed(store: &Store) {
                 p.source_file.clear();
                 p.source_category = "local".into();
                 p.file_path.clear();
+            } else if p.source_category == crate::export::package::SOURCE {
+                p.file_path = format!("{}/{}", crate::export::package::CATALOG_URL, p.source_file);
             } else if p.source_url.starts_with("https://") && p.source_file.is_empty() {
                 migrate_url(p, &state.settings);
             }

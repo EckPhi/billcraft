@@ -21,7 +21,6 @@ RUN cargo chef cook --locked --release --no-default-features --recipe-path recip
 COPY Cargo.toml Cargo.lock build.rs PLUGINS.md ./
 COPY src ./src
 COPY web ./web
-COPY plugins-v2/*.json ./plugins-v2/
 COPY assets ./assets
 ARG BILLCRAFT_RELEASE_TAG
 RUN BILLCRAFT_RELEASE_TAG="$BILLCRAFT_RELEASE_TAG" cargo build --locked --release --no-default-features \
