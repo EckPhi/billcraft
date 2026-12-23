@@ -198,17 +198,13 @@ fn trade_request(provider: &str, number: &str) -> Value {
 
 #[tokio::test]
 async fn supplier_cancelled_cold_lookup_does_not_reserve_spend() -> anyhow::Result<()> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use sha2::{Digest, Sha256};
-
     let f = Fixture::new().await?;
     let mut definition: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/plugins/synthetic-company.json"
     ))?;
-    let mut module = STANDARD.decode(definition["wasm"]["base64"].as_str().unwrap())?;
+    let mut module = COMPANY_WASM.to_vec();
     module.extend_from_slice(b"\0\x05\x04cold"); // Unique valid module, intentionally uncached.
-    definition["wasm"]["base64"] = json!(STANDARD.encode(&module));
-    definition["wasm"]["sha256"] = json!(format!("{:x}", Sha256::digest(&module)));
+    definition["wasm"] = test_digest(&module);
     f.store.update(|state| {
         let entry = state
             .plugins
@@ -216,6 +212,7 @@ async fn supplier_cancelled_cold_lookup_does_not_reserve_spend() -> anyhow::Resu
             .find(|entry| entry.id == f.company)
             .unwrap();
         entry.definition = definition;
+        entry.wasm_module = module;
     });
     assert_eq!(f.activate(&f.company, Some(2)).await, StatusCode::OK);
     let lookup = request(

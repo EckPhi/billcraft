@@ -390,10 +390,9 @@ compatibility reason for unsupported kinds and schema versions.
 Publish runnable supplier packages as ZIP archives with manifest schema version 2. They add
 `contractVersion: 1`, `wasmAbiVersion: 1`, a `capabilities` object, and a `hostCapability`
 object. Publish a ZIP with `manifest.json` and the raw `plugin.wasm`. The manifest's `wasm`
-object contains the module's `sha256`. Use the fixture manifests below as examples. Publish a new `version` whenever the package changes. BillCraft displays the
-module digest and capability changes in the update preview and asks each organization to
-approve the installed revision. Legacy schema 1 packages can update through the same source
-and package ID. Their built-in adapters remain available until upgraded.
+object contains the module's `sha256`. Publish a new `version` whenever the package changes.
+BillCraft displays the digest and capability changes in the update preview and asks each
+organization to approve the installed revision.
 
 The ABI uses a self-contained core Wasm module. Export 32-bit `memory`, an
 `alloc(i32 length) -> i32 offset` function, and
@@ -410,9 +409,9 @@ Each operation gets a fresh instance.
 The Rust schema for discovery, supplier queries and evidence is in
 [`src/supplier/contract.rs`](src/supplier/contract.rs). BillCraft stamps retrieval time
 and enforces transient evidence handling. Guest output does not settle charges. The
-module limit is 1 MiB and the package ZIP limit is 2 MiB, with up to 64 KiB for the manifest. The invocation limits are
-16 MiB of linear memory, 10 million fuel, 16 KiB input, 128 KiB output, and a
-provider deadline up to 2 seconds. BillCraft supplies no WASI imports.
+module limit is 1 MiB and the package ZIP limit is 2 MiB, with up to 64 KiB for the manifest.
+The invocation limits are 16 MiB of linear memory, 10 million fuel, 16 KiB input, 128 KiB output,
+and a provider deadline up to 2 seconds. BillCraft supplies no WASI imports.
 
 A local provider declares `"hostCapability": {"kind":"local"}` and needs no imports.
 The company fixture uses the host's deterministic `synthetic_receipt` capability.
