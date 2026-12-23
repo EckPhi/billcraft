@@ -214,7 +214,9 @@ jobs:
           cargo tarpaulin --version
 
       - name: Generate coverage
-        run: cargo tarpaulin --out Xml --timeout 120
+        # Wasmtime uses signals for guest traps. Compiler instrumentation avoids
+        # ptrace intercepting them before Wasmtime can handle them.
+        run: cargo tarpaulin --engine llvm --out Xml --timeout 120
 
       - name: Upload to codecov
         uses: codecov/codecov-action@v6
