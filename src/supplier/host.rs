@@ -124,7 +124,7 @@ pub struct Call {
 
 impl Call {
     pub fn exchange(self) -> Option<Exchange> {
-        if matches!(self.access, Capability::Local) {
+        if matches!(self.access, Capability::Local {}) {
             return None;
         }
         let runtime = tokio::runtime::Handle::current();
@@ -229,8 +229,8 @@ impl Call {
             "Invalid supplier host request"
         );
         match &self.access {
-            Capability::Local => bail!("Supplier host capability is unavailable"),
-            Capability::SyntheticReceipt => self.authorized(|db, _| {
+            Capability::Local {} => bail!("Supplier host capability is unavailable"),
+            Capability::SyntheticReceipt {} => self.authorized(|db, _| {
                 let charge = self.charge.context("Missing synthetic charge")?;
                 *settlement = if reconciliation {
                     db.query_row(
@@ -545,7 +545,7 @@ mod tests {
             package: entry.id,
             package_revision: revision,
             activation_revision: Some("approved".into()),
-            access: Capability::SyntheticReceipt,
+            access: Capability::SyntheticReceipt {},
             requires_credential: true,
             operation,
             charge: Some(2),

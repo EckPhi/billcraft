@@ -2688,8 +2688,13 @@ async function checkAllPluginUpdates(providers = false) {
   if (pluginUpdateCheck?.running) return;
   const plugins = S.plugins.filter((p) => inPluginView(p, providers, isInvoiceCollector) && pluginCheckable(p));
   if (!plugins.length) return;
-  const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, errors: [] };
+  const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, blocked: [], errors: [] };
   render();
+  const count = (plugin, update, blocked) => {
+    if (update) status.updates++;
+    else if (!blocked) status.current++;
+    if (blocked) status.blocked.push(`${plugin.name}: ${blockedUpdate(blocked)}`);
+  };
   try {
     const indexedSource = S.pluginSources.find((source) => source.source_type === "index");
     const indexedResult = indexedSource && plugins.some((p) => p.source_category === indexedSource.id)
@@ -2702,13 +2707,11 @@ async function checkAllPluginUpdates(providers = false) {
         if (indexedResult && plugin.source_category === indexedSource.id) {
           if (indexedResult.error) throw indexedResult.error;
           if (indexedResult.warning) status.unchecked++;
-          else if (indexedResult.updates[plugin.id]) status.updates++;
-          else status.current++;
+          else count(plugin, indexedResult.updates[plugin.id], indexedResult.blocked_updates?.[plugin.id]);
           continue;
         }
         const result = await api("POST", pluginPath(plugin) + "/check");
-        if (result.latest_version) status.updates++;
-        else status.current++;
+        count(plugin, result.latest_version, result.blocked_update);
       } catch (error) {
         status.errors.push(`${plugin.name}: ${error.message || String(error)}`);
       } finally {
@@ -2723,6 +2726,7 @@ async function checkAllPluginUpdates(providers = false) {
   }
 }
 const pluginPath = (p) => `/api/plugins/${encodeURIComponent(p.id)}`;
+const blockedUpdate = (blocked) => `Version ${displayVersion(blocked.version)} requires BillCraft ${blocked.minimum} or later`;
 const displayVersion = (version) => version.startsWith("sha256:") ? version.slice(7, 19) : version;
 
 async function refreshPlugins(message) {
@@ -2778,10 +2782,11 @@ function pluginsSettings(providers = false, focus = "") {
             const result = await api("POST", path + "/check");
             if (indexed) pluginCatalogs.delete(p.source_category);
             const version = result.latest_version && displayVersion(result.latest_version);
+            const blocked = result.blocked_update && blockedUpdate(result.blocked_update);
             const message = result.catalog_warning
               ? (version ? `Could not refresh the catalog. Cached update to version ${version} is available.` : "Could not check for updates. Showing the last verified catalog.")
-              : (version ? `Version ${version} available` : "Plugin is up to date");
-            await refreshPlugins(message);
+              : (version ? `Version ${version} available` : blocked ? "" : "Plugin is up to date");
+            await refreshPlugins([message, blocked].filter(Boolean).join(" · "));
           }) : null,
           update,
           p.is_modified ? button("Reset", () => previewPlugin(p, "reset")) : null,
@@ -2873,6 +2878,9 @@ function pluginsSettings(providers = false, focus = "") {
       pluginUpdateCheck.catalogWarning && pluginUpdateCheck.unchecked
         ? h("p", { class: "notice" }, "The official catalog could not be refreshed. Updates from the last verified catalog are still shown.")
         : null,
+      pluginUpdateCheck.blocked.length ? h("div", { class: "notice" },
+        h("p", {}, "Some updates need a newer BillCraft version."),
+        h("ul", {}, pluginUpdateCheck.blocked.map((message) => h("li", {}, message)))) : null,
       pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
         h("p", {}, "Some plugins could not be checked. Try checking them again."),
         h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,

@@ -28,8 +28,9 @@ pub const RECONCILE: i32 = 2;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Capability {
-    Local,
-    SyntheticReceipt,
+    // Serde ignores deny_unknown_fields for unit variants of tagged enums.
+    Local {},
+    SyntheticReceipt {},
     HttpsEndpoints {
         endpoints: Vec<HttpsEndpoint>,
     },
@@ -68,7 +69,7 @@ pub enum ContentType {
 impl Capability {
     fn import(&self) -> Option<(&'static str, usize)> {
         match self {
-            Self::Local => None,
+            Self::Local {} => None,
             Self::HttpsEndpoints { .. } => Some(("https_request", 6)),
             _ => Some(("exchange", 2)),
         }
@@ -132,11 +133,11 @@ impl Package {
             );
         }
         match &access {
-            Capability::Local => ensure!(
+            Capability::Local {} => ensure!(
                 !policy.requires_credential && policy.charge.is_none(),
                 "Local Wasm providers cannot request credentials or charges"
             ),
-            Capability::SyntheticReceipt => ensure!(
+            Capability::SyntheticReceipt {} => ensure!(
                 def["id"] == "synthetic-company"
                     && policy.requires_credential
                     && policy

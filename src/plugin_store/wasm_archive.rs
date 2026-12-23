@@ -13,36 +13,31 @@ pub struct Package {
 
 impl Package {
     pub fn from_archive(bytes: &[u8]) -> Result<Self> {
-        let package = Self::read_archive(bytes)?;
-        package.validate_archive()?;
-        Ok(package)
+        Self::from_manifest(bytes, Self::read_manifest(bytes)?)
     }
 
-    pub fn read_archive(bytes: &[u8]) -> Result<Self> {
-        ensure!(
-            bytes.len() <= super::MAX_DEFINITION,
-            "Wasm package exceeds size limit"
-        );
-        let mut archive =
-            zip::ZipArchive::new(Cursor::new(bytes)).context("Invalid Wasm package ZIP")?;
+    /// Read only the manifest, so a package for a newer BillCraft version can be identified
+    /// even when the rest of the archive has a layout this version does not know.
+    pub fn read_manifest(bytes: &[u8]) -> Result<Value> {
+        let manifest = read(&mut open(bytes)?, "manifest.json", MAX_MANIFEST)?;
+        serde_json::from_slice(&manifest).context("Invalid plugin manifest")
+    }
+
+    pub fn from_manifest(bytes: &[u8], definition: Value) -> Result<Self> {
+        super::package::ensure_host_supported(&definition, &super::catalog_index::host_version())?;
+        let mut archive = open(bytes)?;
         ensure!(
             archive.len() == 2,
             "Wasm package must contain exactly manifest.json and plugin.wasm"
         );
-        let manifest = read(&mut archive, "manifest.json", MAX_MANIFEST)?;
-        let definition: Value =
-            serde_json::from_slice(&manifest).context("Invalid plugin manifest")?;
-        let module = read(&mut archive, "plugin.wasm", MAX_MODULE)?;
-        Ok(Self { definition, module })
-    }
-
-    pub fn validate_archive(&self) -> Result<()> {
         ensure!(
-            super::package::is_wasm(&self.definition),
+            super::package::is_wasm(&definition),
             "ZIP package must declare a Wasm plugin kind"
         );
-        super::package::validate(&self.definition, true)?;
-        verify_module(&self.module, manifest_digest(&self.definition)?)
+        super::package::validate(&definition, true)?;
+        let module = read(&mut archive, "plugin.wasm", MAX_MODULE)?;
+        verify_module(&module, manifest_digest(&definition)?)?;
+        Ok(Self { definition, module })
     }
 
     pub fn json(definition: Value) -> Result<Self> {
@@ -63,6 +58,14 @@ impl Package {
             Self::json(serde_json::from_slice(bytes).context("Invalid plugin JSON")?)
         }
     }
+}
+
+fn open(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>> {
+    ensure!(
+        bytes.len() <= super::MAX_DEFINITION,
+        "Wasm package exceeds size limit"
+    );
+    zip::ZipArchive::new(Cursor::new(bytes)).context("Invalid Wasm package ZIP")
 }
 
 fn read(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str, limit: usize) -> Result<Vec<u8>> {

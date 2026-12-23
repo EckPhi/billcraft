@@ -3,6 +3,8 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+const MIN_VERSION: &str = "minBillCraftVersion";
+
 pub use crate::export::package::KIND as EXPORTER;
 
 pub const COLLECTOR: &str = "invoice-collector";
@@ -78,6 +80,75 @@ pub fn is_wasm(def: &Value) -> bool {
     is_wasm_supplier(def) || def["kind"] == EXPORTER
 }
 
+/// The oldest BillCraft version that can use this package, if it declares one.
+fn minimum_version(def: &Value) -> Result<Option<semver::Version>> {
+    let Some(fields) = def.as_object() else {
+        return Ok(None);
+    };
+    // Unknown metadata is ignored, so a misspelled minimum would silently skip the check.
+    if let Some(key) = fields.keys().find(|key| {
+        *key != MIN_VERSION
+            && key
+                .replace(['_', '-'], "")
+                .eq_ignore_ascii_case(MIN_VERSION)
+    }) {
+        bail!("Use {MIN_VERSION} instead of {key}");
+    }
+    fields
+        .get(MIN_VERSION)
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(|text| semver::Version::parse(text).ok())
+                .filter(|version| version.pre.is_empty() && version.build.is_empty())
+                .ok_or_else(|| anyhow!("{MIN_VERSION} must be a stable version such as 2.8.0"))
+        })
+        .transpose()
+}
+
+pub(super) fn meets_minimum(host: &semver::Version, minimum: &semver::Version) -> bool {
+    host.cmp_precedence(minimum).is_ge()
+}
+
+/// A package that this BillCraft version is too old to install.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Blocked {
+    pub version: String,
+    pub minimum: semver::Version,
+}
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Requires BillCraft {} or later", self.minimum)
+    }
+}
+
+impl std::error::Error for Blocked {}
+
+impl Blocked {
+    pub(super) fn updates(&self, installed: &str) -> bool {
+        match (
+            semver::Version::parse(&self.version),
+            semver::Version::parse(installed),
+        ) {
+            (Ok(blocked), Ok(installed)) => blocked.cmp_precedence(&installed).is_gt(),
+            _ => self.version != installed,
+        }
+    }
+}
+
+/// Run this before any check that a newer package format could fail. Installed packages are
+/// not checked again, so only adding or updating a package depends on its minimum.
+pub(super) fn ensure_host_supported(def: &Value, host: &semver::Version) -> Result<()> {
+    match minimum_version(def)? {
+        Some(minimum) if !meets_minimum(host, &minimum) => bail!(Blocked {
+            version: version(def),
+            minimum,
+        }),
+        _ => Ok(()),
+    }
+}
+
 pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
     let fields = def
         .as_object()
@@ -86,15 +157,7 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
         bail!("Packages in plugins-v2/ require kind and schemaVersion");
     }
     let kind = kind(def)?;
-    if let Some(minimum) = fields.get("minBillCraftVersion") {
-        let minimum = minimum
-            .as_str()
-            .ok_or_else(|| anyhow!("minBillCraftVersion must be a version string"))?;
-        let version = semver::Version::parse(minimum)?;
-        if !version.pre.is_empty() || !version.build.is_empty() {
-            bail!("minBillCraftVersion must be a stable version");
-        }
-    }
+    minimum_version(def)?;
     if !matches!(kind, COLLECTOR | SUPPLIER_PROVIDER | EXPORTER) {
         bail!("Unsupported plugin kind: {kind}");
     }
@@ -116,31 +179,23 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
     } else {
         let wasm = is_wasm_supplier(def);
         for field in fields.keys() {
-            if wasm
-                && matches!(
-                    field.as_str(),
-                    "wasm"
-                        | "wasmAbiVersion"
-                        | "capabilities"
-                        | "hostCapability"
-                        | "minBillCraftVersion"
-                )
-            {
+            let known = matches!(
+                field.as_str(),
+                "id" | "name"
+                    | "version"
+                    | "kind"
+                    | "schemaVersion"
+                    | "description"
+                    | "homepage"
+                    | "adapter"
+                    | "contractVersion"
+            );
+            // Wasm packages may carry metadata added by later BillCraft versions. Anything
+            // that grants access belongs in the strictly parsed hostCapability instead.
+            if wasm && !known {
                 continue;
             }
-            if (wasm && field == "adapter")
-                || !matches!(
-                    field.as_str(),
-                    "id" | "name"
-                        | "version"
-                        | "kind"
-                        | "schemaVersion"
-                        | "description"
-                        | "homepage"
-                        | "adapter"
-                        | "contractVersion"
-                )
-            {
+            if !known || (wasm && field == "adapter") {
                 bail!("Unsupported field in {kind} package: {field}");
             }
             if !matches!(field.as_str(), "schemaVersion" | "contractVersion")

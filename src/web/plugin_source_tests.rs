@@ -467,6 +467,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
 
     let mut recovered = index.clone();
     recovered["generation"] = json!(3);
+    recovered["plugins"][0]["releases"][0]["minBillCraftVersion"] = json!("999.0.0");
     {
         let mut files = fixture.files.lock().unwrap();
         files.insert(URL.into(), serde_json::to_vec(&recovered)?);
@@ -476,6 +477,19 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         call(&router, Method::GET, &catalog, Value::Null).await?.0,
         StatusCode::OK
     );
+    let (_, blocked) = call(&router, Method::GET, &catalog, Value::Null).await?;
+    let expected = json!({"version": "2.0.0", "minimum": "999.0.0"});
+    assert_eq!(blocked["updates"][folder_id]["version"], "1.1.0");
+    assert_eq!(blocked["blocked_updates"], json!({folder_id: expected}));
+    let (_, checked) = call(
+        &router,
+        Method::POST,
+        "/api/plugins/billcraft-folder/check",
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(checked["latest_version"], "1.1.0");
+    assert_eq!(checked["blocked_update"], expected);
     let (_, failed_preview) = call(&router, Method::GET, &preview_path, Value::Null).await?;
     store.db.lock().unwrap().execute_batch(
         "CREATE TRIGGER reject_plugin_update BEFORE UPDATE ON app_state

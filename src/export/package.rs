@@ -38,11 +38,11 @@ struct LegacyScope {
     secret_fields: BTreeSet<String>,
 }
 
+// Unknown top-level metadata is ignored so later manifests stay readable. Every nested type
+// rejects unknown fields, so a package cannot request access BillCraft does not understand.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct Manifest {
-    #[serde(rename = "minBillCraftVersion")]
-    _min_billcraft_version: Option<semver::Version>,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -99,7 +99,8 @@ impl FieldType {
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Access {
-    Local,
+    // Serde ignores deny_unknown_fields for unit variants of tagged enums.
+    Local {},
     Folder {
         directory: String,
     },
@@ -221,7 +222,7 @@ impl Manifest {
             );
         }
         match &m.host_capability {
-            Access::Local => {}
+            Access::Local {} => {}
             Access::Folder { directory } => ensure!(
                 typed(directory, FieldType::Text),
                 "Folder access requires a folder field"
@@ -377,7 +378,7 @@ impl Manifest {
 
 fn grant(id: &str, host_capability: &Access, dest: &Destination) -> String {
     let targets = match host_capability {
-        Access::Local => Value::Null,
+        Access::Local {} => Value::Null,
         Access::Folder { directory } => json!(dest.fields.get(directory)),
         Access::Mail { recipient } => json!(dest.fields.get(recipient)),
         Access::Http { endpoints } => json!(endpoints
