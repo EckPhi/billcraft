@@ -23,7 +23,7 @@ pub const MAX_OUTPUT: usize = 128 * 1024;
 const MAX_MEMORY: usize = 16 * 1024 * 1024;
 const FUEL: u64 = 10_000_000;
 pub const MAX_TIMEOUT_MS: u64 = 2_000;
-const TICK_MS: u64 = 5;
+pub(crate) const TICK_MS: u64 = 5;
 pub const DISCOVER: i32 = 0;
 pub const LOOKUP: i32 = 1;
 pub const RECONCILE: i32 = 2;
@@ -302,7 +302,7 @@ fn label(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn signature(ty: ExternType, params: usize, result: ValType) -> bool {
+pub(crate) fn signature(ty: ExternType, params: usize, result: ValType) -> bool {
     matches!(ty, ExternType::Func(f) if f.params().len() == params && f.params().all(|ty| matches!(ty, ValType::I32))
         && f.results().len() == 1 && f.results().all(|ty| ValType::eq(&ty, &result)))
 }
@@ -329,7 +329,7 @@ static MODULES: Mutex<VecDeque<(String, Module)>> = Mutex::new(VecDeque::new());
 static INVOCATIONS: Semaphore = Semaphore::const_new(4);
 pub static VALIDATIONS: Semaphore = Semaphore::const_new(2);
 
-fn engine() -> Result<&'static Engine> {
+pub(crate) fn engine() -> Result<&'static Engine> {
     ENGINE
         .as_ref()
         .map_err(|error| anyhow!("Supplier runtime unavailable: {error:#}"))

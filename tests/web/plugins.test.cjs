@@ -178,3 +178,27 @@ test('a provider view opened during a collector catalog fetch refreshes when the
   assert.doesNotMatch(text(providerView), /Loading catalog/);
   assert.equal(app.calls.length, 1);
 });
+
+test('exporter view lists only exporter packages and uses the store install action', async () => {
+  const app = harness('official', {
+    official: { plugins: [
+      { file: 'collector.json', kind: 'invoice-collector' },
+      { file: 'plugins-v2/provider.json', kind: 'supplier-data-provider' },
+      { file: 'plugins-v2/new-exporter.json', kind: 'exporter' },
+      { file: 'plugins-v2/incompatible-exporter.json', kind: 'exporter', incompatibility: 'Unsupported exporter ABI' },
+    ] },
+  });
+  app.context.S.plugins.push({ id: 'existing', name: 'Installed exporter', kind: 'exporter', version: '1',
+    source_category: 'official', definition: { id: 'installed-exporter', wasmAbiVersion: 1 } });
+  await app.settle();
+  const tree = app.context.pluginsSettings('exporter');
+  assert.match(text(tree), /Installed exporter/);
+  assert.match(text(tree), /Unsupported exporter ABI/);
+  assert.doesNotMatch(text(tree), /Add integration|Set up|collector\.json|provider\.json/);
+  const buttons = nodes(tree).filter((node) => node.tag === 'button' && node.children.includes('Install'));
+  assert.equal(buttons.length, 1);
+  await click(buttons[0]);
+  assert.deepEqual(app.calls.at(-1), {
+    method: 'POST', path: '/api/plugins/install', body: { source: 'official', file: 'plugins-v2/new-exporter.json' },
+  });
+});

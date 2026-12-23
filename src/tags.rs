@@ -693,11 +693,15 @@ fn pattern_users(s: &State, group: &TagGroup) -> Vec<String> {
     if uses(&org.export_pattern) {
         users.push("the organization export pattern".to_string());
     }
-    for d in s
-        .destinations
-        .iter()
-        .filter(|d| d.org_id == org.id && d.kind == "filesystem")
-    {
+    for d in s.destinations.iter().filter(|d| {
+        d.org_id == org.id
+            && crate::export::package::resolve(s, d).is_ok_and(|(_, manifest)| {
+                matches!(
+                    manifest.host_capability,
+                    crate::export::package::Access::Folder { .. }
+                )
+            })
+    }) {
         let p = crate::export::pattern_for(d, org);
         if p != org.export_pattern && uses(&p) {
             let name = if d.name.is_empty() {

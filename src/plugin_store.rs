@@ -51,6 +51,12 @@ pub fn sources(settings: &Settings) -> Vec<PluginSource> {
         source_type: "git".into(),
         location: format!("https://github.com/{repo}.git"),
     }];
+    stores.push(PluginSource {
+        id: crate::export::package::SOURCE.into(),
+        name: "BillCraft Exporters".into(),
+        source_type: "git".into(),
+        location: "https://github.com/EckPhi/billcraft.git".into(),
+    });
     stores.extend(settings.plugin_sources.clone());
     stores
 }
@@ -67,7 +73,7 @@ pub fn add_source(store: &Store, input: SourceInput) -> Result<PluginSource> {
 }
 
 pub fn update_source(store: &Store, id: &str, input: SourceInput) -> Result<PluginSource> {
-    if id == OFFICIAL {
+    if matches!(id, OFFICIAL | crate::export::package::SOURCE) {
         bail!("The official plugin source cannot be edited");
     }
     save_source(store, Some(id), input)
@@ -140,7 +146,7 @@ fn save_source(store: &Store, id: Option<&str>, input: SourceInput) -> Result<Pl
 }
 
 pub fn remove_source(store: &Store, id: &str) -> Result<()> {
-    if id == OFFICIAL {
+    if matches!(id, OFFICIAL | crate::export::package::SOURCE) {
         bail!("The official plugin source cannot be removed");
     }
     store.update(|state| {
@@ -531,6 +537,16 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
 }
 
 async fn validate_wasm(definition: Value) -> Result<Value> {
+    if definition["kind"] == package::EXPORTER {
+        let permit = crate::supplier::wasm::VALIDATIONS.acquire().await?;
+        return tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let manifest = crate::export::package::Manifest::parse(&definition)?;
+            crate::export::runtime::module(&manifest)?;
+            Ok(definition)
+        })
+        .await?;
+    }
     if !package::is_wasm_supplier(&definition) {
         return Ok(definition);
     }
@@ -549,7 +565,12 @@ async fn catalog_compatibility(
     file: &str,
 ) -> (Option<String>, Option<String>, Option<Value>) {
     let (kind, error) = compatibility(&bytes, file);
-    if error.is_some() || kind.as_deref() != Some(package::SUPPLIER_PROVIDER) {
+    if error.is_some()
+        || !matches!(
+            kind.as_deref(),
+            Some(package::SUPPLIER_PROVIDER | package::EXPORTER)
+        )
+    {
         return (kind, error, None);
     }
     let result = match serde_json::from_slice(&bytes) {
@@ -681,7 +702,15 @@ pub(super) async fn response_bytes(mut response: reqwest::Response) -> Result<Ve
     Ok(bytes)
 }
 
-fn check_supplier_duplicate(plugins: &[PluginEntry], definition: &Value) -> Result<()> {
+fn check_package_duplicate(plugins: &[PluginEntry], definition: &Value) -> Result<()> {
+    if definition["kind"] == package::EXPORTER
+        && plugins.iter().any(|entry| {
+            entry.definition["kind"] == package::EXPORTER
+                && entry.definition["id"] == definition["id"]
+        })
+    {
+        bail!("This exporter package ID is already installed");
+    }
     if definition["kind"] == package::SUPPLIER_PROVIDER
         && plugins.iter().any(|entry| {
             entry.definition["kind"] == package::SUPPLIER_PROVIDER
@@ -701,6 +730,25 @@ fn insert(plugins: &mut Vec<PluginEntry>, mut plugin: PluginEntry) -> PluginEntr
     }
     plugins.push(plugin.clone());
     plugin
+}
+
+pub(crate) fn install_bundled_exporter(
+    state: &mut crate::model::State,
+    def: Value,
+    id: &str,
+) -> Result<()> {
+    let source = get_source(&state.settings, crate::export::package::SOURCE)?;
+    let file = format!("plugins-v2/{id}.json");
+    let plugin = entry(
+        None,
+        def,
+        &source.id,
+        &file,
+        display_location(&source, &file),
+        String::new(),
+    )?;
+    insert(&mut state.plugins, plugin);
+    Ok(())
 }
 
 pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<PluginEntry> {
@@ -725,7 +773,7 @@ pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<Plugi
         {
             bail!("This plugin is already installed. Check it for updates from the installed list");
         }
-        check_supplier_duplicate(&state.plugins, &plugin.definition)?;
+        check_package_duplicate(&state.plugins, &plugin.definition)?;
         Ok(insert(&mut state.plugins, plugin))
     })
 }
@@ -747,7 +795,7 @@ pub async fn import(store: &Store, url: &str) -> Result<PluginEntry> {
         }) {
             bail!("This plugin is already installed. Check it for updates from the installed list");
         }
-        check_supplier_duplicate(&state.plugins, &plugin.definition)?;
+        check_package_duplicate(&state.plugins, &plugin.definition)?;
         Ok(insert(&mut state.plugins, plugin))
     })
 }
@@ -757,8 +805,8 @@ pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<Plugin
         Value::String(s) => serde_json::from_str(&s).context("Invalid plugin JSON")?,
         v => v,
     };
-    if package::is_wasm_supplier(&def) {
-        bail!("Install Wasm supplier packages through a plugin source");
+    if package::is_wasm_supplier(&def) || def["kind"] == package::EXPORTER {
+        bail!("Install Wasm packages through a plugin source");
     }
     store.try_update(|state| {
         if let Some(id) = id {
@@ -820,8 +868,10 @@ fn replace(p: &PluginEntry, def: Value) -> Result<PluginEntry> {
 pub fn reset(store: &Store, id: &str, token: Option<&str>) -> Result<PluginEntry> {
     store.try_update(|state| {
         let current = find_mut(&mut state.plugins, id)?;
-        if package::is_wasm_supplier(&current.definition) {
-            bail!("Wasm supplier packages do not support local reset");
+        if package::is_wasm_supplier(&current.definition)
+            || current.definition["kind"] == package::EXPORTER
+        {
+            bail!("Wasm packages do not support local reset");
         }
         let original = current
             .original_definition
@@ -841,6 +891,16 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
     store.try_update(|state| {
         let current = find_mut(&mut state.plugins, id)?;
         crate::supplier::service::ensure_replaceable(store, current)?;
+        if current.definition["kind"] == package::EXPORTER {
+            let package_id = current.definition["id"].as_str().unwrap_or_default();
+            if state
+                .destinations
+                .iter()
+                .any(|d| crate::export::package::legacy_id(&d.kind) == package_id)
+            {
+                bail!("Remove the destinations that use this exporter first");
+            }
+        }
         if state.integrations.iter().any(|i| i.plugin_id == id) {
             bail!("Remove the integrations that use this plugin first");
         }
@@ -951,11 +1011,11 @@ async fn upstream(installed: &PluginEntry, source: Option<&PluginSource>) -> Res
     if package::is_wasm_supplier(&installed.definition) && !package::is_wasm_supplier(&def) {
         bail!("A Wasm supplier package cannot update to a legacy adapter");
     }
-    if package::is_wasm_supplier(&def)
+    if (package::is_wasm_supplier(&def) || def["kind"] == package::EXPORTER)
         && version(&def) == installed.version
         && def != installed.definition
     {
-        bail!("Published supplier package content changed without a version bump");
+        bail!("Published package content changed without a version bump");
     }
     Ok(def)
 }
@@ -1013,8 +1073,10 @@ pub async fn check(
             if available.as_deref() != Some(expected) {
                 bail!("The available version changed; check again");
             }
-            if package::is_wasm_supplier(&def) && token.is_none() {
-                bail!("Preview and confirm the supplier package update");
+            if (package::is_wasm_supplier(&def) || def["kind"] == package::EXPORTER)
+                && token.is_none()
+            {
+                bail!("Preview and confirm the package update");
             }
             verify_preview(current, &def, token)?;
             crate::supplier::service::ensure_replaceable(store, current)?;
@@ -1221,7 +1283,10 @@ mod tests {
         assert_eq!(migrated.definition["name"], "Local edit");
         assert!(check(&store, "netcup", None, None).await.is_err());
         delete(&store, "netcup")?;
-        assert!(store.read(|s| s.plugins.is_empty()));
+        assert!(store.read(|s| s
+            .plugins
+            .iter()
+            .all(|p| p.definition["kind"] == package::EXPORTER)));
         Ok(())
     }
 }

@@ -564,3 +564,73 @@ When you save or import a plugin, BillCraft checks the step structure and points
 the invalid field, for example `getDocuments[0].forEach[1].url`. Indexes start at
 zero. Run an integration against the target portal to check selectors, scripts,
 and sign-in behavior.
+
+## Exporter packages
+
+**Settings → Exporter Plugins** installs and updates exporter packages for the server.
+**Settings → Export** creates destinations for the selected organization. A destination binds
+one package to its own configuration and allowed target. BillCraft bundles Folder, Webhook,
+Paperless-ngx, sevdesk, Lexware Office, and Email. Existing destinations retain their IDs and
+history. Upgrades provision the first-party packages from the application without a network
+request. The BillCraft Exporters source checks this repository's `plugins-v2/` for updates.
+
+An exporter package is a JSON object with `kind: "exporter"`, `schemaVersion: 1`,
+`contractVersion: 1`, `wasmAbiVersion: 1`, a stable `id`, a `name`, a release `version`, and a
+`wasm` object with the module's `sha256` and `base64`. It declares `fields`, an optional
+`batchField` referring to a boolean field, and a `hostCapability`. Each field has a `key`,
+`label`, `type`, optional `hint`, and optional `required` flag. Supported types are `text`,
+`url`, `email`, `password`, `headers`, `number`, `bool`, and `folder_pattern`. The latter
+uses the built-in pattern editor with folder access. Passwords, custom headers, and network
+addresses are resolved by the host rather than passed as settings to the guest.
+
+### Exporter Wasm ABI 1
+
+The core module exports `memory`, `alloc(size: i32) -> i32`, and
+`invoke(operation: i32, input: i32, length: i32) -> i64`. The result packs the output pointer in
+the high 32 bits and the byte count in the low 32 bits. Input and output are UTF-8 JSON.
+The input object holds `settings` and an ordered `documents` array with document ID, invoice ID,
+type, vendor, date, amount, currency, tax amount, BillCraft filename, and effective classification.
+BillCraft attaches the matching original PDFs during host calls.
+
+| Operation | Input | Result |
+| --- | --- | --- |
+| 0, validate configuration | Settings and an empty document array | A reference or an error. Host calls are denied. |
+| 1, test connection | Settings and an empty document array | A reference displayed as the test message or an error. Only probes are permitted. |
+| 2, deliver one | Settings and one document | A reference or an error. |
+| 3, deliver batch | Settings and at least two documents | A shared reference or error, or one outcome per input document ID. |
+
+Return `{"reference":"…"}` or `{"error":"…"}`. For per-document batch results, return
+`{"documents":[{"id":"…","reference":"…"},{"id":"…","error":"…"}]}` with every ID present
+exactly once. BillCraft owns selection, scheduling, and retries. The guest should report partial
+delivery accurately so a retry can target failed documents.
+
+The optional import `billcraft_exporter_v1.call(input: i32, length: i32, output: i32, capacity: i32) -> i32`
+takes a JSON request and copies the JSON reply into the caller's output buffer. The return value
+is its length. Calls are bounded, and the same operation or HTTP endpoint can be used once per
+invocation. The sandbox exposes no WASI imports.
+
+| Capability | Host requests |
+| --- | --- |
+| `local` | None. |
+| `folder` | `folder_probe` or `folder_write`. The `directory` setting and BillCraft's resolved pattern determine the path. |
+| `mail` | `mail_probe` or `mail_send`, with `subject` and `body` for the send. BillCraft renders subject variables and uses the configured `recipient` and server SMTP profile. It attaches one PDF or a ZIP of the batch. |
+| `http` | `http`, with an `endpoint` name and a `json` or `multipart` body as declared by that endpoint. The reply contains `status` and `text` or an `error`. |
+
+HTTP endpoints name an exact `url` or a destination `urlField`. They can append a fixed
+`suffix` or, for a multipart follow-up, insert a prior response's `id` path segment using
+`responseIdFrom`. GET with `body: "none"` is for probes. POST accepts `json`, `json_pdf`
+(injects `pdfBase64`), `json_pdf_batch` (injects it into each object in the ordered
+`documents` array), or `multipart` (takes a `field`, `filename` and optional text
+`fields` and attaches the original PDF). The host supplies declared headers, including
+`headersField` and `credentialField`. Redirects are disabled. Configured HTTP and HTTPS
+targets may be on private networks, including a locally hosted Paperless instance.
+
+The destination grant covers the approved target and declared operations. A package update
+that changes that scope requires the organization to review and save its destination settings
+before delivery resumes. Missing or incompatible packages and denied grants appear as export
+failures. Installing or updating a package does not modify destination settings or history.
+
+The shipped guest sources are in `plugins-v2/exporter-guests/`. With the
+`wasm32-unknown-unknown` target installed, run `plugins-v2/exporter-guests/build.sh` to rebuild
+the modules and record their digests in the manifests. Bump a package's version when publishing
+changed code, settings, or capabilities.

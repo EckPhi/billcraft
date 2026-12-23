@@ -177,6 +177,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
         state.settings.remote_instance_url.clear();
         state.settings.desktop_default_instance = None;
         state.plugins.clear();
+        state.exporters_provisioned = false;
         for integration in &mut state.integrations {
             integration.credentials = Credentials::default();
             integration.config.clear();
@@ -186,22 +187,27 @@ fn selected_state(mut state: State, contents: Contents) -> State {
             }
         }
         for destination in &mut state.destinations {
+            destination.exporter_grant = None;
             destination.fields.retain(|field, _| {
-                matches!(
-                    field.as_str(),
-                    "directoryPath"
-                        | "patternMode"
-                        | "subPathPattern"
-                        | "filePattern"
-                        | "recipientEmail"
-                        | "subject"
-                        | "body"
-                        | "sendAllDocumentsInSingleEmail"
-                        | "defaultTaxRate"
-                        | "defaultCurrency"
-                )
+                !destination.secret_fields.contains(field)
+                    && matches!(
+                        field.as_str(),
+                        "directoryPath"
+                            | "patternMode"
+                            | "subPathPattern"
+                            | "filePattern"
+                            | "recipientEmail"
+                            | "subject"
+                            | "body"
+                            | "sendAllDocumentsInSingleEmail"
+                            | "defaultTaxRate"
+                            | "defaultCurrency"
+                    )
             });
-            if !matches!(destination.kind.as_str(), "filesystem" | "email") {
+            if !matches!(
+                crate::export::package::legacy_id(&destination.kind),
+                "billcraft-folder" | "billcraft-email"
+            ) {
                 destination.enabled = false;
             }
         }

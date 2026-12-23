@@ -1,0 +1,705 @@
+use super::*;
+use crate::{database, plugin_store, runner};
+use anyhow::Result;
+use serde_json::Value;
+use std::sync::Arc;
+
+const PDF: &[u8] = b"%PDF-1.7\nexport fixture";
+
+fn destination(kind: &str, org: &str, fields: Value) -> Value {
+    json!({
+        "id": format!("destination-{kind}"), "org_id": org, "type": kind, "name": kind,
+        "enabled": true, "manual_only": false, "start_date": "2026-01-01",
+        "document_types": ["invoice"], "fields": fields, "created_at": "2026-12-01T00:00:00Z",
+    })
+}
+
+fn document(org: &str, id: &str) -> Document {
+    serde_json::from_value(json!({
+        "id": id, "org_id": org, "type": "invoice", "date": "2026-12-02", "vendor": "Acme Ltd",
+        "invoice_id": id, "provider": "local", "pdf_file": "", "amount": 120.0, "currency": "USD",
+        "metadata": {"taxAmount": 20.0}, "created_at": "2026-12-02T00:00:00Z"
+    }))
+    .unwrap()
+}
+
+fn bundled(store: &Store, id: &str) -> Value {
+    store.read(|s| {
+        s.plugins
+            .iter()
+            .find(|p| p.definition["id"] == id)
+            .unwrap()
+            .definition
+            .clone()
+    })
+}
+
+#[test]
+fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> Result<()> {
+    for legacy_json in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let mut state = State::default();
+        crate::store::migrate(&mut state);
+        let org = state.organizations[0].id.clone();
+        let configs = [
+            (
+                "filesystem",
+                json!({"directoryPath":"/archive","patternMode":"custom","filePattern":"{{vendor}}-{{invoiceId}}"}),
+            ),
+            (
+                "webhook",
+                json!({"url":"http://exporter.local","headers":{"Authorization":"Bearer secret"}}),
+            ),
+            (
+                "paperless",
+                json!({"url":"http://paperless.local:8000","apiToken":"paperless-secret"}),
+            ),
+            (
+                "sevdesk",
+                json!({"apiKey":"sevdesk-secret","defaultTaxRate":19}),
+            ),
+            ("lexware", json!({"apiKey":"lexware-secret"})),
+            (
+                "email",
+                json!({"recipientEmail":"invoices@example.test","sendAllDocumentsInSingleEmail":true}),
+            ),
+        ];
+        state.destinations = configs
+            .into_iter()
+            .map(|(kind, fields)| {
+                serde_json::from_value(destination(
+                    kind,
+                    if legacy_json { "" } else { &org },
+                    fields,
+                ))
+                .unwrap()
+            })
+            .collect();
+        let mut doc = document(&org, "original");
+        doc.pdf_file = "original.pdf".into();
+        for dest in &state.destinations {
+            doc.exports.insert(dest.id.clone(), serde_json::from_value(json!({
+                "status": "completed", "reference": "old-reference", "timestamp": "2026-12-02T00:00:00Z",
+            }))?);
+        }
+        std::fs::create_dir(dir.path().join("documents"))?;
+        std::fs::write(dir.path().join("documents/original.pdf"), PDF)?;
+        if legacy_json {
+            state.documents.push(doc.clone());
+            std::fs::write(dir.path().join("state.json"), serde_json::to_vec(&state)?)?;
+        } else {
+            let (db, _) = database::open(dir.path())?;
+            database::save_state(&db, &mut state)?;
+            database::write_document(&db, &doc, false)?;
+        }
+        for _ in 0..2 {
+            let store = Store::open(dir.path())?;
+            store.read(|s| -> Result<()> {
+                assert_eq!(s.plugins.len(), 6);
+                assert_eq!(s.documents[0].exports, doc.exports);
+                for (migrated, old) in s.destinations.iter().zip(&state.destinations) {
+                    let (_, manifest) = package::resolve(s, migrated)?;
+                    package::approved(&manifest, migrated)?;
+                    let mut expected = old.clone();
+                    expected.org_id = org.clone();
+                    expected.exporter_grant.clone_from(&migrated.exporter_grant);
+                    expected.secret_fields.clone_from(&migrated.secret_fields);
+                    assert_eq!(*migrated, expected);
+                    assert!(!manifest.public_settings(migrated).contains_key("apiKey"));
+                    assert!(!manifest.public_settings(migrated).contains_key("headers"));
+                }
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn exporter_catalog_rejects_bad_modules_and_requires_update_confirmation() -> Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let dir = tempfile::tempdir()?;
+    let mut definition = bundled(&store, "billcraft-folder");
+    definition["id"] = json!("catalog-exporter");
+    definition["name"] = json!("Catalog exporter");
+    let file = dir.path().join("exporter.json");
+    std::fs::write(&file, definition.to_string())?;
+    let mut invalid = definition.clone();
+    let module =
+        wat::parse_str(r#"(module (import "wasi_snapshot_preview1" "path_open" (func)))"#)?;
+    invalid["wasm"] = json!({"base64":STANDARD.encode(&module),"sha256":crate::store::hex(&Sha256::digest(&module))});
+    std::fs::write(dir.path().join("invalid.json"), invalid.to_string())?;
+    let source = plugin_store::add_source(
+        &store,
+        plugin_store::SourceInput {
+            name: "Exporter test store".into(),
+            source_type: "local".into(),
+            location: dir.path().display().to_string(),
+        },
+    )?;
+    let files = plugin_store::catalog(&store, &source.id).await?;
+    assert_eq!(files.len(), 2);
+    assert!(files
+        .iter()
+        .any(|f| f.kind.as_deref() == Some("exporter") && f.incompatibility.is_none()));
+    assert!(files.iter().any(|f| f.file == "invalid.json"
+        && f.incompatibility
+            .as_deref()
+            .is_some_and(|s| s.contains("import"))));
+    assert!(plugin_store::install(&store, &source.id, "invalid.json")
+        .await
+        .is_err());
+    let plugin = plugin_store::install(&store, &source.id, "exporter.json").await?;
+    definition["version"] = json!("1.1.0");
+    definition["description"] = json!("Updated exporter");
+    std::fs::write(&file, definition.to_string())?;
+    assert!(plugin_store::check(&store, &plugin.id, Some("1.1.0"), None)
+        .await
+        .is_err());
+    let preview = plugin_store::preview(&store, &plugin.id, true).await?;
+    assert!(!preview.diff.contains("base64"));
+    let updated =
+        plugin_store::check(&store, &plugin.id, Some("1.1.0"), Some(&preview.token)).await?;
+    assert_eq!(updated.id, plugin.id);
+    assert_eq!(updated.definition, definition);
+    Ok(())
+}
+
+async fn export_job(
+    store: Arc<Store>,
+    doc_ids: &[&str],
+    destination: Option<&str>,
+    automatic: bool,
+) {
+    let (app, rx) = runner::App::new(store.clone(), true);
+    if automatic {
+        app.auto_export(doc_ids[0].into());
+    } else {
+        app.manual_export(
+            doc_ids.iter().map(|id| (*id).into()).collect(),
+            destination.map(str::to_owned),
+        );
+    }
+    drop(app);
+    let (worker, _) = runner::App::new(store, true);
+    runner::export_worker(worker, rx).await;
+}
+
+#[tokio::test]
+async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_completed_exports(
+) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(Store::open(dir.path())?);
+    let org = store.org("").id;
+    let folder = dir.path().join("delivered");
+    let missing_root = dir.path().join("denied");
+    store
+        .store_document(document(&org, "inv"), PDF)
+        .ok()
+        .unwrap();
+    let original = bundled(&store, "billcraft-folder");
+    store.update(|s| {
+        package::add_test_destination(
+            s,
+            destination("filesystem", &org, json!({"directoryPath":folder})),
+        );
+        let mut unavailable: Destination =
+            serde_json::from_value(destination("unavailable-exporter", &org, json!({}))).unwrap();
+        unavailable.exporter_grant = Some("old-grant".into());
+        s.destinations.push(unavailable);
+        let mut denied = original.clone();
+        denied["id"] = json!("denied-exporter");
+        denied["hostCapability"] = json!({"kind":"local"});
+        denied["fields"] = json!([]);
+        plugin_store::install_bundled_exporter(s, denied, "denied-exporter").unwrap();
+        package::add_test_destination(
+            s,
+            destination(
+                "denied-exporter",
+                &org,
+                json!({"directoryPath":missing_root}),
+            ),
+        );
+        let mut incompatible = original.clone();
+        incompatible["id"] = json!("incompatible-exporter");
+        plugin_store::install_bundled_exporter(s, incompatible, "incompatible-exporter").unwrap();
+        package::add_test_destination(
+            s,
+            destination(
+                "incompatible-exporter",
+                &org,
+                json!({"directoryPath":missing_root}),
+            ),
+        );
+        s.plugins
+            .iter_mut()
+            .find(|p| p.definition["id"] == "incompatible-exporter")
+            .unwrap()
+            .definition["contractVersion"] = json!(2);
+    });
+    export_job(store.clone(), &["inv"], None, true).await;
+    let first = store.read(|s| s.documents[0].exports.clone());
+    assert_eq!(first["destination-filesystem"].status, "completed");
+    assert!(first["destination-unavailable-exporter"]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("missing"));
+    assert!(first["destination-denied-exporter"]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("undeclared capability"));
+    assert!(first["destination-incompatible-exporter"]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("Unsupported"));
+    assert!(!missing_root.exists());
+
+    store.update(|s| {
+        let mut installed = original.clone();
+        installed["id"] = json!("unavailable-exporter");
+        plugin_store::install_bundled_exporter(s, installed, "unavailable-exporter").unwrap();
+    });
+    export_job(store.clone(), &["inv"], None, true).await;
+    store.read(|s| {
+        let retry = &s.documents[0].exports;
+        assert_eq!(
+            first["destination-filesystem"],
+            retry["destination-filesystem"]
+        );
+        assert!(retry["destination-unavailable-exporter"]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("access changed"));
+    });
+    store.update(|s| {
+        s.destinations.retain(|d| d.kind != "unavailable-exporter");
+        package::add_test_destination(
+            s,
+            destination(
+                "unavailable-exporter",
+                &org,
+                json!({"directoryPath":missing_root}),
+            ),
+        );
+    });
+    export_job(
+        store.clone(),
+        &["inv"],
+        Some("destination-unavailable-exporter"),
+        false,
+    )
+    .await;
+    assert_eq!(std::fs::read(missing_root.join("Acme Ltd/inv.pdf"))?, PDF);
+    assert_eq!(
+        store.read(
+            |s| s.documents[0].exports["destination-unavailable-exporter"]
+                .status
+                .clone()
+        ),
+        "completed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_exporters_keep_legacy_request_shapes_and_host_injects_credentials() -> Result<()> {
+    use axum::{body::to_bytes, extract::Request, response::IntoResponse, Router};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use tokio::sync::mpsc;
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let app = Router::new().fallback(move |request: Request| {
+        let tx = tx.clone();
+        async move {
+            let path = request.uri().path().to_owned();
+            let reply = match path.as_str() {
+                "/api/" => "{}",
+                "/api/documents/post_document/" => "\"paperless-task\"",
+                "/uploadTempFile" => r#"{"objects":{"filename":"temp.pdf"}}"#,
+                "/saveVoucher" => r#"{"objects":{"voucher":{"voucherNumber":"V42"}}}"#,
+                "/vouchers" => r#"{"id":"voucher-42"}"#,
+                "/vouchers/voucher-42/files" => "{}",
+                "/webhook" => "received",
+                _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
+            };
+            let (parts, body) = request.into_parts();
+            let bytes = to_bytes(body, 1024 * 1024).await.unwrap();
+            tx.send((parts, bytes)).unwrap();
+            reply.into_response()
+        }
+    });
+    let listen = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listen.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listen, app).await.unwrap() });
+
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(Store::open(dir.path())?);
+    let org = store.org("").id;
+    store
+        .store_document(document(&org, "invoice-42"), PDF)
+        .ok()
+        .unwrap();
+    // Fixed production endpoints stay in the published packages. Rebind the test copies
+    // to the fixture and grant the revised manifest before invoking the normal worker.
+    store.update(|state| {
+        for (id, names) in [
+            ("billcraft-sevdesk", vec![("upload","/uploadTempFile"),("save","/saveVoucher")]),
+            ("billcraft-lexware", vec![("create","/vouchers"),("attach","/vouchers")]),
+        ] {
+            let plugin = state.plugins.iter_mut().find(|p| p.definition["id"] == id).unwrap();
+            for (endpoint, path) in names {
+                plugin.definition["hostCapability"]["endpoints"][endpoint]["url"] = json!(format!("{origin}{path}"));
+            }
+        }
+        for (kind, fields) in [
+            ("paperless", json!({"url": origin, "apiToken":"paperless-private"})),
+            ("sevdesk", json!({"apiKey":"sevdesk-private","defaultTaxRate":19})),
+            ("lexware", json!({"apiKey":"lexware-private"})),
+            ("webhook", json!({"url":format!("{origin}/webhook"),"headers":{"Authorization":"Bearer webhook-private"}})),
+        ] {
+            package::add_test_destination(state, destination(kind, &org, fields));
+        }
+    });
+
+    let paperless = store.read(|s| s.destinations[0].clone());
+    let (_, manifest) = plan(&store, &paperless)?;
+    assert_eq!(
+        dispatch(
+            &store,
+            &paperless,
+            manifest,
+            runtime::Operation::Test,
+            &[],
+            &HashMap::new()
+        )
+        .await?
+        .shared()?,
+        "Connected"
+    );
+
+    export_job(store.clone(), &["invoice-42"], None, true).await;
+    store.read(|s| {
+        let records = &s.documents[0].exports;
+        for (kind, reference) in [
+            ("paperless", "paperless-task"),
+            ("sevdesk", "V42"),
+            ("lexware", "voucher-42"),
+            ("webhook", "received"),
+        ] {
+            assert_eq!(
+                records[&format!("destination-{kind}")].reference.as_deref(),
+                Some(reference),
+                "{records:?}"
+            );
+        }
+    });
+    let mut requests = HashMap::new();
+    while let Ok((parts, bytes)) = rx.try_recv() {
+        requests.insert(parts.uri.path().to_owned(), (parts, bytes));
+    }
+    assert_eq!(requests.len(), 7);
+    assert_eq!(requests["/api/"].0.method, "GET");
+    let (paperless, body) = &requests["/api/documents/post_document/"];
+    assert_eq!(
+        paperless.headers["Authorization"],
+        "Token paperless-private"
+    );
+    assert_eq!(paperless.headers["Accept"], "application/json; version=9");
+    let multipart = String::from_utf8_lossy(body);
+    assert!(multipart.contains("name=\"document\"; filename=\"Acme-Ltd-invoice-42.pdf\""));
+    assert!(multipart.contains("Acme Ltd - invoice-42"));
+    assert!(multipart.contains("2026-12-02"));
+    assert!(multipart.contains(std::str::from_utf8(PDF)?));
+    assert_eq!(
+        requests["/uploadTempFile"].0.headers["Authorization"],
+        "sevdesk-private"
+    );
+    assert!(
+        String::from_utf8_lossy(&requests["/uploadTempFile"].1).contains(std::str::from_utf8(PDF)?)
+    );
+    let voucher: Value = serde_json::from_slice(&requests["/saveVoucher"].1)?;
+    assert_eq!(voucher["voucher"]["voucherDate"], "02.12.2026");
+    assert_eq!(voucher["voucher"]["currency"], "USD");
+    assert_eq!(voucher["voucherPosSave"][0]["taxRate"], 20.0);
+    assert_eq!(voucher["filename"], "temp.pdf");
+    let voucher: Value = serde_json::from_slice(&requests["/vouchers"].1)?;
+    assert_eq!(voucher["type"], "purchaseinvoice");
+    assert_eq!(voucher["totalGrossAmount"], "120.00");
+    assert_eq!(
+        requests["/vouchers/voucher-42/files"].0.headers["Authorization"],
+        "Bearer lexware-private"
+    );
+    assert!(
+        String::from_utf8_lossy(&requests["/vouchers/voucher-42/files"].1)
+            .contains("filename=\"invoice-42.pdf\"")
+    );
+    assert_eq!(
+        requests["/webhook"].0.headers["Authorization"],
+        "Bearer webhook-private"
+    );
+    let webhook: Value = serde_json::from_slice(&requests["/webhook"].1)?;
+    assert_eq!(webhook["documentId"], "invoice-42");
+    assert_eq!(webhook["pdfBase64"], STANDARD.encode(PDF));
+    assert!(!webhook.to_string().contains("private"));
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn email_batches_attach_one_zip_and_record_both_documents() -> Result<()> {
+    use std::io::{Cursor, Read};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let (sent, received) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        stream.write_all(b"220 localhost ESMTP\r\n").await.unwrap();
+        let mut message = Vec::new();
+        let mut body = false;
+        let mut sent = Some(sent);
+        loop {
+            let mut line = Vec::new();
+            if stream.read_until(b'\n', &mut line).await.unwrap() == 0 {
+                break;
+            }
+            let reply: &[u8] = if body {
+                if line == b".\r\n" {
+                    body = false;
+                    sent.take()
+                        .unwrap()
+                        .send(std::mem::take(&mut message))
+                        .unwrap();
+                    b"250 accepted\r\n"
+                } else {
+                    message.extend_from_slice(&line);
+                    continue;
+                }
+            } else if line.starts_with(b"EHLO ") {
+                b"250 localhost\r\n"
+            } else if line.starts_with(b"MAIL FROM:") || line.starts_with(b"RCPT TO:") {
+                b"250 OK\r\n"
+            } else if line == b"DATA\r\n" {
+                body = true;
+                b"354 Continue\r\n"
+            } else {
+                b"221 Goodbye\r\n"
+            };
+            stream.write_all(reply).await.unwrap();
+        }
+    });
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(Store::open(dir.path())?);
+    let org = store.org("").id;
+    for id in ["first", "second"] {
+        store
+            .store_document(document(&org, id), format!("%PDF-1.7\n{id}").as_bytes())
+            .ok()
+            .unwrap();
+    }
+    store.update(|s| {
+        s.settings.smtp = SmtpSettings {
+            host: "127.0.0.1".into(),
+            port,
+            security: "none".into(),
+            from: "sender@example.test".into(),
+            ..Default::default()
+        };
+        package::add_test_destination(
+            s,
+            destination(
+                "email",
+                &org,
+                json!({
+                    "recipientEmail":"receiver@example.test","sendAllDocumentsInSingleEmail":true,
+                }),
+            ),
+        );
+    });
+    export_job(store.clone(), &["first", "second"], None, false).await;
+    let message = tokio::time::timeout(std::time::Duration::from_secs(3), received).await??;
+    let parsed = mail_parser::MessageParser::default()
+        .parse(&message)
+        .context("Invalid test email")?;
+    assert_eq!(parsed.subject(), Some("BillCraft export (2 documents)"));
+    assert_eq!(parsed.attachment_count(), 1);
+    let attachment = parsed.attachment(0).context("No mail attachment")?;
+    use mail_parser::MimeHeaders;
+    assert_eq!(attachment.attachment_name(), Some("invoices.zip"));
+    let mut zip = zip::ZipArchive::new(Cursor::new(attachment.contents()))?;
+    assert_eq!(zip.len(), 2);
+    for id in ["first", "second"] {
+        let mut contents = String::new();
+        zip.by_name(&format!("{id}.pdf"))?
+            .read_to_string(&mut contents)?;
+        assert_eq!(contents, format!("%PDF-1.7\n{id}"));
+    }
+    store.read(|s| {
+        for doc in &s.documents {
+            assert_eq!(doc.exports["destination-email"].status, "completed");
+        }
+    });
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn webhook_retry_stays_in_the_worker_and_never_follows_a_redirect() -> Result<()> {
+    use axum::{http::StatusCode, response::IntoResponse, routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let captures = Arc::new(AtomicUsize::new(0));
+    let out_of_scope = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/hook",
+            post({
+                let captures = captures.clone();
+                move || {
+                    let attempt = captures.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        match attempt {
+                            0 => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                            1 => (StatusCode::TEMPORARY_REDIRECT, [("Location", "/elsewhere")])
+                                .into_response(),
+                            _ => "retried".into_response(),
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/elsewhere",
+            post({
+                let out_of_scope = out_of_scope.clone();
+                move || {
+                    out_of_scope.fetch_add(1, Ordering::SeqCst);
+                    async { "out of scope" }
+                }
+            }),
+        );
+    let listen = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/hook", listen.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listen, app).await.unwrap() });
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(Store::open(dir.path())?);
+    let org = store.org("").id;
+    store
+        .store_document(document(&org, "invoice"), PDF)
+        .ok()
+        .unwrap();
+    store.update(|s| {
+        package::add_test_destination(s, destination("webhook", &org, json!({"url":url})))
+    });
+    for expected in [503, 307] {
+        export_job(
+            store.clone(),
+            &["invoice"],
+            Some("destination-webhook"),
+            false,
+        )
+        .await;
+        store.read(|s| {
+            let record = &s.documents[0].exports["destination-webhook"];
+            assert_eq!(record.status, "failed");
+            assert!(record
+                .error
+                .as_deref()
+                .unwrap()
+                .contains(&expected.to_string()));
+        });
+    }
+    assert_eq!(captures.load(Ordering::SeqCst), 2);
+    assert_eq!(out_of_scope.load(Ordering::SeqCst), 0);
+    export_job(
+        store.clone(),
+        &["invoice"],
+        Some("destination-webhook"),
+        false,
+    )
+    .await;
+    export_job(store.clone(), &["invoice"], None, true).await;
+    assert_eq!(captures.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        store
+            .read(|s| s.documents[0].exports["destination-webhook"]
+                .reference
+                .clone())
+            .as_deref(),
+        Some("retried")
+    );
+    server.abort();
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn folder_export_refuses_an_intermediate_symlink_and_stale_configuration() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let org = store.org("").id;
+    let root = dir.path().join("approved");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&root)?;
+    std::fs::create_dir(&outside)?;
+    std::os::unix::fs::symlink(&outside, root.join("Acme Ltd"))?;
+    store
+        .store_document(document(&org, "invoice"), PDF)
+        .ok()
+        .unwrap();
+    store.update(|s| {
+        package::add_test_destination(
+            s,
+            destination("filesystem", &org, json!({"directoryPath":root})),
+        )
+    });
+    let (dest, docs, contexts) = store.read(|s| {
+        (
+            s.destinations[0].clone(),
+            s.documents.clone(),
+            s.documents
+                .iter()
+                .map(|doc| (doc.id.clone(), ExportContext::of(s, doc)))
+                .collect(),
+        )
+    });
+    let (_, manifest) = plan(&store, &dest)?;
+    let result = dispatch(
+        &store,
+        &dest,
+        manifest.clone(),
+        runtime::Operation::One,
+        &docs,
+        &contexts,
+    )
+    .await;
+    assert!(matches!(result, Err(error) if error.to_string().contains("not a real directory")));
+    assert_eq!(std::fs::read_dir(&outside)?.count(), 0);
+
+    std::fs::remove_file(root.join("Acme Ltd"))?;
+    store.update(|s| s.destinations[0].enabled = false);
+    let result = dispatch(
+        &store,
+        &dest,
+        manifest,
+        runtime::Operation::One,
+        &docs,
+        &contexts,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(error) if error.to_string().contains("changed before export began"))
+    );
+    assert_eq!(std::fs::read_dir(&root)?.count(), 0);
+    Ok(())
+}

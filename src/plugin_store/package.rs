@@ -3,6 +3,8 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub use crate::export::package::KIND as EXPORTER;
+
 pub const COLLECTOR: &str = "invoice-collector";
 pub(crate) const SUPPLIER_PROVIDER: &str = "supplier-data-provider";
 
@@ -55,7 +57,7 @@ pub fn is_wasm_supplier(def: &Value) -> bool {
 }
 
 pub fn public_definition(mut def: Value) -> Value {
-    if is_wasm_supplier(&def) {
+    if is_wasm_supplier(&def) || def["kind"] == EXPORTER {
         if let Some(artifact) = def["wasm"].as_object_mut() {
             artifact.remove("base64");
         }
@@ -71,7 +73,7 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
         bail!("Packages in plugins-v2/ require kind and schemaVersion");
     }
     let kind = kind(def)?;
-    if !matches!(kind, COLLECTOR | SUPPLIER_PROVIDER) {
+    if !matches!(kind, COLLECTOR | SUPPLIER_PROVIDER | EXPORTER) {
         bail!("Unsupported plugin kind: {kind}");
     }
     let schema_version = schema_version(def, kind)?;
@@ -83,6 +85,9 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
     }
     let (id, name) = if kind == COLLECTOR {
         crate::plugin::validate(def)?
+    } else if kind == EXPORTER {
+        let manifest = crate::export::package::Manifest::parse(def)?;
+        (manifest.id, manifest.name)
     } else {
         let wasm = is_wasm_supplier(def);
         for field in fields.keys() {

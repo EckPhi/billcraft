@@ -1,0 +1,467 @@
+use crate::model::{Destination, PluginEntry, State};
+use anyhow::{bail, ensure, Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const KIND: &str = "exporter";
+pub const SOURCE: &str = "billcraft-exporters";
+const LEGACY: &[(&str, &str, &str)] = &[
+    (
+        "filesystem",
+        "billcraft-folder",
+        include_str!("../../plugins-v2/billcraft-folder.json"),
+    ),
+    (
+        "webhook",
+        "billcraft-webhook",
+        include_str!("../../plugins-v2/billcraft-webhook.json"),
+    ),
+    (
+        "paperless",
+        "billcraft-paperless",
+        include_str!("../../plugins-v2/billcraft-paperless.json"),
+    ),
+    (
+        "sevdesk",
+        "billcraft-sevdesk",
+        include_str!("../../plugins-v2/billcraft-sevdesk.json"),
+    ),
+    (
+        "lexware",
+        "billcraft-lexware",
+        include_str!("../../plugins-v2/billcraft-lexware.json"),
+    ),
+    (
+        "email",
+        "billcraft-email",
+        include_str!("../../plugins-v2/billcraft-email.json"),
+    ),
+];
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub kind: String,
+    pub schema_version: u32,
+    pub contract_version: u32,
+    pub wasm_abi_version: u32,
+    pub description: Option<String>,
+    pub homepage: Option<String>,
+    pub fields: Vec<Field>,
+    pub host_capability: Access,
+    pub batch_field: Option<String>,
+    pub wasm: Artifact,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    pub sha256: String,
+    pub base64: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub kind: FieldType,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub required: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldType {
+    Text,
+    Url,
+    Email,
+    Password,
+    Headers,
+    Number,
+    Bool,
+    FolderPattern,
+}
+
+impl FieldType {
+    pub fn secret(self) -> bool {
+        matches!(self, Self::Password | Self::Headers)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Access {
+    Local,
+    Folder {
+        directory: String,
+    },
+    Mail {
+        recipient: String,
+    },
+    Http {
+        endpoints: BTreeMap<String, Endpoint>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Endpoint {
+    pub url: Option<String>,
+    pub url_field: Option<String>,
+    #[serde(default)]
+    pub suffix: String,
+    pub response_id_from: Option<String>,
+    pub method: Method,
+    pub body: Body,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    pub headers_field: Option<String>,
+    pub credential_field: Option<String>,
+    #[serde(default)]
+    pub credential_prefix: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Method {
+    Get,
+    Post,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Body {
+    None,
+    Json,
+    JsonPdf,
+    JsonPdfBatch,
+    Multipart,
+}
+
+fn label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn http_url(value: &str) -> Result<reqwest::Url> {
+    let url = reqwest::Url::parse(value).context("Enter a valid HTTP or HTTPS address")?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.fragment().is_none(),
+        "Enter an HTTP or HTTPS address without a fragment"
+    );
+    Ok(url)
+}
+
+impl Manifest {
+    pub fn parse(value: &Value) -> Result<Self> {
+        let m: Self = serde_json::from_value(value.clone()).context("Invalid exporter manifest")?;
+        ensure!(
+            m.kind == KIND
+                && m.schema_version == 1
+                && m.contract_version == 1
+                && m.wasm_abi_version == 1,
+            "Unsupported exporter schema, contract or Wasm ABI version"
+        );
+        ensure!(
+            label(&m.id)
+                && legacy_id(&m.id) == m.id
+                && !m.name.trim().is_empty()
+                && !m.version.trim().is_empty(),
+            "Invalid exporter identity"
+        );
+        ensure!(
+            m.fields.len() <= 32
+                && m.wasm.sha256.len() == 64
+                && m.wasm.base64.len() <= super::runtime::MAX_ARTIFACT,
+            "Exporter manifest exceeds its limits"
+        );
+        ensure!(
+            m.description
+                .as_ref()
+                .is_none_or(|value| value.len() <= 4096)
+                && m.homepage.as_ref().is_none_or(|value| value.len() <= 2048),
+            "Exporter description or homepage exceeds limit"
+        );
+        let mut keys = BTreeSet::new();
+        for field in &m.fields {
+            ensure!(
+                label(&field.key)
+                    && keys.insert(field.key.as_str())
+                    && !field.label.trim().is_empty()
+                    && field.label.len() <= 128
+                    && field.hint.len() <= 1024,
+                "Invalid or duplicate exporter field"
+            );
+            if field.kind == FieldType::FolderPattern {
+                ensure!(
+                    field.key == "folderPattern"
+                        && matches!(m.host_capability, Access::Folder { .. }),
+                    "Folder pattern requires folder access"
+                );
+            }
+        }
+        let typed = |key: &str, kind| {
+            m.fields
+                .iter()
+                .any(|field| field.key == key && field.kind == kind)
+        };
+        if let Some(key) = &m.batch_field {
+            ensure!(
+                typed(key, FieldType::Bool),
+                "Exporter batch setting must be a boolean field"
+            );
+        }
+        match &m.host_capability {
+            Access::Local => {}
+            Access::Folder { directory } => ensure!(
+                typed(directory, FieldType::Text),
+                "Folder access requires a folder field"
+            ),
+            Access::Mail { recipient } => ensure!(
+                typed(recipient, FieldType::Email),
+                "Mail access requires a recipient field"
+            ),
+            Access::Http { endpoints } => {
+                ensure!(
+                    !endpoints.is_empty() && endpoints.len() <= 8,
+                    "Invalid exporter endpoints"
+                );
+                for (name, endpoint) in endpoints {
+                    ensure!(
+                        label(name) && endpoint.url.is_some() != endpoint.url_field.is_some(),
+                        "Invalid exporter endpoint"
+                    );
+                    if let Some(url) = &endpoint.url {
+                        let parsed = http_url(url)?;
+                        ensure!(
+                            parsed.username().is_empty() && parsed.password().is_none(),
+                            "Package endpoints cannot contain embedded credentials"
+                        );
+                    }
+                    if let Some(key) = &endpoint.url_field {
+                        ensure!(typed(key, FieldType::Url), "Endpoint requires a URL field");
+                    }
+                    ensure!(
+                        endpoint.suffix.is_empty()
+                            || (endpoint.suffix.starts_with('/')
+                                && endpoint.suffix.split('/').all(|segment| segment
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))),
+                        "Invalid endpoint suffix"
+                    );
+                    ensure!(
+                        (endpoint.method == Method::Get) == (endpoint.body == Body::None),
+                        "Invalid endpoint method or body"
+                    );
+                    if let Some(previous) = &endpoint.response_id_from {
+                        ensure!(
+                            previous != name
+                                && endpoint.body == Body::Multipart
+                                && endpoints
+                                    .get(previous)
+                                    .is_some_and(|e| e.method == Method::Post
+                                        && e.response_id_from.is_none()),
+                            "Invalid exporter response ID source"
+                        );
+                    }
+                    if let Some(key) = &endpoint.headers_field {
+                        ensure!(
+                            typed(key, FieldType::Headers),
+                            "Endpoint requires a headers field"
+                        );
+                    }
+                    if let Some(key) = &endpoint.credential_field {
+                        ensure!(
+                            typed(key, FieldType::Password),
+                            "Endpoint requires a credential field"
+                        );
+                    }
+                    for (key, value) in &endpoint.headers {
+                        super::host::header(key, value)?;
+                    }
+                    reqwest::header::HeaderValue::from_str(&endpoint.credential_prefix)?;
+                }
+            }
+        }
+        Ok(m)
+    }
+
+    pub fn config(&self, dest: &Destination, strict: bool) -> Result<()> {
+        for field in &self.fields {
+            let Some(value) = dest.fields.get(&field.key).filter(|v| !v.is_null()) else {
+                ensure!(!strict || !field.required, "Enter {}", field.label);
+                continue;
+            };
+            match field.kind {
+                FieldType::FolderPattern => continue,
+                FieldType::Bool => {
+                    ensure!(value.is_boolean(), "{} must be a checkbox", field.label)
+                }
+                FieldType::Number => ensure!(value.is_number(), "{} must be a number", field.label),
+                FieldType::Headers => {
+                    let headers = value
+                        .as_object()
+                        .context("Enter headers as name-value pairs")?;
+                    for (key, value) in headers {
+                        super::host::header(key, &crate::template::value_to_text(value))?;
+                    }
+                }
+                kind => {
+                    let value = value
+                        .as_str()
+                        .with_context(|| format!("{} must be text", field.label))?
+                        .trim();
+                    ensure!(
+                        !strict || !field.required || !value.is_empty(),
+                        "Enter {}",
+                        field.label
+                    );
+                    if !value.is_empty() {
+                        match kind {
+                            FieldType::Url => {
+                                http_url(value)?;
+                            }
+                            FieldType::Email => {
+                                ensure!(
+                                    value.parse::<lettre::message::Mailbox>().is_ok(),
+                                    "Enter a valid recipient address"
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn public_settings(&self, dest: &Destination) -> BTreeMap<String, Value> {
+        self.fields
+            .iter()
+            .filter(|f| {
+                !f.kind.secret() && f.kind != FieldType::Url && !dest.secret_fields.contains(&f.key)
+            })
+            .filter_map(|f| {
+                dest.fields
+                    .get(&f.key)
+                    .map(|value| (f.key.clone(), value.clone()))
+            })
+            .collect()
+    }
+
+    pub fn grant(&self, dest: &Destination) -> String {
+        let targets = match &self.host_capability {
+            Access::Local => Value::Null,
+            Access::Folder { directory } => json!(dest.fields.get(directory)),
+            Access::Mail { recipient } => json!(dest.fields.get(recipient)),
+            Access::Http { endpoints } => json!(endpoints
+                .iter()
+                .filter_map(|(name, endpoint)| endpoint
+                    .url_field
+                    .as_ref()
+                    .map(|field| (name, dest.fields.get(field))))
+                .collect::<BTreeMap<_, _>>()),
+        };
+        let scope = json!([dest.org_id, dest.id, self.id, self.host_capability, targets]);
+        crate::store::hex(&Sha256::digest(scope.to_string()))
+    }
+
+    pub fn batches(&self, dest: &Destination) -> bool {
+        self.batch_field
+            .as_ref()
+            .and_then(|key| dest.fields.get(key))
+            .and_then(Value::as_bool)
+            == Some(true)
+    }
+}
+
+pub fn legacy_id(kind: &str) -> &str {
+    LEGACY
+        .iter()
+        .find(|(old, _, _)| *old == kind)
+        .map_or(kind, |(_, id, _)| id)
+}
+
+pub fn public_type(id: &str) -> &str {
+    LEGACY
+        .iter()
+        .find(|(_, package, _)| *package == id)
+        .map_or(id, |(kind, _, _)| kind)
+}
+
+pub fn resolve(state: &State, dest: &Destination) -> Result<(PluginEntry, Manifest)> {
+    let id = legacy_id(&dest.kind);
+    let entry = state
+        .plugins
+        .iter()
+        .find(|p| p.definition["kind"] == KIND && p.definition["id"] == id)
+        .context("Exporter is missing. Install it from the plugin store")?;
+    let manifest = Manifest::parse(&entry.definition)?;
+    Ok((entry.clone(), manifest))
+}
+
+pub fn approved(manifest: &Manifest, dest: &Destination) -> Result<()> {
+    ensure!(
+        dest.exporter_grant.as_deref() == Some(manifest.grant(dest).as_str()),
+        "Exporter access changed. Review and save the destination settings"
+    );
+    Ok(())
+}
+
+pub fn provision(state: &mut State) -> Result<bool> {
+    if state.exporters_provisioned {
+        return Ok(false);
+    }
+    for (old, id, json) in LEGACY {
+        let definition: Value = serde_json::from_str(json)?;
+        let manifest = Manifest::parse(&definition)?;
+        ensure!(manifest.id == *id, "Bundled exporter ID mismatch");
+        if state
+            .plugins
+            .iter()
+            .any(|p| p.definition["kind"] == KIND && p.definition["id"] == *id)
+        {
+            bail!("The installed package {id} conflicts with BillCraft's bundled exporter");
+        }
+        crate::plugin_store::install_bundled_exporter(state, definition, id)?;
+        for dest in state
+            .destinations
+            .iter_mut()
+            .filter(|d| d.kind == *old || d.kind == *id)
+        {
+            dest.secret_fields.extend(
+                manifest
+                    .fields
+                    .iter()
+                    .filter(|f| f.kind.secret())
+                    .map(|f| f.key.clone()),
+            );
+            dest.exporter_grant = Some(manifest.grant(dest));
+        }
+    }
+    state.exporters_provisioned = true;
+    Ok(true)
+}
+
+#[cfg(test)]
+pub fn add_test_destination(state: &mut State, value: Value) {
+    let mut dest: Destination = serde_json::from_value(value).unwrap();
+    let (_, manifest) = resolve(state, &dest).unwrap();
+    dest.exporter_grant = Some(manifest.grant(&dest));
+    state.destinations.push(dest);
+}

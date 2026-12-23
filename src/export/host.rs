@@ -1,0 +1,637 @@
+use super::package::{http_url, Access, Body, Method};
+use super::runtime::Operation;
+use super::{f, file_name, pattern_for, write_folder_pdf};
+use crate::classification::ExportContext;
+use crate::model::{Destination, Document, SmtpSettings};
+use crate::template::{export_path, export_vars, render};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use reqwest::header::{HeaderName, HeaderValue};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const MAX_RESPONSE: usize = 256 * 1024;
+const MAX_CALLS: usize = 8;
+
+#[derive(Debug)]
+pub struct Denied(pub &'static str);
+impl std::fmt::Display for Denied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Denied {}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    FolderProbe,
+    FolderWrite,
+    MailProbe,
+    MailSend {
+        subject: String,
+        body: String,
+    },
+    Http {
+        endpoint: String,
+        #[serde(default)]
+        json: Value,
+        multipart: Option<Multipart>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Multipart {
+    field: String,
+    filename: String,
+    #[serde(default)]
+    fields: BTreeMap<String, String>,
+}
+
+pub struct Invocation {
+    access: Access,
+    operation: Operation,
+    destination: Destination,
+    data_dir: PathBuf,
+    smtp: SmtpSettings,
+    docs: Vec<Document>,
+    contexts: HashMap<String, ExportContext>,
+    runtime: tokio::runtime::Handle,
+    used: BTreeSet<String>,
+    response_ids: BTreeMap<String, String>,
+    delivered: bool,
+    redactions: Vec<String>,
+    pub deadline: Instant,
+}
+
+impl Invocation {
+    pub fn new(
+        manifest: &super::package::Manifest,
+        operation: Operation,
+        destination: Destination,
+        data_dir: PathBuf,
+        smtp: SmtpSettings,
+        docs: Vec<Document>,
+        contexts: HashMap<String, ExportContext>,
+    ) -> Self {
+        let mut redactions = vec![];
+        for key in destination.secret_fields.iter().cloned().chain(
+            manifest
+                .fields
+                .iter()
+                .filter(|f| f.kind.secret())
+                .map(|f| f.key.clone()),
+        ) {
+            if let Some(value) = destination.fields.get(&key) {
+                if let Some(headers) = value.as_object() {
+                    for value in headers.values() {
+                        let value = crate::template::value_to_text(value);
+                        if !value.trim().is_empty() {
+                            if let Some((scheme, credential)) = value.split_once(' ') {
+                                if matches!(
+                                    scheme.to_ascii_lowercase().as_str(),
+                                    "token" | "bearer" | "basic"
+                                ) && !credential.trim().is_empty()
+                                {
+                                    redactions.push(credential.trim().to_owned());
+                                }
+                            }
+                            redactions.push(value.trim().to_owned());
+                        }
+                    }
+                } else if let Some(value) = value.as_str().map(str::trim).filter(|v| !v.is_empty())
+                {
+                    redactions.push(value.to_owned());
+                }
+            }
+        }
+        if let Access::Http { endpoints } = &manifest.host_capability {
+            for endpoint in endpoints.values() {
+                let configured = endpoint.url_field.as_ref().map(|key| f(&destination, key));
+                if let Some(url) = endpoint
+                    .url
+                    .as_deref()
+                    .or(configured.as_deref())
+                    .and_then(|url| http_url(url).ok())
+                {
+                    if !url.username().is_empty() || url.password().is_some() {
+                        let username = decode_userinfo(url.username());
+                        let password = decode_userinfo(url.password().unwrap_or_default());
+                        redactions.push(STANDARD.encode(format!("{username}:{password}")));
+                        if !password.is_empty() {
+                            redactions.push(password);
+                        }
+                    }
+                    redactions.extend(
+                        url.query_pairs()
+                            .map(|(_, value)| value.into_owned())
+                            .filter(|v| !v.is_empty()),
+                    );
+                }
+            }
+        }
+        if !smtp.password.is_empty() {
+            redactions.push(smtp.password.clone());
+        }
+        redactions.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        Self {
+            access: manifest.host_capability.clone(),
+            operation,
+            destination,
+            data_dir,
+            smtp,
+            docs,
+            contexts,
+            runtime: tokio::runtime::Handle::current(),
+            used: BTreeSet::new(),
+            response_ids: BTreeMap::new(),
+            delivered: false,
+            redactions,
+            deadline: Instant::now(),
+        }
+    }
+
+    pub fn redact(&self, text: &str) -> String {
+        self.redactions
+            .iter()
+            .fold(text.to_owned(), |text, secret| {
+                text.replace(secret, "[redacted]")
+            })
+    }
+
+    pub fn document_ids(&self) -> BTreeSet<&str> {
+        self.docs.iter().map(|doc| doc.id.as_str()).collect()
+    }
+
+    pub fn delivered(&self) -> bool {
+        self.delivered
+    }
+
+    pub fn call(&mut self, request: Request) -> Result<Value> {
+        if self.operation == Operation::Validate || Instant::now() >= self.deadline {
+            return Err(Denied("Exporter capability denied during this operation").into());
+        }
+        let testing = self.operation == Operation::Test;
+        let result = match (self.access.clone(), request) {
+            (Access::Folder { directory }, Request::FolderProbe) if testing => {
+                self.claim("folder")?;
+                let root = self.root(&directory);
+                std::fs::create_dir_all(&root)
+                    .and_then(|_| {
+                        tempfile::Builder::new()
+                            .prefix(".billcraft-test-")
+                            .tempfile_in(&root)
+                    })
+                    .map(|_| format!("{} can be written to", root.display()))
+                    .context("The folder can't be written to")
+            }
+            (Access::Folder { directory }, Request::FolderWrite)
+                if self.operation == Operation::One =>
+            {
+                self.claim("folder")?;
+                self.folder(&directory)
+            }
+            (Access::Mail { recipient }, Request::MailProbe) if testing => {
+                self.claim("mail")?;
+                self.check_mail(&recipient)
+            }
+            (Access::Mail { recipient }, Request::MailSend { subject, body }) if !testing => {
+                self.claim("mail")?;
+                ensure!(
+                    subject.len() <= 8192 && body.len() <= 256 * 1024,
+                    "Exporter email exceeds its limits"
+                );
+                self.check_mail(&recipient).and_then(|_| {
+                    self.runtime.block_on(async {
+                        tokio::time::timeout_at(
+                            self.deadline.into(),
+                            send_email(
+                                &self.smtp,
+                                &f(&self.destination, &recipient),
+                                &self.data_dir.join("documents"),
+                                &self.docs,
+                                (&subject, &body),
+                                &self.contexts,
+                            ),
+                        )
+                        .await?
+                    })
+                })
+            }
+            (
+                Access::Http { endpoints },
+                Request::Http {
+                    endpoint,
+                    json,
+                    multipart,
+                },
+            ) => {
+                let Some(endpoint_spec) = endpoints.get(&endpoint) else {
+                    return Err(Denied("Exporter endpoint is outside the configured grant").into());
+                };
+                if testing != (endpoint_spec.method == Method::Get)
+                    || (!testing
+                        && match endpoint_spec.body {
+                            Body::JsonPdfBatch | Body::Json => self.docs.is_empty(),
+                            _ => self.docs.len() != 1,
+                        })
+                {
+                    return Err(Denied("Exporter endpoint is denied for this operation").into());
+                }
+                self.claim(&endpoint)?;
+                return self.http(&endpoint, endpoint_spec, json, multipart);
+            }
+            _ => return Err(Denied("Exporter attempted an undeclared capability").into()),
+        };
+        match result {
+            Ok(reference) => {
+                self.delivered |= !testing;
+                Ok(
+                    json!({"reference": self.redact(&reference.chars().take(1000).collect::<String>())}),
+                )
+            }
+            Err(error) => Ok(
+                json!({"error": self.redact(&format!("{error:#}").chars().take(1000).collect::<String>())}),
+            ),
+        }
+    }
+
+    fn claim(&mut self, operation: &str) -> Result<()> {
+        if self.used.len() >= MAX_CALLS || !self.used.insert(operation.to_owned()) {
+            return Err(Denied("Exporter host call budget exceeded").into());
+        }
+        Ok(())
+    }
+
+    fn root(&self, key: &str) -> PathBuf {
+        let path = f(&self.destination, key);
+        if path.is_empty() {
+            self.data_dir.join("exports")
+        } else {
+            PathBuf::from(path)
+        }
+    }
+
+    fn folder(&self, key: &str) -> Result<String> {
+        let doc = &self.docs[0];
+        let context = &self.contexts[&doc.id];
+        let rel = export_path(
+            doc,
+            &pattern_for(&self.destination, &context.org),
+            &context.classification,
+        )?;
+        let root = self.root(key);
+        std::fs::create_dir_all(&root)?;
+        let mut path = root.canonicalize()?;
+        let parts: Vec<_> = rel.split('/').collect();
+        for part in &parts[..parts.len() - 1] {
+            path.push(part);
+            match std::fs::create_dir(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+            ensure!(
+                std::fs::symlink_metadata(&path)?.is_dir(),
+                "Export subfolder is not a real directory"
+            );
+        }
+        path.push(parts.last().unwrap());
+        let reference = write_folder_pdf(
+            &path,
+            &doc.id,
+            &read_pdf(&self.data_dir.join("documents"), doc)?,
+        )?;
+        let relative = Path::new(&reference).strip_prefix(root.canonicalize()?)?;
+        Ok(root.join(relative).display().to_string())
+    }
+
+    fn check_mail(&self, recipient: &str) -> Result<String> {
+        ensure!(
+            f(&self.destination, recipient)
+                .parse::<lettre::message::Mailbox>()
+                .is_ok(),
+            "Enter the address documents are sent to"
+        );
+        ensure!(
+            !self.smtp.host.is_empty(),
+            "Set up the outgoing mail server (SMTP) in Settings first"
+        );
+        Ok("Ready".into())
+    }
+
+    fn http(
+        &mut self,
+        name: &str,
+        endpoint: &super::package::Endpoint,
+        json: Value,
+        multipart: Option<Multipart>,
+    ) -> Result<Value> {
+        let result = self.runtime.block_on(async {
+            tokio::time::timeout_at(
+                self.deadline.into(),
+                self.request(endpoint, json, multipart),
+            )
+            .await?
+        });
+        let (status, text) = match result {
+            Ok(response) => response,
+            Err(error) => {
+                return Ok(
+                    json!({"error": self.redact(&format!("{error:#}").chars().take(1000).collect::<String>())}),
+                )
+            }
+        };
+        if (200..300).contains(&status) && endpoint.method == Method::Post {
+            self.delivered = true;
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                if let Some(id) = value["id"].as_str().filter(|id| valid_segment(id)) {
+                    self.response_ids.insert(name.to_owned(), id.to_owned());
+                }
+            }
+        }
+        Ok(json!({"status": status, "text": self.redact(&text)}))
+    }
+
+    async fn request(
+        &self,
+        endpoint: &super::package::Endpoint,
+        mut json: Value,
+        multipart: Option<Multipart>,
+    ) -> Result<(u16, String)> {
+        let mut url = if let Some(url) = &endpoint.url {
+            http_url(url)?
+        } else {
+            http_url(&f(
+                &self.destination,
+                endpoint.url_field.as_deref().unwrap(),
+            ))?
+        };
+        if let Some(previous) = &endpoint.response_id_from {
+            let id = self
+                .response_ids
+                .get(previous)
+                .context("The preceding exporter request did not return an ID")?;
+            url.path_segments_mut()
+                .map_err(|_| anyhow::anyhow!("Invalid exporter upload address"))?
+                .pop_if_empty()
+                .push(id);
+        }
+        if !endpoint.suffix.is_empty() {
+            url.set_path(&format!(
+                "{}{}",
+                url.path().trim_end_matches('/'),
+                endpoint.suffix
+            ));
+        }
+        let userinfo = if !url.username().is_empty() || url.password().is_some() {
+            let username = decode_userinfo(url.username());
+            let password = url.password().map(decode_userinfo);
+            let _ = url.set_password(None);
+            let _ = url.set_username("");
+            Some((username, password))
+        } else {
+            None
+        };
+        let client = reqwest::Client::builder()
+            .referer(false)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let mut request = if endpoint.method == Method::Get {
+            client.get(url)
+        } else {
+            client.post(url)
+        };
+        if endpoint.body != Body::Multipart {
+            ensure!(
+                multipart.is_none(),
+                "This endpoint does not accept multipart data"
+            );
+        }
+        request = match endpoint.body {
+            Body::None => request,
+            Body::Json => request.json(&json),
+            Body::JsonPdf => {
+                json.as_object_mut()
+                    .context("PDF export requires a JSON object")?
+                    .insert(
+                        "pdfBase64".into(),
+                        Value::String(
+                            STANDARD
+                                .encode(read_pdf(&self.data_dir.join("documents"), &self.docs[0])?),
+                        ),
+                    );
+                request.json(&json)
+            }
+            Body::JsonPdfBatch => {
+                let items = json
+                    .get_mut("documents")
+                    .and_then(Value::as_array_mut)
+                    .context("Batch PDF export requires a documents array")?;
+                ensure!(
+                    items.len() == self.docs.len(),
+                    "Batch PDF export requires one object per document"
+                );
+                for (item, doc) in items.iter_mut().zip(&self.docs) {
+                    item.as_object_mut()
+                        .context("Batch PDF export requires document objects")?
+                        .insert(
+                            "pdfBase64".into(),
+                            Value::String(
+                                STANDARD.encode(read_pdf(&self.data_dir.join("documents"), doc)?),
+                            ),
+                        );
+                }
+                request.json(&json)
+            }
+            Body::Multipart => {
+                let data = multipart.context("Exporter did not provide multipart fields")?;
+                ensure!(
+                    data.fields.len() <= 32
+                        && !data.field.is_empty()
+                        && data.field.len() <= 128
+                        && !data.filename.is_empty()
+                        && data.filename.len() <= 1024
+                        && !data.filename.contains(['/', '\\', '\r', '\n']),
+                    "Invalid exporter attachment fields"
+                );
+                let pdf = read_pdf(&self.data_dir.join("documents"), &self.docs[0])?;
+                let part = reqwest::multipart::Part::bytes(pdf)
+                    .file_name(data.filename)
+                    .mime_str("application/pdf")?;
+                let mut form = reqwest::multipart::Form::new().part(data.field, part);
+                for (key, value) in data.fields {
+                    form = form.text(key, value);
+                }
+                request.multipart(form)
+            }
+        };
+        for (name, value) in &endpoint.headers {
+            let (name, value) = header(name, value)?;
+            request = request.header(name, value);
+        }
+        if let Some(headers) = endpoint
+            .headers_field
+            .as_ref()
+            .and_then(|key| self.destination.fields.get(key))
+            .and_then(Value::as_object)
+        {
+            for (name, value) in headers {
+                let (name, value) = header(name, &crate::template::value_to_text(value))?;
+                request = request.header(name, value);
+            }
+        }
+        if endpoint.credential_field.is_none() {
+            if let Some((username, password)) = userinfo {
+                request = request.basic_auth(username, password);
+            }
+        }
+        if let Some(key) = &endpoint.credential_field {
+            let mut value = HeaderValue::from_str(&format!(
+                "{}{}",
+                endpoint.credential_prefix,
+                f(&self.destination, key)
+            ))?;
+            value.set_sensitive(true);
+            request = request.header(reqwest::header::AUTHORIZATION, value);
+        }
+        let mut response = request.send().await.map_err(|e| e.without_url())?;
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+            let remaining = MAX_RESPONSE - bytes.len();
+            bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            if bytes.len() == MAX_RESPONSE {
+                break;
+            }
+        }
+        Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+    }
+}
+
+fn decode_userinfo(value: &str) -> String {
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8_lossy()
+        .into_owned()
+}
+
+fn valid_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 128
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue)> {
+    let name = HeaderName::from_bytes(name.as_bytes()).context("Invalid exporter header name")?;
+    if matches!(
+        name.as_str(),
+        "host"
+            | "proxy-authorization"
+            | "transfer-encoding"
+            | "content-length"
+            | "connection"
+            | "upgrade"
+            | "te"
+            | "trailer"
+            | "expect"
+    ) {
+        bail!("The exporter cannot override {name}");
+    }
+    let mut value = HeaderValue::from_str(value).context("Invalid exporter header value")?;
+    value.set_sensitive(true);
+    Ok((name, value))
+}
+
+fn read_pdf(dir: &Path, doc: &Document) -> Result<Vec<u8>> {
+    crate::store::validate_pdf_name(&doc.pdf_file)?;
+    std::fs::read(dir.join(&doc.pdf_file)).context("The PDF file is missing")
+}
+
+/// Email one or several documents (several: one message with a ZIP when the destination says so).
+async fn send_email(
+    smtp: &SmtpSettings,
+    recipient: &str,
+    pdf_dir: &std::path::Path,
+    docs: &[Document],
+    content: (&str, &str),
+    contexts: &HashMap<String, ExportContext>,
+) -> Result<String> {
+    use lettre::message::{header::ContentType, Attachment, MultiPart, SinglePart};
+    use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+    if smtp.host.is_empty() {
+        bail!("Set up the outgoing mail server (SMTP) in Settings first");
+    }
+    let to = recipient;
+    let mut vars = export_vars(&docs[0]);
+    vars["documentCount"] = json!(docs.len());
+    let subject = render(content.0, &vars);
+    let from = if smtp.from.is_empty() {
+        smtp.username.clone()
+    } else {
+        smtp.from.clone()
+    };
+    let mut multipart = MultiPart::mixed().singlepart(SinglePart::plain(content.1.to_owned()));
+    if docs.len() > 1 {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for d in docs {
+                let pdf = read_pdf(pdf_dir, d)?;
+                zip.start_file(file_name(d, &contexts[&d.id]), opts)?;
+                zip.write_all(&pdf)?;
+            }
+            zip.finish()?;
+        }
+        multipart = multipart.singlepart(
+            Attachment::new("invoices.zip".into())
+                .body(buf.into_inner(), ContentType::parse("application/zip")?),
+        );
+    } else {
+        let pdf = read_pdf(pdf_dir, &docs[0])?;
+        multipart = multipart.singlepart(
+            Attachment::new(file_name(&docs[0], &contexts[&docs[0].id]))
+                .body(pdf, ContentType::parse("application/pdf")?),
+        );
+    }
+    let email = Message::builder()
+        .from(
+            from.parse()
+                .map_err(|e| anyhow!("Bad sender address: {e}"))?,
+        )
+        .to(to
+            .parse()
+            .map_err(|e| anyhow!("Bad recipient address: {e}"))?)
+        .subject(subject)
+        .multipart(multipart)?;
+    let builder = match smtp.security.as_str() {
+        "none" => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host),
+        "starttls" => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host)?,
+        _ => AsyncSmtpTransport::<Tokio1Executor>::relay(&smtp.host)?,
+    };
+    let mut builder = builder;
+    if smtp.port != 0 {
+        builder = builder.port(smtp.port);
+    }
+    if !smtp.username.is_empty() {
+        builder = builder.credentials(lettre::transport::smtp::authentication::Credentials::new(
+            smtp.username.clone(),
+            smtp.password.clone(),
+        ));
+    }
+    let resp = builder
+        .build()
+        .send(email)
+        .await
+        .map_err(|e| anyhow!("Sending failed: {e}"))?;
+    Ok(resp.message().collect::<Vec<_>>().join(" "))
+}

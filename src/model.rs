@@ -408,12 +408,12 @@ pub struct PluginEntry {
     pub original_definition: Option<Value>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Destination {
     pub id: String,
     #[serde(default)]
     pub org_id: String,
-    /// email | sevdesk | lexware | filesystem | webhook | paperless
+    /// Exporter package ID or a legacy first-party destination type.
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default)]
@@ -431,6 +431,10 @@ pub struct Destination {
     /// Kind-specific fields (apiKey, url, headers, directoryPath, recipientEmail...).
     #[serde(default)]
     pub fields: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub secret_fields: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub exporter_grant: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -609,6 +613,8 @@ pub struct State {
     pub plugins: Vec<PluginEntry>,
     #[serde(default)]
     pub destinations: Vec<Destination>,
+    #[serde(default)]
+    pub exporters_provisioned: bool,
     #[serde(default)]
     pub tag_groups: Vec<TagGroup>,
     #[serde(default)]
