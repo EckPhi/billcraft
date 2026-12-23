@@ -319,7 +319,7 @@ struct Ready {
     runtime: Runtime,
     query: SupplierQuery,
     activation: storage::Activation,
-    operation: String,
+    request_id: String,
 }
 
 pub async fn lookup(
@@ -332,8 +332,7 @@ pub async fn lookup(
         let date = invoice_date(state, org, doc)?;
         let (entry, runtime) = installed(state, org, &input.provider_id)?;
         let caps = runtime.capabilities();
-        let mut db = store.db.lock().unwrap();
-        let tx = db.transaction()?;
+        let db = store.db.lock().unwrap();
         let request_id = uuid::Uuid::parse_str(&input.request_id)
             .map_err(|_| AccessError::Ineligible("invalid_request_id"))?
             .to_string();
@@ -341,10 +340,10 @@ pub async fn lookup(
             org,
             adapter: runtime.scope(entry),
         };
-        if let Some(reason) = storage::existing_request(&tx, &scope, &request_id)? {
+        if let Some(reason) = storage::existing_request(&db, &scope, &request_id)? {
             return Err(AccessError::Ineligible(reason));
         }
-        let activation = approved(&tx, org, entry, &runtime)?;
+        let activation = approved(&db, org, entry, &runtime)?;
         let exact_or_name = select_query(&input.seller, &caps).map_err(AccessError::Ineligible)?;
         let query = if let Some(proof) = &input.fallback_after {
             if !matches!(exact_or_name, SupplierQuery::Identifier { .. })
@@ -361,27 +360,13 @@ pub async fn lookup(
         } else {
             exact_or_name
         };
-        let reserved = storage::reserve(
-            &tx,
-            &scope,
-            &request_id,
-            caps.policy,
-            activation.monthly_limit,
-            Utc::now(),
-        )?;
-        let operation = match reserved {
-            storage::Reservation::Ready(operation) => operation,
-            storage::Reservation::Blocked(reason) => return Err(AccessError::Ineligible(reason)),
-        };
-        storage::set_operation_revision(&tx, &operation, &activation.fingerprint)?;
-        tx.commit()?;
         Ok(Ready {
             date,
             entry: entry.clone(),
             runtime,
             query,
             activation,
-            operation,
+            request_id,
         })
     });
     let Ready {
@@ -390,9 +375,57 @@ pub async fn lookup(
         runtime,
         query,
         activation,
-        operation,
+        request_id,
     } = match ready {
         Ok(ready) => ready,
+        Err(AccessError::Ineligible(reason)) => return Ok(LookupReply::unavailable(reason, false)),
+        Err(error) => return Err(error),
+    };
+    // Module loading can wait for a worker or be canceled. Keep that wait outside
+    // the lifetime of a charge reservation.
+    let module = if let Runtime::Wasm(package) = &runtime {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let Some(module) = load_guest(package, &entry.definition, deadline).await else {
+            return Ok(LookupReply::unavailable("provider_unavailable", false));
+        };
+        Some(module)
+    } else {
+        None
+    };
+    let operation = store.read(|state| {
+        if date != invoice_date(state, org, doc)? {
+            return Err(AccessError::Ineligible("invoice_changed"));
+        }
+        let (entry, runtime) = installed(state, org, &input.provider_id)?;
+        let scope = storage::Scope {
+            org,
+            adapter: runtime.scope(entry),
+        };
+        let mut db = store.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let current = approved(&tx, org, entry, &runtime)?;
+        if current.revision != activation.revision || current.fingerprint != activation.fingerprint
+        {
+            return Err(AccessError::Ineligible("activation_changed"));
+        }
+        let reserved = storage::reserve(
+            &tx,
+            &scope,
+            &request_id,
+            runtime.capabilities().policy,
+            current.monthly_limit,
+            Utc::now(),
+        )?;
+        let operation = match reserved {
+            storage::Reservation::Ready(operation) => operation,
+            storage::Reservation::Blocked(reason) => return Err(AccessError::Ineligible(reason)),
+        };
+        storage::set_operation_revision(&tx, &operation, &current.fingerprint)?;
+        tx.commit()?;
+        Ok(operation)
+    });
+    let operation = match operation {
+        Ok(operation) => operation,
         Err(AccessError::Ineligible(reason)) => return Ok(LookupReply::unavailable(reason, false)),
         Err(error) => return Err(error),
     };
@@ -417,46 +450,35 @@ pub async fn lookup(
             })
         }
         Runtime::Wasm(package) => {
-            // Compilation after a restart has its own bound. Start the dispatch
-            // deadline only once the already-approved module is ready to invoke.
-            let load_deadline = Instant::now() + Duration::from_secs(5);
-            let outcome = match load_guest(package, entry.definition.clone(), load_deadline).await {
-                Some(module) => {
-                    let deadline = Instant::now() + Duration::from_millis(policy.timeout_ms);
-                    let input =
-                        serde_json::to_value(&query).expect("supplier query is serializable");
-                    let guest_input = serde_json::to_vec(
-                        &serde_json::json!({"query": input, "retrieved_at": retrieved_at}),
-                    )
-                    .expect("supplier query is serializable");
-                    let exchange = host::Call {
-                        store: Arc::clone(store),
-                        org: org.to_owned(),
-                        installed: entry.id.clone(),
-                        package: runtime.scope(&entry).to_owned(),
-                        package_revision: activation.fingerprint,
-                        activation_revision: Some(revision.clone()),
-                        access: package.access.clone(),
-                        requires_credential: policy.requires_credential,
-                        operation: operation.clone(),
-                        charge: policy.charge.as_ref().map(|charge| charge.maximum_minor),
-                        input: Some(input),
-                        deadline,
-                    }
-                    .exchange();
-                    wasm::run(module, wasm::LOOKUP, guest_input, exchange, deadline).await
-                }
-                None => unloaded_guest(),
-            };
+            let deadline = Instant::now() + Duration::from_millis(policy.timeout_ms);
+            let input = serde_json::to_value(&query).expect("supplier query is serializable");
+            let guest_input = serde_json::to_vec(
+                &serde_json::json!({"query": input, "retrieved_at": retrieved_at}),
+            )
+            .expect("supplier query is serializable");
+            let exchange = host::Call {
+                store: Arc::clone(store),
+                org: org.to_owned(),
+                installed: entry.id.clone(),
+                package: runtime.scope(&entry).to_owned(),
+                package_revision: activation.fingerprint,
+                activation_revision: Some(revision.clone()),
+                access: package.access.clone(),
+                requires_credential: policy.requires_credential,
+                operation: operation.clone(),
+                charge: policy.charge.as_ref().map(|charge| charge.maximum_minor),
+                input: Some(input),
+                deadline,
+            }
+            .exchange();
+            let module = module.expect("approved Wasm lookup has a loaded module");
+            let outcome = wasm::run(module, wasm::LOOKUP, guest_input, exchange, deadline).await;
             let evidence = outcome
                 .output
                 .and_then(|bytes| wasm::evidence(&bytes, &caps, retrieved_at));
             let (mut result, fulfilled) = match evidence {
                 Ok(result) => (result, true),
-                Err(_) => (
-                    ProviderResult::empty(LookupStatus::ServiceError, Settlement::Unknown),
-                    false,
-                ),
+                Err(error) => (guest_failure(error), false),
             };
             result.settlement = if !outcome.called || policy.charge.is_none() {
                 Settlement::Uncharged
@@ -517,15 +539,28 @@ pub async fn lookup(
     }
 }
 
+pub(super) fn guest_failure(error: anyhow::Error) -> ProviderResult {
+    if let Some(throttle) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<host::Throttled>())
+    {
+        let mut result = ProviderResult::empty(LookupStatus::Unavailable, Settlement::Uncharged);
+        result.retry_after_seconds = Some(throttle.retry_after_seconds);
+        return result;
+    }
+    ProviderResult::empty(LookupStatus::ServiceError, Settlement::Unknown)
+}
+
 async fn load_guest(
     package: &wasm::Package,
-    definition: serde_json::Value,
+    definition: &serde_json::Value,
     deadline: Instant,
 ) -> Option<wasmtime::Module> {
     if let Some(module) = package.cached_module() {
         return Some(module);
     }
     let package = package.clone();
+    let definition = definition.clone();
     let loaded = async move {
         let permit = wasm::VALIDATIONS.acquire().await?;
         tokio::task::spawn_blocking(move || {
@@ -611,7 +646,7 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
                 input: None,
                 deadline,
             };
-            let outcome = match load_guest(package, entry.definition, deadline).await {
+            let outcome = match load_guest(package, &entry.definition, deadline).await {
                 Some(module) => {
                     wasm::run(
                         module,

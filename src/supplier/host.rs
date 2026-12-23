@@ -5,8 +5,8 @@ use super::{
 use crate::store::Store;
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{
-    header::{HeaderName, HeaderValue, AUTHORIZATION},
-    Url,
+    header::{HeaderName, HeaderValue, AUTHORIZATION, RETRY_AFTER},
+    StatusCode, Url,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
@@ -363,6 +363,37 @@ enum RequestBody {
     Bytes(ContentType, Vec<u8>),
 }
 
+#[derive(Debug)]
+pub(super) struct Throttled {
+    pub retry_after_seconds: u64,
+}
+
+impl std::fmt::Display for Throttled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Supplier endpoint throttled the lookup")
+    }
+}
+
+impl std::error::Error for Throttled {}
+
+fn retry_after(value: Option<&HeaderValue>, now: chrono::DateTime<chrono::Utc>) -> u64 {
+    value
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            value.parse::<u64>().ok().or_else(|| {
+                let deadline = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+                let remaining_ms = (deadline.to_utc() - now).num_milliseconds();
+                Some(
+                    u64::try_from(remaining_ms)
+                        .unwrap_or_default()
+                        .div_ceil(1000),
+                )
+            })
+        })
+        .unwrap_or(60)
+        .clamp(1, 3600)
+}
+
 async fn request(
     url: Url,
     body: RequestBody,
@@ -391,6 +422,7 @@ async fn request(
         .retry(reqwest::retry::never())
         .resolve_to_addrs(host, &addresses)
         .build()?;
+    let named_endpoint = !matches!(&body, RequestBody::Json(_));
     let mut request = match body {
         RequestBody::Get => client.get(url),
         RequestBody::Json(body) => client.post(url).json(&body),
@@ -410,6 +442,15 @@ async fn request(
         request = request.header(name, value);
     }
     let mut response = request.send().await?;
+    if named_endpoint && response.status() == StatusCode::TOO_MANY_REQUESTS {
+        return Err(Throttled {
+            retry_after_seconds: retry_after(
+                response.headers().get(RETRY_AFTER),
+                chrono::Utc::now(),
+            ),
+        }
+        .into());
+    }
     ensure!(
         response.status().is_success(),
         "Supplier HTTPS request failed"
@@ -582,6 +623,20 @@ mod tests {
 #[cfg(test)]
 mod grants_tests {
     use super::*;
+
+    #[test]
+    fn bounds_supplier_retry_after_delta_and_http_date() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-23T12:00:00.500Z")
+            .unwrap()
+            .to_utc();
+        let parse = |value| retry_after(Some(&HeaderValue::from_static(value)), now);
+        assert_eq!(parse("20"), 20);
+        assert_eq!(parse("Wed, 23 Dec 2026 12:00:03 GMT"), 3);
+        assert_eq!(parse("9000"), 3600);
+        assert_eq!(parse("0"), 1);
+        assert_eq!(parse("invalid"), 60);
+        assert_eq!(retry_after(None, now), 60);
+    }
 
     #[test]
     fn named_api_key_is_scoped_and_never_used_as_a_bearer() {
