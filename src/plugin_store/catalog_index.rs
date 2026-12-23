@@ -21,20 +21,19 @@ const BUNDLE_LIMIT: usize = 256 * 1024;
 const PREVIEW_TTL: Duration = Duration::from_secs(300);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) struct Index {
-    schema_version: u32,
     generation: u64,
     pub plugins: Vec<Plugin>,
 }
 
-#[derive(Debug, Deserialize)]
 pub(super) struct Plugin {
     id: String,
     name: String,
     kind: String,
+    /// Releases in a format this version supports. Only these can be installed.
     releases: Vec<Release>,
+    /// Every release that names its version and minimum, whatever its format.
+    requirements: Vec<Requirement>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,68 +49,74 @@ pub(super) struct Release {
     pub sha256: String,
 }
 
+/// The release fields that keep their meaning for every kind and package format.
+#[derive(Debug, Deserialize)]
+struct Requirement {
+    version: Version,
+    #[serde(rename = "minBillCraftVersion")]
+    minimum: Version,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Schema {
+    schema_version: u32,
+}
+
+#[derive(Deserialize)]
+struct Document {
+    generation: u64,
+    plugins: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    id: String,
+    name: String,
+    kind: String,
+    releases: Vec<serde_json::Value>,
+}
+
 fn stable(version: &Version) -> bool {
     version.pre.is_empty() && version.build.is_empty()
 }
 
 impl Index {
+    /// Rejects an index whose schema, generation, or plugin identities are invalid. Unknown
+    /// kinds and releases stay contained in their plugin, so that a later addition cannot
+    /// stop this version from receiving the rest of the catalog.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let index: Self = serde_json::from_slice(bytes).context("Invalid official plugin index")?;
+        let schema: Schema =
+            serde_json::from_slice(bytes).context("Invalid official plugin index")?;
         ensure!(
-            index.schema_version == 1,
+            schema.schema_version == 1,
             "Unsupported official plugin index schema"
         );
+        let document: Document =
+            serde_json::from_slice(bytes).context("Invalid official plugin index")?;
         ensure!(
-            index.generation != 0,
+            document.generation != 0,
             "Invalid official plugin index generation"
         );
         let mut ids = HashSet::new();
-        for plugin in &index.plugins {
+        for entry in &document.plugins {
             ensure!(
-                !plugin.id.is_empty()
-                    && plugin.id.len() <= 80
-                    && plugin.id.starts_with(|c: char| c.is_ascii_lowercase())
-                    && plugin
+                !entry.id.is_empty()
+                    && entry.id.len() <= 80
+                    && entry.id.starts_with(|c: char| c.is_ascii_lowercase())
+                    && entry
                         .id
                         .bytes()
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-                    && !plugin.name.trim().is_empty()
-                    && ids.insert(&plugin.id)
-                    && !plugin.releases.is_empty(),
+                    && !entry.name.trim().is_empty()
+                    && ids.insert(&entry.id),
                 "Invalid or duplicate official plugin ID"
             );
-            ensure!(
-                matches!(
-                    plugin.kind.as_str(),
-                    package::COLLECTOR | package::EXPORTER | package::SUPPLIER_PROVIDER
-                ),
-                "Unknown official plugin kind"
-            );
-            let mut versions = HashSet::new();
-            for release in &plugin.releases {
-                ensure!(
-                    stable(&release.version)
-                        && stable(&release.min_billcraft_version)
-                        && versions.insert(&release.version)
-                        && release.sha256.len() == 64
-                        && release
-                            .sha256
-                            .bytes()
-                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-                        && release.package_schema_version > 0
-                        && (if plugin.is_collector() {
-                            release.contract_version.is_none() && release.wasm_abi_version.is_none()
-                        } else {
-                            release.contract_version.is_some_and(|version| version > 0)
-                                && release.wasm_abi_version.is_some_and(|version| version > 0)
-                        })
-                        && release.download_url == plugin.asset_url(&release.version),
-                    "Invalid or duplicate official release for {}",
-                    plugin.id
-                );
-            }
         }
-        Ok(index)
+        Ok(Self {
+            generation: document.generation,
+            plugins: document.plugins.into_iter().map(Plugin::new).collect(),
+        })
     }
 
     pub fn plugin(&self, file: &str) -> Option<&Plugin> {
@@ -124,12 +129,12 @@ impl Index {
             .iter()
             .map(|plugin| {
                 let release = plugin.compatible(&host);
-                let location = release
-                    .or_else(|| plugin.releases.iter().max_by_key(|r| &r.version))
-                    .unwrap();
                 CatalogFile {
                     file: plugin.file(),
-                    location: location.download_url.clone(),
+                    location: release.map_or_else(
+                        || format!("https://github.com/{REPOSITORY}"),
+                        |release| release.download_url.clone(),
+                    ),
                     incompatibility: release.is_none().then(|| plugin.incompatibility(&host)),
                     kind: Some(plugin.kind.clone()),
                     host_capability: None,
@@ -155,16 +160,60 @@ impl Release {
     pub fn location(&self) -> &str {
         &self.download_url
     }
+}
 
+impl Requirement {
     fn as_blocked(&self) -> package::Blocked {
         package::Blocked {
             version: self.version.to_string(),
-            minimum: self.min_billcraft_version.clone(),
+            minimum: self.minimum.clone(),
         }
     }
 }
 
 impl Plugin {
+    fn new(entry: Entry) -> Self {
+        let mut plugin = Self {
+            id: entry.id,
+            name: entry.name,
+            kind: entry.kind,
+            releases: Vec::new(),
+            requirements: Vec::new(),
+        };
+        // Copies of a version are ambiguous, even if only one of them can be interpreted.
+        let mut copies = HashMap::<Version, usize>::new();
+        for release in &entry.releases {
+            if let Ok(version) = Version::deserialize(&release["version"]) {
+                *copies.entry(version).or_default() += 1;
+            }
+        }
+        for value in &entry.releases {
+            if let Ok(requirement) = Requirement::deserialize(value) {
+                if stable(&requirement.version) && stable(&requirement.minimum) {
+                    plugin.requirements.push(requirement);
+                }
+            }
+            if let Ok(release) = Release::deserialize(value) {
+                if copies.get(&release.version) == Some(&1) && plugin.installable(&release) {
+                    plugin.releases.push(release);
+                }
+            }
+        }
+        plugin
+    }
+
+    fn installable(&self, release: &Release) -> bool {
+        stable(&release.version)
+            && stable(&release.min_billcraft_version)
+            && self.supports_format(release)
+            && release.download_url == self.asset_url(&release.version)
+            && release.sha256.len() == 64
+            && release
+                .sha256
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    }
+
     pub fn matches_definition(&self, definition: &serde_json::Value) -> bool {
         definition["id"] == self.id
             && package::catalog_kind(definition, !self.is_collector()) == Some(self.kind.as_str())
@@ -198,16 +247,17 @@ impl Plugin {
     pub fn compatible(&self, host: &Version) -> Option<&Release> {
         self.releases
             .iter()
-            .filter(|release| {
-                package::meets_minimum(host, &release.min_billcraft_version)
-                    && self.supports_format(release)
-            })
+            .filter(|release| package::meets_minimum(host, &release.min_billcraft_version))
             .max_by_key(|release| &release.version)
     }
 
     fn supports_format(&self, release: &Release) -> bool {
         match self.kind.as_str() {
-            package::COLLECTOR => release.package_schema_version == 1,
+            package::COLLECTOR => {
+                release.package_schema_version == 1
+                    && release.contract_version.is_none()
+                    && release.wasm_abi_version.is_none()
+            }
             package::EXPORTER => {
                 release.package_schema_version == 1
                     && release.contract_version == Some(1)
@@ -225,17 +275,17 @@ impl Plugin {
 
     /// Releases waiting for a newer BillCraft. An unknown format is expected here, because
     /// the minimum names the first version that supports it.
-    fn blocked(&self, host: &Version) -> impl Iterator<Item = &Release> {
+    fn blocked(&self, host: &Version) -> impl Iterator<Item = &Requirement> {
         let host = host.clone();
-        self.releases
+        self.requirements
             .iter()
-            .filter(move |release| !package::meets_minimum(&host, &release.min_billcraft_version))
+            .filter(move |release| !package::meets_minimum(&host, &release.minimum))
     }
 
     /// Why no release is compatible, naming the first version that can install one.
     fn incompatibility(&self, host: &Version) -> String {
         self.blocked(host)
-            .min_by_key(|release| &release.min_billcraft_version)
+            .min_by_key(|release| &release.minimum)
             .map_or_else(
                 || "No release is compatible with this BillCraft version".into(),
                 |release| release.as_blocked().to_string(),

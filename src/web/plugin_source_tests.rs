@@ -322,6 +322,9 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
              "releases": [make_release(folder_id, "2.0.0", 2, &[]), folder_release]},
             {"id": paperless_id, "name": "Paperless-ngx", "kind": "exporter",
              "releases": [paperless_release]},
+            {"id": "scanner", "name": "Scanner", "kind": "ocr-provider",
+             "releases": [{"version": "1.0.0", "minBillCraftVersion": "999.0.0",
+                           "downloadUrl": "https://example.org/scanner.tar"}]},
         ]
     });
     let folder_url = folder_release["downloadUrl"].as_str().unwrap();
@@ -367,6 +370,14 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     )
     .await?;
     assert_eq!(checked["latest_version"], "1.1.0");
+    let unknown = &available["plugins"][2];
+    assert_eq!(
+        unknown["incompatibility"],
+        "Requires BillCraft 999.0.0 or later"
+    );
+    let forced = json!({"source": source, "file": unknown["file"], "version": "1.0.0"});
+    let (status, _) = call(&router, Method::POST, "/api/plugins/install", forced).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(*fixture.requests.lock().unwrap(), [URL, &index_bundle]);
 
     let install = json!({
