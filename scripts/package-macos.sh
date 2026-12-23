@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ $# != 2 ]]; then
-    echo "Usage: $0 <release executable> <output dmg>" >&2
+if [[ $# != 2 && $# != 3 ]]; then
+    echo "Usage: $0 <release executable> <output dmg> [cosign executable]" >&2
     exit 2
 fi
 
@@ -20,6 +20,11 @@ app="$disk/BillCraft.app"
 iconset="$staging/BillCraft.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$iconset"
 install -m 755 "$binary" "$app/Contents/MacOS/billcraft"
+if [[ $# == 3 ]]; then
+    install -m 755 "$3" "$app/Contents/MacOS/billcraft-cosign"
+    install -m 644 "$repo_root/assets/licenses/cosign.txt" "$app/Contents/Resources/Cosign-LICENSE.txt"
+    codesign --force --sign - "$app/Contents/MacOS/billcraft-cosign"
+fi
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

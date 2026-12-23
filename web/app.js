@@ -2688,19 +2688,33 @@ async function checkAllPluginUpdates(providers = false) {
   if (pluginUpdateCheck?.running) return;
   const plugins = S.plugins.filter((p) => inPluginView(p, providers, isInvoiceCollector) && pluginCheckable(p));
   if (!plugins.length) return;
-  const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, errors: [] };
+  const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, errors: [] };
   render();
   try {
+    const indexedSource = S.pluginSources.find((source) => source.source_type === "index");
+    const indexedResult = indexedSource && plugins.some((p) => p.source_category === indexedSource.id)
+      ? await api("GET", `/api/plugins/catalog?source=${encodeURIComponent(indexedSource.id)}&refresh=true`)
+        .then((catalog) => { pluginCatalogs.set(indexedSource.id, catalog); return catalog; }, (error) => ({ error }))
+      : null;
+    status.catalogWarning = indexedResult?.warning;
     for (const plugin of plugins) {
       try {
+        if (indexedResult && plugin.source_category === indexedSource.id) {
+          if (indexedResult.error) throw indexedResult.error;
+          if (indexedResult.warning) status.unchecked++;
+          else if (indexedResult.updates[plugin.id]) status.updates++;
+          else status.current++;
+          continue;
+        }
         const result = await api("POST", pluginPath(plugin) + "/check");
         if (result.latest_version) status.updates++;
         else status.current++;
       } catch (error) {
         status.errors.push(`${plugin.name}: ${error.message || String(error)}`);
+      } finally {
+        status.completed++;
+        render();
       }
-      status.completed++;
-      render();
     }
     await reload("plugins", "state");
   } finally {
@@ -2724,6 +2738,18 @@ function pluginsSettings(providers = false, focus = "") {
   const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
   const search = inp(focus || S.ui.pluginSearch || "", { placeholder: "Search name or location" });
   const installed = h("div"), available = h("div");
+  const indexedButtons = new Map();
+  const indexedUpdate = (plugin) => {
+    const update = pluginCatalogs.get(plugin.source_category)?.updates?.[plugin.id];
+    return update?.installed === plugin.version ? update : null;
+  };
+  const updateIndexedButtons = () => {
+    for (const [plugin, target] of indexedButtons) {
+      const version = indexedUpdate(plugin)?.version;
+      target.style.display = version ? "" : "none";
+      target.textContent = version ? `Update to ${displayVersion(version)}` : "Update";
+    }
+  };
   const button = (label, action, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: async (event) => {
     const target = event.currentTarget;
     target.disabled = true;
@@ -2731,10 +2757,17 @@ function pluginsSettings(providers = false, focus = "") {
   } }, label);
   const matches = (...values) => values.join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
   const drawInstalled = () => {
+    indexedButtons.clear();
     const plugins = kindPlugins.filter((p) => (tab === "all" || p.source_category === tab) && matches(p.name, p.file_path, p.description));
     const rows = plugins.map((p) => {
       const path = pluginPath(p);
       const checkable = pluginCheckable(p);
+      const indexed = S.pluginSources.some((source) => source.id === p.source_category && source.source_type === "index");
+      const update = indexed || p.latest_version ? button("Update", () => {
+        const selected = indexed ? indexedUpdate(p) : null;
+        if (!indexed || selected) return previewPlugin(p, "update", selected);
+      }) : null;
+      if (indexed) indexedButtons.set(p, update);
       return h("div", { class: "rowi plugin-row" }, avatar(p.name, "avatar", p.homepage),
         h("div", { class: "t" }, h("b", {}, p.name), h("div", { class: "d" }, p.file_path),
           h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · "))),
@@ -2743,9 +2776,14 @@ function pluginsSettings(providers = false, focus = "") {
           p.definition?.wasmAbiVersion ? null : button("Edit", () => editPlugin(p.definition, p)),
           checkable ? button("Check for update", async () => {
             const result = await api("POST", path + "/check");
-            await refreshPlugins(result.latest_version ? `Version ${displayVersion(result.latest_version)} available` : "Plugin is up to date");
+            if (indexed) pluginCatalogs.delete(p.source_category);
+            const version = result.latest_version && displayVersion(result.latest_version);
+            const message = result.catalog_warning
+              ? (version ? `Could not refresh the catalog. Cached update to version ${version} is available.` : "Could not check for updates. Showing the last verified catalog.")
+              : (version ? `Version ${version} available` : "Plugin is up to date");
+            await refreshPlugins(message);
           }) : null,
-          p.latest_version ? button("Update", () => previewPlugin(p, "update")) : null,
+          update,
           p.is_modified ? button("Reset", () => previewPlugin(p, "reset")) : null,
           button("Delete", () => confirmBox("Delete plugin", `Delete ${p.name}?`, "Delete", async () => {
             await api("DELETE", path);
@@ -2754,10 +2792,11 @@ function pluginsSettings(providers = false, focus = "") {
     });
     installed.replaceChildren(h("h3", {}, "Installed"), rows.length ? h("div", { class: "rows" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
   };
-  const drawAvailable = () => {
+  const drawAvailable = (refresh = false) => {
+    updateIndexedButtons();
     if (!sources.length) return;
     available.replaceChildren(h("div", { class: "row", style: "margin-top:16px" }, h("h3", {}, "Available"),
-      button("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); drawAvailable(); })));
+      button("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); drawAvailable(true); })));
     for (const source of sources) {
       const catalog = pluginCatalogs.get(source.id);
       if (tab === "all") available.append(h("h4", {}, source.name));
@@ -2769,7 +2808,7 @@ function pluginsSettings(providers = false, focus = "") {
           pluginCatalogs.set(source.id, result);
           drawPluginCatalogs();
         };
-        api("GET", `/api/plugins/catalog?source=${encodeURIComponent(source.id)}`)
+        api("GET", `/api/plugins/catalog?source=${encodeURIComponent(source.id)}${refresh && source.source_type === "index" ? "&refresh=true" : ""}`)
           .then(settled, (error) => settled({ error: error.message }));
       }
       if (!catalog || catalog.loading) {
@@ -2780,11 +2819,13 @@ function pluginsSettings(providers = false, focus = "") {
         available.append(h("p", { class: "notice" }, catalog.error));
         continue;
       }
+      if (catalog.warning) available.append(h("p", { class: "notice", role: "status" },
+        "Showing the last verified catalog", catalog.verified_at ? ` from ${new Date(catalog.verified_at).toLocaleString()}.` : ".", " ", catalog.warning));
       const installedFiles = new Set(S.plugins.filter((p) => p.source_category === source.id).map((p) => p.source_file));
-      const plugins = catalog.plugins.filter((p) => inPluginView(p, providers, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.file, p.location));
-      available.append(plugins.length ? h("div", { class: "rows" }, plugins.map((p) => rowItem(p.file, h("div", {}, p.location, providers && p.kind ? h("div", {}, pluginKindLabel(p.kind)) : null, (exporter ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability)), p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
+      const plugins = catalog.plugins.filter((p) => inPluginView(p, providers, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.name, p.file, p.location));
+      available.append(plugins.length ? h("div", { class: "rows" }, plugins.map((p) => rowItem(p.name || p.file, h("div", {}, p.version ? h("div", {}, `Version ${displayVersion(p.version)}`) : null, p.location, providers && p.kind ? h("div", {}, pluginKindLabel(p.kind)) : null, (exporter ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability)), p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
         p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : button("Install", async () => {
-          await api("POST", "/api/plugins/install", { source: source.id, file: p.file });
+          await api("POST", "/api/plugins/install", { source: source.id, file: p.file, version: p.version, sha256: p.sha256 });
           await refreshPlugins("Plugin installed");
         }, "primary")))) : h("p", { class: "muted" }, "No matching plugins available"));
     }
@@ -2828,7 +2869,10 @@ function pluginsSettings(providers = false, focus = "") {
     pluginUpdateCheck ? h("div", { role: "status", "aria-live": "polite", style: "margin-bottom:12px" },
       h("p", { class: "muted" }, pluginUpdateCheck.running
         ? `Checking plugins: ${pluginUpdateCheck.completed} of ${pluginUpdateCheck.total}`
-        : `Checked ${pluginUpdateCheck.total} plugins: ${pluginUpdateCheck.updates} updates available, ${pluginUpdateCheck.current} up to date, ${pluginUpdateCheck.errors.length} failed.`),
+        : `Updates for ${pluginUpdateCheck.total} plugins: ${pluginUpdateCheck.updates} updates available, ${pluginUpdateCheck.current} up to date, ${pluginUpdateCheck.errors.length} failed${pluginUpdateCheck.unchecked ? `, ${pluginUpdateCheck.unchecked} unchecked` : ""}.`),
+      pluginUpdateCheck.catalogWarning && pluginUpdateCheck.unchecked
+        ? h("p", { class: "notice" }, "The official catalog could not be refreshed. Updates from the last verified catalog are still shown.")
+        : null,
       pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
         h("p", {}, "Some plugins could not be checked. Try checking them again."),
         h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
@@ -2839,9 +2883,10 @@ function pluginsSettings(providers = false, focus = "") {
   return wrap;
 }
 
-async function previewPlugin(plugin, operation) {
+async function previewPlugin(plugin, operation, selected) {
   const path = pluginPath(plugin);
-  const preview = await api("GET", path + "/preview?operation=" + operation);
+  const selection = selected ? `&version=${encodeURIComponent(selected.version)}&sha256=${encodeURIComponent(selected.sha256)}` : "";
+  const preview = await api("GET", path + "/preview?operation=" + operation + selection);
   const updating = operation === "update";
   const title = updating ? `Update ${plugin.name} to ${displayVersion(preview.version)}` : `Reset ${plugin.name}`;
   const diff = h("pre", { class: "log mono plugin-diff" }, preview.diff.split("\n").map((line) =>
@@ -2852,8 +2897,10 @@ async function previewPlugin(plugin, operation) {
       : "Applying this change replaces your local edits."),
     diff,
   ], [{ label: updating ? "Update" : "Reset", class: "primary", onclick: async () => {
-    if (updating) await api("POST", path + "/update", { version: preview.version, token: preview.token });
-    else await api("POST", path + "/reset?token=" + encodeURIComponent(preview.token));
+    if (updating) {
+      await api("POST", path + "/update", { version: preview.version, token: preview.token });
+      if (pluginCatalogs.get(plugin.source_category)?.updates) pluginCatalogs.delete(plugin.source_category);
+    } else await api("POST", path + "/reset?token=" + encodeURIComponent(preview.token));
     await refreshPlugins(updating ? "Plugin updated" : "Plugin reset");
   } }], true);
 }

@@ -14,6 +14,7 @@ pub(super) const MAX_DEFINITION: usize = 2 * 1024 * 1024;
 
 pub const OFFICIAL: &str = "official";
 
+pub(crate) mod catalog_index;
 mod http_source;
 pub mod package;
 pub(crate) mod wasm_archive;
@@ -31,6 +32,12 @@ pub struct CatalogFile {
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_capability: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -56,8 +63,8 @@ pub fn sources(settings: &Settings) -> Vec<PluginSource> {
     stores.push(PluginSource {
         id: crate::export::package::SOURCE.into(),
         name: "BillCraft Plugins".into(),
-        source_type: "git".into(),
-        location: crate::export::package::CATALOG_URL.into(),
+        source_type: "index".into(),
+        location: catalog_index::URL.into(),
     });
     stores.extend(settings.plugin_sources.clone());
     stores
@@ -202,7 +209,12 @@ pub fn seed(store: &Store) {
                 p.source_category = "local".into();
                 p.file_path.clear();
             } else if p.source_category == crate::export::package::SOURCE {
-                p.file_path = format!("{}/{}", crate::export::package::CATALOG_URL, p.source_file);
+                if p.file_path.is_empty()
+                    || p.file_path
+                        .starts_with("https://github.com/EckPhi/billcraft-plugins.git/")
+                {
+                    p.file_path = format!("BillCraft Plugins / {}", p.source_file);
+                }
             } else if p.source_url.starts_with("https://") && p.source_file.is_empty() {
                 migrate_url(p, &state.settings);
             }
@@ -370,9 +382,6 @@ async fn clone_source(source: &PluginSource) -> Result<tempfile::TempDir> {
     }
     let dir = tempfile::tempdir()?;
     let mut args = vec!["clone", "--quiet", "--bare", "--depth=1", "--no-tags"];
-    if source.id == crate::export::package::SOURCE {
-        args.extend(["--branch", "catalog"]);
-    }
     args.extend([
         "--",
         url.as_str(),
@@ -383,7 +392,9 @@ async fn clone_source(source: &PluginSource) -> Result<tempfile::TempDir> {
 }
 
 fn display_location(source: &PluginSource, file: &str) -> String {
-    if source.source_type == "local" {
+    if source.id == crate::export::package::SOURCE {
+        format!("BillCraft Plugins / {file}")
+    } else if source.source_type == "local" {
         Path::new(&source.location).join(file).display().to_string()
     } else if source.source_type == "http" {
         http_source::file_url(&source.location, file)
@@ -398,7 +409,49 @@ fn display_location(source: &PluginSource, file: &str) -> String {
     }
 }
 
+pub async fn catalog_response(store: &Store, id: &str, refresh: bool) -> Result<Value> {
+    if id == crate::export::package::SOURCE {
+        let snapshot = store.official_plugins.snapshot(&store.dir, refresh).await?;
+        let updates = store.read(|state| {
+            state
+                .plugins
+                .iter()
+                .filter(|plugin| plugin.source_category == id)
+                .filter_map(|plugin| {
+                    let release = official_plugin(&snapshot.index, plugin)
+                        .ok()
+                        .flatten()?
+                        .update(&plugin.version)?;
+                    Some((
+                        plugin.id.clone(),
+                        json!({
+                            "installed": plugin.version,
+                            "version": release.version.to_string(),
+                            "sha256": release.sha256,
+                        }),
+                    ))
+                })
+                .collect::<serde_json::Map<String, Value>>()
+        });
+        return Ok(json!({
+            "plugins": snapshot.index.rows(),
+            "warning": snapshot.warning,
+            "updates": updates,
+            "verified_at": snapshot.verified_at,
+        }));
+    }
+    Ok(json!({ "plugins": catalog(store, id).await? }))
+}
+
 pub async fn catalog(store: &Store, id: &str) -> Result<Vec<CatalogFile>> {
+    if id == crate::export::package::SOURCE {
+        return Ok(store
+            .official_plugins
+            .snapshot(&store.dir, false)
+            .await?
+            .index
+            .rows());
+    }
     let started = Instant::now();
     let source = store.read(|state| get_source(&state.settings, id));
     let location = source.as_ref().ok().map(|s| {
@@ -530,6 +583,9 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
                     incompatibility,
                     kind,
                     host_capability,
+                    name: None,
+                    version: None,
+                    sha256: None,
                 }
             }
         })
@@ -767,15 +823,59 @@ pub(crate) fn install_exporter_snapshot(
     Ok(())
 }
 
+#[derive(Deserialize)]
+pub struct InstallRequest {
+    pub source: String,
+    pub file: String,
+    pub version: Option<String>,
+    pub sha256: Option<String>,
+}
+
+#[cfg(test)]
 pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<PluginEntry> {
+    install_selected(
+        store,
+        InstallRequest {
+            source: source_id.into(),
+            file: file.into(),
+            version: None,
+            sha256: None,
+        },
+    )
+    .await
+}
+
+pub async fn install_selected(store: &Store, request: InstallRequest) -> Result<PluginEntry> {
+    let source_id = request.source.as_str();
+    let file = request.file.as_str();
     let source = store.read(|state| get_source(&state.settings, source_id))?;
-    let package = read_source(&source, file).await?;
+    let (package, location) = if source_id == crate::export::package::SOURCE {
+        let snapshot = store.official_plugins.snapshot(&store.dir, false).await?;
+        let plugin = snapshot
+            .index
+            .plugin(file)
+            .context("This plugin is unavailable in the official catalog")?;
+        let release = plugin
+            .compatible(&catalog_index::host_version())
+            .context("No compatible official plugin release")?;
+        release.ensure_selected(request.version.as_deref(), request.sha256.as_deref())?;
+        let client = store.official_plugins.client()?;
+        (
+            plugin.download(&client, release).await?,
+            release.location().to_owned(),
+        )
+    } else {
+        (
+            read_source(&source, file).await?,
+            display_location(&source, file),
+        )
+    };
     let mut plugin = entry(
         None,
         package.definition,
         source_id,
         file,
-        display_location(&source, file),
+        location,
         String::new(),
     )?;
     plugin.wasm_module = package.module.into();
@@ -991,8 +1091,22 @@ fn append_diff(path: &str, before: Option<&Value>, after: Option<&Value>, diff: 
     }
 }
 
+#[cfg(test)]
 pub async fn preview(store: &Store, id: &str, update: bool) -> Result<Preview> {
+    preview_selected(store, id, update, None, None).await
+}
+
+pub async fn preview_selected(
+    store: &Store,
+    id: &str,
+    update: bool,
+    selected_version: Option<&str>,
+    selected_digest: Option<&str>,
+) -> Result<Preview> {
     let (installed, source) = update_context(store, id)?;
+    if update && installed.source_category == crate::export::package::SOURCE {
+        return preview_official(store, &installed, selected_version, selected_digest).await;
+    }
     let def = if update {
         upstream(&installed, source.as_ref()).await?.definition
     } else {
@@ -1063,7 +1177,25 @@ pub async fn check(
     apply_version: Option<&str>,
     token: Option<&str>,
 ) -> Result<PluginEntry> {
+    check_with_catalog_status(store, id, apply_version, token)
+        .await
+        .map(|(plugin, _)| plugin)
+}
+
+pub async fn check_for_updates(store: &Store, id: &str) -> Result<(PluginEntry, Option<String>)> {
+    check_with_catalog_status(store, id, None, None).await
+}
+
+async fn check_with_catalog_status(
+    store: &Store,
+    id: &str,
+    apply_version: Option<&str>,
+    token: Option<&str>,
+) -> Result<(PluginEntry, Option<String>)> {
     let (installed, source) = update_context(store, id)?;
+    if installed.source_category == crate::export::package::SOURCE {
+        return check_official(store, &installed, apply_version, token).await;
+    }
     let package = upstream(&installed, source.as_ref()).await?;
     let SourcePackage {
         definition: def,
@@ -1110,7 +1242,119 @@ pub async fn check(
         } else {
             current.latest_version = available;
         }
-        Ok(current.clone())
+        Ok((current.clone(), None))
+    })
+}
+
+fn official_plugin<'a>(
+    index: &'a catalog_index::Index,
+    installed: &PluginEntry,
+) -> Result<Option<&'a catalog_index::Plugin>> {
+    let Some(plugin) = index.plugin(&installed.source_file) else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        plugin.matches_definition(&installed.definition),
+        "The installed plugin identity differs from the official catalog"
+    );
+    Ok(Some(plugin))
+}
+
+async fn preview_official(
+    store: &Store,
+    installed: &PluginEntry,
+    version: Option<&str>,
+    sha256: Option<&str>,
+) -> Result<Preview> {
+    let snapshot = store.official_plugins.snapshot(&store.dir, false).await?;
+    let plugin = official_plugin(&snapshot.index, installed)?
+        .context("Plugin is unavailable in the official catalog")?;
+    let release = plugin
+        .update(&installed.version)
+        .context("There is no compatible update")?;
+    release.ensure_selected(version, sha256)?;
+    let client = store.official_plugins.client()?;
+    let package = plugin.download(&client, release).await?;
+    let mut diff = String::new();
+    append_diff(
+        "",
+        Some(&installed.definition),
+        Some(&package.definition),
+        &mut diff,
+    );
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let installed_token = preview_token(installed, &package.definition);
+    store
+        .official_plugins
+        .stage(&token, installed_token, release.sha256.clone(), package);
+    Ok(Preview {
+        token,
+        version: release.version.to_string(),
+        diff,
+    })
+}
+
+async fn check_official(
+    store: &Store,
+    installed: &PluginEntry,
+    apply_version: Option<&str>,
+    token: Option<&str>,
+) -> Result<(PluginEntry, Option<String>)> {
+    let snapshot = store.official_plugins.snapshot(&store.dir, false).await?;
+    let available = official_plugin(&snapshot.index, installed)?
+        .and_then(|plugin| plugin.update(&installed.version));
+    let latest = available.map(|release| release.version.to_string());
+    let staged = if let Some(expected) = apply_version {
+        let release = available.context("There is no compatible update")?;
+        anyhow::ensure!(
+            latest.as_deref() == Some(expected),
+            "The available version changed; check again"
+        );
+        let preview = store
+            .official_plugins
+            .take(token.context("Preview and confirm the package update")?)?;
+        anyhow::ensure!(
+            preview.sha256 == release.sha256,
+            "The available package changed; open a new preview"
+        );
+        Some((release, preview))
+    } else {
+        None
+    };
+    store.try_update(|state| {
+        if staged
+            .as_ref()
+            .is_some_and(|(_, preview)| package::is_wasm_supplier(&preview.package.definition))
+            && state.plugins.iter().any(|entry| {
+                entry.id != installed.id
+                    && entry.definition["kind"] == package::SUPPLIER_PROVIDER
+                    && entry.definition["id"] == installed.definition["id"]
+            })
+        {
+            bail!("Remove the duplicate supplier package before updating");
+        }
+        let current = find_mut(&mut state.plugins, &installed.id)?;
+        anyhow::ensure!(
+            current.updated_at == installed.updated_at
+                && current.version == installed.version
+                && current.installed_revision == installed.installed_revision,
+            "The installed plugin changed; check again"
+        );
+        if let Some((release, preview)) = staged {
+            verify_preview(
+                current,
+                &preview.package.definition,
+                Some(&preview.installed_token),
+            )?;
+            crate::supplier::service::ensure_replaceable(store, current)?;
+            let mut updated = replace(current, preview.package.definition)?;
+            updated.wasm_module = preview.package.module.into();
+            updated.file_path = release.location().to_owned();
+            *current = updated;
+        } else {
+            current.latest_version = latest;
+        }
+        Ok((current.clone(), snapshot.warning))
     })
 }
 
@@ -1328,3 +1572,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod catalog_index_tests;

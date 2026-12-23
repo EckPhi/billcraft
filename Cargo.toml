@@ -1,6 +1,6 @@
 [package]
 name = "billcraft"
-version = "0.1.0"
+version = "2.8.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "Collect invoices from websites and email automatically. Runs as a desktop app or as a server with a web interface (Docker)."
@@ -41,7 +41,7 @@ zxing-cpp = { version = "0.5.6", default-features = false, features = ["bundled"
 encoding_rs = "0.8"
 html5ever = "0.40"
 percent-encoding = "2"
-semver = "1"
+semver = { version = "1", features = ["serde"] }
 anyhow = "1"
 tempfile = "3"
 rusqlite = { version = "0.42", features = ["bundled"] }

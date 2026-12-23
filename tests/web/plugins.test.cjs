@@ -11,7 +11,7 @@ const catalogs = {
 function harness(tab = 'all', responses = catalogs, check = async () => ({ latest_version: null })) {
   const calls = [], errors = [], messages = [], reloads = [];
   const h = (tag, attrs = {}, ...children) => ({
-    tag, attrs, value: attrs.value ?? '', children: children.flat(Infinity), isConnected: true,
+    tag, attrs, value: attrs.value ?? '', style: {}, children: children.flat(Infinity), isConnected: true,
     append(...nodes) { this.children.push(...nodes.flat(Infinity)); },
     replaceChildren(...nodes) { this.children = nodes.flat(Infinity); },
     addEventListener(type, handler) { this[type] = handler; },
@@ -218,4 +218,53 @@ test('a settling catalog leaves the installed plugin rows in place', async () =>
   await app.settle();
   assert.match(text(view), /plugins-v2\/new\.zip/);
   assert.ok(row() === before, 'the installed row was rebuilt');
+});
+
+test('indexed store displays cached status and binds install and update to the selected digest', async () => {
+  const sha256 = 'a'.repeat(64);
+  const publisher = 'billcraft-exporters';
+  const reply = {
+    plugins: [{ file: 'new.json', name: 'New collector', location: '/new.json', kind: 'invoice-collector', version: '1.1.0', sha256 }],
+    warning: 'Refresh unavailable',
+    verified_at: '2026-12-23T12:00:00Z',
+    updates: { installed: { installed: '1', version: '1.1.0', sha256 } },
+  };
+  const app = harness('official', { ...catalogs, [publisher]: reply });
+  app.context.S.pluginSources = [{ id: publisher, name: 'BillCraft Plugins', source_type: 'index' }];
+  app.context.S.ui.pluginTab = publisher;
+  app.context.S.plugins[0].source_category = publisher;
+  const previews = [];
+  app.context.previewPlugin = (plugin, operation, selected) => previews.push({ id: plugin.id, operation, selected });
+  const tree = app.context.pluginsSettings();
+  await app.settle();
+  assert.match(text(tree), /Showing the last verified catalog/);
+  assert.match(text(tree), /New collector/);
+  assert.match(text(tree), /Refresh unavailable/);
+  const update = nodes(tree).find((node) => node.textContent === 'Update to 1.1.0');
+  await click(update);
+  assert.deepEqual(previews, [{ id: 'installed', operation: 'update', selected: reply.updates.installed }]);
+  await click(nodes(tree).find((node) => node.children.includes('Install')));
+  assert.deepEqual(app.calls.at(-1), {
+    method: 'POST', path: '/api/plugins/install',
+    body: { source: publisher, file: 'new.json', version: '1.1.0', sha256 },
+  });
+});
+
+test('failed official refresh leaves cached offers visible and counts plugins as unchecked', async () => {
+  const publisher = 'billcraft-exporters';
+  const warning = 'Refresh unavailable';
+  const updates = { installed: { installed: '1', version: '1.1.0', sha256: 'a'.repeat(64) } };
+  const app = harness('official', { ...catalogs, [publisher]: { plugins: [], updates, warning } },
+    async () => ({ latest_version: '1.1.0', catalog_warning: warning }));
+  app.context.S.pluginSources = [{ id: publisher, name: 'BillCraft Plugins', source_type: 'index' }];
+  app.context.S.ui.pluginTab = publisher;
+  app.context.S.plugins[0].source_category = publisher;
+  app.context.S.plugins.push({ id: 'second', name: 'Second plugin', version: '1', source_category: publisher, source_file: 'second.json' });
+
+  await app.context.checkAllPluginUpdates();
+  const tree = app.context.pluginsSettings();
+  assert.match(text(tree), /0 updates available, 0 up to date, 0 failed, 2 unchecked/);
+  assert.ok(nodes(tree).some((node) => node.textContent === 'Update to 1.1.0'));
+  await click(nodes(tree).find((node) => node.children.includes('Check for update')));
+  assert.equal(app.messages.at(-1), 'Could not refresh the catalog. Cached update to version 1.1.0 is available.');
 });

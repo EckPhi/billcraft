@@ -73,13 +73,18 @@ jobs:
           ls -lh target/release/billcraft
           file target/release/billcraft
 
+      - name: Install the release verifier
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.6'
+
       - name: Package macOS app
         if: runner.os == 'macOS'
         env:
           BILLCRAFT_REQUIRE_COMPOSER_ICON: '1'
         run: |
           lipo target/release/billcraft -verify_arch arm64
-          bash scripts/package-macos.sh target/release/billcraft dist/BillCraft-macOS-arm64.dmg
+          bash scripts/package-macos.sh target/release/billcraft dist/BillCraft-macOS-arm64.dmg "$(command -v cosign)"
 
       - name: Upload macOS app
         if: runner.os == 'macOS'
@@ -90,12 +95,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Stage Linux binaries
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/linux
+          install -m 755 target/release/billcraft dist/linux/billcraft
+          install -m 755 "$(command -v cosign)" dist/linux/billcraft-cosign
+          install -m 644 assets/licenses/cosign.txt dist/linux/Cosign-LICENSE.txt
+
       - name: Upload Linux binary
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
         with:
           name: billcraft-ubuntu-latest
-          path: target/release/billcraft
+          path: dist/linux/
           if-no-files-found: error
           retention-days: 7
 
@@ -250,8 +263,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          chmod +x linux-build/billcraft
-          tar -czf release-assets/BillCraft-Linux-x86_64.tar.gz -C linux-build billcraft
+          chmod +x linux-build/billcraft linux-build/billcraft-cosign
+          tar -czf release-assets/BillCraft-Linux-x86_64.tar.gz -C linux-build billcraft billcraft-cosign Cosign-LICENSE.txt
           assets=(release-assets/BillCraft-macOS-arm64.dmg release-assets/BillCraft-Linux-x86_64.tar.gz)
           for asset in "${assets[@]}"; do
             test -s "$asset"

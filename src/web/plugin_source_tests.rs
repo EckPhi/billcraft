@@ -285,3 +285,282 @@ async fn supplier_package_install_and_update_are_independent_of_integrations() -
     });
     Ok(())
 }
+
+#[tokio::test]
+async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verified_index(
+) -> anyhow::Result<()> {
+    use crate::plugin_store::catalog_index::{Official, TestSource, REPOSITORY, URL};
+    use crate::plugin_store::wasm_archive::{self, test_archive};
+    use sha2::{Digest, Sha256};
+
+    let directory = tempfile::tempdir()?;
+    let fixture = Arc::new(TestSource::default());
+    let index_bundle = format!("{URL}.sigstore.json");
+    let source = crate::export::package::SOURCE;
+    let folder_id = "billcraft-folder";
+    let paperless_id = "billcraft-paperless";
+    let folder = wasm_archive::Package::from_archive(crate::export::package::fixture(folder_id))?;
+    let paperless = crate::export::package::fixture(paperless_id);
+    let mut definition = folder.definition.clone();
+    definition["version"] = json!("1.1.0");
+    let updated = test_archive(&definition, &folder.module);
+    // Keep this HTTP fixture compatible with both stable and 2.8 release-candidate builds.
+    let make_release = |id: &str, version: &str, abi: u32, bytes: &[u8]| {
+        json!({
+            "version": version, "minBillCraftVersion": "2.7.1",
+            "packageSchemaVersion": 1, "contractVersion": 1, "wasmAbiVersion": abi,
+            "downloadUrl": format!("https://github.com/{REPOSITORY}/releases/download/{id}-v{version}/{id}.zip"),
+            "sha256": crate::store::hex(&Sha256::digest(bytes)),
+        })
+    };
+    let folder_release = make_release(folder_id, "1.1.0", 1, &updated);
+    let paperless_release = make_release(paperless_id, "1.0.0", 1, paperless);
+    let index = json!({
+        "schemaVersion": 1, "generation": 1,
+        "plugins": [
+            {"id": folder_id, "name": "Folder", "kind": "exporter",
+             "releases": [make_release(folder_id, "2.0.0", 2, &[]), folder_release]},
+            {"id": paperless_id, "name": "Paperless-ngx", "kind": "exporter",
+             "releases": [paperless_release]},
+        ]
+    });
+    let folder_url = folder_release["downloadUrl"].as_str().unwrap();
+    let folder_bundle = format!("{folder_url}.sigstore.json");
+    let paperless_url = paperless_release["downloadUrl"].as_str().unwrap();
+    let paperless_bundle = format!("{paperless_url}.sigstore.json");
+    {
+        let mut files = fixture.files.lock().unwrap();
+        files.insert(URL.into(), serde_json::to_vec(&index)?);
+        files.insert(index_bundle.clone(), b"verified fixture".to_vec());
+        files.insert(paperless_url.into(), paperless.to_vec());
+        files.insert(paperless_bundle.clone(), b"verified fixture".to_vec());
+    }
+    let open = || -> anyhow::Result<_> {
+        let mut store = crate::store::Store::open(directory.path())?;
+        store.official_plugins = Official::with_fixture(fixture.clone());
+        let store = Arc::new(store);
+        let (app, _) = App::new(store.clone(), true);
+        Ok((store, router_with_credentials(app, None, None)))
+    };
+    let (store, router) = open()?;
+    let destination = serde_json::from_value(json!({
+        "id": "keep-paperless", "org_id": "org-one", "type": "paperless",
+        "name": "Paperless", "enabled": true, "created_at": "2026-01-01T00:00:00Z",
+        "fields": {"url": "https://paperless.example.com", "apiToken": "keep-secret"},
+    }))?;
+    store.try_update(|state| {
+        state.destinations.push(destination);
+        crate::export::package::migrate_legacy_destinations(state);
+        assert!(crate::export::package::resolve(state, &state.destinations[0]).is_err());
+        Ok(())
+    })?;
+    let destinations = store.read(|s| s.destinations.clone());
+    let catalog = format!("/api/plugins/catalog?source={source}&refresh=true");
+    let (status, available) = call(&router, Method::GET, &catalog, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(available["updates"][folder_id]["version"], "1.1.0");
+    let (_, checked) = call(
+        &router,
+        Method::POST,
+        "/api/plugins/billcraft-folder/check",
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(checked["latest_version"], "1.1.0");
+    assert_eq!(*fixture.requests.lock().unwrap(), [URL, &index_bundle]);
+
+    let install = json!({
+        "source": source, "file": "plugins-v2/billcraft-paperless.zip",
+        "version": "1.0.0", "sha256": paperless_release["sha256"],
+    });
+    let (status, installed) = call(&router, Method::POST, "/api/plugins/install", install).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(installed["id"], paperless_id);
+    store.read(|state| {
+        let (_, manifest) = crate::export::package::resolve(state, &state.destinations[0])?;
+        crate::export::package::approved(&manifest, &state.destinations[0])
+    })?;
+
+    assert_eq!(
+        *fixture.requests.lock().unwrap(),
+        [URL, &index_bundle, paperless_url, &paperless_bundle]
+    );
+
+    let preview_base = "/api/plugins/billcraft-folder/preview?operation=update";
+    let stale = format!(
+        "{preview_base}&version=1.0.0&sha256={}",
+        folder_release["sha256"].as_str().unwrap()
+    );
+    assert_eq!(
+        call(&router, Method::GET, &stale, Value::Null).await?.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        fixture.requests.lock().unwrap().len(),
+        4,
+        "a stale selection did not fetch a package"
+    );
+    let preview_path = format!(
+        "{preview_base}&version=1.1.0&sha256={}",
+        folder_release["sha256"].as_str().unwrap()
+    );
+    assert_eq!(
+        call(&router, Method::GET, &preview_path, Value::Null)
+            .await?
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    {
+        let mut files = fixture.files.lock().unwrap();
+        files.insert(folder_url.into(), updated.clone());
+        files.insert(folder_bundle.clone(), b"invalid signature".to_vec());
+    }
+    assert_eq!(
+        call(&router, Method::GET, &preview_path, Value::Null)
+            .await?
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let wrong = test_archive(&folder.definition, &folder.module);
+    {
+        let mut files = fixture.files.lock().unwrap();
+        files.insert(folder_url.into(), wrong.clone());
+        files.insert(folder_bundle.clone(), b"verified fixture".to_vec());
+    }
+    assert_eq!(
+        call(&router, Method::GET, &preview_path, Value::Null)
+            .await?
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    // A verified, digest-matching package with the wrong manifest version must still fail.
+    let mut mismatched = index.clone();
+    mismatched["generation"] = json!(2);
+    mismatched["plugins"][0]["releases"][1]["sha256"] =
+        json!(crate::store::hex(&Sha256::digest(&wrong)));
+    fixture
+        .files
+        .lock()
+        .unwrap()
+        .insert(URL.into(), serde_json::to_vec(&mismatched)?);
+    assert_eq!(
+        call(&router, Method::GET, &catalog, Value::Null).await?.0,
+        StatusCode::OK
+    );
+    let mismatch_path = format!(
+        "{preview_base}&version=1.1.0&sha256={}",
+        mismatched["plugins"][0]["releases"][1]["sha256"]
+            .as_str()
+            .unwrap()
+    );
+    assert_eq!(
+        call(&router, Method::GET, &mismatch_path, Value::Null)
+            .await?
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    store.read(|state| {
+        let current = state.plugins.iter().find(|p| p.id == folder_id).unwrap();
+        assert_eq!(current.definition, folder.definition);
+        assert_eq!(*current.wasm_module, folder.module);
+    });
+
+    let mut recovered = index.clone();
+    recovered["generation"] = json!(3);
+    {
+        let mut files = fixture.files.lock().unwrap();
+        files.insert(URL.into(), serde_json::to_vec(&recovered)?);
+        files.insert(folder_url.into(), updated);
+    }
+    assert_eq!(
+        call(&router, Method::GET, &catalog, Value::Null).await?.0,
+        StatusCode::OK
+    );
+    let (_, failed_preview) = call(&router, Method::GET, &preview_path, Value::Null).await?;
+    store.db.lock().unwrap().execute_batch(
+        "CREATE TRIGGER reject_plugin_update BEFORE UPDATE ON app_state
+         BEGIN SELECT RAISE(FAIL, 'test write failure'); END;",
+    )?;
+    let failed_confirm =
+        json!({"version": failed_preview["version"], "token": failed_preview["token"]});
+    assert_eq!(
+        call(
+            &router,
+            Method::POST,
+            "/api/plugins/billcraft-folder/update",
+            failed_confirm
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    store
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER reject_plugin_update")?;
+    store.read(|state| {
+        let plugin = state.plugins.iter().find(|p| p.id == folder_id).unwrap();
+        assert_eq!(plugin.definition, folder.definition);
+        assert_eq!(*plugin.wasm_module, folder.module);
+    });
+    let (status, preview) = call(&router, Method::GET, &preview_path, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["version"], "1.1.0");
+    let requests = fixture.requests.lock().unwrap().len();
+    fixture.files.lock().unwrap().clear();
+    let confirm = json!({"version": preview["version"], "token": preview["token"]});
+    let (status, applied) = call(
+        &router,
+        Method::POST,
+        "/api/plugins/billcraft-folder/update",
+        confirm,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(applied["id"], folder_id);
+    assert_eq!(applied["version"], "1.1.0");
+    assert_eq!(requests, fixture.requests.lock().unwrap().len());
+
+    drop(router);
+    drop(store);
+    let (store, router) = open()?;
+    let (status, offline) = call(&router, Method::GET, &catalog, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(offline["warning"].is_string());
+    assert_eq!(offline["plugins"], available["plugins"]);
+    assert_eq!(offline["updates"], json!({}));
+    let (status, checked) = call(
+        &router,
+        Method::POST,
+        "/api/plugins/billcraft-folder/check",
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(checked["catalog_warning"], offline["warning"]);
+    assert!(checked["latest_version"].is_null());
+
+    store.read(|state| {
+        assert_eq!(state.destinations, destinations);
+        assert!(state
+            .plugins
+            .iter()
+            .any(|p| p.id == folder_id && p.version == "1.1.0"));
+    });
+    fixture
+        .files
+        .lock()
+        .unwrap()
+        .insert(URL.into(), serde_json::to_vec(&index)?);
+    fixture
+        .files
+        .lock()
+        .unwrap()
+        .insert(index_bundle, b"wrong signer".to_vec());
+    let (status, untrusted) = call(&router, Method::GET, &catalog, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(untrusted["warning"].as_str().unwrap().contains("signature"));
+    assert_eq!(untrusted["verified_at"], offline["verified_at"]);
+    Ok(())
+}

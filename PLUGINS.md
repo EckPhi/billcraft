@@ -650,8 +650,21 @@ before delivery resumes. Missing or incompatible packages and denied grants appe
 failures. Installing or updating a package does not modify destination settings or history.
 
 The [BillCraft Plugins repository](https://github.com/EckPhi/billcraft-plugins) owns the guest
-sources and manifest templates. Its CI builds and publishes the individual ZIP packages on its
-generated `catalog` branch. To refresh the release snapshots, copy the published
-`billcraft-email.zip`, `billcraft-folder.zip`, and `billcraft-webhook.zip` from that branch
-into `src/export/bundled/`. Keep the published IDs and versions intact and run the offline
-bootstrap and legacy-upgrade tests before releasing BillCraft.
+sources and manifest templates. BillCraft refreshes its official store from the signed
+`catalog.json` over HTTPS. Browsing the store and checking for updates transfer no packages.
+BillCraft uses the highest release compatible with its version and the package contract and
+ABI. If refresh fails, the store can browse the most recent verified index and the installed
+plugins remain available.
+
+BillCraft downloads the selected asset and its Sigstore bundle when you install a plugin or
+open an update preview. It checks the publisher and release workflow, the SHA-256 digest,
+and the package identity and compatibility before installation. The confirmation applies the
+verified package shown in the preview. BillCraft's release distributions include Cosign.
+For a source build, install Cosign 3.1.6 or newer on the server's PATH for official catalog
+verification. Manual imports and custom Git, HTTP, and local sources use their existing paths.
+
+To refresh the bundled release snapshots, use the signed official index to select the
+`billcraft-email.zip`, `billcraft-folder.zip`, and `billcraft-webhook.zip` release assets.
+Verify the publisher and asset digests before copying them into `src/export/bundled/`.
+Keep the published IDs and versions intact and run the offline bootstrap and legacy-upgrade
+tests before releasing BillCraft.

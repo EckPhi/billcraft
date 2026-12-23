@@ -26,6 +26,8 @@ ARG BILLCRAFT_RELEASE_TAG
 RUN BILLCRAFT_RELEASE_TAG="$BILLCRAFT_RELEASE_TAG" cargo build --locked --release --no-default-features \
  && strip target/release/billcraft
 
+FROM ghcr.io/sigstore/cosign/cosign:v3.1.6@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769 AS cosign
+
 FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends chromium git ca-certificates fonts-liberation fonts-noto-color-emoji tini \
@@ -35,6 +37,9 @@ RUN apt-get update \
  && mkdir -p /data && chown craft:craft /data \
  && mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
 COPY --from=build /src/target/release/billcraft /usr/local/bin/billcraft
+COPY --from=cosign /ko-app/cosign /usr/local/bin/billcraft-cosign
+COPY assets/licenses/cosign.txt /usr/local/share/licenses/cosign.txt
+RUN /usr/local/bin/billcraft-cosign version
 ENV BC_DATA_DIR=/data \
     BC_HOST=0.0.0.0 \
     BC_PORT=8080 \

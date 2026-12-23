@@ -114,7 +114,8 @@ and do not need desktop libraries. macOS uses the system WebKit framework.
 
 Push a release tag such as `v1.2.3` or `v1.2.3-rc.1`. When CI passes, the macOS ARM64 disk image
 and Linux x86-64 archive are available under [GitHub Releases](https://github.com/EckPhi/billcraft/releases).
-Tags such as `v1.2.3-rc.1` are published as prereleases.
+Tags such as `v1.2.3-rc.1` are published as prereleases. When installing the Linux archive,
+keep `billcraft-cosign` alongside `billcraft` so the app can verify the official plugin catalog.
 The version appears in `billcraft --version` and the web interface. Local builds use the version in
 `Cargo.toml` unless `BILLCRAFT_RELEASE_TAG` is set.
 
