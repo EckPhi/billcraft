@@ -25,7 +25,9 @@ BillCraft denied requests before activation and after deactivation. Document acc
 
 ## Business register pilot
 
-Prioritize legal name, registered business address and UID. Use the four confirmed Firmenbuch references to measure company-name and street-address coverage through the free JustizOnline HVD interface. Its published short-extract schema models the company name, street address and registered seat separately. The schema defines EUID and other identifiers but specifies no VAT UID field. Evaluate invoice UID as separate VAT evidence and use a licensed enrichment source if UID discovery is required. The HVD request and field-coverage logic passed a synthetic test. Live testing requires an approved JustizOnline HVD API key.
+The 23 December 2026 pilot used an approved JustizOnline HVD key and the four Firmenbuch references confirmed in the GISA pilot. All four exact-number short-extract requests returned the requested register number, one legal name, one street address and a registered seat. There were no ambiguous results or request failures. None of the four returned an explicit VAT UID. End-to-end latency was 233–1,064 ms, with a median of 325 ms. Standardized HVD retrieval is free. The local pilot queried the official interface directly and retained aggregate results.
+
+Adopt HVD as the candidate for Austrian registered name and address evidence. The short-extract schema models company name, street address and registered seat separately and has no dedicated VAT UID field. Keep invoice UID validation as a separate check under #13. Evaluate licensed enrichment if UID discovery is required. BillCraft integration requires SOAP support and host-managed injection of the scoped API-key header.
 
 [JustizOnline HVD access and specification](https://justizonline.gv.at/jop/web/iwg) · [Official dataset and schema](https://www.data.gv.at/datasets/e91bd464-be86-453c-b693-2ab818e11df2?locale=de)
 
