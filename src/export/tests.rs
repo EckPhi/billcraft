@@ -24,6 +24,106 @@ fn document(org: &str, id: &str) -> Document {
     .unwrap()
 }
 
+const BUNDLED_IDS: [&str; 3] = ["billcraft-email", "billcraft-folder", "billcraft-webhook"];
+
+#[tokio::test]
+async fn offline_bootstrap_keeps_catalog_updates_and_removed_exporters() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    store.read(|s| {
+        let ids: Vec<_> = s.plugins.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, BUNDLED_IDS);
+        assert!(s
+            .plugins
+            .iter()
+            .all(|p| p.source_category == package::SOURCE));
+    });
+
+    let catalog = tempfile::tempdir()?;
+    let file = "billcraft-folder.zip";
+    let unpacked = wasm_archive::Package::from_archive(package::fixture("billcraft-folder"))?;
+    let mut definition = unpacked.definition;
+    definition["version"] = json!("2.0.0");
+    std::fs::write(
+        catalog.path().join(file),
+        test_archive(&definition, &unpacked.module),
+    )?;
+    let source = plugin_store::add_source(
+        &store,
+        plugin_store::SourceInput {
+            name: "Test update catalog".into(),
+            source_type: "local".into(),
+            location: catalog.path().display().to_string(),
+        },
+    )?;
+    store.update(|s| {
+        let folder = s
+            .plugins
+            .iter_mut()
+            .find(|p| p.id == "billcraft-folder")
+            .unwrap();
+        folder.source_category = source.id.clone();
+        folder.source_file = file.into();
+    });
+    let preview = plugin_store::preview(&store, "billcraft-folder", true).await?;
+    let updated = plugin_store::check(
+        &store,
+        "billcraft-folder",
+        Some(&preview.version),
+        Some(&preview.token),
+    )
+    .await?;
+    assert_eq!(updated.version, "2.0.0");
+    // Model an upgrade from a release that already had this exporter installed.
+    store.update(|s| s.bundled_exporters_provisioned = false);
+    drop(store);
+
+    let store = Store::open(dir.path())?;
+    store.read(|s| {
+        let folder = s
+            .plugins
+            .iter()
+            .find(|p| p.id == "billcraft-folder")
+            .unwrap();
+        assert_eq!(folder.version, "2.0.0");
+        assert_eq!(folder.definition, definition);
+        assert_eq!(folder.wasm_module, updated.wasm_module);
+        assert_eq!(s.plugins.len(), 3);
+    });
+    plugin_store::delete(&store, "billcraft-webhook")?;
+    drop(store);
+    let store = Store::open(dir.path())?;
+    store.read(|s| {
+        assert_eq!(s.plugins.len(), 2);
+        assert!(s.plugins.iter().all(|p| p.id != "billcraft-webhook"));
+    });
+    Ok(())
+}
+
+#[test]
+fn offline_bootstrap_leaves_a_conflicting_id_intact() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    plugin_store::delete(&store, "billcraft-email")?;
+    let mut collector = crate::plugin::example_plugin();
+    collector["id"] = json!("billcraft-email");
+    let conflict = plugin_store::save(&store, None, collector)?;
+    store.update(|s| s.bundled_exporters_provisioned = false);
+    drop(store);
+
+    let store = Store::open(dir.path())?;
+    store.read(|s| {
+        let claims: Vec<_> = s
+            .plugins
+            .iter()
+            .filter(|p| p.definition["id"] == "billcraft-email")
+            .collect();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].definition, conflict.definition);
+    });
+    Ok(())
+}
+
 #[tokio::test]
 async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> Result<()> {
     for legacy_json in [false, true] {
@@ -34,7 +134,7 @@ async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> R
         let configs = [
             (
                 "filesystem",
-                json!({"directoryPath":"/archive","patternMode":"custom","filePattern":"{{vendor}}-{{invoiceId}}"}),
+                json!({"directoryPath":dir.path().join("archive"),"patternMode":"custom","filePattern":"{{vendor}}-{{invoiceId}}"}),
             ),
             (
                 "webhook",
@@ -93,7 +193,8 @@ async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> R
             },
         )?;
         store.read(|s| {
-            assert!(s.plugins.is_empty(), "opening old data installed exporters");
+            let installed: Vec<_> = s.plugins.iter().map(|p| p.id.as_str()).collect();
+            assert_eq!(installed, BUNDLED_IDS);
             assert_eq!(s.documents[0].exports, doc.exports);
             for (migrated, old) in s.destinations.iter().zip(&state.destinations) {
                 let mut expected = old.clone();
@@ -101,16 +202,26 @@ async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> R
                 expected.exporter_grant.clone_from(&migrated.exporter_grant);
                 expected.secret_fields.clone_from(&migrated.secret_fields);
                 assert_eq!(*migrated, expected);
-                assert!(package::resolve(s, migrated).is_err());
+                if BUNDLED_IDS.contains(&package::legacy_id(&old.kind)) {
+                    let (_, manifest) = package::resolve(s, migrated).unwrap();
+                    package::approved(&manifest, migrated).unwrap();
+                } else {
+                    assert!(package::resolve(s, migrated).is_err());
+                }
             }
         });
+        let mut installed = 3;
         for (index, old) in state.destinations.iter().enumerate() {
             let id = package::legacy_id(&old.kind);
+            if BUNDLED_IDS.contains(&id) {
+                continue;
+            }
             let name = format!("{id}.zip");
             std::fs::write(source_folder.path().join(&name), package::fixture(id))?;
             plugin_store::install(&store, &source.id, &name).await?;
+            installed += 1;
             store.read(|s| -> Result<()> {
-                assert_eq!(s.plugins.len(), index + 1);
+                assert_eq!(s.plugins.len(), installed);
                 let migrated = &s.destinations[index];
                 let (_, manifest) = package::resolve(s, migrated)?;
                 package::approved(&manifest, migrated)?;
@@ -122,12 +233,27 @@ async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> R
         }
         let destinations = store.read(|s| s.destinations.clone());
         drop(store);
-        let reopened = Store::open(dir.path())?;
+        let reopened = Arc::new(Store::open(dir.path())?);
         reopened.read(|s| {
             assert_eq!(s.plugins.len(), 6);
             assert_eq!(s.destinations, destinations);
             assert_eq!(s.documents[0].exports, doc.exports);
         });
+        reopened
+            .store_document(document(&org, "next"), b"%PDF-1.7\nnext")
+            .ok()
+            .unwrap();
+        export_job(
+            reopened.clone(),
+            &["next"],
+            Some("destination-filesystem"),
+            false,
+        )
+        .await;
+        assert_eq!(
+            std::fs::read(dir.path().join("archive/Acme Ltd-next.pdf"))?,
+            b"%PDF-1.7\nnext"
+        );
     }
     Ok(())
 }
@@ -239,7 +365,7 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         denied["id"] = json!("denied-exporter");
         denied["hostCapability"] = json!({"kind":"local"});
         denied["fields"] = json!([]);
-        plugin_store::install_test_exporter(s, package(denied), "denied-exporter").unwrap();
+        plugin_store::install_exporter_snapshot(s, package(denied), "denied-exporter").unwrap();
         package::add_test_destination(
             s,
             destination(
@@ -250,7 +376,7 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         );
         let mut incompatible = original.clone();
         incompatible["id"] = json!("incompatible-exporter");
-        plugin_store::install_test_exporter(s, package(incompatible), "incompatible-exporter")
+        plugin_store::install_exporter_snapshot(s, package(incompatible), "incompatible-exporter")
             .unwrap();
         package::add_test_destination(
             s,
@@ -289,7 +415,8 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
     store.update(|s| {
         let mut installed = original.clone();
         installed["id"] = json!("unavailable-exporter");
-        plugin_store::install_test_exporter(s, package(installed), "unavailable-exporter").unwrap();
+        plugin_store::install_exporter_snapshot(s, package(installed), "unavailable-exporter")
+            .unwrap();
     });
     export_job(store.clone(), &["inv"], None, true).await;
     store.read(|s| {

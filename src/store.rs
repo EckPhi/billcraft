@@ -47,7 +47,9 @@ impl Store {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         let (db, mut state) = database::open(dir)?;
-        if crate::export::package::migrate_legacy_destinations(&mut state) {
+        let migrated = crate::export::package::migrate_legacy_destinations(&mut state);
+        let provisioned = crate::export::package::provision_bundled(&mut state)?;
+        if migrated || provisioned {
             database::save_state(&db, &mut state)?;
         }
         Ok(Self {

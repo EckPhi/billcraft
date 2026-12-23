@@ -65,7 +65,7 @@ test('export settings offer a catalog link until an exporter is installed', () =
   context.S.destinations.push({ id: 'legacy', exporter_id: 'billcraft-webhook', name: 'Saved webhook' });
   context.S.plugins.push({ kind: 'exporter', definition: { id: 'billcraft-folder', name: 'Folder' } });
   const partial = nodes(context.exportSettings());
-  assert.ok(partial.some((node) => node.attrs.href === '#/settings/exporter-plugins'));
+  assert.ok(partial.some((node) => node.attrs.href === '#/settings/exporter-plugins/billcraft-webhook'));
   assert.ok(partial.some((node) => node.children.includes('Saved webhook')));
   assert.equal(partial.filter((node) => node.children.includes('Add destination')).length, 1);
 });

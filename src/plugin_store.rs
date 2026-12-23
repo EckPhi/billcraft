@@ -540,6 +540,18 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
     Ok(items)
 }
 
+fn validate_module(package: &SourcePackage) -> Result<()> {
+    if package.definition["kind"] == package::EXPORTER {
+        let manifest = crate::export::package::Manifest::parse(&package.definition)?;
+        crate::export::runtime::module(&manifest, &package.module)?;
+    } else {
+        let manifest = crate::supplier::wasm::Package::from_definition(&package.definition)?
+            .bind_module(package.module.clone());
+        manifest.validate(&package.definition)?;
+    }
+    Ok(())
+}
+
 async fn validate_wasm(package: SourcePackage) -> Result<SourcePackage> {
     if !package::is_wasm(&package.definition) {
         return Ok(package);
@@ -547,14 +559,7 @@ async fn validate_wasm(package: SourcePackage) -> Result<SourcePackage> {
     let permit = crate::supplier::wasm::VALIDATIONS.acquire().await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        if package.definition["kind"] == package::EXPORTER {
-            let manifest = crate::export::package::Manifest::parse(&package.definition)?;
-            crate::export::runtime::module(&manifest, &package.module)?;
-        } else {
-            let manifest = crate::supplier::wasm::Package::from_definition(&package.definition)?
-                .bind_module(package.module.clone());
-            manifest.validate(&package.definition)?;
-        }
+        validate_module(&package)?;
         Ok(package)
     })
     .await?
@@ -741,12 +746,12 @@ fn insert(plugins: &mut Vec<PluginEntry>, mut plugin: PluginEntry) -> PluginEntr
     plugin
 }
 
-#[cfg(test)]
-pub(crate) fn install_test_exporter(
+pub(crate) fn install_exporter_snapshot(
     state: &mut crate::model::State,
     package: SourcePackage,
     id: &str,
 ) -> Result<()> {
+    validate_module(&package)?;
     let source = get_source(&state.settings, crate::export::package::SOURCE)?;
     let file = format!("plugins-v2/{id}.zip");
     let mut plugin = entry(

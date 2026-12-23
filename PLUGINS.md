@@ -570,13 +570,21 @@ and sign-in behavior.
 
 ## Exporter packages
 
-Install Folder, Webhook, Paperless-ngx, sevdesk, Lexware Office, and Email individually
-under **Settings → Exporter Plugins**. The official catalog comes from
-[BillCraft Plugins](https://github.com/EckPhi/billcraft-plugins). Use **Settings → Export**
-to configure destinations for the selected organization. An upgraded installation keeps its
-destination IDs, settings, credentials, and history. Install the matching exporter to
-resume delivery. If the package requests a different scope, review and save that destination
-before sending documents.
+BillCraft includes Email, Folder, and Webhook. It installs those three packages locally on
+first startup after installation or upgrade. Install Paperless-ngx, sevdesk, and Lexware Office
+individually under **Settings → Exporter Plugins**. The official catalog comes from
+[BillCraft Plugins](https://github.com/EckPhi/billcraft-plugins).
+
+Use **Settings → Export** to configure destinations for the selected organization. An upgraded
+installation keeps destination IDs, settings, credentials, approvals, and history. Destinations
+that need an exporter display a link to it in the store. Delivery can resume after installation
+when the package requests the previous scope. Review and save the destination if its scope changes.
+
+A bundled exporter can be updated from the catalog. Startup keeps the version already installed.
+If its package ID is already in use by another source or kind, BillCraft reports the conflict in
+the server log and keeps the existing package. Deleting a bundled exporter from the store
+requires removing its destinations first. Once deleted, it stays removed across restarts and can
+be reinstalled from the catalog.
 
 An exporter package is a ZIP containing `manifest.json` and the raw `plugin.wasm`.
 Its manifest has `kind: "exporter"`, `schemaVersion: 1`, `contractVersion: 1`,
@@ -637,4 +645,7 @@ failures. Installing or updating a package does not modify destination settings 
 
 The [BillCraft Plugins repository](https://github.com/EckPhi/billcraft-plugins) owns the guest
 sources and manifest templates. Its CI builds and publishes the individual ZIP packages on its
-generated `catalog` branch.
+generated `catalog` branch. To refresh the release snapshots, copy the published
+`billcraft-email.zip`, `billcraft-folder.zip`, and `billcraft-webhook.zip` from that branch
+into `src/export/bundled/`. Keep the published IDs and versions intact and run the offline
+bootstrap and legacy-upgrade tests before releasing BillCraft.

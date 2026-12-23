@@ -288,6 +288,9 @@ pub(crate) fn signature(ty: ExternType, params: usize, result: ValType) -> bool 
 
 static ENGINE: LazyLock<Result<Engine>> = LazyLock::new(|| {
     let mut config = Config::new();
+    // Bundled packages can initialize Wasmtime before the host spawns PDF or browser tools.
+    #[cfg(target_os = "macos")]
+    config.macos_use_mach_ports(false);
     config
         .consume_fuel(true)
         .epoch_interruption(true)

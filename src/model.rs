@@ -617,6 +617,8 @@ pub struct State {
     #[serde(default)]
     pub destinations: Vec<Destination>,
     #[serde(default)]
+    pub bundled_exporters_provisioned: bool,
+    #[serde(default)]
     pub tag_groups: Vec<TagGroup>,
     #[serde(default)]
     pub tags: Vec<Tag>,

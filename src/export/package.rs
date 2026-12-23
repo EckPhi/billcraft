@@ -8,6 +8,21 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const KIND: &str = "exporter";
 pub const SOURCE: &str = "billcraft-exporters";
 pub const CATALOG_URL: &str = "https://github.com/EckPhi/billcraft-plugins.git";
+const BUNDLED: &[(&str, &[u8])] = &[
+    (
+        "billcraft-email",
+        include_bytes!("bundled/billcraft-email.zip"),
+    ),
+    (
+        "billcraft-folder",
+        include_bytes!("bundled/billcraft-folder.zip"),
+    ),
+    (
+        "billcraft-webhook",
+        include_bytes!("bundled/billcraft-webhook.zip"),
+    ),
+];
+
 // The scopes of the former built-in destinations, used only to carry forward
 // existing grants. The catalog supplies every runnable exporter.
 static LEGACY: std::sync::LazyLock<BTreeMap<String, LegacyScope>> =
@@ -422,15 +437,39 @@ pub fn migrate_legacy_destinations(state: &mut State) -> bool {
     changed
 }
 
+/// Provision the release snapshot once. A later uninstall remains an uninstall, and
+/// an explicit catalog installation always takes precedence over the release snapshot.
+pub fn provision_bundled(state: &mut State) -> Result<bool> {
+    if state.bundled_exporters_provisioned {
+        return Ok(false);
+    }
+    for (id, archive) in BUNDLED {
+        if let Some(installed) = state.plugins.iter().find(|p| p.definition["id"] == *id) {
+            if installed.definition["kind"] != KIND
+                || installed.source_category != SOURCE
+                || installed.source_file != format!("plugins-v2/{id}.zip")
+            {
+                eprintln!("Bundled exporter {id} conflicts with installed plugin {}; kept the installed package", installed.id);
+            }
+            continue;
+        }
+        let package = crate::plugin_store::wasm_archive::Package::from_archive(archive)?;
+        ensure!(
+            package.definition["id"] == *id,
+            "Bundled exporter ID mismatch"
+        );
+        crate::plugin_store::install_exporter_snapshot(state, package, id)?;
+    }
+    state.bundled_exporters_provisioned = true;
+    Ok(true)
+}
+
 #[cfg(test)]
 pub fn fixture(id: &str) -> &'static [u8] {
+    if let Some((_, archive)) = BUNDLED.iter().find(|(name, _)| *name == id) {
+        return archive;
+    }
     match id {
-        "billcraft-folder" => {
-            include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-folder.zip")
-        }
-        "billcraft-webhook" => {
-            include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-webhook.zip")
-        }
         "billcraft-paperless" => {
             include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-paperless.zip")
         }
@@ -439,9 +478,6 @@ pub fn fixture(id: &str) -> &'static [u8] {
         }
         "billcraft-lexware" => {
             include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-lexware.zip")
-        }
-        "billcraft-email" => {
-            include_bytes!("../../tests/fixtures/plugins/exporters/billcraft-email.zip")
         }
         _ => panic!("No test archive for {id}"),
     }
@@ -456,7 +492,7 @@ pub fn install_test_fixture(state: &mut State, id: &str) {
     {
         let package =
             crate::plugin_store::wasm_archive::Package::from_archive(fixture(id)).unwrap();
-        crate::plugin_store::install_test_exporter(state, package, id).unwrap();
+        crate::plugin_store::install_exporter_snapshot(state, package, id).unwrap();
     }
 }
 

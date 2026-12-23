@@ -2288,7 +2288,7 @@ function settingsShell(page, arg) {
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i)))),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), "exporter-plugins": () => pluginsSettings("exporter"), tags: tagsSettings, export: exportSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), "exporter-plugins": () => pluginsSettings("exporter", arg), tags: tagsSettings, export: exportSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
   return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, page === "plugins" ? "Invoice Collectors" : page === "provider-plugins" ? "Provider Plugins" : page === "exporter-plugins" ? "Exporter Plugins" : "Settings")), (pages[page] || generalSettings)()));
 }
 
@@ -2717,12 +2717,12 @@ async function refreshPlugins(message) {
   toast(message);
 }
 
-function pluginsSettings(providers = false) {
+function pluginsSettings(providers = false, focus = "") {
   const exporter = providers === "exporter";
-  const tab = S.ui.pluginTab;
+  const tab = focus ? "all" : S.ui.pluginTab;
   const kindPlugins = S.plugins.filter((p) => inPluginView(p, providers, isInvoiceCollector));
   const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
-  const search = inp(S.ui.pluginSearch || "", { placeholder: "Search name or location" });
+  const search = inp(focus || S.ui.pluginSearch || "", { placeholder: "Search name or location" });
   const installed = h("div"), available = h("div");
   const button = (label, action, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: async (event) => {
     const target = event.currentTarget;
@@ -2789,13 +2789,24 @@ function pluginsSettings(providers = false) {
         }, "primary")))) : h("p", { class: "muted" }, "No matching plugins available"));
     }
   };
-  search.addEventListener("input", () => { S.ui.pluginSearch = search.value; drawInstalled(); drawAvailable(); });
+  search.addEventListener("input", () => {
+    S.ui.pluginSearch = search.value;
+    if (focus) history.replaceState(null, "", "#/settings/exporter-plugins");
+    drawInstalled();
+    drawAvailable();
+  });
   const stores = [["all", "All"], ...S.pluginSources.map((s) => [s.id, s.name])];
   const wrap = h("div", { class: "content", style: "max-width:1100px" },
     providers ? null : h("div", { class: "rows", style: "margin-bottom:16px" },
       rowItem("Email integration", "Collect invoices from an IMAP inbox.", button("Set up", newEmailIntegration))),
     h("div", { class: "row plugin-actions", style: "margin-bottom:12px" },
-      field("Store", sel(tab, stores, { onchange: (e) => { S.ui.pluginTab = e.target.value; render(); } })),
+      field("Store", sel(tab, stores, { onchange: (e) => {
+        S.ui.pluginTab = e.target.value;
+        if (focus) {
+          S.ui.pluginSearch = search.value;
+          location.hash = "#/settings/exporter-plugins";
+        } else render();
+      } })),
       field("Search", search),
       h("span", { class: "spacer" }),
       h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !kindPlugins.some(pluginCheckable), onclick: () => checkAllPluginUpdates(providers).catch(fail) },
@@ -3358,7 +3369,7 @@ function exportSettings() {
     box.append(h("div", { class: "rows" },
       h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition?.description)),
         definition ? h("button", { class: "btn", onclick: () => editDestination({ type: id, exporter_id: id, name: title, fields: {} }, true) }, icon("plus"), "Add destination")
-          : h("a", { class: "btn", href: "#/settings/exporter-plugins" }, "Browse exporter plugins")),
+          : h("a", { class: "btn", href: "#/settings/exporter-plugins/" + encodeURIComponent(id) }, "Find exporter")),
       mine.map((d) => {
         const sent = S.docs.filter((x) => x.exports?.[d.id]?.status === "completed").length;
         const failedIds = S.docs.filter((x) => x.exports?.[d.id]?.status === "failed").map((x) => x.id);
