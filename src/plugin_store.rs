@@ -1177,6 +1177,21 @@ pub async fn check(
     apply_version: Option<&str>,
     token: Option<&str>,
 ) -> Result<PluginEntry> {
+    check_with_catalog_status(store, id, apply_version, token)
+        .await
+        .map(|(plugin, _)| plugin)
+}
+
+pub async fn check_for_updates(store: &Store, id: &str) -> Result<(PluginEntry, Option<String>)> {
+    check_with_catalog_status(store, id, None, None).await
+}
+
+async fn check_with_catalog_status(
+    store: &Store,
+    id: &str,
+    apply_version: Option<&str>,
+    token: Option<&str>,
+) -> Result<(PluginEntry, Option<String>)> {
     let (installed, source) = update_context(store, id)?;
     if installed.source_category == crate::export::package::SOURCE {
         return check_official(store, &installed, apply_version, token).await;
@@ -1227,7 +1242,7 @@ pub async fn check(
         } else {
             current.latest_version = available;
         }
-        Ok(current.clone())
+        Ok((current.clone(), None))
     })
 }
 
@@ -1284,7 +1299,7 @@ async fn check_official(
     installed: &PluginEntry,
     apply_version: Option<&str>,
     token: Option<&str>,
-) -> Result<PluginEntry> {
+) -> Result<(PluginEntry, Option<String>)> {
     let snapshot = store.official_plugins.snapshot(&store.dir, false).await?;
     let available = official_plugin(&snapshot.index, installed)?
         .and_then(|plugin| plugin.update(&installed.version));
@@ -1339,7 +1354,7 @@ async fn check_official(
         } else {
             current.latest_version = latest;
         }
-        Ok(current.clone())
+        Ok((current.clone(), snapshot.warning))
     })
 }
 

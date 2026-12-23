@@ -304,9 +304,10 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     let mut definition = folder.definition.clone();
     definition["version"] = json!("1.1.0");
     let updated = test_archive(&definition, &folder.module);
+    // Keep this HTTP fixture compatible with both stable and 2.8 release-candidate builds.
     let make_release = |id: &str, version: &str, abi: u32, bytes: &[u8]| {
         json!({
-            "version": version, "minBillCraftVersion": "2.8.0",
+            "version": version, "minBillCraftVersion": "2.7.1",
             "packageSchemaVersion": 1, "contractVersion": 1, "wasmAbiVersion": abi,
             "downloadUrl": format!("https://github.com/{REPOSITORY}/releases/download/{id}-v{version}/{id}.zip"),
             "sha256": crate::store::hex(&Sha256::digest(bytes)),
@@ -529,6 +530,17 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     assert!(offline["warning"].is_string());
     assert_eq!(offline["plugins"], available["plugins"]);
     assert_eq!(offline["updates"], json!({}));
+    let (status, checked) = call(
+        &router,
+        Method::POST,
+        "/api/plugins/billcraft-folder/check",
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(checked["catalog_warning"], offline["warning"]);
+    assert!(checked["latest_version"].is_null());
+
     store.read(|state| {
         assert_eq!(state.destinations, destinations);
         assert!(state

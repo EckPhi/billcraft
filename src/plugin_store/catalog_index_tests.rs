@@ -36,6 +36,18 @@ fn selects_highest_compatible_release() -> anyhow::Result<()> {
 }
 
 #[test]
+fn release_candidate_does_not_meet_a_stable_minimum() -> anyhow::Result<()> {
+    let index = Index::parse(&serde_json::to_vec(&catalog())?)?;
+    assert!(index.plugins[0]
+        .compatible(&semver::Version::parse("2.8.0-rc.1")?)
+        .is_none());
+    assert!(index.plugins[0]
+        .compatible(&semver::Version::parse("2.9.0-rc.1")?)
+        .is_some());
+    Ok(())
+}
+
+#[test]
 fn rejects_duplicate_versions_and_unexpected_asset_url() -> anyhow::Result<()> {
     let mut invalid = catalog();
     invalid["plugins"][0]["releases"][1] = invalid["plugins"][0]["releases"][0].clone();

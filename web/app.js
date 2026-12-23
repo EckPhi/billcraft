@@ -2688,7 +2688,7 @@ async function checkAllPluginUpdates(providers = false) {
   if (pluginUpdateCheck?.running) return;
   const plugins = S.plugins.filter((p) => inPluginView(p, providers, isInvoiceCollector) && pluginCheckable(p));
   if (!plugins.length) return;
-  const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, errors: [] };
+  const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, errors: [] };
   render();
   try {
     const indexedSource = S.pluginSources.find((source) => source.source_type === "index");
@@ -2696,11 +2696,13 @@ async function checkAllPluginUpdates(providers = false) {
       ? await api("GET", `/api/plugins/catalog?source=${encodeURIComponent(indexedSource.id)}&refresh=true`)
         .then((catalog) => { pluginCatalogs.set(indexedSource.id, catalog); return catalog; }, (error) => ({ error }))
       : null;
+    status.catalogWarning = indexedResult?.warning;
     for (const plugin of plugins) {
       try {
         if (indexedResult && plugin.source_category === indexedSource.id) {
           if (indexedResult.error) throw indexedResult.error;
-          if (indexedResult.updates[plugin.id]) status.updates++;
+          if (indexedResult.warning) status.unchecked++;
+          else if (indexedResult.updates[plugin.id]) status.updates++;
           else status.current++;
           continue;
         }
@@ -2775,7 +2777,11 @@ function pluginsSettings(providers = false, focus = "") {
           checkable ? button("Check for update", async () => {
             const result = await api("POST", path + "/check");
             if (indexed) pluginCatalogs.delete(p.source_category);
-            await refreshPlugins(result.latest_version ? `Version ${displayVersion(result.latest_version)} available` : "Plugin is up to date");
+            const version = result.latest_version && displayVersion(result.latest_version);
+            const message = result.catalog_warning
+              ? (version ? `Could not refresh the catalog. Cached update to version ${version} is available.` : "Could not check for updates. Showing the last verified catalog.")
+              : (version ? `Version ${version} available` : "Plugin is up to date");
+            await refreshPlugins(message);
           }) : null,
           update,
           p.is_modified ? button("Reset", () => previewPlugin(p, "reset")) : null,
@@ -2863,7 +2869,10 @@ function pluginsSettings(providers = false, focus = "") {
     pluginUpdateCheck ? h("div", { role: "status", "aria-live": "polite", style: "margin-bottom:12px" },
       h("p", { class: "muted" }, pluginUpdateCheck.running
         ? `Checking plugins: ${pluginUpdateCheck.completed} of ${pluginUpdateCheck.total}`
-        : `Checked ${pluginUpdateCheck.total} plugins: ${pluginUpdateCheck.updates} updates available, ${pluginUpdateCheck.current} up to date, ${pluginUpdateCheck.errors.length} failed.`),
+        : `Updates for ${pluginUpdateCheck.total} plugins: ${pluginUpdateCheck.updates} updates available, ${pluginUpdateCheck.current} up to date, ${pluginUpdateCheck.errors.length} failed${pluginUpdateCheck.unchecked ? `, ${pluginUpdateCheck.unchecked} unchecked` : ""}.`),
+      pluginUpdateCheck.catalogWarning && pluginUpdateCheck.unchecked
+        ? h("p", { class: "notice" }, "The official catalog could not be refreshed. Updates from the last verified catalog are still shown.")
+        : null,
       pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
         h("p", {}, "Some plugins could not be checked. Try checking them again."),
         h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
