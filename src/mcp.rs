@@ -305,7 +305,7 @@ async fn call(app: &Arc<App>, name: &str, args: &Value) -> Result<Value> {
         "plugin_list" => text(app.store.read(|s| json!(s.plugins.iter().map(|p| json!({"id":p.id,"name":p.name,"description":p.description,"source":p.file_path,"is_modified":p.is_modified,"kind":crate::plugin_store::package::catalog_kind(&p.definition, false)})).collect::<Vec<_>>()))),
         "plugin_get" => {
             let id = string(args, "plugin_id")?;
-            text(app.store.read(|s| s.plugins.iter().find(|p| p.id == id).map(|p| { let mut p = p.clone(); p.wasm_module.clear(); json!(p) })).context("Plugin not found")?)
+            text(app.store.read(|s| s.plugins.iter().find(|p| p.id == id).map(|p| { let mut p = p.clone(); p.wasm_module = Default::default(); json!(p) })).context("Plugin not found")?)
         }
         "plugin_validate" => {
             let definition = args.get("definition").context("Expected definition")?;

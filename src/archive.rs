@@ -187,7 +187,6 @@ fn selected_state(mut state: State, contents: Contents) -> State {
             }
         }
         for destination in &mut state.destinations {
-            destination.exporter_grant = None;
             destination.fields.retain(|field, _| {
                 !destination.secret_fields.contains(field)
                     && matches!(
@@ -209,6 +208,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
                 "billcraft-folder" | "billcraft-email"
             ) {
                 destination.enabled = false;
+                destination.exporter_grant = None;
             }
         }
     }
@@ -556,6 +556,55 @@ mod tests {
                 }
             });
         }
+        Ok(())
+    }
+
+    #[test]
+    fn enabled_destinations_keep_exporting_after_a_restore_without_credentials() -> Result<()> {
+        use crate::export::package;
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("source"))?;
+        let org = store.org("").id;
+        store.update(|s| {
+            for (kind, fields) in [
+                ("billcraft-folder", json!({"directoryPath": dir.path()})),
+                (
+                    "billcraft-email",
+                    json!({"recipientEmail": "books@example.test"}),
+                ),
+                ("filesystem", json!({"directoryPath": dir.path()})),
+                ("billcraft-webhook", json!({"url": "https://example.test"})),
+            ] {
+                package::add_test_destination(
+                    s,
+                    json!({
+                        "id": kind, "org_id": org, "type": kind, "enabled": true,
+                        "fields": fields, "created_at": "2026-12-01T00:00:00Z"
+                    }),
+                );
+            }
+        });
+        let file = dir.path().join("backup.zip");
+        let contents = Contents {
+            documents: true,
+            settings: true,
+            credentials: false,
+        };
+        backup(&store, &file, contents)?;
+        let target = dir.path().join("restored");
+        restore(&file, &target)?;
+        Store::open(&target)?.read(|s| {
+            let ready: Vec<_> = s
+                .destinations
+                .iter()
+                .map(|dest| {
+                    let (_, manifest) = package::resolve(s, dest).unwrap();
+                    (dest.enabled, package::approved(&manifest, dest).is_ok())
+                })
+                .collect();
+            let on = (true, true);
+            assert_eq!(ready, [on, on, on, (false, false)]);
+        });
         Ok(())
     }
 

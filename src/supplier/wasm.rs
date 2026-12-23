@@ -80,7 +80,7 @@ pub struct Package {
     pub capabilities: Capabilities,
     pub access: Capability,
     pub digest: String,
-    bytes: Vec<u8>,
+    bytes: std::sync::Arc<Vec<u8>>,
 }
 
 impl Package {
@@ -188,12 +188,12 @@ impl Package {
             capabilities: caps,
             access,
             digest,
-            bytes: Vec::new(),
+            bytes: Default::default(),
         })
     }
 
-    pub fn bind_module(mut self, bytes: Vec<u8>) -> Self {
-        self.bytes = bytes;
+    pub fn bind_module(mut self, bytes: impl Into<std::sync::Arc<Vec<u8>>>) -> Self {
+        self.bytes = bytes.into();
         self
     }
 
@@ -207,7 +207,8 @@ impl Package {
         if let Some(module) = self.cached_module() {
             return Ok(module);
         }
-        let module = Module::new(engine()?, &self.bytes).context("Invalid supplier Wasm module")?;
+        let module = Module::new(engine()?, self.bytes.as_slice())
+            .context("Invalid supplier Wasm module")?;
         let mut cache = MODULES.lock().unwrap();
         if !cache.iter().any(|(digest, _)| digest == &self.digest) {
             if cache.len() == 16 {

@@ -3446,7 +3446,7 @@ function editDestination(d, isNew) {
     if (type === "bool") { const c = checkbox(label, !!v, hint, true); inputs[k] = () => c.input.checked; return c; }
     if (type === "headers") {
       const ta = h("textarea", { style: "min-height:60px", class: "mono", "aria-label": label });
-      const clear = v ? checkbox("Clear saved headers", false) : null;
+      const clear = Object.keys(v || {}).length ? checkbox("Clear saved headers", false) : null;
       inputs[k] = () => {
         if (clear?.input.checked) return {};
         if (!ta.value.trim()) return undefined;

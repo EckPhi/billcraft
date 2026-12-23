@@ -371,6 +371,28 @@ pub struct PluginSource {
     pub location: String,
 }
 
+fn module_is_empty(module: &std::sync::Arc<Vec<u8>>) -> bool {
+    module.is_empty()
+}
+
+mod module_base64 {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+    use std::sync::Arc;
+
+    pub fn serialize<S: Serializer>(module: &Arc<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(module.as_slice()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<u8>>, D::Error> {
+        let text = String::deserialize(d)?;
+        STANDARD
+            .decode(text)
+            .map(Arc::new)
+            .map_err(D::Error::custom)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginEntry {
     pub id: String,
@@ -381,9 +403,14 @@ pub struct PluginEntry {
     pub homepage: String,
     /// The plugin definition (JSON plugin format).
     pub definition: Value,
-    /// Verified module bytes, persisted separately from the package manifest.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub wasm_module: Vec<u8>,
+    /// Verified module bytes, shared between copies of the state. The database keeps them in
+    /// `wasm_modules`; only backups serialize them here.
+    #[serde(
+        default,
+        skip_serializing_if = "module_is_empty",
+        with = "module_base64"
+    )]
+    pub wasm_module: std::sync::Arc<Vec<u8>>,
     /// Declared version or fingerprint of the last installed source definition.
     #[serde(default)]
     pub version: String,

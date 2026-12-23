@@ -41,6 +41,7 @@ zxing-cpp = { version = "0.5.6", default-features = false, features = ["bundled"
 encoding_rs = "0.8"
 html5ever = "0.40"
 percent-encoding = "2"
+semver = "1"
 anyhow = "1"
 tempfile = "3"
 rusqlite = { version = "0.42", features = ["bundled"] }

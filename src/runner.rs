@@ -589,7 +589,7 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                 })
                 .cloned()
                 .collect();
-            let (held, todo): (Vec<Document>, Vec<Document>) =
+            let (held, mut todo): (Vec<Document>, Vec<Document>) =
                 todo.into_iter().partition(|d| blocked.contains_key(&d.id));
             // Automatic exports that wait for a tag stay visible and are sent once tagged
             // (see `crate::web::requeue_unblocked`); manual exports report them to the person.
@@ -611,16 +611,24 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                     );
                 }
             }
-            if todo.is_empty() {
-                continue;
-            }
-            let plugin = crate::export::plan(&app.store, &dest).map(|(_, manifest)| manifest);
-            let batch = todo.len() > 1
-                && plugin
-                    .as_ref()
-                    .is_ok_and(|manifest| manifest.batches(&dest));
-            let chunk_size = if batch { todo.len() } else { 1 };
-            for docs in todo.chunks(chunk_size) {
+            while !todo.is_empty() {
+                // The destination or its exporter can change while a long job runs. Use the
+                // current settings for each delivery, and stop once the destination is gone.
+                let current = app
+                    .store
+                    .read(|s| s.destinations.iter().find(|d| d.id == dest.id).cloned());
+                let Some(dest) = current else { break };
+                todo.retain(|d| crate::export::applies(d, &dest, manual));
+                let plugin = crate::export::plan(&app.store, &dest).map(|(_, manifest)| manifest);
+                let batch = todo.len() > 1
+                    && plugin
+                        .as_ref()
+                        .is_ok_and(|manifest| manifest.batches(&dest));
+                let rest = todo.split_off(if batch { todo.len() } else { todo.len().min(1) });
+                let docs = std::mem::replace(&mut todo, rest);
+                if docs.is_empty() {
+                    break;
+                }
                 let ids: Vec<_> = docs.iter().map(|d| d.id.clone()).collect();
                 mark(&app, &contexts, &ids, &dest.id, "in-progress", None, None);
                 let result = match &plugin {
@@ -635,7 +643,7 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                             &dest,
                             manifest.clone(),
                             operation,
-                            docs,
+                            &docs,
                             &contexts,
                         )
                         .await

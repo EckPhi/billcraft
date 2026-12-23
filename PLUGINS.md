@@ -390,7 +390,8 @@ compatibility reason for unsupported kinds and schema versions.
 Publish runnable supplier packages as ZIP archives with manifest schema version 2. They add
 `contractVersion: 1`, `wasmAbiVersion: 1`, a `capabilities` object, and a `hostCapability`
 object. Publish a ZIP with `manifest.json` and the raw `plugin.wasm`. The manifest's `wasm`
-object contains the module's `sha256`. Publish a new `version` whenever the package changes.
+object contains the module's `sha256`. Publish a new `version` such as `1.2.3` whenever the
+package changes. BillCraft offers a Wasm package as an update only when its version is newer.
 BillCraft displays the digest and capability changes in the update preview and asks each
 organization to approve the installed revision.
 
@@ -622,10 +623,14 @@ takes a JSON request and copies the JSON reply into the caller's output buffer. 
 is its length. Calls are bounded, and the same operation or HTTP endpoint can be used once per
 invocation. The sandbox exposes no WASI imports.
 
+An invocation may use 32 MiB of linear memory, 2 MiB of input, and 25 million fuel plus 1,000
+per input byte. A delivery has 90 seconds, and an email gets more time for large attachments.
+Once a server answers with a 2xx status, a reply that breaks off still counts as delivered.
+
 | Capability | Host requests |
 | --- | --- |
 | `local` | None. |
-| `folder` | `folder_probe` or `folder_write`. The `directory` setting and BillCraft's resolved pattern determine the path. |
+| `folder` | `folder_probe` or `folder_write`. The `directory` setting and BillCraft's resolved pattern determine the path. Existing symbolic links below that folder are followed. |
 | `mail` | `mail_probe` or `mail_send`, with `subject` and `body` for the send. BillCraft renders subject variables and uses the configured `recipient` and server SMTP profile. It attaches one PDF or a ZIP of the batch. |
 | `http` | `http`, with an `endpoint` name and a `json` or `multipart` body as declared by that endpoint. The reply contains `status` and `text` or an `error`. |
 
@@ -635,7 +640,8 @@ HTTP endpoints name an exact `url` or a destination `urlField`. They can append 
 (injects `pdfBase64`), `json_pdf_batch` (injects it into each object in the ordered
 `documents` array), or `multipart` (takes a `field`, `filename` and optional text
 `fields` and attaches the original PDF). The host supplies declared headers, including
-`headersField` and `credentialField`. Redirects are disabled. Configured HTTP and HTTPS
+`headersField` and `credentialField`. Users may set `Host` in their own headers. BillCraft
+rejects `Content-Length`, `Transfer-Encoding`, and `Upgrade`. Redirects are disabled. Configured HTTP and HTTPS
 targets may be on private networks, including a locally hosted Paperless instance.
 
 The destination grant covers the approved target and declared operations. A package update

@@ -6,7 +6,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
+/// Plugin modules by SHA-256, so saving the state does not rewrite them.
+const WASM_MODULES: &str = "CREATE TABLE IF NOT EXISTS wasm_modules (
+    sha256 TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL
+ );";
 
 pub fn open(dir: &Path) -> Result<(Connection, State)> {
     let path = dir.join("billcraft.sqlite3");
@@ -68,6 +72,7 @@ pub fn open(dir: &Path) -> Result<(Connection, State)> {
              CREATE INDEX docs_duplicate ON documents(org_id, invoice_id, integration_id);
              PRAGMA user_version = 1;",
         )?;
+        tx.execute_batch(WASM_MODULES)?;
         save_state(&tx, &mut state)?;
         for doc in &mut state.documents {
             crate::store::validate_pdf_name(&doc.pdf_file)?;
@@ -96,6 +101,19 @@ pub fn open(dir: &Path) -> Result<(Connection, State)> {
     migrate(&mut db)?;
     let data: String = db.query_row("SELECT data FROM app_state WHERE id = 1", [], |r| r.get(0))?;
     let mut state: State = serde_json::from_str(&data)?;
+    for plugin in &mut state.plugins {
+        let Some(hash) = module_hash(plugin) else {
+            continue;
+        };
+        let module: Option<Vec<u8>> = db
+            .query_row(
+                "SELECT data FROM wasm_modules WHERE sha256 = ?1",
+                [&hash],
+                |row| row.get(0),
+            )
+            .optional()?;
+        plugin.wasm_module = module.unwrap_or_default().into();
+    }
     {
         let mut stmt = db.prepare("SELECT data FROM documents ORDER BY rowid")?;
         for row in stmt.query_map([], |row| row.get::<_, String>(0))? {
@@ -105,14 +123,51 @@ pub fn open(dir: &Path) -> Result<(Connection, State)> {
     Ok((db, state))
 }
 
+fn module_hash(plugin: &crate::model::PluginEntry) -> Option<String> {
+    plugin.definition["wasm"]["sha256"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 pub fn save_state(db: &Connection, state: &mut State) -> Result<()> {
+    let mut hashes = Vec::new();
+    // Add modules before the state that refers to them, and drop unused ones after it.
+    for plugin in state.plugins.iter().filter(|p| !p.wasm_module.is_empty()) {
+        let hash = module_hash(plugin).context("The plugin module has no digest")?;
+        let known: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM wasm_modules WHERE sha256 = ?1)",
+            [&hash],
+            |row| row.get(0),
+        )?;
+        if !known {
+            db.execute(
+                "INSERT INTO wasm_modules VALUES (?1, ?2)",
+                params![hash, plugin.wasm_module.as_slice()],
+            )?;
+        }
+        hashes.push(hash);
+    }
     let documents = std::mem::take(&mut state.documents);
+    let modules: Vec<_> = state
+        .plugins
+        .iter_mut()
+        .map(|plugin| std::mem::take(&mut plugin.wasm_module))
+        .collect();
     let encoded = serde_json::to_string(state);
+    for (plugin, module) in state.plugins.iter_mut().zip(modules) {
+        plugin.wasm_module = module;
+    }
     state.documents = documents;
     db.execute(
         "INSERT INTO app_state VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
         [encoded?],
     )?;
+    if let Err(error) = db.execute(
+        "DELETE FROM wasm_modules WHERE sha256 NOT IN (SELECT value FROM json_each(?1))",
+        [serde_json::to_string(&hashes)?],
+    ) {
+        eprintln!("Could not remove unused plugin modules: {error}");
+    }
     Ok(())
 }
 
@@ -421,6 +476,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
          );
          PRAGMA user_version = {SCHEMA_VERSION};"
     ))?;
+    tx.execute_batch(WASM_MODULES)?;
     tx.execute_batch(crate::supplier::storage::SCHEMA)?;
     crate::supplier::storage::migrate(&tx)?;
     let has_operation: bool = tx.query_row(

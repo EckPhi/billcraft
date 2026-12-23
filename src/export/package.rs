@@ -311,7 +311,10 @@ impl Manifest {
                         .as_object()
                         .context("Enter headers as name-value pairs")?;
                     for (key, value) in headers {
-                        super::host::header(key, &crate::template::value_to_text(value))?;
+                        super::host::configured_header(
+                            key,
+                            &crate::template::value_to_text(value),
+                        )?;
                     }
                 }
                 kind => {

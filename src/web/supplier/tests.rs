@@ -212,7 +212,7 @@ async fn supplier_cancelled_cold_lookup_does_not_reserve_spend() -> anyhow::Resu
             .find(|entry| entry.id == f.company)
             .unwrap();
         entry.definition = definition;
-        entry.wasm_module = module;
+        entry.wasm_module = module.into();
     });
     assert_eq!(f.activate(&f.company, Some(2)).await, StatusCode::OK);
     let lookup = request(

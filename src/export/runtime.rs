@@ -4,13 +4,20 @@ use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wasmtime::{
     Caller, ExternType, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, ValType,
 };
 
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
+/// Fuel for a call, plus a share per input byte so a batch can grow with its documents.
+const BASE_FUEL: u64 = 25_000_000;
+const FUEL_PER_BYTE: u64 = 1_000;
+/// Time for the guest to report a delivery that finished just before the deadline.
+const REPORT_GRACE: Duration = Duration::from_secs(5);
+/// Slowest upload an email delivery allows for, in bytes per second.
+const MIN_MAIL_RATE: u64 = 32 * 1024;
 static MODULES: Mutex<VecDeque<(String, Module)>> = Mutex::new(VecDeque::new());
 static RUNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
@@ -146,7 +153,7 @@ fn guest_call(
 
 fn invoke(
     manifest: Manifest,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     host: Invocation,
     operation: Operation,
     input: Value,
@@ -170,9 +177,9 @@ fn invoke(
         },
     );
     store.limiter(|s| &mut s.limits);
-    store.set_fuel(25_000_000)?;
+    store.set_fuel(BASE_FUEL + FUEL_PER_BYTE * input.len() as u64)?;
     store.set_epoch_deadline(
-        (deadline
+        ((deadline + REPORT_GRACE)
             .saturating_duration_since(Instant::now())
             .as_millis() as u64)
             .div_ceil(crate::supplier::wasm::TICK_MS)
@@ -195,7 +202,11 @@ fn invoke(
                 |denied| anyhow::anyhow!("{denied}"),
             )
         })?;
-    ensure!(Instant::now() <= deadline, "Exporter deadline elapsed");
+    // The host refuses calls after the deadline. A delivery it already made still counts.
+    ensure!(
+        Instant::now() <= deadline || store.data().host.as_ref().unwrap().delivered(),
+        "Exporter deadline elapsed"
+    );
     let offset = (output >> 32) as usize;
     let size = (output as u32) as usize;
     ensure!(size <= 128 * 1024, "Exporter result exceeds limit");
@@ -256,17 +267,24 @@ pub async fn acquire() -> Result<tokio::sync::SemaphorePermit<'static>> {
     Ok(RUNS.acquire().await?)
 }
 
+/// How long a delivery may take, given the size of its email attachments.
+fn delivery_time(mail_bytes: u64) -> Duration {
+    // Base64 with line breaks adds 37%.
+    let encoded = mail_bytes.saturating_mul(137) / 100;
+    Duration::from_secs(90 + encoded / MIN_MAIL_RATE)
+}
+
 pub async fn run(
     permit: tokio::sync::SemaphorePermit<'static>,
     manifest: Manifest,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     mut host: Invocation,
     operation: Operation,
     input: Value,
 ) -> Result<Report> {
     host.deadline = Instant::now()
         + if matches!(operation, Operation::One | Operation::Batch) {
-            Duration::from_secs(90)
+            delivery_time(host.mail_bytes())
         } else {
             Duration::from_secs(10)
         };
@@ -275,4 +293,16 @@ pub async fn run(
         invoke(manifest, bytes, host, operation, input)
     })
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mail_deadline_grows_with_the_attachments() {
+        assert_eq!(delivery_time(0), Duration::from_secs(90));
+        let large = delivery_time(100 * 1024 * 1024);
+        assert!(large > Duration::from_secs(60 * 60), "{large:?}");
+    }
 }

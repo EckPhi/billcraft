@@ -23,6 +23,24 @@ pub fn version(def: &Value) -> String {
         .unwrap_or_else(|| format!("sha256:{:x}", Sha256::digest(def.to_string())))
 }
 
+/// Does this definition replace the installed version? Wasm packages only move forward, so a
+/// catalog that lags behind cannot offer an older one. Collectors may use any version text.
+pub fn is_update(def: &Value, installed: &str) -> bool {
+    let latest = version(def);
+    if !is_wasm(def) {
+        return latest != installed;
+    }
+    match (
+        semver::Version::parse(&latest),
+        semver::Version::parse(installed),
+    ) {
+        (Ok(latest), Ok(installed)) => latest.cmp_precedence(&installed).is_gt(),
+        // A legacy supplier definition may carry free text before its first Wasm package.
+        (Ok(_), Err(_)) => true,
+        (Err(_), _) => false,
+    }
+}
+
 fn declared_version(def: &Value) -> Option<&str> {
     def["version"].as_str().filter(|v| !v.trim().is_empty())
 }
@@ -77,6 +95,9 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
     }
     if (explicit || kind != COLLECTOR) && declared_version(def).is_none() {
         bail!("Plugin version must be a non-empty string");
+    }
+    if is_wasm(def) && semver::Version::parse(&version(def)).is_err() {
+        bail!("Wasm package versions must look like 1.2.3");
     }
     let (id, name) = if kind == COLLECTOR {
         crate::plugin::validate(def)?

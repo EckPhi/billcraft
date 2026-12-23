@@ -89,9 +89,9 @@ impl Invocation {
         ) {
             if let Some(value) = destination.fields.get(&key) {
                 if let Some(headers) = value.as_object() {
-                    for value in headers.values() {
+                    for (name, value) in headers {
                         let value = crate::template::value_to_text(value);
-                        if !value.trim().is_empty() {
+                        if worth_redacting(name, value.trim()) {
                             if let Some((scheme, credential)) = value.split_once(' ') {
                                 if matches!(
                                     scheme.to_ascii_lowercase().as_str(),
@@ -129,8 +129,8 @@ impl Invocation {
                     }
                     redactions.extend(
                         url.query_pairs()
-                            .map(|(_, value)| value.into_owned())
-                            .filter(|v| !v.is_empty()),
+                            .filter(|(name, value)| worth_redacting(name, value))
+                            .map(|(_, value)| value.into_owned()),
                     );
                 }
             }
@@ -166,6 +166,19 @@ impl Invocation {
 
     pub fn document_ids(&self) -> BTreeSet<&str> {
         self.docs.iter().map(|doc| doc.id.as_str()).collect()
+    }
+
+    /// Size of the PDFs an email delivery attaches; 0 for other destinations.
+    pub fn mail_bytes(&self) -> u64 {
+        if !matches!(self.access, Access::Mail { .. }) {
+            return 0;
+        }
+        let dir = self.data_dir.join("documents");
+        self.docs
+            .iter()
+            .filter_map(|doc| std::fs::metadata(dir.join(&doc.pdf_file)).ok())
+            .map(|file| file.len())
+            .sum()
     }
 
     pub fn delivered(&self) -> bool {
@@ -285,30 +298,16 @@ impl Invocation {
             &pattern_for(&self.destination, &context.org),
             &context.classification,
         )?;
-        let root = self.root(key);
-        std::fs::create_dir_all(&root)?;
-        let mut path = root.canonicalize()?;
-        let parts: Vec<_> = rel.split('/').collect();
-        for part in &parts[..parts.len() - 1] {
-            path.push(part);
-            match std::fs::create_dir(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
-            ensure!(
-                std::fs::symlink_metadata(&path)?.is_dir(),
-                "Export subfolder is not a real directory"
-            );
-        }
-        path.push(parts.last().unwrap());
-        let reference = write_folder_pdf(
+        // The exporter never chooses this path, and nothing in BillCraft creates links. A linked
+        // subfolder is the server owner's own setup, for example a year kept on another disk.
+        let path = rel
+            .split('/')
+            .fold(self.root(key), |path, part| path.join(part));
+        write_folder_pdf(
             &path,
             &doc.id,
             &read_pdf(&self.data_dir.join("documents"), doc)?,
-        )?;
-        let relative = Path::new(&reference).strip_prefix(root.canonicalize()?)?;
-        Ok(root.join(relative).display().to_string())
+        )
     }
 
     fn check_mail(&self, recipient: &str) -> Result<String> {
@@ -484,7 +483,8 @@ impl Invocation {
             .and_then(Value::as_object)
         {
             for (name, value) in headers {
-                let (name, value) = header(name, &crate::template::value_to_text(value))?;
+                let (name, value) =
+                    configured_header(name, &crate::template::value_to_text(value))?;
                 request = request.header(name, value);
             }
         }
@@ -505,7 +505,9 @@ impl Invocation {
         let mut response = request.send().await.map_err(|e| e.without_url())?;
         let status = response.status().as_u16();
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+        // The status already says whether the document arrived. Failing on a broken body would
+        // mark a delivered document as failed, and a retry would send it twice.
+        while let Ok(Some(chunk)) = response.chunk().await {
             let remaining = MAX_RESPONSE - bytes.len();
             bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
             if bytes.len() == MAX_RESPONSE {
@@ -514,6 +516,16 @@ impl Invocation {
         }
         Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
     }
+}
+
+/// Is this header or query value long enough to be a secret? Replacing short values such as the
+/// `1` in `?v=1` would corrupt unrelated text in the response.
+fn worth_redacting(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let sensitive = ["auth", "token", "key", "secret", "pass", "cookie", "sig"]
+        .iter()
+        .any(|part| name.contains(part));
+    value.len() >= if sensitive { 4 } else { 8 }
 }
 
 fn decode_userinfo(value: &str) -> String {
@@ -530,21 +542,27 @@ fn valid_segment(segment: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// A header the package declares.
 pub fn header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue)> {
+    let (name, value) = configured_header(name, value)?;
+    if matches!(
+        name.as_str(),
+        "host" | "proxy-authorization" | "connection" | "te" | "trailer" | "expect"
+    ) {
+        bail!("The exporter cannot override {name}");
+    }
+    Ok((name, value))
+}
+
+/// A header the user configured. They may set `Host`, for example to reach a virtual host by IP
+/// address, but not the headers that describe the message BillCraft writes.
+pub fn configured_header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue)> {
     let name = HeaderName::from_bytes(name.as_bytes()).context("Invalid exporter header name")?;
     if matches!(
         name.as_str(),
-        "host"
-            | "proxy-authorization"
-            | "transfer-encoding"
-            | "content-length"
-            | "connection"
-            | "upgrade"
-            | "te"
-            | "trailer"
-            | "expect"
+        "transfer-encoding" | "content-length" | "upgrade"
     ) {
-        bail!("The exporter cannot override {name}");
+        bail!("BillCraft sets the {name} header itself. Remove it from the destination");
     }
     let mut value = HeaderValue::from_str(value).context("Invalid exporter header value")?;
     value.set_sensitive(true);
@@ -634,4 +652,18 @@ async fn send_email(
         .await
         .map_err(|e| anyhow!("Sending failed: {e}"))?;
     Ok(resp.message().collect::<Vec<_>>().join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::worth_redacting;
+
+    #[test]
+    fn redaction_skips_values_too_short_to_be_secrets() {
+        assert!(!worth_redacting("v", "1"));
+        assert!(!worth_redacting("token", "1"));
+        assert!(!worth_redacting("format", "json"));
+        assert!(worth_redacting("X-Api-Key", "s3cr"));
+        assert!(worth_redacting("code", "long-enough"));
+    }
 }

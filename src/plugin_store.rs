@@ -180,7 +180,7 @@ fn entry(
         version: metadata.version,
         installed_revision: package::is_wasm_supplier(&def).then(new_id),
         definition: def,
-        wasm_module: Vec::new(),
+        wasm_module: Default::default(),
         latest_version: None,
         file_path: location,
         is_modified: false,
@@ -762,7 +762,7 @@ pub(crate) fn install_exporter_snapshot(
         display_location(&source, &file),
         String::new(),
     )?;
-    plugin.wasm_module = package.module;
+    plugin.wasm_module = package.module.into();
     insert(&mut state.plugins, plugin);
     Ok(())
 }
@@ -778,7 +778,7 @@ pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<Plugi
         display_location(&source, file),
         String::new(),
     )?;
-    plugin.wasm_module = package.module;
+    plugin.wasm_module = package.module.into();
     store.try_update(|state| {
         if get_source(&state.settings, source_id)? != source {
             bail!("Plugin source changed; refresh the catalog");
@@ -806,7 +806,7 @@ pub async fn import(store: &Store, url: &str) -> Result<PluginEntry> {
         url.clone(),
         url.clone(),
     )?;
-    plugin.wasm_module = package.module;
+    plugin.wasm_module = package.module.into();
     store.try_update(|state| {
         migrate_url(&mut plugin, &state.settings);
         if is_v2_file(&plugin.source_file) {
@@ -1006,7 +1006,7 @@ pub async fn preview(store: &Store, id: &str, update: bool) -> Result<Preview> {
     } else {
         installed.version.clone()
     };
-    if update && version == installed.version {
+    if update && !package::is_update(&def, &installed.version) {
         bail!("The plugin is up to date");
     }
     let mut diff = String::new();
@@ -1093,7 +1093,7 @@ pub async fn check(
         {
             bail!("The installed plugin changed; check again");
         }
-        let available = (current.version != latest).then_some(latest);
+        let available = package::is_update(&def, &current.version).then_some(latest);
         if let Some(expected) = apply_version {
             if available.as_deref() != Some(expected) {
                 bail!("The available version changed; check again");
@@ -1106,7 +1106,7 @@ pub async fn check(
             verify_preview(current, &def, token)?;
             crate::supplier::service::ensure_replaceable(store, current)?;
             *current = replace(current, def)?;
-            current.wasm_module = module;
+            current.wasm_module = module.into();
         } else {
             current.latest_version = available;
         }

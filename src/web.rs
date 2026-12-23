@@ -2652,7 +2652,7 @@ async fn plugins(State(web): S) -> Json<Value> {
             // The config fields "getConfigOptions" offers choices for, so the settings form
             // doesn't repeat the walk.
             let collector = package::is_collector(&p.definition);
-            p.wasm_module.clear();
+            p.wasm_module = Default::default();
             let mut v = json!(p);
             v["collector"] = json!(collector);
             v["kind"] = json!(package::catalog_kind(&p.definition, false));
@@ -2721,7 +2721,7 @@ struct InstallBody {
 }
 
 fn plugin_response(mut plugin: PluginEntry) -> Value {
-    plugin.wasm_module.clear();
+    plugin.wasm_module = Default::default();
     json!(plugin)
 }
 
@@ -2859,6 +2859,12 @@ fn mask_destination(state: &crate::model::State, d: &Destination) -> Value {
                     ))
         });
         for (key, value) in fields {
+            let empty = value.is_null()
+                || value.as_str().is_some_and(str::is_empty)
+                || value.as_object().is_some_and(serde_json::Map::is_empty);
+            if empty {
+                continue;
+            }
             if d.secret_fields.contains(key)
                 || manifest.fields.iter().any(|field| {
                     field.key == *key
@@ -3694,6 +3700,7 @@ mod tag_tests {
         let directory = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(directory.path())?);
         store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-webhook"));
+        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-paperless"));
         let (app, _) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, None);
         let org = store.org("").id;
@@ -3733,6 +3740,27 @@ mod tag_tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{saved}");
         assert_eq!(store.read(|s| json!(s.destinations[0].fields)), fields);
+
+        // Nothing is saved for a cleared secret, so it must not look saved.
+        let (status, blank) = call(
+            &router,
+            "POST",
+            "/api/destinations",
+            &org,
+            json!({"type":"billcraft-paperless","fields":{"url":"https://example.test","apiToken":""}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{blank}");
+        assert_eq!(blank["fields"]["apiToken"], "");
+        let (_, blank) = call(
+            &router,
+            "POST",
+            "/api/destinations",
+            &org,
+            json!({"type":"billcraft-webhook","fields":{"url":"https://example.test","headers":{}}}),
+        )
+        .await;
+        assert_eq!(blank["fields"]["headers"], json!({}));
 
         store.update(|s| {
             let plugin = s

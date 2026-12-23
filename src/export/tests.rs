@@ -311,6 +311,27 @@ async fn exporter_catalog_rejects_bad_modules_and_requires_update_confirmation()
         plugin_store::check(&store, &plugin.id, Some("1.1.0"), Some(&preview.token)).await?;
     assert_eq!(updated.id, plugin.id);
     assert_eq!(updated.definition, definition);
+
+    // A catalog that lags behind offers nothing, even when its older version is asked for.
+    definition["version"] = json!("1.0.9");
+    std::fs::write(&file, test_archive(&definition, &bytes))?;
+    let checked = plugin_store::check(&store, &plugin.id, None, None).await?;
+    assert_eq!(checked.latest_version, None);
+    assert!(plugin_store::preview(&store, &plugin.id, true)
+        .await
+        .is_err());
+    assert!(plugin_store::check(&store, &plugin.id, Some("1.0.9"), None)
+        .await
+        .is_err());
+    definition["version"] = json!("1.10.0");
+    std::fs::write(&file, test_archive(&definition, &bytes))?;
+    let checked = plugin_store::check(&store, &plugin.id, None, None).await?;
+    assert_eq!(checked.latest_version.as_deref(), Some("1.10.0"));
+    definition["version"] = json!("latest");
+    std::fs::write(&file, test_archive(&definition, &bytes))?;
+    assert!(plugin_store::check(&store, &plugin.id, None, None)
+        .await
+        .is_err());
     Ok(())
 }
 
@@ -606,11 +627,13 @@ async fn network_exporters_keep_legacy_request_shapes_and_host_injects_credentia
     Ok(())
 }
 
-#[tokio::test]
-async fn email_batches_attach_one_zip_and_record_both_documents() -> Result<()> {
-    use std::io::{Cursor, Read};
+/// An SMTP server that accepts one message and hands it over.
+async fn smtp_sink() -> Result<(
+    u16,
+    tokio::sync::oneshot::Receiver<Vec<u8>>,
+    tokio::task::JoinHandle<()>,
+)> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let (sent, received) = tokio::sync::oneshot::channel();
@@ -651,6 +674,24 @@ async fn email_batches_attach_one_zip_and_record_both_documents() -> Result<()> 
             stream.write_all(reply).await.unwrap();
         }
     });
+    Ok((port, received, server))
+}
+
+fn sink_settings(port: u16) -> SmtpSettings {
+    SmtpSettings {
+        host: "127.0.0.1".into(),
+        port,
+        security: "none".into(),
+        from: "sender@example.test".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn email_batches_attach_one_zip_and_record_both_documents() -> Result<()> {
+    use std::io::{Cursor, Read};
+
+    let (port, received, server) = smtp_sink().await?;
     let dir = tempfile::tempdir()?;
     let store = Arc::new(Store::open(dir.path())?);
     let org = store.org("").id;
@@ -661,13 +702,7 @@ async fn email_batches_attach_one_zip_and_record_both_documents() -> Result<()> 
             .unwrap();
     }
     store.update(|s| {
-        s.settings.smtp = SmtpSettings {
-            host: "127.0.0.1".into(),
-            port,
-            security: "none".into(),
-            from: "sender@example.test".into(),
-            ..Default::default()
-        };
+        s.settings.smtp = sink_settings(port);
         package::add_test_destination(
             s,
             destination(
@@ -797,12 +832,12 @@ async fn webhook_retry_stays_in_the_worker_and_never_follows_a_redirect() -> Res
 
 #[cfg(unix)]
 #[tokio::test]
-async fn folder_export_refuses_an_intermediate_symlink_and_stale_configuration() -> Result<()> {
+async fn folder_export_follows_a_linked_subfolder_and_refuses_stale_configuration() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;
     let org = store.org("").id;
     let root = dir.path().join("approved");
-    let outside = dir.path().join("outside");
+    let outside = dir.path().join("other-disk");
     std::fs::create_dir(&root)?;
     std::fs::create_dir(&outside)?;
     std::os::unix::fs::symlink(&outside, root.join("Acme Ltd"))?;
@@ -836,8 +871,12 @@ async fn folder_export_refuses_an_intermediate_symlink_and_stale_configuration()
         &contexts,
     )
     .await;
-    assert!(matches!(result, Err(error) if error.to_string().contains("not a real directory")));
-    assert_eq!(std::fs::read_dir(&outside)?.count(), 0);
+    let reference = result?.shared()?;
+    assert_eq!(
+        reference,
+        root.join("Acme Ltd/invoice.pdf").display().to_string()
+    );
+    assert_eq!(std::fs::read(outside.join("invoice.pdf"))?, PDF);
 
     std::fs::remove_file(root.join("Acme Ltd"))?;
     store.update(|s| s.destinations[0].enabled = false);
@@ -854,5 +893,199 @@ async fn folder_export_refuses_an_intermediate_symlink_and_stale_configuration()
         matches!(result, Err(error) if error.to_string().contains("changed before export began"))
     );
     assert_eq!(std::fs::read_dir(&root)?.count(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_large_email_batch_is_delivered_as_one_message() -> Result<()> {
+    let (port, received, server) = smtp_sink().await?;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let org = store.org("").id;
+    let stored = store.store_document(document(&org, "first"), PDF).ok();
+    let pdf_file = stored.unwrap().pdf_file;
+    store.update(|s| {
+        s.settings.smtp = sink_settings(port);
+        package::add_test_destination(
+            s,
+            destination(
+                "email",
+                &org,
+                json!({"recipientEmail":"receiver@example.test","sendAllDocumentsInSingleEmail":true}),
+            ),
+        );
+    });
+    let docs: Vec<_> = (0..1500)
+        .map(|n| Document {
+            pdf_file: pdf_file.clone(),
+            ..document(&org, &format!("invoice-{n}"))
+        })
+        .collect();
+    let (dest, contexts) = store.read(|s| {
+        let contexts = docs
+            .iter()
+            .map(|doc| (doc.id.clone(), ExportContext::of(s, doc)))
+            .collect();
+        (s.destinations[0].clone(), contexts)
+    });
+    let (_, manifest) = plan(&store, &dest)?;
+    let operation = runtime::Operation::Batch;
+    dispatch(&store, &dest, manifest, operation, &docs, &contexts).await?;
+    let message = received.await?;
+    let parsed = mail_parser::MessageParser::default()
+        .parse(&message)
+        .context("Invalid test email")?;
+    let zip = parsed.attachment(0).context("No mail attachment")?;
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(zip.contents()))?;
+    assert_eq!(zip.len(), docs.len());
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_accepted_webhook_stays_delivered_when_its_reply_breaks_off() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/hook?v=1", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"}") {
+            assert!(stream.read_buf(&mut request).await.unwrap() > 0);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nreceived 1012")
+            .await
+            .unwrap();
+        String::from_utf8(request).unwrap()
+    });
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(Store::open(dir.path())?);
+    let org = store.org("").id;
+    store
+        .store_document(document(&org, "invoice"), PDF)
+        .ok()
+        .unwrap();
+    store.update(|s| {
+        package::add_test_destination(
+            s,
+            destination(
+                "webhook",
+                &org,
+                json!({"url":url,"headers":{"Host":"hooks.internal"}}),
+            ),
+        )
+    });
+    export_job(store.clone(), &["invoice"], None, true).await;
+    let record = store.read(|s| s.documents[0].exports["destination-webhook"].clone());
+    assert_eq!(record.status, "completed", "{record:?}");
+    // The `1` in the address is too short to be a secret, so the reference keeps its digits.
+    assert_eq!(record.reference.as_deref(), Some("received 1012"));
+    let request = server.await?.to_ascii_lowercase();
+    assert!(request.contains("host: hooks.internal\r\n"), "{request}");
+    assert_eq!(request.matches("\r\nhost:").count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_running_job_uses_the_current_destination_and_stops_when_it_is_removed() -> Result<()> {
+    use axum::{routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(Store::open(dir.path())?);
+    let org = store.org("").id;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/hook",
+        post({
+            let (store, requests) = (store.clone(), requests.clone());
+            move || {
+                let request = requests.fetch_add(1, Ordering::SeqCst);
+                store.update(|s| match request {
+                    0 => s.destinations[0].name = "Renamed".into(),
+                    1 => {
+                        let plugin = s
+                            .plugins
+                            .iter_mut()
+                            .find(|p| p.definition["id"] == "billcraft-webhook")
+                            .unwrap();
+                        plugin.definition["version"] = json!("1.0.1");
+                    }
+                    _ => s.destinations.clear(),
+                });
+                async { "received" }
+            }
+        }),
+    );
+    let listen = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/hook", listen.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listen, app).await.unwrap() });
+    let ids = ["one", "two", "three", "four"];
+    for id in ids {
+        store
+            .store_document(document(&org, id), format!("%PDF-1.7\n{id}").as_bytes())
+            .ok()
+            .unwrap();
+    }
+    store.update(|s| {
+        package::add_test_destination(s, destination("webhook", &org, json!({"url":url})))
+    });
+    export_job(store.clone(), &ids, None, false).await;
+    assert_eq!(requests.load(Ordering::SeqCst), 3);
+    store.read(|s| {
+        let status = |doc: &Document| {
+            doc.exports
+                .get("destination-webhook")
+                .map(|record| record.status.clone())
+        };
+        let statuses: Vec<_> = s.documents.iter().map(status).collect();
+        let done = Some("completed".to_string());
+        assert_eq!(statuses, [done.clone(), done.clone(), done, None]);
+    });
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn users_may_set_host_but_not_message_framing_headers() {
+    assert!(host::configured_header("Host", "hooks.internal").is_ok());
+    assert!(host::configured_header("Connection", "close").is_ok());
+    for name in ["Content-Length", "Transfer-Encoding", "Upgrade"] {
+        assert!(host::configured_header(name, "1").is_err());
+        assert!(host::header(name, "1").is_err());
+    }
+    assert!(host::header("Host", "elsewhere.test").is_err());
+}
+
+#[test]
+fn plugin_modules_are_stored_once_outside_the_saved_state() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stored = |dir: &std::path::Path| -> Result<(i64, bool)> {
+        let db = rusqlite::Connection::open(dir.join("billcraft.sqlite3"))?;
+        let modules = db.query_row("SELECT count(*) FROM wasm_modules", [], |row| row.get(0))?;
+        let inline = "SELECT instr(data, 'wasm_module') > 0 FROM app_state";
+        Ok((modules, db.query_row(inline, [], |row| row.get(0))?))
+    };
+    let store = Store::open(dir.path())?;
+    let before = store.read(|s| s.plugins[0].wasm_module.clone());
+    assert!(!before.is_empty());
+    assert_eq!(stored(dir.path())?, (3, false));
+    drop(store);
+    let store = Store::open(dir.path())?;
+    assert_eq!(store.read(|s| s.plugins[0].wasm_module.clone()), before);
+    plugin_store::delete(&store, "billcraft-webhook")?;
+    assert_eq!(stored(dir.path())?, (2, false));
+
+    // A backup carries its own copy of the modules.
+    let backup = serde_json::to_vec(&store.read(|s| s.clone()))?;
+    let restored = tempfile::tempdir()?;
+    std::fs::create_dir(restored.path().join("documents"))?;
+    std::fs::write(restored.path().join("state.json"), backup)?;
+    let restored_store = Store::open(restored.path())?;
+    assert_eq!(
+        restored_store.read(|s| s.plugins[0].wasm_module.clone()),
+        before
+    );
+    assert_eq!(stored(restored.path())?, (2, false));
     Ok(())
 }
