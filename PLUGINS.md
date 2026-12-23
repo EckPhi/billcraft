@@ -701,13 +701,15 @@ format, and the release has the expected download URL and a valid digest. Other 
 same plugin stay available.
 
 BillCraft rejects the whole index if its signature is invalid, its `schemaVersion` is unsupported,
-its `generation` is invalid or goes backwards, or a plugin has an invalid or duplicate `id` or
-lacks a required field. It then keeps using the last verified index. A new installation has none,
-so its official store does not load.
+its `generation` is invalid, goes backwards, or stays the same after a change, or a plugin has an
+invalid or duplicate `id` or lacks a required field. It then keeps using the last verified index. A
+new installation has none, so its official store does not load.
+
+Increase `generation` with every change to the index, including the additive ones below.
 
 | Index change | What to publish |
 | --- | --- |
-| Add an optional field to the index, a plugin, or a release | Nothing extra. Older versions ignore it. |
+| Add an optional field to the index, a plugin, or a release | Nothing else. Older versions ignore it. |
 | Add a plugin kind | Set `minBillCraftVersion` on its releases to the first BillCraft release that supports the kind. |
 | Add a release with a new package schema, contract, or ABI version, other release fields, or a different asset | Set `minBillCraftVersion` to the first BillCraft release that supports it. |
 | Remove or rename `generation`, `plugins`, a plugin's `id`, `name`, `kind`, or `releases`, or a release's `version` or `minBillCraftVersion`, or change its type | A new index `schemaVersion`. |

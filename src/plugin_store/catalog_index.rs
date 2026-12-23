@@ -34,6 +34,14 @@ pub(super) struct Plugin {
     releases: Vec<Release>,
     /// Every release that names its version and minimum, whatever its format.
     requirements: Vec<Requirement>,
+    skipped: Vec<Skipped>,
+}
+
+/// A release that cannot be installed, kept to explain why.
+struct Skipped {
+    version: Option<String>,
+    minimum: Option<Version>,
+    reason: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,7 +140,7 @@ impl Index {
                 CatalogFile {
                     file: plugin.file(),
                     location: release.map_or_else(
-                        || format!("https://github.com/{REPOSITORY}"),
+                        || plugin.expected_location(),
                         |release| release.download_url.clone(),
                     ),
                     incompatibility: release.is_none().then(|| plugin.incompatibility(&host)),
@@ -142,6 +150,25 @@ impl Index {
                     version: release.map(|release| release.version.to_string()),
                     sha256: release.map(|release| release.sha256.clone()),
                 }
+            })
+            .collect()
+    }
+
+    /// Releases that this version should be able to install but cannot, which suggests a
+    /// publishing mistake. Releases for a newer BillCraft are expected to be unreadable.
+    pub fn unexpected_skips(&self, host: &Version) -> Vec<serde_json::Value> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.skipped.iter().map(move |skip| (plugin, skip)))
+            .filter(|(_, skip)| {
+                skip.minimum
+                    .as_ref()
+                    .is_none_or(|minimum| package::meets_minimum(host, minimum))
+            })
+            .map(|(plugin, skip)| {
+                serde_json::json!({
+                    "plugin": plugin.id, "version": skip.version, "reason": skip.reason,
+                })
             })
             .collect()
     }
@@ -179,6 +206,7 @@ impl Plugin {
             kind: entry.kind,
             releases: Vec::new(),
             requirements: Vec::new(),
+            skipped: Vec::new(),
         };
         // Copies of a version are ambiguous, even if only one of them can be interpreted.
         let mut copies = HashMap::<Version, usize>::new();
@@ -188,30 +216,71 @@ impl Plugin {
             }
         }
         for value in &entry.releases {
-            if let Ok(requirement) = Requirement::deserialize(value) {
-                if stable(&requirement.version) && stable(&requirement.minimum) {
-                    plugin.requirements.push(requirement);
-                }
+            let requirement = Requirement::deserialize(value)
+                .ok()
+                .filter(|release| stable(&release.version) && stable(&release.minimum));
+            match plugin.read_release(value, &copies) {
+                Ok(release) => plugin.releases.push(release),
+                Err(error) => plugin.skipped.push(Skipped {
+                    version: value["version"].as_str().map(str::to_owned),
+                    minimum: requirement.as_ref().map(|release| release.minimum.clone()),
+                    reason: format!("{error:#}"),
+                }),
             }
-            if let Ok(release) = Release::deserialize(value) {
-                if copies.get(&release.version) == Some(&1) && plugin.installable(&release) {
-                    plugin.releases.push(release);
-                }
-            }
+            plugin.requirements.extend(requirement);
         }
         plugin
     }
 
-    fn installable(&self, release: &Release) -> bool {
-        stable(&release.version)
-            && stable(&release.min_billcraft_version)
-            && self.supports_format(release)
-            && release.download_url == self.asset_url(&release.version)
-            && release.sha256.len() == 64
-            && release
-                .sha256
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    fn read_release(
+        &self,
+        value: &serde_json::Value,
+        copies: &HashMap<Version, usize>,
+    ) -> Result<Release> {
+        ensure!(self.is_known(), "Unknown plugin kind {}", self.kind);
+        let release = Release::deserialize(value).context("Unreadable release")?;
+        ensure!(
+            stable(&release.version) && stable(&release.min_billcraft_version),
+            "Versions must be stable"
+        );
+        ensure!(
+            copies.get(&release.version) == Some(&1),
+            "Duplicate version"
+        );
+        ensure!(self.supports_format(&release), "Unsupported package format");
+        ensure!(
+            release.download_url == self.asset_url(&release.version),
+            "Unexpected download URL"
+        );
+        ensure!(
+            release.sha256.len() == 64
+                && release
+                    .sha256
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "Invalid SHA-256 digest"
+        );
+        Ok(release)
+    }
+
+    fn is_known(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            package::COLLECTOR | package::EXPORTER | package::SUPPLIER_PROVIDER
+        )
+    }
+
+    /// Where the store says an incompatible plugin comes from. The index's own URL may be
+    /// unchecked, so this names the expected asset, or the repository for an unknown kind.
+    fn expected_location(&self) -> String {
+        self.requirements
+            .iter()
+            .max_by_key(|release| &release.version)
+            .filter(|_| self.is_known())
+            .map_or_else(
+                || format!("https://github.com/{REPOSITORY}"),
+                |release| self.asset_url(&release.version),
+            )
     }
 
     pub fn matches_definition(&self, definition: &serde_json::Value) -> bool {
@@ -556,6 +625,17 @@ impl Official {
                     index.generation > previous_index.generation
                         || (index.generation == previous_index.generation && previous.json == json),
                     "Official catalog generation went backwards or changed in place"
+                );
+            }
+            let skipped = index.unexpected_skips(&host_version());
+            if !skipped.is_empty() {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "timestamp": Utc::now().to_rfc3339(), "level": "warning",
+                        "event": "plugin_catalog_releases_skipped",
+                        "source_id": crate::export::package::SOURCE, "releases": skipped,
+                    })
                 );
             }
             let verified_at = Utc::now();

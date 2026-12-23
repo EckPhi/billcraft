@@ -146,7 +146,7 @@ fn unknown_kinds_are_listed_as_incompatible_next_to_supported_plugins() -> anyho
         assert_eq!(row.kind.as_deref(), Some("ocr-provider"));
         assert_eq!(row.incompatibility.as_deref(), Some(reason));
         assert_eq!((&row.version, &row.sha256), (&None, &None));
-        assert!(!row.location.contains("example.org"));
+        assert_eq!(row.location, format!("https://github.com/{REPOSITORY}"));
     }
     // Even fields that match a supported kind do not make an unknown one installable.
     let mut value = catalog();
@@ -215,15 +215,63 @@ fn plugins_without_a_usable_release_stay_listed() -> anyhow::Result<()> {
 #[test]
 fn duplicate_versions_are_not_installable() -> anyhow::Result<()> {
     let host = Version::new(2, 8, 0);
-    let mut value = catalog();
-    let mut copy = value["plugins"][0]["releases"][2].clone();
-    copy["sha256"] = json!("b".repeat(64));
-    let releases = value["plugins"][0]["releases"].as_array_mut().unwrap();
-    releases.push(copy);
-    let index = parse(&value)?;
+    // A copy that cannot be interpreted makes the version just as ambiguous.
+    for (field, changed) in [
+        ("sha256", json!("b".repeat(64))),
+        ("wasmAbiVersion", Value::Null),
+        ("minBillCraftVersion", json!("soon")),
+    ] {
+        let mut value = catalog();
+        let mut copy = value["plugins"][0]["releases"][2].clone();
+        copy[field] = changed;
+        let releases = value["plugins"][0]["releases"].as_array_mut().unwrap();
+        releases.push(copy);
+        assert_eq!(
+            parse(&value)?.plugins[0].compatible(&host).unwrap().version,
+            Version::new(1, 0, 0),
+            "{field}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn reports_skipped_releases_that_this_version_should_support() -> anyhow::Result<()> {
+    let host = Version::new(2, 8, 0);
+    let mut value = mixed_catalog("999.0.0");
+    let releases = &mut value["plugins"][0]["releases"];
+    releases[0]["sha256"] = json!("invalid");
+    // Release 2.0.0 has an unknown ABI, which is expected once it needs a newer version.
+    releases[1]["minBillCraftVersion"] = json!("2.9.0");
+    releases[2]["minBillCraftVersion"] = json!("soon");
+    let skipped = parse(&value)?.unexpected_skips(&host);
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
     assert_eq!(
-        index.plugins[0].compatible(&host).unwrap().version,
-        Version::new(1, 0, 0)
+        skipped[0],
+        json!({"plugin": "folder", "version": "1.0.0", "reason": "Invalid SHA-256 digest"})
+    );
+    assert_eq!(skipped[1]["version"], "1.1.0");
+    let reason = skipped[1]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("Unreadable release: "), "{reason}");
+
+    let unknown = parse(&mixed_catalog("2.8.0"))?.unexpected_skips(&host);
+    assert_eq!(
+        unknown.last().unwrap()["reason"],
+        "Unknown plugin kind ocr-provider"
+    );
+    Ok(())
+}
+
+#[test]
+fn known_plugins_that_need_a_newer_version_show_their_expected_asset() -> anyhow::Result<()> {
+    let mut value = catalog();
+    for release in value["plugins"][0]["releases"].as_array_mut().unwrap() {
+        release["minBillCraftVersion"] = json!("999.0.0");
+        release["downloadUrl"] = json!("https://example.org/folder.zip");
+    }
+    assert_eq!(
+        parse(&value)?.rows()[0].location,
+        format!("https://github.com/{REPOSITORY}/releases/download/folder-v2.0.0/folder.zip")
     );
     Ok(())
 }
