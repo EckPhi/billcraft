@@ -612,7 +612,7 @@ with the `package-test` feature to test the exact ZIP files before you publish t
 ```sh
 cargo build --release --no-default-features --features package-test
 BILLCRAFT_TEST_ENDPOINTS='{"https://api.example.com":"http://127.0.0.1:8080"}' \
-  BC_DATA_DIR="$(mktemp -d)" target/release/billcraft serve --port 0
+  BC_DATA_DIR="$(mktemp -d)" target/release/billcraft serve --host 127.0.0.1 --port 0
 ```
 
 `BILLCRAFT_TEST_ENDPOINTS` maps the origin of an endpoint to an HTTP origin with a loopback IP
