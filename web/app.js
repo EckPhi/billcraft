@@ -2336,7 +2336,7 @@ function settingsShell(page, arg) {
 function backupSettings() {
   const documents = checkbox("Documents", true, "Invoice records and original PDFs.");
   const settings = checkbox("Settings", true, "Organizations, integrations, and export settings.");
-  const credentials = checkbox("Saved credentials and custom plugins", false, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP.");
+  const credentials = checkbox("Saved credentials and custom plugins", false, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Credentials of provider plugins are not included.");
   const download = h("a", { class: "btn primary", target: "_blank", rel: "noopener" }, "Download backup");
   const updateDownload = () => {
     credentials.input.disabled = !settings.input.checked;
@@ -3117,17 +3117,48 @@ function inboxVendorPicker(doc, assign, detected) {
 function supplierActivation(plugin) {
   const org = currentOrg;
   const body = h("div", { class: "small" });
-  const control = h("details", {}, h("summary", {}, "Organization activation"), body);
-  const draw = (provider) => {
+  const control = h("details", {}, h("summary", {}, "Organization settings"), body);
+  // `entered` keeps unsaved activation choices when only the API key was saved.
+  const draw = (provider, entered = {}) => {
     const charge = provider.capabilities.policy.charge;
     const capability = provider.host_capability;
     const simulated = !capability || capability.kind === "synthetic_receipt";
     const destinations = supplierDestinations(capability);
-    const limit = charge ? inp(provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
-    const approve = checkbox("Allow transient supplier evidence in invoice review", provider.active);
+    const limit = charge ? inp(entered.limit ?? provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
+    const approve = checkbox("Allow transient supplier evidence in invoice review", entered.approved ?? provider.active);
     const status = h("p", { class: "small muted", role: "status" }, provider.active ? "Active for this organization" : "Inactive for this organization");
+    const keyLabel = capability?.kind === "https" ? "Access token" : "API key";
+    const keySaved = provider.credential_source === "saved";
+    const key = provider.accepts_credential ? h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel,
+      placeholder: keySaved ? "Saved" : provider.credential_source === "server" ? "Provided by the server" : "" }) : null;
+    const saveKey = async (credential) => {
+      if (org !== currentOrg) return;
+      if (credential === "") {
+        status.textContent = `Enter the ${keyLabel}.`;
+        return;
+      }
+      try {
+        const updated = await api("PUT", `/api/supplier-providers/${encodeURIComponent(plugin.id)}/credential`,
+          { package_revision: provider.package_revision, credential });
+        if (org !== currentOrg) return;
+        draw(updated, { approved: approve.input.checked, limit: limit?.value });
+        toast(credential === null ? `${keyLabel} removed` : `${keyLabel} saved`);
+      } catch (error) { status.textContent = error.message; }
+    };
+    const keyButton = (label, credential) => h("button", { class: "btn sm", onclick: async (event) => {
+      const target = event.currentTarget;
+      target.disabled = true;
+      try { await saveKey(credential()); } finally { target.disabled = false; }
+    } }, label);
+    const outdated = !provider.credential_outdated ? null : h("p", { class: "notice small" },
+      key ? `The provider's endpoints changed, so the saved ${keyLabel} is not used. Enter it again or remove it.`
+        : "This provider no longer needs the saved credential.");
     const save = async (enabled) => {
       if (org !== currentOrg) return;
+      if (enabled && key?.value.trim()) {
+        status.textContent = `Save the ${keyLabel} first.`;
+        return;
+      }
       if (enabled && limit && !Number.isSafeInteger(Number(limit.value))) {
         status.textContent = "Enter a whole number of minor units.";
         return;
@@ -3148,10 +3179,16 @@ function supplierActivation(plugin) {
         if (org !== currentOrg) return;
         status.textContent = outcome.settled ? "The charge was reconciled." : "A definitive charge outcome is unavailable.";
         if (outcome.settled) reconcile.remove();
-      } catch (error) { status.textContent = error.message; }
+      } catch (error) { status.textContent = SUPPLIER_STATUS[error.message] || error.message; }
       finally { reconcile.disabled = false; }
     } }, "Reconcile pending charge");
-    body.replaceChildren(h("div", {}, status, destinations,
+    body.replaceChildren(h("div", {}, status, outdated,
+      key ? h("div", {}, field(keyLabel, key, "Used only for this organization and the endpoints below."),
+        h("div", { class: "row" },
+          keyButton(`Save ${keyLabel}`, () => key.value.trim()),
+          keySaved || outdated ? keyButton(`Remove ${keyLabel}`, () => null) : null))
+        : outdated ? keyButton("Remove saved credential", () => null) : null,
+      destinations,
       destinations ? h("p", {}, "Activation allows this provider to send required supplier fields to the listed endpoints.") : null, approve,
       limit ? field(`Monthly cap (${charge.currency} minor units${simulated ? ", simulated" : ""})`, limit) : null,
       h("div", { class: "row" },
@@ -3181,7 +3218,7 @@ const SUPPLIER_STATUS = {
   service_error: "The provider could not complete the lookup. Continue with the invoice evidence.",
   provider_inactive: "Activate this provider for the organization in Provider Plugins.",
   provider_unavailable: "The installed provider is unavailable.",
-  credential_scope_required: "This organization needs a scoped provider credential.",
+  credential_scope_required: "Save the API key or access token for this provider in Provider Plugins.",
   identifier_or_holder_required: "Enter the identifier and the required registered holder name.",
   supported_identifier_or_targeted_name_required: "Enter a supported identifier or a legal name and locality.",
   quota_reached: "The provider request limit was reached. Try again later.",

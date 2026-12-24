@@ -975,3 +975,191 @@ async fn supplier_recovers_charge_when_guest_cannot_request_status() -> anyhow::
     assert_eq!(reply["reason"], "spend_limit");
     Ok(())
 }
+
+/// A provider whose key goes to one named endpoint. Its lookups never reach the network.
+fn api_key_provider() -> anyhow::Result<(Value, Vec<u8>)> {
+    let mut definition: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/plugins/synthetic-company.json"
+    ))?;
+    definition["id"] = json!("api-key-register");
+    definition["name"] = json!("API key register");
+    definition["capabilities"]["policy"]["charge"] = Value::Null;
+    definition["hostCapability"] = json!({"kind":"https_endpoints", "endpoints":[{
+        "name":"lookup", "url":"https://registry.example/search", "method":"POST",
+        "content_type":"application/xml"}]});
+    let capabilities = serde_json::to_string(&definition["capabilities"])?;
+    let module = wat::parse_str(format!(
+        r#"(module
+            (import "billcraft_supplier_v1" "https_request"
+                (func (param i32 i32 i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 1024) "{}")
+            (func (export "alloc") (param i32) (result i32) i32.const 4096)
+            (func (export "invoke") (param i32 i32 i32) (result i64)
+                local.get 0 if unreachable end i64.const {}))"#,
+        capabilities.replace('"', "\\22"),
+        (1024_u64 << 32) | capabilities.len() as u64
+    ))?;
+    definition["wasm"] = test_digest(&module);
+    Ok((definition, module))
+}
+
+impl Fixture {
+    async fn provider(&self, org: &str) -> Value {
+        let (_, providers) = call(
+            &self.router,
+            org,
+            "GET",
+            "/api/supplier-providers",
+            Value::Null,
+        )
+        .await;
+        let mut providers = providers.as_array().unwrap().iter();
+        providers.find(|p| p["id"] == self.company).unwrap().clone()
+    }
+
+    async fn save_key(&self, org: &str, key: Value) -> (StatusCode, Value) {
+        let body = json!({"package_revision":self.revision(&self.company).await, "credential":key});
+        let path = format!("/api/supplier-providers/{}/credential", self.company);
+        call(&self.router, org, "PUT", &path, body).await
+    }
+
+    fn saved_keys(&self) -> i64 {
+        let db = self.store.db.lock().unwrap();
+        db.query_row("SELECT count(*) FROM supplier_credentials", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn supplier_api_key_is_saved_per_organization_and_never_returned() -> anyhow::Result<()> {
+    let (definition, module) = api_key_provider()?;
+    let f = Fixture::with_company(&definition, &module).await?;
+    let provider = f.provider(&f.org).await;
+    assert_eq!(provider["accepts_credential"], true);
+    assert_eq!(provider["credential_source"], Value::Null);
+    assert_eq!(f.activate(&f.company, None).await, StatusCode::BAD_REQUEST);
+
+    for invalid in ["", "  ", "line\nbreak", &"x".repeat(4097)] {
+        let (status, _) = f.save_key(&f.org, json!(invalid)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, saved) = f.save_key(&f.org, json!(" test-key ")).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["credential_source"], "saved");
+    assert!(!saved.to_string().contains("test-key"));
+    assert!(!f.provider(&f.org).await.to_string().contains("test-key"));
+    assert_eq!(
+        f.provider("other").await["credential_source"],
+        Value::Null,
+        "keys are not shared between organizations"
+    );
+
+    assert_eq!(f.activate(&f.company, None).await, StatusCode::OK);
+    assert_eq!(f.provider(&f.org).await["active"], true);
+    let (status, removed) = f.save_key(&f.org, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(removed["active"], false);
+    let lookup = request(
+        &f.company,
+        json!({"jurisdiction":"AT", "identifier":{"namespace":"synthetic-company","value":"0017"}}),
+    );
+    let (_, reply) = f.lookup(&f.org, "invoice", lookup).await;
+    assert_eq!(reply["reason"], "credential_scope_required");
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_api_key_is_bound_to_the_reviewed_endpoint() -> anyhow::Result<()> {
+    let (definition, module) = api_key_provider()?;
+    let f = Fixture::with_company(&definition, &module).await?;
+    let old = f.revision(&f.company).await;
+    assert_eq!(
+        f.save_key(&f.org, json!("test-key")).await.0,
+        StatusCode::OK
+    );
+    f.store.update(|state| {
+        let plugin = state.plugins.iter_mut().find(|p| p.id == f.company);
+        plugin.unwrap().definition["hostCapability"]["endpoints"][0]["url"] =
+            json!("https://other.example/search");
+    });
+    assert_eq!(f.provider(&f.org).await["credential_source"], Value::Null);
+    assert_eq!(f.activate(&f.company, None).await, StatusCode::BAD_REQUEST);
+    let path = format!("/api/supplier-providers/{}/credential", f.company);
+    let stale = json!({"package_revision":old, "credential":"test-key"});
+    let (status, _) = call(&f.router, &f.org, "PUT", &path, stale).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    assert_eq!(f.provider(&f.org).await["credential_outdated"], true);
+    f.store.update(|state| {
+        let plugin = state.plugins.iter_mut().find(|p| p.id == f.company);
+        plugin.unwrap().definition["capabilities"]["policy"]["requires_credential"] = json!(false);
+    });
+    let provider = f.provider(&f.org).await;
+    assert_eq!(provider["accepts_credential"], false);
+    assert_eq!(provider["credential_outdated"], true);
+    let (status, removed) = f.save_key(&f.org, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["credential_outdated"], false);
+    assert_eq!(f.saved_keys(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_api_key_survives_an_incomplete_request_and_a_pending_charge() -> anyhow::Result<()>
+{
+    let (definition, module) = api_key_provider()?;
+    let f = Fixture::with_company(&definition, &module).await?;
+    f.save_key(&f.org, json!("test-key")).await;
+    let path = format!("/api/supplier-providers/{}/credential", f.company);
+    let missing = json!({"package_revision":f.revision(&f.company).await});
+    let (status, _) = call(&f.router, &f.org, "PUT", &path, missing).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(f.saved_keys(), 1);
+
+    f.store.db.lock().unwrap().execute(
+        "INSERT INTO supplier_operations (org_id, adapter, request_id, operation_key, started_at,
+         period, currency, reserved, state)
+         VALUES (?1, 'api-key-register', 'r', 'o', 0, '2026-12', 'EUR', 2, 'uncertain')",
+        [&f.org],
+    )?;
+    let (status, _) = f.save_key(&f.org, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let path = format!("/api/plugins/{}", f.company);
+    let (status, _) = call(&f.router, &f.org, "DELETE", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(f.saved_keys(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_api_key_is_deleted_with_its_plugin_or_organization() -> anyhow::Result<()> {
+    let (definition, module) = api_key_provider()?;
+    let f = Fixture::with_company(&definition, &module).await?;
+    for org in [f.org.as_str(), "other"] {
+        assert_eq!(f.save_key(org, json!("test-key")).await.0, StatusCode::OK);
+    }
+    assert_eq!(f.saved_keys(), 2);
+    let (status, _) = call(&f.router, &f.org, "DELETE", "/api/orgs/other", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(f.saved_keys(), 1);
+    let path = format!("/api/plugins/{}", f.company);
+    let (status, _) = call(&f.router, &f.org, "DELETE", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(f.saved_keys(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_without_a_credential_rejects_one() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    for plugin in [&f.trade, &f.company] {
+        let body = json!({"package_revision":f.revision(plugin).await, "credential":"test-key"});
+        let path = format!("/api/supplier-providers/{plugin}/credential");
+        let (status, _) = call(&f.router, &f.org, "PUT", &path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}

@@ -901,12 +901,9 @@ impl PluginRun {
             "waitForNavigation" => Some(WAIT_NAVIGATION_MS),
             "waitForNetworkIdle" => Some(WAIT_NETWORK_IDLE_MS),
             "waitForCondition" => Some(WAIT_CONDITION_MS),
-            "runJs"
-            | "type"
-            | "dropdownSelect"
-            | "extract"
-            | "extractNetworkResponse"
-            | "downloadPdf" => Some(STEP_TIMEOUT_MS),
+            "runJs" | "dropdownSelect" | "extract" | "extractNetworkResponse" | "downloadPdf" => {
+                Some(STEP_TIMEOUT_MS)
+            }
             "waitForPdfDownload" => Some(PDF_DOWNLOAD_MS),
             _ => None,
         };
@@ -1076,7 +1073,10 @@ impl PluginRun {
             }
             "type" => {
                 let sel = s("selector");
+                let started = Instant::now();
                 let budget = timeout_of(step, STEP_TIMEOUT_MS);
+                // The wait has its own deadline. A second one around the step could expire
+                // first and hide which condition was not met.
                 if step["force"] == Value::Bool(true) {
                     frame.wait_selector(&sel, scope, budget).await?;
                 } else {
@@ -1084,7 +1084,12 @@ impl PluginRun {
                         .wait_actionable(&sel, scope, budget, Actionability::Type)
                         .await?;
                 }
-                frame.type_into(&sel, scope, &s("value")).await?;
+                tokio::time::timeout(
+                    budget.saturating_sub(started.elapsed()),
+                    frame.type_into(&sel, scope, &s("value")),
+                )
+                .await
+                .map_err(|_| anyhow!("type timed out after {} ms", budget.as_millis()))??;
             }
             "dropdownSelect" => {
                 let sel = s("selector");

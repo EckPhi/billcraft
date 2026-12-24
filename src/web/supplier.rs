@@ -1,12 +1,12 @@
 use super::*;
-use crate::supplier::service::{self, AccessError, ActivationInput, LookupInput};
+use crate::supplier::service::{self, AccessError, ActivationInput, CredentialInput, LookupInput};
 
 fn access_error(error: AccessError) -> (StatusCode, Json<Value>) {
     match error {
         AccessError::Missing => err(StatusCode::NOT_FOUND, "Invoice or organization unavailable"),
         AccessError::PackageChanged => err(
             StatusCode::CONFLICT,
-            "The provider package changed. Reopen Organization activation to review the current revision.",
+            "The provider package changed. Reopen Organization settings to review the current revision.",
         ),
         AccessError::Ineligible(reason) => bad(reason),
         AccessError::Storage(error) => {
@@ -34,6 +34,18 @@ pub(super) async fn configure(
     let org = org_for_write(&web, &headers)?;
     let settings =
         service::configure(&web.app.store, &org.id, &plugin, input).map_err(access_error)?;
+    Ok(Json(json!(settings)))
+}
+
+pub(super) async fn set_credential(
+    State(web): S,
+    headers: HeaderMap,
+    Path(plugin): Path<String>,
+    Json(input): Json<CredentialInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let settings =
+        service::set_credential(&web.app.store, &org.id, &plugin, input).map_err(access_error)?;
     Ok(Json(json!(settings)))
 }
 

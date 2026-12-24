@@ -1,4 +1,7 @@
-use super::contract::{Policy, Settlement};
+use super::{
+    contract::{Policy, Settlement},
+    host::CredentialTarget,
+};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -6,6 +9,11 @@ pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS supplier_activations (
         org_id TEXT NOT NULL, plugin_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
         revision TEXT NOT NULL, credential_scope TEXT, monthly_limit INTEGER,
+        PRIMARY KEY (org_id, plugin_id)
+    );
+    CREATE TABLE IF NOT EXISTS supplier_credentials (
+        org_id TEXT NOT NULL, plugin_id TEXT NOT NULL, lookup TEXT NOT NULL,
+        reconcile TEXT, secret TEXT NOT NULL,
         PRIMARY KEY (org_id, plugin_id)
     );
     CREATE TABLE IF NOT EXISTS supplier_operations (
@@ -85,6 +93,63 @@ pub fn set_activation(
             params![org, plugin],
         )?,
     };
+    Ok(())
+}
+
+/// The saved credential, unless the package now sends it to other endpoints.
+pub fn credential(
+    db: &Connection,
+    org: &str,
+    plugin: &str,
+    target: &CredentialTarget<'_>,
+) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT secret FROM supplier_credentials
+         WHERE org_id = ?1 AND plugin_id = ?2 AND lookup = ?3 AND reconcile IS ?4",
+        params![org, plugin, target.lookup, target.reconcile],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Whether a credential is saved, for whichever endpoints.
+pub fn has_credential(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM supplier_credentials WHERE org_id = ?1 AND plugin_id = ?2)",
+        params![org, plugin],
+        |r| r.get(0),
+    )
+}
+
+pub fn set_credential(
+    db: &Connection,
+    org: &str,
+    plugin: &str,
+    target: &CredentialTarget<'_>,
+    secret: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO supplier_credentials (org_id, plugin_id, lookup, reconcile, secret)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![org, plugin, target.lookup, target.reconcile, secret],
+    )?;
+    Ok(())
+}
+
+pub fn remove_credential(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM supplier_credentials WHERE org_id = ?1 AND plugin_id = ?2",
+        params![org, plugin],
+    )?;
+    Ok(())
+}
+
+/// Remove the credentials of every organization with the plugin.
+pub fn remove_credentials(db: &Connection, plugin: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM supplier_credentials WHERE plugin_id = ?1",
+        [plugin],
+    )?;
     Ok(())
 }
 

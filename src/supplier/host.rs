@@ -9,7 +9,7 @@ use reqwest::{
     StatusCode, Url,
 };
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, sync::Arc, time::Instant};
 
 pub fn endpoint(value: &str) -> Result<Url> {
@@ -36,36 +36,87 @@ struct Grant {
     api_key: Option<String>,
 }
 
-// The host operator provisions credentials for exact endpoints. Organization
-// activation separately authorizes disclosure to the package's declared endpoints.
-pub fn credential(
-    org: &str,
-    package: &str,
+/// The exact endpoints that receive a provider's credential.
+pub struct CredentialTarget<'a> {
+    pub lookup: &'a str,
+    pub reconcile: Option<&'a str>,
+    api_key: bool,
+}
+
+impl CredentialTarget<'_> {
+    pub fn header(&self, secret: &str) -> Result<HeaderValue> {
+        ensure!(
+            !secret.trim().is_empty() && secret.len() <= 4096,
+            "Invalid supplier credential configuration"
+        );
+        let prefix = if self.api_key { "" } else { "Bearer " };
+        let mut header = HeaderValue::from_str(&format!("{prefix}{secret}"))
+            .map_err(|_| anyhow::anyhow!("Invalid supplier credential"))?;
+        header.set_sensitive(true);
+        Ok(header)
+    }
+}
+
+/// Where a provider's credential goes, or `None` if it has none to configure.
+pub fn credential_target(
     access: &Capability,
     required: bool,
-) -> Result<Option<HeaderValue>> {
+) -> Result<Option<CredentialTarget<'_>>> {
     if !required {
         return Ok(None);
     }
-    let (lookup, reconcile, api_key) = match access {
-        Capability::Https { lookup, reconcile } => (lookup.as_str(), reconcile.as_deref(), false),
+    Ok(match access {
+        Capability::Https { lookup, reconcile } => Some(CredentialTarget {
+            lookup,
+            reconcile: reconcile.as_deref(),
+            api_key: false,
+        }),
         Capability::HttpsEndpoints { endpoints } => match endpoints.as_slice() {
-            [endpoint] => (endpoint.url.as_str(), None, true),
+            [endpoint] => Some(CredentialTarget {
+                lookup: &endpoint.url,
+                reconcile: None,
+                api_key: true,
+            }),
             _ => bail!("A supplier API key requires one endpoint"),
         },
-        _ => return Ok(None),
-    };
+        _ => None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialSource {
+    /// Saved in the settings of the organization.
+    Saved,
+    /// Granted by the host operator in the environment.
+    Server,
+}
+
+// The organization saves a credential in the settings, or the host operator provisions one.
+// Both are bound to exact endpoints. Organization activation separately authorizes disclosure
+// to the package's declared endpoints.
+pub fn credential(
+    db: &Connection,
+    org: &str,
+    installed: &str,
+    package: &str,
+    target: &CredentialTarget<'_>,
+) -> Result<(HeaderValue, CredentialSource)> {
+    if let Some(secret) = super::storage::credential(db, org, installed, target)? {
+        return Ok((target.header(&secret)?, CredentialSource::Saved));
+    }
     let raw = std::env::var("BILLCRAFT_SUPPLIER_HTTPS_GRANTS")
         .context("Supplier credential grant unavailable")?;
-    select_grant(org, package, lookup, reconcile, api_key, &raw).map(Some)
+    Ok((
+        select_grant(org, package, target, &raw)?,
+        CredentialSource::Server,
+    ))
 }
 
 fn select_grant(
     org: &str,
     package: &str,
-    lookup: &str,
-    reconcile: Option<&str>,
-    api_key: bool,
+    target: &CredentialTarget<'_>,
     raw: &str,
 ) -> Result<HeaderValue> {
     ensure!(
@@ -77,8 +128,8 @@ fn select_grant(
     let mut matching = grants.into_iter().filter(|grant| {
         grant.organization == org
             && grant.package == package
-            && grant.lookup == lookup
-            && grant.reconcile.as_deref() == reconcile
+            && grant.lookup == target.lookup
+            && grant.reconcile.as_deref() == target.reconcile
     });
     let grant = matching
         .next()
@@ -87,19 +138,12 @@ fn select_grant(
         matching.next().is_none(),
         "Invalid supplier credential configuration"
     );
-    let (secret, prefix) = match (api_key, grant.api_key, grant.bearer) {
-        (true, Some(key), None) => (key, ""),
-        (false, None, Some(token)) => (token, "Bearer "),
+    let secret = match (target.api_key, grant.api_key, grant.bearer) {
+        (true, Some(key), None) => key,
+        (false, None, Some(token)) => token,
         _ => bail!("Invalid supplier credential configuration"),
     };
-    ensure!(
-        !secret.trim().is_empty() && secret.len() <= 4096,
-        "Invalid supplier credential configuration"
-    );
-    let mut header = HeaderValue::from_str(&format!("{prefix}{secret}"))
-        .map_err(|_| anyhow::anyhow!("Invalid supplier credential"))?;
-    header.set_sensitive(true);
-    Ok(header)
+    target.header(&secret)
 }
 
 #[derive(Clone)]
@@ -192,12 +236,12 @@ impl Call {
                         "Supplier activation changed"
                     );
                 }
-                let credential = credential(
-                    &self.org,
-                    &self.package,
-                    &self.access,
-                    self.requires_credential,
-                )?;
+                let credential = credential_target(&self.access, self.requires_credential)?
+                    .map(|target| {
+                        credential(&db, &self.org, &self.installed, &self.package, &target)
+                    })
+                    .transpose()?
+                    .map(|(header, _)| header);
                 self.check_deadline()?;
                 action(&db, credential).map(Some)
             });
@@ -660,17 +704,20 @@ mod grants_tests {
             "reconcile":null, "api_key":"test-key"
         }])
         .to_string();
-        let credential = select_grant("org", "company", url, None, true, &grants).unwrap();
+        let target = |lookup, api_key| CredentialTarget {
+            lookup,
+            reconcile: None,
+            api_key,
+        };
+        let credential = select_grant("org", "company", &target(url, true), &grants).unwrap();
         assert_eq!(credential, "test-key");
         assert!(credential.is_sensitive());
-        assert!(select_grant("org", "company", url, None, false, &grants).is_err());
-        assert!(select_grant("other", "company", url, None, true, &grants).is_err());
+        assert!(select_grant("org", "company", &target(url, false), &grants).is_err());
+        assert!(select_grant("other", "company", &target(url, true), &grants).is_err());
         assert!(select_grant(
             "org",
             "company",
-            "https://registry.example/other",
-            None,
-            true,
+            &target("https://registry.example/other", true),
             &grants
         )
         .is_err());
@@ -683,7 +730,13 @@ mod grants_tests {
         let grant = serde_json::json!({"organization":"org", "package":"company",
             "lookup":lookup, "reconcile":reconcile, "bearer":"fixture-token"});
         let raw = serde_json::json!([grant]).to_string();
-        let header = select_grant("org", "company", lookup, Some(reconcile), false, &raw).unwrap();
+        let target = |lookup, reconcile| CredentialTarget {
+            lookup,
+            reconcile,
+            api_key: false,
+        };
+        let granted = target(lookup, Some(reconcile));
+        let header = select_grant("org", "company", &granted, &raw).unwrap();
         assert_eq!(header.to_str().unwrap(), "Bearer fixture-token");
         assert!(header.is_sensitive());
         for (org, id, url, status) in [
@@ -692,11 +745,9 @@ mod grants_tests {
             ("org", "company", reconcile, Some(reconcile)),
             ("org", "company", lookup, None),
         ] {
-            assert!(select_grant(org, id, url, status, false, &raw).is_err());
+            assert!(select_grant(org, id, &target(url, status), &raw).is_err());
         }
         let duplicate = serde_json::json!([grant, grant]).to_string();
-        assert!(
-            select_grant("org", "company", lookup, Some(reconcile), false, &duplicate).is_err()
-        );
+        assert!(select_grant("org", "company", &granted, &duplicate).is_err());
     }
 }

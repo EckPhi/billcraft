@@ -323,3 +323,52 @@ test('included exporters have no actions and conflicts are explained', async () 
   tree = app.context.pluginsSettings();
   assert.ok(nodes(row()).some((node) => node.children.includes('Check for update')));
 });
+
+test('a provider plugin saves and removes its API key without showing it', async () => {
+  const provider = { id: 'register', name: 'Register', package_revision: 'r1', active: false, accepts_credential: true,
+    credential_source: null, capabilities: { policy: { charge: null } }, host_capability: { kind: 'https_endpoints', endpoints: [] } };
+  const app = harness();
+  const calls = [];
+  Object.assign(app.context, {
+    currentOrg: 'org',
+    checkbox: (label, checked) => ({ ...app.context.h('label', {}, label), input: { checked } }),
+    api: async (method, path, body) => {
+      if (method === 'GET') return [provider];
+      calls.push({ method, path, body: JSON.parse(JSON.stringify(body)) });
+      return { ...provider, credential_source: body.credential ? 'saved' : null };
+    },
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('function supplierActivation('), source.indexOf('const SUPPLIER_STATUS =')), app.context);
+  const control = app.context.supplierActivation({ id: 'register' });
+  control.open = true;
+  await control.toggle();
+  const find = (tag, label) => nodes(control).find((node) => node.tag === tag && (node.children.includes(label) || node.attrs['aria-label'] === label));
+
+  await click(find('button', 'Save API key'));
+  assert.equal(calls.length, 0);
+  const status = () => nodes(control).find((node) => node.attrs.role === 'status').textContent;
+  assert.equal(status(), 'Enter the API key.');
+
+  find('input', 'API key').value = ' test-key ';
+  await click(find('button', 'Activate'));
+  assert.equal(calls.length, 0);
+  assert.equal(status(), 'Save the API key first.');
+  await click(find('button', 'Save API key'));
+  assert.deepEqual(calls.pop(), { method: 'PUT', path: '/api/supplier-providers/register/credential', body: { package_revision: 'r1', credential: 'test-key' } });
+  assert.equal(find('input', 'API key').value, '');
+  assert.equal(find('input', 'API key').attrs.placeholder, 'Saved');
+
+  await click(find('button', 'Remove API key'));
+  assert.equal(calls.pop().body.credential, null);
+  assert.equal(find('button', 'Remove API key'), undefined);
+
+  Object.assign(provider, { credential_outdated: true });
+  await control.toggle();
+  assert.match(text(control), /endpoints changed, so the saved API key is not used/);
+  assert.ok(find('button', 'Remove API key'));
+  Object.assign(provider, { accepts_credential: false });
+  await control.toggle();
+  await click(find('button', 'Remove saved credential'));
+  assert.equal(calls.pop().body.credential, null);
+});

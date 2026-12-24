@@ -10,7 +10,7 @@ use std::time::Duration;
 const VARIABLE: &str = "BILLCRAFT_TEST_ENDPOINTS";
 const PDF: &[u8] = b"%PDF-1.7\npackage test";
 
-/// Records requests as "METHOD path authorization" and sends the same reply to each.
+/// Records requests as "METHOD path credential" and sends the same reply to each.
 struct Service {
     origin: String,
     seen: Arc<Mutex<Vec<String>>>,
@@ -25,12 +25,13 @@ impl Service {
             let log = log.clone();
             async move {
                 axum::body::to_bytes(body, 1 << 20).await.unwrap();
-                let authorization = parts.headers.get("authorization");
+                let headers = &parts.headers;
+                let credential = headers.get("authorization").or(headers.get("x-api-key"));
                 log.lock().unwrap().push(format!(
                     "{} {} {}",
                     parts.method,
                     parts.uri,
-                    authorization.map_or("", |value| value.to_str().unwrap())
+                    credential.map_or("", |value| value.to_str().unwrap())
                 ));
                 reply
             }
@@ -208,7 +209,7 @@ mod redirected {
     }
 
     /// A provider that returns the service's reply as its evidence.
-    fn supplier_package(folder: &Path) {
+    fn supplier_package(folder: &Path, requires_credential: bool) {
         use sha2::Digest;
         use std::io::Write;
         let capabilities = json!({
@@ -216,7 +217,7 @@ mod redirected {
             "identifiers": [{"namespace": "register", "requires_holder": false}],
             "name_and_locality": false,
             "policy": {"timeout_ms": 2000, "requests_per_minute": 6, "retention": "transient",
-                "charge": null, "requires_credential": false},
+                "charge": null, "requires_credential": requires_credential},
         });
         let text = capabilities.to_string();
         let module = wat::parse_str(format!(
@@ -270,9 +271,9 @@ mod redirected {
         archive.finish().unwrap();
     }
 
-    async fn supplier_lookup(endpoints: Value) -> Value {
+    async fn supplier_lookup(endpoints: Value, key: Option<&str>) -> Value {
         let folder = tempfile::tempdir().unwrap();
-        supplier_package(folder.path());
+        supplier_package(folder.path(), key.is_some());
         let session = Session::start(endpoints).await;
         let plugin = session.install(folder.path(), "test-register.zip").await;
         let providers = session
@@ -283,6 +284,13 @@ mod redirected {
         let approval = json!({"enabled": true, "allow_transient_evidence": true,
             "monthly_limit": null, "package_revision": provider["package_revision"]});
         let path = format!("/api/supplier-providers/{plugin}");
+        if let Some(key) = key {
+            let credential =
+                json!({"credential": key, "package_revision": provider["package_revision"]});
+            session
+                .call("PUT", &format!("{path}/credential"), credential)
+                .await;
+        }
         session.call("PUT", &path, approval).await;
         let document = session.add_document().await;
         let pending = json!({"ids": [document], "status": "pending"});
@@ -299,8 +307,21 @@ mod redirected {
             r#"{"status":"no_result","candidates":[],"vat":null,"retry_after_seconds":null}"#,
         )
         .await;
-        let reply = supplier_lookup(json!({"https://registry.example": registry.origin})).await;
+        let reply =
+            supplier_lookup(json!({"https://registry.example": registry.origin}), None).await;
         assert_eq!(registry.seen(), ["POST /search "], "{reply}");
+        assert!(reply.to_string().contains("no_result"), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn a_supplier_request_uses_the_api_key_from_the_settings() {
+        let registry = Service::start(
+            r#"{"status":"no_result","candidates":[],"vat":null,"retry_after_seconds":null}"#,
+        )
+        .await;
+        let endpoints = json!({"https://registry.example": registry.origin});
+        let reply = supplier_lookup(endpoints, Some("made-up")).await;
+        assert_eq!(registry.seen(), ["POST /search made-up"], "{reply}");
         assert!(reply.to_string().contains("no_result"), "{reply}");
     }
 
