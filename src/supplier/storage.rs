@@ -112,6 +112,15 @@ pub fn credential(
     .optional()
 }
 
+/// Whether a credential is saved, for whichever endpoints.
+pub fn has_credential(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM supplier_credentials WHERE org_id = ?1 AND plugin_id = ?2)",
+        params![org, plugin],
+        |r| r.get(0),
+    )
+}
+
 pub fn set_credential(
     db: &Connection,
     org: &str,

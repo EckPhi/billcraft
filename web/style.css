@@ -333,7 +333,7 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 @media (max-width: 800px) {
   .shell, .shell.three { grid-template-columns: 1fr; height: auto; }
   .side { border-right: 0; border-bottom: 1px solid var(--border); }
-  .rowi { flex-wrap: wrap; } .rowi input[type=text], .rowi select { width: 100%; }
+  .rowi { flex-wrap: wrap; } .rowi input[type=text], .rowi input[type=password], .rowi select { width: 100%; }
 }
 @media (max-width: 900px) {
   .shell.inbox-shell { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: 100vh; height: 100dvh; }

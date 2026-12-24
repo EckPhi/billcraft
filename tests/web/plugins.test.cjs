@@ -362,4 +362,13 @@ test('a provider plugin saves and removes its API key without showing it', async
   await click(find('button', 'Remove API key'));
   assert.equal(calls.pop().body.credential, null);
   assert.equal(find('button', 'Remove API key'), undefined);
+
+  Object.assign(provider, { credential_outdated: true });
+  await control.toggle();
+  assert.match(text(control), /endpoints changed, so the saved API key is not used/);
+  assert.ok(find('button', 'Remove API key'));
+  Object.assign(provider, { accepts_credential: false });
+  await control.toggle();
+  await click(find('button', 'Remove saved credential'));
+  assert.equal(calls.pop().body.credential, null);
 });

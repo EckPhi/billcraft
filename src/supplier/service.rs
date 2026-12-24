@@ -24,6 +24,8 @@ pub struct Provider {
     /// Whether the organization can set a credential. The secret itself is never returned.
     accepts_credential: bool,
     credential_source: Option<host::CredentialSource>,
+    /// A saved credential is unused because the package no longer sends it to its endpoints.
+    credential_outdated: bool,
     pending_charge: bool,
     active: bool,
     monthly_limit: Option<i64>,
@@ -43,7 +45,8 @@ pub struct ActivationInput {
 #[serde(deny_unknown_fields)]
 pub struct CredentialInput {
     pub package_revision: String,
-    /// `None` removes the saved credential.
+    /// `null` removes the saved credential. A missing field is an error.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub credential: Option<String>,
 }
 
@@ -153,6 +156,12 @@ impl Provider {
         )?
         .is_some();
         let target = runtime.credential_target();
+        let accepts_credential = target.is_some();
+        let credential_source = target.and_then(|target| {
+            host::credential(db, org, &entry.id, runtime.scope(entry), &target)
+                .ok()
+                .map(|(_, source)| source)
+        });
         Ok(Self {
             id: entry.id.clone(),
             name: entry.name.clone(),
@@ -162,12 +171,10 @@ impl Provider {
                 Runtime::Legacy(_) => None,
                 Runtime::Wasm(package) => Some(package.access.clone()),
             },
-            accepts_credential: target.is_some(),
-            credential_source: target.and_then(|target| {
-                host::credential(db, org, &entry.id, runtime.scope(entry), &target)
-                    .ok()
-                    .map(|(_, source)| source)
-            }),
+            accepts_credential,
+            credential_source,
+            credential_outdated: credential_source != Some(host::CredentialSource::Saved)
+                && storage::has_credential(db, org, &entry.id)?,
             pending_charge,
             active,
             monthly_limit: activation.and_then(|a| a.monthly_limit),
@@ -325,18 +332,29 @@ pub fn set_credential(
         if input.package_revision != fingerprint(entry, &runtime) {
             return Err(AccessError::PackageChanged);
         }
-        let target = runtime
-            .credential_target()
-            .ok_or(AccessError::Ineligible("This provider needs no credential"))?;
+        let target = runtime.credential_target();
         let db = store.db.lock().unwrap();
         match input.credential.as_deref().map(str::trim) {
             Some(secret) => {
+                let target =
+                    target.ok_or(AccessError::Ineligible("This provider needs no credential"))?;
                 target.header(secret).map_err(|_| {
                     AccessError::Ineligible("Enter a valid API key or access token")
                 })?;
                 storage::set_credential(&db, org, plugin, &target, secret)?;
             }
-            None => storage::remove_credential(&db, org, plugin)?,
+            None => {
+                let scope = storage::Scope {
+                    org,
+                    adapter: runtime.scope(entry),
+                };
+                if storage::uncertain_operation(&db, &scope)?.is_some() {
+                    return Err(AccessError::Ineligible(
+                        "Reconcile the pending charge before removing the credential",
+                    ));
+                }
+                storage::remove_credential(&db, org, plugin)?;
+            }
         }
         let activation = storage::activation(&db, org, plugin)?;
         Provider::from_package(entry, &runtime, org, &db, activation)

@@ -1073,10 +1073,12 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
         if state.integrations.iter().any(|i| i.plugin_id == id) {
             bail!("Remove the integrations that use this plugin first");
         }
-        crate::supplier::storage::remove_credentials(&store.db.lock().unwrap(), id)?;
         state.plugins.retain(|p| p.id != id);
         Ok(())
-    })
+    })?;
+    // Only once the plugin is gone, so a failed deletion keeps its credentials.
+    crate::supplier::storage::remove_credentials(&store.db.lock().unwrap(), id)?;
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -1084,12 +1084,12 @@ impl PluginRun {
                         .wait_actionable(&sel, scope, budget, Actionability::Type)
                         .await?;
                 }
-                with_timeout(
-                    "type",
+                tokio::time::timeout(
                     budget.saturating_sub(started.elapsed()),
                     frame.type_into(&sel, scope, &s("value")),
                 )
-                .await?;
+                .await
+                .map_err(|_| anyhow!("type timed out after {} ms", budget.as_millis()))??;
             }
             "dropdownSelect" => {
                 let sel = s("selector");

@@ -493,15 +493,15 @@ URL. Use the existing HTTPS capability for bearer authentication or paid JSON re
 BillCraft shows an **API key** or **Access token** field for every provider with
 `requires_credential: true`. Open **Organization settings** on the installed provider in
 **Settings → Provider Plugins** and save the credential before you activate the provider. Each
-organization has its own credential. BillCraft stores it in the instance database, never shows it
-again, and deletes it with the plugin or the organization. If a package update changes the
-endpoints, enter the credential again.
+organization has its own credential. BillCraft stores it unencrypted in the instance database, never
+shows it again, and deletes it with the plugin or the organization. If a package update changes the
+endpoints, BillCraft stops using the credential until you enter it again.
 
 A host operator can provide credentials in deployment secrets instead. Configure
 `BILLCRAFT_SUPPLIER_HTTPS_GRANTS` with a JSON array of records with `organization`
 (the BillCraft organization ID), `package` (the manifest ID), exact `lookup` and
 `reconcile` URLs (or `null` for reconcile), and either `api_key` for a named endpoint or `bearer`.
-A credential saved in the settings takes precedence. BillCraft attaches the credential at dispatch
+A credential saved in the settings takes precedence, and removing it falls back to this one. BillCraft attaches the credential at dispatch
 and omits it from the guest and package. A paid endpoint needs a credential, a declared maximum and currency,
 and a separate status endpoint on the same origin. BillCraft sends `{"operation_key":"...",
 "query":{...}}` for submission and just `{"operation_key":"..."}` for status. A paid

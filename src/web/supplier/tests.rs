@@ -1091,6 +1091,46 @@ async fn supplier_api_key_is_bound_to_the_reviewed_endpoint() -> anyhow::Result<
     let stale = json!({"package_revision":old, "credential":"test-key"});
     let (status, _) = call(&f.router, &f.org, "PUT", &path, stale).await;
     assert_eq!(status, StatusCode::CONFLICT);
+
+    assert_eq!(f.provider(&f.org).await["credential_outdated"], true);
+    f.store.update(|state| {
+        let plugin = state.plugins.iter_mut().find(|p| p.id == f.company);
+        plugin.unwrap().definition["capabilities"]["policy"]["requires_credential"] = json!(false);
+    });
+    let provider = f.provider(&f.org).await;
+    assert_eq!(provider["accepts_credential"], false);
+    assert_eq!(provider["credential_outdated"], true);
+    let (status, removed) = f.save_key(&f.org, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["credential_outdated"], false);
+    assert_eq!(f.saved_keys(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_api_key_survives_an_incomplete_request_and_a_pending_charge() -> anyhow::Result<()>
+{
+    let (definition, module) = api_key_provider()?;
+    let f = Fixture::with_company(&definition, &module).await?;
+    f.save_key(&f.org, json!("test-key")).await;
+    let path = format!("/api/supplier-providers/{}/credential", f.company);
+    let missing = json!({"package_revision":f.revision(&f.company).await});
+    let (status, _) = call(&f.router, &f.org, "PUT", &path, missing).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(f.saved_keys(), 1);
+
+    f.store.db.lock().unwrap().execute(
+        "INSERT INTO supplier_operations (org_id, adapter, request_id, operation_key, started_at,
+         period, currency, reserved, state)
+         VALUES (?1, 'api-key-register', 'r', 'o', 0, '2026-12', 'EUR', 2, 'uncertain')",
+        [&f.org],
+    )?;
+    let (status, _) = f.save_key(&f.org, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let path = format!("/api/plugins/{}", f.company);
+    let (status, _) = call(&f.router, &f.org, "DELETE", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(f.saved_keys(), 1);
     Ok(())
 }
 

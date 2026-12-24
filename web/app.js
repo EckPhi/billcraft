@@ -2336,7 +2336,7 @@ function settingsShell(page, arg) {
 function backupSettings() {
   const documents = checkbox("Documents", true, "Invoice records and original PDFs.");
   const settings = checkbox("Settings", true, "Organizations, integrations, and export settings.");
-  const credentials = checkbox("Saved credentials and custom plugins", false, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP.");
+  const credentials = checkbox("Saved credentials and custom plugins", false, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Credentials of provider plugins are not included.");
   const download = h("a", { class: "btn primary", target: "_blank", rel: "noopener" }, "Download backup");
   const updateDownload = () => {
     credentials.input.disabled = !settings.input.checked;
@@ -3145,6 +3145,14 @@ function supplierActivation(plugin) {
         toast(credential === null ? `${keyLabel} removed` : `${keyLabel} saved`);
       } catch (error) { status.textContent = error.message; }
     };
+    const keyButton = (label, credential) => h("button", { class: "btn sm", onclick: async (event) => {
+      const target = event.currentTarget;
+      target.disabled = true;
+      try { await saveKey(credential()); } finally { target.disabled = false; }
+    } }, label);
+    const outdated = !provider.credential_outdated ? null : h("p", { class: "notice small" },
+      key ? `The provider's endpoints changed, so the saved ${keyLabel} is not used. Enter it again or remove it.`
+        : "This provider no longer needs the saved credential.");
     const save = async (enabled) => {
       if (org !== currentOrg) return;
       if (enabled && key?.value.trim()) {
@@ -3171,14 +3179,15 @@ function supplierActivation(plugin) {
         if (org !== currentOrg) return;
         status.textContent = outcome.settled ? "The charge was reconciled." : "A definitive charge outcome is unavailable.";
         if (outcome.settled) reconcile.remove();
-      } catch (error) { status.textContent = error.message; }
+      } catch (error) { status.textContent = SUPPLIER_STATUS[error.message] || error.message; }
       finally { reconcile.disabled = false; }
     } }, "Reconcile pending charge");
-    body.replaceChildren(h("div", {}, status,
+    body.replaceChildren(h("div", {}, status, outdated,
       key ? h("div", {}, field(keyLabel, key, "Used only for this organization and the endpoints below."),
         h("div", { class: "row" },
-          h("button", { class: "btn sm", onclick: () => saveKey(key.value.trim()) }, `Save ${keyLabel}`),
-          keySaved ? h("button", { class: "btn sm", onclick: () => saveKey(null) }, `Remove ${keyLabel}`) : null)) : null,
+          keyButton(`Save ${keyLabel}`, () => key.value.trim()),
+          keySaved || outdated ? keyButton(`Remove ${keyLabel}`, () => null) : null))
+        : outdated ? keyButton("Remove saved credential", () => null) : null,
       destinations,
       destinations ? h("p", {}, "Activation allows this provider to send required supplier fields to the listed endpoints.") : null, approve,
       limit ? field(`Monthly cap (${charge.currency} minor units${simulated ? ", simulated" : ""})`, limit) : null,
@@ -3209,7 +3218,7 @@ const SUPPLIER_STATUS = {
   service_error: "The provider could not complete the lookup. Continue with the invoice evidence.",
   provider_inactive: "Activate this provider for the organization in Provider Plugins.",
   provider_unavailable: "The installed provider is unavailable.",
-  credential_scope_required: "Save the API key for this provider in Provider Plugins.",
+  credential_scope_required: "Save the API key or access token for this provider in Provider Plugins.",
   identifier_or_holder_required: "Enter the identifier and the required registered holder name.",
   supported_identifier_or_targeted_name_required: "Enter a supported identifier or a legal name and locality.",
   quota_reached: "The provider request limit was reached. Try again later.",
