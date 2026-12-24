@@ -21,6 +21,9 @@ pub struct Provider {
     package_revision: String,
     capabilities: Capabilities,
     host_capability: Option<wasm::Capability>,
+    /// Whether the organization can set a credential. The secret itself is never returned.
+    accepts_credential: bool,
+    credential_source: Option<host::CredentialSource>,
     pending_charge: bool,
     active: bool,
     monthly_limit: Option<i64>,
@@ -34,6 +37,14 @@ pub struct ActivationInput {
     #[serde(default)]
     pub allow_transient_evidence: bool,
     pub monthly_limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialInput {
+    pub package_revision: String,
+    /// `None` removes the saved credential.
+    pub credential: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,8 +99,21 @@ impl Runtime {
         }
     }
 
+    fn credential_target(&self) -> Option<host::CredentialTarget<'_>> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Wasm(package) => host::credential_target(
+                &package.access,
+                package.capabilities.policy.requires_credential,
+            )
+            .ok()
+            .flatten(),
+        }
+    }
+
     fn credential_scope(
         &self,
+        db: &Connection,
         entry: &PluginEntry,
         org: &str,
     ) -> Result<Option<String>, AccessError> {
@@ -97,8 +121,8 @@ impl Runtime {
             return Ok(None);
         }
         let scope = self.scope(entry);
-        if let Self::Wasm(package) = self {
-            host::credential(org, scope, &package.access, true)
+        if let Some(target) = self.credential_target() {
+            host::credential(db, org, &entry.id, scope, &target)
                 .map_err(|_| AccessError::Ineligible("credential_scope_required"))?;
         }
         Ok(Some(scope.to_owned()))
@@ -117,7 +141,7 @@ impl Provider {
         let active = activation.as_ref().is_some_and(|a| {
             a.fingerprint == package_revision
                 && runtime
-                    .credential_scope(entry, org)
+                    .credential_scope(db, entry, org)
                     .is_ok_and(|scope| scope == a.credential_scope)
         });
         let pending_charge = storage::uncertain_operation(
@@ -128,6 +152,7 @@ impl Provider {
             },
         )?
         .is_some();
+        let target = runtime.credential_target();
         Ok(Self {
             id: entry.id.clone(),
             name: entry.name.clone(),
@@ -137,6 +162,12 @@ impl Provider {
                 Runtime::Legacy(_) => None,
                 Runtime::Wasm(package) => Some(package.access.clone()),
             },
+            accepts_credential: target.is_some(),
+            credential_source: target.and_then(|target| {
+                host::credential(db, org, &entry.id, runtime.scope(entry), &target)
+                    .ok()
+                    .map(|(_, source)| source)
+            }),
             pending_charge,
             active,
             monthly_limit: activation.and_then(|a| a.monthly_limit),
@@ -233,6 +264,7 @@ pub fn configure(
     store.read(|state| {
         let (entry, runtime) = installed(state, org, plugin)?;
         let policy = runtime.capabilities().policy;
+        let db = store.db.lock().unwrap();
         let activation = if input.enabled {
             let package_revision = fingerprint(entry, &runtime);
             if input.package_revision.as_deref() != Some(package_revision.as_str()) {
@@ -263,14 +295,50 @@ pub fn configure(
             Some(storage::Activation {
                 fingerprint: package_revision,
                 revision: new_id(),
-                credential_scope: runtime.credential_scope(entry, org)?,
+                credential_scope: match runtime.credential_scope(&db, entry, org) {
+                    Err(AccessError::Ineligible(_)) if runtime.credential_target().is_some() => {
+                        return Err(AccessError::Ineligible(
+                            "Save the provider's API key or access token first",
+                        ))
+                    }
+                    scope => scope?,
+                },
                 monthly_limit: input.monthly_limit,
             })
         } else {
             None
         };
-        let db = store.db.lock().unwrap();
         storage::set_activation(&db, org, plugin, activation.as_ref())?;
+        Provider::from_package(entry, &runtime, org, &db, activation)
+    })
+}
+
+pub fn set_credential(
+    store: &Store,
+    org: &str,
+    plugin: &str,
+    input: CredentialInput,
+) -> Result<Provider, AccessError> {
+    store.read(|state| {
+        let (entry, runtime) = installed(state, org, plugin)?;
+        // The credential is bound to the endpoints of the package the person reviewed.
+        if input.package_revision != fingerprint(entry, &runtime) {
+            return Err(AccessError::PackageChanged);
+        }
+        let target = runtime
+            .credential_target()
+            .ok_or(AccessError::Ineligible("This provider needs no credential"))?;
+        let db = store.db.lock().unwrap();
+        match input.credential.as_deref().map(str::trim) {
+            Some(secret) => {
+                target.header(secret).map_err(|_| {
+                    AccessError::Ineligible("Enter a valid API key or access token")
+                })?;
+                storage::set_credential(&db, org, plugin, &target, secret)?;
+            }
+            None => storage::remove_credential(&db, org, plugin)?,
+        }
+        let activation = storage::activation(&db, org, plugin)?;
         Provider::from_package(entry, &runtime, org, &db, activation)
     })
 }
@@ -300,7 +368,7 @@ fn approved(
     let activation = storage::activation(db, org, &entry.id)?
         .filter(|a| a.fingerprint == fingerprint(entry, runtime))
         .ok_or(AccessError::Ineligible("provider_inactive"))?;
-    if runtime.credential_scope(entry, org)? != activation.credential_scope {
+    if runtime.credential_scope(db, entry, org)? != activation.credential_scope {
         return Err(AccessError::Ineligible("credential_scope_required"));
     }
     Ok(activation)
@@ -598,7 +666,7 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
         };
         let package_revision = fingerprint(entry, &runtime);
         let policy = runtime.capabilities().policy;
-        let credential = runtime.credential_scope(entry, org)?;
+        let credential = runtime.credential_scope(&tx, entry, org)?;
         // An explicit reconciliation authorizes a status request for an already
         // submitted operation, even if the organization deactivated lookups.
         let operation = storage::claim_reconciliation(

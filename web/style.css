@@ -355,6 +355,9 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .plugin-row { flex-wrap: wrap; }
 .plugin-row .d { overflow-wrap: anywhere; }
 .plugin-actions { flex-wrap: wrap; }
+.plugin-row:has(details[open]) .t { flex-basis: 300px; }
+.plugin-actions:has(details[open]) { flex-basis: 100%; }
+.plugin-actions details[open] { flex-basis: 100%; }
 
 .plugin-diff { max-height: 55vh; overflow: auto; white-space: pre-wrap; }
 .plugin-incompatible, .plugin-removed { color: var(--red, #b91c1c); }

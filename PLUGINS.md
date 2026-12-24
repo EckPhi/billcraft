@@ -458,7 +458,7 @@ guest's buffer and returns its length. Discovery has no host calls. BillCraft ca
 charge status directly when the guest exits before reaching the status capability.
 BillCraft selects the destination and request body and makes a POST to the approved endpoint
 with the selected supplier query. Redirects, proxies, and restricted network addresses
-are denied. Organization activation shows the endpoints before disclosure is authorized.
+are denied. **Organization settings** shows the endpoints before disclosure is authorized.
 
 Providers using free HTTPS endpoints can instead declare named requests:
 
@@ -487,17 +487,22 @@ empty body or `POST` with declared `application/json`, `application/xml`, or
 the approved URL and method, validates the resolved address and enforces the same response
 size, deadline and quota as the JSON transport. Guest formatting should use only the fields
 supplied in the typed lookup input. A named capability with `requires_credential: true`
-must declare exactly one POST endpoint. Grant its key with an `api_key` field in
-`BILLCRAFT_SUPPLIER_HTTPS_GRANTS` and set `reconcile` to `null`. BillCraft sends the key
-as `X-API-KEY` to the exact granted URL. Use the existing HTTPS capability for bearer
-authentication or paid JSON requests.
+must declare exactly one POST endpoint. BillCraft sends its key as `X-API-KEY` to that exact
+URL. Use the existing HTTPS capability for bearer authentication or paid JSON requests.
 
-A bearer-authenticated provider also requires a host-operator grant. Configure
+BillCraft shows an **API key** or **Access token** field for every provider with
+`requires_credential: true`. Open **Organization settings** on the installed provider in
+**Settings → Provider Plugins** and save the credential before you activate the provider. Each
+organization has its own credential. BillCraft stores it in the instance database, never shows it
+again, and deletes it with the plugin or the organization. If a package update changes the
+endpoints, enter the credential again.
+
+A host operator can provide credentials in deployment secrets instead. Configure
 `BILLCRAFT_SUPPLIER_HTTPS_GRANTS` with a JSON array of records with `organization`
 (the BillCraft organization ID), `package` (the manifest ID), exact `lookup` and
-`reconcile` URLs (or `null` for reconcile), and `bearer`. Keep that configuration
-in deployment secrets. BillCraft attaches the credential at dispatch and omits it from
-the guest and package. A paid endpoint needs a credential, a declared maximum and currency,
+`reconcile` URLs (or `null` for reconcile), and either `api_key` for a named endpoint or `bearer`.
+A credential saved in the settings takes precedence. BillCraft attaches the credential at dispatch
+and omits it from the guest and package. A paid endpoint needs a credential, a declared maximum and currency,
 and a separate status endpoint on the same origin. BillCraft sends `{"operation_key":"...",
 "query":{...}}` for submission and just `{"operation_key":"..."}` for status. A paid
 endpoint must treat the operation key as idempotent and return
@@ -508,7 +513,7 @@ BillCraft records the receipt and blocks new paid lookups when the charge is unc
 To try the fictional providers, copy
 [`synthetic-trade.json`](tests/fixtures/plugins/synthetic-trade.json) and
 [`synthetic-company.json`](tests/fixtures/plugins/synthetic-company.json) into a server-local
-plugin source. Install them in **Settings → Provider Plugins**, then open **Organization activation** on each
+plugin source. Install them in **Settings → Provider Plugins**, then open **Organization settings** on each
 installed provider for the selected organization. The company provider issues a synthetic
 credential grant scoped to that organization and adapter. Set a monthly cap of at least two EUR
 minor units for the simulated billing. A changed package requires approval again.
@@ -541,7 +546,7 @@ and run `tests/fixtures/plugins/guests/build.sh` with that Rust toolchain.
 BillCraft and plugin users consume the published manifests directly.
 
 Portable backups include the selected documents and application settings. Supplier activation,
-usage totals, and pending charges live in the instance database and are excluded from those
+credentials, usage totals, and pending charges live in the instance database and are excluded from those
 backups. After a portable restore, these synthetic providers start inactive. Activating them
 starts with empty simulated usage totals and no access to pending lookups from the original
 instance. Before enabling a live paid provider on a restored instance, BillCraft will need

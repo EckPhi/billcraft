@@ -225,6 +225,10 @@ pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> R
             [&org.id],
         )?;
         tx.execute(
+            "DELETE FROM supplier_credentials WHERE org_id = ?1",
+            [&org.id],
+        )?;
+        tx.execute(
             "DELETE FROM supplier_operations WHERE org_id = ?1",
             [&org.id],
         )?;

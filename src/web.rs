@@ -257,6 +257,10 @@ fn router_with_credentials(
         .route("/api/supplier-providers", get(supplier::providers))
         .route("/api/supplier-providers/{plugin}", put(supplier::configure))
         .route(
+            "/api/supplier-providers/{plugin}/credential",
+            put(supplier::set_credential),
+        )
+        .route(
             "/api/supplier-providers/{plugin}/reconcile",
             post(supplier::reconcile),
         )

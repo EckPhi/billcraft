@@ -1073,6 +1073,7 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
         if state.integrations.iter().any(|i| i.plugin_id == id) {
             bail!("Remove the integrations that use this plugin first");
         }
+        crate::supplier::storage::remove_credentials(&store.db.lock().unwrap(), id)?;
         state.plugins.retain(|p| p.id != id);
         Ok(())
     })
