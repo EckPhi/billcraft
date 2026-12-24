@@ -1,5 +1,6 @@
 use super::host::Invocation;
 use super::package::Manifest;
+use crate::model::FailureCode;
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,6 +35,7 @@ pub enum Operation {
 struct Outcome {
     reference: Option<String>,
     error: Option<String>,
+    code: Option<String>,
     documents: Option<Vec<DocumentOutcome>>,
 }
 
@@ -43,11 +45,56 @@ struct DocumentOutcome {
     id: String,
     reference: Option<String>,
     error: Option<String>,
+    code: Option<String>,
+}
+
+/// A failed delivery. Exporters that predate failure codes leave `code` empty.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub code: Option<FailureCode>,
+    pub message: String,
+    /// The record that a partial delivery already created.
+    pub reference: Option<String>,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Failure {}
+
+impl Failure {
+    pub fn new(code: FailureCode, message: impl std::fmt::Display) -> Self {
+        Self {
+            code: Some(code),
+            message: message.to_string(),
+            reference: None,
+        }
+    }
+
+    /// The failure an error carries, or its text without a code.
+    pub fn from_error(error: anyhow::Error) -> Self {
+        error.downcast().unwrap_or_else(|error| Self {
+            code: None,
+            message: format!("{error:#}"),
+            reference: None,
+        })
+    }
+
+    /// Give an error a code, unless it already has one.
+    pub fn with_code(code: FailureCode) -> impl Fn(anyhow::Error) -> anyhow::Error {
+        move |error| {
+            let mut failure = Self::from_error(error);
+            failure.code.get_or_insert(code);
+            failure.into()
+        }
+    }
 }
 
 pub enum Report {
     Shared(String),
-    Documents(std::collections::BTreeMap<String, std::result::Result<String, String>>),
+    Documents(std::collections::BTreeMap<String, std::result::Result<String, Failure>>),
 }
 
 impl Report {
@@ -194,14 +241,65 @@ fn invoke(
     let ptr = alloc.call(&mut store, input.len() as u32)?;
     memory.write(&mut store, ptr as usize, &input)?;
     store.data_mut().host = Some(host);
-    let output = invoke
+    let result = invoke
         .call(&mut store, (operation as i32, ptr, input.len() as u32))
         .map_err(|error| {
             error.downcast_ref::<super::host::Denied>().map_or_else(
                 || anyhow::anyhow!("Exporter execution failed"),
                 |denied| anyhow::anyhow!("{denied}"),
             )
-        })?;
+        })
+        .and_then(|output| report(&store, memory, output, operation, deadline));
+    let host = store.data().host.as_ref().unwrap();
+    // Whatever went wrong, a record may exist once a request arrived. Only the exporter can know
+    // better, for example that the request was a preliminary upload, and says so with a code.
+    result.map_err(|error| {
+        let mut failure = Failure::from_error(error);
+        if failure.code.is_none() && host.may_have_delivered() {
+            failure.code = Some(FailureCode::PartialDelivery);
+        }
+        if failure.code == Some(FailureCode::PartialDelivery) && failure.reference.is_none() {
+            failure.reference = host.created_id();
+        }
+        failure.into()
+    })
+}
+
+/// Read a failure the exporter reported.
+fn failure(
+    host: &Invocation,
+    error: &str,
+    code: Option<String>,
+    reference: Option<String>,
+) -> Result<Failure> {
+    let code = code.map(|code| {
+        serde_json::from_value(Value::String(code)).unwrap_or(FailureCode::PermanentFailure)
+    });
+    ensure!(
+        reference.is_none() || code == Some(FailureCode::PartialDelivery),
+        "Only a partial delivery can report an error and a reference"
+    );
+    ensure!(
+        reference.as_ref().is_none_or(|text| text.len() <= 4096),
+        "Exporter reference exceeds limit"
+    );
+    Ok(Failure {
+        code,
+        message: host.redact(&error.chars().take(1000).collect::<String>()),
+        reference: reference
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| host.redact(&text)),
+    })
+}
+
+/// Read and check the result the exporter returned.
+fn report(
+    store: &Store<State>,
+    memory: wasmtime::Memory,
+    output: u64,
+    operation: Operation,
+    deadline: Instant,
+) -> Result<Report> {
     // The host refuses calls after the deadline. A delivery it already made still counts.
     ensure!(
         Instant::now() <= deadline || store.data().host.as_ref().unwrap().delivered(),
@@ -211,11 +309,15 @@ fn invoke(
     let size = (output as u32) as usize;
     ensure!(size <= 128 * 1024, "Exporter result exceeds limit");
     let bytes = memory
-        .data(&store)
+        .data(store)
         .get(offset..offset.saturating_add(size))
         .context("Invalid exporter result buffer")?;
     let result: Outcome = serde_json::from_slice(bytes).context("Invalid exporter result")?;
     let host = store.data().host.as_ref().unwrap();
+    ensure!(
+        result.code.is_none() || result.error.is_some(),
+        "Exporter returned a failure code without an error"
+    );
     match (result.reference, result.error, result.documents) {
         (Some(reference), None, None) => {
             ensure!(
@@ -227,10 +329,13 @@ fn invoke(
             ensure!(reference.len() <= 4096, "Exporter reference exceeds limit");
             Ok(Report::Shared(host.redact(&reference)))
         }
-        (None, Some(error), None) => anyhow::bail!(
-            "{}",
-            host.redact(&error.chars().take(1000).collect::<String>())
-        ),
+        (reference, Some(error), None) => {
+            // After a request arrived, do not rely on a code this version cannot interpret.
+            let code = result
+                .code
+                .filter(|code| known(code) || !host.may_have_delivered());
+            Err(failure(host, &error, code, reference)?.into())
+        }
         (None, None, Some(documents)) if operation == Operation::Batch => {
             let ids = host.document_ids();
             ensure!(
@@ -244,11 +349,17 @@ fn invoke(
                     "Exporter returned an unknown document ID"
                 );
                 let report = match (document.reference, document.error) {
-                    (Some(reference), None) if host.delivered() && reference.len() <= 4096 => {
+                    (Some(reference), None)
+                        if document.code.is_none()
+                            && host.delivered()
+                            && reference.len() <= 4096 =>
+                    {
                         Ok(host.redact(&reference))
                     }
-                    (None, Some(error)) => {
-                        Err(host.redact(&error.chars().take(1000).collect::<String>()))
+                    // One accepted request can reject some of its documents, so a missing code
+                    // does not suggest a partial delivery here.
+                    (reference, Some(error)) => {
+                        Err(failure(host, &error, document.code, reference)?)
                     }
                     _ => anyhow::bail!("Invalid exporter document result"),
                 };
@@ -263,12 +374,29 @@ fn invoke(
     }
 }
 
+fn known(code: &str) -> bool {
+    code == "permanent_failure"
+        || serde_json::from_value::<FailureCode>(code.into())
+            .is_ok_and(|code| code != FailureCode::PermanentFailure)
+}
+
 pub async fn acquire() -> Result<tokio::sync::SemaphorePermit<'static>> {
     Ok(RUNS.acquire().await?)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Shortens deliveries started from this test's thread.
+    pub static TEST_DELIVERY_TIME: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// How long a delivery may take, given the size of its email attachments.
 fn delivery_time(mail_bytes: u64) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = TEST_DELIVERY_TIME.get() {
+        return limit;
+    }
     // Base64 with line breaks adds 37%.
     let encoded = mail_bytes.saturating_mul(137) / 100;
     Duration::from_secs(90 + encoded / MIN_MAIL_RATE)

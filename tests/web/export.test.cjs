@@ -13,7 +13,7 @@ function harness(report) {
     toast: () => {}, setTimeout: () => {}, reload: async () => {}, render: () => {}, fmtDate: x => x,
   });
   const source = fs.readFileSync('web/app.js','utf8');
-  vm.runInContext(source.slice(source.indexOf('function exportDialog('), source.indexOf('// ---------- tags ----------')),context);
+  vm.runInContext(source.slice(source.indexOf('const EXPORT_FAILURES'), source.indexOf('// ---------- tags ----------')),context);
   return {context,calls,dialogs};
 }
 const entry = (id,group) => ({id,groups:[group],group_ids:[group]});
@@ -70,4 +70,52 @@ test('export settings offer a catalog link until an exporter is installed', () =
   assert.ok(partial.some((node) => node.attrs.href === '#/settings/exporter-plugins/billcraft-webhook'));
   assert.ok(partial.some((node) => node.children.includes('Saved webhook')));
   assert.equal(partial.filter((node) => node.children.includes('Add destination')).length, 1);
+});
+
+test('a possible duplicate needs a choice between sending again and the other invoices', async () => {
+  const partial = [{id:'p',vendor:'Acme',invoice_id:'INV-42',destination_id:'folder',reference:'voucher-42'}];
+  const report = {blocked:[],warnings:[],partial,eligible_ids:['p','ok'],eligible_without_partial:['ok'],validation_required:true,validation_token:'current'};
+  const {context,calls,dialogs} = harness(report);
+  await context.runInvoiceExport({ids:['p','ok'],destination_id:'folder'});
+  assert.equal(calls.length, 1);
+  assert.match(JSON.stringify(dialogs[0].body), /second record.*Acme.*INV-42.*voucher-42/);
+  const action = label => dialogs[0].actions.find(x => x.label === label);
+  assert.ok(!action('Export with warnings'));
+  await action('Export the others').onclick();
+  assert.equal(calls[1].body.skip_partial, true);
+  assert.equal(calls[1].body.confirmation, undefined);
+  await action('Send again anyway').onclick();
+  const sent = calls.at(-1);
+  assert.equal(sent.url, '/api/documents/export');
+  assert.equal(sent.body.confirmation, 'current');
+  assert.ok(!sent.body.skip_partial);
+
+  const only = harness({...report, eligible_ids:['p'], eligible_without_partial:[]});
+  await only.context.runInvoiceExport({ids:['p']});
+  assert.ok(!only.dialogs[0].actions.some(x => x.label === 'Export the others'));
+});
+
+test('failed exports offer the next step that fits the failure', () => {
+  const {context} = harness({});
+  let edited;
+  context.editDestination = dest => { edited = dest.id; };
+  context.exporterDefinitions = () => new Map([
+    ['billcraft-email', {hostCapability:{kind:'mail'}}], ['billcraft-lexware', {hostCapability:{kind:'http'}}],
+  ]);
+  const step = (exporter_id, code, extra) => context.exportNextStep({id:'dest',exporter_id}, {status:'failed',code,...extra});
+  const text = (...args) => JSON.stringify(step(...args));
+  const find = (node, tag) => Array.isArray(node) ? (node[0] === tag ? node : node.map(x => find(x, tag)).find(Boolean)) : null;
+
+  find(step('billcraft-lexware','authentication_failed'), 'button')[1].onclick();
+  assert.equal(edited, 'dest');
+  assert.match(text('billcraft-email','authentication_failed'), /#\/settings\/server/);
+  assert.ok(!text('billcraft-email','authentication_failed').includes('Open destination settings'));
+  assert.match(text('billcraft-email','invalid_configuration'), /Open destination settings.*Open mail server settings/);
+  assert.match(text('billcraft-sevdesk','invalid_configuration'), /exporter-plugins\/billcraft-sevdesk/);
+  assert.match(text('billcraft-lexware','partial_delivery',{reference:'voucher-42'}), /Check the recipient.*voucher-42/);
+  assert.match(text('billcraft-lexware','rate_limited'), /Wait/);
+  // A removed destination has no settings to open, and older history has no code.
+  assert.ok(!find(context.exportNextStep(undefined, {status:'failed',code:'authentication_failed'}), 'button'));
+  assert.equal(step('billcraft-lexware', undefined), null);
+  assert.equal(step('billcraft-lexware', 'from_the_future'), null);
 });

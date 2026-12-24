@@ -38,6 +38,22 @@ pub struct EmailMeta {
     pub forwarded_by: Option<String>,
 }
 
+/// Why an export failed. Exporters return these names in `code`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureCode {
+    InvalidConfiguration,
+    AuthenticationFailed,
+    RateLimited,
+    ServiceUnavailable,
+    TemporaryFailure,
+    /// The recipient has, or may have, a record of the document. Sending again can duplicate it.
+    PartialDelivery,
+    /// Also any code this version does not know.
+    #[serde(other)]
+    PermanentFailure,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ExportRecord {
     /// pending | in-progress | completed | failed
@@ -45,10 +61,21 @@ pub struct ExportRecord {
     pub timestamp: DateTime<Utc>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<FailureCode>,
+    /// The recipient's reference. After a partial delivery, the record that already exists.
     #[serde(default)]
     pub reference: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<crate::classification::MissingGroup>,
+}
+
+impl ExportRecord {
+    /// Sending again can create a second record at the recipient. This stays true while a
+    /// confirmed retry runs, so a restart during the retry does not lose it.
+    pub fn is_partial(&self) -> bool {
+        self.code == Some(FailureCode::PartialDelivery)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

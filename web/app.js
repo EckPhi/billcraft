@@ -1001,7 +1001,7 @@ function docPane(d, extra, review) {
   };
   const exports = Object.entries(d.exports || {}).map(([id, e]) => {
     const dest = S.destinations.find((x) => x.id === id);
-    return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, e.status), " ", dest ? dest.name || dest.type : "Removed destination", " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, e.error) : null, e.warnings?.length ? h("div", { class: "muted" }, "Missing recommended tags: " + e.warnings.map((g) => g.name).join(", ")) : null);
+    return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, e.status), " ", dest ? dest.name || dest.type : "Removed destination", " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, e.error) : null, exportNextStep(dest, e), e.warnings?.length ? h("div", { class: "muted" }, "Missing recommended tags: " + e.warnings.map((g) => g.name).join(", ")) : null);
   });
   const pane = h("section", { class: "pane" },
     h("div", { class: "col-head" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", h("span", { class: "muted", style: "font-weight:400" }, d.invoice_id), h("span", { class: "spacer" }),
@@ -1291,6 +1291,35 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   };
 }
 
+const EXPORT_FAILURES = {
+  invalid_configuration: ["Settings need a change", "Correct them, then export again."],
+  authentication_failed: ["Sign-in failed", "Check the saved credentials, then export again."],
+  rate_limited: ["Too many requests", "Wait a few minutes, then export again."],
+  service_unavailable: ["Service unavailable", "Check that the service is reachable, or export again later."],
+  temporary_failure: ["Temporary failure", "Export again later."],
+  permanent_failure: ["Rejected", "Exporting again without a change will probably fail too."],
+  partial_delivery: ["Possibly delivered", "Check the recipient before you send it again. BillCraft does not send it again automatically."],
+};
+
+// What a failed export means and where to fix it. Exporters may not say why they failed.
+function exportNextStep(dest, e) {
+  const [label, advice] = (e.status !== "completed" && EXPORT_FAILURES[e.code]) || [];
+  if (!label) return null;
+  let action = null;
+  if (dest && ["invalid_configuration", "authentication_failed"].includes(e.code)) {
+    const definition = exporterDefinitions().get(dest.exporter_id);
+    const settings = () => h("button", { class: "btn sm", onclick: () => editDestination(dest) }, "Open destination settings");
+    const server = () => h("a", { class: "btn sm", href: "#/settings/server" }, "Open mail server settings");
+    if (!definition) action = h("a", { class: "btn sm", href: "#/settings/exporter-plugins/" + encodeURIComponent(dest.exporter_id) }, "Find exporter");
+    // Email signs in with the server's SMTP account, but the recipient is a destination setting.
+    else if (definition.hostCapability?.kind === "mail") action = e.code === "authentication_failed" ? server() : [settings(), server()];
+    else action = settings();
+  }
+  return h("div", {}, h("div", {}, h("b", {}, label), ". ", advice),
+    e.code === "partial_delivery" && e.reference ? h("div", { style: "overflow-wrap:anywhere" }, "Existing record: ", h("span", { class: "mono" }, e.reference)) : null,
+    action ? h("div", { class: "row", style: "margin-top:4px" }, action) : null);
+}
+
 function exportDialog(ids, destinationId = null) {
   const enabled = S.destinations.filter((d) => d.enabled);
   if (!enabled.length) { toast("Add an export destination first", true); location.hash = "#/settings/export"; return; }
@@ -1326,15 +1355,23 @@ async function runInvoiceExport(request, confirmation = null) {
 }
 
 function exportReport(report, request) {
-  const blocked = report.blocked || [], warnings = report.warnings || [];
+  const blocked = report.blocked || [], warnings = report.warnings || [], partial = report.partial || [];
+  const others = report.eligible_without_partial || [];
   const line = (x) => h("li", {}, h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_id || fmtDate(x.date), h("span", { class: "muted" }, " · missing " + x.groups.join(", ")));
   const actions = [];
   if (report.eligible_ids?.length) actions.push({
-    label: blocked.length ? "Export eligible invoices" : "Export with warnings", class: "primary",
+    label: partial.length ? "Send again anyway" : blocked.length ? "Export eligible invoices" : "Export with warnings", class: partial.length ? "danger" : "primary",
     onclick: () => runInvoiceExport(request, report.validation_token),
   });
+  if (partial.length && others.length) actions.push({
+    label: "Export the others", class: "primary", onclick: () => runInvoiceExport({ ...request, skip_partial: true }),
+  });
   if (blocked.length || warnings.length) actions.push({ label: "Open invoices to fix tags", onclick: () => showExportScope([...blocked, ...warnings]) });
+  const destinationName = (id) => { const d = S.destinations.find((x) => x.id === id); return d ? d.name || d.type : "Removed destination"; };
   modal("Export check", [
+    partial.length ? [h("p", {}, `${partial.length} earlier ${partial.length === 1 ? "delivery" : "deliveries"} may have arrived. Sending again can create a second record at the recipient:`),
+      h("ul", {}, partial.map((x) => h("li", {}, h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_id || fmtDate(x.date),
+        h("span", { class: "muted", style: "overflow-wrap:anywhere" }, " · " + destinationName(x.destination_id) + (x.reference ? " · existing record " + x.reference : " · no reference known")))))] : null,
     blocked.length ? [h("p", {}, `${blocked.length} ${blocked.length === 1 ? "invoice is" : "invoices are"} blocked until these tags are added:`), h("ul", {}, blocked.map(line))] : null,
     warnings.length ? [h("p", {}, "Missing recommended tags (export is allowed):"), h("ul", {}, warnings.map(line))] : null,
     !report.eligible_ids?.length ? h("p", {}, "No eligible invoices to export.") : h("p", {}, `${report.eligible_ids.length} ${report.eligible_ids.length === 1 ? "invoice" : "invoices"} can be exported. Nothing has been sent yet.`),

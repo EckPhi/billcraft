@@ -1,7 +1,8 @@
 {
   "id": "billcraft-webhook",
   "name": "Webhook",
-  "version": "1.0.1",
+  "version": "1.1.0",
+  "minBillCraftVersion": "2.8.0",
   "kind": "exporter",
   "schemaVersion": 1,
   "contractVersion": 1,

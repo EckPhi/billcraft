@@ -1189,6 +1189,9 @@ struct ExportBody {
     destination_id: Option<String>,
     #[serde(default)]
     for_zip: bool,
+    /// Leave out partial deliveries instead of asking to confirm them.
+    #[serde(default)]
+    skip_partial: bool,
     /// Acknowledges exactly the current validation result, never bypasses blockers.
     #[serde(default)]
     confirmation: Option<String>,
@@ -1198,6 +1201,7 @@ struct ExportSelection {
     report: Value,
     docs: Vec<Document>,
     contexts: std::collections::HashMap<String, crate::classification::ExportContext>,
+    partial: Vec<crate::runner::PartialDelivery>,
 }
 
 fn export_selection(
@@ -1218,11 +1222,19 @@ fn export_selection(
         }
         let mut blocked = vec![];
         let mut warnings = vec![];
+        // Deliveries that may duplicate a record, and invoices that can be sent without them.
+        let mut partial = vec![];
+        let mut partial_report = vec![];
+        let mut without_partial = vec![];
         let mut docs = vec![];
         let mut contexts = std::collections::HashMap::new();
         for d in s.documents.iter().filter(|d| ids.contains(&d.id)) {
+            let targets: Vec<_> = dests.iter().filter(|dest| !b.for_zip && crate::export::applies(d, dest, true)).collect();
+            let repeats: Vec<_> = targets.iter()
+                .filter_map(|dest| d.exports.get(&dest.id).filter(|e| e.is_partial()).map(|e| (dest, e))).collect();
+            let sendable = targets.len() > repeats.len();
             let eligible = if b.for_zip { d.status == DocStatus::Accepted && d.deleted_at.is_none() }
-                else { dests.iter().any(|dest| crate::export::applies(d, dest, true)) };
+                else { sendable || (!b.skip_partial && !repeats.is_empty()) };
             if !eligible { continue; }
             let ctx = crate::classification::ExportContext::of(s, d);
             let c = &ctx.classification;
@@ -1235,19 +1247,31 @@ fn export_selection(
             let warns: Vec<_> = c.missing_groups.iter().filter(|g| g.requirement == Requirement::Warning).collect();
             if !warns.is_empty() { warnings.push(entry(warns)); }
             if !errors.is_empty() { blocked.push(entry(errors)); }
-            else { docs.push(d.clone()); }
+            else {
+                docs.push(d.clone());
+                if sendable { without_partial.push(&d.id); }
+                for (dest, e) in repeats.iter().filter(|_| !b.skip_partial) {
+                    partial.push(crate::runner::PartialDelivery::of(d, &dest.id, e));
+                    partial_report.push(json!({
+                        "id": d.id, "vendor": d.vendor, "invoice_id": d.invoice_id, "date": d.date,
+                        "destination_id": dest.id, "reference": e.reference, "error": e.error,
+                        "timestamp": e.timestamp,
+                    }));
+                }
+            }
             contexts.insert(d.id.clone(), ctx);
         }
         let eligible_ids: Vec<_> = docs.iter().map(|d| &d.id).collect();
-        let mut report = json!({"ok":true, "blocked":blocked, "warnings":warnings, "eligible_ids":eligible_ids, "queued":false});
+        let mut report = json!({"ok":true, "blocked":blocked, "warnings":warnings, "eligible_ids":eligible_ids, "queued":false,
+            "partial":partial_report, "eligible_without_partial":without_partial});
         // Stable across hash-map ordering; include classification and destination changes.
         // The token only acknowledges this exact report: it is an unkeyed hash of data the
         // client already has, not an authorization. Blocked invoices are never in `docs`.
         let snapshots: BTreeMap<_,_> = contexts.iter().map(|(id,c)| (id, json!({"classification":c.classification,"pattern":c.org.export_pattern}))).collect();
         let token = crate::store::hex(&Sha256::digest(serde_json::to_vec(&json!({"report":report,"snapshots":snapshots,"destinations":dests,"zip":b.for_zip})).unwrap()));
-        report["validation_required"] = json!((!blocked.is_empty() || !warnings.is_empty()) && b.confirmation.as_deref() != Some(token.as_str()));
+        report["validation_required"] = json!((!blocked.is_empty() || !warnings.is_empty() || !partial.is_empty()) && b.confirmation.as_deref() != Some(token.as_str()));
         report["validation_token"] = json!(token);
-        Ok(ExportSelection { report, docs, contexts })
+        Ok(ExportSelection { report, docs, contexts, partial })
     })
 }
 
@@ -1279,6 +1303,7 @@ async fn docs_export(
         web.app.manual_export(
             selection.docs.iter().map(|d| d.id.clone()).collect(),
             b.destination_id,
+            std::mem::take(&mut selection.partial),
         );
         selection.report["queued"] = json!(true);
     }
@@ -4579,6 +4604,117 @@ mod tag_tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn partial_deliveries_need_a_confirmation_of_their_current_state() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(dir.path())?);
+        let org = store.org("").id;
+        for id in ["partial", "clean"] {
+            let doc: Document = serde_json::from_value(json!({
+                "id":id, "org_id":org, "type":"invoice", "date":"2026-12-01",
+                "vendor":"Acme", "provider":"local", "pdf_file":"", "created_at":"2026-12-01T00:00:00Z"
+            }))?;
+            store
+                .store_document(doc, format!("%PDF-1.7\n{id}").as_bytes())
+                .ok()
+                .unwrap();
+        }
+        let record = |time: &str| -> crate::model::ExportRecord {
+            serde_json::from_value(json!({
+                "status":"failed", "code":"partial_delivery", "reference":"voucher-42",
+                "error":"Upload failed", "timestamp":time
+            }))
+            .unwrap()
+        };
+        store.update_documents(|s| {
+            for id in ["one", "two"] {
+                s.destinations.push(
+                    serde_json::from_value(json!({
+                        "id":id, "org_id":org, "type":"filesystem", "enabled":true,
+                        "created_at":"2026-12-01T00:00:00Z"
+                    }))
+                    .unwrap(),
+                );
+            }
+            s.documents[0]
+                .exports
+                .insert("one".into(), record("2026-12-01T00:00:00Z"));
+        })?;
+        let (app, mut rx) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let export = |body: Value| call(&router, "POST", "/api/documents/export", &org, body);
+
+        let body = json!({"ids":["partial","clean"], "destination_id":"one"});
+        let (_, report) = export(body.clone()).await;
+        assert_eq!(report["validation_required"], true);
+        assert_eq!(report["queued"], false);
+        assert_eq!(report["partial"].as_array().unwrap().len(), 1);
+        assert_eq!(report["partial"][0]["reference"], "voucher-42");
+        assert_eq!(report["partial"][0]["destination_id"], "one");
+        assert_eq!(report["eligible_without_partial"], json!(["clean"]));
+        assert!(rx.try_recv().is_err());
+
+        // Another attempt since then makes the confirmation stale.
+        let mut confirmed = body.clone();
+        confirmed["confirmation"] = report["validation_token"].clone();
+        store.update_documents(|s| {
+            s.documents[0]
+                .exports
+                .insert("one".into(), record("2026-12-02T00:00:00Z"));
+        })?;
+        let (_, stale) = export(confirmed.clone()).await;
+        assert_eq!(stale["queued"], false);
+        confirmed["confirmation"] = stale["validation_token"].clone();
+        let (_, sent) = export(confirmed).await;
+        assert_eq!(sent["queued"], true);
+        let crate::runner::ExportJob::Manual { confirmed, .. } = rx.try_recv()? else {
+            panic!("expected manual job")
+        };
+        assert_eq!(confirmed.len(), 1);
+        assert_eq!(confirmed[0].doc_id, "partial");
+        assert_eq!(
+            confirmed[0].timestamp,
+            record("2026-12-02T00:00:00Z").timestamp
+        );
+
+        // Skipping needs no confirmation. The other destination can still get the invoice.
+        for (destination, ids) in [
+            (Some("one"), vec!["clean"]),
+            (None, vec!["partial", "clean"]),
+        ] {
+            let (_, sent) = export(json!({
+                "ids":["partial","clean"], "destination_id":destination, "skip_partial":true
+            }))
+            .await;
+            assert_eq!(sent["queued"], true, "{sent}");
+            assert_eq!(sent["partial"], json!([]));
+            let crate::runner::ExportJob::Manual {
+                doc_ids, confirmed, ..
+            } = rx.try_recv()?
+            else {
+                panic!("expected manual job")
+            };
+            assert_eq!(doc_ids, ids);
+            assert!(confirmed.is_empty());
+        }
+        let only = json!({"ids":["partial"], "destination_id":"one", "skip_partial":true});
+        assert_eq!(export(only).await.1["queued"], false);
+
+        // A ZIP download delivers nothing.
+        let zip = json!({"ids":["partial"], "for_zip":true});
+        let (_, report) = call(
+            &router,
+            "POST",
+            "/api/documents/export-validation",
+            &org,
+            zip,
+        )
+        .await;
+        assert_eq!(report["validation_required"], false);
+        assert_eq!(report["partial"], json!([]));
         Ok(())
     }
 

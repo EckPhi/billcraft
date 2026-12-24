@@ -1,8 +1,8 @@
 use super::package::{http_url, Access, Body, Method};
-use super::runtime::Operation;
+use super::runtime::{Failure, Operation};
 use super::{f, file_name, pattern_for, write_folder_pdf};
 use crate::classification::ExportContext;
-use crate::model::{Destination, Document, SmtpSettings};
+use crate::model::{Destination, Document, FailureCode, SmtpSettings};
 use crate::template::{export_path, export_vars, render};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -64,7 +64,11 @@ pub struct Invocation {
     runtime: tokio::runtime::Handle,
     used: BTreeSet<String>,
     response_ids: BTreeMap<String, String>,
+    /// The ID in the first successful reply: the record that later requests complete.
+    created_id: Option<String>,
     delivered: bool,
+    /// A delivery was sent, but its outcome is unknown.
+    uncertain: bool,
     redactions: Vec<String>,
     pub deadline: Instant,
 }
@@ -150,7 +154,9 @@ impl Invocation {
             runtime: tokio::runtime::Handle::current(),
             used: BTreeSet::new(),
             response_ids: BTreeMap::new(),
+            created_id: None,
             delivered: false,
+            uncertain: false,
             redactions,
             deadline: Instant::now(),
         }
@@ -185,6 +191,26 @@ impl Invocation {
         self.delivered
     }
 
+    /// Did the recipient get a delivery request, or might it have?
+    pub fn may_have_delivered(&self) -> bool {
+        self.delivered || self.uncertain
+    }
+
+    pub fn created_id(&self) -> Option<String> {
+        self.created_id.as_deref().map(|id| self.redact(id))
+    }
+
+    /// Tell the exporter why a host call failed. It can return the code as its own.
+    fn failed(&mut self, error: anyhow::Error) -> Value {
+        let failure = Failure::from_error(error);
+        self.uncertain |= failure.code == Some(FailureCode::PartialDelivery);
+        let text = self.redact(&failure.message.chars().take(1000).collect::<String>());
+        match failure.code {
+            Some(code) => json!({"error": text, "code": code}),
+            None => json!({"error": text}),
+        }
+    }
+
     pub fn call(&mut self, request: Request) -> Result<Value> {
         if self.operation == Operation::Validate || Instant::now() >= self.deadline {
             return Err(Denied("Exporter capability denied during this operation").into());
@@ -201,7 +227,11 @@ impl Invocation {
                             .tempfile_in(&root)
                     })
                     .map(|_| format!("{} can be written to", root.display()))
-                    .context("The folder can't be written to")
+                    .map_err(|error| {
+                        folder_error(
+                            anyhow::Error::from(error).context("The folder can't be written to"),
+                        )
+                    })
             }
             (Access::Folder { directory }, Request::FolderWrite)
                 if self.operation == Operation::One =>
@@ -232,7 +262,8 @@ impl Invocation {
                                 &self.contexts,
                             ),
                         )
-                        .await?
+                        .await
+                        .unwrap_or_else(|_| Err(unanswered("Sending the email timed out")))
                     })
                 })
             }
@@ -268,9 +299,7 @@ impl Invocation {
                     json!({"reference": self.redact(&reference.chars().take(1000).collect::<String>())}),
                 )
             }
-            Err(error) => Ok(
-                json!({"error": self.redact(&format!("{error:#}").chars().take(1000).collect::<String>())}),
-            ),
+            Err(error) => Ok(self.failed(error)),
         }
     }
 
@@ -303,24 +332,21 @@ impl Invocation {
         let path = rel
             .split('/')
             .fold(self.root(key), |path, part| path.join(part));
-        write_folder_pdf(
-            &path,
-            &doc.id,
-            &read_pdf(&self.data_dir.join("documents"), doc)?,
-        )
+        let pdf = read_pdf(&self.data_dir.join("documents"), doc)?;
+        write_folder_pdf(&path, &doc.id, &pdf).map_err(folder_error)
     }
 
     fn check_mail(&self, recipient: &str) -> Result<String> {
-        ensure!(
-            f(&self.destination, recipient)
-                .parse::<lettre::message::Mailbox>()
-                .is_ok(),
-            "Enter the address documents are sent to"
-        );
-        ensure!(
-            !self.smtp.host.is_empty(),
-            "Set up the outgoing mail server (SMTP) in Settings first"
-        );
+        let missing = |text| Err(Failure::new(FailureCode::InvalidConfiguration, text).into());
+        if f(&self.destination, recipient)
+            .parse::<lettre::message::Mailbox>()
+            .is_err()
+        {
+            return missing("Enter the address documents are sent to");
+        }
+        if self.smtp.host.is_empty() {
+            return missing("Set up the outgoing mail server (SMTP) in Settings first");
+        }
         Ok("Ready".into())
     }
 
@@ -336,21 +362,26 @@ impl Invocation {
                 self.deadline.into(),
                 self.request(endpoint, json, multipart),
             )
-            .await?
+            .await
+            .unwrap_or_else(|_| {
+                let text = "The request timed out";
+                Err(if endpoint.method == Method::Post {
+                    unanswered(text)
+                } else {
+                    Failure::new(FailureCode::ServiceUnavailable, text).into()
+                })
+            })
         });
         let (status, text) = match result {
             Ok(response) => response,
-            Err(error) => {
-                return Ok(
-                    json!({"error": self.redact(&format!("{error:#}").chars().take(1000).collect::<String>())}),
-                )
-            }
+            Err(error) => return Ok(self.failed(error)),
         };
         if (200..300).contains(&status) && endpoint.method == Method::Post {
             self.delivered = true;
             if let Ok(value) = serde_json::from_str::<Value>(&text) {
                 if let Some(id) = value["id"].as_str().filter(|id| valid_segment(id)) {
                     self.response_ids.insert(name.to_owned(), id.to_owned());
+                    self.created_id.get_or_insert_with(|| id.to_owned());
                 }
             }
         }
@@ -401,6 +432,9 @@ impl Invocation {
             .referer(false)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
+            // Shorter than the whole request, so an unreachable server is not mistaken for one
+            // that received the document and did not answer.
+            .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(30))
             .build()?;
         let mut request = if endpoint.method == Method::Get {
@@ -502,7 +536,17 @@ impl Invocation {
             value.set_sensitive(true);
             request = request.header(reqwest::header::AUTHORIZATION, value);
         }
-        let mut response = request.send().await.map_err(|e| e.without_url())?;
+        let mut response = request.send().await.map_err(|error| {
+            let error = error.without_url();
+            let code = if error.is_builder() {
+                FailureCode::InvalidConfiguration
+            } else if error.is_connect() || endpoint.method == Method::Get {
+                FailureCode::ServiceUnavailable
+            } else {
+                FailureCode::PartialDelivery
+            };
+            Failure::with_code(code)(error.into())
+        })?;
         let status = response.status().as_u16();
         let mut bytes = Vec::new();
         // The status already says whether the document arrived. Failing on a broken body would
@@ -516,6 +560,45 @@ impl Invocation {
         }
         Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
     }
+}
+
+/// A delivery that was sent without learning whether it arrived.
+fn unanswered(text: &str) -> anyhow::Error {
+    Failure::new(FailureCode::PartialDelivery, text).into()
+}
+
+/// Codes for folder errors that the user or a retry can fix.
+fn folder_error(error: anyhow::Error) -> anyhow::Error {
+    use std::io::ErrorKind::*;
+    let kind = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind);
+    let code = match kind {
+        Some(
+            PermissionDenied | NotFound | NotADirectory | IsADirectory | ReadOnlyFilesystem
+            | AlreadyExists | InvalidInput | InvalidFilename,
+        ) => FailureCode::InvalidConfiguration,
+        _ => FailureCode::TemporaryFailure,
+    };
+    Failure::with_code(code)(error)
+}
+
+fn mail_error(error: lettre::transport::smtp::Error) -> anyhow::Error {
+    let code = match error.status().map(|status| status.to_string()) {
+        Some(status) if matches!(status.as_str(), "530" | "534" | "535" | "538") => {
+            FailureCode::AuthenticationFailed
+        }
+        Some(_) if error.is_transient() => FailureCode::TemporaryFailure,
+        Some(_) => FailureCode::PermanentFailure,
+        None if error.is_client() => FailureCode::InvalidConfiguration,
+        // lettre has no accessor for this kind. Other errors can follow a complete message.
+        None if error.is_tls() || error.to_string().starts_with("Connection error") => {
+            FailureCode::ServiceUnavailable
+        }
+        None => FailureCode::PartialDelivery,
+    };
+    Failure::new(code, format!("Sending failed: {error}")).into()
 }
 
 /// Is this header or query value long enough to be a secret? Replacing short values such as the
@@ -585,9 +668,6 @@ async fn send_email(
 ) -> Result<String> {
     use lettre::message::{header::ContentType, Attachment, MultiPart, SinglePart};
     use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
-    if smtp.host.is_empty() {
-        bail!("Set up the outgoing mail server (SMTP) in Settings first");
-    }
     let to = recipient;
     let mut vars = export_vars(&docs[0]);
     vars["documentCount"] = json!(docs.len());
@@ -624,11 +704,13 @@ async fn send_email(
     let email = Message::builder()
         .from(
             from.parse()
-                .map_err(|e| anyhow!("Bad sender address: {e}"))?,
+                .map_err(|e| anyhow!("Bad sender address: {e}"))
+                .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?,
         )
         .to(to
             .parse()
-            .map_err(|e| anyhow!("Bad recipient address: {e}"))?)
+            .map_err(|e| anyhow!("Bad recipient address: {e}"))
+            .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?)
         .subject(subject)
         .multipart(multipart)?;
     let builder = match smtp.security.as_str() {
@@ -646,11 +728,7 @@ async fn send_email(
             smtp.password.clone(),
         ));
     }
-    let resp = builder
-        .build()
-        .send(email)
-        .await
-        .map_err(|e| anyhow!("Sending failed: {e}"))?;
+    let resp = builder.build().send(email).await.map_err(mail_error)?;
     Ok(resp.message().collect::<Vec<_>>().join(" "))
 }
 

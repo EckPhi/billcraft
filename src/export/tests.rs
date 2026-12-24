@@ -468,6 +468,7 @@ async fn exporter_catalog_rejects_bad_modules_and_requires_update_confirmation()
     let mut definition = archive.definition;
     definition["id"] = json!("catalog-exporter");
     definition["name"] = json!("Catalog exporter");
+    definition["version"] = json!("1.0.1");
     let file = dir.path().join("exporter.zip");
     let bytes = archive.module;
     std::fs::write(&file, test_archive(&definition, &bytes))?;
@@ -549,6 +550,7 @@ async fn export_job(
         app.manual_export(
             doc_ids.iter().map(|id| (*id).into()).collect(),
             destination.map(str::to_owned),
+            vec![],
         );
     }
     drop(app);
@@ -990,7 +992,10 @@ async fn webhook_retry_stays_in_the_worker_and_never_follows_a_redirect() -> Res
     store.update(|s| {
         package::add_test_destination(s, destination("webhook", &org, json!({"url":url})))
     });
-    for expected in [503, 307] {
+    for (expected, code) in [
+        (503, FailureCode::ServiceUnavailable),
+        (307, FailureCode::InvalidConfiguration),
+    ] {
         export_job(
             store.clone(),
             &["invoice"],
@@ -1006,6 +1011,7 @@ async fn webhook_retry_stays_in_the_worker_and_never_follows_a_redirect() -> Res
                 .as_deref()
                 .unwrap()
                 .contains(&expected.to_string()));
+            assert_eq!(record.code, Some(code));
         });
     }
     assert_eq!(captures.load(Ordering::SeqCst), 2);
@@ -1289,4 +1295,478 @@ fn plugin_modules_are_stored_once_outside_the_saved_state() -> Result<()> {
     );
     assert_eq!(stored(restored.path())?, (1, false));
     Ok(())
+}
+
+mod failures {
+    use super::*;
+    use crate::model::FailureCode::*;
+    use axum::{extract::Request, http::StatusCode, response::IntoResponse, Router};
+    use runtime::{Failure, Operation, Report};
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    const ENDPOINTS: [&str; 2] = ["create", "attach"];
+
+    /// A reply from the test server; `None` never answers.
+    type Reply = Option<(u16, &'static str)>;
+
+    struct Service {
+        dir: tempfile::TempDir,
+        store: Arc<Store>,
+        origin: String,
+        paths: Arc<Mutex<Vec<String>>>,
+        replies: Arc<Mutex<VecDeque<Reply>>>,
+    }
+
+    impl Service {
+        async fn start(replies: impl IntoIterator<Item = Reply>) -> Result<Self> {
+            let replies = Arc::new(Mutex::new(replies.into_iter().collect::<VecDeque<_>>()));
+            let paths = Arc::new(Mutex::new(vec![]));
+            let app = Router::new().fallback({
+                let (replies, paths) = (replies.clone(), paths.clone());
+                move |request: Request| {
+                    paths.lock().unwrap().push(request.uri().path().to_owned());
+                    let reply = replies
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .expect("unexpected request");
+                    async move {
+                        // Read the upload, so closing early does not reset the connection.
+                        let _ = axum::body::to_bytes(request.into_body(), 1 << 20).await;
+                        match reply {
+                            Some((status, body)) => {
+                                (StatusCode::from_u16(status).unwrap(), body).into_response()
+                            }
+                            None => std::future::pending().await,
+                        }
+                    }
+                }
+            });
+            let listen = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let origin = format!("http://{}", listen.local_addr()?);
+            tokio::spawn(async move { axum::serve(listen, app).await.unwrap() });
+            let dir = tempfile::tempdir()?;
+            let store = Arc::new(Store::open(dir.path())?);
+            let org = store.org("").id;
+            for id in ["first", "second"] {
+                store
+                    .store_document(document(&org, id), format!("%PDF-1.7\n{id}").as_bytes())
+                    .ok()
+                    .unwrap();
+            }
+            Ok(Self {
+                dir,
+                store,
+                origin,
+                paths,
+                replies,
+            })
+        }
+
+        /// The published Lexware package, which returns no codes, with this server's address.
+        fn lexware(&self) {
+            let org = self.store.org("").id;
+            self.store.update(|s| {
+                package::install_test_fixture(s, "billcraft-lexware");
+                let plugin = s
+                    .plugins
+                    .iter_mut()
+                    .find(|p| p.definition["id"] == "billcraft-lexware")
+                    .unwrap();
+                for name in ENDPOINTS {
+                    plugin.definition["hostCapability"]["endpoints"][name]["url"] =
+                        json!(format!("{}/vouchers", self.origin));
+                }
+                package::add_test_destination(
+                    s,
+                    destination("lexware", &org, json!({"apiKey":"secret"})),
+                );
+            });
+        }
+
+        fn answer(&self, replies: impl IntoIterator<Item = Reply>) {
+            self.replies.lock().unwrap().extend(replies);
+        }
+
+        fn requests(&self) -> usize {
+            self.paths.lock().unwrap().len()
+        }
+
+        fn record(&self) -> ExportRecord {
+            self.store
+                .read(|s| s.documents[0].exports["destination-lexware"].clone())
+        }
+
+        /// Run a guest that makes `calls` requests and then returns `result`.
+        async fn guest(&self, calls: usize, result: &str, batch: bool) -> Result<Report> {
+            let (docs, contexts, org) = self.store.read(|s| {
+                let docs: Vec<_> = s
+                    .documents
+                    .iter()
+                    .take(1 + usize::from(batch))
+                    .cloned()
+                    .collect();
+                let contexts: HashMap<_, _> = docs
+                    .iter()
+                    .map(|d| (d.id.clone(), ExportContext::of(s, d)))
+                    .collect();
+                (docs, contexts, s.organizations[0].id.clone())
+            });
+            let module = guest(calls, result);
+            let endpoint = json!({"method":"POST","body":"json","url":self.origin});
+            let manifest = package::Manifest::parse(&json!({
+                "id":"test-guest", "name":"Test", "version":"1.0.0", "kind":"exporter",
+                "schemaVersion":1, "contractVersion":1, "wasmAbiVersion":1,
+                "description":"Test", "fields":[],
+                "hostCapability":{"kind":"http","endpoints":{"create":endpoint,"attach":endpoint}},
+                "wasm":test_digest(&module),
+            }))?;
+            let dest: Destination =
+                serde_json::from_value(destination("test-guest", &org, json!({})))?;
+            let operation = if batch {
+                Operation::Batch
+            } else {
+                Operation::One
+            };
+            let host = host::Invocation::new(
+                &manifest,
+                operation,
+                dest,
+                self.dir.path().into(),
+                Default::default(),
+                docs,
+                contexts,
+            );
+            let permit = runtime::acquire().await?;
+            runtime::run(
+                permit,
+                manifest,
+                Arc::new(module),
+                host,
+                operation,
+                json!({}),
+            )
+            .await
+        }
+
+        async fn failure(&self, calls: usize, result: &str) -> Failure {
+            match self.guest(calls, result, false).await {
+                Ok(_) => panic!("{result} was accepted"),
+                Err(error) => Failure::from_error(error),
+            }
+        }
+    }
+
+    fn guest(calls: usize, result: &str) -> Vec<u8> {
+        let mut data = String::new();
+        let mut code = String::new();
+        for (n, endpoint) in ENDPOINTS.iter().enumerate().take(calls) {
+            let request = json!({"op":"http","endpoint":endpoint,"json":{}}).to_string();
+            let at = 1024 * (n + 1);
+            data += &format!("(data (i32.const {at}) {request:?})");
+            code += &format!(
+                "(drop (call $call (i32.const {at}) (i32.const {}) (i32.const 65536) (i32.const 65536)))",
+                request.len()
+            );
+        }
+        wat::parse_str(format!(
+            r#"(module
+                (import "billcraft_exporter_v1" "call"
+                    (func $call (param i32 i32 i32 i32) (result i32)))
+                (memory (export "memory") 4)
+                (data (i32.const 4096) {result:?})
+                {data}
+                (func (export "alloc") (param i32) (result i32) (i32.const 8192))
+                (func (export "invoke") (param i32 i32 i32) (result i64)
+                    {code} (i64.const {})))"#,
+            (4096u64 << 32) | result.len() as u64
+        ))
+        .unwrap()
+    }
+
+    const CREATED: Reply = Some((200, r#"{"id":"voucher-42"}"#));
+
+    #[tokio::test]
+    async fn a_voucher_without_its_pdf_is_never_silently_created_again() -> Result<()> {
+        let service = Service::start([CREATED, Some((500, "no space"))]).await?;
+        service.lexware();
+        let store = &service.store;
+        export_job(store.clone(), &["first"], None, true).await;
+        let record = service.record();
+        assert_eq!(record.status, "failed");
+        assert_eq!(record.code, Some(PartialDelivery));
+        assert_eq!(record.reference.as_deref(), Some("voucher-42"));
+        assert!(record.error.unwrap().contains("no space"));
+        assert_eq!(service.requests(), 2);
+
+        // Neither an automatic export nor an unconfirmed manual one sends it again.
+        export_job(store.clone(), &["first"], None, true).await;
+        export_job(store.clone(), &["first"], None, false).await;
+        assert_eq!(service.requests(), 2);
+
+        // A confirmed retry that fails before it creates anything keeps the existing record.
+        service.answer([Some((401, "bad key"))]);
+        let old = service.record();
+        confirmed_job(store, &old).await;
+        let record = service.record();
+        assert_eq!(service.requests(), 3);
+        assert_eq!(record.code, Some(PartialDelivery));
+        assert_eq!(record.reference.as_deref(), Some("voucher-42"));
+        assert!(record.error.unwrap().contains("bad key"));
+
+        // The confirmation covered the earlier attempt only.
+        confirmed_job(store, &old).await;
+        assert_eq!(service.requests(), 3);
+
+        service.answer([Some((200, r#"{"id":"voucher-43"}"#)), Some((200, "{}"))]);
+        confirmed_job(store, &service.record()).await;
+        let record = service.record();
+        assert_eq!(record.status, "completed");
+        assert_eq!(record.code, None);
+        assert_eq!(record.reference.as_deref(), Some("voucher-43"));
+        Ok(())
+    }
+
+    async fn confirmed_job(store: &Arc<Store>, record: &ExportRecord) {
+        let (app, rx) = runner::App::new(store.clone(), true);
+        let doc = store.read(|s| s.documents[0].clone());
+        let confirmed = runner::PartialDelivery::of(&doc, "destination-lexware", record);
+        app.manual_export(vec![doc.id], None, vec![confirmed]);
+        drop(app);
+        let (worker, _) = runner::App::new(store.clone(), true);
+        runner::export_worker(worker, rx).await;
+    }
+
+    #[tokio::test]
+    async fn timeouts_after_sending_are_possible_partial_deliveries() -> Result<()> {
+        runtime::TEST_DELIVERY_TIME.set(Some(Duration::from_millis(1500)));
+        // The upload is not answered.
+        let upload = Service::start([CREATED, None]).await?;
+        upload.lexware();
+        // The first request is not answered, so the voucher may exist under an unknown ID.
+        let create = Service::start([None]).await?;
+        create.lexware();
+        tokio::join!(
+            export_job(upload.store.clone(), &["first"], None, true),
+            export_job(create.store.clone(), &["first"], None, true),
+        );
+        for (service, reference) in [(upload, Some("voucher-42")), (create, None)] {
+            let record = service.record();
+            assert_eq!(record.code, Some(PartialDelivery), "{record:?}");
+            assert_eq!(record.reference.as_deref(), reference);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failures_before_anything_was_sent_can_be_retried_freely() -> Result<()> {
+        let service = Service::start([Some((422, "invalid voucher"))]).await?;
+        service.lexware();
+        export_job(service.store.clone(), &["first"], None, true).await;
+        assert_eq!(service.record().code, None);
+
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = closed.local_addr()?.port();
+        drop(closed);
+        let service = Service {
+            origin: format!("http://127.0.0.1:{port}"),
+            ..service
+        };
+        assert_eq!(
+            service.failure(1, r#"{"error":"offline"}"#).await.code,
+            None
+        );
+
+        // The host names the reason for the exporter.
+        let org = service.store.org("").id;
+        service.store.update(|s| {
+            s.settings.smtp = sink_settings(port);
+            for (kind, fields) in [
+                ("webhook", json!({"url":service.origin})),
+                ("email", json!({"recipientEmail":"receiver@example.test"})),
+            ] {
+                package::add_test_destination(s, destination(kind, &org, fields));
+            }
+        });
+        for kind in ["webhook", "email"] {
+            let id = format!("destination-{kind}");
+            export_job(service.store.clone(), &["first"], Some(&id), false).await;
+            let record = service.store.read(|s| s.documents[0].exports[&id].clone());
+            assert_eq!(record.code, Some(ServiceUnavailable), "{record:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn email_failures_say_whether_the_message_may_have_arrived() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        // The server's answer to the sender, and whether it hangs up after the message.
+        for (answer, code) in [
+            ("535 bad credentials", AuthenticationFailed),
+            ("451 try later", TemporaryFailure),
+            ("550 rejected", PermanentFailure),
+            ("250 OK", PartialDelivery),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let port = listener.local_addr()?.port();
+            tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                stream.write_all(b"220 localhost ESMTP\r\n").await.unwrap();
+                let mut line = String::new();
+                while stream.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let reply = match line.trim_end() {
+                        "." => return,
+                        "DATA" => "354 Continue",
+                        text if text.starts_with("MAIL FROM:") => answer,
+                        text if text.starts_with("EHLO ") || text.starts_with("RCPT TO:") => {
+                            "250 OK"
+                        }
+                        text if text == "QUIT" || text == "RSET" => "221 Goodbye",
+                        _ => "",
+                    };
+                    if !reply.is_empty() {
+                        let reply = format!("{reply}\r\n");
+                        stream.write_all(reply.as_bytes()).await.unwrap();
+                    }
+                    line.clear();
+                }
+            });
+            let service = Service::start([]).await?;
+            let org = service.store.org("").id;
+            service.store.update(|s| {
+                s.settings.smtp = sink_settings(port);
+                let fields = json!({"recipientEmail":"receiver@example.test"});
+                package::add_test_destination(s, destination("email", &org, fields));
+            });
+            export_job(service.store.clone(), &["first"], None, true).await;
+            let record = service
+                .store
+                .read(|s| s.documents[0].exports["destination-email"].clone());
+            assert_eq!(record.code, Some(code), "{record:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exporter_codes_are_checked_against_what_was_sent() -> Result<()> {
+        let service = Service::start([]).await?;
+        for (code, expected) in [
+            ("invalid_configuration", InvalidConfiguration),
+            ("authentication_failed", AuthenticationFailed),
+            ("rate_limited", RateLimited),
+            ("service_unavailable", ServiceUnavailable),
+            ("temporary_failure", TemporaryFailure),
+            ("permanent_failure", PermanentFailure),
+            ("partial_delivery", PartialDelivery),
+            ("from_the_future", PermanentFailure),
+        ] {
+            let result = json!({"error":"no", "code":code}).to_string();
+            assert_eq!(
+                service.failure(0, &result).await.code,
+                Some(expected),
+                "{code}"
+            );
+        }
+        let failure = service.failure(0, r#"{"error":"no","code":null}"#).await;
+        assert_eq!((failure.code, failure.message.as_str()), (None, "no"));
+        for invalid in [
+            r#"{"error":"no","reference":"r"}"#,
+            r#"{"error":"no","reference":"r","code":"rate_limited"}"#,
+            r#"{"reference":"r","code":"rate_limited"}"#,
+            r#"{"error":"no","retry":true}"#,
+        ] {
+            assert_eq!(service.failure(0, invalid).await.code, None, "{invalid}");
+        }
+
+        // After a request arrived, only a code BillCraft understands rules out a partial delivery.
+        for (result, code, reference) in [
+            (r#"{"error":"no","code":"rate_limited"}"#, RateLimited, None),
+            (r#"{"error":"no"}"#, PartialDelivery, Some("voucher-42")),
+            (
+                r#"{"error":"no","code":"new"}"#,
+                PartialDelivery,
+                Some("voucher-42"),
+            ),
+            ("not json", PartialDelivery, Some("voucher-42")),
+            (
+                r#"{"error":"no","code":"partial_delivery","reference":"mine"}"#,
+                PartialDelivery,
+                Some("mine"),
+            ),
+        ] {
+            service.answer([CREATED]);
+            let failure = service.failure(1, result).await;
+            assert_eq!(failure.code, Some(code), "{result}");
+            assert_eq!(failure.reference.as_deref(), reference, "{result}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn batches_report_each_document() -> Result<()> {
+        let service = Service::start([]).await?;
+        let result = |second: Value| {
+            let mut second = second;
+            second["id"] = json!("second");
+            json!({"documents":[{"id":"first","reference":"r1"}, second]}).to_string()
+        };
+        for (second, code, reference) in [
+            // One accepted request can reject a document, so a missing code stays missing.
+            (json!({"error":"no"}), None, None),
+            (
+                json!({"error":"no","code":"rate_limited"}),
+                Some(RateLimited),
+                None,
+            ),
+            (
+                json!({"error":"no","code":"new"}),
+                Some(PermanentFailure),
+                None,
+            ),
+            (
+                json!({"error":"no","code":"partial_delivery","reference":"r2"}),
+                Some(PartialDelivery),
+                Some("r2"),
+            ),
+        ] {
+            service.answer([CREATED]);
+            let report = service.guest(1, &result(second), true).await?;
+            let Report::Documents(reports) = report else {
+                panic!("expected document results")
+            };
+            assert_eq!(reports["first"], Ok("r1".into()));
+            let failure = reports["second"].as_ref().unwrap_err();
+            assert_eq!(failure.code, code);
+            assert_eq!(failure.reference.as_deref(), reference);
+        }
+        // A report that does not cover the batch says nothing about what arrived.
+        service.answer([CREATED]);
+        let short = r#"{"documents":[{"id":"first","reference":"r1"}]}"#;
+        let error = service.guest(1, short, true).await.err().unwrap();
+        assert_eq!(Failure::from_error(error).code, Some(PartialDelivery));
+        Ok(())
+    }
+
+    #[test]
+    fn earlier_and_later_history_stays_readable() -> Result<()> {
+        let read = |code: Value| -> Result<ExportRecord> {
+            let mut record =
+                json!({"status":"failed","timestamp":"2026-12-01T00:00:00Z","error":"no"});
+            if !code.is_null() {
+                record["code"] = code;
+            }
+            Ok(serde_json::from_value(record)?)
+        };
+        let old = read(Value::Null)?;
+        assert_eq!(old.code, None);
+        assert!(serde_json::to_value(&old)?.get("code").is_none());
+        assert_eq!(read(json!("from_the_future"))?.code, Some(PermanentFailure));
+        let partial = read(json!("partial_delivery"))?;
+        assert!(partial.is_partial());
+        assert_eq!(serde_json::to_value(&partial)?["code"], "partial_delivery");
+        Ok(())
+    }
 }
