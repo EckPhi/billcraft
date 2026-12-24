@@ -1,6 +1,7 @@
 use super::catalog_index::{Index, Official, TestSource, REPOSITORY, URL};
 use semver::Version;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 fn catalog() -> Value {
@@ -357,12 +358,11 @@ async fn refreshes_an_index_with_unknown_entries_with_and_without_a_cache() -> a
 
 #[test]
 fn generated_official_index_matches_the_published_exporter_archives() -> anyhow::Result<()> {
-    // Produced by the companion build-catalog-index.py from the legacy catalog
-    // branch snapshot used to source the checked-in exporter ZIPs.
-    let index = Index::parse(include_bytes!(
-        "../../tests/fixtures/plugins/official-catalog-v1.json"
-    ))?;
-    assert_eq!(index.plugins.len(), 14);
+    // The index and exporter ZIP fixtures come from EckPhi/billcraft-plugins'
+    // catalog branch at commit 8c8a559990c614ec04b26e862c5efd8a24e5f2c5.
+    let published = include_bytes!("../../tests/fixtures/plugins/official-catalog-v1.json");
+    let index = Index::parse(published)?;
+    assert_eq!(index.plugins.len(), 11);
     let host = semver::Version::new(2, 8, 0);
     for id in [
         "billcraft-paperless",
@@ -375,17 +375,30 @@ fn generated_official_index_matches_the_published_exporter_archives() -> anyhow:
         assert_eq!(package.definition["id"], id);
     }
 
-    // The store looks the same whether or not the index still lists the included exporters.
-    let mut without: Value = serde_json::from_slice(include_bytes!(
-        "../../tests/fixtures/plugins/official-catalog-v1.json"
-    ))?;
-    without["plugins"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|plugin| !crate::export::package::reserved(&plugin["id"]));
-    let without = Index::parse(&serde_json::to_vec(&without)?)?;
+    // An older catalog may still list the included exporters.
+    let mut with_included: Value = serde_json::from_slice(published)?;
+    let plugins = with_included["plugins"].as_array_mut().unwrap();
+    for id in ["billcraft-email", "billcraft-folder", "billcraft-webhook"] {
+        let archive = crate::export::package::fixture(id);
+        let manifest = super::wasm_archive::Package::read_manifest(archive)?;
+        let version = manifest["version"].as_str().unwrap();
+        plugins.push(json!({
+            "id": id, "name": manifest["name"], "kind": manifest["kind"],
+            "releases": [{
+                "version": version, "minBillCraftVersion": manifest["minBillCraftVersion"],
+                "packageSchemaVersion": manifest["schemaVersion"],
+                "contractVersion": manifest["contractVersion"],
+                "wasmAbiVersion": manifest["wasmAbiVersion"],
+                "downloadUrl": format!("https://github.com/{REPOSITORY}/releases/download/{id}-v{version}/{id}.zip"),
+                "sha256": crate::store::hex(&Sha256::digest(archive)),
+            }],
+        }));
+    }
+    let with_included = Index::parse(&serde_json::to_vec(&with_included)?)?;
+    assert_eq!(with_included.plugins.len(), 14);
     let files = |index: &Index| -> Vec<_> { index.rows().into_iter().map(|p| p.file).collect() };
-    assert_eq!(files(&without).len(), 11);
-    assert_eq!(files(&index), files(&without));
+    let published_files = files(&index);
+    assert_eq!(published_files.len(), 11);
+    assert_eq!(files(&with_included), published_files);
     Ok(())
 }
