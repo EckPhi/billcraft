@@ -172,13 +172,15 @@ fn status(response: &Value) -> u64 {
     response["status"].as_u64().unwrap_or_default()
 }
 
-/// The failure code for an HTTP status. Redirects and missing pages mean a wrong address.
+/// The failure code for an HTTP status. Redirects and missing pages mean a wrong address. A
+/// gateway that timed out had passed the request on, so the document may have arrived.
 fn status_code(status: u64) -> &'static str {
     match status {
         401 | 403 | 407 => "authentication_failed",
         300..=399 | 404 | 405 | 410 => "invalid_configuration",
         429 => "rate_limited",
-        502..=504 => "service_unavailable",
+        504 | 524 => "partial_delivery",
+        502 | 503 => "service_unavailable",
         408 | 425 | 500..=599 => "temporary_failure",
         _ => "permanent_failure",
     }

@@ -357,9 +357,13 @@ fn report(
                         Ok(host.redact(&reference))
                     }
                     // One accepted request can reject some of its documents, so a missing code
-                    // does not suggest a partial delivery here.
+                    // suggests a partial delivery only if a request was not answered.
                     (reference, Some(error)) => {
-                        Err(failure(host, &error, document.code, reference)?)
+                        let mut code = document.code;
+                        if host.uncertain() && !code.as_deref().is_some_and(known) {
+                            code = Some("partial_delivery".into());
+                        }
+                        Err(failure(host, &error, code, reference)?)
                     }
                     _ => anyhow::bail!("Invalid exporter document result"),
                 };

@@ -54,6 +54,9 @@ pub enum FailureCode {
     PermanentFailure,
 }
 
+/// Status of an export whose result is not saved yet.
+pub const IN_PROGRESS: &str = "in-progress";
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ExportRecord {
     /// pending | in-progress | completed | failed
@@ -61,20 +64,25 @@ pub struct ExportRecord {
     pub timestamp: DateTime<Utc>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Why the latest attempt failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<FailureCode>,
-    /// The recipient's reference. After a partial delivery, the record that already exists.
+    /// The recipient's reference for a completed delivery.
     #[serde(default)]
     pub reference: Option<String>,
+    /// Set once an attempt was a partial delivery, until a later one succeeds. Lists the records
+    /// it left at the recipient, and is empty if their references are unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<crate::classification::MissingGroup>,
 }
 
 impl ExportRecord {
-    /// Sending again can create a second record at the recipient. This stays true while a
-    /// confirmed retry runs, so a restart during the retry does not lose it.
+    /// Sending again can create a second record at the recipient. An attempt without a result
+    /// counts too: BillCraft may have stopped, or failed to save the result, after it was sent.
     pub fn is_partial(&self) -> bool {
-        self.code == Some(FailureCode::PartialDelivery)
+        self.existing.is_some() || self.status == IN_PROGRESS
     }
 }
 

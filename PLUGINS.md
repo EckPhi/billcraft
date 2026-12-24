@@ -682,10 +682,12 @@ and asks before a manual retry.
 
 If a delivery request succeeded, or was sent without an answer, BillCraft records a possible partial
 delivery when the exporter then fails without a known code, times out, or returns an invalid result.
-It uses the `id` from the first successful JSON reply as the reference. Return another code only if
-you know that the recipient has no record, for example when a temporary upload succeeded but the
-record itself was rejected. Leave the code out if you are not sure. Per-document errors without a
-code count as ordinary failures, because one accepted batch can reject some documents.
+It uses the `id` from the first successful JSON reply as the reference. After such a request, return
+another code only if you know that the recipient has no record, for example when a temporary upload
+succeeded but the record itself was rejected. In particular, do not map the HTTP status of a
+follow-up request to a code. Leave the code out if you are not sure. Per-document errors without a
+code count as ordinary failures if every request was answered, because one accepted batch can reject
+some documents.
 
 The optional import `billcraft_exporter_v1.call(input: i32, length: i32, output: i32, capacity: i32) -> i32`
 takes a JSON request and copies the JSON reply into the caller's output buffer. The return value
@@ -705,7 +707,9 @@ Once a server answers with a 2xx status, a reply that breaks off still counts as
 
 An `error` from any host request can have a `code` from the table above. Return it with your own
 error unless you know better. A request without an answer has the code `partial_delivery`, while a
-server that could not be reached has `service_unavailable`.
+server that could not be reached has `service_unavailable`. Once a delivery request succeeded or was
+not answered, every later `error` has `partial_delivery`. The HTTP statuses 504 and 524 count as no
+answer.
 
 HTTP endpoints name an exact `url` or a destination `urlField`. They can append a fixed
 `suffix` or, for a multipart follow-up, insert a prior response's `id` path segment using

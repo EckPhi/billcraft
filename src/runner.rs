@@ -43,7 +43,8 @@ pub enum ExportJob {
     Manual {
         doc_ids: Vec<String>,
         dest_id: Option<String>,
-        confirmed: Vec<PartialDelivery>,
+        partial: Vec<PartialDelivery>,
+        send_partial: bool,
     },
 }
 
@@ -249,17 +250,20 @@ impl App {
         let _ = self.export_tx.send(ExportJob::Auto(doc_id));
     }
 
-    /// Partial deliveries that are not in `confirmed` are left out.
+    /// `partial` lists the partial deliveries the person saw, and `send_partial` whether to send
+    /// them again. Any that are not listed are left out.
     pub fn manual_export(
         &self,
         doc_ids: Vec<String>,
         dest_id: Option<String>,
-        confirmed: Vec<PartialDelivery>,
+        partial: Vec<PartialDelivery>,
+        send_partial: bool,
     ) {
         let _ = self.export_tx.send(ExportJob::Manual {
             doc_ids,
             dest_id,
-            confirmed,
+            partial,
+            send_partial,
         });
     }
 
@@ -561,14 +565,16 @@ pub async fn scheduler(app: Arc<App>) {
 
 /// Sends documents to export destinations, one job at a time.
 pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<ExportJob>) {
+    settle_interrupted(&app);
     while let Some(job) = rx.recv().await {
-        let (doc_ids, dest_filter, manual, confirmed) = match job {
-            ExportJob::Auto(id) => (vec![id], None, false, vec![]),
+        let (doc_ids, dest_filter, manual, partial, send_partial) = match job {
+            ExportJob::Auto(id) => (vec![id], None, false, vec![], false),
             ExportJob::Manual {
                 doc_ids,
                 dest_id,
-                confirmed,
-            } => (doc_ids, dest_id, true, confirmed),
+                partial,
+                send_partial,
+            } => (doc_ids, dest_id, true, partial, send_partial),
         };
         let (docs, dests, blocked, contexts) = app.store.read(|s| {
             let catalog = crate::tags::Catalog::of(s);
@@ -614,14 +620,19 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
             let todo: Vec<Document> = docs
                 .iter()
                 .filter(|d| crate::export::applies(d, &dest, manual))
-                .filter(|d| match d.exports.get(&dest.id) {
-                    // Sending again can duplicate the record, so a person confirms this exact
-                    // state first. It may have changed while the job was queued.
-                    Some(e) if e.is_partial() => {
-                        confirmed.contains(&PartialDelivery::of(d, &dest.id, e))
+                .filter(|d| {
+                    let record = d.exports.get(&dest.id);
+                    let seen = partial
+                        .iter()
+                        .find(|p| p.doc_id == d.id && p.dest_id == dest.id);
+                    // Sending again can duplicate the record, so a person decides about this exact
+                    // state first. An earlier job may have changed it, or even completed it.
+                    if let Some(seen) = seen {
+                        return send_partial
+                            && record
+                                .is_some_and(|e| PartialDelivery::of(d, &dest.id, e) == *seen);
                     }
-                    Some(e) => manual || e.status != "completed",
-                    None => true,
+                    record.is_none_or(|e| !e.is_partial() && (manual || e.status != "completed"))
                 })
                 .cloned()
                 .collect();
@@ -664,7 +675,10 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                     break;
                 }
                 let ids: Vec<_> = docs.iter().map(|d| d.id.clone()).collect();
-                mark(&app, &contexts, &ids, &dest.id, Progress::Started);
+                // Without this record, a crash after sending would leave no trace of the attempt.
+                if !mark(&app, &contexts, &ids, &dest.id, Progress::Started) {
+                    continue;
+                }
                 let result = match &plugin {
                     Ok(manifest) => {
                         let operation = if batch {
@@ -689,13 +703,15 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                     .into()),
                 };
                 match result {
-                    Ok(Report::Shared(reference)) => mark(
-                        &app,
-                        &contexts,
-                        &ids,
-                        &dest.id,
-                        Progress::Completed(reference),
-                    ),
+                    Ok(Report::Shared(reference)) => {
+                        mark(
+                            &app,
+                            &contexts,
+                            &ids,
+                            &dest.id,
+                            Progress::Completed(reference),
+                        );
+                    }
                     Ok(Report::Documents(reports)) => {
                         for (id, report) in reports {
                             let progress = match report {
@@ -705,16 +721,40 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                             mark(&app, &contexts, &[id], &dest.id, progress);
                         }
                     }
-                    Err(error) => mark(
-                        &app,
-                        &contexts,
-                        &ids,
-                        &dest.id,
-                        Progress::Failed(Failure::from_error(error)),
-                    ),
+                    Err(error) => {
+                        mark(
+                            &app,
+                            &contexts,
+                            &ids,
+                            &dest.id,
+                            Progress::Failed(Failure::from_error(error)),
+                        );
+                    }
                 }
             }
         }
+    }
+}
+
+/// Attempts without a result when the worker starts were interrupted. Show them as failed.
+fn settle_interrupted(app: &App) {
+    let interrupted = |s: &State| {
+        let mut records = s.documents.iter().flat_map(|d| d.exports.values());
+        records.any(|e| e.status == IN_PROGRESS)
+    };
+    if !app.store.read(interrupted) {
+        return;
+    }
+    if let Err(error) = app.store.update_documents(|s| {
+        let records = s.documents.iter_mut().flat_map(|d| d.exports.values_mut());
+        for e in records.filter(|e| e.status == IN_PROGRESS) {
+            e.status = "failed".into();
+            e.code = Some(FailureCode::PartialDelivery);
+            e.error = Some("BillCraft stopped before the result was known".into());
+            e.existing.get_or_insert_default();
+        }
+    }) {
+        eprintln!("Could not save interrupted exports: {error:#}");
     }
 }
 
@@ -725,15 +765,16 @@ enum Progress {
     Failed(Failure),
 }
 
+/// Returns whether the progress was saved.
 fn mark(
     app: &App,
     contexts: &HashMap<String, crate::classification::ExportContext>,
     ids: &[String],
     dest: &str,
     progress: Progress,
-) {
-    let (status, failure, completed) = match progress {
-        Progress::Started => ("in-progress", None, None),
+) -> bool {
+    let (status, failure, reference) = match progress {
+        Progress::Started => (IN_PROGRESS, None, None),
         Progress::Blocked(reason) => (BLOCKED, Some((None, reason, None)), None),
         Progress::Completed(reference) => ("completed", None, Some(reference)),
         Progress::Failed(f) => ("failed", Some((f.code, f.message, f.reference)), None),
@@ -741,19 +782,17 @@ fn mark(
     let (code, error, created) = failure.map_or((None, None, None), |(code, error, reference)| {
         (code, Some(error), reference)
     });
-    if let Err(error) = app.store.update_documents(|s| {
+    let saved = app.store.update_documents(|s| {
         for d in s.documents.iter_mut().filter(|d| ids.contains(&d.id)) {
-            // The record of a partial delivery exists until a later delivery succeeds, whatever
-            // else goes wrong in between.
-            let partial = d
-                .exports
-                .get(dest)
-                .filter(|e| e.is_partial() && status != "completed");
-            let code = partial.map_or(code, |e| e.code);
-            let reference = completed
-                .clone()
-                .or_else(|| created.clone())
-                .or_else(|| partial.and_then(|e| e.reference.clone()));
+            // The records of partial deliveries exist until a later delivery succeeds, whatever
+            // else goes wrong in between. Each attempt can add one.
+            let previous = d.exports.get(dest).filter(|_| status != "completed");
+            let mut existing = previous.and_then(|e| e.existing.clone());
+            let unresolved = status == IN_PROGRESS && previous.is_some_and(|e| e.is_partial());
+            if unresolved || code == Some(FailureCode::PartialDelivery) {
+                let references = existing.get_or_insert_default();
+                references.extend(created.clone().filter(|r| !references.contains(r)));
+            }
             d.exports.insert(
                 dest.to_string(),
                 ExportRecord {
@@ -761,7 +800,8 @@ fn mark(
                     timestamp: Utc::now(),
                     error: error.clone(),
                     code,
-                    reference,
+                    reference: reference.clone(),
+                    existing,
                     warnings: contexts
                         .get(&d.id)
                         .map(|c| c.classification.warnings())
@@ -772,9 +812,11 @@ fn mark(
                 d.exported_at = Some(Utc::now());
             }
         }
-    }) {
+    });
+    if let Err(error) = &saved {
         eprintln!("Could not save export status: {error:#}");
     }
+    saved.is_ok()
 }
 
 #[cfg(test)]
@@ -961,7 +1003,7 @@ mod tests {
             .map_err(anyhow::Error::msg)?;
         let (app, rx) = App::new(store.clone(), true);
         let ids: Vec<String> = docs.iter().map(|d| d.id.clone()).collect();
-        app.manual_export(ids, None, vec![]);
+        app.manual_export(ids, None, vec![], false);
         drop(app);
         export_worker_until_closed(store.clone(), rx).await;
         store.read(|s| {

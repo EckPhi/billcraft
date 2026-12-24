@@ -551,6 +551,7 @@ async fn export_job(
             doc_ids.iter().map(|id| (*id).into()).collect(),
             destination.map(str::to_owned),
             vec![],
+            false,
         );
     }
     drop(app);
@@ -1317,6 +1318,8 @@ mod failures {
         origin: String,
         paths: Arc<Mutex<Vec<String>>>,
         replies: Arc<Mutex<VecDeque<Reply>>>,
+        /// Another address for the guest's second request.
+        attach: Option<String>,
     }
 
     impl Service {
@@ -1362,6 +1365,7 @@ mod failures {
                 origin,
                 paths,
                 replies,
+                attach: None,
             })
         }
 
@@ -1416,11 +1420,15 @@ mod failures {
             });
             let module = guest(calls, result);
             let endpoint = json!({"method":"POST","body":"json","url":self.origin});
+            let mut attach = endpoint.clone();
+            if let Some(url) = &self.attach {
+                attach["url"] = json!(url);
+            }
             let manifest = package::Manifest::parse(&json!({
                 "id":"test-guest", "name":"Test", "version":"1.0.0", "kind":"exporter",
                 "schemaVersion":1, "contractVersion":1, "wasmAbiVersion":1,
                 "description":"Test", "fields":[],
-                "hostCapability":{"kind":"http","endpoints":{"create":endpoint,"attach":endpoint}},
+                "hostCapability":{"kind":"http","endpoints":{"create":endpoint,"attach":attach}},
                 "wasm":test_digest(&module),
             }))?;
             let dest: Destination =
@@ -1459,6 +1467,9 @@ mod failures {
         }
     }
 
+    /// A guest result: the host's last reply, unchanged.
+    const FORWARD: &str = "forward";
+
     fn guest(calls: usize, result: &str) -> Vec<u8> {
         let mut data = String::new();
         let mut code = String::new();
@@ -1467,10 +1478,18 @@ mod failures {
             let at = 1024 * (n + 1);
             data += &format!("(data (i32.const {at}) {request:?})");
             code += &format!(
-                "(drop (call $call (i32.const {at}) (i32.const {}) (i32.const 65536) (i32.const 65536)))",
+                "(local.set $size (call $call (i32.const {at}) (i32.const {}) (i32.const 65536) (i32.const 65536)))",
                 request.len()
             );
         }
+        let output = if result == FORWARD {
+            format!(
+                "(i64.or (i64.const {}) (i64.extend_i32_u (local.get $size)))",
+                65536u64 << 32
+            )
+        } else {
+            format!("(i64.const {})", (4096u64 << 32) | result.len() as u64)
+        };
         wat::parse_str(format!(
             r#"(module
                 (import "billcraft_exporter_v1" "call"
@@ -1479,9 +1498,8 @@ mod failures {
                 (data (i32.const 4096) {result:?})
                 {data}
                 (func (export "alloc") (param i32) (result i32) (i32.const 8192))
-                (func (export "invoke") (param i32 i32 i32) (result i64)
-                    {code} (i64.const {})))"#,
-            (4096u64 << 32) | result.len() as u64
+                (func (export "invoke") (param i32 i32 i32) (result i64) (local $size i32)
+                    {code} {output}))"#,
         ))
         .unwrap()
     }
@@ -1497,7 +1515,7 @@ mod failures {
         let record = service.record();
         assert_eq!(record.status, "failed");
         assert_eq!(record.code, Some(PartialDelivery));
-        assert_eq!(record.reference.as_deref(), Some("voucher-42"));
+        assert_eq!(record.existing, Some(vec!["voucher-42".into()]));
         assert!(record.error.unwrap().contains("no space"));
         assert_eq!(service.requests(), 2);
 
@@ -1512,20 +1530,37 @@ mod failures {
         confirmed_job(store, &old).await;
         let record = service.record();
         assert_eq!(service.requests(), 3);
-        assert_eq!(record.code, Some(PartialDelivery));
-        assert_eq!(record.reference.as_deref(), Some("voucher-42"));
+        assert_eq!(record.code, None);
+        assert_eq!(record.existing, Some(vec!["voucher-42".into()]));
         assert!(record.error.unwrap().contains("bad key"));
 
         // The confirmation covered the earlier attempt only.
         confirmed_job(store, &old).await;
         assert_eq!(service.requests(), 3);
 
-        service.answer([Some((200, r#"{"id":"voucher-43"}"#)), Some((200, "{}"))]);
+        // Another partial delivery leaves two records.
+        service.answer([
+            Some((200, r#"{"id":"voucher-43"}"#)),
+            Some((500, "no space")),
+        ]);
         confirmed_job(store, &service.record()).await;
+        let both = service.record();
+        assert_eq!(
+            both.existing,
+            Some(vec!["voucher-42".into(), "voucher-43".into()])
+        );
+
+        service.answer([Some((200, r#"{"id":"voucher-44"}"#)), Some((200, "{}"))]);
+        confirmed_job(store, &both).await;
         let record = service.record();
         assert_eq!(record.status, "completed");
-        assert_eq!(record.code, None);
-        assert_eq!(record.reference.as_deref(), Some("voucher-43"));
+        assert_eq!((record.code, record.existing), (None, None));
+        assert_eq!(record.reference.as_deref(), Some("voucher-44"));
+
+        // The same confirmation, queued twice, does not repeat the completed delivery.
+        assert_eq!(service.requests(), 7);
+        confirmed_job(store, &both).await;
+        assert_eq!(service.requests(), 7);
         Ok(())
     }
 
@@ -1533,7 +1568,7 @@ mod failures {
         let (app, rx) = runner::App::new(store.clone(), true);
         let doc = store.read(|s| s.documents[0].clone());
         let confirmed = runner::PartialDelivery::of(&doc, "destination-lexware", record);
-        app.manual_export(vec![doc.id], None, vec![confirmed]);
+        app.manual_export(vec![doc.id], None, vec![confirmed], true);
         drop(app);
         let (worker, _) = runner::App::new(store.clone(), true);
         runner::export_worker(worker, rx).await;
@@ -1555,8 +1590,143 @@ mod failures {
         for (service, reference) in [(upload, Some("voucher-42")), (create, None)] {
             let record = service.record();
             assert_eq!(record.code, Some(PartialDelivery), "{record:?}");
-            assert_eq!(record.reference.as_deref(), reference);
+            let references = reference.map(str::to_owned).into_iter().collect();
+            assert_eq!(record.existing, Some(references));
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn leaving_out_a_partial_delivery_holds_after_it_completed() -> Result<()> {
+        let service = Service::start([CREATED, Some((500, "no space"))]).await?;
+        service.lexware();
+        export_job(service.store.clone(), &["first"], None, true).await;
+        let org = service.store.org("").id;
+        service.store.update(|s| {
+            let fields = json!({"directoryPath":service.dir.path().join("out")});
+            package::add_test_destination(s, destination("filesystem", &org, fields));
+        });
+        let (app, rx) = runner::App::new(service.store.clone(), true);
+        let doc = service.store.read(|s| s.documents[0].clone());
+        let seen = runner::PartialDelivery::of(&doc, "destination-lexware", &service.record());
+        let lexware = Some("destination-lexware".to_owned());
+        app.manual_export(vec![doc.id.clone()], lexware, vec![seen.clone()], true);
+        app.manual_export(vec![doc.id], None, vec![seen], false);
+        drop(app);
+        service.answer([Some((200, r#"{"id":"voucher-43"}"#)), Some((200, "{}"))]);
+        let (worker, _) = runner::App::new(service.store.clone(), true);
+        runner::export_worker(worker, rx).await;
+        assert_eq!(service.requests(), 4);
+        assert_eq!(service.record().status, "completed");
+        service.store.read(|s| {
+            let folder = &s.documents[0].exports["destination-filesystem"];
+            assert_eq!(folder.status, "completed");
+        });
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_attempt_needs_a_confirmation() -> Result<()> {
+        let service = Service::start([]).await?;
+        service.lexware();
+        service.store.update_documents(|s| {
+            let record = json!({"status":"in-progress","timestamp":"2026-12-01T00:00:00Z"});
+            s.documents[0].exports.insert(
+                "destination-lexware".into(),
+                serde_json::from_value(record).unwrap(),
+            );
+        })?;
+        assert!(service.record().is_partial());
+        let Service { dir, store, .. } = service;
+        drop(store);
+        let store = Arc::new(Store::open(dir.path())?);
+        let service = Service {
+            dir,
+            store: store.clone(),
+            origin: service.origin,
+            paths: service.paths,
+            replies: service.replies,
+            attach: None,
+        };
+        for automatic in [true, false] {
+            export_job(store.clone(), &["first"], None, automatic).await;
+        }
+        assert_eq!(service.requests(), 0);
+        let record = service.record();
+        assert_eq!(record.status, "failed");
+        assert_eq!(record.code, Some(PartialDelivery));
+        assert_eq!(record.existing, Some(vec![]));
+
+        service.answer([CREATED, Some((200, "{}"))]);
+        confirmed_job(&store, &record).await;
+        assert_eq!(service.requests(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_attempt_that_cannot_be_saved_is_not_sent_or_repeated() -> Result<()> {
+        let service = Service::start([]).await?;
+        service.lexware();
+        let db = rusqlite::Connection::open(service.dir.path().join("billcraft.sqlite3"))?;
+        let refuse = |saved: &str| {
+            db.execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS refuse;
+                 CREATE TRIGGER refuse BEFORE INSERT ON documents
+                 WHEN new.data {saved} '%\"in-progress\"%'
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+            ))
+        };
+        refuse("LIKE")?;
+        export_job(service.store.clone(), &["first"], None, true).await;
+        assert_eq!(service.requests(), 0);
+
+        // The attempt is saved, but its result is not.
+        refuse("NOT LIKE")?;
+        service.answer([CREATED, Some((200, "{}"))]);
+        export_job(service.store.clone(), &["first"], None, true).await;
+        assert_eq!(service.requests(), 2);
+        assert_eq!(service.record().status, crate::model::IN_PROGRESS);
+        for automatic in [true, false] {
+            export_job(service.store.clone(), &["first"], None, automatic).await;
+        }
+        assert_eq!(service.requests(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_gateway_timeout_is_no_answer() -> Result<()> {
+        let service = Service::start([Some((504, "timeout"))]).await?;
+        let org = service.store.org("").id;
+        service.store.update(|s| {
+            let fields = json!({"url":service.origin});
+            package::add_test_destination(s, destination("webhook", &org, fields));
+        });
+        export_job(service.store.clone(), &["first"], None, true).await;
+        let code = service
+            .store
+            .read(|s| s.documents[0].exports["destination-webhook"].code);
+        assert_eq!(code, Some(PartialDelivery));
+
+        service.answer([Some((504, "timeout"))]);
+        let failure = service.failure(1, r#"{"error":"no"}"#).await;
+        assert_eq!(failure.code, Some(PartialDelivery));
+        Ok(())
+    }
+
+    /// A closed port, where connections are refused.
+    async fn closed_port() -> Result<u16> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        Ok(listener.local_addr()?.port())
+    }
+
+    #[tokio::test]
+    async fn a_forwarded_host_code_does_not_hide_an_earlier_delivery() -> Result<()> {
+        let mut service = Service::start([CREATED]).await?;
+        service.attach = Some(format!("http://127.0.0.1:{}", closed_port().await?));
+        let failure = service.failure(2, FORWARD).await;
+        assert_eq!(failure.code, Some(PartialDelivery));
+        assert_eq!(failure.reference.as_deref(), Some("voucher-42"));
+        assert_eq!(service.requests(), 1);
         Ok(())
     }
 
@@ -1567,9 +1737,7 @@ mod failures {
         export_job(service.store.clone(), &["first"], None, true).await;
         assert_eq!(service.record().code, None);
 
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = closed.local_addr()?.port();
-        drop(closed);
+        let port = closed_port().await?;
         let service = Service {
             origin: format!("http://127.0.0.1:{port}"),
             ..service
@@ -1742,6 +1910,23 @@ mod failures {
             assert_eq!(failure.code, code);
             assert_eq!(failure.reference.as_deref(), reference);
         }
+        // Without an answer, only a known code rules out that a document arrived.
+        for (second, code) in [
+            (json!({"error":"no"}), PartialDelivery),
+            (json!({"error":"no","code":"new"}), PartialDelivery),
+            (json!({"error":"no","code":"rate_limited"}), RateLimited),
+        ] {
+            service.answer([Some((504, "timeout"))]);
+            let mut second = second;
+            second["id"] = json!("second");
+            let result = json!({"documents":[{"id":"first","error":"no"}, second]}).to_string();
+            let Report::Documents(reports) = service.guest(1, &result, true).await? else {
+                panic!("expected document results")
+            };
+            for (id, code) in [("first", PartialDelivery), ("second", code)] {
+                assert_eq!(reports[id].as_ref().unwrap_err().code, Some(code));
+            }
+        }
         // A report that does not cover the batch says nothing about what arrived.
         service.answer([CREATED]);
         let short = r#"{"documents":[{"id":"first","reference":"r1"}]}"#;
@@ -1764,8 +1949,9 @@ mod failures {
         assert_eq!(old.code, None);
         assert!(serde_json::to_value(&old)?.get("code").is_none());
         assert_eq!(read(json!("from_the_future"))?.code, Some(PermanentFailure));
+        assert!(!old.is_partial());
+        assert!(serde_json::to_value(&old)?.get("existing").is_none());
         let partial = read(json!("partial_delivery"))?;
-        assert!(partial.is_partial());
         assert_eq!(serde_json::to_value(&partial)?["code"], "partial_delivery");
         Ok(())
     }

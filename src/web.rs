@@ -1250,11 +1250,13 @@ fn export_selection(
             else {
                 docs.push(d.clone());
                 if sendable { without_partial.push(&d.id); }
-                for (dest, e) in repeats.iter().filter(|_| !b.skip_partial) {
+                for (dest, e) in &repeats {
+                    // The job also needs to know which ones to leave out.
                     partial.push(crate::runner::PartialDelivery::of(d, &dest.id, e));
+                    if b.skip_partial { continue; }
                     partial_report.push(json!({
                         "id": d.id, "vendor": d.vendor, "invoice_id": d.invoice_id, "date": d.date,
-                        "destination_id": dest.id, "reference": e.reference, "error": e.error,
+                        "destination_id": dest.id, "references": e.existing.as_deref().unwrap_or_default(), "error": e.error,
                         "timestamp": e.timestamp,
                     }));
                 }
@@ -1269,7 +1271,7 @@ fn export_selection(
         // client already has, not an authorization. Blocked invoices are never in `docs`.
         let snapshots: BTreeMap<_,_> = contexts.iter().map(|(id,c)| (id, json!({"classification":c.classification,"pattern":c.org.export_pattern}))).collect();
         let token = crate::store::hex(&Sha256::digest(serde_json::to_vec(&json!({"report":report,"snapshots":snapshots,"destinations":dests,"zip":b.for_zip})).unwrap()));
-        report["validation_required"] = json!((!blocked.is_empty() || !warnings.is_empty() || !partial.is_empty()) && b.confirmation.as_deref() != Some(token.as_str()));
+        report["validation_required"] = json!((!blocked.is_empty() || !warnings.is_empty() || (!b.skip_partial && !partial.is_empty())) && b.confirmation.as_deref() != Some(token.as_str()));
         report["validation_token"] = json!(token);
         Ok(ExportSelection { report, docs, contexts, partial })
     })
@@ -1304,6 +1306,7 @@ async fn docs_export(
             selection.docs.iter().map(|d| d.id.clone()).collect(),
             b.destination_id,
             std::mem::take(&mut selection.partial),
+            !b.skip_partial,
         );
         selection.report["queued"] = json!(true);
     }
@@ -4624,7 +4627,7 @@ mod tag_tests {
         }
         let record = |time: &str| -> crate::model::ExportRecord {
             serde_json::from_value(json!({
-                "status":"failed", "code":"partial_delivery", "reference":"voucher-42",
+                "status":"failed", "code":"partial_delivery", "existing":["voucher-42"],
                 "error":"Upload failed", "timestamp":time
             }))
             .unwrap()
@@ -4652,7 +4655,7 @@ mod tag_tests {
         assert_eq!(report["validation_required"], true);
         assert_eq!(report["queued"], false);
         assert_eq!(report["partial"].as_array().unwrap().len(), 1);
-        assert_eq!(report["partial"][0]["reference"], "voucher-42");
+        assert_eq!(report["partial"][0]["references"], json!(["voucher-42"]));
         assert_eq!(report["partial"][0]["destination_id"], "one");
         assert_eq!(report["eligible_without_partial"], json!(["clean"]));
         assert!(rx.try_recv().is_err());
@@ -4670,20 +4673,27 @@ mod tag_tests {
         confirmed["confirmation"] = stale["validation_token"].clone();
         let (_, sent) = export(confirmed).await;
         assert_eq!(sent["queued"], true);
-        let crate::runner::ExportJob::Manual { confirmed, .. } = rx.try_recv()? else {
+        let crate::runner::ExportJob::Manual {
+            partial,
+            send_partial,
+            ..
+        } = rx.try_recv()?
+        else {
             panic!("expected manual job")
         };
-        assert_eq!(confirmed.len(), 1);
-        assert_eq!(confirmed[0].doc_id, "partial");
+        assert!(send_partial);
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial[0].doc_id, "partial");
         assert_eq!(
-            confirmed[0].timestamp,
+            partial[0].timestamp,
             record("2026-12-02T00:00:00Z").timestamp
         );
 
         // Skipping needs no confirmation. The other destination can still get the invoice.
-        for (destination, ids) in [
-            (Some("one"), vec!["clean"]),
-            (None, vec!["partial", "clean"]),
+        // The job names the delivery to leave out, in case an earlier job completes it.
+        for (destination, ids, left_out) in [
+            (Some("one"), vec!["clean"], 0),
+            (None, vec!["partial", "clean"], 1),
         ] {
             let (_, sent) = export(json!({
                 "ids":["partial","clean"], "destination_id":destination, "skip_partial":true
@@ -4692,13 +4702,17 @@ mod tag_tests {
             assert_eq!(sent["queued"], true, "{sent}");
             assert_eq!(sent["partial"], json!([]));
             let crate::runner::ExportJob::Manual {
-                doc_ids, confirmed, ..
+                doc_ids,
+                partial,
+                send_partial,
+                ..
             } = rx.try_recv()?
             else {
                 panic!("expected manual job")
             };
             assert_eq!(doc_ids, ids);
-            assert!(confirmed.is_empty());
+            assert!(!send_partial);
+            assert_eq!(partial.len(), left_out);
         }
         let only = json!({"ids":["partial"], "destination_id":"one", "skip_partial":true});
         assert_eq!(export(only).await.1["queued"], false);

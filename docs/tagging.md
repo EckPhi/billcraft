@@ -144,7 +144,7 @@ configured destinations or `{ids, for_zip: true}` for ZIP exports. It returns `e
 `blocked`, `warnings`, `validation_required` and a `validation_token`. Both issue lists include
 invoice IDs plus `groups` and `group_ids`; an invoice may appear in both lists. The endpoint never
 queues an export. `partial` lists earlier deliveries that may have created a record at the
-recipient, with `destination_id`, `error`, and `reference` if known. They need a confirmation like
+recipient, with `destination_id`, `error`, and the known `references`. They need a confirmation like
 warnings do, because sending again can duplicate the record. `eligible_without_partial` contains the
 invoices that can be sent without them. Read-scoped credentials may validate only ZIP exports.
 

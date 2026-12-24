@@ -73,12 +73,12 @@ test('export settings offer a catalog link until an exporter is installed', () =
 });
 
 test('a possible duplicate needs a choice between sending again and the other invoices', async () => {
-  const partial = [{id:'p',vendor:'Acme',invoice_id:'INV-42',destination_id:'folder',reference:'voucher-42'}];
+  const partial = [{id:'p',vendor:'Acme',invoice_id:'INV-42',destination_id:'folder',references:['voucher-42','voucher-43']}];
   const report = {blocked:[],warnings:[],partial,eligible_ids:['p','ok'],eligible_without_partial:['ok'],validation_required:true,validation_token:'current'};
   const {context,calls,dialogs} = harness(report);
   await context.runInvoiceExport({ids:['p','ok'],destination_id:'folder'});
   assert.equal(calls.length, 1);
-  assert.match(JSON.stringify(dialogs[0].body), /second record.*Acme.*INV-42.*voucher-42/);
+  assert.match(JSON.stringify(dialogs[0].body), /second record.*Acme.*INV-42.*existing records voucher-42, voucher-43/);
   const action = label => dialogs[0].actions.find(x => x.label === label);
   assert.ok(!action('Export with warnings'));
   await action('Export the others').onclick();
@@ -112,7 +112,11 @@ test('failed exports offer the next step that fits the failure', () => {
   assert.ok(!text('billcraft-email','authentication_failed').includes('Open destination settings'));
   assert.match(text('billcraft-email','invalid_configuration'), /Open destination settings.*Open mail server settings/);
   assert.match(text('billcraft-sevdesk','invalid_configuration'), /exporter-plugins\/billcraft-sevdesk/);
-  assert.match(text('billcraft-lexware','partial_delivery',{reference:'voucher-42'}), /Check the recipient.*voucher-42/);
+  assert.match(text('billcraft-lexware','partial_delivery',{existing:['voucher-42']}), /Check the recipient.*voucher-42/);
+  // A later failure keeps its own next step next to the records that exist.
+  const later = {existing:['voucher-42','voucher-43']};
+  assert.match(text('billcraft-lexware','authentication_failed',later), /Sign-in failed.*Check the recipient.*voucher-42, voucher-43.*Open destination settings/);
+  assert.match(text('billcraft-lexware',undefined,later), /Check the recipient.*voucher-42, voucher-43/);
   assert.match(text('billcraft-lexware','rate_limited'), /Wait/);
   // A removed destination has no settings to open, and older history has no code.
   assert.ok(!find(context.exportNextStep(undefined, {status:'failed',code:'authentication_failed'}), 'button'));

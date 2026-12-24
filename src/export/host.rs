@@ -191,6 +191,11 @@ impl Invocation {
         self.delivered
     }
 
+    /// Was a delivery sent without learning whether it arrived?
+    pub fn uncertain(&self) -> bool {
+        self.uncertain
+    }
+
     /// Did the recipient get a delivery request, or might it have?
     pub fn may_have_delivered(&self) -> bool {
         self.delivered || self.uncertain
@@ -202,8 +207,12 @@ impl Invocation {
 
     /// Tell the exporter why a host call failed. It can return the code as its own.
     fn failed(&mut self, error: anyhow::Error) -> Value {
-        let failure = Failure::from_error(error);
+        let mut failure = Failure::from_error(error);
         self.uncertain |= failure.code == Some(FailureCode::PartialDelivery);
+        // The reason for a later failure does not undo an earlier delivery.
+        if self.may_have_delivered() {
+            failure.code = Some(FailureCode::PartialDelivery);
+        }
         let text = self.redact(&failure.message.chars().take(1000).collect::<String>());
         match failure.code {
             Some(code) => json!({"error": text, "code": code}),
@@ -376,6 +385,8 @@ impl Invocation {
             Ok(response) => response,
             Err(error) => return Ok(self.failed(error)),
         };
+        // A gateway that timed out had passed the request on.
+        self.uncertain |= matches!(status, 504 | 524) && endpoint.method == Method::Post;
         if (200..300).contains(&status) && endpoint.method == Method::Post {
             self.delivered = true;
             if let Ok(value) = serde_json::from_str::<Value>(&text) {

@@ -1303,8 +1303,11 @@ const EXPORT_FAILURES = {
 
 // What a failed export means and where to fix it. Exporters may not say why they failed.
 function exportNextStep(dest, e) {
-  const [label, advice] = (e.status !== "completed" && EXPORT_FAILURES[e.code]) || [];
-  if (!label) return null;
+  if (e.status === "completed") return null;
+  // Records that may exist from any earlier attempt, even if the latest one failed differently.
+  const code = e.existing && !EXPORT_FAILURES[e.code] ? "partial_delivery" : e.code;
+  const line = ([label, advice]) => h("div", {}, h("b", {}, label), ". ", advice);
+  if (!EXPORT_FAILURES[code]) return null;
   let action = null;
   if (dest && ["invalid_configuration", "authentication_failed"].includes(e.code)) {
     const definition = exporterDefinitions().get(dest.exporter_id);
@@ -1315,8 +1318,9 @@ function exportNextStep(dest, e) {
     else if (definition.hostCapability?.kind === "mail") action = e.code === "authentication_failed" ? server() : [settings(), server()];
     else action = settings();
   }
-  return h("div", {}, h("div", {}, h("b", {}, label), ". ", advice),
-    e.code === "partial_delivery" && e.reference ? h("div", { style: "overflow-wrap:anywhere" }, "Existing record: ", h("span", { class: "mono" }, e.reference)) : null,
+  return h("div", {}, line(EXPORT_FAILURES[code]),
+    e.existing && code !== "partial_delivery" ? line(EXPORT_FAILURES.partial_delivery) : null,
+    e.existing?.length ? h("div", { style: "overflow-wrap:anywhere" }, e.existing.length === 1 ? "Existing record: " : "Existing records: ", h("span", { class: "mono" }, e.existing.join(", "))) : null,
     action ? h("div", { class: "row", style: "margin-top:4px" }, action) : null);
 }
 
@@ -1371,7 +1375,7 @@ function exportReport(report, request) {
   modal("Export check", [
     partial.length ? [h("p", {}, `${partial.length} earlier ${partial.length === 1 ? "delivery" : "deliveries"} may have arrived. Sending again can create a second record at the recipient:`),
       h("ul", {}, partial.map((x) => h("li", {}, h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_id || fmtDate(x.date),
-        h("span", { class: "muted", style: "overflow-wrap:anywhere" }, " · " + destinationName(x.destination_id) + (x.reference ? " · existing record " + x.reference : " · no reference known")))))] : null,
+        h("span", { class: "muted", style: "overflow-wrap:anywhere" }, " · " + destinationName(x.destination_id) + (x.references?.length ? ` · existing ${x.references.length === 1 ? "record" : "records"} ` + x.references.join(", ") : " · no reference known")))))] : null,
     blocked.length ? [h("p", {}, `${blocked.length} ${blocked.length === 1 ? "invoice is" : "invoices are"} blocked until these tags are added:`), h("ul", {}, blocked.map(line))] : null,
     warnings.length ? [h("p", {}, "Missing recommended tags (export is allowed):"), h("ul", {}, warnings.map(line))] : null,
     !report.eligible_ids?.length ? h("p", {}, "No eligible invoices to export.") : h("p", {}, `${report.eligible_ids.length} ${report.eligible_ids.length === 1 ? "invoice" : "invoices"} can be exported. Nothing has been sent yet.`),
