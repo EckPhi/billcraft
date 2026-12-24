@@ -172,11 +172,14 @@ pub async fn dispatch(
     docs: &[Document],
     contexts: &HashMap<String, ExportContext>,
 ) -> Result<runtime::Report> {
-    use runtime::Operation::*;
+    use runtime::{Failure, Operation::*};
+    let invalid = Failure::with_code(FailureCode::InvalidConfiguration);
     if operation != Validate {
-        package::approved(&manifest, dest)?;
+        package::approved(&manifest, dest).map_err(&invalid)?;
     }
-    manifest.config(dest, operation != Validate)?;
+    manifest
+        .config(dest, operation != Validate)
+        .map_err(&invalid)?;
     ensure!(
         matches!((operation, docs.len()), (Validate | Test, 0) | (One, 1))
             || (operation == Batch && docs.len() > 1 && manifest.batches(dest)),
@@ -201,22 +204,24 @@ pub async fn dispatch(
         .collect();
     let input = json!({"settings": manifest.public_settings(dest), "documents": documents});
     let permit = runtime::acquire().await?;
-    let (smtp, bytes) = store.read(|state| -> Result<_> {
-        if operation != Validate {
+    let (smtp, bytes) = store
+        .read(|state| -> Result<_> {
+            if operation != Validate {
+                ensure!(
+                    state.destinations.iter().any(|current| current == dest),
+                    "Destination changed before export began"
+                );
+            }
+            let id = package::legacy_id(&dest.kind);
+            let current = package::find(state, id)?;
             ensure!(
-                state.destinations.iter().any(|current| current == dest),
-                "Destination changed before export began"
+                current.definition["version"] == manifest.version
+                    && current.definition["wasm"]["sha256"] == manifest.wasm.sha256,
+                "Exporter changed before export began"
             );
-        }
-        let id = package::legacy_id(&dest.kind);
-        let current = package::find(state, id)?;
-        ensure!(
-            current.definition["version"] == manifest.version
-                && current.definition["wasm"]["sha256"] == manifest.wasm.sha256,
-            "Exporter changed before export began"
-        );
-        Ok((state.settings.smtp.clone(), current.wasm_module.clone()))
-    })?;
+            Ok((state.settings.smtp.clone(), current.wasm_module.clone()))
+        })
+        .map_err(Failure::with_code(FailureCode::TemporaryFailure))?;
     let host = host::Invocation::new(
         &manifest,
         operation,

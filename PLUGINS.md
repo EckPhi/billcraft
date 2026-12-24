@@ -410,7 +410,8 @@ in `hostCapability` and its endpoints, settings `fields`, supplier `capabilities
 | Add a top-level field that the package needs to work | Set `minBillCraftVersion` to the first release that supports it. |
 | Add a field type, or an option in a settings field, `hostCapability`, an endpoint, or `capabilities` | Set `minBillCraftVersion` to the first release that supports it. |
 | Remove, rename, or change the meaning of an existing manifest field | A new `schemaVersion`. |
-| Change the JSON exchanged with the module, or the meaning of an operation | A new `contractVersion`. |
+| Return an optional result field that a later release added, such as a failure `code` | Set `minBillCraftVersion` to the first release that supports it. |
+| Make any other change to the JSON exchanged with the module, or to the meaning of an operation | A new `contractVersion`. |
 | Change required exports, imports, function signatures, or how buffers are passed | A new `wasmAbiVersion`. |
 
 Also set `minBillCraftVersion` when you move to a new schema, contract, or ABI version, so older
@@ -658,6 +659,36 @@ Return `{"reference":"…"}` or `{"error":"…"}`. For per-document batch result
 exactly once. BillCraft owns selection, scheduling, and retries. The guest should report partial
 delivery accurately so a retry can target failed documents.
 
+#### Failure codes
+
+Every `error`, shared or per document, can have a `code` next to it. Set `minBillCraftVersion` to
+`2.8.0` or later in packages that return one. Codes describe what happened. They never request a
+retry.
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_configuration` | A setting must change first. |
+| `authentication_failed` | The service rejected the credentials or their permissions. |
+| `rate_limited` | The service received too many requests. |
+| `service_unavailable` | The service could not be reached or is down. |
+| `temporary_failure` | Another failure that may go away by itself. |
+| `permanent_failure` | The service rejected the document. Unknown codes count as this one. |
+| `partial_delivery` | The recipient has, or may have, a record of the document. Sending again can duplicate it. |
+
+With `partial_delivery`, also return the `reference` of the existing record if you know it:
+`{"error":"The PDF upload failed","code":"partial_delivery","reference":"…"}`. Other codes cannot
+have a reference next to an error. BillCraft never sends a partial delivery again automatically,
+and asks before a manual retry.
+
+If a delivery request succeeded, or was sent without an answer, BillCraft records a possible partial
+delivery when the exporter then fails without a known code, times out, or returns an invalid result.
+It uses the `id` from the first successful JSON reply as the reference. After such a request, return
+another code only if you know that the recipient has no record, for example when a temporary upload
+succeeded but the record itself was rejected. In particular, do not map the HTTP status of a
+follow-up request to a code. Leave the code out if you are not sure. Per-document errors without a
+code count as ordinary failures if every request was answered, because one accepted batch can reject
+some documents.
+
 The optional import `billcraft_exporter_v1.call(input: i32, length: i32, output: i32, capacity: i32) -> i32`
 takes a JSON request and copies the JSON reply into the caller's output buffer. The return value
 is its length. Calls are bounded, and the same operation or HTTP endpoint can be used once per
@@ -673,6 +704,12 @@ Once a server answers with a 2xx status, a reply that breaks off still counts as
 | `folder` | `folder_probe` or `folder_write`. The `directory` setting and BillCraft's resolved pattern determine the path. Existing symbolic links below that folder are followed. |
 | `mail` | `mail_probe` or `mail_send`, with `subject` and `body` for the send. BillCraft renders subject variables and uses the configured `recipient` and server SMTP profile. It attaches one PDF or a ZIP of the batch. |
 | `http` | `http`, with an `endpoint` name and a `json` or `multipart` body as declared by that endpoint. The reply contains `status` and `text` or an `error`. |
+
+An `error` from any host request can have a `code` from the table above. Return it with your own
+error unless you know better. A request without an answer has the code `partial_delivery`, while a
+server that could not be reached has `service_unavailable`. Once a delivery request succeeded or was
+not answered, every later `error` has `partial_delivery`. The HTTP statuses 504 and 524 count as no
+answer.
 
 HTTP endpoints name an exact `url` or a destination `urlField`. They can append a fixed
 `suffix` or, for a multipart follow-up, insert a prior response's `id` path segment using

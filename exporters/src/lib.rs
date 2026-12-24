@@ -14,11 +14,15 @@ pub extern "C" fn alloc(size: u32) -> u32 {
 pub extern "C" fn invoke(operation: i32, ptr: u32, len: u32) -> u64 {
     let input = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
     let result = serde_json::from_slice(input)
-        .map_err(|_| "Invalid exporter input".into())
+        .map_err(|_| Failure::from("Invalid exporter input"))
         .and_then(|input| run(operation, &input));
     let bytes = serde_json::to_vec(&match result {
         Ok(reference) => json!({"reference": reference}),
-        Err(error) => json!({"error": error}),
+        Err(Failure {
+            message,
+            code: None,
+        }) => json!({"error": message}),
+        Err(Failure { message, code }) => json!({"error": message, "code": code}),
     })
     .unwrap()
     .into_boxed_slice();
@@ -27,7 +31,22 @@ pub extern "C" fn invoke(operation: i32, ptr: u32, len: u32) -> u64 {
     (ptr << 32) | len
 }
 
-type Reply = Result<String, String>;
+/// Without a code, BillCraft works out from the host calls whether something was delivered.
+struct Failure {
+    message: String,
+    code: Option<String>,
+}
+
+impl<T: Into<String>> From<T> for Failure {
+    fn from(message: T) -> Self {
+        Self {
+            message: message.into(),
+            code: None,
+        }
+    }
+}
+
+type Reply = Result<String, Failure>;
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
@@ -66,7 +85,10 @@ fn run(operation: i32, input: &Value) -> Reply {
             let body = text(&response["text"]);
             let code = status(&response);
             if !(200..300).contains(&code) {
-                return Err(format!("Webhook answered {code}: {}", shortened(body, 200)));
+                return Err(Failure {
+                    message: format!("Webhook answered {code}: {}", shortened(body, 200)),
+                    code: Some(status_code(code).into()),
+                });
             }
             Ok(shortened(body, 500))
         }
@@ -110,7 +132,7 @@ fn email(input: &Value) -> Reply {
     }))?)
 }
 
-fn exchange(request: Value) -> Result<Value, String> {
+fn exchange(request: Value) -> Result<Value, Failure> {
     let input = serde_json::to_vec(&request).unwrap();
     let mut output = vec![0u8; 2 * 1024 * 1024];
     let len = unsafe {
@@ -127,7 +149,10 @@ fn exchange(request: Value) -> Result<Value, String> {
     let result: Value =
         serde_json::from_slice(bytes).map_err(|_| "Invalid exporter host response")?;
     if let Some(error) = result["error"].as_str() {
-        return Err(error.into());
+        return Err(Failure {
+            message: error.into(),
+            code: result["code"].as_str().map(str::to_owned),
+        });
     }
     Ok(result)
 }
@@ -139,12 +164,26 @@ fn reference(response: Value) -> Reply {
         .ok_or_else(|| "Missing export reference".into())
 }
 
-fn http(endpoint: &str, body: Value) -> Result<Value, String> {
+fn http(endpoint: &str, body: Value) -> Result<Value, Failure> {
     exchange(json!({"op":"http", "endpoint":endpoint, "json":body, "multipart":null}))
 }
 
 fn status(response: &Value) -> u64 {
     response["status"].as_u64().unwrap_or_default()
+}
+
+/// The failure code for an HTTP status. Redirects and missing pages mean a wrong address. A
+/// gateway that timed out had passed the request on, so the document may have arrived.
+fn status_code(status: u64) -> &'static str {
+    match status {
+        401 | 403 | 407 => "authentication_failed",
+        300..=399 | 404 | 405 | 410 => "invalid_configuration",
+        429 => "rate_limited",
+        504 | 524 => "partial_delivery",
+        502 | 503 => "service_unavailable",
+        408 | 425 | 500..=599 => "temporary_failure",
+        _ => "permanent_failure",
+    }
 }
 
 fn shortened(value: &str, length: usize) -> String {

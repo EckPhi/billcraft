@@ -38,6 +38,25 @@ pub struct EmailMeta {
     pub forwarded_by: Option<String>,
 }
 
+/// Why an export failed. Exporters return these names in `code`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureCode {
+    InvalidConfiguration,
+    AuthenticationFailed,
+    RateLimited,
+    ServiceUnavailable,
+    TemporaryFailure,
+    /// The recipient has, or may have, a record of the document. Sending again can duplicate it.
+    PartialDelivery,
+    /// Also any code this version does not know.
+    #[serde(other)]
+    PermanentFailure,
+}
+
+/// Status of an export whose result is not saved yet.
+pub const IN_PROGRESS: &str = "in-progress";
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ExportRecord {
     /// pending | in-progress | completed | failed
@@ -45,10 +64,26 @@ pub struct ExportRecord {
     pub timestamp: DateTime<Utc>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Why the latest attempt failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<FailureCode>,
+    /// The recipient's reference for a completed delivery.
     #[serde(default)]
     pub reference: Option<String>,
+    /// Set once an attempt was a partial delivery, until a later one succeeds. Lists the records
+    /// it left at the recipient, and is empty if their references are unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<crate::classification::MissingGroup>,
+}
+
+impl ExportRecord {
+    /// Sending again can create a second record at the recipient. An attempt without a result
+    /// counts too: BillCraft may have stopped, or failed to save the result, after it was sent.
+    pub fn is_partial(&self) -> bool {
+        self.existing.is_some() || self.status == IN_PROGRESS
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

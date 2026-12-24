@@ -143,12 +143,16 @@ For API clients, `POST /api/documents/export-validation` accepts `{ids, destinat
 configured destinations or `{ids, for_zip: true}` for ZIP exports. It returns `eligible_ids`,
 `blocked`, `warnings`, `validation_required` and a `validation_token`. Both issue lists include
 invoice IDs plus `groups` and `group_ids`; an invoice may appear in both lists. The endpoint never
-queues an export. Read-scoped credentials may validate only ZIP exports.
+queues an export. `partial` lists earlier deliveries that may have created a record at the
+recipient, with `destination_id`, `error`, and the known `references`. They need a confirmation like
+warnings do, because sending again can duplicate the record. `eligible_without_partial` contains the
+invoices that can be sent without them. Read-scoped credentials may validate only ZIP exports.
 
 `POST /api/documents/export` takes the same destination selection and optionally
 `confirmation: validation_token`. Without confirmation, a batch containing warnings/blockers
 returns the report with `queued: false`. Confirming exports only eligible invoices. Check `queued`
-before reporting success. Validation is repeated, so changed classifications may require a new
+before reporting success. Set `skip_partial: true` to leave out the deliveries in `partial` instead
+of confirming them. Validation is repeated, so changed classifications may require a new
 confirmation. ZIP GET/POST endpoints return HTTP 409 with this report until acknowledged (GET
 uses a `confirmation` query parameter; POST uses the JSON field). ZIP confirmation tokens come
 from ZIP validation, not destination validation. Blockers cannot be overridden. ZIP exports
