@@ -356,6 +356,9 @@ impl Invocation {
         if self.smtp.host.is_empty() {
             return missing("Set up the outgoing mail server (SMTP) in Settings first");
         }
+        #[cfg(feature = "package-test")]
+        crate::test_endpoints::ensure_loopback(&self.smtp.host)
+            .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?;
         Ok("Ready".into())
     }
 
@@ -439,7 +442,13 @@ impl Invocation {
         } else {
             None
         };
-        let client = reqwest::Client::builder()
+        #[cfg(feature = "package-test")]
+        let url = crate::test_endpoints::redirect(url)
+            .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?;
+        let client = reqwest::Client::builder();
+        #[cfg(feature = "package-test")]
+        let client = client.no_proxy();
+        let client = client
             .referer(false)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())

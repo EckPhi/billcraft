@@ -10,11 +10,7 @@ use reqwest::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-    time::Instant,
-};
+use std::{net::IpAddr, sync::Arc, time::Instant};
 
 pub fn endpoint(value: &str) -> Result<Url> {
     let url = Url::parse(value).context("Invalid supplier HTTPS endpoint")?;
@@ -314,6 +310,7 @@ impl Call {
     }
 }
 
+#[cfg_attr(feature = "package-test", allow(dead_code))]
 fn public_address(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
@@ -394,15 +391,11 @@ fn retry_after(value: Option<&HeaderValue>, now: chrono::DateTime<chrono::Utc>) 
         .clamp(1, 3600)
 }
 
-async fn request(
-    url: Url,
-    body: RequestBody,
-    reserved: Option<i64>,
-    status: bool,
-    authorize: impl FnOnce() -> Result<Option<(HeaderName, HeaderValue)>>,
-) -> Result<(Vec<u8>, Settlement)> {
+/// Connect only to public addresses, and pin them so a second DNS lookup cannot change them.
+#[cfg(not(feature = "package-test"))]
+async fn connect(url: Url) -> Result<(reqwest::Client, Url)> {
     let host = url.host_str().context("Missing supplier hostname")?;
-    let mut addresses = Vec::<SocketAddr>::new();
+    let mut addresses = Vec::<std::net::SocketAddr>::new();
     for address in tokio::net::lookup_host((host, 443)).await?.take(17) {
         ensure!(
             public_address(address.ip()),
@@ -414,14 +407,35 @@ async fn request(
         !addresses.is_empty() && addresses.len() <= 16,
         "Invalid supplier DNS response"
     );
-    let client = reqwest::Client::builder()
+    let client = client()
         .https_only(true)
+        .resolve_to_addrs(host, &addresses)
+        .build()?;
+    Ok((client, url))
+}
+
+/// Connect only to local test services.
+#[cfg(feature = "package-test")]
+async fn connect(url: Url) -> Result<(reqwest::Client, Url)> {
+    Ok((client().build()?, crate::test_endpoints::redirect(url)?))
+}
+
+fn client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
         .retry(reqwest::retry::never())
-        .resolve_to_addrs(host, &addresses)
-        .build()?;
+}
+
+async fn request(
+    url: Url,
+    body: RequestBody,
+    reserved: Option<i64>,
+    status: bool,
+    authorize: impl FnOnce() -> Result<Option<(HeaderName, HeaderValue)>>,
+) -> Result<(Vec<u8>, Settlement)> {
+    let (client, url) = connect(url).await?;
     let named_endpoint = !matches!(&body, RequestBody::Json(_));
     let mut request = match body {
         RequestBody::Get => client.get(url),

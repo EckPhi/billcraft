@@ -35,9 +35,14 @@ mod store;
 mod supplier;
 mod tags;
 mod template;
+#[cfg(feature = "package-test")]
+mod test_endpoints;
 mod totp;
 mod vnc;
 mod web;
+
+#[cfg(all(feature = "package-test", feature = "desktop"))]
+compile_error!("package-test is only for headless test builds. Add --no-default-features");
 
 use cli::default_data_dir;
 use std::sync::Arc;
@@ -103,6 +108,8 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let opts = cli::parse_args()?;
+    #[cfg(feature = "package-test")]
+    test_endpoints::check()?;
     let store = Arc::new(store::Store::open(&opts.data_dir)?);
     let headless = std::env::var("BC_SHOW_BROWSER").as_deref() != Ok("1");
 

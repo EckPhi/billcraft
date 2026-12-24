@@ -1,0 +1,325 @@
+//! Drive a real server that has `BILLCRAFT_TEST_ENDPOINTS` set. Only builds with the
+//! `package-test` feature may follow it.
+mod common;
+use common::{command, Server, PASSWORD};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const VARIABLE: &str = "BILLCRAFT_TEST_ENDPOINTS";
+const PDF: &[u8] = b"%PDF-1.7\npackage test";
+
+/// Records requests as "METHOD path authorization" and sends the same reply to each.
+struct Service {
+    origin: String,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Service {
+    async fn start(reply: &'static str) -> Self {
+        let seen = Arc::new(Mutex::new(vec![]));
+        let log = seen.clone();
+        let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let (parts, body) = request.into_parts();
+            let log = log.clone();
+            async move {
+                axum::body::to_bytes(body, 1 << 20).await.unwrap();
+                let authorization = parts.headers.get("authorization");
+                log.lock().unwrap().push(format!(
+                    "{} {} {}",
+                    parts.method,
+                    parts.uri,
+                    authorization.map_or("", |value| value.to_str().unwrap())
+                ));
+                reply
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { origin, seen }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+struct Session {
+    server: Server,
+    http: reqwest::Client,
+    cookie: String,
+}
+
+impl Session {
+    async fn start(endpoints: Value) -> Self {
+        let mut cmd = command();
+        cmd.env(VARIABLE, endpoints.to_string());
+        let server = Server::start_with_command("serve", "127.0.0.1", 0, cmd);
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let login = http
+            .post(format!("{}/api/login", server.url))
+            .json(&json!({"password": PASSWORD}))
+            .send()
+            .await
+            .unwrap();
+        let cookie = login.headers()["set-cookie"].to_str().unwrap();
+        let cookie = cookie.split(';').next().unwrap().to_owned();
+        Self {
+            server,
+            http,
+            cookie,
+        }
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder) -> (u16, Value) {
+        let response = request.header("cookie", &self.cookie).send().await.unwrap();
+        (
+            response.status().as_u16(),
+            response.json().await.unwrap_or(Value::Null),
+        )
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Value) -> Value {
+        let url = format!("{}{path}", self.server.url);
+        let request = self.http.request(method.parse().unwrap(), url).json(&body);
+        let (status, reply) = self.send(request).await;
+        assert_eq!(status, 200, "{method} {path}: {reply}");
+        reply
+    }
+
+    async fn install(&self, folder: &Path, file: &str) -> String {
+        let source = json!({"name": "Built packages", "source_type": "local", "location": folder});
+        let source = self.call("POST", "/api/plugin-sources", source).await;
+        let request = json!({"source": source["id"], "file": file});
+        let plugin = self.call("POST", "/api/plugins/install", request).await;
+        plugin["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn add_document(&self) -> String {
+        let file = reqwest::multipart::Part::bytes(PDF).file_name("INV-1.pdf");
+        let form = reqwest::multipart::Form::new().part("file", file);
+        let url = format!("{}/api/documents/upload", self.server.url);
+        let (_, added) = self.send(self.http.post(url).multipart(form)).await;
+        assert_eq!(added["added"], 1, "{added}");
+        self.documents().await[0]["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn documents(&self) -> Value {
+        self.call("GET", "/api/documents", Value::Null).await
+    }
+
+    /// Export the only document and return its record.
+    async fn deliver(&self, kind: &str, fields: Value) -> Value {
+        let destination = json!({"type": kind, "fields": fields});
+        let destination = self.call("POST", "/api/destinations", destination).await;
+        let id = destination["id"].as_str().unwrap();
+        let export = json!({"ids": [self.add_document().await], "destination_id": id});
+        let report = self
+            .call("POST", "/api/documents/export", export.clone())
+            .await;
+        if let Some(confirmation) = report["confirmation"].as_str() {
+            let mut export = export;
+            export["confirmation"] = json!(confirmation);
+            self.call("POST", "/api/documents/export", export).await;
+        }
+        for _ in 0..100 {
+            let record = self.documents().await[0]["exports"][id].clone();
+            if matches!(record["status"].as_str(), Some("completed" | "failed")) {
+                return record;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("No export result: {report}");
+    }
+}
+
+fn exporters() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins/exporters")
+}
+
+#[cfg(not(feature = "package-test"))]
+#[tokio::test]
+async fn a_normal_build_ignores_test_endpoints() {
+    let configured = Service::start("\"task-1\"").await;
+    let other = Service::start("\"redirected\"").await;
+    let session = Session::start(json!({&configured.origin: other.origin})).await;
+    session
+        .install(&exporters(), "billcraft-paperless.zip")
+        .await;
+    let fields = json!({"url": configured.origin, "apiToken": "made-up"});
+    let record = session.deliver("billcraft-paperless", fields).await;
+    assert_eq!(record["reference"], "task-1", "{record}");
+    assert_eq!(configured.seen().len(), 1);
+    assert!(other.seen().is_empty());
+}
+
+#[cfg(feature = "package-test")]
+mod redirected {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_unmodified_exporter_reaches_the_test_service() {
+        let lexware = Service::start(r#"{"id":"voucher-42"}"#).await;
+        let session = Session::start(json!({"https://api.lexware.io": lexware.origin})).await;
+        session.install(&exporters(), "billcraft-lexware.zip").await;
+        let record = session
+            .deliver("billcraft-lexware", json!({"apiKey": "made-up"}))
+            .await;
+        assert_eq!(record["reference"], "voucher-42", "{record}");
+        assert_eq!(
+            lexware.seen(),
+            [
+                "POST /v1/vouchers Bearer made-up",
+                "POST /v1/vouchers/voucher-42/files Bearer made-up",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exporter_request_to_another_address_is_refused() {
+        let session = Session::start(json!({})).await;
+        session.install(&exporters(), "billcraft-lexware.zip").await;
+        let record = session
+            .deliver("billcraft-lexware", json!({"apiKey": "made-up"}))
+            .await;
+        assert_eq!(record["status"], "failed");
+        assert!(
+            record["error"].as_str().unwrap().contains(VARIABLE),
+            "{record}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_email_to_another_server_is_refused() {
+        let session = Session::start(json!({})).await;
+        let smtp = json!({"host": "smtp.example.test", "from": "sender@example.test"});
+        let mut settings = session.call("GET", "/api/settings", Value::Null).await;
+        settings["smtp"] = smtp;
+        session.call("PUT", "/api/settings", settings).await;
+        let fields = json!({"recipientEmail": "books@example.test"});
+        let record = session.deliver("billcraft-email", fields).await;
+        assert_eq!(record["status"], "failed");
+        assert!(
+            record["error"].as_str().unwrap().contains(VARIABLE),
+            "{record}"
+        );
+    }
+
+    /// A provider that returns the service's reply as its evidence.
+    fn supplier_package(folder: &Path) {
+        use sha2::Digest;
+        use std::io::Write;
+        let capabilities = json!({
+            "jurisdiction": "AT",
+            "identifiers": [{"namespace": "register", "requires_holder": false}],
+            "name_and_locality": false,
+            "policy": {"timeout_ms": 2000, "requests_per_minute": 6, "retention": "transient",
+                "charge": null, "requires_credential": false},
+        });
+        let text = capabilities.to_string();
+        let module = wat::parse_str(format!(
+            r#"(module
+              (import "billcraft_supplier_v1" "https_request"
+                (func $request (param i32 i32 i32 i32 i32 i32) (result i32)))
+              (memory (export "memory") 3)
+              (data (i32.const 0) "lookup")
+              (data (i32.const 16) "{}")
+              (func (export "alloc") (param i32) (result i32) i32.const 4096)
+              (func (export "invoke") (param i32 i32 i32) (result i64)
+                local.get 0
+                i32.eqz
+                if (result i64)
+                  i64.const {}
+                else
+                  i32.const 0 i32.const 6 local.get 1 local.get 2 i32.const 65536 i32.const 65536
+                  call $request
+                  i64.extend_i32_u
+                  i64.const {}
+                  i64.or
+                end))"#,
+            text.replace('"', "\\\""),
+            (16_u64 << 32) | text.len() as u64,
+            65536_u64 << 32,
+        ))
+        .unwrap();
+        let digest: String = sha2::Sha256::digest(&module)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let manifest = json!({
+            "id": "test-register", "name": "Test register", "version": "1.0.0",
+            "kind": "supplier-data-provider", "schemaVersion": 2, "contractVersion": 1,
+            "wasmAbiVersion": 1, "capabilities": capabilities,
+            "hostCapability": {"kind": "https_endpoints", "endpoints": [{
+                "name": "lookup", "url": "https://registry.example/search", "method": "POST",
+                "content_type": "application/json"}]},
+            "wasm": {"sha256": digest},
+        });
+        let file = std::fs::File::create(folder.join("test-register.zip")).unwrap();
+        let mut archive = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in [
+            ("manifest.json", manifest.to_string().into_bytes()),
+            ("plugin.wasm", module),
+        ] {
+            archive.start_file(name, options).unwrap();
+            archive.write_all(&bytes).unwrap();
+        }
+        archive.finish().unwrap();
+    }
+
+    async fn supplier_lookup(endpoints: Value) -> Value {
+        let folder = tempfile::tempdir().unwrap();
+        supplier_package(folder.path());
+        let session = Session::start(endpoints).await;
+        let plugin = session.install(folder.path(), "test-register.zip").await;
+        let providers = session
+            .call("GET", "/api/supplier-providers", Value::Null)
+            .await;
+        let provider = providers.as_array().unwrap().iter();
+        let provider = provider.clone().find(|p| p["id"] == plugin).unwrap();
+        let approval = json!({"enabled": true, "allow_transient_evidence": true,
+            "monthly_limit": null, "package_revision": provider["package_revision"]});
+        let path = format!("/api/supplier-providers/{plugin}");
+        session.call("PUT", &path, approval).await;
+        let document = session.add_document().await;
+        let pending = json!({"ids": [document], "status": "pending"});
+        session.call("POST", "/api/documents/status", pending).await;
+        let lookup = json!({"provider_id": plugin, "request_id": uuid::Uuid::new_v4().to_string(),
+            "seller": {"jurisdiction": "AT", "identifier": {"namespace": "register", "value": "1"}}});
+        let path = format!("/api/documents/{document}/supplier-lookup");
+        session.call("POST", &path, lookup).await
+    }
+
+    #[tokio::test]
+    async fn an_unmodified_supplier_reaches_the_test_service() {
+        let registry = Service::start(
+            r#"{"status":"no_result","candidates":[],"vat":null,"retry_after_seconds":null}"#,
+        )
+        .await;
+        let reply = supplier_lookup(json!({"https://registry.example": registry.origin})).await;
+        assert_eq!(registry.seen(), ["POST /search "], "{reply}");
+        assert!(reply.to_string().contains("no_result"), "{reply}");
+    }
+
+    #[test]
+    fn the_server_does_not_start_with_invalid_test_endpoints() {
+        for endpoints in [
+            r#"{"https://api.lexware.io":"http://192.168.1.2:8080"}"#,
+            "not json",
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            let output = command()
+                .args(["serve", "--host", "127.0.0.1", "--port", "0"])
+                .env("BC_DATA_DIR", data.path())
+                .env("BC_VNC", "0")
+                .env(VARIABLE, endpoints)
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(VARIABLE));
+        }
+    }
+}
