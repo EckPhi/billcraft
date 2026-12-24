@@ -57,6 +57,12 @@ jobs:
       - name: Test headless CLI and API
         run: cargo test --no-default-features
 
+      - name: Test the build for package tests
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --no-default-features --features package-test --bin billcraft test_endpoints
+          cargo test --no-default-features --features package-test --test package_test_endpoints
+
       - name: Test plugin browser execution
         if: runner.os == 'Linux'
         # GitHub's Ubuntu image includes Google Chrome. Fail if it is unavailable
@@ -227,7 +233,9 @@ jobs:
         run: cargo clippy --release -- -D warnings
 
       - name: Check headless CLI and API
-        run: cargo clippy --no-default-features --all-targets -- -D warnings
+        run: |
+          cargo clippy --no-default-features --all-targets -- -D warnings
+          cargo clippy --no-default-features --features package-test --all-targets -- -D warnings
 
   coverage:
     name: Code coverage

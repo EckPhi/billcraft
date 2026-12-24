@@ -604,6 +604,26 @@ the invalid field, for example `getDocuments[0].forEach[1].url`. Indexes start a
 zero. Run an integration against the target portal to check selectors, scripts,
 and sign-in behavior.
 
+### Testing built packages
+
+Packages with fixed endpoints cannot reach a test service in a normal BillCraft build. Build one
+with the `package-test` feature to test the exact ZIP files before you publish them:
+
+```sh
+cargo build --release --no-default-features --features package-test
+BILLCRAFT_TEST_ENDPOINTS='{"https://api.example.com":"http://127.0.0.1:8080"}' \
+  BC_DATA_DIR="$(mktemp -d)" target/release/billcraft serve --port 0
+```
+
+`BILLCRAFT_TEST_ENDPOINTS` maps the origin of an endpoint to an HTTP origin with a loopback IP
+address. BillCraft keeps the path and query. Permissions, approvals, and
+`BILLCRAFT_SUPPLIER_HTTPS_GRANTS` still use the address in the manifest. In this build, exporters
+and suppliers can only reach mapped origins and loopback IP addresses, and email needs an SMTP
+server at a loopback IP address. Other requests fail. BillCraft does not start if the map is invalid.
+
+Requests to test services use HTTP, so this does not test TLS or the check that supplier endpoints
+have public addresses. Release builds do not contain the feature and ignore the variable.
+
 ## Exporter packages
 
 Email, Folder, and Webhook are part of BillCraft. They run from the packages in its binary, with

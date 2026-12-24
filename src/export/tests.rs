@@ -946,6 +946,54 @@ async fn email_batches_attach_one_zip_and_record_both_documents() -> Result<()> 
 }
 
 #[tokio::test]
+async fn included_exporters_test_their_connection() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let org = store.org("").id;
+    let folder = dir.path().join("out");
+    let blocked = dir.path().join("file");
+    std::fs::write(&blocked, "not a folder")?;
+    let test = async |kind: &str, fields: Value| {
+        store.update(|s| {
+            s.destinations.clear();
+            package::add_test_destination(s, destination(kind, &org, fields));
+        });
+        let dest = store.read(|s| s.destinations[0].clone());
+        let (_, manifest) = plan(&store, &dest)?;
+        let docs = HashMap::new();
+        dispatch(
+            &store,
+            &dest,
+            manifest,
+            runtime::Operation::Test,
+            &[],
+            &docs,
+        )
+        .await?
+        .shared()
+    };
+    let code = |result: Result<String>| {
+        let error = result.unwrap_err();
+        error.downcast_ref::<runtime::Failure>().unwrap().code
+    };
+    let reply = test("billcraft-folder", json!({"directoryPath": folder})).await?;
+    assert!(reply.contains("can be written to"), "{reply}");
+    assert_eq!(std::fs::read_dir(&folder)?.count(), 0);
+    let failed = test("billcraft-folder", json!({"directoryPath": blocked})).await;
+    assert_eq!(code(failed), Some(FailureCode::InvalidConfiguration));
+
+    let email = json!({"recipientEmail": "books@example.test"});
+    let failed = test("billcraft-email", email.clone()).await;
+    assert_eq!(code(failed), Some(FailureCode::InvalidConfiguration));
+    store.update(|s| s.settings.smtp = sink_settings(1));
+    assert_eq!(test("billcraft-email", email).await?, "Ready");
+
+    let reply = test("billcraft-webhook", json!({"url": "http://127.0.0.1:1"})).await?;
+    assert!(reply.contains("first export"), "{reply}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn webhook_retry_stays_in_the_worker_and_never_follows_a_redirect() -> Result<()> {
     use axum::{http::StatusCode, response::IntoResponse, routing::post, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
