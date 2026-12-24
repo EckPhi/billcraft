@@ -298,23 +298,30 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     let index_bundle = format!("{URL}.sigstore.json");
     let source = crate::export::package::SOURCE;
     let lexware_id = "billcraft-lexware";
+    let lexware_update_version = "1.1.0";
     let paperless_id = "billcraft-paperless";
+    let paperless_version = "1.0.2";
     let lexware = wasm_archive::Package::from_archive(crate::export::package::fixture(lexware_id))?;
     let paperless = crate::export::package::fixture(paperless_id);
+    let installed_lexware_version = lexware.definition["version"].as_str().unwrap();
+    assert!(
+        semver::Version::parse(lexware_update_version)?
+            > semver::Version::parse(installed_lexware_version)?
+    );
     let mut definition = lexware.definition.clone();
-    definition["version"] = json!("1.1.0");
+    definition["version"] = json!(lexware_update_version);
     let updated = test_archive(&definition, &lexware.module);
-    // Keep this HTTP fixture compatible with both stable and 2.8 release-candidate builds.
+    // The index must match the minimum declared by the exporter manifests.
     let make_release = |id: &str, version: &str, abi: u32, bytes: &[u8]| {
         json!({
-            "version": version, "minBillCraftVersion": "2.7.1",
+            "version": version, "minBillCraftVersion": "2.8.0",
             "packageSchemaVersion": 1, "contractVersion": 1, "wasmAbiVersion": abi,
             "downloadUrl": format!("https://github.com/{REPOSITORY}/releases/download/{id}-v{version}/{id}.zip"),
             "sha256": crate::store::hex(&Sha256::digest(bytes)),
         })
     };
-    let lexware_release = make_release(lexware_id, "1.1.0", 1, &updated);
-    let paperless_release = make_release(paperless_id, "1.0.0", 1, paperless);
+    let lexware_release = make_release(lexware_id, lexware_update_version, 1, &updated);
+    let paperless_release = make_release(paperless_id, paperless_version, 1, paperless);
     // Installable in every respect except its kind.
     let scanner_release = make_release("scanner", "1.0.0", 1, b"scanner");
     let index = json!({
@@ -386,7 +393,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
 
     let install = json!({
         "source": source, "file": "plugins-v2/billcraft-paperless.zip",
-        "version": "1.0.0", "sha256": paperless_release["sha256"],
+        "version": paperless_version, "sha256": paperless_release["sha256"],
     });
     let (status, installed) = call(&router, Method::POST, "/api/plugins/install", install).await?;
     assert_eq!(status, StatusCode::OK);
@@ -403,7 +410,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
 
     let preview_base = "/api/plugins/billcraft-lexware/preview?operation=update";
     let stale = format!(
-        "{preview_base}&version=1.0.0&sha256={}",
+        "{preview_base}&version={installed_lexware_version}&sha256={}",
         lexware_release["sha256"].as_str().unwrap()
     );
     assert_eq!(
