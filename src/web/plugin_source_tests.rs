@@ -370,7 +370,10 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     let catalog = format!("/api/plugins/catalog?source={source}&refresh=true");
     let (status, available) = call(&router, Method::GET, &catalog, Value::Null).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(available["updates"][lexware_id]["version"], "1.1.0");
+    assert_eq!(
+        available["updates"][lexware_id]["version"],
+        lexware_update_version
+    );
     let (_, checked) = call(
         &router,
         Method::POST,
@@ -378,7 +381,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         Value::Null,
     )
     .await?;
-    assert_eq!(checked["latest_version"], "1.1.0");
+    assert_eq!(checked["latest_version"], lexware_update_version);
     let unknown = &available["plugins"][2];
     assert_eq!(
         unknown["incompatibility"],
@@ -423,7 +426,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         "a stale selection did not fetch a package"
     );
     let preview_path = format!(
-        "{preview_base}&version=1.1.0&sha256={}",
+        "{preview_base}&version={lexware_update_version}&sha256={}",
         lexware_release["sha256"].as_str().unwrap()
     );
     assert_eq!(
@@ -470,7 +473,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         StatusCode::OK
     );
     let mismatch_path = format!(
-        "{preview_base}&version=1.1.0&sha256={}",
+        "{preview_base}&version={lexware_update_version}&sha256={}",
         mismatched["plugins"][0]["releases"][1]["sha256"]
             .as_str()
             .unwrap()
@@ -501,7 +504,10 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     );
     let (_, blocked) = call(&router, Method::GET, &catalog, Value::Null).await?;
     let expected = json!({"version": "2.0.0", "minimum": "999.0.0"});
-    assert_eq!(blocked["updates"][lexware_id]["version"], "1.1.0");
+    assert_eq!(
+        blocked["updates"][lexware_id]["version"],
+        lexware_update_version
+    );
     assert_eq!(blocked["blocked_updates"], json!({lexware_id: expected}));
     let (_, checked) = call(
         &router,
@@ -510,7 +516,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         Value::Null,
     )
     .await?;
-    assert_eq!(checked["latest_version"], "1.1.0");
+    assert_eq!(checked["latest_version"], lexware_update_version);
     assert_eq!(checked["blocked_update"], expected);
     let (_, failed_preview) = call(&router, Method::GET, &preview_path, Value::Null).await?;
     store.db.lock().unwrap().execute_batch(
@@ -542,7 +548,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     });
     let (status, preview) = call(&router, Method::GET, &preview_path, Value::Null).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(preview["version"], "1.1.0");
+    assert_eq!(preview["version"], lexware_update_version);
     let requests = fixture.requests.lock().unwrap().len();
     fixture.files.lock().unwrap().clear();
     let confirm = json!({"version": preview["version"], "token": preview["token"]});
@@ -555,7 +561,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(applied["id"], lexware_id);
-    assert_eq!(applied["version"], "1.1.0");
+    assert_eq!(applied["version"], lexware_update_version);
     assert_eq!(requests, fixture.requests.lock().unwrap().len());
 
     drop(router);
@@ -582,7 +588,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         assert!(state
             .plugins
             .iter()
-            .any(|p| p.id == lexware_id && p.version == "1.1.0"));
+            .any(|p| p.id == lexware_id && p.version == lexware_update_version));
     });
     fixture
         .files
