@@ -151,7 +151,7 @@ The default ZIP includes invoices, PDFs, and settings with saved credentials exc
 export credentials, custom plugins and integration configuration. This ZIP is not encrypted.
 Without that option, custom plugin definitions, arbitrary integration configuration, and
 connection URLs that may contain secrets are omitted. API keys and access tokens of provider
-plugins are never included, so enter them again after a restore. Browser sessions, exported copies,
+plugins and the ERP connection are never included, so set them up again after a restore. Browser sessions, exported copies,
 and environment variables such as `BC_PASSWORD` are outside the backup. You may need to
 sign in again or update local paths on the destination installation. The text read from PDFs
 for tagging rules is not in the backup: the restored instance reads the PDFs again in the

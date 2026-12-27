@@ -391,14 +391,14 @@ Use `kind: "financial-integration"` for ERP adapters. The store accepts a ZIP co
 `manifest.json` and raw `plugin.wasm`. The manifest includes the common package metadata,
 a SemVer `version`, `schemaVersion: 1`, `contractVersion: 1`, `wasmAbiVersion: 1`,
 `wasm: { "sha256": "<module digest>" }`, and the
-[`endpoints`](docs/financial-integrations.md#endpoints) that the adapter calls. Optional metadata includes `description`,
-`homepage` and `minBillCraftVersion`. The store validates the package and module,
+[`endpoints`](docs/financial-integrations.md#endpoints) that the adapter calls. Optional fields are `description`, `homepage`, `minBillCraftVersion`
+and [`authorization`](docs/financial-integrations.md#authorization). The store validates the package and module,
 and uses the standard installation and update preview flow.
 
 Installing the package makes it available to the
-[financial integration host](docs/financial-integrations.md). The invoice transfer and
-booking import workflows supply an explicitly enabled organization connection, ERP origin,
-company, accounts, and credentials. The package manifest excludes those fields. Publish adapter
+[financial integration host](docs/financial-integrations.md). Each organization sets up and
+approves its own [connection](docs/financial-integrations.md#connection-settings) with the ERP
+address, company, and credential. The package manifest excludes those fields. Publish adapter
 releases with `minBillCraftVersion` set to the first BillCraft release that can run them.
 
 ### Wasm manifest compatibility
@@ -773,8 +773,8 @@ BILLCRAFT_TEST_ENDPOINTS='{"https://api.example.com":"http://127.0.0.1:8080"}' \
 
 `BILLCRAFT_TEST_ENDPOINTS` maps the origin of an endpoint to an HTTP origin with a loopback IP
 address. BillCraft keeps the path and query. Permissions, approvals, and
-`BILLCRAFT_SUPPLIER_HTTPS_GRANTS` still use the address in the manifest. In this build, exporters
-and suppliers can only reach mapped origins and loopback IP addresses, and email needs an SMTP
+`BILLCRAFT_SUPPLIER_HTTPS_GRANTS` still use the address in the manifest. In this build, exporters,
+suppliers, and ERP adapters can only reach mapped origins and loopback IP addresses, and email needs an SMTP
 server at a loopback IP address. Other requests fail. BillCraft does not start if the map is invalid.
 
 Requests to test services use HTTP, so this does not test TLS or the check that supplier endpoints

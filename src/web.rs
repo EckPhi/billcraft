@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+mod financial;
 #[cfg(test)]
 mod mcp_tests;
 mod payment;
@@ -268,6 +269,18 @@ fn router_with_credentials(
             "/api/documents/{id}/supplier-lookup",
             post(supplier::lookup).layer(DefaultBodyLimit::max(8192)),
         )
+        .route(
+            "/api/erp-connection",
+            get(financial::overview)
+                .put(financial::save)
+                .delete(financial::remove),
+        )
+        .route(
+            "/api/erp-connection/credential",
+            put(financial::set_credential),
+        )
+        .route("/api/erp-connection/enabled", put(financial::set_enabled))
+        .route("/api/erp-connection/test", post(financial::test))
         .route("/api/vendors", get(vendors::list).post(vendors::create))
         .route(
             "/api/vendors/{id}",

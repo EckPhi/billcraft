@@ -97,7 +97,8 @@ fn financial_metadata(
             "id" | "name" | "version" | "kind" | "description" | "homepage" | MIN_VERSION => {
                 ensure!(value.is_string(), "Plugin {field} must be a string");
             }
-            "schemaVersion" | "contractVersion" | "wasmAbiVersion" | "wasm" | "endpoints" => {}
+            "schemaVersion" | "contractVersion" | "wasmAbiVersion" | "wasm" | "endpoints"
+            | "authorization" => {}
             _ => bail!("Unsupported field in {FINANCIAL_INTEGRATION} package: {field}"),
         }
     }

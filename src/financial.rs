@@ -1,6 +1,8 @@
-//! Versioned financial provider boundary. Connection settings and credentials are owned by
-//! the caller. The invoice transfer and booking import workflows will use this host.
+//! Versioned financial provider boundary. [`service`] owns the connection settings and
+//! credentials. The invoice transfer and booking import workflows will use this host.
 pub mod contract;
+pub mod service;
+pub mod storage;
 pub mod transport;
 pub(crate) mod wasm;
 
@@ -73,12 +75,18 @@ impl Connection {
     pub fn open_https(
         store: &Store,
         settings: ConnectionSettings,
-        authorization: impl FnOnce() -> anyhow::Result<reqwest::header::HeaderValue>,
+        authorize: transport::Authorize,
+        observations: transport::Observations,
     ) -> HostResult<Self> {
         let origin = settings.origin.clone();
         Self::open(store, settings, |definition| {
-            let endpoints = transport::granted(definition, &origin, &authorization()?)?;
-            Ok(Arc::new(transport::Https::new(&origin, endpoints)?))
+            let endpoints = transport::granted(definition, &origin)?;
+            Ok(Arc::new(transport::Https::new(
+                &origin,
+                endpoints,
+                authorize,
+                observations,
+            )?))
         })
     }
 

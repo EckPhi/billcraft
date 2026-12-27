@@ -1,4 +1,4 @@
-//! Sends exporter and supplier requests to local test services, so unmodified packages with fixed
+//! Sends exporter, supplier and ERP requests to local test services, so unmodified packages with fixed
 //! endpoints can be tested. Only builds with the `package-test` feature contain this module.
 use anyhow::{ensure, Context, Result};
 use reqwest::Url;
@@ -15,7 +15,7 @@ static ENDPOINTS: LazyLock<Result<Endpoints>> =
 /// Reject an invalid configuration at startup instead of at the first request.
 pub fn check() -> Result<()> {
     configured()?;
-    eprintln!("Warning: this build is for testing packages. Exporters and suppliers can only reach this computer.");
+    eprintln!("Warning: this build is for testing packages. Exporters, suppliers and ERP adapters can only reach this computer.");
     Ok(())
 }
 

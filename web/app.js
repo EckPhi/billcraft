@@ -2452,18 +2452,156 @@ function settingsShell(page, arg) {
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
       h("div", { class: "side-head" }, "General"),
-      link("general", "sliders", "Settings"), link("plugins", "box", "Invoice Collectors"), link("provider-plugins", "box", "Provider Plugins"), link("exporter-plugins", "box", "Exporter Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
+      link("general", "sliders", "Settings"), link("plugins", "box", "Invoice Collectors"), link("provider-plugins", "box", "Provider Plugins"), link("exporter-plugins", "box", "Exporter Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("erp", "building", "ERP Connection"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i)))),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), "exporter-plugins": () => pluginsSettings("exporter", arg), tags: tagsSettings, export: exportSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
-  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, page === "plugins" ? "Invoice Collectors" : page === "provider-plugins" ? "Provider Plugins" : page === "exporter-plugins" ? "Exporter Plugins" : "Settings")), (pages[page] || generalSettings)()));
+  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), "exporter-plugins": () => pluginsSettings("exporter", arg), tags: tagsSettings, export: exportSettings, erp: erpSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, page === "plugins" ? "Invoice Collectors" : page === "provider-plugins" ? "Provider Plugins" : page === "exporter-plugins" ? "Exporter Plugins" : page === "erp" ? "ERP Connection" : "Settings")), (pages[page] || generalSettings)()));
+}
+
+const ERP_OPERATIONS = {
+  capabilities: "List supported operations", health: "Check the connection", upsert_invoice: "Create and update drafts",
+  lookup_invoice_write: "Confirm sent drafts", attach_original: "Upload original PDFs", find_invoices: "Find duplicates",
+  read_invoice: "Read invoice status", search_records: "Search vendors and tag targets", resolve_vendor: "Check vendor mappings",
+  resolve_tags: "Check tag mappings", booked_transactions: "Read booked transactions", confirmed_allocations: "Read confirmed payments",
+  coverage: "Report bank data coverage",
+};
+const ERP_STATUS = {
+  enabled: "Enabled", disabled: "Disabled", approval_required: "The adapter changed. Review its requests and approve them again. Until then, BillCraft does not use the connection.",
+  adapter_missing: "The adapter is not installed. Install it again to use the connection.",
+};
+const ERP_OUTCOMES = {
+  connected: "Connected.",
+  not_verified: "The adapter answered without contacting the ERP, so the address and credential are not verified.",
+  credential_rejected: "The ERP rejected the credential, or the credential lacks permissions.",
+  unreachable: "Could not connect to the ERP. Check the address, the network and the certificate. The certificate must come from a public certificate authority.",
+  timed_out: "The ERP did not answer in time.",
+  rate_limited: "The ERP is limiting requests. Try again later.",
+  erp_error: "The ERP was reached but reported an error. Check its logs.",
+  endpoint_missing: "The ERP does not have the requested endpoint. Check that the BillCraft module is installed there.",
+  unexpected_response: "The address gave an unexpected response. Check that it leads directly to the ERP.",
+  adapter_error: "The adapter could not complete the test. Check for an adapter update.",
+};
+const ERP_HEALTH = { ready: "Ready", degraded: "Working with problems", unavailable: "Unavailable" };
+
+function erpTestResult(test) {
+  const supported = Object.keys(ERP_OPERATIONS).filter((id) => id !== "capabilities" && test.operations?.includes(id));
+  const missing = Object.keys(ERP_OPERATIONS).filter((id) => id !== "capabilities" && !test.operations?.includes(id));
+  const list = (ids) => ids.map((id) => ERP_OPERATIONS[id]).join(", ") || "None";
+  // A working credential says nothing about the state of the ERP behind it.
+  const troubled = !!test.health && test.health.state !== "ready";
+  return [
+    h("p", { class: test.outcome === "connected" && !troubled ? null : "notice small" },
+      test.outcome === "connected" && troubled ? "The credential works, but the ERP reports a problem." : ERP_OUTCOMES[test.outcome], test.http_status ? ` (HTTP ${test.http_status})` : null),
+    h("p", { class: "small muted" }, `Last tested ${fmtTime(test.tested_at)}`),
+    test.health ? h("p", {}, `Health: ${ERP_HEALTH[test.health.state]} · ${test.health.provider_version}`)
+      : test.operations && !test.operations.includes("health") ? h("p", {}, "Health: not supported by this adapter") : null,
+    test.operations ? [h("p", {}, h("b", {}, "Supported: "), list(supported)), h("p", {}, h("b", {}, "Not supported: "), list(missing))] : null,
+  ];
+}
+
+function erpSettings() {
+  const org = currentOrg;
+  const wrap = h("div", { class: "content", style: "max-width:900px" }, h("p", { class: "muted" }, "Loading…"));
+  // What the person entered in the form on screen but has not saved.
+  let unsaved = () => ({});
+  const draw = ({ connection, adapters }, message, kept = {}) => {
+    if (org !== currentOrg) return;
+    const adapter = adapters.find((a) => a.id === connection?.package);
+    const status = h("p", { class: "small", role: "status" }, message || "");
+    // Every change returns the current settings, so the page never shows an outdated revision.
+    const send = (method, path, body, done) => async (event) => {
+      const target = event?.currentTarget;
+      if (target) target.disabled = true;
+      const sent = typeof body === "function" ? body() : body;
+      try {
+        const overview = await api(method, "/api/erp-connection" + path, sent);
+        // Redrawing must not discard other input, including any entered during the request.
+        const kept = method === "DELETE" ? {} : unsaved();
+        if (path === "") kept.settings = null;
+        if (sent?.credential) kept.credential = "";
+        draw(overview, done, kept);
+      }
+      catch (error) { if (org === currentOrg) status.textContent = error.message; }
+      finally { if (target) target.disabled = false; }
+    };
+    const options = adapters.map((a) => [a.id, `${a.name} ${a.version}`]);
+    if (connection && !adapter) options.unshift([connection.package, `${connection.package} (not installed)`]);
+    const chosen = sel(kept.settings?.package ?? connection?.package ?? adapters[0]?.id, options, { "aria-label": "Adapter" });
+    const origin = inp(kept.settings?.origin ?? connection?.origin.replace(/\/$/, ""), { "aria-label": "ERP address", placeholder: "https://erp.example.com" });
+    const company = inp(kept.settings?.company ?? connection?.company, { "aria-label": "Company" });
+    const settings = () => ({ revision: connection?.revision ?? null, package: chosen.value, origin: origin.value, company: company.value });
+    const edited = () => connection && (chosen.value !== connection.package || company.value.trim() !== connection.company || movedAddress());
+    const movedAddress = () => origin.value.trim().replace(/\/$/, "") !== connection.origin.replace(/\/$/, "");
+    // Later steps use the saved settings, so they must match what the person sees.
+    const afterSaving = (action) => (event) => {
+      if (edited()) { status.textContent = "Save the changed settings first."; return; }
+      return action(event);
+    };
+    const saveSettings = (event) => {
+      const save = send("PUT", "", settings, "Settings saved");
+      const other = connection && (chosen.value !== connection.package || movedAddress());
+      if (!other) return save(event);
+      confirmBox("Connect another ERP", "BillCraft treats another address or adapter as a new ERP. It deletes the saved credential and disables the connection.", "Continue", () => save());
+    };
+    const credential = h("input", { type: "password", autocomplete: "new-password", "aria-label": "Credential", value: kept.credential, placeholder: connection?.credential_saved ? "Saved" : "" });
+    unsaved = () => ({ settings: edited() ? { package: chosen.value, origin: origin.value, company: company.value } : null, credential: credential.value });
+    const saveCredential = (event) => {
+      if (!credential.value.trim()) { status.textContent = "Enter the credential."; return; }
+      return send("PUT", "/credential", { revision: connection.revision, credential: credential.value }, "Credential saved")(event);
+    };
+    const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
+    const enabled = connection?.status === "enabled";
+    wrap.replaceChildren(...[
+      h("p", { class: "muted" }, "Connect this organization to its ERPNext or Odoo system. BillCraft does not send invoices yet."),
+      status,
+      !options.length ? h("div", { class: "rows" }, rowItem("Install an ERP adapter", "An adapter plugin connects BillCraft to your ERP.",
+        h("a", { class: "btn primary", href: "#/settings/provider-plugins" }, "Browse provider plugins"))) : [
+        field("Adapter", chosen),
+        field("ERP address", origin, "The address where you open the ERP, starting with https://."),
+        field("Company", company, "The company's ID or name, as the ERP identifies it."),
+        h("div", { class: "row" }, button(connection ? "Save settings" : "Continue", saveSettings, enabled ? "" : "primary")),
+      ],
+      !connection ? null : [
+        adapter ? [
+          h("h2", {}, "Credential"),
+          field("Credential", credential, adapter.authorization === "token" ? "Enter the API key and secret as key:secret, without “token”. Use an ERP account with access to this company only."
+            : "Enter the API key without “Bearer”. Use an ERP account with access to this company only."),
+        ] : null,
+        h("div", { class: "row" }, adapter ? button("Save credential", afterSaving(saveCredential)) : null,
+          connection.credential_saved ? button("Remove credential", send("PUT", "/credential", { revision: connection.revision, credential: null }, "Credential removed and connection disabled")) : null),
+        adapter ? [
+          h("h2", {}, "Requests to the ERP"),
+          h("p", { class: "small muted" }, `${adapter.name} ${adapter.version} can only make these requests. BillCraft adds the credential, and the adapter never sees it.`),
+          h("ul", {}, adapter.endpoints.map((endpoint) => h("li", {}, `${ERP_OPERATIONS[endpoint.operation]} · ${endpoint.method} ${connection.origin.replace(/\/$/, "")}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`))),
+          adapter.endpoints.length ? null : h("p", {}, "None"),
+        ] : null,
+        h("h2", {}, "Status"),
+        h("p", { class: connection.status === "approval_required" || connection.status === "adapter_missing" ? "notice small" : null }, ERP_STATUS[connection.status]),
+        h("div", { class: "row" },
+          adapter && !enabled ? button("Approve and enable", afterSaving((event) => {
+            if (credential.value.trim()) { status.textContent = "Save the credential first."; return; }
+            return send("PUT", "/enabled", { enabled: true, revision: connection.revision, package_revision: adapter.package_revision }, "Connection enabled")(event);
+          }), "primary") : null,
+          enabled ? button("Test connection", afterSaving((event) => { status.textContent = "Testing the connection…"; return send("POST", "/test", { revision: connection.revision }, "Test finished")(event); }), "primary") : null,
+          enabled || connection.status === "approval_required" ? button("Disable", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "Connection disabled")) : null,
+          button("Remove connection", () => confirmBox("Remove ERP connection", "Remove this connection and its credential? Records in the ERP stay unchanged.", "Remove",
+            () => send("DELETE", "", { revision: connection.revision }, "Connection removed")()), "danger")),
+        connection.last_test ? [h("h2", {}, "Connection test"), erpTestResult(connection.last_test)] : null,
+      ],
+    ].flat(Infinity).filter(Boolean));
+  };
+  api("GET", "/api/erp-connection").then((overview) => draw(overview), (error) => {
+    if (org === currentOrg) wrap.replaceChildren(h("p", { class: "notice" }, error.message));
+  });
+  return wrap;
 }
 
 function backupSettings() {
   const documents = checkbox("Documents", true, "Invoice records and original PDFs.");
   const settings = checkbox("Settings", true, "Organizations, integrations, and export settings.");
-  const credentials = checkbox("Saved credentials and custom plugins", false, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Credentials of provider plugins are not included.");
+  const credentials = checkbox("Saved credentials and custom plugins", false, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Credentials of provider plugins and the ERP connection are not included.");
   const download = h("a", { class: "btn primary", target: "_blank", rel: "noopener" }, "Download backup");
   const updateDownload = () => {
     credentials.input.disabled = !settings.input.checked;
@@ -2970,7 +3108,7 @@ function pluginsSettings(providers = false, focus = "") {
           h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · ")),
           p.conflict ? h("div", { class: "plugin-incompatible" }, p.conflict) : null),
         p.included ? null : h("div", { class: "row plugin-actions" },
-          exporter ? null : providers ? (p.kind === "supplier-data-provider" && (p.definition?.adapter || p.definition?.wasmAbiVersion) ? supplierActivation(p) : null) : button("Add integration", () => newPluginIntegration(p), "primary"),
+          exporter ? null : providers ? (p.kind === "supplier-data-provider" && (p.definition?.adapter || p.definition?.wasmAbiVersion) ? supplierActivation(p) : p.kind === "financial-integration" ? h("a", { class: "btn sm", href: "#/settings/erp" }, "Set up connection") : null) : button("Add integration", () => newPluginIntegration(p), "primary"),
           p.definition?.wasmAbiVersion ? null : button("Edit", () => editPlugin(p.definition, p)),
           checkable ? button("Check for update", async () => {
             const result = await api("POST", path + "/check");
