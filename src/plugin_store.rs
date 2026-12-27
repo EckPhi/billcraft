@@ -1146,7 +1146,7 @@ pub fn reset(store: &Store, id: &str, token: Option<&str>) -> Result<PluginEntry
 }
 
 pub fn delete(store: &Store, id: &str) -> Result<()> {
-    store.try_update(|state| {
+    let removed = store.try_update(|state| {
         let current = find_mut(&mut state.plugins, id)?;
         crate::supplier::service::ensure_replaceable(store, current)?;
         if current.definition["kind"] == package::EXPORTER {
@@ -1165,14 +1165,21 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
         if state.integrations.iter().any(|i| i.plugin_id == id) {
             bail!("Remove the integrations that use this plugin first");
         }
-        state.plugins.retain(|p| p.id != id);
-        Ok(())
+        let index = state.plugins.iter().position(|p| p.id == id);
+        index
+            .map(|index| state.plugins.remove(index))
+            .context("Plugin no longer exists")
     })?;
     // Only once the plugin is gone, so a failed deletion keeps its credentials and acceptances.
-    let db = store.db.lock().unwrap();
+    let mut db = store.db.lock().unwrap();
     crate::supplier::storage::remove_credentials(&db, id)?;
     crate::supplier::storage::remove_terms_acceptances(&db, id)?;
     crate::supplier::storage::remove_field_approvals(&db, id)?;
+    if removed.definition["kind"] == package::FINANCIAL_INTEGRATION {
+        if let Some(package) = removed.definition["id"].as_str() {
+            crate::financial::storage::forget_package(&mut db, package)?;
+        }
+    }
     store.supplier_results.forget_plugin(id);
     Ok(())
 }

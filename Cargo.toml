@@ -12,7 +12,7 @@ path = "src/main.rs"
 [features]
 default = ["desktop"]
 desktop = ["dep:wry", "dep:tao", "dep:rfd", "dep:muda", "dep:gtk"]
-# Sends exporter and supplier requests to local test services. Never enable it in a release.
+# Sends exporter, supplier and ERP requests to local test services. Never enable it in a release.
 package-test = []
 
 [dependencies]

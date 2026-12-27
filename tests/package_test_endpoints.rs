@@ -226,8 +226,6 @@ mod redirected {
     }
 
     fn write_supplier_package(folder: &Path, contract_version: u64, capabilities: Value) {
-        use sha2::Digest;
-        use std::io::Write;
         let text = capabilities.to_string();
         let module = wat::parse_str(format!(
             r#"(module
@@ -254,10 +252,7 @@ mod redirected {
             65536_u64 << 32,
         ))
         .unwrap();
-        let digest: String = sha2::Sha256::digest(&module)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let digest = digest(&module);
         let manifest = json!({
             "id": "test-register", "name": "Test register", "version": "1.0.0",
             "kind": "supplier-data-provider", "schemaVersion": 2,
@@ -268,8 +263,18 @@ mod redirected {
                 "content_type": "application/json"}]},
             "wasm": {"sha256": digest},
         });
-        let file = std::fs::File::create(folder.join("test-register.zip")).unwrap();
-        let mut archive = zip::ZipWriter::new(file);
+        write_package(&folder.join("test-register.zip"), &manifest, module);
+    }
+
+    fn digest(module: &[u8]) -> String {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(module);
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn write_package(path: &Path, manifest: &Value, module: Vec<u8>) {
+        use std::io::Write;
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
         let options = zip::write::SimpleFileOptions::default();
         for (name, bytes) in [
             ("manifest.json", manifest.to_string().into_bytes()),
@@ -279,6 +284,69 @@ mod redirected {
             archive.write_all(&bytes).unwrap();
         }
         archive.finish().unwrap();
+    }
+
+    /// An ERP adapter whose health check passes on the reply of its only request.
+    fn financial_package(folder: &Path) {
+        let module = wat::parse_str(
+            r#"(module
+              (import "billcraft_financial_v1" "call"
+                (func $call (param i32 i32 i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 16000) "{\22endpoint\22:\22health\22}")
+              (data (i32.const 17000) "{\22status\22:\22unsupported\22}")
+              (data (i32.const 18000) "{\22status\22:\22ok\22,\22data\22:{\22operation\22:\22capabilities\22,\22data\22:[]}}")
+              (func (export "alloc") (param i32) (result i32) i32.const 0)
+              (func (export "invoke") (param i32 i32) (result i64)
+                local.get 1 i32.const 18 i32.sub i32.load8_u i32.const 115 i32.eq
+                if i64.const 77309411328061 return end
+                i32.const 16000 i32.const 21 i32.const 20000 i32.const 4096 call $call drop
+                i64.const 73014444032024))"#,
+        )
+        .unwrap();
+        let digest = digest(&module);
+        let manifest = json!({
+            "id": "test-erp", "name": "Test ERP", "version": "1.0.0",
+            "kind": "financial-integration", "schemaVersion": 1, "contractVersion": 1,
+            "wasmAbiVersion": 1, "wasm": {"sha256": digest}, "authorization": "token",
+            "endpoints": [{"name": "health", "operation": "health", "method": "GET", "path": "/api/health"}],
+        });
+        write_package(&folder.join("test-erp.zip"), &manifest, module);
+    }
+
+    /// Set up the connection and return the result of its test.
+    async fn erp_test(endpoints: Value) -> Value {
+        const PATH: &str = "/api/erp-connection";
+        let folder = tempfile::tempdir().unwrap();
+        financial_package(folder.path());
+        let session = Session::start(endpoints).await;
+        session.install(folder.path(), "test-erp.zip").await;
+        let settings = json!({"revision": null, "package": "test-erp",
+            "origin": "https://erp.example", "company": "Example"});
+        let saved = session.call("PUT", PATH, settings).await;
+        let credential =
+            json!({"revision": saved["connection"]["revision"], "credential": "made-up"});
+        let saved = session
+            .call("PUT", &format!("{PATH}/credential"), credential)
+            .await;
+        let approval = json!({"enabled": true, "revision": saved["connection"]["revision"],
+            "package_revision": saved["adapters"][0]["package_revision"]});
+        session
+            .call("PUT", &format!("{PATH}/enabled"), approval)
+            .await;
+        let tested = session
+            .call("POST", &format!("{PATH}/test"), Value::Null)
+            .await;
+        tested["connection"]["last_test"]["outcome"].clone()
+    }
+
+    #[tokio::test]
+    async fn an_erp_adapter_reaches_only_the_test_service() {
+        let erp = Service::start("{}").await;
+        let outcome = erp_test(json!({"https://erp.example": erp.origin})).await;
+        assert_eq!(outcome, "connected");
+        assert_eq!(erp.seen(), ["GET /api/health token made-up"]);
+        assert_eq!(erp_test(json!({})).await, "unreachable");
     }
 
     async fn supplier_lookup(endpoints: Value, key: Option<&str>) -> Value {

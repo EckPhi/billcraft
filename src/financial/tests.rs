@@ -1514,12 +1514,8 @@ async fn conformance_rejects_calls_that_the_connection_would_not_send() {
         let definition = json!({"endpoints": [{
             "name": "test", "operation": operation, "method": method, "path": "/test"
         }]});
-        let endpoints = transport::granted(
-            &definition,
-            &reqwest::Url::parse(ORIGIN).unwrap(),
-            &reqwest::header::HeaderValue::from_static("Bearer synthetic"),
-        )
-        .unwrap();
+        let endpoints =
+            transport::granted(&definition, &reqwest::Url::parse(ORIGIN).unwrap()).unwrap();
         // The transcript scripts exactly what the guest sends, so only the call rules decide.
         let scenario = Scenario {
             request,
@@ -1553,10 +1549,9 @@ async fn external_adapter_conformance() -> anyhow::Result<()> {
     let scenarios: Vec<Scenario> = serde_json::from_slice(&std::fs::read(transcript)?)?;
     anyhow::ensure!(!scenarios.is_empty(), "Expected at least one scenario");
     let origin = reqwest::Url::parse(ORIGIN)?;
-    let authorization = reqwest::header::HeaderValue::from_static("Bearer synthetic");
     for scenario in scenarios {
         let (_dir, store) = setup(package.definition.clone(), package.module.clone());
-        let endpoints = transport::granted(&package.definition, &origin, &authorization)?;
+        let endpoints = transport::granted(&package.definition, &origin)?;
         run_scenario(&store, scenario, Some(endpoints))
             .await
             .verify()?;

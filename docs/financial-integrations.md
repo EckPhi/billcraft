@@ -26,6 +26,24 @@ The manifest's required `endpoints` array lists every request that the adapter c
 
 Names are unique. A path is absolute and in its final form, without a host, query, fragment or `..` segments. `upsert_invoice` and `attach_original` use POST, and `lookup_invoice_write` uses GET. Other operations use either method, but a POST must be read-only at the ERP. `queryFields` lists the query keys that the adapter may set. An endpoint serves only the operation it declares, so repeat a path under another name to share it. The manifest never contains an origin, credential or company.
 
+### Authorization
+
+The optional `authorization` field in the manifest names the scheme in the `Authorization` header. `bearer`, the default, sends `Bearer <credential>`. `token` sends `token <credential>`, which Frappe uses for API keys in the form `key:secret`. Administrators enter the credential without the scheme.
+
+### Connection settings
+
+Each organization can connect one ERP in **Settings → ERP Connection**: the adapter, ERP address, company and credential. The page lists the requests that the adapter can make. Enabling the connection approves them for this installation of the package. After an update or a new installation, the connection is unusable until someone approves it again.
+
+- Another ERP address or adapter counts as a new ERP. The connection gets a new ID, is disabled, and loses its credential. Changing only the company keeps the ID and credential, but disables the connection.
+- BillCraft never returns the credential. It is stored without encryption in the instance database, which only the account running BillCraft can read. Browsers can only replace or remove it, and API tokens cannot use the connection.
+- Before each attempt, BillCraft checks that the connection is still enabled and unchanged, and only then reads the credential. Disabling a connection therefore also stops retries.
+- Uninstalling the adapter disables the connection and deletes its credential. The address, company and connection ID remain in case the adapter is installed again. Deleting the organization or the connection removes everything.
+- Portable backups do not contain the connection.
+
+**Test connection** asks for `capabilities` and `health`. It needs an enabled connection. The result names rejected credentials (401, 403), an unreachable ERP, a timeout, rate limiting (429), ERP errors (5xx) and missing endpoints (404) separately, based on what BillCraft received rather than what the adapter reports. If no request to the ERP succeeded, the test says that the credential is not verified. Adapters should therefore make an authenticated request for `health`. Operations that the adapter does not support are listed, and do not fail the test.
+
+The ERP needs a certificate from a public certificate authority. BillCraft does not trust self-signed certificates or a private authority, even if the operating system does.
+
 ## Guest ABI
 
 Export a 32-bit, unshared `memory`, `alloc(len: i32) -> i32` and `invoke(ptr: i32, len: i32) -> i64`. The host copies a UTF-8 JSON request into the buffer from `alloc`. Return a packed 64-bit value with the reply pointer in the high 32 bits and the byte length in the low 32 bits. Each invocation gets a fresh bounded Wasm instance. The host checks both memory ranges. No network or filesystem access is available directly from the guest.

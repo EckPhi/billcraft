@@ -2,10 +2,11 @@ use super::contract::{Operation, ProviderError};
 use reqwest::{header, Client, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(super) const MAX_BODY: usize = 512 * 1024;
-const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(8);
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
 /// Uploading an original takes longer than exchanging JSON.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(100);
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(2);
@@ -53,11 +54,71 @@ pub struct Endpoint {
     pub url: Url,
     pub method: Method,
     pub query_fields: HashSet<String>,
-    pub authorization: header::HeaderValue,
 }
 
+/// How the ERP expects the credential in the `Authorization` header.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scheme {
+    #[default]
+    Bearer,
+    /// Frappe API keys, written as `key:secret`.
+    Token,
+}
+
+impl Scheme {
+    /// The scheme that a package manifest declares.
+    pub fn declared(definition: &serde_json::Value) -> anyhow::Result<Self> {
+        definition
+            .get("authorization")
+            .map_or(Ok(Self::default()), Self::deserialize)
+            .map_err(|_| anyhow::anyhow!("Unsupported financial integration authorization"))
+    }
+
+    pub fn header(self, secret: &str) -> anyhow::Result<header::HeaderValue> {
+        let name = match self {
+            Self::Bearer => "Bearer",
+            Self::Token => "token",
+        };
+        anyhow::ensure!(
+            !secret.trim().is_empty() && secret.len() <= 4096,
+            "Invalid financial integration credential"
+        );
+        let mut value = header::HeaderValue::from_str(&format!("{name} {secret}"))
+            .map_err(|_| anyhow::anyhow!("Invalid financial integration credential"))?;
+        value.set_sensitive(true);
+        Ok(value)
+    }
+}
+
+/// Returns the credential if the connection may still call the ERP. The host asks before every
+/// attempt, so disabling a connection also stops retries.
+pub type Authorize = Box<dyn Fn() -> Option<header::HeaderValue> + Send + Sync>;
+
+/// Why an attempt failed, as the host saw it. An adapter only learns a [`ProviderError`], and
+/// can report something else.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Failure {
+    /// The connection was disabled or changed, so nothing was sent.
+    Revoked,
+    /// No connection, including a failed TLS handshake.
+    Unreachable,
+    TimedOut,
+    Status(u16),
+    UnreadableBody,
+}
+
+/// What happened to the requests of a connection.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Observed {
+    pub succeeded: bool,
+    pub last_failure: Option<Failure>,
+}
+
+pub type Observations = Arc<Mutex<Observed>>;
+
 /// An endpoint that a package declares. The administrator supplies the origin.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EndpointGrant {
     pub name: String,
@@ -68,7 +129,7 @@ pub struct EndpointGrant {
     pub query_fields: HashSet<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum GrantMethod {
     Get,
@@ -84,14 +145,15 @@ impl From<GrantMethod> for Method {
     }
 }
 
+/// The endpoints as a package manifest declares them.
+pub fn declared(definition: &serde_json::Value) -> anyhow::Result<Vec<EndpointGrant>> {
+    Vec::<EndpointGrant>::deserialize(&definition["endpoints"])
+        .map_err(|error| anyhow::anyhow!("Invalid financial integration endpoints: {error}"))
+}
+
 /// The endpoints in a package manifest, bound to an origin.
-pub fn granted(
-    definition: &serde_json::Value,
-    origin: &Url,
-    authorization: &header::HeaderValue,
-) -> anyhow::Result<Vec<Endpoint>> {
-    let grants = Vec::<EndpointGrant>::deserialize(&definition["endpoints"])
-        .map_err(|error| anyhow::anyhow!("Invalid financial integration endpoints: {error}"))?;
+pub fn granted(definition: &serde_json::Value, origin: &Url) -> anyhow::Result<Vec<Endpoint>> {
+    let grants = declared(definition)?;
     anyhow::ensure!(
         grants.len() <= 64,
         "Too many financial integration endpoints"
@@ -115,7 +177,6 @@ pub fn granted(
                 url,
                 method: grant.method.into(),
                 query_fields: grant.query_fields,
-                authorization: authorization.clone(),
             })
         })
         .collect()
@@ -124,8 +185,8 @@ pub fn granted(
 /// Checks a manifest's endpoints without a connection.
 pub fn validate_grants(definition: &serde_json::Value) -> anyhow::Result<()> {
     let origin = Url::parse("https://erp.invalid")?;
-    let authorization = header::HeaderValue::from_static("none");
-    check_endpoints(&origin, &granted(definition, &origin, &authorization)?)
+    Scheme::declared(definition)?;
+    check_endpoints(&origin, &granted(definition, &origin)?)
 }
 
 fn check_endpoints(origin: &Url, endpoints: &[Endpoint]) -> anyhow::Result<()> {
@@ -150,23 +211,33 @@ fn check_endpoints(origin: &Url, endpoints: &[Endpoint]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// An ERP address: an HTTPS origin without a path or credentials.
+pub fn is_origin(url: &Url) -> bool {
+    clean_https(url) && url.path() == "/" && url.query().is_none()
+}
+
 pub struct Https {
     client: Client,
     endpoints: Vec<Endpoint>,
+    authorize: Authorize,
+    observations: Observations,
 }
 
 impl Https {
-    pub fn new(origin: &Url, mut endpoints: Vec<Endpoint>) -> anyhow::Result<Self> {
+    pub fn new(
+        origin: &Url,
+        endpoints: Vec<Endpoint>,
+        authorize: Authorize,
+        observations: Observations,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            clean_https(origin) && origin.path() == "/" && origin.query().is_none(),
+            is_origin(origin),
             "Invalid financial integration HTTPS origin"
         );
         check_endpoints(origin, &endpoints)?;
-        for endpoint in &mut endpoints {
-            endpoint.authorization.set_sensitive(true);
-        }
         let client = Client::builder()
-            .https_only(true)
+            // Tests replace the checked HTTPS address with a local HTTP service.
+            .https_only(!cfg!(any(test, feature = "package-test")))
             .no_proxy()
             .referer(false)
             .redirect(reqwest::redirect::Policy::none())
@@ -174,20 +245,35 @@ impl Https {
             .connect_timeout(Duration::from_secs(3))
             .build()
             .map_err(|_| anyhow::anyhow!("Could not initialize financial integration HTTPS"))?;
-        Ok(Self { client, endpoints })
+        Ok(Self {
+            client,
+            endpoints,
+            authorize,
+            observations,
+        })
+    }
+
+    fn failed(&self, failure: Failure) {
+        self.observe(|seen| seen.last_failure = Some(failure));
+    }
+
+    fn observe(&self, change: impl FnOnce(&mut Observed)) {
+        change(&mut self.observations.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
     fn prepare(
         &self,
         endpoint: &Endpoint,
+        url: Url,
+        authorization: header::HeaderValue,
         key: Option<&str>,
         original: Option<&Original>,
         call: &Call,
     ) -> reqwest::RequestBuilder {
         let mut request = self
             .client
-            .request(endpoint.method.clone(), endpoint.url.clone())
-            .header(header::AUTHORIZATION, endpoint.authorization.clone())
+            .request(endpoint.method.clone(), url)
+            .header(header::AUTHORIZATION, authorization)
             .query(&call.query);
         if let Some(key) = key {
             request = request.header("Idempotency-Key", key);
@@ -228,26 +314,51 @@ impl Https {
             if time.is_zero() {
                 break;
             }
+            let Some(authorization) = (self.authorize)() else {
+                self.failed(Failure::Revoked);
+                return CallResult::Error(ProviderError::Unauthorized);
+            };
+            let Ok(url) = address(endpoint.url.clone()) else {
+                self.failed(Failure::Unreachable);
+                return CallResult::Error(ProviderError::Unavailable);
+            };
             let request = self
-                .prepare(endpoint, key, original, call)
+                .prepare(endpoint, url, authorization, key, original, call)
                 .timeout(time.min(attempt_timeout));
             let (error, delay) = match request.send().await {
                 Ok(response) if response.status().is_success() => {
                     let result = read_body(response).await;
                     return match result {
-                        Ok(body) => CallResult::Ok(body),
-                        Err(()) if write => CallResult::Error(ProviderError::UncertainWrite),
-                        Err(()) => CallResult::Error(ProviderError::Unavailable),
+                        Ok(body) => {
+                            self.observe(|seen| seen.succeeded = true);
+                            CallResult::Ok(body)
+                        }
+                        Err(()) => {
+                            self.failed(Failure::UnreadableBody);
+                            CallResult::Error(if write {
+                                ProviderError::UncertainWrite
+                            } else {
+                                ProviderError::Unavailable
+                            })
+                        }
                     };
                 }
                 Ok(response) => {
+                    self.failed(Failure::Status(response.status().as_u16()));
                     let error = http_failure(response.status(), write);
                     (error, retry_after(response.headers(), attempt))
                 }
-                Err(error) if write && !error.is_connect() => {
-                    return CallResult::Error(ProviderError::UncertainWrite);
+                Err(error) => {
+                    self.failed(if error.is_timeout() && !error.is_connect() {
+                        Failure::TimedOut
+                    } else {
+                        Failure::Unreachable
+                    });
+                    if write && !error.is_connect() {
+                        return CallResult::Error(ProviderError::UncertainWrite);
+                    }
+                    (ProviderError::Unavailable, backoff(attempt))
                 }
-                Err(_) => (ProviderError::Unavailable, backoff(attempt)),
             };
             if !matches!(
                 error,
@@ -336,6 +447,43 @@ pub(super) fn permitted<'a>(
         .ok_or(ProviderError::InvalidRequest)
 }
 
+/// Where to send a request. Only test builds change the address.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "Package tests refuse other addresses"
+)]
+fn address(url: Url) -> anyhow::Result<Url> {
+    #[cfg(test)]
+    let url = test_service::redirect(url);
+    #[cfg(feature = "package-test")]
+    let url = crate::test_endpoints::redirect(url)?;
+    Ok(url)
+}
+
+/// Lets unit tests answer for an ERP address with a local HTTP service.
+#[cfg(test)]
+pub(crate) mod test_service {
+    use super::*;
+
+    static SERVICES: Mutex<BTreeMap<String, Url>> = Mutex::new(BTreeMap::new());
+
+    /// Tests run in parallel, so each needs its own ERP address.
+    pub fn register(origin: &str, service: Url) {
+        let origin = Url::parse(origin).unwrap().origin().ascii_serialization();
+        SERVICES.lock().unwrap().insert(origin, service);
+    }
+
+    pub(super) fn redirect(url: Url) -> Url {
+        let origin = url.origin().ascii_serialization();
+        let Some(mut service) = SERVICES.lock().unwrap().get(&origin).cloned() else {
+            return url;
+        };
+        service.set_path(url.path());
+        service.set_query(url.query());
+        service
+    }
+}
+
 fn clean_https(url: &Url) -> bool {
     url.scheme() == "https"
         && url.has_host()
@@ -399,6 +547,16 @@ mod tests {
         );
     }
 
+    fn https(origin: &Url, endpoints: Vec<Endpoint>) -> anyhow::Result<Https> {
+        let authorize = || Some(Scheme::Bearer.header("synthetic").unwrap());
+        Https::new(
+            origin,
+            endpoints,
+            Box::new(authorize),
+            Observations::default(),
+        )
+    }
+
     fn endpoint(url: &str) -> Endpoint {
         Endpoint {
             name: "books".into(),
@@ -406,7 +564,6 @@ mod tests {
             url: Url::parse(url).unwrap(),
             method: Method::GET,
             query_fields: HashSet::from(["page".into()]),
-            authorization: header::HeaderValue::from_static("Bearer synthetic"),
         }
     }
 
@@ -416,7 +573,7 @@ mod tests {
         let mut grant = endpoint("https://127.0.0.1:0/drafts");
         grant.method = Method::POST;
         grant.operation = Operation::UpsertInvoice;
-        let transport = Https::new(&origin, vec![grant]).unwrap();
+        let transport = https(&origin, vec![grant]).unwrap();
         let call = Call {
             endpoint: "books".into(),
             query: BTreeMap::new(),
@@ -464,7 +621,7 @@ mod tests {
             let mut grant = endpoint(&format!("{url}/drafts"));
             grant.operation = operation;
             grant.method = method;
-            let transport = Https::new(&Url::parse(&url).unwrap(), vec![grant]).unwrap();
+            let transport = https(&Url::parse(&url).unwrap(), vec![grant]).unwrap();
             let call = Call {
                 endpoint: "books".into(),
                 query: BTreeMap::new(),
@@ -501,7 +658,7 @@ mod tests {
             grant.operation = operation;
             grant.method = method.clone();
             assert_eq!(
-                Https::new(&origin, vec![grant]).is_ok(),
+                https(&origin, vec![grant]).is_ok(),
                 valid,
                 "{operation:?} {method}"
             );
@@ -511,7 +668,6 @@ mod tests {
     #[test]
     fn manifest_endpoints_stay_on_the_configured_origin() {
         let origin = Url::parse("https://erp.example.test").unwrap();
-        let authorization = header::HeaderValue::from_static("Bearer synthetic");
         let definition = |path: &str, operation: &str, method: &str| {
             serde_json::json!({"endpoints": [{
                 "name": "test", "operation": operation, "method": method, "path": path,
@@ -520,12 +676,12 @@ mod tests {
         };
         let valid = definition("/api/billcraft/original", "attach_original", "POST");
         validate_grants(&valid).unwrap();
-        let endpoints = granted(&valid, &origin, &authorization).unwrap();
+        let endpoints = granted(&valid, &origin).unwrap();
         assert_eq!(
             endpoints[0].url.as_str(),
             "https://erp.example.test/api/billcraft/original"
         );
-        assert!(Https::new(&origin, endpoints).is_ok());
+        assert!(https(&origin, endpoints).is_ok());
         for path in [
             "",
             "relative",
@@ -557,12 +713,40 @@ mod tests {
     }
 
     #[test]
+    fn manifests_choose_a_known_authorization_scheme() {
+        let definition = |authorization: serde_json::Value| serde_json::json!({"endpoints": [], "authorization": authorization});
+        for (scheme, expected) in [
+            ("bearer", "Bearer key:secret"),
+            ("token", "token key:secret"),
+        ] {
+            let definition = definition(scheme.into());
+            validate_grants(&definition).unwrap();
+            let header = Scheme::declared(&definition).unwrap().header("key:secret");
+            let header = header.unwrap();
+            assert_eq!(header, expected);
+            assert!(header.is_sensitive());
+        }
+        let default = Scheme::declared(&serde_json::json!({"endpoints": []})).unwrap();
+        assert_eq!(default, Scheme::Bearer);
+        for invalid in ["basic".into(), serde_json::Value::Null, 1.into()] {
+            assert!(validate_grants(&definition(invalid)).is_err());
+        }
+        for secret in ["", " ", "line\nbreak"] {
+            let error = Scheme::Bearer.header(secret).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Invalid financial integration credential"
+            );
+        }
+    }
+
+    #[test]
     fn uploads_send_the_pdf_with_its_digest_and_key() {
         let origin = Url::parse("https://erp.example.test").unwrap();
         let mut grant = endpoint("https://erp.example.test/files");
         grant.operation = Operation::AttachOriginal;
         grant.method = Method::POST;
-        let transport = Https::new(&origin, vec![grant]).unwrap();
+        let transport = https(&origin, vec![grant]).unwrap();
         let original = Original {
             bytes: b"%PDF-1.7"[..].into(),
             sha256: [0; 32],
@@ -573,7 +757,14 @@ mod tests {
             body: None,
         };
         let request = transport
-            .prepare(&transport.endpoints[0], Some("key"), Some(&original), &call)
+            .prepare(
+                &transport.endpoints[0],
+                transport.endpoints[0].url.clone(),
+                (transport.authorize)().unwrap(),
+                Some("key"),
+                Some(&original),
+                &call,
+            )
             .build()
             .unwrap();
         assert_eq!(
@@ -618,7 +809,7 @@ mod tests {
                 query: BTreeMap::new(),
                 body,
             };
-            let result = Https::new(&origin, vec![grant]).unwrap().call(
+            let result = https(&origin, vec![grant]).unwrap().call(
                 operation,
                 Some("key"),
                 original,
@@ -644,12 +835,11 @@ mod tests {
             "https://erp.example.test/books?page=fixed",
         ] {
             assert!(
-                Https::new(&origin, vec![endpoint(invalid)]).is_err(),
+                https(&origin, vec![endpoint(invalid)]).is_err(),
                 "{invalid}"
             );
         }
-        let transport =
-            Https::new(&origin, vec![endpoint("https://erp.example.test/books")]).unwrap();
+        let transport = https(&origin, vec![endpoint("https://erp.example.test/books")]).unwrap();
         let call = || Call {
             endpoint: "books".into(),
             query: BTreeMap::new(),

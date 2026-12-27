@@ -1,0 +1,516 @@
+//! The ERP connection of an organization: settings, approval, credential and connection test.
+use super::contract::{Data, HealthState, Operation, ProviderError, Reply, Request, Scope};
+use super::storage::{self, Record};
+use super::transport::{self, EndpointGrant, Failure, Observations, Observed, Scheme};
+use super::{Connection, ConnectionSettings, HostError};
+use crate::model::{new_id, PluginEntry, State};
+use crate::plugin_store::package;
+use crate::store::Store;
+use chrono::{DateTime, Utc};
+use reqwest::{header::HeaderValue, Url};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+pub enum Error {
+    /// The organization does not exist.
+    Missing,
+    /// Something changed since the person or the test looked at it.
+    Changed(&'static str),
+    Invalid(&'static str),
+    Storage(anyhow::Error),
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(error.into())
+    }
+}
+
+const SETTINGS_CHANGED: Error =
+    Error::Changed("The ERP connection changed. Reload the page and try again.");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsInput {
+    /// The connection revision that the person saw, or `null` if there was no connection.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub revision: Option<String>,
+    pub package: String,
+    pub origin: String,
+    pub company: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialInput {
+    pub revision: String,
+    /// `null` removes the saved credential. A missing field is an error.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub credential: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnabledInput {
+    pub enabled: bool,
+    /// Required to enable: what the person reviewed.
+    pub revision: Option<String>,
+    /// Enabling approves the endpoints of this package revision.
+    pub package_revision: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Overview {
+    connection: Option<View>,
+    adapters: Vec<Adapter>,
+}
+
+#[derive(Serialize)]
+struct Adapter {
+    id: String,
+    name: String,
+    version: String,
+    package_revision: String,
+    authorization: Scheme,
+    endpoints: Vec<EndpointGrant>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Enabled,
+    Disabled,
+    /// The adapter changed after it was approved. The connection is unusable until then.
+    ApprovalRequired,
+    AdapterMissing,
+}
+
+#[derive(Serialize)]
+struct View {
+    id: String,
+    revision: String,
+    package: String,
+    origin: String,
+    company: String,
+    status: Status,
+    credential_saved: bool,
+    last_test: Option<TestResult>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Connected,
+    /// The adapter answered without a successful request, so nothing proves the credential.
+    NotVerified,
+    CredentialRejected,
+    Unreachable,
+    TimedOut,
+    RateLimited,
+    ErpError,
+    EndpointMissing,
+    UnexpectedResponse,
+    AdapterError,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Health {
+    state: HealthState,
+    provider_version: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct TestResult {
+    tested_at: DateTime<Utc>,
+    /// The tested adapter. A result says nothing about another one.
+    package_revision: String,
+    outcome: Outcome,
+    /// The HTTP status behind a failure.
+    http_status: Option<u16>,
+    /// Unknown if the adapter did not list them.
+    operations: Option<Vec<Operation>>,
+    /// Missing if the check failed or the adapter does not support it.
+    health: Option<Health>,
+}
+
+/// The installed adapter with this manifest ID.
+fn adapter<'a>(state: &'a State, id: &str) -> Option<&'a PluginEntry> {
+    state.plugins.iter().find(|entry| {
+        entry.definition["kind"] == package::FINANCIAL_INTEGRATION
+            && entry.definition["id"] == id
+            && package::validate(&entry.definition, true).is_ok()
+    })
+}
+
+/// Identifies one installation. Reinstalling the same package also needs a new approval.
+fn package_revision(entry: &PluginEntry) -> String {
+    let content = (&entry.id, entry.updated_at, &entry.definition);
+    let encoded = serde_json::to_vec(&content).expect("package is JSON");
+    crate::store::hex(&Sha256::digest(encoded))
+}
+
+fn scheme(entry: &PluginEntry) -> Result<Scheme, Error> {
+    Scheme::declared(&entry.definition).map_err(Error::Storage)
+}
+
+fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Overview, Error> {
+    let adapters = state
+        .plugins
+        .iter()
+        .filter(|entry| {
+            entry.definition["id"]
+                .as_str()
+                .is_some_and(|id| adapter(state, id).is_some_and(|found| found.id == entry.id))
+        })
+        .map(|entry| {
+            Ok(Adapter {
+                id: entry.definition["id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                name: entry.name.clone(),
+                version: entry.version.clone(),
+                package_revision: package_revision(entry),
+                authorization: scheme(entry)?,
+                endpoints: transport::declared(&entry.definition).map_err(Error::Storage)?,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+    let connection = storage::connection(db, org)?
+        .map(|record| {
+            let current = adapter(state, &record.package).map(package_revision);
+            Ok::<_, Error>(View {
+                status: match (&current, &record.approval) {
+                    (None, _) => Status::AdapterMissing,
+                    (_, None) => Status::Disabled,
+                    (Some(current), Some(approved)) if current == approved => Status::Enabled,
+                    _ => Status::ApprovalRequired,
+                },
+                credential_saved: storage::has_credential(db, &record.id)?,
+                last_test: record
+                    .last_test
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str::<TestResult>(text).ok())
+                    .filter(|test| Some(&test.package_revision) == current.as_ref()),
+                id: record.id,
+                revision: record.revision,
+                package: record.package,
+                origin: record.origin,
+                company: record.company,
+            })
+        })
+        .transpose()?;
+    Ok(Overview {
+        connection,
+        adapters,
+    })
+}
+
+/// Runs with the state and database locked, so checks and changes cannot interleave.
+fn with_org<T>(
+    store: &Store,
+    org: &str,
+    action: impl FnOnce(&State, &mut rusqlite::Connection) -> Result<T, Error>,
+) -> Result<T, Error> {
+    store.read(|state| {
+        if !state.organizations.iter().any(|entry| entry.id == org) {
+            return Err(Error::Missing);
+        }
+        let mut db = store.db.lock().unwrap_or_else(|e| e.into_inner());
+        action(state, &mut db)
+    })
+}
+
+pub fn overview(store: &Store, org: &str) -> Result<Overview, Error> {
+    with_org(store, org, |state, db| overview_in(state, db, org))
+}
+
+pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, Error> {
+    let origin = Url::parse(input.origin.trim())
+        .ok()
+        .filter(transport::is_origin)
+        .ok_or(Error::Invalid(
+            "Enter the ERP address as https:// and a host name, without a path",
+        ))?
+        .to_string();
+    let company = input.company.trim().to_owned();
+    if !super::valid_id(&company) {
+        return Err(Error::Invalid("Enter the company as the ERP identifies it"));
+    }
+    with_org(store, org, |state, db| {
+        let current = storage::connection(db, org)?;
+        if current.as_ref().map(|record| &record.revision) != input.revision.as_ref() {
+            return Err(SETTINGS_CHANGED);
+        }
+        // Another address or adapter can be another ERP, where existing record IDs and the
+        // credential must not be used.
+        let same_erp =
+            current.filter(|record| record.origin == origin && record.package == input.package);
+        if !same_erp
+            .as_ref()
+            .is_some_and(|record| record.company == company)
+        {
+            if adapter(state, &input.package).is_none() {
+                return Err(Error::Invalid("Install the ERP adapter first"));
+            }
+            let record = Record {
+                id: same_erp.map_or_else(new_id, |record| record.id),
+                package: input.package,
+                origin,
+                company,
+                approval: None,
+                revision: new_id(),
+                last_test: None,
+            };
+            storage::save(db, org, &record)?;
+        }
+        overview_in(state, db, org)
+    })
+}
+
+pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Result<Overview, Error> {
+    with_org(store, org, |state, db| {
+        let mut record = storage::connection(db, org)?
+            .filter(|record| record.revision == input.revision)
+            .ok_or(SETTINGS_CHANGED)?;
+        let secret = input.credential.as_deref().map(str::trim);
+        if let Some(secret) = secret {
+            let entry = adapter(state, &record.package)
+                .ok_or(Error::Invalid("Install the ERP adapter first"))?;
+            scheme(entry)?
+                .header(secret)
+                .map_err(|_| Error::Invalid("Enter a valid credential"))?;
+        } else {
+            record.approval = None;
+        }
+        record.revision = new_id();
+        record.last_test = None;
+        storage::save_credential(db, org, &record, secret)?;
+        overview_in(state, db, org)
+    })
+}
+
+pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Overview, Error> {
+    with_org(store, org, |state, db| {
+        let mut record = storage::connection(db, org)?
+            .ok_or(Error::Invalid("Set up the ERP connection first"))?;
+        record.approval = if input.enabled {
+            if input.revision.as_ref() != Some(&record.revision) {
+                return Err(SETTINGS_CHANGED);
+            }
+            let current = adapter(state, &record.package)
+                .map(package_revision)
+                .ok_or(Error::Invalid("Install the ERP adapter first"))?;
+            if input.package_revision.as_ref() != Some(&current) {
+                return Err(Error::Changed(
+                    "The ERP adapter changed. Reload the page and review its endpoints again.",
+                ));
+            }
+            if !storage::has_credential(db, &record.id)? {
+                return Err(Error::Invalid("Save the credential first"));
+            }
+            Some(current)
+        } else {
+            None
+        };
+        record.revision = new_id();
+        storage::save(db, org, &record)?;
+        overview_in(state, db, org)
+    })
+}
+
+pub fn remove(store: &Store, org: &str) -> Result<Overview, Error> {
+    with_org(store, org, |state, db| {
+        let tx = db.transaction()?;
+        storage::remove(&tx, org)?;
+        tx.commit()?;
+        overview_in(state, db, org)
+    })
+}
+
+/// The connection and its adapter, only while it is enabled and its package approved.
+fn usable<'a>(
+    state: &'a State,
+    db: &rusqlite::Connection,
+    org: &str,
+) -> Result<Option<(Record, &'a PluginEntry)>, Error> {
+    Ok(storage::connection(db, org)?.and_then(|record| {
+        let entry = adapter(state, &record.package)?;
+        (record.approval == Some(package_revision(entry))).then_some((record, entry))
+    }))
+}
+
+/// Reads the credential if the connection is still usable and has the same revision.
+fn authorize(store: &Store, org: &str, revision: &str) -> Option<HeaderValue> {
+    with_org(store, org, |state, db| {
+        let Some((record, entry)) =
+            usable(state, db, org)?.filter(|(record, _)| record.revision == revision)
+        else {
+            return Ok(None);
+        };
+        storage::credential(db, &record.id)?
+            .map(|secret| scheme(entry)?.header(&secret).map_err(Error::Storage))
+            .transpose()
+    })
+    .ok()
+    .flatten()
+}
+
+pub async fn test(store: &Arc<Store>, org: &str) -> Result<Overview, Error> {
+    let (record, package_revision, settings) = with_org(store, org, |state, db| {
+        let (record, entry) = usable(state, db, org)?.ok_or(Error::Invalid(
+            "Approve and enable the connection before testing it",
+        ))?;
+        let settings = ConnectionSettings {
+            enabled: true,
+            scope: Scope {
+                organization: org.to_owned(),
+                connection: record.id.clone(),
+                company: record.company.clone(),
+            },
+            origin: Url::parse(&record.origin).map_err(|error| Error::Storage(error.into()))?,
+            accounts: Default::default(),
+            package: entry.id.clone(),
+        };
+        Ok((record, package_revision(entry), settings))
+    })?;
+    let observations = Observations::default();
+    let probe = probe(store, org, &record.revision, settings, &observations).await;
+    let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
+    let (outcome, http_status) = outcome(probe.error, observed);
+    let mut result = TestResult {
+        tested_at: Utc::now(),
+        package_revision,
+        outcome,
+        http_status,
+        operations: probe.operations,
+        health: probe.health,
+    };
+    with_org(store, org, |state, db| {
+        let (mut current, _) = usable(state, db, org)?
+            .filter(|(current, _)| {
+                current.revision == record.revision
+                    && current.approval.as_ref() == Some(&result.package_revision)
+            })
+            .ok_or(Error::Changed(
+                "The connection changed during the test. Test it again.",
+            ))?;
+        // The version is the only text from the ERP, which could repeat what it received.
+        if let (Some(health), Some(secret)) =
+            (&result.health, storage::credential(db, &current.id)?)
+        {
+            if health.provider_version.contains(&secret) {
+                result.health = None;
+                result.outcome = Outcome::AdapterError;
+            }
+        }
+        current.last_test =
+            Some(serde_json::to_string(&result).map_err(|error| Error::Storage(error.into()))?);
+        storage::save(db, org, &current)?;
+        overview_in(state, db, org)
+    })
+}
+
+#[derive(Default)]
+struct Probe {
+    operations: Option<Vec<Operation>>,
+    health: Option<Health>,
+    /// Set if one of the two questions was not answered.
+    error: Option<ProbeError>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProbeError {
+    Provider(ProviderError),
+    Host(HostError),
+}
+
+async fn probe(
+    store: &Arc<Store>,
+    org: &str,
+    revision: &str,
+    settings: ConnectionSettings,
+    observations: &Observations,
+) -> Probe {
+    let mut probe = Probe::default();
+    let open = {
+        let (store, observations) = (store.clone(), observations.clone());
+        let (org, revision) = (org.to_owned(), revision.to_owned());
+        // Compiling the adapter takes a moment.
+        tokio::task::spawn_blocking(move || {
+            let reader = store.clone();
+            let authorize = Box::new(move || authorize(&reader, &org, &revision));
+            Connection::open_https(&store, settings, authorize, observations)
+        })
+        .await
+        .unwrap_or(Err(HostError::PackageUnavailable))
+    };
+    let connection = match open {
+        Ok(connection) => connection,
+        Err(error) => {
+            probe.error = Some(ProbeError::Host(error));
+            return probe;
+        }
+    };
+    for request in [Request::Capabilities, Request::Health] {
+        match connection.invoke(store, request, None).await {
+            Ok((Reply::Ok(Data::Capabilities(operations)), _)) => {
+                probe.operations = Some(operations);
+            }
+            Ok((Reply::Ok(Data::Health(health)), _)) => {
+                probe.health = Some(Health {
+                    state: health.state,
+                    provider_version: health.provider_version,
+                });
+            }
+            Ok((Reply::Error(error), _)) => probe.error = Some(ProbeError::Provider(error)),
+            Ok(_) => {}
+            Err(error) => probe.error = Some(ProbeError::Host(error)),
+        }
+        // A rejected credential or an outage would only fail again.
+        if probe.error.is_some() {
+            break;
+        }
+    }
+    probe
+}
+
+/// Prefers what the host saw to what the adapter reports.
+fn outcome(error: Option<ProbeError>, observed: Observed) -> (Outcome, Option<u16>) {
+    let failure = observed
+        .last_failure
+        .filter(|_| error.is_some() || !observed.succeeded);
+    if let Some(failure) = failure {
+        return match failure {
+            Failure::Status(status) => {
+                let outcome = match status {
+                    401 | 403 => Outcome::CredentialRejected,
+                    404 | 405 => Outcome::EndpointMissing,
+                    429 => Outcome::RateLimited,
+                    408 | 500.. => Outcome::ErpError,
+                    _ => Outcome::UnexpectedResponse,
+                };
+                (outcome, Some(status))
+            }
+            Failure::TimedOut => (Outcome::TimedOut, None),
+            Failure::Unreachable => (Outcome::Unreachable, None),
+            Failure::UnreadableBody => (Outcome::UnexpectedResponse, None),
+            // The result is discarded, because the connection changed.
+            Failure::Revoked => (Outcome::AdapterError, None),
+        };
+    }
+    let outcome = match error {
+        None if observed.succeeded => Outcome::Connected,
+        None => Outcome::NotVerified,
+        // An ERP can report these inside a successful HTTP response.
+        Some(ProbeError::Provider(ProviderError::Unauthorized)) if observed.succeeded => {
+            Outcome::CredentialRejected
+        }
+        Some(ProbeError::Provider(ProviderError::RateLimited)) if observed.succeeded => {
+            Outcome::RateLimited
+        }
+        Some(_) => Outcome::AdapterError,
+    };
+    (outcome, None)
+}

@@ -1,0 +1,620 @@
+use super::*;
+use crate::financial::transport::test_service;
+use crate::plugin_store::wasm_archive::{test_archive, test_digest};
+use crate::store::Store;
+use axum::http::Request;
+use std::time::Duration;
+use tower::ServiceExt;
+
+const SECRET: &str = "marker-key:marker-secret";
+const PATH: &str = "/api/erp-connection";
+const CAPABILITIES: &str = r#"{"status":"ok","data":{"operation":"capabilities","data":["health","upsert_invoice","lookup_invoice_write"]}}"#;
+const HEALTH: &str = r#"{"status":"ok","data":{"operation":"health","data":{"state":"ready","provider_version":"Mock ERP 15","observed_at":"2026-12-28T10:00:00Z"}}}"#;
+
+/// An adapter with fixed answers. For `health` it first calls the ERP, unless `offline`, and
+/// passes on an error of that call.
+fn adapter(version: &str, health: &str, offline: bool) -> (Value, Vec<u8>) {
+    let encode = |text: &str| text.replace('"', "\\22");
+    let request = r#"{"endpoint":"health"}"#;
+    let packed = |ptr: u64, text: &str| (ptr << 32) | text.len() as u64;
+    let exchange = format!(
+        "i32.const 16000 i32.const {} i32.const 20000 i32.const 4096 call $call local.set 2
+         i32.const 20011 i32.load8_u i32.const 101 i32.eq
+         if i64.const {} local.get 2 i64.extend_i32_u i64.or return end",
+        request.len(),
+        20000_u64 << 32
+    );
+    // The operation's last letter tells `capabilities` from `health`.
+    let module = wat::parse_str(format!(
+        r#"(module
+          (import "billcraft_financial_v1" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 8192) "{}") (data (i32.const 12000) "{}") (data (i32.const 16000) "{}")
+          (func (export "alloc") (param i32) (result i32) i32.const 0)
+          (func (export "invoke") (param i32 i32) (result i64) (local i32)
+            local.get 1 i32.const 18 i32.sub i32.load8_u i32.const 115 i32.eq
+            if i64.const {} return end
+            {}
+            i64.const {}))"#,
+        encode(CAPABILITIES),
+        encode(health),
+        encode(request),
+        packed(8192, CAPABILITIES),
+        if offline { "" } else { &exchange },
+        packed(12000, health),
+    ))
+    .unwrap();
+    let definition = json!({
+        "kind": "financial-integration", "id": "mock-erp", "name": "Mock ERP", "version": version,
+        "schemaVersion": 1, "contractVersion": 1, "wasmAbiVersion": 1,
+        "authorization": "token", "wasm": test_digest(&module),
+        "endpoints": [{"name": "health", "operation": "health", "method": "GET", "path": "/api/health"}],
+    });
+    (definition, module)
+}
+
+type Answer = Arc<dyn Fn() -> Response + Send + Sync>;
+
+/// Records the path and credential of each request.
+struct Erp {
+    origin: String,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Erp {
+    async fn start(answer: Answer, delay: Duration) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let service = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let requests = seen.clone();
+        let router = Router::new().fallback(move |request: Request<Body>| {
+            let credential = request.headers()[header::AUTHORIZATION].to_str().unwrap();
+            let entry = format!("{} {} {credential}", request.method(), request.uri());
+            requests.lock().unwrap().push(entry);
+            let answer = answer.clone();
+            async move {
+                tokio::time::sleep(delay).await;
+                answer()
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        Self {
+            origin: address(&service),
+            seen,
+        }
+    }
+
+    async fn answering(status: u16) -> Self {
+        let answer = move || (StatusCode::from_u16(status).unwrap(), "{}").into_response();
+        Self::start(Arc::new(answer), Duration::ZERO).await
+    }
+
+    fn requests(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+}
+
+/// A new ERP address that leads to a local service.
+fn address(service: &str) -> String {
+    let origin = format!("https://erp-{}.example.test", crate::model::new_id());
+    test_service::register(&origin, service.parse().unwrap());
+    origin
+}
+
+struct Fixture {
+    directory: tempfile::TempDir,
+    store: Arc<Store>,
+    router: Router,
+    org: String,
+    source: String,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let fixture = Self::without_adapter().await;
+        fixture.publish(&adapter("1.0.0", HEALTH, false));
+        fixture.install().await;
+        fixture
+    }
+
+    async fn without_adapter() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join("packages")).unwrap();
+        let store = Arc::new(Store::open(&directory.path().join("data")).unwrap());
+        let mut other = store.org("");
+        let org = other.id.clone();
+        other.id = "other-org".into();
+        store.update(|state| state.organizations.push(other));
+        let (app, _) = App::new(store.clone(), true);
+        let mut fixture = Self {
+            router: router_with_credentials(app, None, None),
+            source: String::new(),
+            directory,
+            store,
+            org,
+        };
+        let folder = fixture.directory.path().join("packages");
+        let source = json!({"name": "Packages", "source_type": "local", "location": folder});
+        let (_, source) = fixture.call("POST", "/api/plugin-sources", source).await;
+        fixture.source = source["id"].as_str().unwrap().into();
+        fixture
+    }
+
+    fn publish(&self, (definition, module): &(Value, Vec<u8>)) {
+        let file = self.directory.path().join("packages/erp.zip");
+        std::fs::write(file, test_archive(definition, module)).unwrap();
+    }
+
+    async fn install(&self) {
+        let body = json!({"source": self.source, "file": "erp.zip"});
+        let (status, reply) = self.call("POST", "/api/plugins/install", body).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        self.call_as(&self.org, method, path, body).await
+    }
+
+    /// No reply may ever contain the credential.
+    async fn call_as(
+        &self,
+        org: &str,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("X-Org", org)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 22).await;
+        let text = String::from_utf8(bytes.unwrap().to_vec()).unwrap();
+        assert!(!text.contains("marker-"), "{method} {path}: {text}");
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    async fn overview(&self) -> Value {
+        self.call("GET", PATH, Value::Null).await.1
+    }
+
+    async fn save(&self, origin: &str, company: &str) -> (StatusCode, Value) {
+        let revision = self.overview().await["connection"]["revision"].clone();
+        let body = json!({"revision": revision, "package": "mock-erp", "origin": origin, "company": company});
+        self.call("PUT", PATH, body).await
+    }
+
+    async fn save_credential(&self, credential: Value) -> (StatusCode, Value) {
+        let revision = self.overview().await["connection"]["revision"].clone();
+        let body = json!({"revision": revision, "credential": credential});
+        self.call("PUT", &format!("{PATH}/credential"), body).await
+    }
+
+    async fn enable(&self) -> (StatusCode, Value) {
+        let overview = self.overview().await;
+        let body = json!({
+            "enabled": true, "revision": overview["connection"]["revision"],
+            "package_revision": overview["adapters"][0]["package_revision"],
+        });
+        self.call("PUT", &format!("{PATH}/enabled"), body).await
+    }
+
+    async fn test(&self) -> (StatusCode, Value) {
+        self.call("POST", &format!("{PATH}/test"), Value::Null)
+            .await
+    }
+
+    async fn connect(&self, origin: &str) -> Value {
+        assert_eq!(self.save(origin, "Example GmbH").await.0, StatusCode::OK);
+        assert_eq!(self.save_credential(json!(SECRET)).await.0, StatusCode::OK);
+        let (status, overview) = self.enable().await;
+        assert_eq!(status, StatusCode::OK, "{overview}");
+        assert_eq!(overview["connection"]["status"], "enabled");
+        overview
+    }
+
+    fn credentials(&self) -> i64 {
+        let db = self.store.db.lock().unwrap();
+        db.query_row("SELECT count(*) FROM erp_credentials", [], |row| row.get(0))
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_connection_is_set_up_approved_and_tested() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::new().await;
+    let overview = fixture.overview().await;
+    assert_eq!(overview["connection"], Value::Null);
+    let declared = &overview["adapters"][0];
+    assert_eq!(declared["authorization"], "token");
+    assert_eq!(declared["endpoints"][0]["path"], "/api/health");
+    assert_eq!(declared["endpoints"][0]["method"], "GET");
+
+    let (_, saved) = fixture.save(&erp.origin, "Example GmbH").await;
+    assert_eq!(saved["connection"]["status"], "disabled");
+    assert_eq!(saved["connection"]["credential_saved"], false);
+    let (status, _) = fixture.enable().await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "enabled without a credential"
+    );
+    let (_, saved) = fixture.save_credential(json!(SECRET)).await;
+    assert_eq!(saved["connection"]["credential_saved"], true);
+    assert_eq!(fixture.enable().await.0, StatusCode::OK);
+    assert_eq!(erp.requests(), 0);
+
+    let (status, tested) = fixture.test().await;
+    assert_eq!(status, StatusCode::OK, "{tested}");
+    let result = &tested["connection"]["last_test"];
+    assert_eq!(result["outcome"], "connected", "{result}");
+    assert_eq!(result["health"]["state"], "ready");
+    assert_eq!(result["health"]["provider_version"], "Mock ERP 15");
+    assert_eq!(result["operations"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        *erp.seen.lock().unwrap(),
+        [format!("GET /api/health token {SECRET}")]
+    );
+    assert_eq!(fixture.overview().await, tested);
+
+    let (status, removed) = fixture.call("DELETE", PATH, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(removed["connection"], Value::Null);
+    assert_eq!(fixture.credentials(), 0);
+}
+
+#[tokio::test]
+async fn failed_tests_name_their_cause() {
+    for (status, outcome, requests) in [
+        (401, "credential_rejected", 1),
+        (403, "credential_rejected", 1),
+        (404, "endpoint_missing", 1),
+        (302, "unexpected_response", 1),
+        (429, "rate_limited", 3),
+        (500, "erp_error", 3),
+        (503, "erp_error", 3),
+    ] {
+        let erp = Erp::answering(status).await;
+        let fixture = Fixture::new().await;
+        fixture.connect(&erp.origin).await;
+        let (code, tested) = fixture.test().await;
+        assert_eq!(code, StatusCode::OK, "{tested}");
+        let result = &tested["connection"]["last_test"];
+        assert_eq!(result["outcome"], outcome, "{status}");
+        assert_eq!(result["http_status"], status);
+        assert_eq!(result["health"], Value::Null);
+        // What the adapter supports is known even if the ERP is not available.
+        assert_eq!(result["operations"].as_array().unwrap().len(), 3);
+        assert_eq!(erp.requests(), requests, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_slow_erp_times_out() {
+    let answer = || StatusCode::OK.into_response();
+    let erp = Erp::start(Arc::new(answer), Duration::from_secs(60)).await;
+    let fixture = Fixture::new().await;
+    fixture.connect(&erp.origin).await;
+    let (_, tested) = fixture.test().await;
+    assert_eq!(tested["connection"]["last_test"]["outcome"], "timed_out");
+    assert_eq!(erp.requests(), 3);
+}
+
+#[tokio::test]
+async fn an_unreachable_erp_is_not_a_rejected_credential() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let fixture = Fixture::new().await;
+    fixture.connect(&address(&service)).await;
+    let (_, tested) = fixture.test().await;
+    let result = &tested["connection"]["last_test"];
+    assert_eq!(result["outcome"], "unreachable");
+    assert_eq!(result["http_status"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_test_without_a_successful_request_proves_nothing() {
+    let unsupported = r#"{"status":"unsupported"}"#;
+    for (health, offline, outcome) in [
+        (HEALTH, true, "not_verified"),
+        (unsupported, true, "not_verified"),
+        (unsupported, false, "connected"),
+        (
+            r#"{"status":"error","data":"unavailable"}"#,
+            true,
+            "adapter_error",
+        ),
+        (
+            r#"{"status":"error","data":"unauthorized"}"#,
+            false,
+            "credential_rejected",
+        ),
+    ] {
+        let erp = Erp::answering(200).await;
+        let fixture = Fixture::without_adapter().await;
+        fixture.publish(&adapter("1.0.0", health, offline));
+        fixture.install().await;
+        fixture.connect(&erp.origin).await;
+        let (_, tested) = fixture.test().await;
+        let result = &tested["connection"]["last_test"];
+        assert_eq!(result["outcome"], outcome, "{health} {offline}");
+    }
+}
+
+#[tokio::test]
+async fn an_adapter_cannot_reveal_the_credential() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::without_adapter().await;
+    let health = HEALTH.replace("Mock ERP 15", SECRET);
+    fixture.publish(&adapter("1.0.0", &health, false));
+    fixture.install().await;
+    fixture.connect(&erp.origin).await;
+    let (_, tested) = fixture.test().await;
+    let result = &tested["connection"]["last_test"];
+    assert_eq!(result["outcome"], "adapter_error");
+    assert_eq!(result["health"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_disabled_connection_never_reads_its_credential_or_calls_the_erp() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::new().await;
+    fixture.connect(&erp.origin).await;
+    let path = format!("{PATH}/enabled");
+    let (_, disabled) = fixture.call("PUT", &path, json!({"enabled": false})).await;
+    assert_eq!(disabled["connection"]["status"], "disabled");
+    assert_eq!(disabled["connection"]["credential_saved"], true);
+    // Reading the credential would now fail with a storage error.
+    let drop_table = "DROP TABLE erp_credentials";
+    fixture
+        .store
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch(drop_table)
+        .unwrap();
+    assert_eq!(fixture.test().await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(erp.requests(), 0);
+}
+
+#[tokio::test]
+async fn disabling_stops_the_retries_of_a_running_test() {
+    let fixture = Fixture::new().await;
+    let (store, org) = (fixture.store.clone(), fixture.org.clone());
+    let answer = move || {
+        let input = serde_json::from_value(json!({"enabled": false})).unwrap();
+        assert!(service::set_enabled(&store, &org, input).is_ok());
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    };
+    let erp = Erp::start(Arc::new(answer), Duration::ZERO).await;
+    fixture.connect(&erp.origin).await;
+    assert_eq!(fixture.test().await.0, StatusCode::CONFLICT);
+    assert_eq!(erp.requests(), 1);
+    let connection = &fixture.overview().await["connection"];
+    assert_eq!(connection["status"], "disabled");
+    assert_eq!(connection["last_test"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_package_update_needs_a_new_approval() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::new().await;
+    let before = fixture.connect(&erp.origin).await;
+    fixture.test().await;
+    fixture.publish(&adapter("1.1.0", HEALTH, false));
+    let (_, preview) = fixture
+        .call(
+            "GET",
+            "/api/plugins/mock-erp/preview?operation=update",
+            Value::Null,
+        )
+        .await;
+    let update = json!({"version": "1.1.0", "token": preview["token"]});
+    let (status, reply) = fixture
+        .call("POST", "/api/plugins/mock-erp/update", update)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview} {reply}");
+
+    let after = fixture.overview().await;
+    assert_eq!(after["connection"]["status"], "approval_required");
+    assert_eq!(after["connection"]["id"], before["connection"]["id"]);
+    assert_eq!(after["connection"]["last_test"], Value::Null);
+    assert_eq!(fixture.test().await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(erp.requests(), 1);
+    // An approval of the endpoints shown before the update does not count.
+    let stale = json!({
+        "enabled": true, "revision": after["connection"]["revision"],
+        "package_revision": before["adapters"][0]["package_revision"],
+    });
+    let (status, _) = fixture.call("PUT", &format!("{PATH}/enabled"), stale).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(fixture.enable().await.0, StatusCode::OK);
+    assert_eq!(fixture.test().await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn uninstalling_the_adapter_leaves_no_usable_connection() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::new().await;
+    let before = fixture.connect(&erp.origin).await;
+    let (status, _) = fixture
+        .call("DELETE", "/api/plugins/mock-erp", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fixture.credentials(), 0);
+    assert_eq!(fixture.test().await.0, StatusCode::BAD_REQUEST);
+    let missing = fixture.overview().await;
+    assert_eq!(missing["connection"]["status"], "adapter_missing");
+    assert_eq!(missing["connection"]["id"], before["connection"]["id"]);
+
+    // The identical package does not restore the approval either.
+    fixture.install().await;
+    let restored = fixture.overview().await;
+    assert_eq!(restored["connection"]["status"], "disabled");
+    assert_eq!(restored["connection"]["credential_saved"], false);
+    assert_ne!(
+        restored["adapters"][0]["package_revision"],
+        before["adapters"][0]["package_revision"]
+    );
+    assert_eq!(erp.requests(), 0);
+}
+
+#[tokio::test]
+async fn another_erp_gets_a_new_connection_without_the_credential() {
+    let fixture = Fixture::new().await;
+    let before = fixture.connect("https://erp.example.test").await;
+    let id = &before["connection"]["id"];
+    // Saving the same settings changes nothing.
+    let (_, same) = fixture
+        .save(" https://erp.example.test/ ", "Example GmbH")
+        .await;
+    assert_eq!(same, before);
+    let (_, company) = fixture.save("https://erp.example.test", "Other GmbH").await;
+    assert_eq!(&company["connection"]["id"], id);
+    assert_eq!(company["connection"]["status"], "disabled");
+    assert_eq!(company["connection"]["credential_saved"], true);
+    let (_, moved) = fixture.save("https://new.example.test", "Other GmbH").await;
+    assert_ne!(&moved["connection"]["id"], id);
+    assert_eq!(moved["connection"]["credential_saved"], false);
+    assert_eq!(fixture.credentials(), 0);
+}
+
+#[tokio::test]
+async fn stale_and_invalid_settings_are_rejected() {
+    let fixture = Fixture::new().await;
+    for origin in [
+        "",
+        "erp.example.test",
+        "http://erp.example.test",
+        "https://user:pass@erp.example.test",
+        "https://erp.example.test/odoo",
+        "https://erp.example.test/?db=a",
+    ] {
+        let (status, _) = fixture.save(origin, "Example GmbH").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{origin}");
+    }
+    let origin = "https://erp.example.test";
+    assert_eq!(fixture.save(origin, " ").await.0, StatusCode::BAD_REQUEST);
+    let stale = fixture.connect(origin).await["connection"]["revision"].clone();
+    let (status, _) = fixture.save_credential(json!("marker-line\nbreak")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, removed) = fixture.save_credential(Value::Null).await;
+    assert_eq!(removed["connection"]["status"], "disabled");
+    for (path, body) in [
+        (
+            "",
+            json!({"revision": stale, "package": "mock-erp", "origin": origin, "company": "x"}),
+        ),
+        (
+            "",
+            json!({"revision": null, "package": "mock-erp", "origin": origin, "company": "x"}),
+        ),
+        (
+            "/credential",
+            json!({"revision": stale, "credential": SECRET}),
+        ),
+        ("/enabled", json!({"enabled": true, "revision": stale})),
+    ] {
+        let (status, _) = fixture.call("PUT", &format!("{PATH}{path}"), body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn connections_belong_to_one_organization() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::new().await;
+    let own = fixture.connect(&erp.origin).await;
+    let other = "other-org";
+    let (_, overview) = fixture.call_as(other, "GET", PATH, Value::Null).await;
+    assert_eq!(overview["connection"], Value::Null);
+    let revision = &own["connection"]["revision"];
+    let test = format!("{PATH}/test");
+    let credential = format!("{PATH}/credential");
+    let (status, _) = fixture.call_as(other, "POST", &test, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body = json!({"revision": revision, "credential": null});
+    let (status, _) = fixture.call_as(other, "PUT", &credential, body).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    fixture.call_as(other, "DELETE", PATH, Value::Null).await;
+    let (status, _) = fixture.call_as("unknown", "GET", PATH, Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(fixture.overview().await, own);
+    assert_eq!(erp.requests(), 0);
+
+    let path = format!("/api/orgs/{}", fixture.org);
+    let (status, _) = fixture.call_as(other, "DELETE", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fixture.credentials(), 0);
+    let db = fixture.store.db.lock().unwrap();
+    let count = "SELECT count(*) FROM erp_connections";
+    let left: i64 = db.query_row(count, [], |row| row.get(0)).unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn api_tokens_cannot_use_the_connection() {
+    let fixture = Fixture::new().await;
+    let scopes = ["read", "collect", "upload"].map(String::from).to_vec();
+    let created = fixture
+        .store
+        .create_api_credential("robot", &fixture.org, scopes);
+    let token = format!("Bearer {}", created.unwrap().1.expose());
+    for (method, path) in [
+        ("GET", ""),
+        ("PUT", ""),
+        ("DELETE", ""),
+        ("PUT", "/credential"),
+        ("PUT", "/enabled"),
+        ("POST", "/test"),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("{PATH}{path}"))
+            .header(header::AUTHORIZATION, &token)
+            .body(Body::empty())
+            .unwrap();
+        let response = fixture.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn backups_contain_neither_the_connection_nor_its_credential() {
+    let fixture = Fixture::new().await;
+    fixture.connect("https://erp-backup.example.test").await;
+    let contents = crate::archive::Contents {
+        documents: true,
+        settings: true,
+        credentials: true,
+    };
+    let folder = fixture.directory.path();
+    let backup = crate::archive::backup_file(&fixture.store, folder, contents).unwrap();
+    let mut zip = zip::ZipArchive::new(backup.reopen().unwrap()).unwrap();
+    for index in 0..zip.len() {
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_index(index).unwrap(), &mut text).unwrap();
+        let text = String::from_utf8_lossy(&text);
+        assert!(!text.contains("marker-") && !text.contains("erp-backup"));
+    }
+}
+
+#[tokio::test]
+async fn an_installation_without_the_tables_gains_them_and_keeps_its_settings() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(folder.path()).unwrap();
+    let org = store.org("").id;
+    let old = "DROP TABLE erp_connections; DROP TABLE erp_credentials;";
+    store.db.lock().unwrap().execute_batch(old).unwrap();
+    let before = store.read(|state| json!(state));
+    drop(store);
+    let store = Store::open(folder.path()).unwrap();
+    assert_eq!(store.read(|state| json!(state)), before);
+    assert!(service::overview(&store, &org).is_ok());
+}
