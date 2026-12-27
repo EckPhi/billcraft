@@ -409,7 +409,7 @@ in `hostCapability` and its endpoints, settings `fields`, supplier `capabilities
 | --- | --- |
 | Add descriptive top-level metadata | Nothing extra. Older versions ignore it. |
 | Add a top-level field that the package needs to work | Set `minBillCraftVersion` to the first release that supports it. |
-| Add `terms` to a supplier package | Set `minBillCraftVersion` to `2.9.0` or later. BillCraft rejects the package otherwise. |
+| Add `terms` to a supplier package | Set `minBillCraftVersion` to `2.10.0`, the first release that asks for confirmation before installation. BillCraft rejects the package below `2.9.0`. |
 | Add a field type, or an option in a settings field, `hostCapability`, an endpoint, or `capabilities` | Set `minBillCraftVersion` to the first release that supports it. |
 | Remove, rename, or change the meaning of an existing manifest field | A new `schemaVersion`. |
 | Return an optional result field that a later release added, such as a failure `code` | Set `minBillCraftVersion` to the first release that supports it. |
@@ -438,7 +438,7 @@ organization to approve the installed revision.
 If the provider uses a service with its own terms, add the optional top-level `terms` object:
 
 ```json
-"minBillCraftVersion": "2.9.0",
+"minBillCraftVersion": "2.10.0",
 "terms": {
   "url": "https://registry.example/terms",
   "notice": "Automated lookups need a registered account.",
@@ -451,13 +451,28 @@ All three fields are required. `url` is an HTTPS link of at most 2048 characters
 characters or characters that change the text direction. `checkedOn` is the date you last checked the
 terms.
 
-BillCraft 2.8.0 ignores `terms` and would activate the provider without showing them. Packages with
-`terms` must therefore set `minBillCraftVersion` to `2.9.0` or later.
+Set `minBillCraftVersion` to `2.10.0` or later, so that the terms are always confirmed before
+installation. BillCraft 2.9.0 asks for them only at activation. BillCraft 2.8.0 ignores them, so
+packages with `terms` and a minimum below `2.9.0` are rejected.
+
+Before BillCraft installs a package with terms from a plugin source or a URL, it shows the notice, the
+link, the date, and the destinations that receive data. Canceling leaves the package uninstalled.
+API clients confirm in two steps:
+
+1. `POST /api/plugins/install` or `POST /api/plugins/import` replies with status 409 and a
+   `terms_review` object. It contains the `name`, `version`, `terms`, `host_capability`, and
+   `package_revision` of the validated package.
+2. Send the same request again with `"accept_terms": true` and that `package_revision`. BillCraft
+   downloads the package again and refuses it if its content has changed.
+
+This confirmation covers only the installation and is not recorded. Package updates show changed
+terms in the update preview. In both cases, each organization accepts the terms before its lookups.
 
 When someone activates the provider, BillCraft shows its name, the notice, the link, the date, and the
 destinations that receive data. They must confirm that the terms permit their setup and use. BillCraft
 does not check whether they do, or whether the linked page has changed. API clients send
-`"accept_terms": true` with the reviewed `package_revision`, and activation fails without it.
+`"accept_terms": true` with the `package_revision` from `GET /api/supplier-providers`, which differs
+from the one used for installation. Activation fails without it.
 
 BillCraft records the time, organization, package revision, and accepted terms. Each organization
 accepts the terms separately. Every package update needs a new acceptance, including one that adds

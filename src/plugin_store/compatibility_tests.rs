@@ -369,3 +369,37 @@ fn supplier_terms_are_strict_and_need_a_supporting_release() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn imported_supplier_terms_must_be_confirmed() -> Result<()> {
+    let (mut definition, module) = packages().pop().unwrap();
+    definition["minBillCraftVersion"] = json!("2.9.0");
+    definition["terms"] = json!({"url": "https://registry.example/terms",
+        "notice": "Needs an account.", "checkedOn": "2026-12-20"});
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let import = |definition: &Value, confirmation: &TermsConfirmation| {
+        let url = "https://packages.example/provider.zip".to_owned();
+        import_package(&store, url, read(definition, &module)?, confirmation)
+    };
+
+    let error = import(&definition, &Default::default()).unwrap_err();
+    let review = error.downcast::<TermsReview>()?;
+    assert_eq!(review.terms.notice, "Needs an account.");
+    assert_eq!(review.host_capability, definition["hostCapability"]);
+    let confirmation = TermsConfirmation {
+        accept_terms: true,
+        package_revision: Some(review.package_revision),
+    };
+    let mut replaced = definition.clone();
+    replaced["terms"]["notice"] = json!("Other terms.");
+    let error = import(&replaced, &confirmation).unwrap_err();
+    assert!(error.to_string().contains("changed since you reviewed"));
+    assert!(store.read(|state| state.plugins.is_empty()));
+
+    import(&definition, &confirmation)?;
+    // An installed package is reported before its terms are shown again.
+    let error = import(&definition, &Default::default()).unwrap_err();
+    assert!(error.to_string().contains("already installed"), "{error}");
+    Ok(())
+}

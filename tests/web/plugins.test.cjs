@@ -429,3 +429,60 @@ test('a provider with terms activates only through its confirmed dialog', async 
   assert.equal(dialogs.length, 1);
   assert.equal('accept_terms' in calls.pop(), false);
 });
+
+test('installing or importing a package with terms waits for the confirmed dialog', async () => {
+  const sha256 = 'a'.repeat(64);
+  const app = harness('official', { official: { plugins: [{ file: 'plugins-v2/register.zip', name: 'Register', kind: 'supplier-data-provider', version: '1.0.0', sha256 }] } });
+  const { h } = app.context;
+  const review = { name: 'Register', version: '1.0.0', package_revision: 'reviewed',
+    terms: { url: 'https://registry.example/terms', notice: 'Needs an account.', checkedOn: '2026-12-20' },
+    host_capability: { kind: 'https_endpoints', endpoints: [{ name: 'lookup', method: 'POST', url: 'https://registry.example/search', content_type: 'application/json' }] } };
+  const calls = [], dialogs = [];
+  const { api } = app.context;
+  Object.assign(app.context, {
+    fmtDate: (value) => value,
+    checkbox: (label, checked) => ({ ...h('label', {}, label), input: { checked } }),
+    modal: (title, body, actions, wide, dismiss, options) => dialogs.push({ title, body: h('div', {}, body), action: actions[0], options }),
+    api: async (method, path, body) => {
+      if (method === 'GET') return api(method, path, body);
+      calls.push({ path, body: JSON.parse(JSON.stringify(body)) });
+      if (!body.accept_terms) throw Object.assign(new Error('Confirm the service terms'), { data: { terms_review: review } });
+      return { id: 'register', kind: 'supplier-data-provider', definition: { kind: 'supplier-data-provider' } };
+    },
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('const supplierTermsLink ='), source.indexOf('function supplierActivation(')), app.context);
+  app.context.pluginsSettings(true);
+  await app.settle();
+  const tree = app.context.pluginsSettings(true);
+  const button = (label) => nodes(tree).find((node) => node.tag === 'button' && node.children.includes(label));
+
+  const selected = { source: 'official', file: 'plugins-v2/register.zip', version: '1.0.0', sha256 };
+  await click(button('Install'));
+  assert.deepEqual(calls, [{ path: '/api/plugins/install', body: selected }]);
+  assert.deepEqual(app.messages, []);
+  const dialog = dialogs.pop();
+  assert.equal(dialog.title, 'Service terms for Register');
+  assert.equal(dialog.action.label, 'Confirm and install');
+  assert.equal(dialog.action.confirm.checked, false);
+  assert.equal(dialog.options.returnFocus, button('Install'));
+  for (const shown of [/Needs an account\./, /https:\/\/registry\.example\/terms/, /2026-12-20/, /POST https:\/\/registry\.example\/search/]) {
+    assert.match(text(dialog.body), shown);
+  }
+  // Canceling only closes the dialog, so nothing else is sent until its action runs.
+  let closed = 0;
+  await dialog.action.onclick(() => { closed += 1; });
+  assert.equal(closed, 1);
+  assert.deepEqual(calls.pop().body, { ...selected, accept_terms: true, package_revision: 'reviewed' });
+  assert.deepEqual(app.messages, ['Plugin installed']);
+
+  await click(button('Import URL'));
+  const importer = dialogs.pop();
+  nodes(importer.body).find((node) => node.tag === 'input').value = 'https://packages.example/register.zip';
+  await importer.action.onclick();
+  await dialogs.pop().action.onclick(() => {});
+  assert.deepEqual(calls.pop(), { path: '/api/plugins/import',
+    body: { url: 'https://packages.example/register.zip', accept_terms: true, package_revision: 'reviewed' } });
+  assert.deepEqual(app.messages, ['Plugin installed', 'Plugin imported']);
+  assert.deepEqual(app.errors, []);
+});
