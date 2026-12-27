@@ -45,6 +45,7 @@ def official(operation, query):
     request = Request(BASE + operation, data=json.dumps(query).encode(),
                       headers={"Content-Type": "application/json", "Accept": "application/json"})
     try:
+        # Limits each blocking network step. A slowly delivered reply can take longer in total.
         response = build_opener(NoRedirect).open(request, timeout=DEADLINE)
     except HTTPError as error:
         response = error

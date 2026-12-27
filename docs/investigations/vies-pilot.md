@@ -183,8 +183,9 @@ transport. The separate manual probe keeps an attempt ledger and can reach the l
   with OCR before evaluating VIES.
 
 Use the [manual probe](../../scripts/ocr_eval/README.md#vies-manual-probe), which accepts up to ten
-approved suppliers, sends one request at a time with a ten-second deadline, tries each number once in
-24 hours and prints totals only. None of these checks blocks #77 or #78.
+approved suppliers, sends one request at a time, tries each number once in 24 hours and prints totals
+only. Its ten-second timeout applies to each network step, so a slow reply can take longer overall.
+The reported time covers the whole request. A production provider needs a limit on the total time. None of these checks blocks #77 or #78.
 
 ## Production work
 

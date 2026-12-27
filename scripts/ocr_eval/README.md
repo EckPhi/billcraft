@@ -196,5 +196,6 @@ python3 scripts/ocr_eval/vies_probe.py --live /path/outside/repo/approved.json -
 
 `requester`, `legal_name`, `street`, `postal_code` and `city` are optional and are sent when present.
 The probe accepts up to ten suppliers, sends one request at a time, tries each number once in 24 hours
-and stops when the service refuses access. It prints counts and latency per country, without names,
+and stops when the service refuses access. A second run with the same ledger is refused while one is
+active. The ten-second timeout applies to each network step, not to the whole request. It prints counts and latency per country, without names,
 VAT numbers or request references.
