@@ -156,11 +156,10 @@ impl Fixture {
     /// Let the limits per minute pass.
     fn wait_a_minute(&self) {
         let db = self.store.db.lock().unwrap();
-        db.execute(
-            "UPDATE supplier_operations SET started_at = started_at - 61",
-            [],
-        )
-        .unwrap();
+        for table in ["supplier_operations", "supplier_server_usage"] {
+            let sql = format!("UPDATE {table} SET started_at = started_at - 61");
+            db.execute(&sql, []).unwrap();
+        }
     }
 }
 
@@ -448,6 +447,30 @@ async fn supplier_vat_counts_requests_from_every_organization() -> anyhow::Resul
         let reply = f.check(doc, "AT", "ATU00009999", json!({})).await;
         assert_eq!(reply["reason"], "quota_reached");
     }
+    f.wait_a_minute();
+    let reply = f.check("invoice", "AT", "ATU00009999", json!({})).await;
+    assert_eq!(reply["status"], "checked");
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_server_limit_outlives_a_deleted_organization() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    f.activate(&f.org).await;
+    f.activate("other").await;
+    for index in 0..12 {
+        let doc = if index < 2 {
+            "invoice"
+        } else {
+            "other-invoice"
+        };
+        let number = format!("ATU0000{index:04}");
+        let reply = f.check(doc, "AT", &number, json!({})).await;
+        assert_eq!(reply["status"], "checked", "{reply}");
+    }
+    f.ok(&f.org, "DELETE", "/api/orgs/other", Value::Null).await;
+    let reply = f.check("invoice", "AT", "ATU00009999", json!({})).await;
+    assert_eq!(reply["reason"], "quota_reached", "{reply}");
     f.wait_a_minute();
     let reply = f.check("invoice", "AT", "ATU00009999", json!({})).await;
     assert_eq!(reply["status"], "checked");

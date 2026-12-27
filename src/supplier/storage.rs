@@ -14,6 +14,12 @@ pub const SCHEMA: &str = "
         fields TEXT NOT NULL,
         PRIMARY KEY (org_id, plugin_id)
     );
+    -- Requests to each service in the last minute. Deleting an organization must not free
+    -- capacity, so this does not say who sent them.
+    CREATE TABLE IF NOT EXISTS supplier_server_usage (
+        adapter TEXT NOT NULL, started_at INTEGER NOT NULL, requests INTEGER NOT NULL,
+        PRIMARY KEY (adapter, started_at)
+    );
     -- Pauses requested by a service. An empty jurisdiction covers the whole service.
     CREATE TABLE IF NOT EXISTS supplier_cooldowns (
         adapter TEXT NOT NULL, jurisdiction TEXT NOT NULL, until INTEGER NOT NULL,
@@ -38,8 +44,6 @@ pub const SCHEMA: &str = "
     );
     CREATE INDEX IF NOT EXISTS supplier_operations_usage
         ON supplier_operations (org_id, adapter, started_at);
-    CREATE INDEX IF NOT EXISTS supplier_operations_server_usage
-        ON supplier_operations (adapter, started_at);
     CREATE TABLE IF NOT EXISTS synthetic_supplier_receipts (
         operation_key TEXT PRIMARY KEY NOT NULL, charged INTEGER NOT NULL
     );
@@ -327,7 +331,8 @@ pub fn reserve(
     }
     if let Some(limit) = policy.server_requests_per_minute {
         let recent: i64 = tx.query_row(
-            "SELECT count(*) FROM supplier_operations WHERE adapter=?1 AND started_at > ?2",
+            "SELECT coalesce(sum(requests), 0) FROM supplier_server_usage
+             WHERE adapter=?1 AND started_at > ?2",
             params![scope.adapter, timestamp - 60],
             |r| r.get(0),
         )?;
@@ -369,6 +374,17 @@ pub fn reserve(
         }
         None => (None, 0),
     };
+    if policy.server_requests_per_minute.is_some() {
+        tx.execute(
+            "DELETE FROM supplier_server_usage WHERE started_at <= ?1",
+            [timestamp - 60],
+        )?;
+        tx.execute(
+            "INSERT INTO supplier_server_usage (adapter, started_at, requests) VALUES (?1, ?2, 1)
+             ON CONFLICT(adapter, started_at) DO UPDATE SET requests=requests+1",
+            params![scope.adapter, timestamp],
+        )?;
+    }
     let operation = crate::model::new_id();
     tx.execute(
         "INSERT INTO supplier_operations
