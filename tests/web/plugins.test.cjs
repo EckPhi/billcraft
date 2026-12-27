@@ -464,6 +464,7 @@ test('installing or importing a package with terms waits for the confirmed dialo
   const dialog = dialogs.pop();
   assert.equal(dialog.title, 'Service terms for Register');
   assert.equal(dialog.action.label, 'Confirm and install');
+  assert.equal(dialog.action.pending, 'Installing…');
   assert.equal(dialog.action.confirm.checked, false);
   assert.equal(dialog.options.returnFocus, button('Install'));
   for (const shown of [/Needs an account\./, /https:\/\/registry\.example\/terms/, /2026-12-20/, /POST https:\/\/registry\.example\/search/]) {

@@ -90,6 +90,9 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false, retu
   const back = nativeDialog ? h("dialog", { class: "modal-back", "aria-label": title }) :
     h("div", { class: "modal-back" });
   const close = () => nativeDialog ? back.close() : back.remove();
+  // An action with a `pending` label cannot be dismissed while it runs, so its outcome stays visible.
+  let locked = false;
+  const dismissModal = () => { if (!locked) close(); };
   // Toasts stay behind a native dialog, so it shows its own errors.
   const problem = h("p", { class: "notice small", role: "alert" });
   const showError = (e) => {
@@ -105,20 +108,42 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false, retu
       pending = true;
       update();
       problem.remove();
-      try { await a.onclick(close); close(); } catch (e) { showError(e); } finally { pending = false; update(); }
+      const lock = (on) => {
+        locked = cancel.disabled = on;
+        button.textContent = on ? a.pending : a.label;
+      };
+      if (a.pending) {
+        lock(true);
+        // A disabled button loses focus, and the dialog would then miss the Escape key.
+        heading.focus();
+      }
+      let failed = false;
+      try { await a.onclick(close); close(); } catch (e) { failed = true; showError(e); }
+      finally {
+        pending = false;
+        update();
+        if (a.pending) {
+          lock(false);
+          if (failed) button.focus();
+        }
+      }
     } }, a.label);
     a.confirm?.addEventListener("change", update);
     update();
     return button;
   }));
-  footer.prepend(h("button", { class: "btn ghost", onclick: close }, dismiss || (actions && actions.length ? "Cancel" : "Close")));
+  const cancel = h("button", { class: "btn ghost", onclick: dismissModal }, dismiss || (actions && actions.length ? "Cancel" : "Close"));
+  footer.prepend(cancel);
   const heading = h("header", { tabindex: nativeDialog ? -1 : null, autofocus: nativeDialog }, title);
   back.append(h("div", { class: "modal" + (wide ? " wide" : "") }, heading, h("div", { class: "body" }, body), footer));
-  back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
+  back.addEventListener("mousedown", (e) => { if (e.target === back) dismissModal(); });
   document.body.append(back);
   if (nativeDialog) {
     back.addEventListener("close", () => { back.remove(); returnFocus?.focus(); });
+    back.addEventListener("cancel", (event) => { if (locked) event.preventDefault(); });
     back.addEventListener("keydown", (event) => {
+      // Browsers can close a dialog on a repeated Escape even if its cancel event is prevented.
+      if (event.key === "Escape" && locked) event.preventDefault();
       if (event.key !== "Tab") return;
       const controls = [...back.querySelectorAll("a[href], button, input, select, textarea, summary")]
         .filter((control) => !control.disabled && control.getClientRects().length);
@@ -2891,7 +2916,7 @@ async function installPlugin(path, body, installed, opener) {
       const confirmed = await api("POST", path, { ...body, accept_terms: true, package_revision: review.package_revision });
       close();
       await Promise.resolve(installed(confirmed)).catch(fail);
-    }, { note: "Each organization accepts the terms separately before its first lookup.", returnFocus: opener });
+    }, { note: "Each organization accepts the terms separately before its first lookup.", pending: "Installing…", returnFocus: opener });
     return;
   }
   await installed(plugin);
@@ -3233,7 +3258,7 @@ function inboxVendorPicker(doc, assign, detected) {
 
 const supplierTermsLink = (terms, label) => h("a", { href: terms.url, target: "_blank", rel: "noopener noreferrer" }, label);
 
-function supplierTermsDialog(provider, label, accept, { note, returnFocus } = {}) {
+function supplierTermsDialog(provider, label, accept, { note, pending, returnFocus } = {}) {
   const { terms } = provider;
   const confirmed = checkbox("I have read the terms, and they permit our setup and use", false);
   modal(`Service terms for ${provider.name}`, [
@@ -3244,7 +3269,7 @@ function supplierTermsDialog(provider, label, accept, { note, returnFocus } = {}
     supplierDestinations(provider.host_capability) || h("p", { class: "small" }, "None. Lookups run inside BillCraft."),
     note ? h("p", { class: "small muted" }, note) : null,
     confirmed,
-  ], [{ label, class: "primary", confirm: confirmed.input, onclick: accept }], false, null, { nativeDialog: true, returnFocus });
+  ], [{ label, pending, class: "primary", confirm: confirmed.input, onclick: accept }], false, null, { nativeDialog: true, returnFocus });
 }
 
 function supplierActivation(plugin) {

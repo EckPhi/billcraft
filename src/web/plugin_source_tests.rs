@@ -824,6 +824,49 @@ async fn supplier_terms_can_be_canceled_or_confirmed_before_installation() -> an
         browser.eval("document.activeElement.textContent").await?,
         "Confirm and install"
     );
+
+    // The dialog cannot be dismissed while the installation is pending.
+    browser
+        .eval("window.fetchOriginal = fetch; window.requests = 0; window.fetch = () => { requests++; return new Promise((_, reject) => { window.dropRequest = () => reject(new Error('Connection lost')); }); }; true")
+        .await?;
+    browser.press_key("Enter").await?;
+    wait_for(&browser, "requests === 1").await?;
+    for _ in 0..3 {
+        browser.press_key("Escape").await?;
+    }
+    let pending = browser
+        .eval("(() => { const dialog = document.querySelector('dialog'), cancel = dialog.querySelector('.ghost'); cancel.click(); dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return { open: dialog.open && dialog.isConnected, cancel: cancel.disabled, label: dialog.querySelector('.primary').textContent, requests }; })()")
+        .await?;
+    assert_eq!(
+        pending,
+        json!({"open": true, "cancel": true, "label": "Installing…", "requests": 1})
+    );
+
+    // A failure is shown, and the dialog can be dismissed or confirmed again.
+    browser.eval("dropRequest(); true").await?;
+    wait_for(
+        &browser,
+        "document.querySelector('dialog[open] [role=alert]')?.textContent === 'Connection lost'",
+    )
+    .await?;
+    let failed = browser
+        .eval("({ cancel: document.querySelector('dialog .ghost').disabled, focused: document.activeElement.textContent })")
+        .await?;
+    assert_eq!(
+        failed,
+        json!({"cancel": false, "focused": "Confirm and install"})
+    );
+    browser.press_key("Escape").await?;
+    wait_for(&browser, "!document.querySelector('dialog')").await?;
+    browser
+        .eval("window.fetch = window.fetchOriginal; true")
+        .await?;
+
+    browser.press_key("Enter").await?;
+    wait_for(&browser, "!!document.querySelector('dialog[open]')").await?;
+    browser
+        .eval("document.querySelector('dialog input').click(); document.querySelector('dialog .primary').focus(); true")
+        .await?;
     browser.press_key("Enter").await?;
     wait_for(
         &browser,
