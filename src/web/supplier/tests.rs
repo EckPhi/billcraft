@@ -90,16 +90,15 @@ impl Fixture {
         assert_eq!(status, StatusCode::OK, "{source}");
         let mut installed = Vec::new();
         for file in ["synthetic-trade.zip", "synthetic-company.zip"] {
-            let (status, plugin) = call(
-                &router,
-                &org,
-                "POST",
-                "/api/plugins/install",
-                json!({
-                    "source":source["id"], "file":file
-                }),
-            )
-            .await;
+            let mut request = json!({"source":source["id"], "file":file});
+            let path = "/api/plugins/install";
+            let (mut status, mut plugin) = call(&router, &org, "POST", path, request.clone()).await;
+            if company.get("terms").is_some() && file == "synthetic-company.zip" {
+                assert_eq!(status, StatusCode::CONFLICT, "{plugin}");
+                request["accept_terms"] = json!(true);
+                request["package_revision"] = plugin["terms_review"]["package_revision"].clone();
+                (status, plugin) = call(&router, &org, "POST", path, request).await;
+            }
             assert_eq!(status, StatusCode::OK, "{plugin}");
             installed.push(plugin["id"].as_str().unwrap().to_owned());
         }

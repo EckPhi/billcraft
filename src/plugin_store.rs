@@ -1,4 +1,4 @@
-use crate::model::{new_id, PluginEntry, PluginSource, Settings};
+use crate::model::{new_id, PluginEntry, PluginSource, Settings, State};
 use crate::store::Store;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
@@ -862,12 +862,71 @@ pub(crate) fn install_exporter_snapshot(
     Ok(())
 }
 
+/// The answer to a [`TermsReview`]. It counts only for the reviewed revision.
+#[derive(Default, Deserialize)]
+pub struct TermsConfirmation {
+    #[serde(default)]
+    pub accept_terms: bool,
+    pub package_revision: Option<String>,
+}
+
+/// The service terms to confirm before this package is installed. They come from the validated
+/// package, so the catalog does not have to download packages to list them.
+#[derive(Debug, Serialize)]
+pub struct TermsReview {
+    pub name: String,
+    pub version: String,
+    /// Identifies the package content. Activation uses a different revision, which also covers
+    /// the installation.
+    pub package_revision: String,
+    pub terms: crate::supplier::wasm::Terms,
+    pub host_capability: Value,
+}
+
+impl std::fmt::Display for TermsReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Confirm the service terms of {} to install it",
+            self.name
+        )
+    }
+}
+
+impl std::error::Error for TermsReview {}
+
+/// Refuses a package with unconfirmed terms, and any package other than the reviewed one.
+fn ensure_terms_confirmed(plugin: &PluginEntry, confirmation: &TermsConfirmation) -> Result<()> {
+    let def = &plugin.definition;
+    // The definition contains the digest of the verified module.
+    let revision = format!("{:x}", Sha256::digest(def.to_string()));
+    let reviewed = confirmation.package_revision.as_ref();
+    if reviewed.is_some_and(|reviewed| *reviewed != revision) {
+        bail!("The package changed since you reviewed its terms. Start the installation again");
+    }
+    if !package::is_wasm_supplier(def) || (confirmation.accept_terms && reviewed.is_some()) {
+        return Ok(());
+    }
+    match crate::supplier::wasm::Package::from_definition(def)?.terms {
+        None => Ok(()),
+        Some(terms) => bail!(TermsReview {
+            name: plugin.name.clone(),
+            version: plugin.version.clone(),
+            package_revision: revision,
+            terms,
+            host_capability: def["hostCapability"].clone(),
+        }),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct InstallRequest {
     pub source: String,
     pub file: String,
     pub version: Option<String>,
     pub sha256: Option<String>,
+    #[serde(flatten)]
+    pub confirmation: TermsConfirmation,
 }
 
 #[cfg(test)]
@@ -879,6 +938,7 @@ pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<Plugi
             file: file.into(),
             version: None,
             sha256: None,
+            confirmation: Default::default(),
         },
     )
     .await
@@ -918,7 +978,7 @@ pub async fn install_selected(store: &Store, request: InstallRequest) -> Result<
         String::new(),
     )?;
     plugin.wasm_module = package.module.into();
-    store.try_update(|state| {
+    let ensure_installable = |state: &State, plugin: &PluginEntry| {
         if get_source(&state.settings, source_id)? != source {
             bail!("Plugin source changed; refresh the catalog");
         }
@@ -929,14 +989,33 @@ pub async fn install_selected(store: &Store, request: InstallRequest) -> Result<
         {
             bail!("This plugin is already installed. Check it for updates from the installed list");
         }
-        check_package_duplicate(&state.plugins, &plugin.definition)?;
+        check_package_duplicate(&state.plugins, &plugin.definition)
+    };
+    // Do not ask for the terms of a package that cannot be installed.
+    store.read(|state| ensure_installable(state, &plugin))?;
+    ensure_terms_confirmed(&plugin, &request.confirmation)?;
+    store.try_update(|state| {
+        ensure_installable(state, &plugin)?;
         Ok(insert(&mut state.plugins, plugin))
     })
 }
 
-pub async fn import(store: &Store, url: &str) -> Result<PluginEntry> {
+pub async fn import(
+    store: &Store,
+    url: &str,
+    confirmation: &TermsConfirmation,
+) -> Result<PluginEntry> {
     let url = normalized_url(url)?.to_string();
     let package = read_url(&url).await?;
+    import_package(store, url, package, confirmation)
+}
+
+fn import_package(
+    store: &Store,
+    url: String,
+    package: SourcePackage,
+    confirmation: &TermsConfirmation,
+) -> Result<PluginEntry> {
     let mut plugin = entry(
         None,
         package.definition,
@@ -946,8 +1025,8 @@ pub async fn import(store: &Store, url: &str) -> Result<PluginEntry> {
         url.clone(),
     )?;
     plugin.wasm_module = package.module.into();
-    store.try_update(|state| {
-        migrate_url(&mut plugin, &state.settings);
+    let ensure_importable = |state: &State, plugin: &mut PluginEntry| {
+        migrate_url(plugin, &state.settings);
         if is_v2_file(&plugin.source_file) {
             package::validate(&plugin.definition, true)?;
         }
@@ -959,7 +1038,12 @@ pub async fn import(store: &Store, url: &str) -> Result<PluginEntry> {
         }) {
             bail!("This plugin is already installed. Check it for updates from the installed list");
         }
-        check_package_duplicate(&state.plugins, &plugin.definition)?;
+        check_package_duplicate(&state.plugins, &plugin.definition)
+    };
+    store.read(|state| ensure_importable(state, &mut plugin))?;
+    ensure_terms_confirmed(&plugin, confirmation)?;
+    store.try_update(|state| {
+        ensure_importable(state, &mut plugin)?;
         Ok(insert(&mut state.plugins, plugin))
     })
 }

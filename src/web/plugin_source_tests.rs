@@ -606,3 +606,273 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     assert_eq!(untrusted["verified_at"], offline["verified_at"]);
     Ok(())
 }
+
+fn company_with_terms() -> Value {
+    let mut definition: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/plugins/synthetic-company.json"
+    ))
+    .unwrap();
+    definition["minBillCraftVersion"] = json!("2.9.0");
+    definition["terms"] = json!({"url": "https://registry.example/terms",
+        "notice": "Needs an account.", "checkedOn": "2026-12-20"});
+    definition
+}
+
+const COMPANY_WASM: &[u8] = include_bytes!("../../tests/fixtures/plugins/synthetic-company.wasm");
+
+#[tokio::test]
+async fn supplier_terms_must_be_confirmed_for_the_reviewed_package() -> anyhow::Result<()> {
+    use crate::plugin_store::wasm_archive::test_archive;
+    let directory = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let source = crate::plugin_store::add_source(
+        &store,
+        crate::plugin_store::SourceInput {
+            name: "Local packages".into(),
+            source_type: "local".into(),
+            location: folder.path().display().to_string(),
+        },
+    )?;
+    let definition = company_with_terms();
+    let write = |definition: &Value| {
+        std::fs::write(
+            folder.path().join("company.zip"),
+            test_archive(definition, COMPANY_WASM),
+        )
+    };
+    write(&definition)?;
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let install = |change: Value| {
+        let mut body = json!({"source": source.id, "file": "company.zip"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        call(&router, Method::POST, "/api/plugins/install", body)
+    };
+
+    let (status, asked) = install(json!({})).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let review = &asked["terms_review"];
+    assert_eq!(review["name"], definition["name"]);
+    assert_eq!(review["version"], definition["version"]);
+    assert_eq!(review["terms"], definition["terms"]);
+    assert_eq!(review["host_capability"], definition["hostCapability"]);
+    let revision = &review["package_revision"];
+    for incomplete in [
+        json!({"accept_terms": true}),
+        json!({"package_revision": revision}),
+        json!({"accept_terms": false, "package_revision": revision}),
+    ] {
+        let (status, refused) = install(incomplete).await?;
+        assert_eq!((status, &refused), (StatusCode::CONFLICT, &asked));
+    }
+
+    // Any replacement needs a new review, even with the same version or without terms.
+    let confirmed = json!({"accept_terms": true, "package_revision": revision});
+    let mut same_version = definition.clone();
+    same_version["description"] = json!("Replaced");
+    let mut without_terms = definition.clone();
+    without_terms.as_object_mut().unwrap().remove("terms");
+    for replacement in [same_version, without_terms] {
+        write(&replacement)?;
+        let (status, refused) = install(confirmed.clone()).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.contains("changed since you reviewed"), "{error}");
+    }
+    assert!(store.read(|state| state.plugins.is_empty()));
+
+    write(&definition)?;
+    let (status, installed) = install(confirmed).await?;
+    assert_eq!(status, StatusCode::OK, "{installed}");
+    // The confirmation does not replace the acceptance of an organization.
+    let (_, providers) = call(&router, Method::GET, "/api/supplier-providers", Value::Null).await?;
+    assert_eq!(providers[0]["terms_accepted_at"], Value::Null);
+    assert_eq!(providers[0]["active"], false);
+    let (status, refused) = install(json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn indexed_supplier_terms_are_read_only_from_the_selected_package() -> anyhow::Result<()> {
+    use crate::plugin_store::catalog_index::{Official, TestSource, REPOSITORY, URL};
+    use crate::plugin_store::wasm_archive::test_archive;
+    use sha2::{Digest, Sha256};
+
+    let definition = company_with_terms();
+    let archive = test_archive(&definition, COMPANY_WASM);
+    let version = definition["version"].as_str().unwrap();
+    let id = definition["id"].as_str().unwrap();
+    let url = format!("https://github.com/{REPOSITORY}/releases/download/{id}-v{version}/{id}.zip");
+    let sha256 = crate::store::hex(&Sha256::digest(&archive));
+    let index = json!({"schemaVersion": 1, "generation": 1, "plugins": [{
+        "id": id, "name": definition["name"], "kind": "supplier-data-provider",
+        "releases": [{"version": version, "minBillCraftVersion": "2.9.0",
+            "packageSchemaVersion": 2, "contractVersion": definition["contractVersion"],
+            "wasmAbiVersion": 1, "downloadUrl": url, "sha256": sha256}],
+    }]});
+    let fixture = Arc::new(TestSource::default());
+    let bundle = |url: &str| format!("{url}.sigstore.json");
+    {
+        let mut files = fixture.files.lock().unwrap();
+        files.insert(URL.into(), serde_json::to_vec(&index)?);
+        files.insert(bundle(URL), b"verified fixture".to_vec());
+        files.insert(url.clone(), archive);
+        files.insert(bundle(&url), b"verified fixture".to_vec());
+    }
+    let directory = tempfile::tempdir()?;
+    let mut store = crate::store::Store::open(directory.path())?;
+    store.official_plugins = Official::with_fixture(fixture.clone());
+    let (app, _) = App::new(Arc::new(store), true);
+    let router = router_with_credentials(app, None, None);
+
+    let source = crate::export::package::SOURCE;
+    let catalog = format!("/api/plugins/catalog?source={source}&refresh=true");
+    let (status, listed) = call(&router, Method::GET, &catalog, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK);
+    let row = &listed["plugins"][0];
+    assert_eq!(row["incompatibility"], Value::Null, "{listed}");
+    assert_eq!(*fixture.requests.lock().unwrap(), [URL, &bundle(URL)]);
+
+    let mut request =
+        json!({"source": source, "file": row["file"], "version": version, "sha256": sha256});
+    let path = "/api/plugins/install";
+    let (status, asked) = call(&router, Method::POST, path, request.clone()).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{asked}");
+    assert_eq!(asked["terms_review"]["terms"], definition["terms"]);
+    request["accept_terms"] = json!(true);
+    request["package_revision"] = asked["terms_review"]["package_revision"].clone();
+    let (status, installed) = call(&router, Method::POST, path, request).await?;
+    assert_eq!(status, StatusCode::OK, "{installed}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Chromium; run explicitly in browser CI"]
+async fn supplier_terms_can_be_canceled_or_confirmed_before_installation() -> anyhow::Result<()> {
+    use crate::plugin_store::catalog_index::{Official, TestSource};
+    use std::time::Duration;
+    async fn wait_for(browser: &crate::cdp::Browser, expression: &str) -> anyhow::Result<()> {
+        crate::cdp::with_timeout(expression, Duration::from_secs(12), async {
+            while browser.eval(expression).await? != true {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    let directory = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let mut store = crate::store::Store::open(directory.path())?;
+    // The official catalog stays unavailable instead of using the network.
+    store.official_plugins = Official::with_fixture(Arc::new(TestSource::default()));
+    let store = Arc::new(store);
+    crate::plugin_store::add_source(
+        &store,
+        crate::plugin_store::SourceInput {
+            name: "Local packages".into(),
+            source_type: "local".into(),
+            location: folder.path().display().to_string(),
+        },
+    )?;
+    let archive =
+        crate::plugin_store::wasm_archive::test_archive(&company_with_terms(), COMPANY_WASM);
+    std::fs::write(folder.path().join("company.zip"), archive)?;
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let browser =
+        crate::cdp::Browser::launch(&directory.path().join("browser"), true, None, None).await?;
+    browser
+        .navigate(&format!("{url}/#/settings/provider-plugins"))
+        .await?;
+    let install =
+        "[...document.querySelectorAll('button')].find(button => button.textContent === 'Install')";
+    wait_for(&browser, &format!("!!({install})")).await?;
+    browser.eval(&format!("({install}).focus()")).await?;
+
+    browser.press_key("Enter").await?;
+    wait_for(&browser, "!!document.querySelector('dialog[open]')").await?;
+    let shown = browser
+        .eval("({ notice: document.querySelector('.terms-notice').textContent, link: document.querySelector('dialog a').href, ticked: document.querySelector('dialog input').checked, disabled: document.querySelector('dialog .primary').disabled })")
+        .await?;
+    assert_eq!(
+        shown,
+        json!({"notice": "Needs an account.", "link": "https://registry.example/terms",
+            "ticked": false, "disabled": true})
+    );
+    browser.press_key("Escape").await?;
+    wait_for(&browser, "!document.querySelector('dialog')").await?;
+    assert_eq!(
+        browser.eval("document.activeElement.textContent").await?,
+        "Install"
+    );
+    assert!(store.read(|state| state.plugins.is_empty()));
+
+    browser.press_key("Enter").await?;
+    wait_for(&browser, "!!document.querySelector('dialog[open]')").await?;
+    browser
+        .eval("document.querySelector('dialog input').click(); document.querySelector('dialog .primary').focus(); true")
+        .await?;
+    assert_eq!(
+        browser.eval("document.activeElement.textContent").await?,
+        "Confirm and install"
+    );
+
+    // The dialog cannot be dismissed while the installation is pending.
+    browser
+        .eval("window.fetchOriginal = fetch; window.requests = 0; window.fetch = () => { requests++; return new Promise((_, reject) => { window.dropRequest = () => reject(new Error('Connection lost')); }); }; true")
+        .await?;
+    browser.press_key("Enter").await?;
+    wait_for(&browser, "requests === 1").await?;
+    for _ in 0..3 {
+        browser.press_key("Escape").await?;
+    }
+    let pending = browser
+        .eval("(() => { const dialog = document.querySelector('dialog'), cancel = dialog.querySelector('.ghost'); cancel.click(); dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return { open: dialog.open && dialog.isConnected, cancel: cancel.disabled, label: dialog.querySelector('.primary').textContent, requests }; })()")
+        .await?;
+    assert_eq!(
+        pending,
+        json!({"open": true, "cancel": true, "label": "Installing…", "requests": 1})
+    );
+
+    // A failure is shown, and the dialog can be dismissed or confirmed again.
+    browser.eval("dropRequest(); true").await?;
+    wait_for(
+        &browser,
+        "document.querySelector('dialog[open] [role=alert]')?.textContent === 'Connection lost'",
+    )
+    .await?;
+    let failed = browser
+        .eval("({ cancel: document.querySelector('dialog .ghost').disabled, focused: document.activeElement.textContent })")
+        .await?;
+    assert_eq!(
+        failed,
+        json!({"cancel": false, "focused": "Confirm and install"})
+    );
+    browser.press_key("Escape").await?;
+    wait_for(&browser, "!document.querySelector('dialog')").await?;
+    browser
+        .eval("window.fetch = window.fetchOriginal; true")
+        .await?;
+
+    browser.press_key("Enter").await?;
+    wait_for(&browser, "!!document.querySelector('dialog[open]')").await?;
+    browser
+        .eval("document.querySelector('dialog input').click(); document.querySelector('dialog .primary').focus(); true")
+        .await?;
+    browser.press_key("Enter").await?;
+    wait_for(
+        &browser,
+        "!document.querySelector('dialog') && !!document.querySelector('.plugin-row')",
+    )
+    .await?;
+    assert_eq!(store.read(|state| state.plugins.len()), 1);
+    Ok(())
+}

@@ -75,7 +75,7 @@ async function api(method, path, body) {
     reload().then(() => { applyHash(); render(); }).catch(fail);
     throw new Error("This organization no longer exists. Switched to another organization; please try again.");
   }
-  if (!r.ok) throw new Error((data && data.error) || `Request failed (${r.status})`);
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || `Request failed (${r.status})`), { data });
   return data;
 }
 
@@ -86,10 +86,13 @@ function toast(msg, isError) {
 }
 const fail = (e) => toast(e.message || String(e), true);
 
-function modal(title, body, actions, wide, dismiss, { nativeDialog = false } = {}) {
+function modal(title, body, actions, wide, dismiss, { nativeDialog = false, returnFocus } = {}) {
   const back = nativeDialog ? h("dialog", { class: "modal-back", "aria-label": title }) :
     h("div", { class: "modal-back" });
   const close = () => nativeDialog ? back.close() : back.remove();
+  // An action with a `pending` label cannot be dismissed while it runs, so its outcome stays visible.
+  let locked = false;
+  const dismissModal = () => { if (!locked) close(); };
   // Toasts stay behind a native dialog, so it shows its own errors.
   const problem = h("p", { class: "notice small", role: "alert" });
   const showError = (e) => {
@@ -105,20 +108,42 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false } = {
       pending = true;
       update();
       problem.remove();
-      try { await a.onclick(close); close(); } catch (e) { showError(e); } finally { pending = false; update(); }
+      const lock = (on) => {
+        locked = cancel.disabled = on;
+        button.textContent = on ? a.pending : a.label;
+      };
+      if (a.pending) {
+        lock(true);
+        // A disabled button loses focus, and the dialog would then miss the Escape key.
+        heading.focus();
+      }
+      let failed = false;
+      try { await a.onclick(close); close(); } catch (e) { failed = true; showError(e); }
+      finally {
+        pending = false;
+        update();
+        if (a.pending) {
+          lock(false);
+          if (failed) button.focus();
+        }
+      }
     } }, a.label);
     a.confirm?.addEventListener("change", update);
     update();
     return button;
   }));
-  footer.prepend(h("button", { class: "btn ghost", onclick: close }, dismiss || (actions && actions.length ? "Cancel" : "Close")));
+  const cancel = h("button", { class: "btn ghost", onclick: dismissModal }, dismiss || (actions && actions.length ? "Cancel" : "Close"));
+  footer.prepend(cancel);
   const heading = h("header", { tabindex: nativeDialog ? -1 : null, autofocus: nativeDialog }, title);
   back.append(h("div", { class: "modal" + (wide ? " wide" : "") }, heading, h("div", { class: "body" }, body), footer));
-  back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
+  back.addEventListener("mousedown", (e) => { if (e.target === back) dismissModal(); });
   document.body.append(back);
   if (nativeDialog) {
-    back.addEventListener("close", () => back.remove());
+    back.addEventListener("close", () => { back.remove(); returnFocus?.focus(); });
+    back.addEventListener("cancel", (event) => { if (locked) event.preventDefault(); });
     back.addEventListener("keydown", (event) => {
+      // Browsers can close a dialog on a repeated Escape even if its cancel event is prevented.
+      if (event.key === "Escape" && locked) event.preventDefault();
       if (event.key !== "Tab") return;
       const controls = [...back.querySelectorAll("a[href], button, input, select, textarea, summary")]
         .filter((control) => !control.disabled && control.getClientRects().length);
@@ -2879,6 +2904,24 @@ async function refreshPlugins(message) {
   toast(message);
 }
 
+// Installs a package, first asking to confirm its service terms if the server requires it.
+async function installPlugin(path, body, installed, opener) {
+  let plugin;
+  try {
+    plugin = await api("POST", path, body);
+  } catch (error) {
+    const review = error.data?.terms_review;
+    if (!review) throw error;
+    supplierTermsDialog(review, "Confirm and install", async (close) => {
+      const confirmed = await api("POST", path, { ...body, accept_terms: true, package_revision: review.package_revision });
+      close();
+      await Promise.resolve(installed(confirmed)).catch(fail);
+    }, { note: "Each organization accepts the terms separately before its first lookup.", pending: "Installing…", returnFocus: opener });
+    return;
+  }
+  await installed(plugin);
+}
+
 function pluginsSettings(providers = false, focus = "") {
   const exporter = providers === "exporter";
   const tab = focus ? "all" : S.ui.pluginTab;
@@ -2901,7 +2944,7 @@ function pluginsSettings(providers = false, focus = "") {
   const button = (label, action, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: async (event) => {
     const target = event.currentTarget;
     target.disabled = true;
-    try { await action(); } catch (e) { fail(e); } finally { target.disabled = false; }
+    try { await action(target); } catch (e) { fail(e); } finally { target.disabled = false; }
   } }, label);
   const matches = (...values) => values.join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
   const drawInstalled = () => {
@@ -2974,10 +3017,8 @@ function pluginsSettings(providers = false, focus = "") {
       const installedFiles = new Set(S.plugins.filter((p) => p.source_category === source.id).map((p) => p.source_file));
       const plugins = catalog.plugins.filter((p) => inPluginView(p, providers, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.name, p.file, p.location));
       available.append(plugins.length ? h("div", { class: "rows" }, plugins.map((p) => rowItem(p.name || p.file, h("div", {}, p.version ? h("div", {}, `Version ${displayVersion(p.version)}`) : null, p.location, providers && p.kind ? h("div", {}, pluginKindLabel(p.kind)) : null, (exporter ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability)), p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
-        p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : button("Install", async () => {
-          await api("POST", "/api/plugins/install", { source: source.id, file: p.file, version: p.version, sha256: p.sha256 });
-          await refreshPlugins("Plugin installed");
-        }, "primary")))) : h("p", { class: "muted" }, "No matching plugins available"));
+        p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : button("Install", (opener) => installPlugin("/api/plugins/install",
+          { source: source.id, file: p.file, version: p.version, sha256: p.sha256 }, () => refreshPlugins("Plugin installed"), opener), "primary")))) : h("p", { class: "muted" }, "No matching plugins available"));
     }
   };
   search.addEventListener("input", () => {
@@ -3003,17 +3044,16 @@ function pluginsSettings(providers = false, focus = "") {
       h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !kindPlugins.some(pluginCheckable), onclick: () => checkAllPluginUpdates(providers).catch(fail) },
         pluginUpdateCheck?.running ? "Checking for updates…" : "Check all for updates"),
       button("Manage sources", managePluginSources),
-      button("Import URL", () => {
+      button("Import URL", (opener) => {
         const url = inp("", { placeholder: "https://…" });
-        modal("Import plugin", field("Plugin JSON or ZIP URL", url), [{ label: "Import", class: "primary", onclick: async () => {
-          const installed = await api("POST", "/api/plugins/import", { url: url.value });
+        modal("Import plugin", field("Plugin JSON or ZIP URL", url), [{ label: "Import", class: "primary", onclick: () => installPlugin("/api/plugins/import", { url: url.value }, async (installed) => {
           S.ui.pluginTab = "all";
           if (!inPluginView(installed, providers, isInvoiceCollector)) {
             location.hash = isExporter(installed) ? "#/settings/exporter-plugins"
               : isInvoiceCollector(installed) ? "#/settings/plugins" : "#/settings/provider-plugins";
           }
           await refreshPlugins("Plugin imported");
-        } }]);
+        }, opener) }]);
       }),
       providers ? null : button("New plugin", async () => editPlugin(await api("GET", "/api/plugins/example")))),
     pluginUpdateCheck ? h("div", { role: "status", "aria-live": "polite", style: "margin-bottom:12px" },
@@ -3218,7 +3258,7 @@ function inboxVendorPicker(doc, assign, detected) {
 
 const supplierTermsLink = (terms, label) => h("a", { href: terms.url, target: "_blank", rel: "noopener noreferrer" }, label);
 
-function supplierTermsDialog(provider, accept) {
+function supplierTermsDialog(provider, label, accept, { note, pending, returnFocus } = {}) {
   const { terms } = provider;
   const confirmed = checkbox("I have read the terms, and they permit our setup and use", false);
   modal(`Service terms for ${provider.name}`, [
@@ -3227,8 +3267,9 @@ function supplierTermsDialog(provider, accept) {
     h("p", { class: "small muted" }, `Last checked by the package author on ${fmtDate(terms.checkedOn)}. The terms may have changed since then.`),
     h("p", {}, "Destinations that receive data:"),
     supplierDestinations(provider.host_capability) || h("p", { class: "small" }, "None. Lookups run inside BillCraft."),
+    note ? h("p", { class: "small muted" }, note) : null,
     confirmed,
-  ], [{ label: "Accept and activate", class: "primary", confirm: confirmed.input, onclick: accept }], false, null, { nativeDialog: true });
+  ], [{ label, pending, class: "primary", confirm: confirmed.input, onclick: accept }], false, null, { nativeDialog: true, returnFocus });
 }
 
 function supplierActivation(plugin) {
@@ -3301,7 +3342,7 @@ function supplierActivation(plugin) {
           : limit && Number(limit.value) < charge.maximum_minor ? `Enter a monthly cap of at least ${charge.maximum_minor} minor units.`
             : key && !provider.credential_source ? `Save the ${keyLabel} first.` : null;
         if (missing) { status.textContent = missing; return; }
-        supplierTermsDialog(provider, async (close) => {
+        supplierTermsDialog(provider, "Accept and activate", async (close) => {
           if (org !== currentOrg) throw new Error("The organization changed. Open Organization settings again.");
           const updated = await configure({ accept_terms: true });
           // Closing returns focus to the Activate button, which drawing then replaces.

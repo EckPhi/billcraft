@@ -5,7 +5,8 @@ use sha2::{Digest, Sha256};
 
 const MIN_VERSION: &str = "minBillCraftVersion";
 /// The first release that asks for acceptance of supplier terms and supports version 2 of the
-/// supplier contract. Older ones ignore the terms.
+/// supplier contract. Older ones ignore the terms. Asking before installation came in 2.10.0, but
+/// published packages with this minimum stay installable.
 const SUPPLIER_V2_VERSION: semver::Version = semver::Version::new(2, 9, 0);
 
 pub use crate::export::package::KIND as EXPORTER;

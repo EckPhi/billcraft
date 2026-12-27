@@ -2763,25 +2763,38 @@ fn plugin_response(mut plugin: PluginEntry) -> Value {
     json!(plugin)
 }
 
+/// Unconfirmed terms are a conflict (409) that carries what to review and confirm.
+fn install_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+    match error.downcast_ref::<crate::plugin_store::TermsReview>() {
+        Some(review) => (
+            StatusCode::CONFLICT,
+            Json(json!({"error": review.to_string(), "terms_review": review})),
+        ),
+        None => bad(error),
+    }
+}
+
 async fn plugin_install(
     State(web): S,
     Json(body): Json<crate::plugin_store::InstallRequest>,
 ) -> ApiResult {
     let plugin = crate::plugin_store::install_selected(&web.app.store, body)
         .await
-        .map_err(bad)?;
+        .map_err(install_error)?;
     Ok(Json(plugin_response(plugin)))
 }
 
 #[derive(Deserialize)]
 struct ImportBody {
     url: String,
+    #[serde(flatten)]
+    confirmation: crate::plugin_store::TermsConfirmation,
 }
 
 async fn plugin_import(State(web): S, Json(body): Json<ImportBody>) -> ApiResult {
-    let plugin = crate::plugin_store::import(&web.app.store, &body.url)
+    let plugin = crate::plugin_store::import(&web.app.store, &body.url, &body.confirmation)
         .await
-        .map_err(bad)?;
+        .map_err(install_error)?;
     Ok(Json(plugin_response(plugin)))
 }
 
