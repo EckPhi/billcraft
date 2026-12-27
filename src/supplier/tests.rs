@@ -469,3 +469,49 @@ fn supplier_results_are_kept_briefly_and_only_when_conclusive() {
     assert!(results.find(scope, &query, later(60)).is_none());
     assert_eq!(results.len(), 0, "expired results leave memory");
 }
+
+/// A valid Spanish number with one legal name in the response.
+fn vat_result(
+    name: &str,
+    origin: &str,
+    period: [Option<&str>; 2],
+    now: chrono::DateTime<chrono::Utc>,
+) -> contract_v2::ProviderResult {
+    let registration = json!({"source": "Test", "jurisdiction": "ES", "namespace": "synthetic-vat",
+        "id": "ESB00000000", "kind": "vat_registration"});
+    serde_json::from_value(json!({
+        "status": "checked", "candidates": [], "retry_after_seconds": null,
+        "vat": {"validity": "valid", "checked_at": now, "request_reference": null,
+            "matches": [], "retention": "transient", "registration": registration,
+            "respondent_observations": [{"field": "legal_name", "value": name, "origin": origin,
+                "provenance": registration, "retrieved_at": now, "effective_from": period[0],
+                "effective_to": period[1], "retention": "transient"}]}
+    }))
+    .unwrap()
+}
+
+fn comercio() -> query::SellerEvidence {
+    serde_json::from_value(json!({"jurisdiction": "ES", "legal_name": "Example Comercio S.L."}))
+        .unwrap()
+}
+
+#[test]
+fn supplier_vat_periods_are_compared_with_the_lookup_date() {
+    let now = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 27, 10, 0, 0)
+        .unwrap();
+    let query = vat_query("ES", "ESB00000000", &Default::default(), "").unwrap();
+    let assess = |period, as_of_lookup| {
+        let result = vat_result("Example Comercio S.L.", "returned", period, now);
+        let invoice = chrono::NaiveDate::from_ymd_opt(2024, 6, 1);
+        let review = review::assess(&comercio(), invoice, &query, as_of_lookup, result);
+        review.vat.unwrap().respondent_observations[0].assessment
+    };
+    let past = [Some("2024-01-01"), Some("2024-12-31")];
+    let current = [Some("2025-01-01"), None];
+    assert_eq!(assess(past, true), review::Assessment::Inconclusive);
+    assert_eq!(assess(current, true), review::Assessment::Matching);
+    // Version 1 still compares with the invoice date.
+    assert_eq!(assess(past, false), review::Assessment::Matching);
+    assert_eq!(assess(current, false), review::Assessment::Inconclusive);
+}

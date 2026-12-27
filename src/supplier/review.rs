@@ -73,8 +73,8 @@ pub struct ReviewedObservation {
     pub assessment: Assessment,
 }
 
-/// `vat_as_of_lookup` compares VAT evidence as of the lookup date. Without it, evidence that does
-/// not cover the invoice date is inconclusive.
+/// Evidence must cover the invoice date to be conclusive. `vat_as_of_lookup` compares VAT evidence
+/// with the lookup date instead.
 pub fn assess(
     seller: &SellerEvidence,
     invoice_date: Option<NaiveDate>,
@@ -82,8 +82,8 @@ pub fn assess(
     vat_as_of_lookup: bool,
     result: ProviderResult,
 ) -> Review {
-    let reviewed = |observation: Observation, any_date: bool| ReviewedObservation {
-        assessment: compare(seller, invoice_date, any_date, &observation),
+    let reviewed = |observation: Observation, date: Option<NaiveDate>| ReviewedObservation {
+        assessment: compare(seller, date, &observation),
         observation,
     };
     Review {
@@ -97,7 +97,7 @@ pub fn assess(
                 fields: candidate
                     .observations
                     .into_iter()
-                    .map(|observation| reviewed(observation, false))
+                    .map(|observation| reviewed(observation, invoice_date))
                     .collect(),
             })
             .collect(),
@@ -111,7 +111,12 @@ pub fn assess(
                 .respondent_observations
                 .into_iter()
                 .map(|observation| {
-                    let mut reviewed = reviewed(observation, vat_as_of_lookup);
+                    let date = if vat_as_of_lookup {
+                        Some(vat.checked_at.date_naive())
+                    } else {
+                        invoice_date
+                    };
+                    let mut reviewed = reviewed(observation, date);
                     // The source may repeat submitted details, so only its match result counts.
                     if was_submitted(reviewed.observation.field, query) {
                         reviewed.assessment = Assessment::Inconclusive;
@@ -161,25 +166,18 @@ fn was_submitted(field: Field, query: &SupplierQuery) -> bool {
     })
 }
 
-fn compare(
-    seller: &SellerEvidence,
-    invoice_date: Option<NaiveDate>,
-    any_date: bool,
-    obs: &Observation,
-) -> Assessment {
+fn compare(seller: &SellerEvidence, date: Option<NaiveDate>, obs: &Observation) -> Assessment {
     use Assessment::*;
-    let undated = obs.effective_from.is_none() && obs.effective_to.is_none();
     if !matches!(obs.origin, Origin::Returned)
         || !seller
             .jurisdiction
             .trim()
             .eq_ignore_ascii_case(&obs.provenance.jurisdiction)
-        || !((any_date && undated)
-            || invoice_date.is_some_and(|date| {
-                let retrieved = obs.retrieved_at.date_naive();
-                date >= obs.effective_from.unwrap_or(retrieved)
-                    && date <= obs.effective_to.unwrap_or(retrieved)
-            }))
+        || !date.is_some_and(|date| {
+            let retrieved = obs.retrieved_at.date_naive();
+            date >= obs.effective_from.unwrap_or(retrieved)
+                && date <= obs.effective_to.unwrap_or(retrieved)
+        })
     {
         return Inconclusive;
     }
