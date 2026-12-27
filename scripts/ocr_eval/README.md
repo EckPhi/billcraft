@@ -170,3 +170,31 @@ page and source excerpt. Use the #12 PDF evaluation path to verify seller roles 
 before preparing observations from a representative corpus. The replay has no network
 transport and is intended for synthetic fixtures only. See the [pilot report](../../docs/investigations/vies-pilot.md)
 for official test results, country coverage and approval gates.
+
+## VIES manual probe
+
+Check that the official test service still answers as documented. This sends only synthetic values:
+
+```sh
+python3 scripts/ocr_eval/vies_probe.py --country AT --country DE
+```
+
+A live run sends real VAT numbers to the European Commission. Get approval for each supplier and
+confirm the terms first. Keep the approved list and the ledger outside the repository, because both
+contain VAT numbers.
+
+```json
+{
+  "requester": "ATU00000000",
+  "suppliers": [{"vat_id": "ATU00000001", "legal_name": "Example GmbH"}]
+}
+```
+
+```sh
+python3 scripts/ocr_eval/vies_probe.py --live /path/outside/repo/approved.json --ledger /path/outside/repo/ledger.json
+```
+
+`requester`, `legal_name`, `street`, `postal_code` and `city` are optional and are sent when present.
+The probe accepts up to six suppliers, sends one request at a time, tries each number once in 24 hours
+and stops when the service refuses access. It prints counts and latency per country, without names,
+VAT numbers or request references.

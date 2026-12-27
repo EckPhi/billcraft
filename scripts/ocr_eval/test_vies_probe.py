@@ -1,0 +1,106 @@
+import json
+import tempfile
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from vies_probe import MAX_LIVE, TEST_CASES, load_approved, probe_live, probe_test_service
+
+NOW = datetime(2026, 12, 27, tzinfo=UTC)
+
+
+def error(code):
+    return 200, {"actionSucceed": False, "errorWrappers": [{"error": code}]}
+
+
+class ViesProbeTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.ledger = self.directory / "ledger.json"
+
+    def approved(self, suppliers, **extra):
+        path = self.directory / "approved.json"
+        path.write_text(json.dumps({"suppliers": suppliers} | extra))
+        return load_approved(path)
+
+    def live(self, queries, transport, now=NOW):
+        return probe_live(queries, self.ledger, transport, clock=lambda: now)
+
+    def test_official_test_service_reports_unexpected_answers(self):
+        def transport(operation, query):
+            self.assertEqual(operation, "check-vat-test-service")
+            number = query["vatNumber"]
+            if number in ("100", "200"):
+                return 200, query | {"valid": number == "100"}
+            return error(TEST_CASES[number][1])
+
+        report = probe_test_service(transport, ["AT"])
+        self.assertEqual((report["calls"], report["mismatches"]), (len(TEST_CASES), []))
+        report = probe_test_service(lambda operation, query: (200, query | {"valid": True}), ["AT"])
+        self.assertEqual(len(report["mismatches"]), len(TEST_CASES) - 1)
+
+    def test_approved_list_is_bounded_and_explicit(self):
+        queries = self.approved([{"vat_id": "GR 000000001", "legal_name": "Example"}], requester="ATU00000001")
+        self.assertEqual(queries, [{"countryCode": "EL", "vatNumber": "000000001", "traderName": "Example",
+                                    "requesterMemberStateCode": "AT", "requesterNumber": "U00000001"}])
+        for suppliers in ([], [{"vat_id": "DE00000000O"}], [{"vat_id": "DE000000001", "iban": "x"}],
+                          [{"vat_id": "DE000000001"}, {"vat_id": "DE 000000001"}],
+                          [{"vat_id": f"DE00000000{n}"} for n in range(MAX_LIVE + 1)]):
+            with self.subTest(suppliers=suppliers), self.assertRaises(ValueError):
+                self.approved(suppliers)
+
+    def test_live_report_is_aggregate_and_attempts_once_per_window(self):
+        queries = self.approved([{"vat_id": "ATU00000001", "legal_name": "Secret GmbH"}, {"vat_id": "DE000000002"}],
+                                requester="ATU00000009")
+        sent = []
+
+        def transport(operation, query):
+            self.assertEqual(operation, "check-vat-number")
+            sent.append(query)
+            named = query["countryCode"] == "AT"
+            return 200, {"countryCode": query["countryCode"], "vatNumber": query["vatNumber"], "valid": True,
+                         "name": "Secret GmbH" if named else "---", "address": "---",
+                         "requestIdentifier": "private-reference",
+                         "traderNameMatch": "VALID" if named else "NOT_PROCESSED"}
+
+        report = self.live(queries, transport)
+        self.assertEqual(report["by_country"]["AT"]["name_returned"], 1)
+        self.assertEqual(report["by_country"]["AT"]["traderNameMatch_VALID"], 1)
+        self.assertNotIn("name_returned", report["by_country"]["DE"])
+        self.assertEqual(report["by_country"]["DE"]["reference_issued"], 1)
+        for private in ("Secret", "00000001", "private-reference"):
+            self.assertNotIn(private, json.dumps(report))
+        self.assertEqual(self.live(queries, transport)["suppressed"], 2)
+        self.assertEqual(len(sent), 2)
+        self.live(queries, transport, NOW + timedelta(hours=24))
+        self.assertEqual(len(sent), 4)
+
+    def test_uncertain_attempt_still_counts_and_timeout_is_unavailable(self):
+        queries = self.approved([{"vat_id": "DE000000001"}])
+
+        def transport(operation, query):
+            self.assertIn("DE000000001", json.loads(self.ledger.read_text()))
+            raise TimeoutError
+
+        self.assertEqual(self.live(queries, transport)["by_country"]["DE"]["unavailable"], 1)
+        self.assertEqual(self.live(queries, transport)["suppressed"], 1)
+
+    def test_stops_after_service_wide_refusal(self):
+        queries = self.approved([{"vat_id": "DE000000001"}, {"vat_id": "ATU00000001"}])
+        for reply in (error("IP_BLOCKED"), (403, {})):
+            with self.subTest(reply=reply):
+                self.ledger.unlink(missing_ok=True)
+                report = self.live(queries, lambda operation, query, reply=reply: reply)
+                self.assertTrue(report["stopped"])
+                self.assertEqual(report["attempted"], 1)
+
+    def test_national_limit_skips_only_that_country(self):
+        queries = self.approved([{"vat_id": "DE000000001"}, {"vat_id": "DE000000002"}, {"vat_id": "ATU00000001"}])
+        report = self.live(queries, lambda operation, query: error("MS_UNAVAILABLE"))
+        self.assertEqual((report["attempted"], report["skipped_paused"]), (2, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

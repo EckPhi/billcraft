@@ -14,7 +14,20 @@ from time import perf_counter
 from vendor_matching import FIELDS, extract, normalize_address, seller_fields
 
 SOURCE = "European Commission VIES"
-FORMATS = {"AT": r"U[0-9]{8}", "DE": r"[0-9]{9}"}
+# Structures from the Commission FAQ. Codes with letters can still hide an OCR error.
+FORMATS = {
+    "AT": r"U[0-9]{8}", "BE": r"[01][0-9]{9}", "BG": r"[0-9]{9,10}", "CY": r"[0-9]{8}[A-Z]",
+    "CZ": r"[0-9]{8,10}", "DE": r"[0-9]{9}", "DK": r"[0-9]{8}", "EE": r"[0-9]{9}", "EL": r"[0-9]{9}",
+    "ES": r"[A-Z][0-9]{7}[A-Z0-9]|[0-9]{8}[A-Z]", "FI": r"[0-9]{8}", "FR": r"[A-Z0-9]{2}[0-9]{9}",
+    "HR": r"[0-9]{11}", "HU": r"[0-9]{8}", "IE": r"[0-9][A-Z0-9+*][0-9]{5}[A-Z]|[0-9]{7}[A-Z]{2}",
+    "IT": r"[0-9]{11}", "LT": r"[0-9]{9}|[0-9]{12}", "LU": r"[0-9]{8}", "LV": r"[0-9]{11}",
+    "MT": r"[0-9]{8}", "NL": r"[A-Z0-9+*]{12}", "PL": r"[0-9]{10}", "PT": r"[0-9]{9}",
+    "RO": r"[0-9]{2,10}", "SE": r"[0-9]{12}", "SI": r"[0-9]{8}", "SK": r"[0-9]{10}",
+    "XI": r"[0-9]{9}|[0-9]{12}|(?:GD|HA)[0-9]{3}",
+}
+PREFIX_ALIASES = {"GR": "EL"}
+# A country claim names the state, while VIES has its own code for Greece and Northern Ireland.
+COUNTRY_CODES = {"GR": "EL", "GB": "XI"}
 WINDOW = timedelta(hours=24)
 DEADLINE = 10
 MATCH_KEYS = {
@@ -27,12 +40,17 @@ IDENTITY_FIELDS = ("legal_name", "address", "street", "postal_code", "city")
 UNAVAILABLE_CODES = {
     "MS_UNAVAILABLE", "SERVICE_UNAVAILABLE", "TIMEOUT", "MS_MAX_CONCURRENT_REQ",
     "GLOBAL_MAX_CONCURRENT_REQ", "IP_BLOCKED", "VAT_BLOCKED", "RATE_LIMITED",
+    "MS_MAX_CONCURRENT_REQ_TIME", "GLOBAL_MAX_CONCURRENT_REQ_TIME", "SERVER_BUSY",
 }
+REJECTED_CODES = {"INVALID_INPUT", "INVALID_REQUESTER_INFO"}
 PAUSE_SCOPE = {
     "MS_UNAVAILABLE": "country",
     "MS_MAX_CONCURRENT_REQ": "country",
+    "MS_MAX_CONCURRENT_REQ_TIME": "country",
     "SERVICE_UNAVAILABLE": "global",
     "GLOBAL_MAX_CONCURRENT_REQ": "global",
+    "GLOBAL_MAX_CONCURRENT_REQ_TIME": "global",
+    "SERVER_BUSY": "global",
     "RATE_LIMITED": "global",
     "IP_BLOCKED": "global",
 }
@@ -52,6 +70,7 @@ def vat_parts(raw):
     if not compact.isascii():
         return None
     country, number = compact[:2].upper(), compact[2:].upper()
+    country = PREFIX_ALIASES.get(country, country)
     if country in FORMATS and re.fullmatch(FORMATS[country], number):
         return country, number
     return None
@@ -64,7 +83,7 @@ def build_query(fields, *, requester=None, match_fields=()):
     country = sourced_value(country_claim).upper()
     if not parts or country_claim.get("state") in {"conflict", "unreadable", "unsupported"}:
         return None
-    if country and country != parts[0]:
+    if country and COUNTRY_CODES.get(country, country) != parts[0]:
         return None
 
     query = dict(zip(("countryCode", "vatNumber"), parts))
@@ -135,6 +154,9 @@ def interpret_reply(query, status, payload):
         return "unavailable", known_failure[0], None
     if status >= 500:
         return "unavailable", f"http_{status}", None
+    rejected = sorted(codes & REJECTED_CODES)
+    if rejected:
+        return "inconclusive", rejected[0], None
     if status != 200 or wrappers or payload.get("actionSucceed") is False:
         return "inconclusive", "request_error", None
     if (payload.get("countryCode") != query["countryCode"]
