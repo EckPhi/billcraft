@@ -137,7 +137,7 @@ The local replay has 16 observations: nine simulated upstream calls, one cache h
 deferrals and three skips. AT has four simulated calls (one valid, one invalid, two unavailable).
 DE has two (one valid with identity withheld, one unavailable). EL, ES and PL have one each
 (a throttled Greek number, a Spanish name confirmed by matching, and rejected input). The AT valid result produces
-a name and address match in one invoice, then a name conflict when the same VAT appears
+a name and address match in one invoice, then a name difference for review when the same VAT appears
 with a different name. The sample also exercises a simulated reference, malformed OCR, a
 buyer/portal-only VAT, conflicting country, a national outage, a timeout and throttling. Field
 counts and cache behavior are test outcomes rather than coverage estimates. The
@@ -152,7 +152,8 @@ unsupported. Keep OCR, reviewer corrections and registry observations independen
 Use a manual correction as a new query input only after review. Explicit provider matches apply
 only to submitted fields. Independently returned values can be compared where permitted and
 comparable. Equal normalized address text corroborates the observed text. Differences in
-free-text address coverage are inconclusive. Explicit negative component matches can establish
+free-text address coverage are inconclusive. A different returned name is marked `differs`, a cue for
+review and never a conflict on its own. Explicit negative component matches can establish
 a conflict for that component. Placeholders and echoed trader fields leave the affected fields
 inconclusive. A current mismatch on an old invoice is a cue to check historical
 evidence and names or addresses in use at the invoice date.

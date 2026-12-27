@@ -122,8 +122,9 @@ def corroboration(field, fields, query, payload):
     if registry == raw:
         return "match"
     # Free-text addresses carry no coverage information. A difference may be a
-    # missing component or formatting. Use explicit component flags for conflicts.
-    return "conflict" if field == "legal_name" and registry else "inconclusive"
+    # missing component or formatting. A different name is only a cue for review, because
+    # correct companies can be registered under another form. Conflicts need explicit flags.
+    return "differs" if field == "legal_name" and registry else "inconclusive"
 
 
 def service_date(value):

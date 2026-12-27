@@ -238,7 +238,7 @@ class ViesPilotTests(unittest.TestCase):
         self.assertEqual(first["identity"]["address"], "match")
         self.assertEqual(first["request_reference"], "synthetic-reference-1")
         self.assertNotEqual(first["invoice_date"], first["service_date"][:10])
-        self.assertEqual(rows["repeat-invoice-with-different-name"]["identity"]["legal_name"], "conflict")
+        self.assertEqual(rows["repeat-invoice-with-different-name"]["identity"]["legal_name"], "differs")
         self.assertEqual(rows["german-identity-withheld"]["identity"]["legal_name"], "inconclusive")
         self.assertEqual(rows["negative-registration"]["vat_validity"], "invalid")
         self.assertEqual(rows["national-backend-outage"]["vat_validity"], "unavailable")
@@ -251,9 +251,10 @@ class ViesPilotTests(unittest.TestCase):
         self.assertEqual(rows["input-rejected"]["vat_validity"], "inconclusive")
         austria = report["by_country"]["AT"]
         self.assertEqual(austria["upstream"]["attempted"], 4)
-        self.assertNotIn("legal_name_conflict", austria["upstream"])
+        self.assertNotIn("legal_name_differs", austria["upstream"])
         self.assertEqual(austria["invoice_decisions"]["cache_hit"], 1)
-        self.assertEqual(austria["invoice_decisions"]["legal_name_conflict"], 1)
+        self.assertEqual(austria["invoice_decisions"]["legal_name_differs"], 1)
+        self.assertNotIn("legal_name_conflict", austria["invoice_decisions"])
         self.assertEqual(austria["invoice_decisions"]["freshness_stale"], 1)
         self.assertEqual(report["by_country"]["DE"]["upstream"]["attempted"], 2)
         skipped = report["by_country"]["no_observation"]
