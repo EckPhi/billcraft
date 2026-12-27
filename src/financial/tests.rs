@@ -1,0 +1,1070 @@
+use super::*;
+use crate::{
+    model::{Organization, PluginEntry, Tag, TagGroup, Vendor},
+    plugin_store::wasm_archive,
+};
+
+use chrono::{NaiveDate, Utc};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::Instant;
+use transport::{Call, CallResult};
+
+const ORG: &str = "billcraft-org";
+const COMPANY: &str = "erp-company";
+const ACCOUNT: &str = "bank-a";
+const CONNECTION: &str = "connection-a";
+const PACKAGE: &str = "financial-mock";
+const VENDOR: &str = "billcraft-vendor";
+const GROUP: &str = "cost-centre";
+const TAG: &str = "building-a";
+
+fn scope() -> Scope {
+    Scope {
+        organization: ORG.into(),
+        connection: CONNECTION.into(),
+        company: COMPANY.into(),
+    }
+}
+
+fn settings() -> ConnectionSettings {
+    ConnectionSettings {
+        enabled: true,
+        scope: scope(),
+        accounts: HashSet::from([ACCOUNT.into()]),
+        package: PACKAGE.into(),
+    }
+}
+
+fn setup(definition: Value, bytes: Vec<u8>) -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    store.update(|state| {
+        state.vendors.push(Vendor {
+            id: VENDOR.into(),
+            ..Vendor::new(ORG, "Fixture vendor")
+        });
+        state.tag_groups.push(TagGroup {
+            id: GROUP.into(),
+            org_id: ORG.into(),
+            name: "Cost centre".into(),
+            requirement: Default::default(),
+            created_at: Utc::now(),
+        });
+        state.tags.push(Tag {
+            id: TAG.into(),
+            org_id: ORG.into(),
+            name: "Building A".into(),
+            group_id: Some(GROUP.into()),
+            created_at: Utc::now(),
+        });
+        state.organizations.push(Organization {
+            id: ORG.into(),
+            name: "Financial test organization".into(),
+            created_at: Utc::now(),
+            vat_number: String::new(),
+            skip_before: String::new(),
+            export_pattern: Default::default(),
+            payment_ocr: Default::default(),
+            ocr_page_usage: Default::default(),
+        });
+        state.plugins.push(PluginEntry {
+            id: PACKAGE.into(),
+            name: "Financial test package".into(),
+            description: String::new(),
+            homepage: String::new(),
+            wasm_module: bytes.into(),
+            version: definition["version"].as_str().unwrap().into(),
+            definition,
+            latest_version: None,
+            file_path: String::new(),
+            is_modified: false,
+            updated_at: Utc::now(),
+            installed_revision: None,
+            source_url: String::new(),
+            source_category: "local".into(),
+            source_file: String::new(),
+            original_definition: None,
+        });
+    });
+    (dir, store)
+}
+
+fn mock(reply: &Reply, exchange: bool, trap: bool) -> (tempfile::TempDir, Store) {
+    mock_checking_request(reply, exchange, trap, None)
+}
+
+fn mock_checking_request(
+    reply: &Reply,
+    exchange: bool,
+    trap: bool,
+    request: Option<Request>,
+) -> (tempfile::TempDir, Store) {
+    let response = serde_json::to_string(reply).unwrap();
+    let encode = |text: &str| {
+        text.as_bytes()
+            .iter()
+            .map(|byte| format!("\\{byte:02x}"))
+            .collect::<String>()
+    };
+    let call = r#"{"endpoint":"test"}"#;
+    let exchange = if exchange {
+        format!(
+            "i32.const 16000 i32.const {} i32.const 20000 i32.const 4096 call $call drop",
+            call.len()
+        )
+    } else {
+        String::new()
+    };
+    let finish = if trap {
+        "unreachable".to_owned()
+    } else {
+        format!("i64.const {}", (8192_u64 << 32) | response.len() as u64)
+    };
+    let (request_data, check_request) = request.map_or_else(
+        || (String::new(), String::new()),
+        |request| {
+            let input = serde_json::to_string(&Invocation {
+                contract_version: VERSION,
+                scope: scope(),
+                request,
+                cursor: None,
+            })
+            .unwrap();
+            let data = format!(r#"(data (i32.const 32000) "{}")"#, encode(&input));
+            let check = format!(
+                r#"
+                local.get 1 i32.const {} i32.ne if unreachable end
+                (loop $compare
+                    local.get 2 i32.load8_u local.get 2 i32.load8_u offset=32000
+                    i32.ne if unreachable end
+                    local.get 2 i32.const 1 i32.add local.tee 2
+                    local.get 1 i32.lt_u br_if $compare)
+            "#,
+                input.len()
+            );
+            (data, check)
+        },
+    );
+    let module = wat::parse_str(format!(
+        r#"(module
+            (import "billcraft_financial_v1" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 8192) "{}")
+            (data (i32.const 16000) "{}")
+            {request_data}
+            (func (export "alloc") (param i32) (result i32) i32.const 0)
+            (func (export "invoke") (param i32 i32) (result i64) (local i32) {check_request} {} {}))"#,
+        encode(&response), encode(call), exchange, finish
+    )).unwrap();
+    setup(
+        json!({
+            "kind": "financial-integration", "id": PACKAGE, "name": "Mock", "version": "1.0.0",
+            "schemaVersion": 1, "contractVersion": 1, "wasmAbiVersion": 1,
+            "wasm": wasm_archive::test_digest(&module)
+        }),
+        module,
+    )
+}
+
+#[derive(Default)]
+struct Script(Mutex<ScriptState>);
+
+#[derive(Default)]
+struct ScriptState {
+    steps: VecDeque<Step>,
+    mismatches: Vec<&'static str>,
+    keys: Vec<Option<String>>,
+}
+
+impl Script {
+    fn new(steps: VecDeque<Step>) -> Self {
+        Self(Mutex::new(ScriptState {
+            steps,
+            ..Default::default()
+        }))
+    }
+
+    fn verify(&self) -> anyhow::Result<()> {
+        let state = self.0.lock().unwrap();
+        anyhow::ensure!(
+            state.mismatches.is_empty(),
+            "Scripted HTTP mismatch: {:?}",
+            state.mismatches
+        );
+        anyhow::ensure!(state.steps.is_empty(), "Unused scripted HTTP steps");
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Step {
+    operation: Operation,
+    endpoint: String,
+    #[serde(default)]
+    query: std::collections::BTreeMap<String, String>,
+    body: Option<String>,
+    response: Result<String, ProviderError>,
+}
+
+impl Exchange for Script {
+    fn call(&self, operation: Operation, key: Option<&str>, call: Call, _: Instant) -> CallResult {
+        let mut state = self.0.lock().unwrap();
+        state.keys.push(key.map(str::to_owned));
+        let Some(step) = state.steps.pop_front() else {
+            state.mismatches.push("unexpected HTTP call");
+            return CallResult::Error(ProviderError::Unavailable);
+        };
+        let count = state.mismatches.len();
+        for (different, field) in [
+            (operation != step.operation, "operation"),
+            (call.endpoint != step.endpoint, "endpoint"),
+            (call.query != step.query, "query"),
+            (call.body != step.body, "body"),
+            (
+                key.is_some()
+                    != matches!(
+                        operation,
+                        Operation::UpsertInvoice | Operation::LookupInvoiceWrite
+                    ),
+                "idempotency key",
+            ),
+        ] {
+            if different {
+                state.mismatches.push(field);
+            }
+        }
+        if state.mismatches.len() != count {
+            return CallResult::Error(ProviderError::Unavailable);
+        }
+        match step.response {
+            Ok(body) => CallResult::Ok(body),
+            Err(error) => CallResult::Error(error),
+        }
+    }
+}
+
+fn open(store: &Store, script: Arc<Script>) -> Connection {
+    Connection::open(store, settings(), || Ok(script)).unwrap()
+}
+
+fn date(day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 12, day).unwrap()
+}
+
+fn bank_query() -> BankQuery {
+    BankQuery {
+        account: ACCOUNT.into(),
+        dates: DateRange {
+            from: date(1),
+            through: date(31),
+        },
+    }
+}
+
+fn record(kind: RecordKind, id: &str) -> RecordId {
+    let account = matches!(kind, RecordKind::Allocation | RecordKind::BankTransaction)
+        .then(|| ACCOUNT.into());
+    RecordId {
+        scope: scope(),
+        account,
+        kind,
+        id: id.into(),
+    }
+}
+
+fn tag_mapping() -> TagMapping {
+    TagMapping {
+        tag: TAG.into(),
+        group: Some(GROUP.into()),
+        target: record(RecordKind::TagTarget, "erp-target"),
+    }
+}
+
+fn money(amount: &str, currency: &str, scale: u8) -> Money {
+    Money {
+        amount: amount.into(),
+        currency: currency.into(),
+        scale,
+    }
+}
+
+fn allocation(id: &str, invoice: &str, transaction: &str) -> Allocation {
+    Allocation {
+        version: RecordVersion {
+            record: record(RecordKind::Allocation, id),
+            revision: "opaque-v2".into(),
+        },
+        invoice: record(RecordKind::Invoice, invoice),
+        transaction: record(RecordKind::BankTransaction, transaction),
+        booking_date: date(15),
+        bank_amount: money("9007199254740993.13", "EUR", 2),
+        invoice_amount: Some(money("123.456", "KWD", 3)),
+        status: BankStatus::Confirmed,
+        reverses: None,
+        provenance: Provenance {
+            provider_status: "Statement reconciled".into(),
+            observed_at: Utc::now(),
+        },
+    }
+}
+
+fn draft(store: &Store) -> Request {
+    let draft = InvoiceDraft {
+        document: "billcraft-doc".into(),
+        document_sha256: "a".repeat(64),
+        idempotency_key: "draft:key-001".into(),
+        expected: None,
+        vendor: record(RecordKind::Vendor, "erp-vendor"),
+        tags: vec![],
+        invoice_number: "INV-001".into(),
+        invoice_date: date(1),
+        posting_date: Some(date(2)),
+        due_date: Some(date(20)),
+        service_period: Some(DateRange {
+            from: date(3),
+            through: date(7),
+        }),
+        total: money("10.00", "EUR", 2),
+    };
+    seed_document(store, &draft);
+    Request::UpsertInvoice(Box::new(draft))
+}
+
+fn seed_document(store: &Store, draft: &InvoiceDraft) {
+    let tags = draft
+        .tags
+        .iter()
+        .map(|mapping| &mapping.tag)
+        .collect::<Vec<_>>();
+    seed_invoice(
+        store,
+        &draft.document,
+        &draft.document_sha256,
+        draft.invoice_date,
+        &tags,
+    );
+}
+
+fn seed_invoice(store: &Store, document: &str, digest: &str, date: NaiveDate, tags: &[&String]) {
+    store.update(|state| {
+        state.documents.push(
+            serde_json::from_value(json!({
+                "id": document, "org_id": ORG, "type": "invoice", "date": date,
+                "provider": "local", "vendor_id": VENDOR, "created_at": Utc::now(),
+                "pdf_file": "original.pdf", "pdf_sha256": digest,
+                "tags": {"manual": tags}
+            }))
+            .unwrap(),
+        );
+    });
+}
+
+#[tokio::test]
+async fn adapter_conformance_distinguishes_empty_unsupported_and_unknown_coverage() {
+    for reply in [
+        Reply::Ok(Data::BookedTransactions(Page {
+            items: vec![],
+            next_cursor: None,
+        })),
+        Reply::Unsupported,
+        Reply::Error(ProviderError::Unauthorized),
+    ] {
+        let (_dir, store) = mock(&reply, false, false);
+        let got = open(&store, Arc::default())
+            .invoke(&store, Request::BookedTransactions(bank_query()), None)
+            .await
+            .unwrap();
+        assert_eq!(got.0, reply);
+        assert!(got.1.is_none());
+    }
+    let reply = Reply::Ok(Data::Coverage(Coverage {
+        scope: scope(),
+        account: ACCOUNT.into(),
+        state: CoverageState::Unknown,
+        intervals: vec![],
+        source: None,
+        last_successful_at: None,
+    }));
+    let (_dir, store) = mock(&reply, false, false);
+    assert_eq!(
+        open(&store, Arc::default())
+            .invoke(&store, Request::Coverage(bank_query()), None)
+            .await
+            .unwrap()
+            .0,
+        reply
+    );
+}
+
+#[tokio::test]
+async fn adapter_conformance_preserves_split_consolidated_and_reversed_allocations() {
+    let first = allocation("allocation-a", "invoice-a", "transaction-a");
+    let split = allocation("allocation-b", "invoice-a", "transaction-b");
+    let consolidated = allocation("allocation-c", "invoice-b", "transaction-b");
+    let mut reversed = allocation("reversal-b", "invoice-a", "transaction-b");
+    reversed.status = BankStatus::Reversed;
+    reversed.reverses = Some(split.version.record.clone());
+    reversed.bank_amount = money("-9007199254740993.13", "EUR", 2);
+    let reply = Reply::Ok(Data::ConfirmedAllocations(Page {
+        items: vec![first, split, consolidated, reversed],
+        next_cursor: Some("opaque-next".into()),
+    }));
+    let (_dir, store) = mock(&reply, false, false);
+    let host = open(&store, Arc::default());
+    let request = Request::ConfirmedAllocations(bank_query());
+    let (got, cursor) = host.invoke(&store, request, None).await.unwrap();
+    assert_eq!(got, reply);
+    assert_eq!(cursor.as_ref().unwrap().value, "opaque-next");
+    assert_eq!(
+        host.invoke(
+            &store,
+            Request::ConfirmedAllocations(bank_query()),
+            cursor.as_ref()
+        )
+        .await
+        .unwrap_err(),
+        HostError::InvalidResponse
+    );
+    assert_eq!(
+        host.invoke(
+            &store,
+            Request::BookedTransactions(bank_query()),
+            cursor.as_ref()
+        )
+        .await
+        .unwrap_err(),
+        HostError::OutOfScope
+    );
+    let mut other_connection = settings();
+    other_connection.scope.connection = "connection-b".into();
+    let other =
+        Connection::open(&store, other_connection, || Ok(Arc::new(Script::default()))).unwrap();
+    assert_eq!(
+        other
+            .invoke(
+                &store,
+                Request::ConfirmedAllocations(bank_query()),
+                cursor.as_ref()
+            )
+            .await
+            .unwrap_err(),
+        HostError::OutOfScope
+    );
+}
+
+#[tokio::test]
+async fn cursors_cannot_cross_adapter_releases() {
+    let reply = Reply::Ok(Data::BookedTransactions(Page {
+        items: vec![],
+        next_cursor: Some("old-format".into()),
+    }));
+    let (_dir, store) = mock(&reply, false, false);
+    let request = Request::BookedTransactions(bank_query());
+    let (_, cursor) = open(&store, Arc::default())
+        .invoke(&store, request.clone(), None)
+        .await
+        .unwrap();
+    store.update(|state| {
+        let package = &mut state.plugins[0];
+        package.version = "1.1.0".into();
+        package.definition["version"] = json!("1.1.0");
+    });
+    assert_eq!(
+        open(&store, Arc::default())
+            .invoke(&store, request, cursor.as_ref())
+            .await
+            .unwrap_err(),
+        HostError::OutOfScope
+    );
+}
+
+#[tokio::test]
+async fn capabilities_cannot_be_unsupported() {
+    let (_dir, store) = mock(&Reply::Unsupported, false, false);
+    assert_eq!(
+        open(&store, Arc::default())
+            .invoke(&store, Request::Capabilities, None)
+            .await
+            .unwrap_err(),
+        HostError::InvalidResponse
+    );
+}
+
+#[tokio::test]
+async fn upsert_capability_requires_write_lookup() {
+    for (operations, valid) in [
+        (vec![Operation::UpsertInvoice], false),
+        (
+            vec![Operation::UpsertInvoice, Operation::LookupInvoiceWrite],
+            true,
+        ),
+        (vec![Operation::BookedTransactions], true),
+        (vec![], true),
+    ] {
+        let reply = Reply::Ok(Data::Capabilities(operations));
+        let (_dir, store) = mock(&reply, false, false);
+        let got = open(&store, Arc::default())
+            .invoke(&store, Request::Capabilities, None)
+            .await
+            .map(|(reply, _)| reply);
+        let expected = if valid {
+            Ok(reply)
+        } else {
+            Err(HostError::InvalidResponse)
+        };
+        assert_eq!(got, expected);
+    }
+}
+
+#[tokio::test]
+async fn write_lookup_distinguishes_no_record_from_a_failed_request() {
+    // The guest always claims there is no record, so the host must preserve a failed exchange.
+    let no_record = Reply::Ok(Data::LookupInvoiceWrite(None));
+    for (response, expected) in [
+        (Ok("null".into()), no_record.clone()),
+        (
+            Err(ProviderError::InvalidRequest),
+            Reply::Error(ProviderError::InvalidRequest),
+        ),
+        (
+            Err(ProviderError::Unavailable),
+            Reply::Error(ProviderError::Unavailable),
+        ),
+    ] {
+        let (_dir, store) = mock(&no_record, true, false);
+        assert_scenario(
+            &store,
+            Scenario {
+                request: Request::LookupInvoiceWrite {
+                    document: "billcraft-doc".into(),
+                    idempotency_key: "draft:key-001".into(),
+                },
+                exchange: VecDeque::from([Step {
+                    operation: Operation::LookupInvoiceWrite,
+                    endpoint: "test".into(),
+                    query: Default::default(),
+                    body: None,
+                    response,
+                }]),
+                expected,
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn adapter_conformance_rejects_foreign_or_unproven_evidence() {
+    let mut foreign_invoice = allocation("id", "invoice-a", "transaction-a");
+    foreign_invoice.invoice.scope.organization = "foreign-org".into();
+    let mut foreign_account = allocation("id", "invoice-a", "transaction-a");
+    foreign_account.transaction.account = Some("bank-b".into());
+    let mut wrong_date = allocation("id", "invoice-a", "transaction-a");
+    wrong_date.booking_date = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+    for invalid in [foreign_invoice, foreign_account, wrong_date] {
+        let reply = Reply::Ok(Data::ConfirmedAllocations(Page {
+            items: vec![invalid],
+            next_cursor: None,
+        }));
+        let (_dir, store) = mock(&reply, false, false);
+        let got = open(&store, Arc::default())
+            .invoke(&store, Request::ConfirmedAllocations(bank_query()), None)
+            .await;
+        assert_eq!(got.unwrap_err(), HostError::InvalidResponse);
+    }
+    let mut unbooked =
+        serde_json::to_value(allocation("id", "invoice-a", "transaction-a")).unwrap();
+    unbooked.as_object_mut().unwrap().remove("booking_date");
+    assert!(serde_json::from_value::<Allocation>(unbooked).is_err());
+    assert!(!money("0.001", "EUR", 2).is_valid());
+    assert!(!money("1e3", "EUR", 2).is_valid());
+    assert!(!money("1.0", "Euro", 2).is_valid());
+}
+
+#[tokio::test]
+async fn disabled_and_out_of_scope_requests_stop_before_credentials_or_http() {
+    let (_dir, store) = mock(&Reply::Unsupported, true, false);
+    let mut disabled = settings();
+    disabled.enabled = false;
+    assert!(matches!(
+        Connection::open(&store, disabled, || panic!("resolved credentials")),
+        Err(HostError::Disabled)
+    ));
+    let host = open(&store, Arc::default());
+    let mut query = bank_query();
+    query.account = "bank-b".into();
+    assert_eq!(
+        host.invoke(&store, Request::BookedTransactions(query), None)
+            .await
+            .unwrap_err(),
+        HostError::OutOfScope
+    );
+    assert_eq!(
+        host.invoke(
+            &store,
+            Request::ResolveVendor {
+                vendor: "unknown".into(),
+                candidate: None,
+            },
+            None
+        )
+        .await
+        .unwrap_err(),
+        HostError::OutOfScope
+    );
+    let mut request = draft(&store);
+    let Request::UpsertInvoice(draft) = &mut request else {
+        unreachable!()
+    };
+    draft.vendor.scope.company = "other-company".into();
+    assert_eq!(
+        host.invoke(&store, request, None).await.unwrap_err(),
+        HostError::OutOfScope
+    );
+}
+
+#[tokio::test]
+async fn issued_writes_are_uncertain_after_a_transport_failure_or_guest_trap() {
+    let success = Reply::Ok(Data::UpsertInvoice(RecordVersion {
+        record: record(RecordKind::Invoice, "erp-invoice"),
+        revision: "provider-revision".into(),
+    }));
+    for (response, trap, expected) in [
+        (Ok("{}".into()), false, success.clone()),
+        (
+            Ok("{}".into()),
+            true,
+            Reply::Error(ProviderError::UncertainWrite),
+        ),
+        (
+            Err(ProviderError::UncertainWrite),
+            false,
+            Reply::Error(ProviderError::UncertainWrite),
+        ),
+    ] {
+        let (_dir, store) = mock(&success, true, trap);
+        let script = Arc::new(Script::new(VecDeque::from([Step {
+            operation: Operation::UpsertInvoice,
+            endpoint: "test".into(),
+            query: Default::default(),
+            body: None,
+            response,
+        }])));
+        let got = open(&store, script.clone())
+            .invoke(&store, draft(&store), None)
+            .await
+            .unwrap();
+        assert_eq!(got.0, expected);
+        script.verify().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn upsert_success_requires_a_successful_write_exchange() {
+    let success = Reply::Ok(Data::UpsertInvoice(RecordVersion {
+        record: record(RecordKind::Invoice, "erp-invoice"),
+        revision: "provider-revision".into(),
+    }));
+    for (exchange_error, expected) in [
+        (None, ProviderError::Unavailable),
+        (
+            Some(ProviderError::Unauthorized),
+            ProviderError::Unauthorized,
+        ),
+        (
+            Some(ProviderError::InvalidRequest),
+            ProviderError::InvalidRequest,
+        ),
+        (Some(ProviderError::Conflict), ProviderError::Conflict),
+    ] {
+        let (_dir, store) = mock(&success, exchange_error.is_some(), false);
+        let script = Arc::new(Script::new(
+            exchange_error
+                .into_iter()
+                .map(|error| Step {
+                    operation: Operation::UpsertInvoice,
+                    endpoint: "test".into(),
+                    query: Default::default(),
+                    body: None,
+                    response: Err(error),
+                })
+                .collect(),
+        ));
+        let got = open(&store, script)
+            .invoke(&store, draft(&store), None)
+            .await
+            .unwrap();
+        assert_eq!(got.0, Reply::Error(expected));
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scenario {
+    request: Request,
+    exchange: VecDeque<Step>,
+    expected: Reply,
+}
+
+fn write_step(response: Result<String, ProviderError>) -> Step {
+    Step {
+        operation: Operation::UpsertInvoice,
+        endpoint: "test".into(),
+        query: Default::default(),
+        body: None,
+        response,
+    }
+}
+
+#[tokio::test]
+async fn an_adapter_can_report_a_conflict_from_a_successful_response() {
+    let conflict = Reply::Error(ProviderError::Conflict);
+    let (_dir, store) = mock(&conflict, true, false);
+    let script = Arc::new(Script::new([write_step(Ok("{}".into()))].into()));
+    let got = open(&store, script)
+        .invoke(&store, draft(&store), None)
+        .await
+        .unwrap();
+    assert_eq!(got.0, conflict);
+}
+
+#[tokio::test]
+async fn replaying_an_uncertain_write_reuses_its_idempotency_key() {
+    let success = Reply::Ok(Data::UpsertInvoice(RecordVersion {
+        record: record(RecordKind::Invoice, "erp-invoice"),
+        revision: "provider-revision".into(),
+    }));
+    let (_dir, store) = mock(&success, true, false);
+    let script = Arc::new(Script::new(
+        [
+            write_step(Err(ProviderError::UncertainWrite)),
+            write_step(Ok("{}".into())),
+        ]
+        .into(),
+    ));
+    let request = draft(&store);
+    // Reopening the connection models a restart between the attempts.
+    for expected in [Reply::Error(ProviderError::UncertainWrite), success] {
+        let got = open(&store, script.clone())
+            .invoke(&store, request.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(got.0, expected);
+    }
+    script.verify().unwrap();
+    let keys = &script.0.lock().unwrap().keys;
+    assert!(keys[0].is_some());
+    assert_eq!(keys[0], keys[1]);
+}
+
+#[tokio::test]
+async fn uncertain_write_lookup_survives_reclassification() {
+    let recovered = Reply::Ok(Data::LookupInvoiceWrite(Some(RecordVersion {
+        record: record(RecordKind::Invoice, "erp-invoice"),
+        revision: "original-revision".into(),
+    })));
+    let (_dir, store) = mock(&recovered, true, false);
+    let script = Arc::new(Script::new(
+        [
+            write_step(Err(ProviderError::UncertainWrite)),
+            Step {
+                operation: Operation::LookupInvoiceWrite,
+                endpoint: "test".into(),
+                query: Default::default(),
+                body: None,
+                response: Ok("{}".into()),
+            },
+        ]
+        .into(),
+    ));
+    let mut request = draft(&store);
+    let Request::UpsertInvoice(invoice) = &mut request else {
+        unreachable!()
+    };
+    invoice.tags.push(tag_mapping());
+    store.update(|state| state.documents[0].tags.manual.push(TAG.into()));
+    let lookup = Request::LookupInvoiceWrite {
+        document: invoice.document.clone(),
+        idempotency_key: invoice.idempotency_key.clone(),
+    };
+    let host = open(&store, script.clone());
+    assert_eq!(
+        host.invoke(&store, request.clone(), None).await.unwrap().0,
+        Reply::Error(ProviderError::UncertainWrite)
+    );
+    store.update(|state| state.documents[0].tags.manual.clear());
+    assert_eq!(
+        host.invoke(&store, request, None).await.unwrap_err(),
+        HostError::OutOfScope
+    );
+    assert_eq!(
+        host.invoke(&store, lookup.clone(), None).await.unwrap().0,
+        recovered
+    );
+    store.update(|state| state.documents[0].org_id = "another-org".into());
+    assert_eq!(
+        host.invoke(&store, lookup, None).await.unwrap_err(),
+        HostError::OutOfScope
+    );
+    script.verify().unwrap();
+    let keys = &script.0.lock().unwrap().keys;
+    assert!(keys[0].is_some());
+    assert_eq!(keys[0], keys[1]);
+}
+
+#[tokio::test]
+async fn scripted_request_mismatches_fail_verification() {
+    let reply = Reply::Error(ProviderError::Unavailable);
+    let (_dir, store) = mock(&reply, true, false);
+    let script = Arc::new(Script::new(
+        [Step {
+            operation: Operation::BookedTransactions,
+            endpoint: "another".into(),
+            query: Default::default(),
+            body: None,
+            response: Err(ProviderError::Unavailable),
+        }]
+        .into(),
+    ));
+    let got = open(&store, script.clone())
+        .invoke(&store, Request::BookedTransactions(bank_query()), None)
+        .await
+        .unwrap();
+    assert_eq!(got.0, reply);
+    assert!(script.verify().is_err());
+}
+
+fn resolve_tag(candidates: Vec<TagMapping>) -> Request {
+    Request::ResolveTags {
+        tags: vec![TAG.into()],
+        candidates,
+    }
+}
+
+#[tokio::test]
+async fn tag_mappings_survive_a_rename_on_either_side() {
+    let request = resolve_tag(vec![tag_mapping()]);
+    let expected = Reply::Ok(Data::ResolveTags(vec![
+        TagResolution::Mapped(tag_mapping()),
+    ]));
+    // The guest traps unless its input is byte-identical, so a local rename cannot reach it.
+    let (_dir, store) = mock_checking_request(&expected, true, false, Some(request.clone()));
+    for (local, provider) in [
+        ("Building A", "Cost centre A"),
+        ("Renamed", "Cost centre A"),
+        ("Renamed", "Renamed centre"),
+    ] {
+        store.update(|state| {
+            state.tags[0].name = local.into();
+            state.tag_groups[0].name = format!("{local} group");
+        });
+        assert_scenario(
+            &store,
+            Scenario {
+                request: request.clone(),
+                exchange: VecDeque::from([Step {
+                    operation: Operation::ResolveTags,
+                    endpoint: "test".into(),
+                    query: Default::default(),
+                    body: None,
+                    response: Ok(json!({"id": "erp-target", "name": provider}).to_string()),
+                }]),
+                expected: expected.clone(),
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn unknown_ambiguous_empty_and_unsupported_tag_results_are_distinct() {
+    let unknown = TagResolution::Unknown { tag: TAG.into() };
+    let ambiguous = TagResolution::Ambiguous {
+        tag: TAG.into(),
+        targets: vec![
+            record(RecordKind::TagTarget, "erp-target-a"),
+            record(RecordKind::TagTarget, "erp-target-b"),
+        ],
+    };
+    let nothing_requested = Request::ResolveTags {
+        tags: vec![],
+        candidates: vec![],
+    };
+    for (request, expected) in [
+        (
+            resolve_tag(vec![]),
+            Reply::Ok(Data::ResolveTags(vec![unknown])),
+        ),
+        (
+            resolve_tag(vec![]),
+            Reply::Ok(Data::ResolveTags(vec![ambiguous])),
+        ),
+        (nothing_requested, Reply::Ok(Data::ResolveTags(vec![]))),
+        (resolve_tag(vec![]), Reply::Unsupported),
+    ] {
+        let (_dir, store) = mock(&expected, false, false);
+        assert_scenario(
+            &store,
+            Scenario {
+                request,
+                exchange: VecDeque::new(),
+                expected,
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn tag_results_must_answer_each_tag_once_with_valid_targets() {
+    let target = |id| record(RecordKind::TagTarget, id);
+    let ambiguous = |targets| TagResolution::Ambiguous {
+        tag: TAG.into(),
+        targets,
+    };
+    let unknown = TagResolution::Unknown { tag: TAG.into() };
+    let mut foreign = target("erp-target-b");
+    foreign.scope.company = "other-company".into();
+    let mut changed = tag_mapping();
+    changed.target.id = "another-target".into();
+    for invalid in [
+        vec![],
+        vec![unknown.clone(), unknown],
+        vec![TagResolution::Unknown {
+            tag: "not-requested".into(),
+        }],
+        vec![ambiguous(vec![target("erp-target-a")])],
+        vec![ambiguous(vec![
+            target("erp-target-a"),
+            target("erp-target-a"),
+        ])],
+        vec![ambiguous(vec![target("erp-target-a"), foreign])],
+        vec![TagResolution::Mapped(changed)],
+    ] {
+        let (_dir, store) = mock(&Reply::Ok(Data::ResolveTags(invalid)), false, false);
+        let got = open(&store, Arc::default())
+            .invoke(&store, resolve_tag(vec![tag_mapping()]), None)
+            .await;
+        assert_eq!(got.unwrap_err(), HostError::InvalidResponse);
+    }
+}
+
+#[tokio::test]
+async fn transcripts_send_their_own_update_and_vendor_lookup() {
+    let version = |revision: &str| RecordVersion {
+        record: record(RecordKind::Invoice, "erp-invoice"),
+        revision: revision.into(),
+    };
+    let update = Request::UpsertInvoice(Box::new(InvoiceDraft {
+        document: "transcript-doc".into(),
+        document_sha256: "b".repeat(64),
+        idempotency_key: "update:key-002".into(),
+        expected: Some(version("revision-1")),
+        vendor: record(RecordKind::Vendor, "erp-vendor"),
+        tags: vec![tag_mapping()],
+        invoice_number: "INV-002".into(),
+        invoice_date: date(4),
+        posting_date: None,
+        due_date: None,
+        service_period: None,
+        total: money("42.500", "KWD", 3),
+    }));
+    let vendor = record(RecordKind::Vendor, "erp-vendor");
+    for (request, exchange, expected) in [
+        (
+            update,
+            VecDeque::from([write_step(Ok("{}".into()))]),
+            Reply::Ok(Data::UpsertInvoice(version("revision-2"))),
+        ),
+        (
+            Request::ResolveVendor {
+                vendor: VENDOR.into(),
+                candidate: Some(vendor.clone()),
+            },
+            VecDeque::new(),
+            Reply::Ok(Data::ResolveVendor(Some(vendor))),
+        ),
+    ] {
+        // The guest traps unless it receives exactly this request.
+        let (_dir, store) = mock_checking_request(
+            &expected,
+            !exchange.is_empty(),
+            false,
+            Some(request.clone()),
+        );
+        assert_scenario(
+            &store,
+            Scenario {
+                request,
+                exchange,
+                expected,
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn synthetic_adapter_transcript_conformance() {
+    let expected = Reply::Ok(Data::BookedTransactions(Page {
+        items: vec![],
+        next_cursor: None,
+    }));
+    let (_dir, store) = mock(&expected, true, false);
+    assert_scenario(
+        &store,
+        Scenario {
+            request: Request::BookedTransactions(bank_query()),
+            exchange: VecDeque::from([Step {
+                operation: Operation::BookedTransactions,
+                endpoint: "test".into(),
+                query: Default::default(),
+                body: None,
+                response: Ok("[]".into()),
+            }]),
+            expected,
+        },
+    )
+    .await;
+}
+
+/// Adapter repos can run their synthetic transcripts through the same BillCraft host.
+#[tokio::test]
+#[ignore = "requires an external adapter package and transcript"]
+async fn external_adapter_conformance() -> anyhow::Result<()> {
+    use anyhow::Context;
+    let package = std::env::var_os("BILLCRAFT_FINANCIAL_TEST_PACKAGE")
+        .context("Set BILLCRAFT_FINANCIAL_TEST_PACKAGE to a compiled adapter package")?;
+    let transcript = std::env::var_os("BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT")
+        .context("Set BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT to a synthetic transcript")?;
+    let package = wasm_archive::Package::from_archive(&std::fs::read(package)?)?;
+    let scenarios: Vec<Scenario> = serde_json::from_slice(&std::fs::read(transcript)?)?;
+    anyhow::ensure!(!scenarios.is_empty(), "Expected at least one scenario");
+    for scenario in scenarios {
+        let (_dir, store) = setup(package.definition.clone(), package.module.clone());
+        assert_scenario(&store, scenario).await;
+    }
+    Ok(())
+}
+
+async fn assert_scenario(store: &Store, scenario: Scenario) {
+    let script = Arc::new(Script::new(scenario.exchange));
+    let host = open(store, script.clone());
+    match &scenario.request {
+        Request::UpsertInvoice(draft) => seed_document(store, draft),
+        Request::LookupInvoiceWrite { document, .. } => {
+            seed_invoice(store, document, &"a".repeat(64), date(1), &[]);
+        }
+        _ => {}
+    }
+    let (reply, _) = host
+        .invoke(store, scenario.request, None)
+        .await
+        .expect("host rejected fixture response");
+    script.verify().unwrap();
+    assert_eq!(reply, scenario.expected);
+}

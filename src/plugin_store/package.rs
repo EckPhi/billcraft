@@ -1,4 +1,4 @@
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, ensure, Result};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -13,6 +13,10 @@ pub use crate::export::package::KIND as EXPORTER;
 
 pub const COLLECTOR: &str = "invoice-collector";
 pub(crate) const SUPPLIER_PROVIDER: &str = "supplier-data-provider";
+pub(crate) const FINANCIAL_INTEGRATION: &str = "financial-integration";
+pub(super) const FINANCIAL_SCHEMA_VERSION: u32 = 1;
+pub(super) const FINANCIAL_CONTRACT_VERSION: u32 = crate::financial::contract::VERSION;
+pub(super) const FINANCIAL_WASM_ABI_VERSION: u32 = 1;
 
 #[derive(Serialize)]
 pub struct Metadata {
@@ -81,7 +85,54 @@ pub fn is_wasm_supplier(def: &Value) -> bool {
 }
 
 pub fn is_wasm(def: &Value) -> bool {
-    is_wasm_supplier(def) || def["kind"] == EXPORTER
+    is_wasm_supplier(def) || def["kind"] == EXPORTER || def["kind"] == FINANCIAL_INTEGRATION
+}
+
+fn financial_metadata(
+    def: &Value,
+    fields: &serde_json::Map<String, Value>,
+) -> Result<(String, String)> {
+    for (field, value) in fields {
+        match field.as_str() {
+            "id" | "name" | "version" | "kind" | "description" | "homepage" | MIN_VERSION => {
+                ensure!(value.is_string(), "Plugin {field} must be a string");
+            }
+            "schemaVersion" | "contractVersion" | "wasmAbiVersion" | "wasm" => {}
+            _ => bail!("Unsupported field in {FINANCIAL_INTEGRATION} package: {field}"),
+        }
+    }
+    ensure!(
+        def["contractVersion"].as_u64() == Some(u64::from(FINANCIAL_CONTRACT_VERSION)),
+        "Unsupported financial integration contract version"
+    );
+    ensure!(
+        def["wasmAbiVersion"].as_u64() == Some(u64::from(FINANCIAL_WASM_ABI_VERSION)),
+        "Unsupported financial integration Wasm ABI version"
+    );
+    super::wasm_archive::manifest_digest(def)?;
+
+    let id = required_text(def, "id")?;
+    ensure!(
+        valid_release_id(&id),
+        "Invalid financial integration package ID"
+    );
+    Ok((id, required_text(def, "name")?))
+}
+
+pub(super) fn valid_release_id(id: &str) -> bool {
+    id.len() <= 80
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn required_text(def: &Value, field: &str) -> Result<String> {
+    def[field]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("The plugin needs a non-empty {field}"))
 }
 
 /// The oldest BillCraft version that can use this package, if it declares one.
@@ -162,11 +213,18 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
     }
     let kind = kind(def)?;
     let minimum = minimum_version(def)?;
-    if !matches!(kind, COLLECTOR | SUPPLIER_PROVIDER | EXPORTER) {
+    if !matches!(
+        kind,
+        COLLECTOR | SUPPLIER_PROVIDER | EXPORTER | FINANCIAL_INTEGRATION
+    ) {
         bail!("Unsupported plugin kind: {kind}");
     }
     let schema_version = schema_version(def, kind)?;
-    if schema_version != 1 && !is_wasm_supplier(def) {
+    let supported = match kind {
+        FINANCIAL_INTEGRATION => schema_version == u64::from(FINANCIAL_SCHEMA_VERSION),
+        _ => schema_version == 1 || is_wasm_supplier(def),
+    };
+    if !supported {
         bail!("Unsupported schema version {schema_version} for {kind}");
     }
     if (explicit || kind != COLLECTOR) && declared_version(def).is_none() {
@@ -180,6 +238,8 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
     } else if kind == EXPORTER {
         let manifest = crate::export::package::Manifest::parse(def)?;
         (manifest.id, manifest.name)
+    } else if kind == FINANCIAL_INTEGRATION {
+        financial_metadata(def, fields)?
     } else {
         let wasm = is_wasm_supplier(def);
         for field in fields.keys() {
@@ -240,14 +300,7 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
                 _ => bail!("A runnable supplier package requires adapter and contractVersion"),
             }
         }
-        let required = |field: &str| {
-            def[field]
-                .as_str()
-                .filter(|text| !text.trim().is_empty())
-                .map(str::to_owned)
-                .ok_or_else(|| anyhow!("The plugin needs a non-empty {field}"))
-        };
-        (required("id")?, required("name")?)
+        (required_text(def, "id")?, required_text(def, "name")?)
     };
     Ok(Metadata {
         id,

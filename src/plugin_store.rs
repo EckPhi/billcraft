@@ -605,6 +605,8 @@ fn validate_module(package: &SourcePackage) -> Result<()> {
     if package.definition["kind"] == package::EXPORTER {
         let manifest = crate::export::package::Manifest::parse(&package.definition)?;
         crate::export::runtime::module(&manifest, &package.module)?;
+    } else if package.definition["kind"] == package::FINANCIAL_INTEGRATION {
+        crate::financial::wasm::module(&package.definition, &package.module)?;
     } else {
         let manifest = crate::supplier::wasm::Package::from_definition(&package.definition)?
             .bind_module(package.module.clone());
@@ -804,6 +806,14 @@ fn check_package_duplicate(plugins: &[PluginEntry], definition: &Value) -> Resul
         })
     {
         bail!("This supplier package ID is already installed");
+    }
+    if definition["kind"] == package::FINANCIAL_INTEGRATION
+        && plugins.iter().any(|entry| {
+            entry.definition["kind"] == package::FINANCIAL_INTEGRATION
+                && entry.definition["id"] == definition["id"]
+        })
+    {
+        bail!("This financial integration package ID is already installed");
     }
     Ok(())
 }
@@ -1053,7 +1063,7 @@ pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<Plugin
         Value::String(s) => serde_json::from_str(&s).context("Invalid plugin JSON")?,
         v => v,
     };
-    if package::is_wasm_supplier(&def) || def["kind"] == package::EXPORTER {
+    if package::is_wasm(&def) {
         bail!("Install Wasm packages through a plugin source");
     }
     store.try_update(|state| {
@@ -1118,9 +1128,7 @@ fn replace(p: &PluginEntry, def: Value) -> Result<PluginEntry> {
 pub fn reset(store: &Store, id: &str, token: Option<&str>) -> Result<PluginEntry> {
     store.try_update(|state| {
         let current = find_mut(&mut state.plugins, id)?;
-        if package::is_wasm_supplier(&current.definition)
-            || current.definition["kind"] == package::EXPORTER
-        {
+        if package::is_wasm(&current.definition) {
             bail!("Wasm packages do not support local reset");
         }
         let original = current
@@ -1281,10 +1289,7 @@ async fn upstream(installed: &PluginEntry, source: Option<&PluginSource>) -> Res
     if package::is_wasm_supplier(&installed.definition) && !package::is_wasm_supplier(def) {
         bail!("A Wasm supplier package cannot update to a legacy adapter");
     }
-    if (package::is_wasm_supplier(def) || def["kind"] == package::EXPORTER)
-        && version(def) == installed.version
-        && def != &installed.definition
-    {
+    if package::is_wasm(def) && version(def) == installed.version && def != &installed.definition {
         bail!("Published package content changed without a version bump");
     }
     Ok(package)
@@ -1397,9 +1402,7 @@ async fn check_with_catalog_status(
             if available.as_deref() != Some(expected) {
                 bail!("The available version changed; check again");
             }
-            if (package::is_wasm_supplier(&def) || def["kind"] == package::EXPORTER)
-                && token.is_none()
-            {
+            if package::is_wasm(&def) && token.is_none() {
                 bail!("Preview and confirm the package update");
             }
             verify_preview(current, &def, token)?;

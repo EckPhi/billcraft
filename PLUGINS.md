@@ -227,7 +227,7 @@ JavaScript already running in the page.
 Browser regression tests require Chromium (or `CHROME_PATH`) and a local listener:
 
 ```sh
-cargo test --no-default-features -- --ignored --test-threads=1
+cargo test --no-default-features -- --ignored --test-threads=1 --skip financial::tests::external_adapter_conformance
 ```
 
 These tests run explicitly in Linux CI; ordinary `cargo test` skips them.
@@ -384,6 +384,21 @@ their respective runtime settings and out of distributable JSON.
 
 Installing a provider makes its package available on the instance. The catalog displays a
 compatibility reason for unsupported kinds and schema versions.
+
+### Financial integration packages
+
+Use `kind: "financial-integration"` for ERP adapters. The store accepts a ZIP containing
+`manifest.json` and raw `plugin.wasm`. The manifest includes the common package metadata,
+a SemVer `version`, `schemaVersion: 1`, `contractVersion: 1`, `wasmAbiVersion: 1`, and
+`wasm: { "sha256": "<module digest>" }`. Optional metadata includes `description`,
+`homepage` and `minBillCraftVersion`. The store validates the package and module,
+and uses the standard installation and update preview flow.
+
+Installing the package makes it available to the
+[financial integration host](docs/financial-integrations.md). The invoice transfer and
+booking import workflows supply an explicitly enabled organization connection, company,
+accounts, and credentials. The package manifest excludes those fields. Publish adapter
+releases with `minBillCraftVersion` set to the first BillCraft release that can run them.
 
 ### Wasm manifest compatibility
 
