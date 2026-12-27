@@ -20,6 +20,11 @@ mod desktop;
 mod desktop_shell;
 mod email;
 mod export;
+#[allow(
+    dead_code,
+    reason = "The invoice transfer and booking import workflows consume this host in #42 and #43"
+)]
+mod financial;
 mod instances;
 mod invoice_details;
 mod mcp;

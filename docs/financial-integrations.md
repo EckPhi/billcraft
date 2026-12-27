@@ -1,0 +1,77 @@
+# Financial integration provider contract V1
+
+BillCraft owns original invoice PDFs, review, and effective tags. The ERP owns bank transactions, matching, reconciliations, and payment status. The adapter translates ERP facts into this contract. BillCraft never infers a bank match from invoice similarity, OCR, QR codes, or an ERP's invoice status.
+
+## Package and connection
+
+The [financial integration package format](../PLUGINS.md#financial-integration-packages) has three independent version fields. `schemaVersion` versions the manifest, `contractVersion` versions the financial data, and `wasmAbiVersion` versions guest execution. All three are 1 for this contract. A package version changes when its contents change.
+
+Installing a package creates no connection. The caller opens the host with an explicitly enabled organization, installed package ID, connection ID, provider company ID, and permitted bank account IDs. A connection represents one ERP site or database. Give a new connection ID to a different ERP instance. Resolve credentials and grants for that organization and connection in the host. Store and restore them separately from the distributable package. A disabled connection never resolves credentials or calls the ERP. An installed package's version and Wasm digest pin the open connection. Open a new connection after a package update.
+
+Use dedicated ERP credentials scoped to the company and allowed accounts. Grant read access to ERP financial records and give any write credential access only to a draft upsert endpoint. Reads and writes go through administrator-configured HTTPS endpoints with verified certificates. Endpoint grants bind each name to an operation, exact URL, method and credential. Any guest-supplied query keys must be explicitly permitted. Redirects are disabled. The host forwards no guest-supplied URL, header, or authorization value. A generic writable RPC endpoint is unsuitable as a draft grant. A deployment that cannot enforce draft-only access, idempotency, and update preconditions must leave upsert unsupported. The host exposes no payment or posting operation.
+
+## Guest ABI
+
+Export a 32-bit, unshared `memory`, `alloc(len: i32) -> i32` and `invoke(ptr: i32, len: i32) -> i64`. The host copies a UTF-8 JSON request into the buffer from `alloc`. Return a packed 64-bit value with the reply pointer in the high 32 bits and the byte length in the low 32 bits. Each invocation gets a fresh bounded Wasm instance. The host checks both memory ranges. No network or filesystem access is available directly from the guest.
+
+The only allowed import is optional:
+
+```text
+billcraft_financial_v1.call(ptr: i32, len: i32, out: i32, capacity: i32) -> i32
+```
+
+The input is UTF-8 JSON with an `endpoint` name, optional string `query` values and an optional `body` containing raw JSON text. A GET omits the body and a POST includes it. The output buffer receives `{"status":"ok","data":"<ERP response body>"}` or `{"status":"error","data":"unauthorized"}`, with the returned byte count. Treat ERP response bodies as data and omit them from errors. JSON text is transported unchanged so adapters can parse decimal tokens exactly. Constrain POST grants to dedicated read-only or draft-upsert operations at the destination.
+
+The exchange limit is eight reads or one draft write per invocation. Reads can retry transient transport errors, timeouts, 429 and server errors up to three attempts per exchange within the shared 30-second invocation deadline. The host applies a bounded backoff and stops if the server requests a longer wait. The host never automatically retries writes. It scopes the HTTP idempotency key to the connection, company and BillCraft document. An ambiguous write returns `uncertain_write`. Before retrying, the caller must establish the outcome by querying provider identity or rely on a proven ERP-side uniqueness guarantee.
+
+## Financial data
+
+The wire structs are in [contract.rs](../src/financial/contract.rs). An example status probe request is:
+
+```json
+{
+  "contract_version": 1,
+  "scope": {
+    "organization": "billcraft-org",
+    "connection": "connection-a",
+    "company": "erp-company"
+  },
+  "request": {"operation": "capabilities"},
+  "cursor": null
+}
+```
+
+- `capabilities` returns the supported operations. `health` returns provider version, observation time, and ready, degraded or unavailable state. Errors carry a stable code and no provider message.
+- `upsert_invoice` takes the accepted BillCraft document ID and original PDF hash, reviewed invoice number and amounts, external vendor, effective tag mappings, invoice date, optional ERP posting and due dates, and optional service period. For updates it accepts the expected record ID and provider revision. Its result gives the provider invoice ID and revision. It leaves submission of the original file and durable transfer state to the invoice transfer workflow.
+- `resolve_vendor` and `resolve_tags` resolve explicit local IDs and can verify candidate ERP mappings supplied by the caller. A configured candidate must match a returned mapping. Tags may map to ERP dimensions without giving a local tag group special meaning. A successful vendor lookup may return null and a successful tag lookup may return an empty list.
+- `booked_transactions` returns scoped transactions with a substantiated bank booking date, optional bank value date, exact amount, and source status provenance. A booking window uses inclusive dates. ERP posting date and bank value date cannot substitute for bank booking date.
+- `confirmed_allocations` returns one independently identified link for each invoice/transaction allocation, with the bank amount and the invoice-side amount when known. Multiple rows can link one invoice to several transactions or one transaction to several invoices. Emit only sourced confirmed, reversed, or retracted facts. Carry reversal links when known, and never infer retraction from an omitted record.
+- `coverage` reports bank account coverage for a window, using complete, partial or unknown. Complete coverage supplies the queried interval, a source and the last successful observation. Partial coverage reports known intervals within the query. A successful empty page cannot establish coverage.
+
+All records carry provider IDs scoped to the organization, connection, company and record kind. Transactions and allocations also carry the bank account. IDs persist across retrievals, while revisions are opaque and may change. Bank pages supply an optional opaque continuation cursor. The host binds it to the originating scope, operation, account and window. Each page contains at most one row per provider ID. Reuse an ID with a new revision for an updated fact.
+
+Money is an exact signed decimal string with an uppercase three-letter currency and a scale such as 2 for EUR or 3 for KWD. The net sign must preserve direction from the source, with positive bank inflows and negative outflows. The contract stores up to 38 digits and scale 18, and prohibits exponents and floating-point conversion. Allocation amounts carry their own currencies so amounts in different currencies are never silently combined.
+
+A successful empty page and unsupported operations are distinct:
+
+```json
+{"status":"ok","data":{"operation":"booked_transactions","data":{"items":[],"next_cursor":null}}}
+```
+
+```json
+{"status":"unsupported"}
+```
+
+## Adapter conformance
+
+The BillCraft suite runs the installed-package host against a synthetic Wasm module. Adapter repositories can exercise the same host and validators with synthetic transport transcripts:
+
+```sh
+BILLCRAFT_FINANCIAL_TEST_PACKAGE=/path/to/adapter.zip \
+BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT=/path/to/transcript.json \
+cargo test --no-default-features --bin billcraft financial::tests::external_adapter_conformance -- --ignored
+```
+
+A transcript is an array of cases. Each case contains a typed `request`, a list of expected `exchange` calls, and the expected typed reply. A scripted exchange supplies the expected `operation`, `endpoint`, optional `query`, nullable `body`, and `response` such as `{"Ok":"<synthetic ERP response>"}` or `{"Err":"rate_limited"}`. Every scripted call must be used. The fixture scope is `billcraft-org`, `connection-a`, `erp-company` and `bank-a`, with an accepted document `billcraft-doc`. Supply only synthetic data. This harness never makes HTTP requests.
+
+The proposed fixture targets are ERPNext/Frappe v15 and self-hosted Odoo Community 18.0 with the accounting module. Real version compatibility and capability claims belong to the adapter packages. Document which deployments expose statement-origin booking and value dates, explicit allocation and reversal links, and bank-feed coverage. An adapter reports unsupported or incomplete evidence where its provider cannot substantiate a capability. [ERPNext adapter implementation](https://github.com/EckPhi/billcraft-plugins/issues/16) · [Odoo Community adapter implementation](https://github.com/EckPhi/billcraft-plugins/issues/17)

@@ -109,13 +109,7 @@ impl Index {
         let mut ids = HashSet::new();
         for entry in &document.plugins {
             ensure!(
-                !entry.id.is_empty()
-                    && entry.id.len() <= 80
-                    && entry.id.starts_with(|c: char| c.is_ascii_lowercase())
-                    && entry
-                        .id
-                        .bytes()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                package::valid_release_id(&entry.id)
                     && !entry.name.trim().is_empty()
                     && ids.insert(&entry.id),
                 "Invalid or duplicate official plugin ID"
@@ -268,7 +262,10 @@ impl Plugin {
     fn is_known(&self) -> bool {
         matches!(
             self.kind.as_str(),
-            package::COLLECTOR | package::EXPORTER | package::SUPPLIER_PROVIDER
+            package::COLLECTOR
+                | package::EXPORTER
+                | package::SUPPLIER_PROVIDER
+                | package::FINANCIAL_INTEGRATION
         )
     }
 
@@ -340,6 +337,11 @@ impl Plugin {
                         crate::supplier::wasm::supported_contract(version.into())
                     })
                     && release.wasm_abi_version == Some(1)
+            }
+            package::FINANCIAL_INTEGRATION => {
+                release.package_schema_version == package::FINANCIAL_SCHEMA_VERSION
+                    && release.contract_version == Some(package::FINANCIAL_CONTRACT_VERSION)
+                    && release.wasm_abi_version == Some(package::FINANCIAL_WASM_ABI_VERSION)
             }
             _ => false,
         }

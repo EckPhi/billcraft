@@ -39,6 +39,31 @@ fn selects_highest_compatible_release() -> anyhow::Result<()> {
 }
 
 #[test]
+fn financial_catalog_checks_package_schema_contract_and_abi() -> anyhow::Result<()> {
+    let mut value = catalog();
+    value["plugins"][0]["kind"] = json!("financial-integration");
+    let host = Version::new(2, 8, 0);
+    let index = parse(&value)?;
+    let release = index.plugins[0].compatible(&host).unwrap();
+    assert_eq!(release.version, Version::new(1, 1, 0));
+    for key in ["packageSchemaVersion", "contractVersion", "wasmAbiVersion"] {
+        let mut unsupported = value.clone();
+        for release in unsupported["plugins"][0]["releases"]
+            .as_array_mut()
+            .unwrap()
+        {
+            release[key] = json!(2);
+        }
+        let index = parse(&unsupported)?;
+        assert!(
+            index.plugins[0].compatible(&host).is_none(),
+            "accepted {key}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn release_candidate_does_not_meet_a_stable_minimum() -> anyhow::Result<()> {
     let index = Index::parse(&serde_json::to_vec(&catalog())?)?;
     assert!(index.plugins[0]

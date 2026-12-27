@@ -4,6 +4,122 @@ use super::*;
 
 const FUTURE: &str = "Requires BillCraft 999.0.0 or later";
 
+fn financial_fixture_module() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+        (memory (export "memory") 1)
+        (func (export "alloc") (param i32) (result i32) i32.const 0)
+        (func (export "invoke") (param i32 i32) (result i64) i64.const 0))"#,
+    )
+    .unwrap()
+}
+
+fn financial_package(module: &[u8]) -> Value {
+    json!({
+        "id": "test-financial",
+        "name": "Test financial integration",
+        "version": "1.0.0",
+        "kind": "financial-integration",
+        "schemaVersion": 1,
+        "contractVersion": 1,
+        "wasmAbiVersion": 1,
+        "wasm": wasm_archive::test_digest(module),
+    })
+}
+
+#[tokio::test]
+async fn financial_package_uses_the_wasm_catalog_and_update_lifecycle() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let source = add_source(
+        &store,
+        SourceInput {
+            name: "Financial test packages".into(),
+            source_type: "local".into(),
+            location: folder.path().display().to_string(),
+        },
+    )?;
+    let module = financial_fixture_module();
+    let mut definition = financial_package(&module);
+    let file = "financial.zip";
+    let write = |file, definition: &Value| {
+        std::fs::write(folder.path().join(file), test_archive(definition, &module))
+    };
+    write(file, &definition)?;
+
+    let catalog = catalog(&store, &source.id).await?;
+    assert_eq!(catalog[0].kind.as_deref(), Some("financial-integration"));
+    assert_eq!(catalog[0].incompatibility, None);
+    let installed = install(&store, &source.id, file).await?;
+    assert_eq!(installed.wasm_module.as_slice(), module);
+    assert!(crate::supplier::service::revision(&installed).is_none());
+    assert!(save(&store, Some(&installed.id), definition.clone()).is_err());
+    write("duplicate.zip", &definition)?;
+    assert!(install(&store, &source.id, "duplicate.zip").await.is_err());
+
+    definition["version"] = json!("1.1.0");
+    write(file, &definition)?;
+    let update = preview(&store, &installed.id, true).await?;
+    assert!(check(&store, &installed.id, Some("1.1.0"), None)
+        .await
+        .is_err());
+    let updated = check(&store, &installed.id, Some("1.1.0"), Some(&update.token)).await?;
+    assert_eq!(updated.definition, definition);
+    assert_eq!(updated.wasm_module.as_slice(), module);
+
+    let backup = crate::archive::backup_file(
+        &store,
+        folder.path(),
+        crate::archive::Contents {
+            documents: false,
+            settings: true,
+            credentials: true,
+        },
+    )?;
+    let restore_dir = folder.path().join("restored");
+    crate::archive::restore(backup.path(), &restore_dir)?;
+    let restored = Store::open(&restore_dir)?;
+    restored.read(|state| {
+        let plugin = state.plugins.iter().find(|p| p.id == installed.id).unwrap();
+        assert_eq!(plugin.definition, definition);
+        assert_eq!(plugin.wasm_module.as_slice(), module);
+    });
+    Ok(())
+}
+
+#[tokio::test]
+async fn financial_packages_validate_the_envelope_without_loading_an_adapter() -> Result<()> {
+    let module = financial_fixture_module();
+    let definition = financial_package(&module);
+    for (field, invalid) in [
+        ("schemaVersion", json!(2)),
+        ("contractVersion", json!(2)),
+        ("wasmAbiVersion", json!(2)),
+        ("version", json!("latest")),
+        ("wasm", json!({})),
+        ("credentials", json!({})),
+        ("org_id", json!("organization")),
+        ("endpoint", json!("https://example.test/")),
+        ("hostCapability", json!({})),
+    ] {
+        let mut bad = definition.clone();
+        bad[field] = invalid;
+        assert!(read(&bad, &module).is_err(), "accepted {field}");
+    }
+    assert!(Package::json(definition).is_err());
+
+    let mut invalid_module = module;
+    invalid_module.push(0xff);
+    let archive = test_archive(&financial_package(&invalid_module), &invalid_module);
+    let (kind, error, _) = catalog_compatibility(archive, "financial.zip").await;
+    assert_eq!(kind.as_deref(), Some("financial-integration"));
+    assert!(error
+        .unwrap()
+        .contains("Invalid financial integration module"));
+    Ok(())
+}
+
 /// An exporter with HTTP endpoints and settings, one with local access, and a Wasm supplier.
 fn packages() -> Vec<(Value, Vec<u8>)> {
     let exporter =
