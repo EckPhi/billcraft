@@ -2489,8 +2489,11 @@ function erpTestResult(test) {
   const supported = Object.keys(ERP_OPERATIONS).filter((id) => id !== "capabilities" && test.operations?.includes(id));
   const missing = Object.keys(ERP_OPERATIONS).filter((id) => id !== "capabilities" && !test.operations?.includes(id));
   const list = (ids) => ids.map((id) => ERP_OPERATIONS[id]).join(", ") || "None";
+  // A working credential says nothing about the state of the ERP behind it.
+  const troubled = !!test.health && test.health.state !== "ready";
   return [
-    h("p", { class: test.outcome === "connected" ? null : "notice small" }, ERP_OUTCOMES[test.outcome], test.http_status ? ` (HTTP ${test.http_status})` : null),
+    h("p", { class: test.outcome === "connected" && !troubled ? null : "notice small" },
+      test.outcome === "connected" && troubled ? "The credential works, but the ERP reports a problem." : ERP_OUTCOMES[test.outcome], test.http_status ? ` (HTTP ${test.http_status})` : null),
     h("p", { class: "small muted" }, `Last tested ${fmtTime(test.tested_at)}`),
     test.health ? h("p", {}, `Health: ${ERP_HEALTH[test.health.state]} · ${test.health.provider_version}`)
       : test.operations && !test.operations.includes("health") ? h("p", {}, "Health: not supported by this adapter") : null,
@@ -2501,7 +2504,9 @@ function erpTestResult(test) {
 function erpSettings() {
   const org = currentOrg;
   const wrap = h("div", { class: "content", style: "max-width:900px" }, h("p", { class: "muted" }, "Loading…"));
-  const draw = ({ connection, adapters }, message) => {
+  // What the person entered in the form on screen but has not saved.
+  let unsaved = () => ({});
+  const draw = ({ connection, adapters }, message, kept = {}) => {
     if (org !== currentOrg) return;
     const adapter = adapters.find((a) => a.id === connection?.package);
     const status = h("p", { class: "small", role: "status" }, message || "");
@@ -2509,15 +2514,23 @@ function erpSettings() {
     const send = (method, path, body, done) => async (event) => {
       const target = event?.currentTarget;
       if (target) target.disabled = true;
-      try { draw(await api(method, "/api/erp-connection" + path, typeof body === "function" ? body() : body), done); }
+      const sent = typeof body === "function" ? body() : body;
+      try {
+        const overview = await api(method, "/api/erp-connection" + path, sent);
+        // Redrawing must not discard other input, including any entered during the request.
+        const kept = method === "DELETE" ? {} : unsaved();
+        if (path === "") kept.settings = null;
+        if (sent?.credential) kept.credential = "";
+        draw(overview, done, kept);
+      }
       catch (error) { if (org === currentOrg) status.textContent = error.message; }
       finally { if (target) target.disabled = false; }
     };
     const options = adapters.map((a) => [a.id, `${a.name} ${a.version}`]);
     if (connection && !adapter) options.unshift([connection.package, `${connection.package} (not installed)`]);
-    const chosen = sel(connection?.package ?? adapters[0]?.id, options, { "aria-label": "Adapter" });
-    const origin = inp(connection?.origin.replace(/\/$/, ""), { "aria-label": "ERP address", placeholder: "https://erp.example.com" });
-    const company = inp(connection?.company, { "aria-label": "Company" });
+    const chosen = sel(kept.settings?.package ?? connection?.package ?? adapters[0]?.id, options, { "aria-label": "Adapter" });
+    const origin = inp(kept.settings?.origin ?? connection?.origin.replace(/\/$/, ""), { "aria-label": "ERP address", placeholder: "https://erp.example.com" });
+    const company = inp(kept.settings?.company ?? connection?.company, { "aria-label": "Company" });
     const settings = () => ({ revision: connection?.revision ?? null, package: chosen.value, origin: origin.value, company: company.value });
     const edited = () => connection && (chosen.value !== connection.package || company.value.trim() !== connection.company || movedAddress());
     const movedAddress = () => origin.value.trim().replace(/\/$/, "") !== connection.origin.replace(/\/$/, "");
@@ -2532,7 +2545,8 @@ function erpSettings() {
       if (!other) return save(event);
       confirmBox("Connect another ERP", "BillCraft treats another address or adapter as a new ERP. It deletes the saved credential and disables the connection.", "Continue", () => save());
     };
-    const credential = h("input", { type: "password", autocomplete: "new-password", "aria-label": "Credential", placeholder: connection?.credential_saved ? "Saved" : "" });
+    const credential = h("input", { type: "password", autocomplete: "new-password", "aria-label": "Credential", value: kept.credential, placeholder: connection?.credential_saved ? "Saved" : "" });
+    unsaved = () => ({ settings: edited() ? { package: chosen.value, origin: origin.value, company: company.value } : null, credential: credential.value });
     const saveCredential = (event) => {
       if (!credential.value.trim()) { status.textContent = "Enter the credential."; return; }
       return send("PUT", "/credential", { revision: connection.revision, credential: credential.value }, "Credential saved")(event);
@@ -2560,7 +2574,7 @@ function erpSettings() {
         adapter ? [
           h("h2", {}, "Requests to the ERP"),
           h("p", { class: "small muted" }, `${adapter.name} ${adapter.version} can only make these requests. BillCraft adds the credential, and the adapter never sees it.`),
-          h("ul", {}, adapter.endpoints.map((endpoint) => h("li", {}, `${ERP_OPERATIONS[endpoint.operation]} · ${endpoint.method} ${connection.origin.replace(/\/$/, "")}${endpoint.path}`))),
+          h("ul", {}, adapter.endpoints.map((endpoint) => h("li", {}, `${ERP_OPERATIONS[endpoint.operation]} · ${endpoint.method} ${connection.origin.replace(/\/$/, "")}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`))),
           adapter.endpoints.length ? null : h("p", {}, "None"),
         ] : null,
         h("h2", {}, "Status"),
@@ -2570,10 +2584,10 @@ function erpSettings() {
             if (credential.value.trim()) { status.textContent = "Save the credential first."; return; }
             return send("PUT", "/enabled", { enabled: true, revision: connection.revision, package_revision: adapter.package_revision }, "Connection enabled")(event);
           }), "primary") : null,
-          enabled ? button("Test connection", afterSaving((event) => { status.textContent = "Testing the connection…"; return send("POST", "/test", undefined, "Test finished")(event); }), "primary") : null,
-          enabled || connection.status === "approval_required" ? button("Disable", send("PUT", "/enabled", { enabled: false }, "Connection disabled")) : null,
+          enabled ? button("Test connection", afterSaving((event) => { status.textContent = "Testing the connection…"; return send("POST", "/test", { revision: connection.revision }, "Test finished")(event); }), "primary") : null,
+          enabled || connection.status === "approval_required" ? button("Disable", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "Connection disabled")) : null,
           button("Remove connection", () => confirmBox("Remove ERP connection", "Remove this connection and its credential? Records in the ERP stay unchanged.", "Remove",
-            () => send("DELETE", "", undefined, "Connection removed")()), "danger")),
+            () => send("DELETE", "", { revision: connection.revision }, "Connection removed")()), "danger")),
         connection.last_test ? [h("h2", {}, "Connection test"), erpTestResult(connection.last_test)] : null,
       ],
     ].flat(Infinity).filter(Boolean));

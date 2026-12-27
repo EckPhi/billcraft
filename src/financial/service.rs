@@ -54,10 +54,16 @@ pub struct CredentialInput {
 #[serde(deny_unknown_fields)]
 pub struct EnabledInput {
     pub enabled: bool,
-    /// Required to enable: what the person reviewed.
-    pub revision: Option<String>,
+    pub revision: String,
     /// Enabling approves the endpoints of this package revision.
     pub package_revision: Option<String>,
+}
+
+/// Names the connection that the person saw, so an outdated page cannot act on another one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RevisionInput {
+    pub revision: String,
 }
 
 #[derive(Serialize)]
@@ -222,6 +228,13 @@ fn with_org<T>(
     })
 }
 
+/// The organization's connection, if it is still the one that the person saw.
+fn seen(db: &rusqlite::Connection, org: &str, revision: &str) -> Result<Record, Error> {
+    storage::connection(db, org)?
+        .filter(|record| record.revision == revision)
+        .ok_or(SETTINGS_CHANGED)
+}
+
 pub fn overview(store: &Store, org: &str) -> Result<Overview, Error> {
     with_org(store, org, |state, db| overview_in(state, db, org))
 }
@@ -271,9 +284,7 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
 
 pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Result<Overview, Error> {
     with_org(store, org, |state, db| {
-        let mut record = storage::connection(db, org)?
-            .filter(|record| record.revision == input.revision)
-            .ok_or(SETTINGS_CHANGED)?;
+        let mut record = seen(db, org, &input.revision)?;
         let secret = input.credential.as_deref().map(str::trim);
         if let Some(secret) = secret {
             let entry = adapter(state, &record.package)
@@ -293,12 +304,8 @@ pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Resul
 
 pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Overview, Error> {
     with_org(store, org, |state, db| {
-        let mut record = storage::connection(db, org)?
-            .ok_or(Error::Invalid("Set up the ERP connection first"))?;
+        let mut record = seen(db, org, &input.revision)?;
         record.approval = if input.enabled {
-            if input.revision.as_ref() != Some(&record.revision) {
-                return Err(SETTINGS_CHANGED);
-            }
             let current = adapter(state, &record.package)
                 .map(package_revision)
                 .ok_or(Error::Invalid("Install the ERP adapter first"))?;
@@ -320,8 +327,9 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
     })
 }
 
-pub fn remove(store: &Store, org: &str) -> Result<Overview, Error> {
+pub fn remove(store: &Store, org: &str, input: RevisionInput) -> Result<Overview, Error> {
     with_org(store, org, |state, db| {
+        seen(db, org, &input.revision)?;
         let tx = db.transaction()?;
         storage::remove(&tx, org)?;
         tx.commit()?;
@@ -357,8 +365,9 @@ fn authorize(store: &Store, org: &str, revision: &str) -> Option<HeaderValue> {
     .flatten()
 }
 
-pub async fn test(store: &Arc<Store>, org: &str) -> Result<Overview, Error> {
+pub async fn test(store: &Arc<Store>, org: &str, input: RevisionInput) -> Result<Overview, Error> {
     let (record, package_revision, settings) = with_org(store, org, |state, db| {
+        seen(db, org, &input.revision)?;
         let (record, entry) = usable(state, db, org)?.ok_or(Error::Invalid(
             "Approve and enable the connection before testing it",
         ))?;
@@ -400,7 +409,7 @@ pub async fn test(store: &Arc<Store>, org: &str) -> Result<Overview, Error> {
         if let (Some(health), Some(secret)) =
             (&result.health, storage::credential(db, &current.id)?)
         {
-            if health.provider_version.contains(&secret) {
+            if reveals(&health.provider_version, &secret) {
                 result.health = None;
                 result.outcome = Outcome::AdapterError;
             }
@@ -410,6 +419,14 @@ pub async fn test(store: &Arc<Store>, org: &str) -> Result<Overview, Error> {
         storage::save(db, org, &current)?;
         overview_in(state, db, org)
     })
+}
+
+/// Whether the text contains the credential, or either half of a `key:secret` pair.
+fn reveals(text: &str, credential: &str) -> bool {
+    text.contains(credential)
+        || credential
+            .split(':')
+            .any(|part| !part.is_empty() && text.contains(part))
 }
 
 #[derive(Default)]
@@ -454,6 +471,8 @@ async fn probe(
         }
     };
     for request in [Request::Capabilities, Request::Health] {
+        // An error is only explained by the requests of the same operation.
+        let earlier = std::mem::take(&mut *observations.lock().unwrap_or_else(|e| e.into_inner()));
         match connection.invoke(store, request, None).await {
             Ok((Reply::Ok(Data::Capabilities(operations)), _)) => {
                 probe.operations = Some(operations);
@@ -472,6 +491,9 @@ async fn probe(
         if probe.error.is_some() {
             break;
         }
+        let mut observed = observations.lock().unwrap_or_else(|e| e.into_inner());
+        observed.succeeded |= earlier.succeeded;
+        observed.last_failure = observed.last_failure.or(earlier.last_failure);
     }
     probe
 }

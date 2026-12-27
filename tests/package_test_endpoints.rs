@@ -331,11 +331,12 @@ mod redirected {
             .await;
         let approval = json!({"enabled": true, "revision": saved["connection"]["revision"],
             "package_revision": saved["adapters"][0]["package_revision"]});
-        session
+        let enabled = session
             .call("PUT", &format!("{PATH}/enabled"), approval)
             .await;
+        let revision = json!({"revision": enabled["connection"]["revision"]});
         let tested = session
-            .call("POST", &format!("{PATH}/test"), Value::Null)
+            .call("POST", &format!("{PATH}/test"), revision)
             .await;
         tested["connection"]["last_test"]["outcome"].clone()
     }

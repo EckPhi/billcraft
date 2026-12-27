@@ -1,6 +1,6 @@
 use super::*;
 use crate::financial::service::{
-    self, CredentialInput, EnabledInput, Error, Overview, SettingsInput,
+    self, CredentialInput, EnabledInput, Error, Overview, RevisionInput, SettingsInput,
 };
 
 fn reply(result: Result<Overview, Error>) -> ApiResult {
@@ -52,14 +52,22 @@ pub(super) async fn set_enabled(
     reply(service::set_enabled(&web.app.store, &org.id, input))
 }
 
-pub(super) async fn test(State(web): S, headers: HeaderMap) -> ApiResult {
+pub(super) async fn test(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<RevisionInput>,
+) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(service::test(&web.app.store, &org.id).await)
+    reply(service::test(&web.app.store, &org.id, input).await)
 }
 
-pub(super) async fn remove(State(web): S, headers: HeaderMap) -> ApiResult {
+pub(super) async fn remove(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<RevisionInput>,
+) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(service::remove(&web.app.store, &org.id))
+    reply(service::remove(&web.app.store, &org.id, input))
 }
 
 #[cfg(test)]

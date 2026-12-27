@@ -101,7 +101,7 @@ pub type Authorize = Box<dyn Fn() -> Option<header::HeaderValue> + Send + Sync>;
 pub enum Failure {
     /// The connection was disabled or changed, so nothing was sent.
     Revoked,
-    /// No connection, including a failed TLS handshake.
+    /// No connection, including a failed TLS handshake, or one that broke.
     Unreachable,
     TimedOut,
     Status(u16),
@@ -112,6 +112,7 @@ pub enum Failure {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Observed {
     pub succeeded: bool,
+    /// The latest failure, unless a request succeeded after it.
     pub last_failure: Option<Failure>,
 }
 
@@ -327,21 +328,28 @@ impl Https {
                 .timeout(time.min(attempt_timeout));
             let (error, delay) = match request.send().await {
                 Ok(response) if response.status().is_success() => {
-                    let result = read_body(response).await;
-                    return match result {
+                    match read_body(response).await {
                         Ok(body) => {
-                            self.observe(|seen| seen.succeeded = true);
-                            CallResult::Ok(body)
+                            self.observe(|seen| {
+                                *seen = Observed {
+                                    succeeded: true,
+                                    last_failure: None,
+                                }
+                            });
+                            return CallResult::Ok(body);
                         }
-                        Err(()) => {
-                            self.failed(Failure::UnreadableBody);
-                            CallResult::Error(if write {
-                                ProviderError::UncertainWrite
-                            } else {
-                                ProviderError::Unavailable
-                            })
+                        Err(failure) => {
+                            self.failed(failure);
+                            if write {
+                                return CallResult::Error(ProviderError::UncertainWrite);
+                            }
+                            // Asking again would return the same content.
+                            if failure == Failure::UnreadableBody {
+                                return CallResult::Error(ProviderError::Unavailable);
+                            }
+                            (ProviderError::Unavailable, backoff(attempt))
                         }
-                    };
+                    }
                 }
                 Ok(response) => {
                     self.failed(Failure::Status(response.status().as_u16()));
@@ -349,11 +357,7 @@ impl Https {
                     (error, retry_after(response.headers(), attempt))
                 }
                 Err(error) => {
-                    self.failed(if error.is_timeout() && !error.is_connect() {
-                        Failure::TimedOut
-                    } else {
-                        Failure::Unreachable
-                    });
+                    self.failed(transfer_failure(&error));
                     if write && !error.is_connect() {
                         return CallResult::Error(ProviderError::UncertainWrite);
                     }
@@ -512,15 +516,27 @@ fn retry_after(headers: &header::HeaderMap, attempt: u32) -> Duration {
         .unwrap_or_else(|| backoff(attempt))
 }
 
-async fn read_body(mut response: reqwest::Response) -> Result<String, ()> {
+fn transfer_failure(error: &reqwest::Error) -> Failure {
+    if error.is_timeout() && !error.is_connect() {
+        Failure::TimedOut
+    } else {
+        Failure::Unreachable
+    }
+}
+
+async fn read_body(mut response: reqwest::Response) -> Result<String, Failure> {
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| transfer_failure(&error))?
+    {
         if chunk.len() > MAX_BODY - body.len() {
-            return Err(());
+            return Err(Failure::UnreadableBody);
         }
         body.extend_from_slice(&chunk);
     }
-    String::from_utf8(body).map_err(|_| ())
+    String::from_utf8(body).map_err(|_| Failure::UnreadableBody)
 }
 
 #[cfg(test)]

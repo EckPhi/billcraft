@@ -3,6 +3,7 @@ use crate::financial::transport::test_service;
 use crate::plugin_store::wasm_archive::{test_archive, test_digest};
 use crate::store::Store;
 use axum::http::Request;
+use futures_util::StreamExt;
 use std::time::Duration;
 use tower::ServiceExt;
 
@@ -204,8 +205,18 @@ impl Fixture {
     }
 
     async fn test(&self) -> (StatusCode, Value) {
-        self.call("POST", &format!("{PATH}/test"), Value::Null)
-            .await
+        let body = self.revision().await;
+        self.call("POST", &format!("{PATH}/test"), body).await
+    }
+
+    async fn disable(&self) -> (StatusCode, Value) {
+        let mut body = self.revision().await;
+        body["enabled"] = json!(false);
+        self.call("PUT", &format!("{PATH}/enabled"), body).await
+    }
+
+    async fn revision(&self) -> Value {
+        json!({"revision": self.overview().await["connection"]["revision"]})
     }
 
     async fn connect(&self, origin: &str) -> Value {
@@ -262,7 +273,7 @@ async fn a_connection_is_set_up_approved_and_tested() {
     );
     assert_eq!(fixture.overview().await, tested);
 
-    let (status, removed) = fixture.call("DELETE", PATH, Value::Null).await;
+    let (status, removed) = fixture.call("DELETE", PATH, fixture.revision().await).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(removed["connection"], Value::Null);
     assert_eq!(fixture.credentials(), 0);
@@ -349,16 +360,103 @@ async fn a_test_without_a_successful_request_proves_nothing() {
 
 #[tokio::test]
 async fn an_adapter_cannot_reveal_the_credential() {
-    let erp = Erp::answering(200).await;
+    for revealed in [SECRET, "marker-secret", "v1 marker-key"] {
+        let erp = Erp::answering(200).await;
+        let fixture = Fixture::without_adapter().await;
+        let health = HEALTH.replace("Mock ERP 15", revealed);
+        fixture.publish(&adapter("1.0.0", &health, false));
+        fixture.install().await;
+        fixture.connect(&erp.origin).await;
+        let (_, tested) = fixture.test().await;
+        let result = &tested["connection"]["last_test"];
+        assert_eq!(result["outcome"], "adapter_error");
+        assert_eq!(result["health"], Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn a_failure_before_a_successful_retry_is_not_the_cause() {
+    let failed = Mutex::new(false);
+    let answer = move || {
+        let first = !std::mem::replace(&mut *failed.lock().unwrap(), true);
+        let status = if first { 503 } else { 200 };
+        StatusCode::from_u16(status).unwrap().into_response()
+    };
+    let erp = Erp::start(Arc::new(answer), Duration::ZERO).await;
     let fixture = Fixture::without_adapter().await;
-    let health = HEALTH.replace("Mock ERP 15", SECRET);
-    fixture.publish(&adapter("1.0.0", &health, false));
+    let rejected = r#"{"status":"error","data":"unauthorized"}"#;
+    fixture.publish(&adapter("1.0.0", rejected, false));
     fixture.install().await;
     fixture.connect(&erp.origin).await;
     let (_, tested) = fixture.test().await;
+    assert_eq!(erp.requests(), 2);
     let result = &tested["connection"]["last_test"];
-    assert_eq!(result["outcome"], "adapter_error");
-    assert_eq!(result["health"], Value::Null);
+    assert_eq!(result["outcome"], "credential_rejected");
+}
+
+#[tokio::test]
+async fn a_response_that_stalls_or_is_unreadable_names_its_cause() {
+    let stalled = || {
+        let start = futures_util::stream::iter([Ok::<_, std::io::Error>("{")]);
+        Response::new(Body::from_stream(
+            start.chain(futures_util::stream::pending()),
+        ))
+    };
+    let unreadable = || Response::new(Body::from(vec![0xff]));
+    let answers: [(Answer, &str); 2] = [
+        (Arc::new(stalled), "timed_out"),
+        (Arc::new(unreadable), "unexpected_response"),
+    ];
+    for (answer, outcome) in answers {
+        let erp = Erp::start(answer, Duration::ZERO).await;
+        let fixture = Fixture::new().await;
+        fixture.connect(&erp.origin).await;
+        let (_, tested) = fixture.test().await;
+        assert_eq!(tested["connection"]["last_test"]["outcome"], outcome);
+        // Only a transfer that broke is worth another attempt.
+        assert_eq!(erp.requests(), if outcome == "timed_out" { 3 } else { 1 });
+    }
+}
+
+#[tokio::test]
+async fn an_outdated_page_cannot_act_on_another_connection() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::new().await;
+    let first = fixture.connect("https://erp.example.test").await;
+    let current = fixture.connect(&erp.origin).await;
+    let revision = &first["connection"]["revision"];
+    let (test, enabled) = (format!("{PATH}/test"), format!("{PATH}/enabled"));
+    for (method, path, body) in [
+        ("DELETE", PATH, json!({"revision": revision})),
+        ("POST", &test, json!({"revision": revision})),
+        (
+            "PUT",
+            &enabled,
+            json!({"enabled": false, "revision": revision}),
+        ),
+    ] {
+        let (status, _) = fixture.call(method, path, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {path}");
+    }
+    assert_eq!(fixture.overview().await, current);
+    assert_eq!(erp.requests(), 0);
+}
+
+#[tokio::test]
+async fn an_approval_survives_a_restart() {
+    let fixture = Fixture::new().await;
+    fixture.connect("https://erp.example.test").await;
+    let Fixture {
+        directory,
+        store,
+        router,
+        org,
+        ..
+    } = fixture;
+    drop((store, router));
+    let store = Store::open(&directory.path().join("data")).unwrap();
+    let overview = service::overview(&store, &org).ok().unwrap();
+    assert_eq!(json!(overview)["connection"]["status"], "enabled");
 }
 
 #[tokio::test]
@@ -366,8 +464,7 @@ async fn a_disabled_connection_never_reads_its_credential_or_calls_the_erp() {
     let erp = Erp::answering(200).await;
     let fixture = Fixture::new().await;
     fixture.connect(&erp.origin).await;
-    let path = format!("{PATH}/enabled");
-    let (_, disabled) = fixture.call("PUT", &path, json!({"enabled": false})).await;
+    let (_, disabled) = fixture.disable().await;
     assert_eq!(disabled["connection"]["status"], "disabled");
     assert_eq!(disabled["connection"]["credential_saved"], true);
     // Reading the credential would now fail with a storage error.
@@ -379,7 +476,9 @@ async fn a_disabled_connection_never_reads_its_credential_or_calls_the_erp() {
         .unwrap()
         .execute_batch(drop_table)
         .unwrap();
-    assert_eq!(fixture.test().await.0, StatusCode::BAD_REQUEST);
+    let seen = json!({"revision": disabled["connection"]["revision"]});
+    let (status, _) = fixture.call("POST", &format!("{PATH}/test"), seen).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(erp.requests(), 0);
 }
 
@@ -388,7 +487,10 @@ async fn disabling_stops_the_retries_of_a_running_test() {
     let fixture = Fixture::new().await;
     let (store, org) = (fixture.store.clone(), fixture.org.clone());
     let answer = move || {
-        let input = serde_json::from_value(json!({"enabled": false})).unwrap();
+        let overview = json!(service::overview(&store, &org).ok().unwrap());
+        let revision = &overview["connection"]["revision"];
+        let input = json!({"enabled": false, "revision": revision});
+        let input = serde_json::from_value(input).unwrap();
         assert!(service::set_enabled(&store, &org, input).is_ok());
         StatusCode::SERVICE_UNAVAILABLE.into_response()
     };
@@ -537,12 +639,14 @@ async fn connections_belong_to_one_organization() {
     let revision = &own["connection"]["revision"];
     let test = format!("{PATH}/test");
     let credential = format!("{PATH}/credential");
-    let (status, _) = fixture.call_as(other, "POST", &test, Value::Null).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let seen = json!({"revision": revision});
+    let (status, _) = fixture.call_as(other, "POST", &test, seen.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
     let body = json!({"revision": revision, "credential": null});
     let (status, _) = fixture.call_as(other, "PUT", &credential, body).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    fixture.call_as(other, "DELETE", PATH, Value::Null).await;
+    let (status, _) = fixture.call_as(other, "DELETE", PATH, seen).await;
+    assert_eq!(status, StatusCode::CONFLICT);
     let (status, _) = fixture.call_as("unknown", "GET", PATH, Value::Null).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(fixture.overview().await, own);
