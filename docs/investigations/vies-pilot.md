@@ -58,9 +58,12 @@ Suggested notice for the terms field in #77, with a link to the
 [disclaimer](https://ec.europa.eu/taxation_customs/vies/#/disclaimer):
 
 > VIES is run by the European Commission. Each lookup sends the supplier's VAT number from your
-> server to the Commission. Its terms limit what the service may be used for and forbid copying or
-> passing on its data. Excessive use can get your IP address blocked. Check that your setup and use
-> comply before you activate this provider.
+> server to the Commission. Its terms describe checking the VAT numbers of customers in trade
+> between EU countries, and do not mention checking suppliers. They forbid other uses, and copying
+> or passing on its data, except as needed for legitimate use. Excessive use can get your IP address
+> blocked. Check that your setup and use comply before you activate this provider.
+
+Update the second sentence if #78 lets the provider send more than the supplier's VAT number.
 
 ## Coverage and observed behavior
 
