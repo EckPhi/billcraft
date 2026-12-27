@@ -86,6 +86,20 @@ class ViesProbeTests(unittest.TestCase):
         self.assertEqual(report["by_country"]["AT"]["name_differs"], 1)
         self.assertNotIn("Registered", json.dumps(report))
 
+    def test_second_run_with_the_same_ledger_is_refused(self):
+        queries = self.approved([{"vat_id": "DE000000001"}])
+        sent = []
+
+        def transport(operation, query):
+            sent.append(query)
+            with self.assertRaisesRegex(RuntimeError, "already using"):
+                self.live(queries, lambda *args: sent.append(args))
+            return error("TIMEOUT")
+
+        self.assertEqual(self.live(queries, transport)["attempted"], 1)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(self.live(queries, transport)["suppressed"], 1)
+
     def test_uncertain_attempt_still_counts_and_timeout_is_unavailable(self):
         queries = self.approved([{"vat_id": "DE000000001"}])
 

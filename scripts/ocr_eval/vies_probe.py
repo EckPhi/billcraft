@@ -6,9 +6,11 @@ explicit list of approved suppliers and a ledger that limits repeated attempts.
 """
 
 import argparse
+import fcntl
 import json
 import os
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
@@ -116,8 +118,24 @@ def record_attempt(path, attempts):
     temporary.replace(path)
 
 
+@contextmanager
+def exclusive(ledger):
+    """Hold a sibling lock file, because the ledger itself is replaced on every attempt."""
+    with open(ledger.with_name(ledger.name + ".lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another live run is already using this ledger") from None
+        yield
+
+
 def probe_live(queries, ledger, transport, clock=lambda: datetime.now(UTC)):
     ledger = Path(ledger)
+    with exclusive(ledger):
+        return run_live(queries, ledger, transport, clock)
+
+
+def run_live(queries, ledger, transport, clock):
     attempts = json.loads(ledger.read_text()) if ledger.exists() else {}
     counts, samples, paused = defaultdict(Counter), defaultdict(list), set()
     report = {"mode": "live", "attempted": 0, "suppressed": 0, "skipped_paused": 0, "stopped": False}
