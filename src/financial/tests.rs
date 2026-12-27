@@ -106,6 +106,17 @@ fn mock_checking_request(
     trap: bool,
     request: Option<Request>,
 ) -> (tempfile::TempDir, Store) {
+    let call = exchange.then_some(r#"{"endpoint":"test"}"#);
+    mock_calling(reply, call, trap, request)
+}
+
+/// A guest that sends `call`, if any, and then returns `reply`.
+fn mock_calling(
+    reply: &Reply,
+    call: Option<&str>,
+    trap: bool,
+    request: Option<Request>,
+) -> (tempfile::TempDir, Store) {
     let response = serde_json::to_string(reply).unwrap();
     let encode = |text: &str| {
         text.as_bytes()
@@ -113,8 +124,7 @@ fn mock_checking_request(
             .map(|byte| format!("\\{byte:02x}"))
             .collect::<String>()
     };
-    let call = r#"{"endpoint":"test"}"#;
-    let exchange = if exchange {
+    let exchange = if let Some(call) = call {
         format!(
             "i32.const 16000 i32.const {} i32.const 20000 i32.const 4096 call $call drop",
             call.len()
@@ -161,7 +171,7 @@ fn mock_checking_request(
             {request_data}
             (func (export "alloc") (param i32) (result i32) i32.const 0)
             (func (export "invoke") (param i32 i32) (result i64) (local i32) {check_request} {} {}))"#,
-        encode(&response), encode(call), exchange, finish
+        encode(&response), encode(call.unwrap_or_default()), exchange, finish
     )).unwrap();
     setup(
         json!({
@@ -174,7 +184,11 @@ fn mock_checking_request(
 }
 
 #[derive(Default)]
-struct Script(Mutex<ScriptState>);
+struct Script(
+    Mutex<ScriptState>,
+    /// Checks each call like the HTTPS connection does. The synthetic guests skip this.
+    Option<Vec<transport::Endpoint>>,
+);
 
 #[derive(Default)]
 struct ScriptState {
@@ -185,10 +199,13 @@ struct ScriptState {
 
 impl Script {
     fn new(steps: VecDeque<Step>) -> Self {
-        Self(Mutex::new(ScriptState {
-            steps,
-            ..Default::default()
-        }))
+        Self(
+            Mutex::new(ScriptState {
+                steps,
+                ..Default::default()
+            }),
+            None,
+        )
     }
 
     fn verify(&self) -> anyhow::Result<()> {
@@ -230,6 +247,11 @@ impl Exchange for Script {
             return CallResult::Error(ProviderError::Unavailable);
         };
         let count = state.mismatches.len();
+        if let Some(endpoints) = &self.1 {
+            if transport::permitted(endpoints, operation, original, &call).is_err() {
+                state.mismatches.push("call that the connection rejects");
+            }
+        }
         for (different, field) in [
             (operation != step.operation, "operation"),
             (call.endpoint != step.endpoint, "endpoint"),
@@ -1188,7 +1210,8 @@ async fn waiting_uploads_hold_no_file() {
 
 #[tokio::test]
 async fn waiting_uploads_recheck_the_invoice_and_package() {
-    let changes: [(fn(&Store), HostError); 3] = [
+    type Change = fn(&Store);
+    let changes: [(Change, HostError); 3] = [
         (
             |store| store.update(|state| state.documents[0].status = DocStatus::Ignored),
             HostError::InvalidRequest,
@@ -1464,6 +1487,59 @@ async fn synthetic_adapter_transcript_conformance() {
     .await;
 }
 
+#[tokio::test]
+async fn conformance_rejects_calls_that_the_connection_would_not_send() {
+    let attached = Reply::Ok(Data::AttachOriginal(attachment(pdf_digest())));
+    let lookup = Request::LookupInvoiceWrite {
+        document: "billcraft-doc".into(),
+        idempotency_key: "draft:key-001".into(),
+    };
+    let nothing = Reply::Ok(Data::LookupInvoiceWrite(None));
+    let json = r#"{"endpoint":"test","body":"{}"}"#;
+    let plain = r#"{"endpoint":"test"}"#;
+    let undeclared = r#"{"endpoint":"test","query":{"other":"1"}}"#;
+    let health = Reply::Unsupported;
+    for (request, reply, method, call, valid) in [
+        (attach_request(), &attached, "POST", plain, true),
+        (attach_request(), &attached, "POST", json, false),
+        (lookup.clone(), &nothing, "GET", plain, true),
+        (lookup.clone(), &nothing, "GET", json, false),
+        (lookup, &nothing, "GET", undeclared, false),
+        (Request::Health, &health, "POST", json, true),
+        (Request::Health, &health, "POST", plain, false),
+    ] {
+        let operation = request.operation();
+        let (_dir, store) = mock_calling(reply, Some(call), false, None);
+        let sent: Call = serde_json::from_str(call).unwrap();
+        let definition = json!({"endpoints": [{
+            "name": "test", "operation": operation, "method": method, "path": "/test"
+        }]});
+        let endpoints = transport::granted(
+            &definition,
+            &reqwest::Url::parse(ORIGIN).unwrap(),
+            &reqwest::header::HeaderValue::from_static("Bearer synthetic"),
+        )
+        .unwrap();
+        // The transcript scripts exactly what the guest sends, so only the call rules decide.
+        let scenario = Scenario {
+            request,
+            exchange: [Step {
+                query: sent.query,
+                body: sent.body,
+                ..step(operation, Ok("{}".into()))
+            }]
+            .into(),
+            expected: reply.clone(),
+        };
+        let script = run_scenario(&store, scenario, Some(endpoints)).await;
+        assert_eq!(
+            script.verify().is_ok(),
+            valid,
+            "{operation:?} {method} {call}"
+        );
+    }
+}
+
 /// Adapter repos can run their synthetic transcripts through the same BillCraft host.
 #[tokio::test]
 #[ignore = "requires an external adapter package and transcript"]
@@ -1478,31 +1554,28 @@ async fn external_adapter_conformance() -> anyhow::Result<()> {
     anyhow::ensure!(!scenarios.is_empty(), "Expected at least one scenario");
     let origin = reqwest::Url::parse(ORIGIN)?;
     let authorization = reqwest::header::HeaderValue::from_static("Bearer synthetic");
-    let granted = transport::granted(&package.definition, &origin, &authorization)?;
     for scenario in scenarios {
-        for step in &scenario.exchange {
-            anyhow::ensure!(
-                granted.iter().any(|endpoint| {
-                    endpoint.name == step.endpoint
-                        && endpoint.operation == step.operation
-                        && step
-                            .query
-                            .keys()
-                            .all(|key| endpoint.query_fields.contains(key))
-                }),
-                "The manifest does not grant endpoint {} for {:?}",
-                step.endpoint,
-                step.operation
-            );
-        }
         let (_dir, store) = setup(package.definition.clone(), package.module.clone());
-        assert_scenario(&store, scenario).await;
+        let endpoints = transport::granted(&package.definition, &origin, &authorization)?;
+        run_scenario(&store, scenario, Some(endpoints))
+            .await
+            .verify()?;
     }
     Ok(())
 }
 
 async fn assert_scenario(store: &Store, scenario: Scenario) {
-    let script = Arc::new(Script::new(scenario.exchange));
+    run_scenario(store, scenario, None).await.verify().unwrap();
+}
+
+async fn run_scenario(
+    store: &Store,
+    scenario: Scenario,
+    endpoints: Option<Vec<transport::Endpoint>>,
+) -> Arc<Script> {
+    let mut script = Script::new(scenario.exchange);
+    script.1 = endpoints;
+    let script = Arc::new(script);
     let host = open(store, script.clone());
     match &scenario.request {
         Request::UpsertInvoice(draft) => seed_document(store, draft),
@@ -1518,6 +1591,9 @@ async fn assert_scenario(store: &Store, scenario: Scenario) {
         .invoke(store, scenario.request, None)
         .await
         .expect("host rejected fixture response");
-    script.verify().unwrap();
-    assert_eq!(reply, scenario.expected);
+    // A rejected call explains a different reply, so report it first.
+    if script.verify().is_ok() {
+        assert_eq!(reply, scenario.expected);
+    }
+    script
 }

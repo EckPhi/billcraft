@@ -289,31 +289,10 @@ impl Exchange for Https {
         call: Call,
         deadline: Instant,
     ) -> CallResult {
-        let Some(endpoint) = self
-            .endpoints
-            .iter()
-            .find(|endpoint| endpoint.name == call.endpoint && endpoint.operation == operation)
-        else {
-            return CallResult::Error(ProviderError::Unauthorized);
+        let endpoint = match permitted(&self.endpoints, operation, original, &call) {
+            Ok(endpoint) => endpoint,
+            Err(error) => return CallResult::Error(error),
         };
-        if !matches!(
-            (&endpoint.method, &call.body, original),
-            (&Method::GET, None, None)
-                | (&Method::POST, Some(_), None)
-                | (&Method::POST, None, Some(_))
-        ) || (operation == Operation::AttachOriginal) != original.is_some()
-            || call.body.as_ref().is_some_and(|body| {
-                body.len() > MAX_BODY
-                    || serde_json::from_str::<serde::de::IgnoredAny>(body).is_err()
-            })
-            || call.query.len() > 16
-            || !call
-                .query
-                .iter()
-                .all(|(key, value)| endpoint.query_fields.contains(key) && value.len() <= 4096)
-        {
-            return CallResult::Error(ProviderError::InvalidRequest);
-        }
         tokio::runtime::Handle::current().block_on(self.request(
             endpoint,
             idempotency_key,
@@ -322,6 +301,39 @@ impl Exchange for Https {
             deadline,
         ))
     }
+}
+
+/// The endpoint for a guest's call, if the connection may send it.
+pub(super) fn permitted<'a>(
+    endpoints: &'a [Endpoint],
+    operation: Operation,
+    original: Option<&Original>,
+    call: &Call,
+) -> Result<&'a Endpoint, ProviderError> {
+    let endpoint = endpoints
+        .iter()
+        .find(|endpoint| endpoint.name == call.endpoint && endpoint.operation == operation)
+        .ok_or(ProviderError::Unauthorized)?;
+    let shape = match (&call.body, original) {
+        (None, None) => endpoint.method == Method::GET,
+        (Some(body), None) => {
+            endpoint.method == Method::POST
+                && body.len() <= MAX_BODY
+                && serde_json::from_str::<serde::de::IgnoredAny>(body).is_ok()
+        }
+        (None, Some(_)) => endpoint.method == Method::POST,
+        (Some(_), Some(_)) => false,
+    };
+    let valid = shape
+        && (operation == Operation::AttachOriginal) == original.is_some()
+        && call.query.len() <= 16
+        && call
+            .query
+            .iter()
+            .all(|(key, value)| endpoint.query_fields.contains(key) && value.len() <= 4096);
+    valid
+        .then_some(endpoint)
+        .ok_or(ProviderError::InvalidRequest)
 }
 
 fn clean_https(url: &Url) -> bool {
