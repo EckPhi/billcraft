@@ -99,15 +99,16 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false } = {
   };
   // An action with a `confirm` checkbox stays disabled until it is ticked.
   const footer = h("footer", {}, (actions || []).map((a) => {
+    let pending = false;
+    const update = () => { button.disabled = pending || (!!a.confirm && !a.confirm.checked); };
     const button = h("button", { class: "btn " + (a.class || ""), onclick: async () => {
-      button.disabled = true;
+      pending = true;
+      update();
       problem.remove();
-      try { await a.onclick(close); close(); } catch (e) { showError(e); } finally { button.disabled = !!a.confirm && !a.confirm.checked; }
+      try { await a.onclick(close); close(); } catch (e) { showError(e); } finally { pending = false; update(); }
     } }, a.label);
-    if (a.confirm) {
-      button.disabled = !a.confirm.checked;
-      a.confirm.addEventListener("change", () => { button.disabled = !a.confirm.checked; });
-    }
+    a.confirm?.addEventListener("change", update);
+    update();
     return button;
   }));
   footer.prepend(h("button", { class: "btn ghost", onclick: close }, dismiss || (actions && actions.length ? "Cancel" : "Close")));

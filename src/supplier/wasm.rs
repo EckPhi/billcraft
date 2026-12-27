@@ -89,16 +89,26 @@ pub struct Terms {
 
 impl Terms {
     fn validate(&self) -> Result<()> {
-        // Browsers and Url::parse repair malformed links, so require the exact form.
+        // Browsers and Url::parse repair malformed links. Require the written host to be the one
+        // that opens, so the link people review and accept is exact.
+        let authority = self
+            .url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split(['/', '?', '#']).next());
+        let exact = reqwest::Url::parse(&self.url).is_ok_and(|url| {
+            url.domain().is_some_and(|host| {
+                let opened = match url.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_owned(),
+                };
+                host.contains('.')
+                    && authority.is_some_and(|written| written.eq_ignore_ascii_case(&opened))
+            })
+        });
         ensure!(
-            self.url.len() <= 2048
-                && self.url.starts_with("https://")
-                && self.url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
-                && reqwest::Url::parse(&self.url).is_ok_and(|url| {
-                    url.domain().is_some_and(|host| host.contains('.'))
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                }),
+            exact
+                && self.url.len() <= 2048
+                && self.url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\'),
             "The terms url must be an HTTPS link with a DNS name and no credentials"
         );
         ensure!(
@@ -112,9 +122,17 @@ impl Terms {
             "The terms notice must be plain text with 1 to 1000 characters"
         );
         ensure!(
-            // Comparing the text rejects forms such as 2026-1-5 that chrono also reads.
-            chrono::NaiveDate::parse_from_str(&self.checked_on, "%Y-%m-%d")
-                .is_ok_and(|date| date.to_string() == self.checked_on),
+            // Chrono also reads forms such as 2026-1-5 and +10000-12-20.
+            self.checked_on.len() == 10
+                && self
+                    .checked_on
+                    .bytes()
+                    .enumerate()
+                    .all(|(index, b)| match index {
+                        4 | 7 => b == b'-',
+                        _ => b.is_ascii_digit(),
+                    })
+                && chrono::NaiveDate::parse_from_str(&self.checked_on, "%Y-%m-%d").is_ok(),
             "The terms checkedOn date must look like 2026-12-20"
         );
         Ok(())
@@ -233,6 +251,8 @@ impl Package {
         let terms = def
             .get("terms")
             .map(|value| {
+                // Serde also reads a struct from an array of its values.
+                ensure!(value.is_object(), "Supplier terms must be a JSON object");
                 let terms: Terms =
                     serde_json::from_value(value.clone()).context("Invalid supplier terms")?;
                 terms.validate()?;

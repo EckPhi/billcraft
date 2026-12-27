@@ -284,6 +284,10 @@ fn supplier_terms_are_strict_and_need_a_supporting_release() -> Result<()> {
                 json!("javascript:alert(1)"),
                 json!("https://user:password@registry.example/terms"),
                 json!("https://user@registry.example/terms"),
+                json!("https://@registry.example/terms"),
+                json!("https:///registry.example/terms"),
+                json!("https://registry%2eexample/terms"),
+                json!("https://registry.example:/terms"),
                 json!("https://127.0.0.1/terms"),
                 json!("https://[::1]/terms"),
                 json!("https://localhost/terms"),
@@ -315,20 +319,22 @@ fn supplier_terms_are_strict_and_need_a_supporting_release() -> Result<()> {
                 json!("2026-02-30"),
                 json!("2026-1-5"),
                 json!("20.12.2026"),
+                json!("-0001-12-20"),
+                json!("+10000-12-20"),
                 json!("2026-12-20T00:00:00Z"),
                 json!(""),
                 Value::Null,
             ],
         ),
     ];
+    let mut accepted = Vec::new();
     for (field, values) in invalid {
         for value in values {
             let mut definition = valid.clone();
             definition["terms"][field] = value.clone();
-            assert!(
-                read(&definition, &module).is_err(),
-                "accepted {field} {value}"
-            );
+            if read(&definition, &module).is_ok() {
+                accepted.push(format!("{field} {value}"));
+            }
         }
         let mut missing = valid.clone();
         missing["terms"].as_object_mut().unwrap().remove(field);
@@ -337,11 +343,18 @@ fn supplier_terms_are_strict_and_need_a_supporting_release() -> Result<()> {
     let mut accented = valid.clone();
     accented["terms"]["notice"] = json!("ü".repeat(1000));
     read(&accented, &module)?;
-    for value in [Value::Null, json!("text"), json!([])] {
+    let positional = json!(["https://registry.example/terms", "Notice", "2026-12-20"]);
+    for value in [Value::Null, json!("text"), json!([]), positional] {
         let mut definition = valid.clone();
-        definition["terms"] = value;
-        assert!(read(&definition, &module).is_err());
+        definition["terms"] = value.clone();
+        if read(&definition, &module).is_ok() {
+            accepted.push(format!("terms {value}"));
+        }
     }
+    assert!(accepted.is_empty(), "accepted {accepted:#?}");
+    let mut port = valid.clone();
+    port["terms"]["url"] = json!("https://Registry.example:8443/terms");
+    read(&port, &module)?;
 
     for minimum in [None, Some("2.8.0")] {
         let mut definition = valid.clone();

@@ -1478,11 +1478,22 @@ async fn supplier_terms_dialog_works_with_the_keyboard() -> anyhow::Result<()> {
     browser.press_key("Tab").await?;
     assert_eq!(focused(&browser).await?, "Accept and activate");
 
-    // A failure is shown in the dialog, which stays open.
+    // Ticking the box again cannot submit twice while the first request is pending.
     browser
-        .eval("window.fetchOriginal = fetch; window.fetch = async () => { throw new Error('Connection lost'); }; true")
+        .eval("window.fetchOriginal = fetch; window.requests = 0; window.fetch = () => { requests++; return new Promise((_, reject) => { window.dropRequest = () => reject(new Error('Connection lost')); }); }; true")
         .await?;
     browser.press_key("Enter").await?;
+    wait_for(&browser, "requests === 1").await?;
+    let pending = browser
+        .eval("(() => { const box = document.querySelector('dialog input'), button = document.querySelector('dialog .primary'); box.click(); box.click(); button.click(); return { ticked: box.checked, disabled: button.disabled, requests }; })()")
+        .await?;
+    assert_eq!(
+        pending,
+        json!({"ticked":true, "disabled":true, "requests":1})
+    );
+
+    // A failure is shown in the dialog, which stays open.
+    browser.eval("dropRequest(); true").await?;
     wait_for(
         &browser,
         "document.querySelector('dialog[open] [role=alert]')?.textContent === 'Connection lost'",
