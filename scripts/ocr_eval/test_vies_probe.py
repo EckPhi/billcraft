@@ -47,9 +47,19 @@ class ViesProbeTests(unittest.TestCase):
                                     "requesterMemberStateCode": "AT", "requesterNumber": "U00000001"}])
         for suppliers in ([], [{"vat_id": "DE00000000O"}], [{"vat_id": "DE000000001", "iban": "x"}],
                           [{"vat_id": "DE000000001"}, {"vat_id": "DE 000000001"}],
+                          [{"vat_id": "DE000000001", "legal_name": {"iban": "x"}}],
+                          [{"vat_id": "DE000000001", "city": ["x"]}], [{"vat_id": 1}], ["vat_id"], "vat_id",
                           [{"vat_id": f"DE0000000{n:02}"} for n in range(MAX_LIVE + 1)]):
             with self.subTest(suppliers=suppliers), self.assertRaises(ValueError):
                 self.approved(suppliers)
+
+    def test_approved_document_and_requester_types_are_checked(self):
+        with self.assertRaises(ValueError):
+            self.approved([{"vat_id": "DE000000001"}], requester={"vat_id": "ATU00000001"})
+        path = self.directory / "approved.json"
+        path.write_text("[]")
+        with self.assertRaises(ValueError):
+            load_approved(path)
 
     def test_live_report_is_aggregate_and_attempts_once_per_window(self):
         queries = self.approved([{"vat_id": "ATU00000001", "legal_name": "Secret GmbH"}, {"vat_id": "DE000000002"}],

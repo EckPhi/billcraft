@@ -88,17 +88,21 @@ def probe_test_service(transport, countries):
 
 def load_approved(path):
     approved = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(approved, dict):
+        raise ValueError("The approved list must be a JSON object")
     suppliers = approved.get("suppliers")
     if set(approved) - {"suppliers", "requester"} or not isinstance(suppliers, list) or not 1 <= len(suppliers) <= MAX_LIVE:
         raise ValueError(f"Approve between 1 and {MAX_LIVE} suppliers")
     requester = {}
     if "requester" in approved:
-        parts = vat_parts(approved["requester"])
+        parts = vat_parts(approved["requester"]) if isinstance(approved["requester"], str) else None
         if not parts:
             raise ValueError("The requester needs a supported prefixed VAT number")
         requester = dict(zip(("requesterMemberStateCode", "requesterNumber"), parts, strict=True))
     queries, seen = [], set()
     for position, supplier in enumerate(suppliers, 1):
+        if not isinstance(supplier, dict) or not all(isinstance(value, str) for value in supplier.values()):
+            raise ValueError(f"Supplier {position} must be an object with text values")
         if set(supplier) - {"vat_id", *MATCH_KEYS}:
             raise ValueError(f"Supplier {position} has a field that VIES does not need")
         parts = vat_parts(supplier.get("vat_id", ""))
