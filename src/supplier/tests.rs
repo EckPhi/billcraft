@@ -537,3 +537,29 @@ fn supplier_results_keep_the_newest_lookup() {
     assert!(results.keep(scope, &query, &result(third), 60, finished));
     assert_eq!(checked_at(), third);
 }
+
+#[test]
+fn supplier_returned_name_differences_stay_visible_after_submitting_a_name() {
+    let approval = query::Approval {
+        match_fields: vec![contract_v2::MatchField::LegalName],
+        requester_vat: false,
+    };
+    let query = vat_query("ES", "ESB00000000", &approval, "").unwrap();
+    let assess = |name, origin| {
+        let mut result = vat_result(name, origin, [None, None], chrono::Utc::now());
+        result.vat.as_mut().unwrap().matches = vec![contract_v2::FieldMatch {
+            field: contract_v2::MatchField::LegalName,
+            result: contract_v2::MatchResult::NotProcessed,
+        }];
+        let vat = review::assess(&comercio(), None, &query, true, result)
+            .vat
+            .unwrap();
+        assert_eq!(vat.matches[0].assessment, review::Assessment::Inconclusive);
+        vat.respondent_observations[0].assessment
+    };
+    use review::Assessment::*;
+    assert_eq!(assess("Registered Comercio S.A.", "returned"), Review);
+    assert_eq!(assess("Registered Comercio S.A.", "echoed"), Inconclusive);
+    // The same name could be an echo that the package did not mark.
+    assert_eq!(assess("Example Comercio S.L.", "returned"), Inconclusive);
+}

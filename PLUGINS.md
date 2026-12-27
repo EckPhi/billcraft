@@ -600,7 +600,8 @@ Version 2 results add:
 - **`retry_scope`:** `jurisdiction` (the default) or `service`. With `retry_after_seconds`, it pauses that
   part of the service for every organization. An HTTP 429 reply to a named endpoint pauses the service.
 
-Mark submitted values that the source repeats as `echoed`. `vat.registration.id` must be the submitted number.
+Mark submitted values that the source repeats as `echoed`. If a returned value equals a submitted one,
+BillCraft relies on the match result. A returned name that differs is still marked for review. `vat.registration.id` must be the submitted number.
 
 The design follows a sample of VIES, the EU service for VAT numbers:
 

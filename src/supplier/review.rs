@@ -117,8 +117,11 @@ pub fn assess(
                         invoice_date
                     };
                     let mut reviewed = reviewed(observation, date);
-                    // The source may repeat submitted details, so only its match result counts.
-                    if was_submitted(reviewed.observation.field, query) {
+                    // An equal value may just repeat the submitted one, so only the match result
+                    // can confirm it. A different value must come from the source.
+                    if reviewed.assessment == Assessment::Matching
+                        && was_submitted(reviewed.observation.field, query)
+                    {
                         reviewed.assessment = Assessment::Inconclusive;
                     }
                     reviewed
