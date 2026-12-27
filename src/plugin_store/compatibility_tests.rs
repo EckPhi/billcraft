@@ -24,6 +24,8 @@ fn financial_package(module: &[u8]) -> Value {
         "contractVersion": 1,
         "wasmAbiVersion": 1,
         "wasm": wasm_archive::test_digest(module),
+        "endpoints": [{"name": "draft", "operation": "upsert_invoice", "method": "POST",
+                       "path": "/api/billcraft/draft"}],
     })
 }
 
@@ -102,6 +104,8 @@ async fn financial_packages_validate_the_envelope_without_loading_an_adapter() -
         ("org_id", json!("organization")),
         ("endpoint", json!("https://example.test/")),
         ("hostCapability", json!({})),
+        ("endpoints", Value::Null),
+        ("endpoints", json!([{"name": "draft"}])),
     ] {
         let mut bad = definition.clone();
         bad[field] = invalid;

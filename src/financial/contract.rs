@@ -19,6 +19,7 @@ pub enum RecordKind {
     TagTarget,
     BankTransaction,
     Allocation,
+    Attachment,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -50,22 +51,27 @@ pub struct Money {
 impl Money {
     pub fn is_valid(&self) -> bool {
         let unsigned = self.amount.strip_prefix('-').unwrap_or(&self.amount);
-        let (whole, fraction) = match unsigned.split_once('.') {
-            Some((whole, fraction)) if !fraction.is_empty() => (whole, fraction),
-            Some(_) => return false,
-            None => (unsigned, ""),
-        };
         self.currency.len() == 3
             && self.currency.bytes().all(|c| c.is_ascii_uppercase())
             && self.scale <= 18
-            && !whole.is_empty()
-            && whole.len() + fraction.len() <= 38
-            && fraction.len() <= usize::from(self.scale)
-            && whole
-                .bytes()
-                .chain(fraction.bytes())
-                .all(|c| c.is_ascii_digit())
+            && is_unsigned_decimal(unsigned, self.scale)
     }
+}
+
+/// Digits with at most `scale` decimal places, and no sign or exponent.
+fn is_unsigned_decimal(text: &str, scale: u8) -> bool {
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() => (whole, fraction),
+        Some(_) => return false,
+        None => (text, ""),
+    };
+    !whole.is_empty()
+        && whole.len() + fraction.len() <= 38
+        && fraction.len() <= usize::from(scale)
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|c| c.is_ascii_digit())
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -119,6 +125,53 @@ impl TagResolution {
     }
 }
 
+/// One line of an invoice's tax summary.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaxLine {
+    /// Percentage as an exact decimal string, such as "20" or "5.5".
+    pub rate: Option<String>,
+    pub taxable: Option<Money>,
+    pub amount: Option<Money>,
+}
+
+impl TaxLine {
+    pub fn is_valid(&self) -> bool {
+        self.rate
+            .as_deref()
+            .is_none_or(|rate| is_unsigned_decimal(rate, 18))
+            && self.taxable.iter().chain(&self.amount).all(Money::is_valid)
+            && (self.rate.is_some() || self.taxable.is_some() || self.amount.is_some())
+    }
+}
+
+/// Where the supplier wants to be paid. Evidence for the ERP, never a payment instruction.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaymentDetails {
+    pub payee: Option<String>,
+    pub iban: Option<String>,
+    pub bic: Option<String>,
+    /// Structured payment reference.
+    pub reference: Option<String>,
+    /// Unstructured remittance text.
+    pub remittance: Option<String>,
+}
+
+impl PaymentDetails {
+    pub(super) fn values(&self) -> impl Iterator<Item = &String> {
+        [
+            &self.payee,
+            &self.iban,
+            &self.bic,
+            &self.reference,
+            &self.remittance,
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvoiceDraft {
@@ -134,6 +187,83 @@ pub struct InvoiceDraft {
     pub due_date: Option<NaiveDate>,
     pub service_period: Option<DateRange>,
     pub total: Money,
+    pub subtotal: Option<Money>,
+    pub taxes: Vec<TaxLine>,
+    pub payment: Option<PaymentDetails>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvoiceState {
+    Draft,
+    Posted,
+    Cancelled,
+}
+
+/// The ERP's current values for the fields that BillCraft can send.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvoiceContent {
+    pub vendor: Option<RecordId>,
+    pub tags: Vec<RecordId>,
+    pub invoice_number: Option<String>,
+    pub invoice_date: Option<NaiveDate>,
+    pub posting_date: Option<NaiveDate>,
+    pub due_date: Option<NaiveDate>,
+    pub service_period: Option<DateRange>,
+    pub total: Option<Money>,
+    pub subtotal: Option<Money>,
+    pub taxes: Vec<TaxLine>,
+    pub payment: Option<PaymentDetails>,
+}
+
+/// An original file that the ERP has stored with an invoice.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attachment {
+    pub record: RecordId,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvoiceSnapshot {
+    pub version: RecordVersion,
+    pub state: InvoiceState,
+    /// The BillCraft document ID stored on the ERP record, if any.
+    pub document: Option<String>,
+    pub content: InvoiceContent,
+    pub attachments: Vec<Attachment>,
+    /// Opens the record in the ERP. Must be on the connection's own origin.
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchBasis {
+    /// The ERP record carries the requested BillCraft document ID.
+    Document,
+    /// Same invoice number, from the requested vendor if one was given.
+    InvoiceNumber,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvoiceMatch {
+    pub basis: MatchBasis,
+    pub invoice: InvoiceSnapshot,
+}
+
+/// A vendor or tag target that a person can choose for a mapping.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordSummary {
+    pub record: RecordId,
+    /// Shown to the person. Never used as an identity.
+    pub label: String,
+    /// Distinguishes records with the same label, such as a tax number or parent.
+    pub detail: Option<String>,
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -150,11 +280,22 @@ pub enum Operation {
     Health,
     UpsertInvoice,
     LookupInvoiceWrite,
+    AttachOriginal,
+    FindInvoices,
+    ReadInvoice,
+    SearchRecords,
     ResolveVendor,
     ResolveTags,
     BookedTransactions,
     ConfirmedAllocations,
     Coverage,
+}
+
+impl Operation {
+    /// Writes get a single attempt, and their outcome can be uncertain.
+    pub(super) fn is_write(self) -> bool {
+        matches!(self, Self::UpsertInvoice | Self::AttachOriginal)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -171,6 +312,28 @@ pub enum Request {
     LookupInvoiceWrite {
         document: String,
         idempotency_key: String,
+    },
+    /// The host sends the PDF itself. The adapter only addresses the request.
+    AttachOriginal {
+        document: String,
+        document_sha256: String,
+        idempotency_key: String,
+        invoice: RecordId,
+        file_name: String,
+    },
+    /// Existing invoices that may already represent this document.
+    FindInvoices {
+        document: String,
+        vendor: Option<RecordId>,
+        invoice_number: String,
+    },
+    ReadInvoice {
+        invoice: RecordId,
+    },
+    /// Vendors or tag targets for a mapping. Empty text lists all of them.
+    SearchRecords {
+        kind: RecordKind,
+        text: String,
     },
     ResolveVendor {
         vendor: String,
@@ -193,6 +356,10 @@ impl Request {
             Self::Health => Operation::Health,
             Self::UpsertInvoice(_) => Operation::UpsertInvoice,
             Self::LookupInvoiceWrite { .. } => Operation::LookupInvoiceWrite,
+            Self::AttachOriginal { .. } => Operation::AttachOriginal,
+            Self::FindInvoices { .. } => Operation::FindInvoices,
+            Self::ReadInvoice { .. } => Operation::ReadInvoice,
+            Self::SearchRecords { .. } => Operation::SearchRecords,
             Self::ResolveVendor { .. } => Operation::ResolveVendor,
             Self::ResolveTags { .. } => Operation::ResolveTags,
             Self::BookedTransactions(_) => Operation::BookedTransactions,
@@ -207,6 +374,11 @@ impl Request {
             Self::LookupInvoiceWrite {
                 document,
                 idempotency_key,
+            }
+            | Self::AttachOriginal {
+                document,
+                idempotency_key,
+                ..
             } => Some((document, idempotency_key)),
             _ => None,
         }
@@ -224,7 +396,9 @@ impl Request {
     pub(super) fn paginated(&self) -> bool {
         matches!(
             self,
-            Self::BookedTransactions(_) | Self::ConfirmedAllocations(_)
+            Self::BookedTransactions(_)
+                | Self::ConfirmedAllocations(_)
+                | Self::SearchRecords { .. }
         )
     }
 }
@@ -335,6 +509,11 @@ pub enum Data {
     UpsertInvoice(RecordVersion),
     /// The original write result, if retained by the provider for this key.
     LookupInvoiceWrite(Option<RecordVersion>),
+    AttachOriginal(Attachment),
+    FindInvoices(Vec<InvoiceMatch>),
+    /// Empty if the invoice no longer exists.
+    ReadInvoice(Option<Box<InvoiceSnapshot>>),
+    SearchRecords(Page<RecordSummary>),
     /// A successful lookup may return no mapping.
     ResolveVendor(Option<RecordId>),
     /// Exactly one resolution for each requested tag.

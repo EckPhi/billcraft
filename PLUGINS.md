@@ -389,15 +389,16 @@ compatibility reason for unsupported kinds and schema versions.
 
 Use `kind: "financial-integration"` for ERP adapters. The store accepts a ZIP containing
 `manifest.json` and raw `plugin.wasm`. The manifest includes the common package metadata,
-a SemVer `version`, `schemaVersion: 1`, `contractVersion: 1`, `wasmAbiVersion: 1`, and
-`wasm: { "sha256": "<module digest>" }`. Optional metadata includes `description`,
+a SemVer `version`, `schemaVersion: 1`, `contractVersion: 1`, `wasmAbiVersion: 1`,
+`wasm: { "sha256": "<module digest>" }`, and the
+[`endpoints`](docs/financial-integrations.md#endpoints) that the adapter calls. Optional metadata includes `description`,
 `homepage` and `minBillCraftVersion`. The store validates the package and module,
 and uses the standard installation and update preview flow.
 
 Installing the package makes it available to the
 [financial integration host](docs/financial-integrations.md). The invoice transfer and
-booking import workflows supply an explicitly enabled organization connection, company,
-accounts, and credentials. The package manifest excludes those fields. Publish adapter
+booking import workflows supply an explicitly enabled organization connection, ERP origin,
+company, accounts, and credentials. The package manifest excludes those fields. Publish adapter
 releases with `minBillCraftVersion` set to the first BillCraft release that can run them.
 
 ### Wasm manifest compatibility

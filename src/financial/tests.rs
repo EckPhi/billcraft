@@ -15,6 +15,9 @@ use transport::{Call, CallResult};
 const ORG: &str = "billcraft-org";
 const COMPANY: &str = "erp-company";
 const ACCOUNT: &str = "bank-a";
+const ORIGIN: &str = "https://erp.example.test";
+/// The PDF of every fixture document. Transcripts for `attach_original` use its digest.
+const PDF: &[u8] = b"%PDF-1.7\nBillCraft fixture\n";
 const CONNECTION: &str = "connection-a";
 const PACKAGE: &str = "financial-mock";
 const VENDOR: &str = "billcraft-vendor";
@@ -33,6 +36,7 @@ fn settings() -> ConnectionSettings {
     ConnectionSettings {
         enabled: true,
         scope: scope(),
+        origin: reqwest::Url::parse(ORIGIN).unwrap(),
         accounts: HashSet::from([ACCOUNT.into()]),
         package: PACKAGE.into(),
     }
@@ -102,6 +106,17 @@ fn mock_checking_request(
     trap: bool,
     request: Option<Request>,
 ) -> (tempfile::TempDir, Store) {
+    let call = exchange.then_some(r#"{"endpoint":"test"}"#);
+    mock_calling(reply, call, trap, request)
+}
+
+/// A guest that sends `call`, if any, and then returns `reply`.
+fn mock_calling(
+    reply: &Reply,
+    call: Option<&str>,
+    trap: bool,
+    request: Option<Request>,
+) -> (tempfile::TempDir, Store) {
     let response = serde_json::to_string(reply).unwrap();
     let encode = |text: &str| {
         text.as_bytes()
@@ -109,8 +124,7 @@ fn mock_checking_request(
             .map(|byte| format!("\\{byte:02x}"))
             .collect::<String>()
     };
-    let call = r#"{"endpoint":"test"}"#;
-    let exchange = if exchange {
+    let exchange = if let Some(call) = call {
         format!(
             "i32.const 16000 i32.const {} i32.const 20000 i32.const 4096 call $call drop",
             call.len()
@@ -157,20 +171,24 @@ fn mock_checking_request(
             {request_data}
             (func (export "alloc") (param i32) (result i32) i32.const 0)
             (func (export "invoke") (param i32 i32) (result i64) (local i32) {check_request} {} {}))"#,
-        encode(&response), encode(call), exchange, finish
+        encode(&response), encode(call.unwrap_or_default()), exchange, finish
     )).unwrap();
     setup(
         json!({
             "kind": "financial-integration", "id": PACKAGE, "name": "Mock", "version": "1.0.0",
             "schemaVersion": 1, "contractVersion": 1, "wasmAbiVersion": 1,
-            "wasm": wasm_archive::test_digest(&module)
+            "wasm": wasm_archive::test_digest(&module), "endpoints": []
         }),
         module,
     )
 }
 
 #[derive(Default)]
-struct Script(Mutex<ScriptState>);
+struct Script(
+    Mutex<ScriptState>,
+    /// Checks each call like the HTTPS connection does. The synthetic guests skip this.
+    Option<Vec<transport::Endpoint>>,
+);
 
 #[derive(Default)]
 struct ScriptState {
@@ -181,10 +199,13 @@ struct ScriptState {
 
 impl Script {
     fn new(steps: VecDeque<Step>) -> Self {
-        Self(Mutex::new(ScriptState {
-            steps,
-            ..Default::default()
-        }))
+        Self(
+            Mutex::new(ScriptState {
+                steps,
+                ..Default::default()
+            }),
+            None,
+        )
     }
 
     fn verify(&self) -> anyhow::Result<()> {
@@ -211,7 +232,14 @@ struct Step {
 }
 
 impl Exchange for Script {
-    fn call(&self, operation: Operation, key: Option<&str>, call: Call, _: Instant) -> CallResult {
+    fn call(
+        &self,
+        operation: Operation,
+        key: Option<&str>,
+        original: Option<&transport::Original>,
+        call: Call,
+        _: Instant,
+    ) -> CallResult {
         let mut state = self.0.lock().unwrap();
         state.keys.push(key.map(str::to_owned));
         let Some(step) = state.steps.pop_front() else {
@@ -219,6 +247,11 @@ impl Exchange for Script {
             return CallResult::Error(ProviderError::Unavailable);
         };
         let count = state.mismatches.len();
+        if let Some(endpoints) = &self.1 {
+            if transport::permitted(endpoints, operation, original, &call).is_err() {
+                state.mismatches.push("call that the connection rejects");
+            }
+        }
         for (different, field) in [
             (operation != step.operation, "operation"),
             (call.endpoint != step.endpoint, "endpoint"),
@@ -228,9 +261,16 @@ impl Exchange for Script {
                 key.is_some()
                     != matches!(
                         operation,
-                        Operation::UpsertInvoice | Operation::LookupInvoiceWrite
+                        Operation::UpsertInvoice
+                            | Operation::LookupInvoiceWrite
+                            | Operation::AttachOriginal
                     ),
                 "idempotency key",
+            ),
+            (
+                original.map(|original| original.bytes.as_ref())
+                    != (operation == Operation::AttachOriginal).then_some(PDF),
+                "original",
             ),
         ] {
             if different {
@@ -248,7 +288,7 @@ impl Exchange for Script {
 }
 
 fn open(store: &Store, script: Arc<Script>) -> Connection {
-    Connection::open(store, settings(), || Ok(script)).unwrap()
+    Connection::open(store, settings(), |_| Ok(script)).unwrap()
 }
 
 fn date(day: u32) -> NaiveDate {
@@ -329,6 +369,17 @@ fn draft(store: &Store) -> Request {
             through: date(7),
         }),
         total: money("10.00", "EUR", 2),
+        subtotal: Some(money("8.33", "EUR", 2)),
+        taxes: vec![TaxLine {
+            rate: Some("20".into()),
+            taxable: Some(money("8.33", "EUR", 2)),
+            amount: Some(money("1.67", "EUR", 2)),
+        }],
+        payment: Some(PaymentDetails {
+            iban: Some("AT611904300234573201".into()),
+            reference: Some("RF18539007547034".into()),
+            ..Default::default()
+        }),
     };
     seed_document(store, &draft);
     Request::UpsertInvoice(Box::new(draft))
@@ -350,6 +401,7 @@ fn seed_document(store: &Store, draft: &InvoiceDraft) {
 }
 
 fn seed_invoice(store: &Store, document: &str, digest: &str, date: NaiveDate, tags: &[&String]) {
+    std::fs::write(store.pdf_path("original.pdf"), PDF).unwrap();
     store.update(|state| {
         state.documents.push(
             serde_json::from_value(json!({
@@ -441,8 +493,10 @@ async fn adapter_conformance_preserves_split_consolidated_and_reversed_allocatio
     );
     let mut other_connection = settings();
     other_connection.scope.connection = "connection-b".into();
-    let other =
-        Connection::open(&store, other_connection, || Ok(Arc::new(Script::default()))).unwrap();
+    let other = Connection::open(&store, other_connection, |_| {
+        Ok(Arc::new(Script::default()))
+    })
+    .unwrap();
     assert_eq!(
         other
             .invoke(
@@ -591,7 +645,7 @@ async fn disabled_and_out_of_scope_requests_stop_before_credentials_or_http() {
     let mut disabled = settings();
     disabled.enabled = false;
     assert!(matches!(
-        Connection::open(&store, disabled, || panic!("resolved credentials")),
+        Connection::open(&store, disabled, |_| panic!("resolved credentials")),
         Err(HostError::Disabled)
     ));
     let host = open(&store, Arc::default());
@@ -972,6 +1026,9 @@ async fn transcripts_send_their_own_update_and_vendor_lookup() {
         due_date: None,
         service_period: None,
         total: money("42.500", "KWD", 3),
+        subtotal: None,
+        taxes: vec![],
+        payment: None,
     }));
     let vendor = record(RecordKind::Vendor, "erp-vendor");
     for (request, exchange, expected) in [
@@ -1008,6 +1065,404 @@ async fn transcripts_send_their_own_update_and_vendor_lookup() {
     }
 }
 
+fn pdf_digest() -> String {
+    use sha2::{Digest, Sha256};
+    crate::store::hex(&Sha256::digest(PDF))
+}
+
+fn attach_request() -> Request {
+    Request::AttachOriginal {
+        document: "billcraft-doc".into(),
+        document_sha256: pdf_digest(),
+        idempotency_key: "draft:key-001".into(),
+        invoice: record(RecordKind::Invoice, "erp-invoice"),
+        file_name: "INV-001.pdf".into(),
+    }
+}
+
+fn attachment(sha256: String) -> Attachment {
+    Attachment {
+        record: record(RecordKind::Attachment, "erp-file"),
+        sha256,
+    }
+}
+
+fn step(operation: Operation, response: Result<String, ProviderError>) -> Step {
+    Step {
+        operation,
+        ..write_step(response)
+    }
+}
+
+fn snapshot() -> InvoiceSnapshot {
+    InvoiceSnapshot {
+        version: RecordVersion {
+            record: record(RecordKind::Invoice, "erp-invoice"),
+            revision: "revision-1".into(),
+        },
+        state: InvoiceState::Draft,
+        document: Some("billcraft-doc".into()),
+        content: InvoiceContent {
+            vendor: Some(record(RecordKind::Vendor, "erp-vendor")),
+            tags: vec![record(RecordKind::TagTarget, "erp-target")],
+            total: Some(money("10.00", "EUR", 2)),
+            ..Default::default()
+        },
+        attachments: vec![attachment(pdf_digest())],
+        url: Some(format!("{ORIGIN}/app/invoice#erp-invoice")),
+    }
+}
+
+#[tokio::test]
+async fn originals_are_sent_by_the_host_and_failures_stay_uncertain() {
+    let success = Reply::Ok(Data::AttachOriginal(attachment(pdf_digest())));
+    let uncertain = Reply::Error(ProviderError::UncertainWrite);
+    let other_file = Reply::Ok(Data::AttachOriginal(attachment("b".repeat(64))));
+    for (reply, response, trap, expected) in [
+        (&success, Ok("{}".into()), false, &success),
+        (&success, Ok("{}".into()), true, &uncertain),
+        // The ERP stored something, but not this PDF.
+        (&other_file, Ok("{}".into()), false, &uncertain),
+        (
+            &success,
+            Err(ProviderError::UncertainWrite),
+            false,
+            &uncertain,
+        ),
+        (
+            &success,
+            Err(ProviderError::Unauthorized),
+            false,
+            &Reply::Error(ProviderError::Unauthorized),
+        ),
+    ] {
+        let (_dir, store) = mock(reply, true, trap);
+        assert_scenario(
+            &store,
+            Scenario {
+                request: attach_request(),
+                exchange: [step(Operation::AttachOriginal, response)].into(),
+                expected: expected.clone(),
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn originals_must_match_the_reviewed_document() {
+    let (_dir, store) = mock(&Reply::Unsupported, true, false);
+    seed_invoice(&store, "billcraft-doc", &pdf_digest(), date(1), &[]);
+    let script = Arc::new(Script::default());
+    let host = open(&store, script.clone());
+    let path = store.pdf_path("original.pdf");
+    let send = || host.invoke(&store, attach_request(), None);
+
+    std::fs::write(&path, b"%PDF-1.7\nreplaced").unwrap();
+    assert_eq!(send().await.unwrap_err(), HostError::OriginalUnavailable);
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(MAX_ORIGINAL + 1)
+        .unwrap();
+    assert_eq!(send().await.unwrap_err(), HostError::OriginalTooLarge);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(send().await.unwrap_err(), HostError::OriginalUnavailable);
+
+    std::fs::write(&path, PDF).unwrap();
+    store.update(|state| state.documents[0].status = DocStatus::Ignored);
+    assert_eq!(send().await.unwrap_err(), HostError::InvalidRequest);
+    store.update(|state| state.documents[0].org_id = "another-org".into());
+    assert_eq!(send().await.unwrap_err(), HostError::OutOfScope);
+    assert!(script.0.lock().unwrap().keys.is_empty());
+}
+
+/// Changes something while an upload waits for a slot, and returns the upload's result.
+async fn upload_after_waiting(change: impl FnOnce(&Store)) -> HostResult<Reply> {
+    let reply = Reply::Ok(Data::AttachOriginal(attachment(pdf_digest())));
+    let (_dir, store) = mock(&reply, true, false);
+    seed_invoice(&store, "billcraft-doc", &pdf_digest(), date(1), &[]);
+    let script = Arc::new(Script::new(
+        [step(Operation::AttachOriginal, Ok("{}".into()))].into(),
+    ));
+    let host = open(&store, script.clone());
+    let slots = wasm::RUNS.acquire_many(wasm::MAX_RUNS).await.unwrap();
+    let mut upload = std::pin::pin!(host.invoke(&store, attach_request(), None));
+    // Long enough to read the file, if the upload did not wait for its slot first.
+    tokio::time::timeout(std::time::Duration::from_millis(200), &mut upload)
+        .await
+        .expect_err("the upload did not wait for a slot");
+    change(&store);
+    drop(slots);
+    let result = upload.await.map(|(reply, _)| reply);
+    let sent = script.0.lock().unwrap().keys.len();
+    assert_eq!(sent, usize::from(result.is_ok()));
+    result
+}
+
+#[tokio::test]
+async fn waiting_uploads_hold_no_file() {
+    assert!(upload_after_waiting(|_| {}).await.is_ok());
+    let replaced = upload_after_waiting(|store| {
+        std::fs::write(store.pdf_path("original.pdf"), b"%PDF-1.7\nreplaced").unwrap();
+    });
+    assert_eq!(replaced.await.unwrap_err(), HostError::OriginalUnavailable);
+}
+
+#[tokio::test]
+async fn waiting_uploads_recheck_the_invoice_and_package() {
+    type Change = fn(&Store);
+    let changes: [(Change, HostError); 3] = [
+        (
+            |store| store.update(|state| state.documents[0].status = DocStatus::Ignored),
+            HostError::InvalidRequest,
+        ),
+        (
+            |store| store.update(|state| state.documents[0].deleted_at = Some(Utc::now())),
+            HostError::OutOfScope,
+        ),
+        (
+            |store| {
+                store.update(|state| {
+                    state.plugins[0].definition["endpoints"] = json!([{
+                        "name": "other", "operation": "health", "method": "GET", "path": "/other"
+                    }]);
+                })
+            },
+            HostError::PackageUnavailable,
+        ),
+    ];
+    for (change, expected) in changes {
+        assert_eq!(upload_after_waiting(change).await.unwrap_err(), expected);
+    }
+}
+
+#[tokio::test]
+async fn an_upload_does_not_share_the_key_of_the_draft_write() {
+    let (_dir, store) = mock(&Reply::Unsupported, true, false);
+    let script = Arc::new(Script::new(
+        [
+            write_step(Ok("{}".into())),
+            step(Operation::AttachOriginal, Ok("{}".into())),
+        ]
+        .into(),
+    ));
+    let host = open(&store, script.clone());
+    let mut request = draft(&store);
+    let Request::UpsertInvoice(invoice) = &mut request else {
+        unreachable!()
+    };
+    invoice.document_sha256 = pdf_digest();
+    store.update(|state| state.documents[0].pdf_sha256 = pdf_digest());
+    for request in [request, attach_request()] {
+        host.invoke(&store, request, None).await.unwrap();
+    }
+    script.verify().unwrap();
+    let keys = &script.0.lock().unwrap().keys;
+    assert_ne!(keys[0], keys[1]);
+}
+
+#[tokio::test]
+async fn invoice_reads_return_state_content_and_a_missing_record() {
+    let request = Request::ReadInvoice {
+        invoice: record(RecordKind::Invoice, "erp-invoice"),
+    };
+    let mut posted = snapshot();
+    posted.state = InvoiceState::Posted;
+    for found in [Some(snapshot()), Some(posted), None] {
+        let expected = Reply::Ok(Data::ReadInvoice(found.map(Box::new)));
+        let (_dir, store) = mock(&expected, true, false);
+        // No BillCraft document exists here, because it can be deleted before its ERP record.
+        assert_scenario(
+            &store,
+            Scenario {
+                request: request.clone(),
+                exchange: [step(Operation::ReadInvoice, Ok("{}".into()))].into(),
+                expected,
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn invoice_reads_reject_other_records_and_foreign_links() {
+    let mut other = snapshot();
+    other.version.record.id = "another-invoice".into();
+    let mut foreign = snapshot();
+    foreign.content.vendor.as_mut().unwrap().scope.company = "other-company".into();
+    let mut wrong_kind = snapshot();
+    wrong_kind.attachments[0].record.kind = RecordKind::Invoice;
+    let mut invalid = vec![other, foreign, wrong_kind];
+    for url in [
+        "https://another.example.test/app/invoice",
+        "https://erp.example.test:8443/app/invoice",
+        "http://erp.example.test/app/invoice",
+        "https://user@erp.example.test/app/invoice",
+        "javascript:alert(1)",
+    ] {
+        let mut linked = snapshot();
+        linked.url = Some(url.into());
+        invalid.push(linked);
+    }
+    for found in invalid {
+        let (_dir, store) = mock(
+            &Reply::Ok(Data::ReadInvoice(Some(Box::new(found)))),
+            false,
+            false,
+        );
+        let got = open(&store, Arc::default())
+            .invoke(
+                &store,
+                Request::ReadInvoice {
+                    invoice: record(RecordKind::Invoice, "erp-invoice"),
+                },
+                None,
+            )
+            .await;
+        assert_eq!(got.unwrap_err(), HostError::InvalidResponse);
+    }
+}
+
+#[tokio::test]
+async fn duplicate_lookup_requires_evidence_for_each_match() {
+    let request = Request::FindInvoices {
+        document: "billcraft-doc".into(),
+        vendor: Some(record(RecordKind::Vendor, "erp-vendor")),
+        invoice_number: "INV-001".into(),
+    };
+    let found = |basis, document: Option<&str>| {
+        let mut invoice = snapshot();
+        invoice.document = document.map(str::to_owned);
+        InvoiceMatch { basis, invoice }
+    };
+    let numbered = |number: Option<&str>, vendor| {
+        let mut candidate = found(MatchBasis::InvoiceNumber, None);
+        candidate.invoice.content.invoice_number = number.map(str::to_owned);
+        candidate.invoice.content.vendor = Some(record(RecordKind::Vendor, vendor));
+        candidate
+    };
+    let own = found(MatchBasis::Document, Some("billcraft-doc"));
+    for (matches, valid) in [
+        (vec![], true),
+        (vec![own.clone()], true),
+        (vec![numbered(Some("INV-001"), "erp-vendor")], true),
+        (vec![numbered(Some(" inv-001 "), "erp-vendor")], true),
+        (vec![numbered(None, "erp-vendor")], false),
+        (vec![numbered(Some("INV-002"), "erp-vendor")], false),
+        (vec![numbered(Some("INV001"), "erp-vendor")], false),
+        (vec![numbered(Some("INV-001"), "another-vendor")], false),
+        (vec![found(MatchBasis::Document, None)], false),
+        (vec![found(MatchBasis::Document, Some("another"))], false),
+        (vec![own.clone(), own], false),
+    ] {
+        let reply = Reply::Ok(Data::FindInvoices(matches));
+        let (_dir, store) = mock(&reply, false, false);
+        seed_invoice(&store, "billcraft-doc", &pdf_digest(), date(1), &[]);
+        let got = open(&store, Arc::default())
+            .invoke(&store, request.clone(), None)
+            .await
+            .map(|(reply, _)| reply);
+        let expected = if valid {
+            Ok(reply)
+        } else {
+            Err(HostError::InvalidResponse)
+        };
+        assert_eq!(got, expected);
+    }
+}
+
+#[tokio::test]
+async fn record_search_pages_stay_within_the_search() {
+    let search = |kind, text: &str| Request::SearchRecords {
+        kind,
+        text: text.into(),
+    };
+    let item = RecordSummary {
+        record: record(RecordKind::Vendor, "erp-vendor"),
+        label: "Fixture supplier".into(),
+        detail: Some("ATU00000000".into()),
+        url: Some(format!("{ORIGIN}/app/supplier/erp-vendor")),
+    };
+    let reply = Reply::Ok(Data::SearchRecords(Page {
+        items: vec![item],
+        next_cursor: Some("page-2".into()),
+    }));
+    let (_dir, store) = mock(&reply, false, false);
+    let host = open(&store, Arc::default());
+    let (got, cursor) = host
+        .invoke(&store, search(RecordKind::Vendor, "fix"), None)
+        .await
+        .unwrap();
+    assert_eq!(got, reply);
+    assert!(cursor.is_some());
+    for (request, cursor, expected) in [
+        (
+            search(RecordKind::Vendor, "other"),
+            cursor.as_ref(),
+            HostError::OutOfScope,
+        ),
+        // The adapter returned vendors for a tag search.
+        (
+            search(RecordKind::TagTarget, "fix"),
+            None,
+            HostError::InvalidResponse,
+        ),
+        (
+            search(RecordKind::Invoice, "fix"),
+            None,
+            HostError::InvalidRequest,
+        ),
+    ] {
+        assert_eq!(
+            host.invoke(&store, request, cursor).await.unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn drafts_reject_mixed_currencies_and_unreviewed_payment_values() {
+    let (_dir, store) = mock(&Reply::Unsupported, true, false);
+    let valid = draft(&store);
+    let script = Arc::new(Script::default());
+    let host = open(&store, script.clone());
+    let changes: [fn(&mut InvoiceDraft); 4] = [
+        |draft| draft.subtotal = Some(money("8.33", "USD", 2)),
+        |draft| draft.taxes[0].rate = Some("-20".into()),
+        |draft| draft.taxes[0].amount = Some(money("1.670", "EUR", 3)),
+        |draft| draft.payment.as_mut().unwrap().iban = Some("AT00 not an IBAN".into()),
+    ];
+    for change in changes {
+        let mut request = valid.clone();
+        let Request::UpsertInvoice(invoice) = &mut request else {
+            unreachable!()
+        };
+        change(invoice);
+        assert_eq!(
+            host.invoke(&store, request, None).await.unwrap_err(),
+            HostError::InvalidRequest
+        );
+    }
+    assert!(script.0.lock().unwrap().keys.is_empty());
+}
+
+#[tokio::test]
+async fn changed_endpoints_invalidate_an_open_connection() {
+    let (_dir, store) = mock(&Reply::Unsupported, false, false);
+    let host = open(&store, Arc::default());
+    store.update(|state| {
+        state.plugins[0].definition["endpoints"] = json!([{
+            "name": "read", "operation": "read_invoice", "method": "GET", "path": "/other"
+        }]);
+    });
+    assert_eq!(
+        host.invoke(&store, Request::Health, None)
+            .await
+            .unwrap_err(),
+        HostError::PackageUnavailable
+    );
+}
+
 #[tokio::test]
 async fn synthetic_adapter_transcript_conformance() {
     let expected = Reply::Ok(Data::BookedTransactions(Page {
@@ -1032,6 +1487,59 @@ async fn synthetic_adapter_transcript_conformance() {
     .await;
 }
 
+#[tokio::test]
+async fn conformance_rejects_calls_that_the_connection_would_not_send() {
+    let attached = Reply::Ok(Data::AttachOriginal(attachment(pdf_digest())));
+    let lookup = Request::LookupInvoiceWrite {
+        document: "billcraft-doc".into(),
+        idempotency_key: "draft:key-001".into(),
+    };
+    let nothing = Reply::Ok(Data::LookupInvoiceWrite(None));
+    let json = r#"{"endpoint":"test","body":"{}"}"#;
+    let plain = r#"{"endpoint":"test"}"#;
+    let undeclared = r#"{"endpoint":"test","query":{"other":"1"}}"#;
+    let health = Reply::Unsupported;
+    for (request, reply, method, call, valid) in [
+        (attach_request(), &attached, "POST", plain, true),
+        (attach_request(), &attached, "POST", json, false),
+        (lookup.clone(), &nothing, "GET", plain, true),
+        (lookup.clone(), &nothing, "GET", json, false),
+        (lookup, &nothing, "GET", undeclared, false),
+        (Request::Health, &health, "POST", json, true),
+        (Request::Health, &health, "POST", plain, false),
+    ] {
+        let operation = request.operation();
+        let (_dir, store) = mock_calling(reply, Some(call), false, None);
+        let sent: Call = serde_json::from_str(call).unwrap();
+        let definition = json!({"endpoints": [{
+            "name": "test", "operation": operation, "method": method, "path": "/test"
+        }]});
+        let endpoints = transport::granted(
+            &definition,
+            &reqwest::Url::parse(ORIGIN).unwrap(),
+            &reqwest::header::HeaderValue::from_static("Bearer synthetic"),
+        )
+        .unwrap();
+        // The transcript scripts exactly what the guest sends, so only the call rules decide.
+        let scenario = Scenario {
+            request,
+            exchange: [Step {
+                query: sent.query,
+                body: sent.body,
+                ..step(operation, Ok("{}".into()))
+            }]
+            .into(),
+            expected: reply.clone(),
+        };
+        let script = run_scenario(&store, scenario, Some(endpoints)).await;
+        assert_eq!(
+            script.verify().is_ok(),
+            valid,
+            "{operation:?} {method} {call}"
+        );
+    }
+}
+
 /// Adapter repos can run their synthetic transcripts through the same BillCraft host.
 #[tokio::test]
 #[ignore = "requires an external adapter package and transcript"]
@@ -1044,20 +1552,38 @@ async fn external_adapter_conformance() -> anyhow::Result<()> {
     let package = wasm_archive::Package::from_archive(&std::fs::read(package)?)?;
     let scenarios: Vec<Scenario> = serde_json::from_slice(&std::fs::read(transcript)?)?;
     anyhow::ensure!(!scenarios.is_empty(), "Expected at least one scenario");
+    let origin = reqwest::Url::parse(ORIGIN)?;
+    let authorization = reqwest::header::HeaderValue::from_static("Bearer synthetic");
     for scenario in scenarios {
         let (_dir, store) = setup(package.definition.clone(), package.module.clone());
-        assert_scenario(&store, scenario).await;
+        let endpoints = transport::granted(&package.definition, &origin, &authorization)?;
+        run_scenario(&store, scenario, Some(endpoints))
+            .await
+            .verify()?;
     }
     Ok(())
 }
 
 async fn assert_scenario(store: &Store, scenario: Scenario) {
-    let script = Arc::new(Script::new(scenario.exchange));
+    run_scenario(store, scenario, None).await.verify().unwrap();
+}
+
+async fn run_scenario(
+    store: &Store,
+    scenario: Scenario,
+    endpoints: Option<Vec<transport::Endpoint>>,
+) -> Arc<Script> {
+    let mut script = Script::new(scenario.exchange);
+    script.1 = endpoints;
+    let script = Arc::new(script);
     let host = open(store, script.clone());
     match &scenario.request {
         Request::UpsertInvoice(draft) => seed_document(store, draft),
         Request::LookupInvoiceWrite { document, .. } => {
             seed_invoice(store, document, &"a".repeat(64), date(1), &[]);
+        }
+        Request::AttachOriginal { document, .. } | Request::FindInvoices { document, .. } => {
+            seed_invoice(store, document, &pdf_digest(), date(1), &[]);
         }
         _ => {}
     }
@@ -1065,6 +1591,9 @@ async fn assert_scenario(store: &Store, scenario: Scenario) {
         .invoke(store, scenario.request, None)
         .await
         .expect("host rejected fixture response");
-    script.verify().unwrap();
-    assert_eq!(reply, scenario.expected);
+    // A rejected call explains a different reply, so report it first.
+    if script.verify().is_ok() {
+        assert_eq!(reply, scenario.expected);
+    }
+    script
 }

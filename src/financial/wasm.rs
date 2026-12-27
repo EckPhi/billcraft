@@ -1,5 +1,5 @@
 use super::contract::{Invocation, Operation, ProviderError, Reply};
-use super::transport::{CallResult, Exchange, MAX_BODY};
+use super::transport::{CallResult, Exchange, Original, MAX_BODY};
 use crate::plugin_store::wasm_archive::{manifest_digest, verify_module};
 use crate::supplier::wasm::{engine, signature, TICK_MS};
 use anyhow::{ensure, Context, Result};
@@ -13,10 +13,15 @@ use wasmtime::{
 const ABI: &str = "billcraft_financial_v1";
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Leaves time for the adapter to report an upload that used its whole attempt.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_READ_CALLS: u8 = 8;
 const BASE_FUEL: u64 = 25_000_000;
 const FUEL_PER_BYTE: u64 = 1_000;
-static RUNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+pub(super) const MAX_RUNS: u32 = 4;
+pub(super) static RUNS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAX_RUNS as usize);
+pub type Permit = tokio::sync::SemaphorePermit<'static>;
 
 pub fn module(definition: &Value, bytes: &[u8]) -> Result<Module> {
     verify_module(bytes, manifest_digest(definition)?)?;
@@ -50,6 +55,7 @@ struct State {
     exchange: Arc<dyn Exchange>,
     operation: Operation,
     idempotency_key: Option<String>,
+    original: Option<Original>,
     deadline: Instant,
     calls: u8,
     enabled: bool,
@@ -97,6 +103,7 @@ fn guest_call(
     let result = state.exchange.call(
         state.operation,
         state.idempotency_key.as_deref(),
+        state.original.as_ref(),
         call,
         state.deadline,
     );
@@ -118,29 +125,51 @@ fn guest_call(
     Ok(bytes.len() as u32)
 }
 
-pub async fn execute(module: Module, exchange: Arc<dyn Exchange>, request: Invocation) -> Reply {
-    let Ok(permit) = RUNS.acquire().await else {
-        return Reply::Error(ProviderError::Unavailable);
-    };
+/// `permit` comes from [`RUNS`]. The caller takes it before loading an original, so that waiting
+/// uploads hold no files.
+pub async fn execute(
+    permit: Permit,
+    module: Module,
+    exchange: Arc<dyn Exchange>,
+    request: Invocation,
+    original: Option<Original>,
+) -> Reply {
     // Move the permit to the worker so cancelling the caller cannot raise the concurrency limit.
-    let task_failure = if request.request.operation() == Operation::UpsertInvoice {
+    let task_failure = if request.request.operation().is_write() {
         ProviderError::UncertainWrite
     } else {
         ProviderError::Unavailable
     };
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        run(&module, exchange, request)
+        run(&module, exchange, request, original)
     })
     .await
     .unwrap_or(Reply::Error(task_failure))
 }
 
-fn run(module: &Module, exchange: Arc<dyn Exchange>, request: Invocation) -> Reply {
+fn run(
+    module: &Module,
+    exchange: Arc<dyn Exchange>,
+    request: Invocation,
+    original: Option<Original>,
+) -> Reply {
+    let operation = request.request.operation();
+    let timeout = if original.is_some() {
+        UPLOAD_TIMEOUT
+    } else {
+        TIMEOUT
+    };
     let idempotency_key = match request.request.write_identity() {
         Some((document, key)) => {
             use sha2::{Digest, Sha256};
-            let identity = ("billcraft-financial-v1", &request.scope, document, key);
+            // A lookup must send the key of the draft write. An upload is a separate write.
+            let domain = if operation == Operation::AttachOriginal {
+                "billcraft-financial-v1-original"
+            } else {
+                "billcraft-financial-v1"
+            };
+            let identity = (domain, &request.scope, document, key);
             let Ok(encoded) = serde_json::to_vec(&identity) else {
                 return Reply::Error(ProviderError::InvalidRequest);
             };
@@ -159,21 +188,22 @@ fn run(module: &Module, exchange: Arc<dyn Exchange>, request: Invocation) -> Rep
                 .table_elements(1024)
                 .build(),
             exchange,
-            operation: request.request.operation(),
+            operation,
             idempotency_key,
-            deadline: Instant::now() + TIMEOUT,
+            original,
+            deadline: Instant::now() + timeout,
             calls: 0,
             enabled: false,
             keyed_exchange: None,
         },
     );
-    let outcome = invoke(module, &mut store, &request);
+    let outcome = invoke(module, &mut store, &request, timeout);
     if store.data().idempotency_key.is_some() {
         match (store.data().keyed_exchange, &outcome) {
             (Some(Err(error)), _) => return Reply::Error(error),
             // An ERP can report a refused precondition in a successful HTTP response.
             (Some(Ok(())), Ok(Reply::Ok(_) | Reply::Error(ProviderError::Conflict))) => {}
-            (Some(Ok(())), _) if store.data().operation == Operation::UpsertInvoice => {
+            (Some(Ok(())), _) if operation.is_write() => {
                 return Reply::Error(ProviderError::UncertainWrite);
             }
             (None, Ok(Reply::Ok(_))) => return Reply::Error(ProviderError::Unavailable),
@@ -183,7 +213,12 @@ fn run(module: &Module, exchange: Arc<dyn Exchange>, request: Invocation) -> Rep
     outcome.unwrap_or(Reply::Error(ProviderError::Unavailable))
 }
 
-fn invoke(module: &Module, store: &mut Store<State>, request: &Invocation) -> Result<Reply> {
+fn invoke(
+    module: &Module,
+    store: &mut Store<State>,
+    request: &Invocation,
+    timeout: Duration,
+) -> Result<Reply> {
     let input = serde_json::to_vec(request)?;
     ensure!(
         input.len() <= MAX_MESSAGE,
@@ -193,7 +228,7 @@ fn invoke(module: &Module, store: &mut Store<State>, request: &Invocation) -> Re
     linker.func_wrap(ABI, "call", guest_call)?;
     store.limiter(|state| &mut state.limits);
     store.set_fuel(BASE_FUEL + FUEL_PER_BYTE * input.len() as u64)?;
-    store.set_epoch_deadline((TIMEOUT.as_millis() as u64).div_ceil(TICK_MS));
+    store.set_epoch_deadline((timeout.as_millis() as u64).div_ceil(TICK_MS));
     let instance = linker.instantiate(&mut *store, module)?;
     let memory = instance
         .get_memory(&mut *store, "memory")
@@ -228,7 +263,14 @@ mod tests {
     struct LargeReply;
 
     impl Exchange for LargeReply {
-        fn call(&self, _: Operation, _: Option<&str>, _: Call, _: Instant) -> CallResult {
+        fn call(
+            &self,
+            _: Operation,
+            _: Option<&str>,
+            _: Option<&Original>,
+            _: Call,
+            _: Instant,
+        ) -> CallResult {
             CallResult::Ok("1".repeat(MAX_BODY))
         }
     }
@@ -261,6 +303,7 @@ mod tests {
         ))?;
         let module = module(&json!({"wasm": test_digest(&module_bytes)}), &module_bytes)?;
         let reply = execute(
+            RUNS.acquire().await?,
             module,
             Arc::new(LargeReply),
             Invocation {
@@ -273,6 +316,7 @@ mod tests {
                 request: Request::Capabilities,
                 cursor: None,
             },
+            None,
         )
         .await;
         assert_eq!(reply, Reply::Ok(Data::Capabilities(vec![])));
