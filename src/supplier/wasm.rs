@@ -76,10 +76,56 @@ impl Capability {
     }
 }
 
+/// The terms of the service a provider uses, which each organization accepts at activation.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Terms {
+    pub url: String,
+    /// Plain text. Never render it as markup.
+    pub notice: String,
+    /// The date the package author last checked the terms.
+    pub checked_on: String,
+}
+
+impl Terms {
+    fn validate(&self) -> Result<()> {
+        // Browsers and Url::parse repair malformed links, so require the exact form.
+        ensure!(
+            self.url.len() <= 2048
+                && self.url.starts_with("https://")
+                && self.url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
+                && reqwest::Url::parse(&self.url).is_ok_and(|url| {
+                    url.domain().is_some_and(|host| host.contains('.'))
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                }),
+            "The terms url must be an HTTPS link with a DNS name and no credentials"
+        );
+        ensure!(
+            !self.notice.trim().is_empty()
+                && self.notice.chars().count() <= 1000
+                && !self.notice.chars().any(|c| {
+                    (c.is_control() && c != '\n')
+                        // Characters that can display text in a misleading order.
+                        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                }),
+            "The terms notice must be plain text with 1 to 1000 characters"
+        );
+        ensure!(
+            // Comparing the text rejects forms such as 2026-1-5 that chrono also reads.
+            chrono::NaiveDate::parse_from_str(&self.checked_on, "%Y-%m-%d")
+                .is_ok_and(|date| date.to_string() == self.checked_on),
+            "The terms checkedOn date must look like 2026-12-20"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct Package {
     pub capabilities: Capabilities,
     pub access: Capability,
+    pub terms: Option<Terms>,
     pub digest: String,
     bytes: std::sync::Arc<Vec<u8>>,
 }
@@ -184,10 +230,20 @@ impl Package {
                 }
             }
         }
+        let terms = def
+            .get("terms")
+            .map(|value| {
+                let terms: Terms =
+                    serde_json::from_value(value.clone()).context("Invalid supplier terms")?;
+                terms.validate()?;
+                Ok::<_, anyhow::Error>(terms)
+            })
+            .transpose()?;
         let digest = crate::plugin_store::wasm_archive::manifest_digest(def)?.to_owned();
         Ok(Self {
             capabilities: caps,
             access,
+            terms,
             digest,
             bytes: Default::default(),
         })

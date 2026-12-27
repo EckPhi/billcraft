@@ -21,6 +21,9 @@ pub struct Provider {
     package_revision: String,
     capabilities: Capabilities,
     host_capability: Option<wasm::Capability>,
+    terms: Option<wasm::Terms>,
+    /// When the organization accepted the terms of the installed revision.
+    terms_accepted_at: Option<String>,
     /// Whether the organization can set a credential. The secret itself is never returned.
     accepts_credential: bool,
     credential_source: Option<host::CredentialSource>,
@@ -38,6 +41,9 @@ pub struct ActivationInput {
     pub package_revision: Option<String>,
     #[serde(default)]
     pub allow_transient_evidence: bool,
+    /// The person confirmed the terms of the package revision in this request.
+    #[serde(default)]
+    pub accept_terms: bool,
     pub monthly_limit: Option<i64>,
 }
 
@@ -102,6 +108,13 @@ impl Runtime {
         }
     }
 
+    fn terms(&self) -> Option<&wasm::Terms> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Wasm(package) => package.terms.as_ref(),
+        }
+    }
+
     fn credential_target(&self) -> Option<host::CredentialTarget<'_>> {
         match self {
             Self::Legacy(_) => None,
@@ -141,8 +154,14 @@ impl Provider {
         activation: Option<storage::Activation>,
     ) -> Result<Self, AccessError> {
         let package_revision = fingerprint(entry, runtime);
+        let terms = runtime.terms().cloned();
+        let terms_accepted_at = match &terms {
+            Some(_) => storage::terms_accepted_at(db, org, &entry.id, &package_revision)?,
+            None => None,
+        };
         let active = activation.as_ref().is_some_and(|a| {
             a.fingerprint == package_revision
+                && (terms.is_none() || terms_accepted_at.is_some())
                 && runtime
                     .credential_scope(db, entry, org)
                     .is_ok_and(|scope| scope == a.credential_scope)
@@ -171,6 +190,8 @@ impl Provider {
                 Runtime::Legacy(_) => None,
                 Runtime::Wasm(package) => Some(package.access.clone()),
             },
+            terms,
+            terms_accepted_at,
             accepts_credential,
             credential_source,
             credential_outdated: credential_source != Some(host::CredentialSource::Saved)
@@ -271,7 +292,7 @@ pub fn configure(
     store.read(|state| {
         let (entry, runtime) = installed(state, org, plugin)?;
         let policy = runtime.capabilities().policy;
-        let db = store.db.lock().unwrap();
+        let mut db = store.db.lock().unwrap();
         let activation = if input.enabled {
             let package_revision = fingerprint(entry, &runtime);
             if input.package_revision.as_deref() != Some(package_revision.as_str()) {
@@ -315,7 +336,25 @@ pub fn configure(
         } else {
             None
         };
-        storage::set_activation(&db, org, plugin, activation.as_ref())?;
+        let tx = db.transaction()?;
+        if let (Some(activation), Some(terms)) = (&activation, runtime.terms()) {
+            let revision = &activation.fingerprint;
+            if input.accept_terms {
+                let terms = serde_json::to_string(terms).expect("terms are serializable");
+                storage::accept_terms(&tx, org, plugin, revision, &terms, Utc::now())?;
+            } else {
+                // Changing the settings of an active provider does not ask again.
+                let active = storage::activation(&tx, org, plugin)?
+                    .is_some_and(|current| current.fingerprint == *revision);
+                if !active || storage::terms_accepted_at(&tx, org, plugin, revision)?.is_none() {
+                    return Err(AccessError::Ineligible(
+                        "Accept the provider's service terms to activate it",
+                    ));
+                }
+            }
+        }
+        storage::set_activation(&tx, org, plugin, activation.as_ref())?;
+        tx.commit()?;
         Provider::from_package(entry, &runtime, org, &db, activation)
     })
 }
@@ -386,6 +425,13 @@ fn approved(
     let activation = storage::activation(db, org, &entry.id)?
         .filter(|a| a.fingerprint == fingerprint(entry, runtime))
         .ok_or(AccessError::Ineligible("provider_inactive"))?;
+    // A matching revision is not enough: releases before 2.9.0 ignore terms, so they could have
+    // activated this package without showing them.
+    if runtime.terms().is_some()
+        && storage::terms_accepted_at(db, org, &entry.id, &activation.fingerprint)?.is_none()
+    {
+        return Err(AccessError::Ineligible("provider_inactive"));
+    }
     if runtime.credential_scope(db, entry, org)? != activation.credential_scope {
         return Err(AccessError::Ineligible("credential_scope_required"));
     }

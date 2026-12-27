@@ -217,6 +217,7 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .modal.wide { width: min(980px, 100%); }
 .modal header { padding: 16px 20px 8px; font-weight: 650; font-size: 16px; }
 .modal .body { padding: 8px 20px; overflow: auto; }
+.modal .terms-notice { white-space: pre-line; overflow-wrap: anywhere; }
 .modal footer { padding: 12px 20px 16px; display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid var(--border); margin-top: 8px; }
 
 #toasts { position: fixed; right: 18px; bottom: 18px; display: grid; gap: 8px; z-index: 100; }

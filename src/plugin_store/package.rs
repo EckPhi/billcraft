@@ -4,6 +4,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const MIN_VERSION: &str = "minBillCraftVersion";
+/// The first release that asks for acceptance of supplier terms. Older ones ignore the field.
+const TERMS_VERSION: semver::Version = semver::Version::new(2, 9, 0);
 
 pub use crate::export::package::KIND as EXPORTER;
 
@@ -157,7 +159,7 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
         bail!("Packages in plugins-v2/ require kind and schemaVersion");
     }
     let kind = kind(def)?;
-    minimum_version(def)?;
+    let minimum = minimum_version(def)?;
     if !matches!(kind, COLLECTOR | SUPPLIER_PROVIDER | EXPORTER) {
         bail!("Unsupported plugin kind: {kind}");
     }
@@ -205,7 +207,10 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
             }
         }
         if wasm {
-            crate::supplier::wasm::Package::from_definition(def)?;
+            let package = crate::supplier::wasm::Package::from_definition(def)?;
+            if package.terms.is_some() && minimum.is_none_or(|minimum| minimum < TERMS_VERSION) {
+                bail!("Packages with terms must set {MIN_VERSION} to {TERMS_VERSION} or later");
+            }
         } else {
             match (def.get("adapter"), def.get("contractVersion")) {
                 (None, None) => {}

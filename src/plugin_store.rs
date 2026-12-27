@@ -1076,8 +1076,10 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
         state.plugins.retain(|p| p.id != id);
         Ok(())
     })?;
-    // Only once the plugin is gone, so a failed deletion keeps its credentials.
-    crate::supplier::storage::remove_credentials(&store.db.lock().unwrap(), id)?;
+    // Only once the plugin is gone, so a failed deletion keeps its credentials and acceptances.
+    let db = store.db.lock().unwrap();
+    crate::supplier::storage::remove_credentials(&db, id)?;
+    crate::supplier::storage::remove_terms_acceptances(&db, id)?;
     Ok(())
 }
 

@@ -1163,3 +1163,337 @@ async fn supplier_without_a_credential_rejects_one() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+const NOTICE: &str =
+    "Automated lookups need an account.\n<img src=x onerror=\"window.injected=true\">";
+
+fn with_terms(definition: &Value) -> Value {
+    let mut definition = definition.clone();
+    definition["minBillCraftVersion"] = json!("2.9.0");
+    definition["terms"] = json!({"url":"https://registry.example/terms?lang=en#use",
+        "notice":NOTICE, "checkedOn":"2026-12-20"});
+    definition
+}
+
+impl Fixture {
+    /// The company provider declares terms and the trade provider does not.
+    async fn with_terms() -> anyhow::Result<Self> {
+        let company = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/plugins/synthetic-company.json"
+        ))?;
+        Self::with_company(&with_terms(&company), COMPANY_WASM).await
+    }
+
+    async fn configure(&self, org: &str, change: Value) -> (StatusCode, Value) {
+        let mut body = json!({"enabled":true, "allow_transient_evidence":true, "monthly_limit":6,
+            "package_revision":self.revision(&self.company).await});
+        body.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let path = format!("/api/supplier-providers/{}", self.company);
+        call(&self.router, org, "PUT", &path, body).await
+    }
+
+    fn acceptances(&self) -> Vec<(String, String, String)> {
+        let db = self.store.db.lock().unwrap();
+        let mut query = db
+            .prepare(
+                "SELECT org_id, package_revision, terms FROM supplier_terms_acceptances
+                 ORDER BY accepted_at",
+            )
+            .unwrap();
+        let rows = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    async fn company_lookup(&self, org: &str, doc: &str) -> Value {
+        let seller =
+            json!({"jurisdiction":"AT", "legal_name":"Example Register GmbH", "locality":"Linz"});
+        self.lookup(org, doc, request(&self.company, seller))
+            .await
+            .1
+    }
+}
+
+#[tokio::test]
+async fn supplier_terms_must_be_accepted_to_activate() -> anyhow::Result<()> {
+    let f = Fixture::with_terms().await?;
+    let provider = f.provider(&f.org).await;
+    assert_eq!(provider["terms"]["notice"], NOTICE);
+    assert_eq!(provider["terms_accepted_at"], Value::Null);
+
+    for change in [json!({}), json!({"accept_terms":false})] {
+        let (status, error) = f.configure(&f.org, change).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error.to_string().contains("service terms"), "{error}");
+    }
+    // A request that fails for another reason records no acceptance.
+    for change in [
+        json!({"accept_terms":true, "monthly_limit":1}),
+        json!({"accept_terms":true, "allow_transient_evidence":false}),
+        json!({"accept_terms":true, "package_revision":"old"}),
+        json!({"accept_terms":true, "enabled":false}),
+    ] {
+        f.configure(&f.org, change).await;
+    }
+    assert!(f.acceptances().is_empty());
+    assert_eq!(f.provider(&f.org).await["active"], false);
+    assert_eq!(
+        f.company_lookup(&f.org, "invoice").await["reason"],
+        "provider_inactive"
+    );
+
+    let (status, provider) = f.configure(&f.org, json!({"accept_terms":true})).await;
+    assert_eq!(status, StatusCode::OK, "{provider}");
+    assert_eq!(provider["active"], true);
+    assert!(provider["terms_accepted_at"].is_string());
+    let [(org, revision, terms)] = &f.acceptances()[..] else {
+        panic!("expected one acceptance");
+    };
+    assert_eq!(
+        (org, json!(revision)),
+        (&f.org, f.revision(&f.company).await)
+    );
+    assert_eq!(serde_json::from_str::<Value>(terms)?, provider["terms"]);
+    assert_eq!(
+        f.company_lookup(&f.org, "invoice").await["status"],
+        "ambiguous"
+    );
+
+    // An active provider keeps its acceptance. Activating it again needs a new one.
+    let (status, _) = f.configure(&f.org, json!({"monthly_limit":8})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = f.configure(&f.org, json!({"enabled":false})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(f.acceptances().len(), 1);
+    let (status, _) = f.configure(&f.org, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Providers without terms activate as before.
+    assert_eq!(f.activate(&f.trade, None).await, StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_terms_are_accepted_and_deleted_per_organization() -> anyhow::Result<()> {
+    let f = Fixture::with_terms().await?;
+    let accept = || json!({"accept_terms":true});
+    assert_eq!(f.configure(&f.org, accept()).await.0, StatusCode::OK);
+    assert_eq!(f.provider("other").await["terms_accepted_at"], Value::Null);
+    assert_eq!(
+        f.configure("other", json!({})).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        f.company_lookup("other", "other-invoice").await["reason"],
+        "provider_inactive"
+    );
+    assert_eq!(f.configure("other", accept()).await.0, StatusCode::OK);
+    assert_eq!(f.acceptances().len(), 2);
+
+    let (status, _) = call(&f.router, &f.org, "DELETE", "/api/orgs/other", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(f.acceptances().len(), 1);
+    let path = format!("/api/plugins/{}", f.company);
+    let (status, _) = call(&f.router, &f.org, "DELETE", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(f.acceptances().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_updates_block_lookups_until_their_terms_are_accepted() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let (status, _) = f.configure(&f.org, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "the installed version has no terms");
+    let artifact = f._directory.path().join("packages/synthetic-company.zip");
+    let package = wasm_archive::Package::from_archive(&std::fs::read(&artifact)?)?;
+    let route = format!("/api/plugins/{}", f.company);
+
+    // The first update adds terms. The second keeps them.
+    for version in ["99.0.0", "99.0.1"] {
+        let mut definition = with_terms(&package.definition);
+        definition["version"] = json!(version);
+        std::fs::write(&artifact, test_archive(&definition, &package.module))?;
+        let preview = format!("{route}/preview?operation=update");
+        let (_, preview) = call(&f.router, &f.org, "GET", &preview, Value::Null).await;
+        let body = json!({"version":version, "token":preview["token"]});
+        let (status, updated) =
+            call(&f.router, &f.org, "POST", &format!("{route}/update"), body).await;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+
+        assert_eq!(f.provider(&f.org).await["active"], false);
+        assert_eq!(
+            f.company_lookup(&f.org, "invoice").await["reason"],
+            "provider_inactive"
+        );
+        let (status, _) = f.configure(&f.org, json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = f.configure(&f.org, json!({"accept_terms":true})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            f.company_lookup(&f.org, "invoice").await["status"],
+            "ambiguous"
+        );
+    }
+    assert_eq!(f.acceptances().len(), 2);
+    Ok(())
+}
+
+/// BillCraft 2.8.0 ignores terms, so its activations have no acceptance.
+#[tokio::test]
+async fn supplier_activation_without_a_recorded_acceptance_is_inactive() -> anyhow::Result<()> {
+    let f = Fixture::with_terms().await?;
+    let (status, _) = f.configure(&f.org, json!({"accept_terms":true})).await;
+    assert_eq!(status, StatusCode::OK);
+    f.store
+        .db
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM supplier_terms_acceptances", [])?;
+
+    assert_eq!(f.provider(&f.org).await["active"], false);
+    assert_eq!(
+        f.company_lookup(&f.org, "invoice").await["reason"],
+        "provider_inactive"
+    );
+    let (status, _) = f.configure(&f.org, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = f.configure(&f.org, json!({"accept_terms":true})).await;
+    assert_eq!(status, StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Chromium; run explicitly in browser CI"]
+async fn supplier_terms_dialog_works_with_the_keyboard() -> anyhow::Result<()> {
+    use std::time::Duration;
+    async fn wait_for(browser: &crate::cdp::Browser, expression: &str) -> anyhow::Result<()> {
+        crate::cdp::with_timeout(expression, Duration::from_secs(12), async {
+            while browser.eval(expression).await? != true {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Ok(())
+        })
+        .await
+    }
+    async fn focused(browser: &crate::cdp::Browser) -> anyhow::Result<Value> {
+        browser
+            .eval("document.activeElement.getAttribute('aria-label') || document.activeElement.textContent")
+            .await
+    }
+
+    let f = Fixture::with_terms().await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let router = f.router.clone();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let browser =
+        crate::cdp::Browser::launch(&f._directory.path().join("browser"), true, None, None).await?;
+    browser
+        .navigate(&format!("{url}/#/settings/provider-plugins"))
+        .await?;
+    let name = f.provider(&f.org).await["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let row = format!(
+        "[...document.querySelectorAll('.plugin-row')].find(row => row.textContent.includes({}))",
+        json!(name)
+    );
+    wait_for(&browser, &format!("!!({row})")).await?;
+    browser
+        .eval(&format!("({row}).querySelector('summary').click()"))
+        .await?;
+    let activate = format!(
+        "[...({row}).querySelectorAll('button')].find(button => button.textContent === 'Activate')"
+    );
+    wait_for(&browser, &format!("!!({activate})")).await?;
+    browser
+        .eval(&format!(
+            "({row}).querySelector('[aria-label=\"Monthly cap\"]').value = 6"
+        ))
+        .await?;
+    browser.eval(&format!("({activate}).focus()")).await?;
+
+    // The evidence approval comes first.
+    browser.press_key("Enter").await?;
+    wait_for(
+        &browser,
+        &format!("({row}).querySelector('[role=status]').textContent.includes('evidence first')"),
+    )
+    .await?;
+    assert_eq!(
+        browser.eval("!document.querySelector('dialog')").await?,
+        true
+    );
+    browser
+        .eval(&format!(
+            "({row}).querySelector('input[type=checkbox]').click()"
+        ))
+        .await?;
+
+    let title = format!("Service terms for {name}");
+    let confirmation = "I have read the terms, and they permit our setup and use";
+    browser.press_key("Enter").await?;
+    wait_for(&browser, "!!document.querySelector('dialog[open]')").await?;
+    assert_eq!(focused(&browser).await?, title.as_str());
+    let shown = browser
+        .eval("({ notice: document.querySelector('.terms-notice').textContent, injected: !!window.injected || !!document.querySelector('dialog img'), link: document.querySelector('dialog a').href, ticked: document.querySelector('dialog input').checked, disabled: document.querySelector('dialog .primary').disabled })")
+        .await?;
+    assert_eq!(
+        shown,
+        json!({"notice":NOTICE, "injected":false, "link":"https://registry.example/terms?lang=en#use",
+            "ticked":false, "disabled":true})
+    );
+    // The disabled button is skipped and focus stays in the dialog.
+    for label in [
+        "https://registry.example/terms?lang=en#use",
+        confirmation,
+        "Cancel",
+        "https://registry.example/terms?lang=en#use",
+    ] {
+        browser.press_key("Tab").await?;
+        assert_eq!(focused(&browser).await?, label);
+    }
+    browser.press_key("Escape").await?;
+    wait_for(&browser, "!document.querySelector('dialog')").await?;
+    assert_eq!(focused(&browser).await?, "Activate");
+    assert!(f.acceptances().is_empty());
+
+    browser.press_key("Enter").await?;
+    wait_for(&browser, "!!document.querySelector('dialog[open]')").await?;
+    browser.press_key("Tab").await?;
+    browser.press_key("Tab").await?;
+    for kind in ["keyDown", "keyUp"] {
+        let mut space = json!({"type":kind, "key":" ", "code":"Space", "windowsVirtualKeyCode":32});
+        if kind == "keyDown" {
+            space["text"] = json!(" ");
+        }
+        browser.call("Input.dispatchKeyEvent", space).await?;
+    }
+    browser.press_key("Tab").await?;
+    browser.press_key("Tab").await?;
+    assert_eq!(focused(&browser).await?, "Accept and activate");
+
+    // A failure is shown in the dialog, which stays open.
+    browser
+        .eval("window.fetchOriginal = fetch; window.fetch = async () => { throw new Error('Connection lost'); }; true")
+        .await?;
+    browser.press_key("Enter").await?;
+    wait_for(
+        &browser,
+        "document.querySelector('dialog[open] [role=alert]')?.textContent === 'Connection lost'",
+    )
+    .await?;
+    browser
+        .eval("window.fetch = window.fetchOriginal; document.querySelector('dialog .primary').focus(); true")
+        .await?;
+    browser.press_key("Enter").await?;
+    wait_for(&browser, "!document.querySelector('dialog')").await?;
+    assert_eq!(focused(&browser).await?, "Active for this organization");
+    assert_eq!(f.acceptances().len(), 1);
+    Ok(())
+}

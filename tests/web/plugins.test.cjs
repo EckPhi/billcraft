@@ -372,3 +372,60 @@ test('a provider plugin saves and removes its API key without showing it', async
   await click(find('button', 'Remove saved credential'));
   assert.equal(calls.pop().body.credential, null);
 });
+
+test('a provider with terms activates only through its confirmed dialog', async () => {
+  const provider = { id: 'register', name: 'Register', package_revision: 'r1', active: false, accepts_credential: true, credential_source: null,
+    terms: { url: 'https://registry.example/terms', notice: 'Needs an account.', checkedOn: '2026-12-20' }, terms_accepted_at: null,
+    capabilities: { policy: { charge: null } },
+    host_capability: { kind: 'https_endpoints', endpoints: [{ name: 'lookup', method: 'POST', url: 'https://registry.example/search', content_type: 'application/json' }] } };
+  const app = harness();
+  const calls = [], dialogs = [], focused = [];
+  const { h } = app.context;
+  Object.assign(app.context, {
+    currentOrg: 'org', fmtDate: (value) => value, fmtTime: (value) => value,
+    h: (...args) => { const node = h(...args); node.focus = () => focused.push(node); return node; },
+    checkbox: (label, checked) => ({ ...app.context.h('label', {}, label), input: { checked } }),
+    modal: (title, body, actions, wide, dismiss, options) => dialogs.push({ title, body: h('div', {}, body), action: actions[0], options }),
+    api: async (method, path, body) => {
+      if (method === 'GET') return [provider];
+      calls.push(JSON.parse(JSON.stringify(body)));
+      return { ...provider, active: true, terms_accepted_at: '2026-12-27T10:00:00Z' };
+    },
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('const supplierTermsLink ='), source.indexOf('const SUPPLIER_STATUS =')), app.context);
+  const control = app.context.supplierActivation({ id: 'register' });
+  control.open = true;
+  await control.toggle();
+  const button = (label) => nodes(control).find((node) => node.tag === 'button' && node.children.includes(label));
+  const status = () => nodes(control).find((node) => node.attrs.role === 'status');
+
+  await click(button('Activate'));
+  assert.equal(status().textContent, 'Allow transient supplier evidence first.');
+  nodes(control).find((node) => node.input).input.checked = true;
+  await click(button('Activate'));
+  assert.equal(status().textContent, 'Save the API key first.');
+  provider.credential_source = 'saved';
+  await click(button('Activate'));
+  assert.equal(calls.length, 0);
+  const [dialog] = dialogs;
+  assert.equal(dialog.title, 'Service terms for Register');
+  assert.equal(dialog.options.nativeDialog, true);
+  assert.equal(dialog.action.confirm.checked, false);
+  for (const shown of [/Needs an account\./, /https:\/\/registry\.example\/terms/, /2026-12-20/, /POST https:\/\/registry\.example\/search/]) {
+    assert.match(text(dialog.body), shown);
+  }
+
+  app.context.currentOrg = 'other';
+  await assert.rejects(dialog.action.onclick(() => {}), /organization changed/);
+  assert.equal(calls.length, 0);
+  app.context.currentOrg = 'org';
+  await dialog.action.onclick(() => {});
+  assert.deepEqual(calls.pop(), { enabled: true, package_revision: 'r1', allow_transient_evidence: true, monthly_limit: null, accept_terms: true });
+  assert.equal(focused.at(-1), status());
+  assert.match(text(control), /Terms accepted 2026-12-27/);
+
+  await click(button('Save activation'));
+  assert.equal(dialogs.length, 1);
+  assert.equal('accept_terms' in calls.pop(), false);
+});

@@ -16,6 +16,11 @@ pub const SCHEMA: &str = "
         reconcile TEXT, secret TEXT NOT NULL,
         PRIMARY KEY (org_id, plugin_id)
     );
+    CREATE TABLE IF NOT EXISTS supplier_terms_acceptances (
+        org_id TEXT NOT NULL, plugin_id TEXT NOT NULL, package_revision TEXT NOT NULL,
+        accepted_at TEXT NOT NULL, terms TEXT NOT NULL,
+        PRIMARY KEY (org_id, plugin_id, package_revision)
+    );
     CREATE TABLE IF NOT EXISTS supplier_operations (
         org_id TEXT NOT NULL, adapter TEXT NOT NULL, request_id TEXT NOT NULL,
         operation_key TEXT NOT NULL UNIQUE, started_at INTEGER NOT NULL, period TEXT NOT NULL,
@@ -148,6 +153,48 @@ pub fn remove_credential(db: &Connection, org: &str, plugin: &str) -> rusqlite::
 pub fn remove_credentials(db: &Connection, plugin: &str) -> rusqlite::Result<()> {
     db.execute(
         "DELETE FROM supplier_credentials WHERE plugin_id = ?1",
+        [plugin],
+    )?;
+    Ok(())
+}
+
+/// When the organization last accepted the terms of this package revision.
+pub fn terms_accepted_at(
+    db: &Connection,
+    org: &str,
+    plugin: &str,
+    revision: &str,
+) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT accepted_at FROM supplier_terms_acceptances
+         WHERE org_id = ?1 AND plugin_id = ?2 AND package_revision = ?3",
+        params![org, plugin, revision],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Keeps a copy of the terms, because a package update replaces the manifest.
+pub fn accept_terms(
+    db: &Connection,
+    org: &str,
+    plugin: &str,
+    revision: &str,
+    terms: &str,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO supplier_terms_acceptances
+         (org_id, plugin_id, package_revision, accepted_at, terms) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![org, plugin, revision, now.to_rfc3339(), terms],
+    )?;
+    Ok(())
+}
+
+/// Remove the acceptances of every organization with the plugin.
+pub fn remove_terms_acceptances(db: &Connection, plugin: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM supplier_terms_acceptances WHERE plugin_id = ?1",
         [plugin],
     )?;
     Ok(())
