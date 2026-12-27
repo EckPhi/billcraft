@@ -265,3 +265,107 @@ async fn stores_report_an_unmet_minimum_and_keep_the_installed_version() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn supplier_terms_are_strict_and_need_a_supporting_release() -> Result<()> {
+    let (mut valid, module) = packages().pop().unwrap();
+    valid["minBillCraftVersion"] = json!("2.9.0");
+    valid["terms"] = json!({"url": "https://registry.example/terms?lang=en#use",
+        "notice": "First line\nSecond line", "checkedOn": "2026-12-20"});
+    read(&valid, &module)?;
+    reject_unknown_field(&valid, &module, "/terms");
+
+    let long_url = format!("https://registry.example/{}", "a".repeat(2048));
+    let invalid = [
+        (
+            "url",
+            vec![
+                json!("http://registry.example/terms"),
+                json!("javascript:alert(1)"),
+                json!("https://user:password@registry.example/terms"),
+                json!("https://user@registry.example/terms"),
+                json!("https://@registry.example/terms"),
+                json!("https:///registry.example/terms"),
+                json!("https://registry%2eexample/terms"),
+                json!("https://registry.example:/terms"),
+                json!("https://127.0.0.1/terms"),
+                json!("https://[::1]/terms"),
+                json!("https://localhost/terms"),
+                json!(" https://registry.example/terms"),
+                json!("https://registry.example/ter\nms"),
+                json!("https:/registry.example/terms"),
+                json!("https://registry.example\\@other.example/"),
+                json!(long_url),
+                json!(""),
+                json!(1),
+                Value::Null,
+            ],
+        ),
+        (
+            "notice",
+            vec![
+                json!(" \n"),
+                json!("a".repeat(1001)),
+                json!("tab\tcharacter"),
+                json!("null\0"),
+                json!("reversed \u{202e}text"),
+                json!("isolated \u{2066}text"),
+                Value::Null,
+            ],
+        ),
+        (
+            "checkedOn",
+            vec![
+                json!("2026-02-30"),
+                json!("2026-1-5"),
+                json!("20.12.2026"),
+                json!("-0001-12-20"),
+                json!("+10000-12-20"),
+                json!("2026-12-20T00:00:00Z"),
+                json!(""),
+                Value::Null,
+            ],
+        ),
+    ];
+    let mut accepted = Vec::new();
+    for (field, values) in invalid {
+        for value in values {
+            let mut definition = valid.clone();
+            definition["terms"][field] = value.clone();
+            if read(&definition, &module).is_ok() {
+                accepted.push(format!("{field} {value}"));
+            }
+        }
+        let mut missing = valid.clone();
+        missing["terms"].as_object_mut().unwrap().remove(field);
+        assert!(read(&missing, &module).is_err(), "accepted no {field}");
+    }
+    let mut accented = valid.clone();
+    accented["terms"]["notice"] = json!("ü".repeat(1000));
+    read(&accented, &module)?;
+    let positional = json!(["https://registry.example/terms", "Notice", "2026-12-20"]);
+    for value in [Value::Null, json!("text"), json!([]), positional] {
+        let mut definition = valid.clone();
+        definition["terms"] = value.clone();
+        if read(&definition, &module).is_ok() {
+            accepted.push(format!("terms {value}"));
+        }
+    }
+    assert!(accepted.is_empty(), "accepted {accepted:#?}");
+    let mut port = valid.clone();
+    port["terms"]["url"] = json!("https://Registry.example:8443/terms");
+    read(&port, &module)?;
+
+    for minimum in [None, Some("2.8.0")] {
+        let mut definition = valid.clone();
+        definition
+            .as_object_mut()
+            .unwrap()
+            .remove("minBillCraftVersion");
+        if let Some(minimum) = minimum {
+            definition["minBillCraftVersion"] = json!(minimum);
+        }
+        assert!(error(&definition, &module).contains("must set minBillCraftVersion to 2.9.0"));
+    }
+    Ok(())
+}

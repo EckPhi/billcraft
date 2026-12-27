@@ -402,12 +402,14 @@ candidate such as `2.9.0-rc.1` does not meet a minimum of `2.9.0`. If the offici
 also lists a minimum for the release, both values must match.
 
 BillCraft ignores unknown fields at the top level of these manifests. It rejects unknown fields
-in `hostCapability` and its endpoints, settings `fields`, supplier `capabilities`, and `wasm`.
+in `hostCapability` and its endpoints, settings `fields`, supplier `capabilities` and `terms`, and
+`wasm`.
 
 | Manifest change | What to publish |
 | --- | --- |
 | Add descriptive top-level metadata | Nothing extra. Older versions ignore it. |
 | Add a top-level field that the package needs to work | Set `minBillCraftVersion` to the first release that supports it. |
+| Add `terms` to a supplier package | Set `minBillCraftVersion` to `2.9.0` or later. BillCraft rejects the package otherwise. |
 | Add a field type, or an option in a settings field, `hostCapability`, an endpoint, or `capabilities` | Set `minBillCraftVersion` to the first release that supports it. |
 | Remove, rename, or change the meaning of an existing manifest field | A new `schemaVersion`. |
 | Return an optional result field that a later release added, such as a failure `code` | Set `minBillCraftVersion` to the first release that supports it. |
@@ -429,6 +431,40 @@ object contains the module's `sha256`. Publish a new `version` such as `1.2.3` w
 package changes. BillCraft offers a Wasm package as an update only when its version is newer.
 BillCraft displays the digest and capability changes in the update preview and asks each
 organization to approve the installed revision.
+
+#### Service terms
+
+If the provider uses a service with its own terms, add the optional top-level `terms` object:
+
+```json
+"minBillCraftVersion": "2.9.0",
+"terms": {
+  "url": "https://registry.example/terms",
+  "notice": "Automated lookups need a registered account.",
+  "checkedOn": "2026-12-20"
+}
+```
+
+All three fields are required. `url` is an HTTPS link of at most 2048 characters, without credentials.
+`notice` is plain text of at most 1000 characters. It can contain line breaks, but no other control
+characters or characters that change the text direction. `checkedOn` is the date you last checked the
+terms.
+
+BillCraft 2.8.0 ignores `terms` and would activate the provider without showing them. Packages with
+`terms` must therefore set `minBillCraftVersion` to `2.9.0` or later.
+
+When someone activates the provider, BillCraft shows its name, the notice, the link, the date, and the
+destinations that receive data. They must confirm that the terms permit their setup and use. BillCraft
+does not check whether they do, or whether the linked page has changed. API clients send
+`"accept_terms": true` with the reviewed `package_revision`, and activation fails without it.
+
+BillCraft records the time, organization, package revision, and accepted terms. Each organization
+accepts the terms separately. Every package update needs a new acceptance, including one that adds
+terms to an active provider, and lookups stay blocked until then. Deactivating and activating the provider
+also asks again, but changing the settings of an active provider does not. The records are deleted
+with the plugin or the organization, and portable backups exclude them.
+
+#### Module interface
 
 The ABI uses a self-contained core Wasm module. Export 32-bit `memory`, an
 `alloc(i32 length) -> i32 offset` function, and

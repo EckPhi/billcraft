@@ -90,11 +90,27 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false } = {
   const back = nativeDialog ? h("dialog", { class: "modal-back", "aria-label": title }) :
     h("div", { class: "modal-back" });
   const close = () => nativeDialog ? back.close() : back.remove();
-  const footer = h("footer", {}, (actions || []).map((a) =>
-    h("button", { class: "btn " + (a.class || ""), onclick: async (ev) => {
-      ev.target.disabled = true;
-      try { await a.onclick(close); close(); } catch (e) { fail(e); } finally { ev.target.disabled = false; }
-    } }, a.label)));
+  // Toasts stay behind a native dialog, so it shows its own errors.
+  const problem = h("p", { class: "notice small", role: "alert" });
+  const showError = (e) => {
+    if (!nativeDialog) return fail(e);
+    problem.textContent = e.message || String(e);
+    footer.before(problem);
+  };
+  // An action with a `confirm` checkbox stays disabled until it is ticked.
+  const footer = h("footer", {}, (actions || []).map((a) => {
+    let pending = false;
+    const update = () => { button.disabled = pending || (!!a.confirm && !a.confirm.checked); };
+    const button = h("button", { class: "btn " + (a.class || ""), onclick: async () => {
+      pending = true;
+      update();
+      problem.remove();
+      try { await a.onclick(close); close(); } catch (e) { showError(e); } finally { pending = false; update(); }
+    } }, a.label);
+    a.confirm?.addEventListener("change", update);
+    update();
+    return button;
+  }));
   footer.prepend(h("button", { class: "btn ghost", onclick: close }, dismiss || (actions && actions.length ? "Cancel" : "Close")));
   const heading = h("header", { tabindex: nativeDialog ? -1 : null, autofocus: nativeDialog }, title);
   back.append(h("div", { class: "modal" + (wide ? " wide" : "") }, heading, h("div", { class: "body" }, body), footer));
@@ -3114,6 +3130,21 @@ function inboxVendorPicker(doc, assign, detected) {
     dropdown, selectedSource, suggestion, supplierReview(doc))) };
 }
 
+const supplierTermsLink = (terms, label) => h("a", { href: terms.url, target: "_blank", rel: "noopener noreferrer" }, label);
+
+function supplierTermsDialog(provider, accept) {
+  const { terms } = provider;
+  const confirmed = checkbox("I have read the terms, and they permit our setup and use", false);
+  modal(`Service terms for ${provider.name}`, [
+    h("p", { class: "terms-notice", dir: "auto" }, terms.notice),
+    h("p", {}, "Terms: ", supplierTermsLink(terms, terms.url)),
+    h("p", { class: "small muted" }, `Last checked by the package author on ${fmtDate(terms.checkedOn)}. The terms may have changed since then.`),
+    h("p", {}, "Destinations that receive data:"),
+    supplierDestinations(provider.host_capability) || h("p", { class: "small" }, "None. Lookups run inside BillCraft."),
+    confirmed,
+  ], [{ label: "Accept and activate", class: "primary", confirm: confirmed.input, onclick: accept }], false, null, { nativeDialog: true });
+}
+
 function supplierActivation(plugin) {
   const org = currentOrg;
   const body = h("div", { class: "small" });
@@ -3126,7 +3157,7 @@ function supplierActivation(plugin) {
     const destinations = supplierDestinations(capability);
     const limit = charge ? inp(entered.limit ?? provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
     const approve = checkbox("Allow transient supplier evidence in invoice review", entered.approved ?? provider.active);
-    const status = h("p", { class: "small muted", role: "status" }, provider.active ? "Active for this organization" : "Inactive for this organization");
+    const status = h("p", { class: "small muted", role: "status", tabindex: -1 }, provider.active ? "Active for this organization" : "Inactive for this organization");
     const keyLabel = capability?.kind === "https" ? "Access token" : "API key";
     const keySaved = provider.credential_source === "saved";
     const key = provider.accepts_credential ? h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel,
@@ -3163,11 +3194,27 @@ function supplierActivation(plugin) {
         status.textContent = "Enter a whole number of minor units.";
         return;
       }
-      try {
-        const updated = await api("PUT", `/api/supplier-providers/${encodeURIComponent(plugin.id)}`, {
-          enabled, package_revision: provider.package_revision, allow_transient_evidence: approve.input.checked,
-          monthly_limit: enabled && limit ? Number(limit.value) : null,
+      const configure = (terms) => api("PUT", `/api/supplier-providers/${encodeURIComponent(plugin.id)}`, {
+        enabled, package_revision: provider.package_revision, allow_transient_evidence: approve.input.checked,
+        monthly_limit: enabled && limit ? Number(limit.value) : null, ...terms,
+      });
+      if (enabled && provider.terms && !provider.active) {
+        // Settle everything else first, so accepting the terms is the last step.
+        const missing = !approve.input.checked ? "Allow transient supplier evidence first."
+          : limit && Number(limit.value) < charge.maximum_minor ? `Enter a monthly cap of at least ${charge.maximum_minor} minor units.`
+            : key && !provider.credential_source ? `Save the ${keyLabel} first.` : null;
+        if (missing) { status.textContent = missing; return; }
+        supplierTermsDialog(provider, async (close) => {
+          if (org !== currentOrg) throw new Error("The organization changed. Open Organization settings again.");
+          const updated = await configure({ accept_terms: true });
+          // Closing returns focus to the Activate button, which drawing then replaces.
+          close();
+          if (org === currentOrg) draw(updated).focus();
         });
+        return;
+      }
+      try {
+        const updated = await configure();
         if (org === currentOrg) draw(updated);
       } catch (error) { status.textContent = error.message; }
     };
@@ -3183,6 +3230,8 @@ function supplierActivation(plugin) {
       finally { reconcile.disabled = false; }
     } }, "Reconcile pending charge");
     body.replaceChildren(h("div", {}, status, outdated,
+      provider.terms && provider.terms_accepted_at && provider.active
+        ? h("p", {}, `Terms accepted ${fmtTime(provider.terms_accepted_at)}. `, supplierTermsLink(provider.terms, "Read the terms")) : null,
       key ? h("div", {}, field(keyLabel, key, "Used only for this organization and the endpoints below."),
         h("div", { class: "row" },
           keyButton(`Save ${keyLabel}`, () => key.value.trim()),
@@ -3195,6 +3244,7 @@ function supplierActivation(plugin) {
         h("button", { class: "btn sm", onclick: () => save(true) }, provider.active ? "Save activation" : "Activate"),
         provider.active ? h("button", { class: "btn sm", onclick: () => save(false) }, "Deactivate") : null,
         provider.pending_charge ? reconcile : null)));
+    return status;
   };
   control.addEventListener("toggle", async () => {
     if (!control.open || org !== currentOrg) return;
