@@ -461,7 +461,8 @@ async fn supplier_reconciliation_without_a_provider_receipt_releases_reservation
                 &tx,
                 &scope,
                 "interrupted-before-dispatch",
-                adapter.capabilities().policy,
+                adapter.capabilities().policy.into(),
+                &storage::Target::default(),
                 Some(2),
                 Utc::now()
             )?,

@@ -2,18 +2,28 @@
 #[allow(dead_code)]
 #[path = "../../../../../src/supplier/contract.rs"]
 mod contract;
+#[cfg(feature = "vat")]
+#[allow(dead_code)]
+#[path = "../../../../../src/supplier/contract_v2.rs"]
+mod contract_v2;
 #[allow(dead_code)]
 #[path = "../../../../../src/supplier/synthetic_data.rs"]
 mod synthetic_data;
+#[cfg(feature = "vat")]
+mod vat;
 
 use chrono::{DateTime, Utc};
+#[cfg(not(feature = "vat"))]
 use contract::{LookupContext, LookupStatus, ProviderResult, Settlement, SupplierQuery};
+#[cfg(feature = "vat")]
+use contract_v2::SupplierQuery;
 use serde::Deserialize;
+#[cfg(not(feature = "vat"))]
 use synthetic_data::Adapter;
 
 #[cfg(feature = "company")]
 const PROVIDER: Adapter = Adapter::Company;
-#[cfg(not(feature = "company"))]
+#[cfg(not(any(feature = "company", feature = "vat")))]
 const PROVIDER: Adapter = Adapter::Trade;
 
 #[cfg(feature = "company")]
@@ -47,6 +57,9 @@ pub extern "C" fn alloc(length: u32) -> u32 {
 pub unsafe extern "C" fn invoke(operation: i32, offset: u32, length: u32) -> u64 {
     let input = unsafe { std::slice::from_raw_parts(offset as *const u8, length as usize) };
     let bytes = match operation {
+        #[cfg(feature = "vat")]
+        0 => serde_json::to_vec(&vat::capabilities()).unwrap(),
+        #[cfg(not(feature = "vat"))]
         0 => {
             let mut capabilities = PROVIDER.capabilities();
             capabilities.policy.timeout_ms = 1_000;
@@ -67,6 +80,12 @@ pub unsafe extern "C" fn invoke(operation: i32, offset: u32, length: u32) -> u64
     (u64::from(bytes.as_mut_ptr() as u32) << 32) | bytes.len() as u64
 }
 
+#[cfg(feature = "vat")]
+fn lookup(input: Lookup) -> contract_v2::ProviderResult {
+    vat::lookup(&input.query, input.retrieved_at)
+}
+
+#[cfg(not(feature = "vat"))]
 fn lookup(input: Lookup) -> ProviderResult {
     let value = match &input.query {
         SupplierQuery::Identifier { value, .. } => value,

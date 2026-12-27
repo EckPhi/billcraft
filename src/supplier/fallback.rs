@@ -1,4 +1,4 @@
-use super::contract::SupplierQuery;
+use super::contract_v2::SupplierQuery;
 use chrono::{DateTime, Utc};
 use data_encoding::HEXLOWER;
 use hmac::{Hmac, Mac};
@@ -20,6 +20,30 @@ impl FallbackProofs {
             serde_json::to_vec(&(expires_at, scope, query)).expect("serializable supplier query");
         mac.update(&message);
         mac
+    }
+
+    /// Identifies repeated lookups without storing what was looked up. The key changes with
+    /// each start, so nobody can use the database to test for a number later.
+    pub fn repeat_key(&self, org: &str, adapter: &str, query: &SupplierQuery) -> String {
+        // Changed details still count as a lookup of the same number.
+        let subject = match query {
+            SupplierQuery::Identifier {
+                jurisdiction,
+                namespace,
+                value,
+                ..
+            } => ["identifier", jurisdiction, namespace, value],
+            SupplierQuery::NameLocation {
+                jurisdiction,
+                name,
+                locality,
+            } => ["name", jurisdiction, name, locality],
+        };
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.0).expect("fixed HMAC key size");
+        mac.update(
+            &serde_json::to_vec(&("repeat", org, adapter, subject)).expect("serializable subject"),
+        );
+        HEXLOWER.encode(&mac.finalize().into_bytes())
     }
 
     pub fn issue(&self, now: DateTime<Utc>, scope: [&str; 4], query: &SupplierQuery) -> String {
@@ -68,6 +92,8 @@ mod tests {
             namespace: "synthetic-company".into(),
             value: "0017".into(),
             holder: None,
+            match_fields: vec![],
+            requester_vat: None,
         };
         let proof = proofs.issue(now, scope, &query);
         assert!(proofs.verify(&proof, now, scope, &query));

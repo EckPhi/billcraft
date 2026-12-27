@@ -1,4 +1,9 @@
-use super::contract::{Capabilities, LookupStatus, ProviderResult, Record, Settlement};
+use super::{
+    contract::{self, Record, RecordKind, Settlement},
+    contract_v2::{
+        self, Capabilities, IdentifierFormat, LookupStatus, ProviderResult, SupplierQuery,
+    },
+};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,7 +24,11 @@ pub const MAX_ENDPOINTS: usize = 8;
 pub const MAX_OUTPUT: usize = 128 * 1024;
 const MAX_MEMORY: usize = 16 * 1024 * 1024;
 const FUEL: u64 = 10_000_000;
+/// The longest deadline of version 1 packages. Longer ones count as slow.
 pub const MAX_TIMEOUT_MS: u64 = 2_000;
+/// Some national VAT services need close to 8 seconds.
+pub const MAX_SLOW_TIMEOUT_MS: u64 = 15_000;
+const MAX_REUSE_SECONDS: u64 = 24 * 60 * 60;
 pub(crate) const TICK_MS: u64 = 5;
 pub const DISCOVER: i32 = 0;
 pub const LOOKUP: i32 = 1;
@@ -141,6 +150,7 @@ impl Terms {
 
 #[derive(Clone)]
 pub struct Package {
+    pub contract_version: u64,
     pub capabilities: Capabilities,
     pub access: Capability,
     pub terms: Option<Terms>,
@@ -154,27 +164,43 @@ impl Package {
             def["id"].as_str().is_some_and(label),
             "Invalid supplier package ID"
         );
-        ensure!(
-            def["contractVersion"].as_u64() == Some(super::contract::CONTRACT_VERSION),
-            "Unsupported supplier lookup contract version"
-        );
+        let contract_version = def["contractVersion"]
+            .as_u64()
+            .filter(|version| supported_contract(*version))
+            .context("Unsupported supplier lookup contract version")?;
         ensure!(
             def["wasmAbiVersion"].as_u64() == Some(1),
             "Unsupported supplier Wasm ABI version"
         );
-        let caps: Capabilities = serde_json::from_value(def["capabilities"].clone())
+        let caps = capabilities(contract_version, def["capabilities"].clone())
             .context("Invalid supplier capabilities")?;
         let access: Capability = serde_json::from_value(def["hostCapability"].clone())
             .context("Invalid supplier host capability")?;
         let policy = &caps.policy;
         ensure!(
-            (10..=MAX_TIMEOUT_MS).contains(&policy.timeout_ms)
-                && (1..=600).contains(&policy.requests_per_minute),
+            (10..=if contract_version == contract::CONTRACT_VERSION {
+                MAX_TIMEOUT_MS
+            } else {
+                MAX_SLOW_TIMEOUT_MS
+            })
+                .contains(&policy.timeout_ms)
+                && (1..=600).contains(&policy.requests_per_minute)
+                && policy
+                    .server_requests_per_minute
+                    .is_none_or(|limit| (1..=600).contains(&limit)),
             "Invalid supplier timeout or quota"
         );
         ensure!(
-            caps.jurisdiction.len() == 2
-                && caps.jurisdiction.bytes().all(|b| b.is_ascii_uppercase())
+            policy.repeat_limit.is_none_or(|limit| {
+                (1..=100).contains(&limit.lookups)
+                    && (60..=MAX_REUSE_SECONDS as i64).contains(&limit.seconds)
+            }) && policy
+                .reuse_seconds
+                .is_none_or(|seconds| (1..=MAX_REUSE_SECONDS).contains(&seconds)),
+            "Invalid supplier repeat limit or reuse period"
+        );
+        ensure!(
+            jurisdictions(&caps.jurisdictions)
                 && caps.identifiers.len() <= 16
                 && (!caps.identifiers.is_empty() || caps.name_and_locality),
             "Invalid supplier query capabilities"
@@ -186,6 +212,27 @@ impl Package {
                         .iter()
                         .any(|other| other.namespace == item.namespace),
                 "Invalid or duplicate supplier identifier namespace"
+            );
+        }
+        ensure!(
+            (caps.match_fields.is_empty() && !caps.requester_vat)
+                || caps
+                    .identifiers
+                    .iter()
+                    .any(|item| item.format == IdentifierFormat::Vat),
+            "Match fields and the requester VAT number require a VAT identifier"
+        );
+        for (index, item) in caps.match_fields.iter().enumerate() {
+            ensure!(
+                jurisdictions(&item.jurisdictions)
+                    && item
+                        .jurisdictions
+                        .iter()
+                        .all(|code| caps.jurisdictions.contains(code))
+                    && !caps.match_fields[..index]
+                        .iter()
+                        .any(|other| other.field == item.field),
+                "Invalid or duplicate supplier match field"
             );
         }
         if let Some(charge) = &policy.charge {
@@ -261,6 +308,7 @@ impl Package {
             .transpose()?;
         let digest = crate::plugin_store::wasm_archive::manifest_digest(def)?.to_owned();
         Ok(Self {
+            contract_version,
             capabilities: caps,
             access,
             terms,
@@ -341,14 +389,43 @@ impl Package {
             Instant::now() + Duration::from_secs(2),
         )
         .output?;
-        let discovered: Capabilities =
-            serde_json::from_slice(&output).context("Invalid Wasm discovery result")?;
+        let discovered = serde_json::from_slice(&output)
+            .map_err(anyhow::Error::from)
+            .and_then(|value| capabilities(self.contract_version, value))
+            .context("Invalid Wasm discovery result")?;
         ensure!(
             discovered == self.capabilities,
             "Wasm discovery differs from the supplier manifest"
         );
         Ok(())
     }
+}
+
+impl contract_v2::Policy {
+    pub fn is_slow(&self) -> bool {
+        self.timeout_ms > MAX_TIMEOUT_MS
+    }
+}
+
+pub fn supported_contract(version: u64) -> bool {
+    (contract::CONTRACT_VERSION..=contract_v2::CONTRACT_VERSION).contains(&version)
+}
+
+fn capabilities(contract_version: u64, value: Value) -> Result<Capabilities> {
+    Ok(if contract_version == contract::CONTRACT_VERSION {
+        serde_json::from_value::<contract::Capabilities>(value)?.into()
+    } else {
+        serde_json::from_value(value)?
+    })
+}
+
+fn jurisdictions(codes: &[String]) -> bool {
+    (1..=64).contains(&codes.len())
+        && codes.iter().enumerate().all(|(index, code)| {
+            code.len() == 2
+                && code.bytes().all(|b| b.is_ascii_uppercase())
+                && !codes[..index].contains(code)
+        })
 }
 
 fn label(value: &str) -> bool {
@@ -387,6 +464,8 @@ static ENGINE: LazyLock<Result<Engine>> = LazyLock::new(|| {
 });
 static MODULES: Mutex<VecDeque<(String, Module)>> = Mutex::new(VecDeque::new());
 static INVOCATIONS: Semaphore = Semaphore::const_new(4);
+/// Slow providers share fewer workers, so they cannot hold up the others.
+static SLOW_INVOCATIONS: Semaphore = Semaphore::const_new(2);
 pub static VALIDATIONS: Semaphore = Semaphore::const_new(2);
 
 pub(crate) fn engine() -> Result<&'static Engine> {
@@ -565,15 +644,24 @@ fn exchange_bytes(
 
 pub async fn run_blocking<T: Send + 'static>(
     deadline: Instant,
+    slow: bool,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T> {
-    let permit = tokio::time::timeout_at(deadline.into(), INVOCATIONS.acquire()).await??;
+    let permits = tokio::time::timeout_at(deadline.into(), async {
+        let slow = if slow {
+            Some(SLOW_INVOCATIONS.acquire().await?)
+        } else {
+            None
+        };
+        Ok::<_, anyhow::Error>((slow, INVOCATIONS.acquire().await?))
+    })
+    .await??;
     // If the blocking pool is busy, cancel work that has yet to start. Once
     // running, keep its settlement result even when a submitted request times out.
     let claimed = Arc::new(AtomicBool::new(false));
     let worker_claim = Arc::clone(&claimed);
     let mut worker = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+        let _permits = permits;
         ensure!(
             !worker_claim.swap(true, Ordering::AcqRel) && Instant::now() < deadline,
             "Supplier invocation deadline elapsed before starting"
@@ -596,8 +684,9 @@ pub async fn run(
     input: Vec<u8>,
     exchange: Option<Exchange>,
     deadline: Instant,
+    slow: bool,
 ) -> Outcome {
-    run_blocking(deadline, move || {
+    run_blocking(deadline, slow, move || {
         invoke(&module, operation, &input, exchange, deadline)
     })
     .await
@@ -610,13 +699,19 @@ pub async fn run(
 
 pub fn evidence(
     output: &[u8],
-    caps: &Capabilities,
+    contract_version: u64,
+    query: &SupplierQuery,
     retrieved_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<ProviderResult> {
-    let mut result: ProviderResult =
-        serde_json::from_slice(output).context("Invalid supplier evidence")?;
+    let first_version = contract_version == contract::CONTRACT_VERSION;
+    let mut result = if first_version {
+        serde_json::from_slice::<contract::ProviderResult>(output).map(Into::into)
+    } else {
+        serde_json::from_slice::<ProviderResult>(output)
+    }
+    .context("Invalid supplier evidence")?;
     let valid_record = |record: &Record| {
-        record.jurisdiction == caps.jurisdiction
+        record.jurisdiction == query.jurisdiction()
             && label(&record.namespace)
             && !record.id.is_empty()
             && record.id.len() <= 300
@@ -635,7 +730,6 @@ pub fn evidence(
         "Inconsistent supplier result"
     );
     for candidate in &mut result.candidates {
-        use super::contract::RecordKind;
         ensure!(valid_record(&candidate.record), "Invalid supplier record");
         ensure!(
             candidate.registered_holder.as_ref().is_none_or(|holder| {
@@ -649,13 +743,37 @@ pub fn evidence(
     if let Some(vat) = &mut result.vat {
         ensure!(
             valid_record(&vat.registration)
-                && vat.registration.kind == super::contract::RecordKind::VatRegistration
+                && vat.registration.kind == RecordKind::VatRegistration
                 && vat
                     .request_reference
                     .as_ref()
                     .is_none_or(|value| value.len() <= 300),
             "Invalid VAT evidence"
         );
+        ensure!(
+            first_version
+                || matches!(query, SupplierQuery::Identifier { namespace, value, .. }
+                    if vat.registration.namespace == *namespace && vat.registration.id == *value),
+            "The VAT evidence describes another number"
+        );
+        ensure!(
+            vat.matches.iter().enumerate().all(|(index, item)| {
+                query
+                    .match_fields()
+                    .iter()
+                    .any(|input| input.field == item.field)
+                    && !vat.matches[..index]
+                        .iter()
+                        .any(|other| other.field == item.field)
+            }),
+            "Supplier match results require a submitted field"
+        );
+        if !first_version {
+            vat.request_reference = vat
+                .request_reference
+                .take()
+                .filter(|value| query.requester_vat().is_some() && !value.trim().is_empty());
+        }
         vat.checked_at = retrieved_at;
     }
     for observations in result
@@ -756,7 +874,9 @@ mod tests {
             let deadline = Instant::now() + Duration::from_millis(20);
             let result = tokio::time::timeout(
                 Duration::from_secs(1),
-                run_blocking(deadline, move || started.fetch_add(1, Ordering::Relaxed)),
+                run_blocking(deadline, false, move || {
+                    started.fetch_add(1, Ordering::Relaxed)
+                }),
             )
             .await;
             release.send(())?;
@@ -827,12 +947,13 @@ mod tests {
             retry_after_seconds: 31,
         }
         .into());
-        let reply = super::super::service::guest_failure(throttled.output.unwrap_err());
+        let reply = super::super::service::guest_failure(&throttled.output.unwrap_err());
         assert_eq!(reply.status, LookupStatus::Unavailable);
         assert_eq!(reply.retry_after_seconds, Some(31));
+        assert_eq!(reply.retry_scope, contract_v2::RetryScope::Service);
 
         let failed = run(anyhow!("Invalid SOAP response"));
-        let reply = super::super::service::guest_failure(failed.output.unwrap_err());
+        let reply = super::super::service::guest_failure(&failed.output.unwrap_err());
         assert_eq!(reply.status, LookupStatus::ServiceError);
         assert_eq!(reply.retry_after_seconds, None);
     }

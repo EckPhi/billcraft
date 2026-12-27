@@ -1,0 +1,81 @@
+{
+  "id": "synthetic-vat",
+  "name": "Synthetic VAT service",
+  "version": "1.0.0",
+  "kind": "supplier-data-provider",
+  "schemaVersion": 2,
+  "contractVersion": 2,
+  "minBillCraftVersion": "2.9.0",
+  "description": "Demonstrates VAT checks in several countries, matching of submitted details, throttling and limits.",
+  "wasmAbiVersion": 1,
+  "capabilities": {
+    "jurisdictions": [
+      "AT",
+      "DE",
+      "DK",
+      "ES",
+      "FR",
+      "GR"
+    ],
+    "identifiers": [
+      {
+        "namespace": "synthetic-vat",
+        "requires_holder": false,
+        "format": "vat"
+      }
+    ],
+    "name_and_locality": false,
+    "match_fields": [
+      {
+        "field": "legal_name",
+        "jurisdictions": [
+          "ES"
+        ]
+      },
+      {
+        "field": "street",
+        "jurisdictions": [
+          "ES"
+        ]
+      },
+      {
+        "field": "postal_code",
+        "jurisdictions": [
+          "ES"
+        ]
+      },
+      {
+        "field": "city",
+        "jurisdictions": [
+          "ES"
+        ]
+      },
+      {
+        "field": "company_type",
+        "jurisdictions": [
+          "ES"
+        ]
+      }
+    ],
+    "requester_vat": true,
+    "policy": {
+      "timeout_ms": 15000,
+      "requests_per_minute": 10,
+      "server_requests_per_minute": 12,
+      "repeat_limit": {
+        "lookups": 3,
+        "seconds": 86400
+      },
+      "reuse_seconds": 86400,
+      "retention": "transient",
+      "charge": null,
+      "requires_credential": false
+    }
+  },
+  "hostCapability": {
+    "kind": "local"
+  },
+  "wasm": {
+    "sha256": "0a49a60825e807c36ae6095cd125657dbb2dccd7771a3981e91eaffa22f8a82a"
+  }
+}

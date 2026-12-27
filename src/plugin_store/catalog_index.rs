@@ -336,8 +336,9 @@ impl Plugin {
             }
             package::SUPPLIER_PROVIDER => {
                 release.package_schema_version == 2
-                    && release.contract_version.map(u64::from)
-                        == Some(crate::supplier::contract::CONTRACT_VERSION)
+                    && release.contract_version.is_some_and(|version| {
+                        crate::supplier::wasm::supported_contract(version.into())
+                    })
                     && release.wasm_abi_version == Some(1)
             }
             _ => false,

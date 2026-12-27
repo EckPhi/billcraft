@@ -18,6 +18,10 @@ struct Service {
 
 impl Service {
     async fn start(reply: &'static str) -> Self {
+        Self::start_slow(reply, std::time::Duration::ZERO).await
+    }
+
+    async fn start_slow(reply: &'static str, delay: std::time::Duration) -> Self {
         let seen = Arc::new(Mutex::new(vec![]));
         let log = seen.clone();
         let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
@@ -33,6 +37,7 @@ impl Service {
                     parts.uri,
                     credential.map_or("", |value| value.to_str().unwrap())
                 ));
+                tokio::time::sleep(delay).await;
                 reply
             }
         });
@@ -210,8 +215,6 @@ mod redirected {
 
     /// A provider that returns the service's reply as its evidence.
     fn supplier_package(folder: &Path, requires_credential: bool) {
-        use sha2::Digest;
-        use std::io::Write;
         let capabilities = json!({
             "jurisdiction": "AT",
             "identifiers": [{"namespace": "register", "requires_holder": false}],
@@ -219,6 +222,12 @@ mod redirected {
             "policy": {"timeout_ms": 2000, "requests_per_minute": 6, "retention": "transient",
                 "charge": null, "requires_credential": requires_credential},
         });
+        write_supplier_package(folder, 1, capabilities);
+    }
+
+    fn write_supplier_package(folder: &Path, contract_version: u64, capabilities: Value) {
+        use sha2::Digest;
+        use std::io::Write;
         let text = capabilities.to_string();
         let module = wat::parse_str(format!(
             r#"(module
@@ -251,7 +260,8 @@ mod redirected {
             .collect();
         let manifest = json!({
             "id": "test-register", "name": "Test register", "version": "1.0.0",
-            "kind": "supplier-data-provider", "schemaVersion": 2, "contractVersion": 1,
+            "kind": "supplier-data-provider", "schemaVersion": 2,
+            "contractVersion": contract_version, "minBillCraftVersion": "2.9.0",
             "wasmAbiVersion": 1, "capabilities": capabilities,
             "hostCapability": {"kind": "https_endpoints", "endpoints": [{
                 "name": "lookup", "url": "https://registry.example/search", "method": "POST",
@@ -274,8 +284,31 @@ mod redirected {
     async fn supplier_lookup(endpoints: Value, key: Option<&str>) -> Value {
         let folder = tempfile::tempdir().unwrap();
         supplier_package(folder.path(), key.is_some());
+        let seller =
+            json!({"jurisdiction": "AT", "identifier": {"namespace": "register", "value": "1"}});
+        lookup_with(folder.path(), endpoints, key, seller).await
+    }
+
+    async fn lookup_with(
+        folder: &Path,
+        endpoints: Value,
+        key: Option<&str>,
+        seller: Value,
+    ) -> Value {
+        lookups_with(folder, endpoints, key, seller, 1)
+            .await
+            .remove(0)
+    }
+
+    async fn lookups_with(
+        folder: &Path,
+        endpoints: Value,
+        key: Option<&str>,
+        seller: Value,
+        count: usize,
+    ) -> Vec<Value> {
         let session = Session::start(endpoints).await;
-        let plugin = session.install(folder.path(), "test-register.zip").await;
+        let plugin = session.install(folder, "test-register.zip").await;
         let providers = session
             .call("GET", "/api/supplier-providers", Value::Null)
             .await;
@@ -295,10 +328,14 @@ mod redirected {
         let document = session.add_document().await;
         let pending = json!({"ids": [document], "status": "pending"});
         session.call("POST", "/api/documents/status", pending).await;
-        let lookup = json!({"provider_id": plugin, "request_id": uuid::Uuid::new_v4().to_string(),
-            "seller": {"jurisdiction": "AT", "identifier": {"namespace": "register", "value": "1"}}});
         let path = format!("/api/documents/{document}/supplier-lookup");
-        session.call("POST", &path, lookup).await
+        let mut replies = Vec::new();
+        for _ in 0..count {
+            let request_id = uuid::Uuid::new_v4().to_string();
+            let lookup = json!({"provider_id": plugin, "request_id": request_id, "seller": seller});
+            replies.push(session.call("POST", &path, lookup).await);
+        }
+        replies
     }
 
     #[tokio::test]
@@ -323,6 +360,79 @@ mod redirected {
         let reply = supplier_lookup(endpoints, Some("made-up")).await;
         assert_eq!(registry.seen(), ["POST /search made-up"], "{reply}");
         assert!(reply.to_string().contains("no_result"), "{reply}");
+    }
+
+    /// Looks up a VAT number at a service that answers after `delay`.
+    async fn slow_vat_lookup(timeout_ms: u64, delay: std::time::Duration) -> Value {
+        let service = Service::start_slow(
+            r#"{"status":"checked","candidates":[],"retry_after_seconds":null,"vat":{
+                "validity":"valid","checked_at":"2026-12-27T00:00:00Z","request_reference":null,
+                "respondent_observations":[],"retention":"transient","registration":{
+                    "source":"Test","jurisdiction":"DK","namespace":"vat","id":"DK00000017",
+                    "kind":"vat_registration"}}}"#,
+            delay,
+        )
+        .await;
+        let folder = tempfile::tempdir().unwrap();
+        let capabilities = json!({
+            "jurisdictions": ["AT", "DK"],
+            "identifiers": [{"namespace": "vat", "requires_holder": false, "format": "vat"}],
+            "name_and_locality": false,
+            "policy": {"timeout_ms": timeout_ms, "requests_per_minute": 6,
+                "retention": "transient", "charge": null, "requires_credential": false},
+        });
+        write_supplier_package(folder.path(), 2, capabilities);
+        let seller = json!({"jurisdiction": "DK",
+            "identifier": {"namespace": "vat", "value": "DK 00 00 00 17"}});
+        let endpoints = json!({"https://registry.example": service.origin});
+        let reply = lookup_with(folder.path(), endpoints, None, seller).await;
+        assert_eq!(service.seen(), ["POST /search "], "{reply}");
+        reply
+    }
+
+    #[tokio::test]
+    async fn a_slow_vat_service_can_answer_after_the_first_versions_limit() {
+        let reply = slow_vat_lookup(15_000, std::time::Duration::from_millis(2_500)).await;
+        assert_eq!(reply["vat"]["validity"], "valid", "{reply}");
+    }
+
+    #[tokio::test]
+    async fn a_vat_service_that_times_out_is_unavailable() {
+        let reply = slow_vat_lookup(300, std::time::Duration::from_secs(30)).await;
+        assert_eq!(reply["status"], "unavailable", "{reply}");
+        assert_eq!(reply["vat"], Value::Null, "{reply}");
+    }
+
+    #[tokio::test]
+    async fn only_submitted_requests_use_the_retry_limit() {
+        let service = Service::start("not evidence").await;
+        let folder = tempfile::tempdir().unwrap();
+        let capabilities = json!({
+            "jurisdictions": ["DK"],
+            "identifiers": [{"namespace": "vat", "requires_holder": false, "format": "vat"}],
+            "name_and_locality": false,
+            "policy": {"timeout_ms": 2000, "requests_per_minute": 6,
+                "repeat_limit": {"lookups": 1, "seconds": 86400},
+                "retention": "transient", "charge": null, "requires_credential": false},
+        });
+        write_supplier_package(folder.path(), 2, capabilities);
+        let seller = json!({"jurisdiction": "DK",
+            "identifier": {"namespace": "vat", "value": "DK00000017"}});
+
+        let endpoints = json!({"https://registry.example": service.origin});
+        let replies = lookups_with(folder.path(), endpoints, None, seller.clone(), 2).await;
+        assert_eq!(replies[0]["status"], "service_error", "{replies:?}");
+        assert_eq!(replies[1]["reason"], "retry_limit", "{replies:?}");
+        assert_eq!(service.seen().len(), 1);
+
+        // BillCraft refuses to connect here, so the service never sees a request.
+        let endpoints = json!({"https://elsewhere.example": service.origin});
+        let replies = lookups_with(folder.path(), endpoints, None, seller, 2).await;
+        assert!(
+            replies.iter().all(|r| r["status"] == "service_error"),
+            "{replies:?}"
+        );
+        assert_eq!(service.seen().len(), 1);
     }
 
     #[test]

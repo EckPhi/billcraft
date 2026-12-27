@@ -1080,6 +1080,8 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
     let db = store.db.lock().unwrap();
     crate::supplier::storage::remove_credentials(&db, id)?;
     crate::supplier::storage::remove_terms_acceptances(&db, id)?;
+    crate::supplier::storage::remove_field_approvals(&db, id)?;
+    store.supplier_results.forget_plugin(id);
     Ok(())
 }
 

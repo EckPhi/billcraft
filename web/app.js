@@ -3156,7 +3156,17 @@ function supplierActivation(plugin) {
     const simulated = !capability || capability.kind === "synthetic_receipt";
     const destinations = supplierDestinations(capability);
     const limit = charge ? inp(entered.limit ?? provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
-    const approve = checkbox("Allow transient supplier evidence in invoice review", entered.approved ?? provider.active);
+    const caps = provider.capabilities;
+    const approve = checkbox("Allow transient supplier evidence in invoice review", entered.approved ?? provider.active,
+      caps.policy.reuse_seconds ? `BillCraft keeps VAT results in memory for up to ${Math.ceil(caps.policy.reuse_seconds / 3600)} h, only for this organization.` : null);
+    const approvedFields = entered.fields ?? provider.approved_fields;
+    const matchFields = (caps.match_fields || []).map((item) => ({ field: item.field,
+      box: checkbox(`Send the ${SUPPLIER_FIELDS[item.field]} for comparison`, approvedFields?.match_fields.includes(item.field) ?? false,
+        `Only for sellers in ${item.jurisdictions.map(supplierCountry).join(", ")}.`) }));
+    const requester = caps.requester_vat ? checkbox("Send this organization's VAT number", approvedFields?.requester_vat ?? false,
+      "The provider can then return a reference for the request.") : null;
+    const fieldChoice = () => ({ match_fields: matchFields.filter(({ box }) => box.input.checked).map(({ field }) => field),
+      requester_vat: !!requester?.input.checked });
     const status = h("p", { class: "small muted", role: "status", tabindex: -1 }, provider.active ? "Active for this organization" : "Inactive for this organization");
     const keyLabel = capability?.kind === "https" ? "Access token" : "API key";
     const keySaved = provider.credential_source === "saved";
@@ -3172,7 +3182,7 @@ function supplierActivation(plugin) {
         const updated = await api("PUT", `/api/supplier-providers/${encodeURIComponent(plugin.id)}/credential`,
           { package_revision: provider.package_revision, credential });
         if (org !== currentOrg) return;
-        draw(updated, { approved: approve.input.checked, limit: limit?.value });
+        draw(updated, { approved: approve.input.checked, limit: limit?.value, fields: fieldChoice() });
         toast(credential === null ? `${keyLabel} removed` : `${keyLabel} saved`);
       } catch (error) { status.textContent = error.message; }
     };
@@ -3196,7 +3206,8 @@ function supplierActivation(plugin) {
       }
       const configure = (terms) => api("PUT", `/api/supplier-providers/${encodeURIComponent(plugin.id)}`, {
         enabled, package_revision: provider.package_revision, allow_transient_evidence: approve.input.checked,
-        monthly_limit: enabled && limit ? Number(limit.value) : null, ...terms,
+        monthly_limit: enabled && limit ? Number(limit.value) : null,
+        ...(matchFields.length || requester ? { approved_fields: fieldChoice() } : {}), ...terms,
       });
       if (enabled && provider.terms && !provider.active) {
         // Settle everything else first, so accepting the terms is the last step.
@@ -3239,6 +3250,7 @@ function supplierActivation(plugin) {
         : outdated ? keyButton("Remove saved credential", () => null) : null,
       destinations,
       destinations ? h("p", {}, "Activation allows this provider to send required supplier fields to the listed endpoints.") : null, approve,
+      matchFields.length || requester ? h("fieldset", {}, h("legend", {}, "Optional details to send"), matchFields.map(({ box }) => box), requester) : null,
       limit ? field(`Monthly cap (${charge.currency} minor units${simulated ? ", simulated" : ""})`, limit) : null,
       h("div", { class: "row" },
         h("button", { class: "btn sm", onclick: () => save(true) }, provider.active ? "Save activation" : "Activate"),
@@ -3260,10 +3272,25 @@ function supplierActivation(plugin) {
   return control;
 }
 
+const SUPPLIER_FIELDS = { legal_name: "legal name", street: "street", postal_code: "postal code", city: "city", company_type: "company type" };
+function supplierCountry(code) {
+  if (code === "XI") return "Northern Ireland";
+  return new Intl.DisplayNames(["en"], { type: "region" }).of(code === "EL" ? "GR" : code);
+}
+
 const SUPPLIER_STATUS = {
   inactive: "The source reported an inactive or dormant trade. Continue with invoice evidence.",
   no_result: "No record returned. Continue with the invoice evidence.",
   ambiguous: "Multiple records returned. Compare each candidate.",
+  not_checked: "The provider could not check this input. This does not mean the number is invalid. Compare it with the invoice.",
+  vat_prefix_required: "Enter the VAT number with the prefix of the selected country, such as ATU12345678.",
+  vat_number_unreadable: "The VAT number contains characters that cannot be part of one. Compare it with the invoice.",
+  requester_vat_required: "Enter this organization's VAT number with its country prefix in the organization settings.",
+  company_type_invalid: "Enter the official company type code for the selected country, such as ES-3.",
+  match_field_invalid: "Shorten the details to compare, or remove line breaks.",
+  unsupported_jurisdiction: "The provider does not cover this country.",
+  retry_limit: "Several recent checks of this number got no answer. Try again in an hour.",
+  repeat_limit: "This organization checked this number several times recently. Try again later.",
   unavailable: "The provider is unavailable. Continue with the invoice evidence.",
   service_error: "The provider could not complete the lookup. Continue with the invoice evidence.",
   provider_inactive: "Activate this provider for the organization in Provider Plugins.",
@@ -3317,7 +3344,26 @@ function supplierReview(doc) {
       };
       namespace.addEventListener("change", syncHolder);
       syncHolder();
+      const country = h("select", { "aria-label": "Seller country" }, caps.jurisdictions.map((code) =>
+        h("option", { value: code }, `${supplierCountry(code)} (${code})`)));
       const locality = inp("", { maxlength: 300, "aria-label": "Locality" });
+      const street = inp("", { maxlength: 300, "aria-label": "Street and number" });
+      const postalCode = inp("", { maxlength: 300, "aria-label": "Postal code" });
+      const companyType = inp("", { maxlength: 300, "aria-label": "Company type code", placeholder: "ES-3" });
+      // The wrappers can be hidden. Fields set their own display.
+      const compared = Object.fromEntries([["street", "Street and number", street], ["postal_code", "Postal code", postalCode],
+        ["city", caps.name_and_locality ? "Locality" : "City", locality], ["company_type", "Company type code", companyType]]
+        .map(([name, label, input]) => [name, h("div", {}, field(label, input))]));
+      const comparison = h("p", { class: "small muted" });
+      const syncCountry = () => {
+        const sent = caps.match_fields.filter((item) => provider.approved_fields.match_fields.includes(item.field)
+          && item.jurisdictions.includes(country.value)).map((item) => item.field);
+        for (const [name, element] of Object.entries(compared)) element.hidden = !sent.includes(name) && !(name === "city" && caps.name_and_locality);
+        comparison.hidden = !sent.length;
+        comparison.textContent = `If filled in, these details are sent for comparison: ${sent.map((name) => SUPPLIER_FIELDS[name]).join(", ")}.`;
+      };
+      country.addEventListener("change", syncCountry);
+      syncCountry();
       const tradingName = inp("", { maxlength: 300, "aria-label": "Trading name" });
       const office = inp("", { maxlength: 300, "aria-label": "Registered office" });
       const branch = inp("", { maxlength: 300, "aria-label": "Branch address" });
@@ -3327,7 +3373,7 @@ function supplierReview(doc) {
       let previousRequest;
       const pendingKey = caps.policy.charge ? JSON.stringify(["supplier-lookup", org, doc.id, provider.id]) : null;
       const clear = () => result.replaceChildren();
-      const lookup = async (fallbackAfter = null) => {
+      const lookup = async (fallbackAfter = null, refresh = false) => {
         if (busy || org !== currentOrg) return;
         busy = true;
         result.textContent = "Looking up supplier…";
@@ -3336,13 +3382,15 @@ function supplierReview(doc) {
           const requestId = pendingId || Array.from(crypto.getRandomValues(new Uint8Array(16)),
             (byte) => byte.toString(16).padStart(2, "0")).join("");
           const seller = {
-            jurisdiction: caps.jurisdiction, legal_name: legalName.value, locality: locality.value,
+            jurisdiction: country.value, street: compared.street.hidden ? "" : street.value,
+            postal_code: compared.postal_code.hidden ? "" : postalCode.value, company_type: compared.company_type.hidden ? "" : companyType.value,
+            legal_name: legalName.value, locality: locality.value,
             lookup_holder: !holderField.hidden && lookupHolder.value.trim() ? lookupHolder.value : null,
             trading_name: tradingName.value, registered_office: office.value, branch: branch.value,
             trade_location: tradeLocation.value, identifier: identifier.value.trim() ? { namespace: namespace.value, value: identifier.value } : null,
           };
           const request = pendingId && previousRequest?.request_id === pendingId ? previousRequest
-            : { provider_id: provider.id, request_id: requestId, fallback_after: fallbackAfter, seller };
+            : { provider_id: provider.id, request_id: requestId, fallback_after: fallbackAfter, refresh, seller };
           if (pendingKey) {
             sessionStorage.setItem(pendingKey, requestId);
             previousRequest = request;
@@ -3367,10 +3415,11 @@ function supplierReview(doc) {
           const status = SUPPLIER_STATUS[reply.reason || reply.status];
           result.replaceChildren(h("div", {}, status ? h("p", {}, status) : null,
             reply.retry_after_seconds ? h("p", {}, `Try again in ${reply.retry_after_seconds} seconds.`) : null,
-            reply.vat ? h("div", {},
-              h("p", {}, `VAT check · ${reply.vat.validity} · ${reply.vat.registration.source} · ${fmtTime(reply.vat.checked_at)}`),
-              h("ul", {}, reply.vat.respondent_observations.map(supplierObservation))) : null,
+            reply.vat ? supplierVat(reply) : null,
             ...(reply.candidates || []).map(supplierCandidate)));
+          if (reply.reused) {
+            result.append(h("button", { class: "btn sm", onclick: () => lookup(null, true) }, "Check again"));
+          }
           if (reply.name_fallback) {
             result.append(h("button", { class: "btn sm", onclick: () => lookup(reply.name_fallback) }, "Search by legal name and locality"));
           }
@@ -3391,13 +3440,13 @@ function supplierReview(doc) {
         } catch (error) { result.textContent = error.message; }
         finally { busy = false; }
       };
-      for (const input of [namespace, identifier, legalName, lookupHolder, locality, tradingName, office, branch, tradeLocation]) {
+      for (const input of [country, namespace, identifier, legalName, lookupHolder, locality, street, postalCode, companyType, tradingName, office, branch, tradeLocation]) {
         input.addEventListener("input", clear);
       }
       form.replaceChildren(h("div", {},
-        h("p", { class: "small muted" }, `Confirm the printed seller details before lookup. Jurisdiction ${caps.jurisdiction}.`),
-        h("div", { class: "grid2" }, field("Identifier type", namespace), field("Seller identifier", identifier),
-          field("Legal name or holder", legalName), holderField, caps.name_and_locality ? field("Locality", locality) : null),
+        h("p", { class: "small muted" }, "Confirm the printed seller details before lookup."),
+        h("div", { class: "grid2" }, field("Seller country", country), field("Identifier type", namespace), field("Seller identifier", identifier),
+          field("Legal name or holder", legalName), holderField, Object.values(compared)), comparison,
         h("details", {}, h("summary", {}, "Additional invoice fields to compare"),
           field("Trading name", tradingName), field("Registered office", office), field("Branch address", branch),
           field("Trade location", tradeLocation)),
@@ -3411,6 +3460,23 @@ function supplierReview(doc) {
   return panel;
 }
 
+const SUPPLIER_MATCH = { valid: "confirmed by the source", invalid: "rejected by the source", not_processed: "not compared by the source" };
+const supplierAssessment = (assessment) => assessment === "review" ? "differs, please review" : assessment;
+
+// VAT validity, compared details and returned details are separate answers.
+function supplierVat({ vat, submitted_vat_number: number, reused }) {
+  return h("div", {},
+    h("p", {}, `VAT check · ${vat.validity} · ${vat.registration.source} · ${fmtTime(vat.checked_at)}`),
+    number && number.printed !== number.submitted ? h("p", {}, `Printed as ${number.printed} · Checked as ${number.submitted}`) : null,
+    reused ? h("p", {}, "This is the result of an earlier lookup.") : null,
+    vat.request_reference ? h("p", {}, `Request reference ${vat.request_reference}`) : null,
+    vat.as_of_lookup_date ? h("p", { class: "muted" }, "The result applies to the lookup date, not the invoice date. A valid number does not confirm the seller's name or address.") : null,
+    vat.matches.length ? h("div", {}, h("p", {}, "Submitted details"), h("ul", {}, vat.matches.map((item) =>
+      h("li", {}, `${SUPPLIER_FIELDS[item.field]} · ${item.submitted} · ${SUPPLIER_MATCH[item.result]} · ${supplierAssessment(item.assessment)}`)))) : null,
+    vat.respondent_observations.length ? h("div", {}, h("p", {}, "Details in the response"),
+      h("ul", {}, vat.respondent_observations.map(supplierObservation))) : null);
+}
+
 function supplierCandidate(candidate) {
   const record = candidate.record;
   const holder = candidate.registered_holder;
@@ -3421,7 +3487,7 @@ function supplierCandidate(candidate) {
 }
 
 function supplierObservation(field) {
-  return h("li", {}, `${field.field.replaceAll("_", " ")} · ${field.value} · ${field.assessment}`,
+  return h("li", {}, `${field.field.replaceAll("_", " ")} · ${field.value}${field.origin === "echoed" ? " · repeated from the request" : ""} · ${supplierAssessment(field.assessment)}`,
     h("div", { class: "muted" },
       `Retrieved ${fmtTime(field.retrieved_at)}${field.effective_from ? ` · Effective from ${field.effective_from}` : ""}${field.effective_to ? ` through ${field.effective_to}` : ""}`));
 }
