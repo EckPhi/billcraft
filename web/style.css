@@ -169,6 +169,8 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .shell.inbox-shell { grid-template-rows: minmax(0, 1fr); height: 100vh; height: 100dvh; }
 .main.inbox, .inbox-body { min-height: 0; overflow: hidden; }
 .inbox > .page-head { position: static; flex: none; flex-wrap: wrap; }
+.inbox-source-control { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.inbox-source-filter { min-width: 0; }
 .inbox-body { flex: 1; display: grid; grid-template-rows: minmax(0, 1fr); padding-bottom: 18px; }
 .inbox-body:has(> .empty) { display: block; overflow: auto; }
 .inbox-split { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 2fr) minmax(0, 3fr); gap: 18px; }
