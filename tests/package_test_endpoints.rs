@@ -295,6 +295,18 @@ mod redirected {
         key: Option<&str>,
         seller: Value,
     ) -> Value {
+        lookups_with(folder, endpoints, key, seller, 1)
+            .await
+            .remove(0)
+    }
+
+    async fn lookups_with(
+        folder: &Path,
+        endpoints: Value,
+        key: Option<&str>,
+        seller: Value,
+        count: usize,
+    ) -> Vec<Value> {
         let session = Session::start(endpoints).await;
         let plugin = session.install(folder, "test-register.zip").await;
         let providers = session
@@ -316,10 +328,14 @@ mod redirected {
         let document = session.add_document().await;
         let pending = json!({"ids": [document], "status": "pending"});
         session.call("POST", "/api/documents/status", pending).await;
-        let lookup = json!({"provider_id": plugin, "request_id": uuid::Uuid::new_v4().to_string(),
-            "seller": seller});
         let path = format!("/api/documents/{document}/supplier-lookup");
-        session.call("POST", &path, lookup).await
+        let mut replies = Vec::new();
+        for _ in 0..count {
+            let request_id = uuid::Uuid::new_v4().to_string();
+            let lookup = json!({"provider_id": plugin, "request_id": request_id, "seller": seller});
+            replies.push(session.call("POST", &path, lookup).await);
+        }
+        replies
     }
 
     #[tokio::test]
@@ -385,6 +401,38 @@ mod redirected {
         let reply = slow_vat_lookup(300, std::time::Duration::from_secs(30)).await;
         assert_eq!(reply["status"], "unavailable", "{reply}");
         assert_eq!(reply["vat"], Value::Null, "{reply}");
+    }
+
+    #[tokio::test]
+    async fn only_submitted_requests_use_the_retry_limit() {
+        let service = Service::start("not evidence").await;
+        let folder = tempfile::tempdir().unwrap();
+        let capabilities = json!({
+            "jurisdictions": ["DK"],
+            "identifiers": [{"namespace": "vat", "requires_holder": false, "format": "vat"}],
+            "name_and_locality": false,
+            "policy": {"timeout_ms": 2000, "requests_per_minute": 6,
+                "repeat_limit": {"lookups": 1, "seconds": 86400},
+                "retention": "transient", "charge": null, "requires_credential": false},
+        });
+        write_supplier_package(folder.path(), 2, capabilities);
+        let seller = json!({"jurisdiction": "DK",
+            "identifier": {"namespace": "vat", "value": "DK00000017"}});
+
+        let endpoints = json!({"https://registry.example": service.origin});
+        let replies = lookups_with(folder.path(), endpoints, None, seller.clone(), 2).await;
+        assert_eq!(replies[0]["status"], "service_error", "{replies:?}");
+        assert_eq!(replies[1]["reason"], "retry_limit", "{replies:?}");
+        assert_eq!(service.seen().len(), 1);
+
+        // BillCraft refuses to connect here, so the service never sees a request.
+        let endpoints = json!({"https://elsewhere.example": service.origin});
+        let replies = lookups_with(folder.path(), endpoints, None, seller, 2).await;
+        assert!(
+            replies.iter().all(|r| r["status"] == "service_error"),
+            "{replies:?}"
+        );
+        assert_eq!(service.seen().len(), 1);
     }
 
     #[test]

@@ -385,11 +385,32 @@ async fn supplier_vat_limits_repeats_for_each_organization() -> anyhow::Result<(
     };
     assert!(!stored.contains("00000000"), "{stored}");
 
-    // Failures have no answer, so they do not count.
-    for _ in 0..4 {
-        let failed = f.check("invoice", "DE", "DEERROR", json!({})).await;
-        assert_eq!(failed["status"], "service_error");
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplier_vat_limits_retries_without_an_answer() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    f.activate(&f.org).await;
+    for (country, number, status) in [
+        ("DE", "DEERROR", "service_error"),
+        ("AT", "ATU17", "not_checked"),
+    ] {
+        for _ in 0..3 {
+            let failed = f.check("invoice", country, number, json!({})).await;
+            assert_eq!(failed["status"], status);
+        }
+        let blocked = f.check("invoice", country, number, json!({})).await;
+        assert_eq!(blocked["reason"], "retry_limit", "{blocked}");
+        assert_eq!(blocked["submitted"], false);
     }
+    // The pause after failures is shorter than the one after answers.
+    f.store.db.lock().unwrap().execute(
+        "UPDATE supplier_operations SET started_at = started_at - 3600",
+        [],
+    )?;
+    let failed = f.check("invoice", "DE", "DEERROR", json!({})).await;
+    assert_eq!(failed["status"], "service_error");
     Ok(())
 }
 

@@ -10,7 +10,14 @@ use reqwest::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::{net::IpAddr, sync::Arc, time::Instant};
+use std::{
+    net::IpAddr,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Instant,
+};
 
 pub fn endpoint(value: &str) -> Result<Url> {
     let url = Url::parse(value).context("Invalid supplier HTTPS endpoint")?;
@@ -161,6 +168,8 @@ pub struct Call {
     pub input: Option<serde_json::Value>,
     pub deadline: Instant,
     pub slow: bool,
+    /// Set right before a request leaves BillCraft.
+    pub submitted: Arc<AtomicBool>,
 }
 
 impl Call {
@@ -309,7 +318,10 @@ impl Call {
                 let timeout = self.deadline.saturating_duration_since(Instant::now());
                 let (payload, confirmed) = runtime.block_on(async {
                     tokio::time::timeout(timeout, request(url, body, None, false, || {
-                        self.authorized(|_, credential| Ok(credential.map(|value| (HeaderName::from_static("x-api-key"), value))))
+                        self.authorized(|_, credential| {
+                            self.submitted.store(true, Ordering::Release);
+                            Ok(credential.map(|value| (HeaderName::from_static("x-api-key"), value)))
+                        })
                     })).await?
                 })?;
                 *settlement = confirmed;
@@ -339,6 +351,7 @@ impl Call {
                         timeout,
                         request(url, RequestBody::Json(body), self.charge, reconciliation, || {
                             self.authorized(|_, credential| {
+                                self.submitted.store(true, Ordering::Release);
                                 if self.charge.is_some() {
                                     *settlement = Settlement::Unknown;
                                 }
@@ -613,6 +626,7 @@ mod tests {
             input: Some(serde_json::json!({})),
             deadline: Instant::now() + Duration::from_millis(200),
             slow: false,
+            submitted: Default::default(),
         };
         let (send, receive) = mpsc::channel();
         let pending = call.clone();

@@ -583,7 +583,7 @@ submitted details. Version 1 packages keep working unchanged. The Wasm interface
 | `requester_vat` | The query can include the organization's own VAT number in `requester_vat`. BillCraft drops a `request_reference` returned without it. |
 | `timeout_ms` | Up to 15000. Providers above 2000 share two of the four lookup workers. A timeout is reported as unavailable. |
 | `server_requests_per_minute` | The limit for all organizations together. `requests_per_minute` still applies to each one. |
-| `repeat_limit` | Conclusive lookups of one identifier per organization, whichever details are submitted. |
+| `repeat_limit` | Conclusive lookups of one identifier per organization, whichever details are submitted. The same number of submitted lookups may end without an answer, counted over at most an hour. Lookups that never reached the service do not count. |
 | `reuse_seconds` | How long BillCraft can show a conclusive VAT result again, up to 24 hours. |
 
 `format`, `match_fields`, `requester_vat` and the last three limits are optional. Each organization approves

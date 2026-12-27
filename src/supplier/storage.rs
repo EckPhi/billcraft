@@ -57,6 +57,9 @@ pub const SCHEMA: &str = "
     UPDATE supplier_operations SET state = 'settled' WHERE state = 'in_flight' AND currency IS NULL;
 ";
 
+/// How long unanswered lookups count. An outage should not block a number for a whole day.
+const RETRY_SECONDS: i64 = 60 * 60;
+
 #[derive(Debug)]
 pub struct Activation {
     pub fingerprint: String,
@@ -344,12 +347,29 @@ pub fn reserve(
     if let Some((limit, key)) = policy.repeat_limit.zip(target.repeat_key) {
         let repeats: i64 = tx.query_row(
             "SELECT count(*) FROM supplier_operations
-             WHERE org_id=?1 AND adapter=?2 AND repeat_key=?3 AND started_at > ?4",
+             WHERE org_id=?1 AND adapter=?2 AND repeat_key=?3 AND started_at > ?4
+                 AND NOT unanswered",
             params![scope.org, scope.adapter, key, timestamp - limit.seconds],
             |r| r.get(0),
         )?;
         if repeats >= limit.lookups {
             return blocked("repeat_limit");
+        }
+        // Lookups in progress count here too, because they may also end without an answer.
+        let retries: i64 = tx.query_row(
+            "SELECT count(*) FROM supplier_operations
+             WHERE org_id=?1 AND adapter=?2 AND repeat_key=?3 AND started_at > ?4
+                 AND (unanswered OR state='in_flight')",
+            params![
+                scope.org,
+                scope.adapter,
+                key,
+                timestamp - limit.seconds.min(RETRY_SECONDS)
+            ],
+            |r| r.get(0),
+        )?;
+        if retries >= limit.lookups {
+            return blocked("retry_limit");
         }
     }
 
@@ -457,7 +477,16 @@ pub fn pause(
     Ok(())
 }
 
-/// A lookup without an answer does not count toward the repeat limit.
+/// A lookup that the service received but did not answer counts toward the retry limit instead.
+pub fn mark_unanswered(db: &Connection, operation: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE supplier_operations SET unanswered=1 WHERE operation_key=?1",
+        [operation],
+    )?;
+    Ok(())
+}
+
+/// A lookup that never reached the service counts toward neither limit.
 pub fn release_repeat(db: &Connection, operation: &str) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE supplier_operations SET repeat_key=NULL WHERE operation_key=?1",
@@ -486,6 +515,10 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         (
             "repeat_key",
             "ALTER TABLE supplier_operations ADD COLUMN repeat_key TEXT",
+        ),
+        (
+            "unanswered",
+            "ALTER TABLE supplier_operations ADD COLUMN unanswered INTEGER NOT NULL DEFAULT 0",
         ),
     ] {
         let exists: bool = db.query_row(

@@ -18,7 +18,10 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -653,6 +656,7 @@ pub async fn lookup(
     let policy = &caps.policy;
     let retrieved_at = Utc::now();
     let revision = activation.revision;
+    let submitted = Arc::new(AtomicBool::new(false));
     let (result, settlement) = match &runtime {
         Runtime::Legacy(adapter) => {
             let context = LookupContext {
@@ -699,6 +703,7 @@ pub async fn lookup(
                 input: Some(input),
                 deadline,
                 slow: policy.is_slow(),
+                submitted: Arc::clone(&submitted),
             }
             .exchange();
             let module = module.expect("approved Wasm lookup has a loaded module");
@@ -711,6 +716,10 @@ pub async fn lookup(
                 policy.is_slow(),
             )
             .await;
+            // Local packages send nothing. Their module stands in for the service.
+            if matches!(package.access, wasm::Capability::Local {}) && outcome.output.is_ok() {
+                submitted.store(true, Ordering::Release);
+            }
             let evidence = outcome.output.and_then(|bytes| {
                 wasm::evidence(&bytes, package.contract_version, &query, retrieved_at)
             });
@@ -759,15 +768,17 @@ pub async fn lookup(
             ),
             None => Ok(()),
         };
-        let released = if result.status.is_conclusive() {
+        let counted = if result.status.is_conclusive() {
             Ok(())
+        } else if submitted.load(Ordering::Acquire) {
+            storage::mark_unanswered(&db, &operation)
         } else {
             storage::release_repeat(&db, &operation)
         };
         let retry_until = retry_until.filter(|_| !shared_service);
         // Settle the charge even if a limit could not be saved.
         let settled = storage::settle(&db, &operation, settlement, retry_until);
-        shared.and(released).and(settled)
+        shared.and(counted).and(settled)
     };
     let response = store.read(|state| {
         let current_date = invoice_date(state, org, doc)?;
@@ -957,6 +968,7 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
                 input: None,
                 deadline,
                 slow: policy.is_slow(),
+                submitted: Default::default(),
             };
             let outcome = match load_guest(package, &entry.definition, deadline).await {
                 Some(module) => {

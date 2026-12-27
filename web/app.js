@@ -3289,6 +3289,7 @@ const SUPPLIER_STATUS = {
   company_type_invalid: "Enter the official company type code for the selected country, such as ES-3.",
   match_field_invalid: "Shorten the details to compare, or remove line breaks.",
   unsupported_jurisdiction: "The provider does not cover this country.",
+  retry_limit: "Several recent checks of this number got no answer. Try again in an hour.",
   repeat_limit: "This organization checked this number several times recently. Try again later.",
   unavailable: "The provider is unavailable. Continue with the invoice evidence.",
   service_error: "The provider could not complete the lookup. Continue with the invoice evidence.",
