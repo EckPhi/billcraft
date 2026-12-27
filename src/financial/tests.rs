@@ -3,7 +3,6 @@ use crate::{
     model::{Organization, PluginEntry},
     plugin_store::wasm_archive,
 };
-use anyhow::Context;
 
 use chrono::{NaiveDate, Utc};
 use serde::Deserialize;
@@ -431,32 +430,62 @@ struct Scenario {
 
 /// Adapter repos can run their synthetic transcripts through the same BillCraft host.
 #[tokio::test]
-#[ignore = "requires a compiled external adapter and synthetic transport transcript"]
-async fn external_adapter_conformance() -> anyhow::Result<()> {
-    let package = std::env::var_os("BILLCRAFT_FINANCIAL_TEST_PACKAGE")
-        .context("Set BILLCRAFT_FINANCIAL_TEST_PACKAGE to a compiled adapter package")?;
-    let transcript = std::env::var_os("BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT")
-        .context("Set BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT to a synthetic transcript")?;
+async fn adapter_transcript_conformance() -> anyhow::Result<()> {
+    let package = std::env::var_os("BILLCRAFT_FINANCIAL_TEST_PACKAGE");
+    let transcript = std::env::var_os("BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT");
+    let (package, transcript) = match (package, transcript) {
+        (Some(package), Some(transcript)) => (package, transcript),
+        (None, None) => {
+            let expected = Reply::Ok(Data::BookedTransactions(Page {
+                items: vec![],
+                next_cursor: None,
+            }));
+            let (_dir, store) = mock(&expected, true, false);
+            assert_scenario(
+                &store,
+                Scenario {
+                    request: Request::BookedTransactions(bank_query()),
+                    exchange: VecDeque::from([Step {
+                        operation: Operation::BookedTransactions,
+                        endpoint: "test".into(),
+                        query: Default::default(),
+                        body: None,
+                        response: Ok("[]".into()),
+                    }]),
+                    expected,
+                },
+            )
+            .await;
+            return Ok(());
+        }
+        _ => anyhow::bail!(
+            "Set both BILLCRAFT_FINANCIAL_TEST_PACKAGE and BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT"
+        ),
+    };
     let package = wasm_archive::Package::from_archive(&std::fs::read(package)?)?;
     let scenarios: Vec<Scenario> = serde_json::from_slice(&std::fs::read(transcript)?)?;
     anyhow::ensure!(!scenarios.is_empty(), "Expected at least one scenario");
     for scenario in scenarios {
         let (_dir, store) = setup(package.definition.clone(), package.module.clone());
-        let script = Arc::new(Script(Mutex::new(scenario.exchange)));
-        let host = open(&store, script.clone());
-        let request = match scenario.request {
-            Request::UpsertInvoice(_) => draft(&store),
-            request => request,
-        };
-        let (reply, _) = host
-            .invoke(&store, request, None)
-            .await
-            .expect("host rejected fixture response");
-        assert_eq!(reply, scenario.expected);
-        assert!(
-            script.0.lock().unwrap().is_empty(),
-            "unused scripted HTTP steps"
-        );
+        assert_scenario(&store, scenario).await;
     }
     Ok(())
+}
+
+async fn assert_scenario(store: &Store, scenario: Scenario) {
+    let script = Arc::new(Script(Mutex::new(scenario.exchange)));
+    let host = open(store, script.clone());
+    let request = match scenario.request {
+        Request::UpsertInvoice(_) => draft(store),
+        request => request,
+    };
+    let (reply, _) = host
+        .invoke(store, request, None)
+        .await
+        .expect("host rejected fixture response");
+    assert_eq!(reply, scenario.expected);
+    assert!(
+        script.0.lock().unwrap().is_empty(),
+        "unused scripted HTTP steps"
+    );
 }

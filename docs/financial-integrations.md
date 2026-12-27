@@ -69,7 +69,7 @@ The BillCraft suite runs the installed-package host against a synthetic Wasm mod
 ```sh
 BILLCRAFT_FINANCIAL_TEST_PACKAGE=/path/to/adapter.zip \
 BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT=/path/to/transcript.json \
-cargo test --no-default-features --bin billcraft financial::tests::external_adapter_conformance -- --ignored
+cargo test --no-default-features --bin billcraft financial::tests::adapter_transcript_conformance
 ```
 
 A transcript is an array of cases. Each case contains a typed `request`, a list of expected `exchange` calls, and the expected typed reply. A scripted exchange supplies the expected `operation`, `endpoint`, optional `query`, nullable `body`, and `response` such as `{"Ok":"<synthetic ERP response>"}` or `{"Err":"rate_limited"}`. Every scripted call must be used. The fixture scope is `billcraft-org`, `connection-a`, `erp-company` and `bank-a`, with an accepted document `billcraft-doc`. Supply only synthetic data. This harness never makes HTTP requests.
