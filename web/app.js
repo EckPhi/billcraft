@@ -815,7 +815,7 @@ function invoiceSourcePatch(source) {
   return null;
 }
 
-function docPane(d, extra, review) {
+function docPane(d, extra, review, sourceLabel) {
   if (!d) {
     return h("section", { class: "pane" }, h("div", { class: "pane-empty" }, h("div", {}, icon("pointer", "big"), h("div", { style: "margin:10px 0 14px" }, "Choose an invoice to preview"),
       h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), "Add Integration"))));
@@ -1025,7 +1025,7 @@ function docPane(d, extra, review) {
       h("a", { class: "icon-btn", title: "Download", href: `/api/documents/${d.id}/pdf?download=1` }, icon("download", "ico"))),
     h("iframe", { src: `/api/documents/${d.id}/pdf#toolbar=0&view=FitH`, title: "Invoice viewer" }),
     h("div", { class: "meta" },
-      h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
+      h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
       pdfTextLine(d),
       paymentPanel(d, receiveInvoiceSuggestions, undefined, false, Boolean(review)),
       detailEditor.accounts,
@@ -1989,7 +1989,18 @@ function pageHead(title, sub, ...actions) {
 }
 
 // ---------- inbox ----------
-let inboxView = { org: null, selected: null, reviewing: false, listTop: 0 };
+const INBOX_EMAIL_SOURCE = { key: "email", label: "Email" };
+const INBOX_UPLOAD_SOURCE = { key: "manual_upload", label: "Manual upload" };
+let inboxView = { org: null, selected: null, reviewing: false, listTop: 0, sourceKey: "all" };
+
+function inboxInvoiceSource(doc, integrationSources) {
+  const configured = integrationSources.get(doc.integration_id);
+  if (configured) return configured;
+  if (doc.provider === "email") return INBOX_EMAIL_SOURCE;
+  if (doc.integration_id) return { key: "unavailable_integration", label: "Unavailable integration" };
+  if (doc.provider === "scan" || doc.provider === "local") return INBOX_UPLOAD_SOURCE;
+  return { key: "other", label: "Other source" };
+}
 
 function restoreInboxReviewScroll(pane, top) {
   // Keep the intended offset across renders while the payment and invoice fields load.
@@ -2026,14 +2037,26 @@ async function acceptInboxInvoice(d, review) {
 function inboxPage() {
   const pending = S.docs.filter((d) => !d.deleted_at && d.status === "pending");
   if (inboxView.org !== currentOrg) {
-    inboxView = { org: currentOrg, selected: null, reviewing: false, listTop: 0 };
+    inboxView = { org: currentOrg, selected: null, reviewing: false, listTop: 0, sourceKey: "all" };
   }
-  const selected = pending.find((d) => d.id === inboxView.selected);
+  const integrationSources = new Map(S.integrations.map((i) => [
+    i.id, i.kind === "email" ? INBOX_EMAIL_SOURCE : { key: `integration:${i.id}`, label: i.name },
+  ]));
+  const options = new Map([["all", "All sources"]]);
+  for (const { key, label } of [INBOX_EMAIL_SOURCE, INBOX_UPLOAD_SOURCE, ...integrationSources.values()]) {
+    options.set(key, label);
+  }
+  const sources = new Map(pending.map((d) => [d.id, inboxInvoiceSource(d, integrationSources)]));
+  for (const { key, label } of sources.values()) options.set(key, label);
+  if (!options.has(inboxView.sourceKey)) inboxView.sourceKey = "all";
+  const visible = inboxView.sourceKey === "all" ? pending : pending.filter((d) => sources.get(d.id).key === inboxView.sourceKey);
+  const selected = visible.find((d) => d.id === inboxView.selected);
   if (!selected) {
     inboxView.selected = null;
     inboxView.reviewing = false;
   }
   const reviewing = inboxView.reviewing && selected;
+  const selectedReview = {};
   const main = h("main", { class: "main inbox" + (reviewing ? " inbox-review-open" : "") });
   const scanInput = h("input", { type: "file", accept: "application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg", hidden: true, onchange: async () => {
     const file = scanInput.files[0];
@@ -2051,7 +2074,21 @@ function inboxPage() {
     }
   } });
   main.append(scanInput);
+  const sourceFilter = sel(inboxView.sourceKey, [...options], {
+    class: "inbox-source-filter",
+    onchange: (e) => {
+      // Changing the filter rerenders the review pane, even when the invoice stays visible.
+      if (selectedReview.retainDraft?.() === false) {
+        e.target.value = inboxView.sourceKey;
+        return;
+      }
+      inboxView.sourceKey = e.target.value;
+      render();
+      $(".inbox-source-filter")?.focus({ preventScroll: true });
+    },
+  });
   const heading = pageHead("Inbox", null,
+    h("label", { class: "inbox-source-control" }, "Source", sourceFilter),
     h("button", { class: "btn", onclick: () => scanInput.click() }, "Upload scan"),
     h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast("Connect an email integration first", true); return; } startRun("force", ids); } }, "Run email integrations"));
   $("h1", heading).tabIndex = -1;
@@ -2064,14 +2101,17 @@ function inboxPage() {
       hasEmail ? null : h("div", { style: "margin-top:12px" }, h("button", { class: "btn primary", onclick: newEmailIntegration }, "Add email integration"))));
     return main;
   }
+  if (!visible.length) {
+    body.append(h("div", { class: "card empty" }, h("h3", {}, "No invoices from this source")));
+    return main;
+  }
   const groups = Object.create(null);
-  for (const d of pending) (groups[d.vendor_id || "unassigned"] ||= []).push(d);
+  for (const d of visible) (groups[d.vendor_id || "unassigned"] ||= []).push(d);
   const split = h("div", { class: "inbox-split" });
   const left = h("section", { class: "inbox-list", "aria-label": "Pending invoices", tabindex: 0, "data-org": currentOrg,
     onscroll: () => {
       if (left.clientHeight && left.dataset.org === inboxView.org) inboxView.listTop = left.scrollTop;
     } });
-  const selectedReview = {};
   const ignore = async (d) => {
     const key = `${currentOrg}:${d.id}`;
     await api("POST", "/api/documents/status", { ids: [d.id], status: "ignored" });
@@ -2084,11 +2124,12 @@ function inboxPage() {
   for (const [vid, docs] of Object.entries(groups)) {
     const vendor = S.vendors.find((v) => v.id === vid);
     const name = vendor?.name || "Unassigned";
+    const hasEmail = docs.some((d) => sources.get(d.id).key === INBOX_EMAIL_SOURCE.key);
     const setMode = async (mode, msg) => { if (!vendor) return; await api("PATCH", `/api/vendors/${vendor.id}`, { acceptance: mode }); toast(msg); await reload("docs", "vendors", "state"); render(); };
     const block = h("div", { class: "vendor-block" },
       h("div", { class: "head" }, avatar(name, "avatar", vendorWebsite(vendor)), h("div", {}, h("b", {}, name), h("div", { class: "small muted" }, vendor ? [...(vendor.sender_addresses || []), ...(vendor.domains || [])].join(", ") : "")), h("span", { class: "spacer" }),
-        vendor && docs.some((d) => d.provider === "email") ? h("button", { class: "btn sm", onclick: () => setMode("auto_accepted", `${name}: invoices are accepted automatically from now on`) }, "Enable Auto Accept") : null,
-        vendor && docs.some((d) => d.provider === "email") ? h("button", { class: "btn sm danger", onclick: () => setMode("ignored", `${name} will be ignored`) }, "Always Ignore") : null));
+        vendor && hasEmail ? h("button", { class: "btn sm", onclick: () => setMode("auto_accepted", `${name}: invoices are accepted automatically from now on`) }, "Enable Auto Accept") : null,
+        vendor && hasEmail ? h("button", { class: "btn sm danger", onclick: () => setMode("ignored", `${name} will be ignored`) }, "Always Ignore") : null));
     for (const d of docs) {
       const on = selected === d;
       const open = () => {
@@ -2105,7 +2146,8 @@ function inboxPage() {
       block.append(h("div", { class: "row inbox-row" + (on ? " selected" : ""), onclick: open },
         h("button", { type: "button", class: "inbox-open", "aria-current": on ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } },
           h("span", {}, d.email?.subject || (d.provider === "scan" ? "Scanned invoice" : "No subject")),
-          h("span", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id, !vendor && d.email?.from_address ? ` · ${d.email.from_address}` : "")),
+          h("span", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id, !vendor && d.email?.from_address ? ` · ${d.email.from_address}` : ""),
+          h("span", { class: "small muted" }, sources.get(d.id).label)),
         h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return ignore(d); } }, "Ignore"),
         h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, on ? selectedReview : null); } }, "Accept")));
     }
@@ -2121,7 +2163,7 @@ function inboxPage() {
       h("button", { class: "btn sm", onclick: () => ignore(selected) }, "Ignore"),
       h("button", { class: "btn sm primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, "Accept"),
     ];
-    const pane = docPane(selected, actions, selectedReview);
+    const pane = docPane(selected, actions, selectedReview, sources.get(selected.id).label);
     pane.tabIndex = 0;
     pane.setAttribute("aria-label", "Invoice review");
     split.append(h("section", { class: "inbox-review", "data-invoice": selected.id, "data-org": currentOrg },
