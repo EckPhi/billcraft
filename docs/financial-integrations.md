@@ -47,7 +47,7 @@ The wire structs are in [contract.rs](../src/financial/contract.rs). An example 
 
 - `capabilities` returns the supported operations. `health` returns provider version, observation time, and ready, degraded or unavailable state. Errors carry a stable code and no provider message.
 - `upsert_invoice` takes the accepted BillCraft document ID and original PDF hash, reviewed invoice number and amounts, external vendor, effective tag mappings, invoice date, optional ERP posting and due dates, and optional service period. For updates it accepts the expected record ID and provider revision. Its result gives the provider invoice ID and revision. It leaves submission of the original file and durable transfer state to the invoice transfer workflow.
-- `resolve_vendor` and `resolve_tags` resolve explicit local IDs and can verify candidate ERP mappings supplied by the caller. A configured candidate must match a returned mapping. Tags may map to ERP dimensions without giving a local tag group special meaning. A successful vendor lookup may return null and a successful tag lookup may return an empty list.
+- `resolve_vendor` and `resolve_tags` resolve explicit local IDs and can verify candidate ERP mappings supplied by the caller. A configured candidate must match a returned mapping. Tags may map to ERP dimensions without giving a local tag group special meaning. A successful vendor lookup may return null. A tag lookup returns exactly one result per requested tag, described in [Tag mapping](#tag-mapping).
 - `booked_transactions` returns scoped transactions with a substantiated bank booking date, optional bank value date, exact amount, and source status provenance. A booking window uses inclusive dates. ERP posting date and bank value date cannot substitute for bank booking date.
 - `confirmed_allocations` returns one independently identified link for each invoice/transaction allocation, with the bank amount and the invoice-side amount when known. Multiple rows can link one invoice to several transactions or one transaction to several invoices. Emit only sourced confirmed, reversed, or retracted facts. Carry reversal links when known, and never infer retraction from an omitted record.
 - `coverage` reports bank account coverage for a window, using complete, partial or unknown. Complete coverage supplies the queried interval, a source and the last successful observation. Partial coverage reports known intervals within the query. A successful empty page cannot establish coverage.
@@ -55,6 +55,31 @@ The wire structs are in [contract.rs](../src/financial/contract.rs). An example 
 All records carry provider IDs scoped to the organization, connection, company and record kind. Transactions and allocations also carry the bank account. IDs persist across retrievals, while revisions are opaque and may change. Bank pages supply an optional opaque continuation cursor. The host binds it to the originating scope, operation, account and window. Each page contains at most one row per provider ID. Reuse an ID with a new revision for an updated fact.
 
 Money is an exact signed decimal string with an uppercase three-letter currency and a scale such as 2 for EUR or 3 for KWD. The net sign must preserve direction from the source, with positive bank inflows and negative outflows. The contract stores up to 38 digits and scale 18, and prohibits exponents and floating-point conversion. Allocation amounts carry their own currencies so amounts in different currencies are never silently combined.
+
+### Tag mapping
+
+A mapping links a BillCraft tag ID, and the ID of its group if it has one, to a provider record ID. The host sends no tag or group names to the adapter, so renaming a tag or group in BillCraft does not affect a mapping. Adapters must look up records by ID and never by name or label. The provider ID must also survive a rename. If a provider's own record key changes on rename, the adapter must use another stable identifier or report the tag as `unknown`.
+
+`resolve_tags` returns one of these results for each requested tag:
+
+```json
+[
+  {"status":"mapped","data":{"tag":"tag-a","group":"group-a","target":{"scope":{"organization":"billcraft-org","connection":"connection-a","company":"erp-company"},"account":null,"kind":"tag_target","id":"erp-target"}}},
+  {"status":"unknown","data":{"tag":"tag-b"}},
+  {"status":"ambiguous","data":{"tag":"tag-c","targets":["<record ID>","<record ID>"]}}
+]
+```
+
+- `unknown` means that no provider record matches, including when a configured candidate no longer exists.
+- `ambiguous` lists at least two different records. The adapter must not choose between them.
+- An empty list is valid only when no tags were requested. The host rejects a reply that omits a requested tag.
+- `{"status":"unsupported"}` for the whole operation means that the adapter cannot map tags at all.
+
+`upsert_invoice` accepts only resolved mappings. The host does not require one for every effective tag, so the caller decides whether an invoice with an unknown or ambiguous tag may be sent.
+
+Adapter transcripts should cover a renamed provider record, an unknown tag and an ambiguous tag.
+
+### Empty and unsupported results
 
 A successful empty page and unsupported operations are distinct:
 

@@ -672,6 +672,121 @@ async fn scripted_request_mismatches_fail_verification() {
     assert!(script.verify().is_err());
 }
 
+fn resolve_tag(candidates: Vec<TagMapping>) -> Request {
+    Request::ResolveTags {
+        tags: vec![TAG.into()],
+        candidates,
+    }
+}
+
+#[tokio::test]
+async fn tag_mappings_survive_a_rename_on_either_side() {
+    let request = resolve_tag(vec![tag_mapping()]);
+    let expected = Reply::Ok(Data::ResolveTags(vec![
+        TagResolution::Mapped(tag_mapping()),
+    ]));
+    // The guest traps unless its input is byte-identical, so a local rename cannot reach it.
+    let (_dir, store) = mock_checking_request(&expected, true, false, Some(request.clone()));
+    for (local, provider) in [
+        ("Building A", "Cost centre A"),
+        ("Renamed", "Cost centre A"),
+        ("Renamed", "Renamed centre"),
+    ] {
+        store.update(|state| {
+            state.tags[0].name = local.into();
+            state.tag_groups[0].name = format!("{local} group");
+        });
+        assert_scenario(
+            &store,
+            Scenario {
+                request: request.clone(),
+                exchange: VecDeque::from([Step {
+                    operation: Operation::ResolveTags,
+                    endpoint: "test".into(),
+                    query: Default::default(),
+                    body: None,
+                    response: Ok(json!({"id": "erp-target", "name": provider}).to_string()),
+                }]),
+                expected: expected.clone(),
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn unknown_ambiguous_empty_and_unsupported_tag_results_are_distinct() {
+    let unknown = TagResolution::Unknown { tag: TAG.into() };
+    let ambiguous = TagResolution::Ambiguous {
+        tag: TAG.into(),
+        targets: vec![
+            record(RecordKind::TagTarget, "erp-target-a"),
+            record(RecordKind::TagTarget, "erp-target-b"),
+        ],
+    };
+    let nothing_requested = Request::ResolveTags {
+        tags: vec![],
+        candidates: vec![],
+    };
+    for (request, expected) in [
+        (
+            resolve_tag(vec![]),
+            Reply::Ok(Data::ResolveTags(vec![unknown])),
+        ),
+        (
+            resolve_tag(vec![]),
+            Reply::Ok(Data::ResolveTags(vec![ambiguous])),
+        ),
+        (nothing_requested, Reply::Ok(Data::ResolveTags(vec![]))),
+        (resolve_tag(vec![]), Reply::Unsupported),
+    ] {
+        let (_dir, store) = mock(&expected, false, false);
+        assert_scenario(
+            &store,
+            Scenario {
+                request,
+                exchange: VecDeque::new(),
+                expected,
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn tag_results_must_answer_each_tag_once_with_valid_targets() {
+    let target = |id| record(RecordKind::TagTarget, id);
+    let ambiguous = |targets| TagResolution::Ambiguous {
+        tag: TAG.into(),
+        targets,
+    };
+    let unknown = TagResolution::Unknown { tag: TAG.into() };
+    let mut foreign = target("erp-target-b");
+    foreign.scope.company = "other-company".into();
+    let mut changed = tag_mapping();
+    changed.target.id = "another-target".into();
+    for invalid in [
+        vec![],
+        vec![unknown.clone(), unknown],
+        vec![TagResolution::Unknown {
+            tag: "not-requested".into(),
+        }],
+        vec![ambiguous(vec![target("erp-target-a")])],
+        vec![ambiguous(vec![
+            target("erp-target-a"),
+            target("erp-target-a"),
+        ])],
+        vec![ambiguous(vec![target("erp-target-a"), foreign])],
+        vec![TagResolution::Mapped(changed)],
+    ] {
+        let (_dir, store) = mock(&Reply::Ok(Data::ResolveTags(invalid)), false, false);
+        let got = open(&store, Arc::default())
+            .invoke(&store, resolve_tag(vec![tag_mapping()]), None)
+            .await;
+        assert_eq!(got.unwrap_err(), HostError::InvalidResponse);
+    }
+}
+
 #[tokio::test]
 async fn transcripts_send_their_own_update_and_vendor_lookup() {
     let version = |revision: &str| RecordVersion {

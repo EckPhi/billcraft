@@ -292,6 +292,38 @@ impl Connection {
         })
     }
 
+    fn resolutions(
+        &self,
+        catalog: Catalog<'_>,
+        tags: &[String],
+        candidates: &[TagMapping],
+        resolutions: &[TagResolution],
+    ) -> bool {
+        let requested: HashSet<&str> = tags.iter().map(String::as_str).collect();
+        let mut seen = HashSet::new();
+        resolutions.iter().all(|resolution| {
+            requested.contains(resolution.tag())
+                && seen.insert(resolution.tag())
+                && match resolution {
+                    TagResolution::Mapped(mapping) => {
+                        self.mappings(catalog, &requested, std::slice::from_ref(mapping))
+                            && candidates
+                                .iter()
+                                .find(|candidate| candidate.tag == mapping.tag)
+                                .is_none_or(|candidate| candidate == mapping)
+                    }
+                    TagResolution::Unknown { .. } => true,
+                    TagResolution::Ambiguous { targets, .. } => {
+                        targets.len() > 1
+                            && unique(targets.iter().map(|target| &target.id))
+                            && targets
+                                .iter()
+                                .all(|target| self.record(target, RecordKind::TagTarget, None))
+                    }
+                }
+        }) && seen.len() == requested.len()
+    }
+
     fn validate_response(
         &self,
         state: &State,
@@ -327,17 +359,8 @@ impl Connection {
                             .is_none_or(|candidate| candidate == record)
                 })
             }
-            (Request::ResolveTags { tags, candidates }, Data::ResolveTags(mappings)) => {
-                self.mappings(
-                    Catalog::of(state),
-                    &tags.iter().map(String::as_str).collect(),
-                    mappings,
-                ) && mappings.iter().all(|mapping| {
-                    candidates
-                        .iter()
-                        .find(|candidate| candidate.tag == mapping.tag)
-                        .is_none_or(|candidate| candidate == mapping)
-                })
+            (Request::ResolveTags { tags, candidates }, Data::ResolveTags(resolutions)) => {
+                self.resolutions(Catalog::of(state), tags, candidates, resolutions)
             }
             (Request::BookedTransactions(query), Data::BookedTransactions(page)) => {
                 next = self.cursor(request, query, &page.next_cursor)?;

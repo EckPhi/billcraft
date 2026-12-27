@@ -89,6 +89,36 @@ pub struct TagMapping {
     pub target: RecordId,
 }
 
+/// The outcome for one requested tag. Tags, groups and targets are identified by ID, never by name.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "status",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum TagResolution {
+    Mapped(TagMapping),
+    /// The provider has no record for this tag.
+    Unknown {
+        tag: String,
+    },
+    /// Several provider records match, and the adapter must not choose between them.
+    Ambiguous {
+        tag: String,
+        targets: Vec<RecordId>,
+    },
+}
+
+impl TagResolution {
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Mapped(mapping) => &mapping.tag,
+            Self::Unknown { tag } | Self::Ambiguous { tag, .. } => tag,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvoiceDraft {
@@ -288,7 +318,8 @@ pub enum Data {
     UpsertInvoice(RecordVersion),
     /// A successful lookup may return no mapping.
     ResolveVendor(Option<RecordId>),
-    ResolveTags(Vec<TagMapping>),
+    /// Exactly one resolution for each requested tag.
+    ResolveTags(Vec<TagResolution>),
     BookedTransactions(Page<BankTransaction>),
     ConfirmedAllocations(Page<Allocation>),
     Coverage(Coverage),
