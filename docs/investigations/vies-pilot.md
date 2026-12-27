@@ -108,8 +108,10 @@ name, without a requester VAT number.
 These are well-known companies with numbers taken from their websites. The sample does not measure
 OCR errors, small suppliers, invalid numbers or invoices. One lookup per country is not a service level.
 
-The replay accepts the official structure of all 28 service codes. It checks structure only.
-Codes that allow letters, such as ES, FR, IE and NL, can still hide an OCR error, so an invalid
+The replay accepts the official structure of all 28 service codes. It checks structure only. For NL
+the Commission lists any 12 characters, so the replay uses the stricter
+[Dutch structure](https://www.belastingdienst.nl/wps/wcm/connect/nl/btw/content/btw-identificatienummer-en-omzetbelastingnummer):
+nine digits, `B` and two digits. Codes that allow letters, such as ES, FR and IE, can still hide an OCR error, so an invalid
 result should always be shown next to the printed number. Dots and hyphens are not removed, so
 numbers printed that way are skipped until a reviewer enters them.
 

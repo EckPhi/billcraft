@@ -14,14 +14,14 @@ from time import perf_counter
 from vendor_matching import FIELDS, extract, normalize_address, seller_fields
 
 SOURCE = "European Commission VIES"
-# Structures from the Commission FAQ. Codes with letters can still hide an OCR error.
+# Structures from the Commission FAQ. NL uses the stricter Dutch structure. Codes with letters can still hide an OCR error.
 FORMATS = {
     "AT": r"U[0-9]{8}", "BE": r"[01][0-9]{9}", "BG": r"[0-9]{9,10}", "CY": r"[0-9]{8}[A-Z]",
     "CZ": r"[0-9]{8,10}", "DE": r"[0-9]{9}", "DK": r"[0-9]{8}", "EE": r"[0-9]{9}", "EL": r"[0-9]{9}",
     "ES": r"[A-Z][0-9]{7}[A-Z0-9]|[0-9]{8}[A-Z]", "FI": r"[0-9]{8}", "FR": r"[A-Z0-9]{2}[0-9]{9}",
     "HR": r"[0-9]{11}", "HU": r"[0-9]{8}", "IE": r"[0-9][A-Z0-9+*][0-9]{5}[A-Z]|[0-9]{7}[A-Z]{2}",
     "IT": r"[0-9]{11}", "LT": r"[0-9]{9}|[0-9]{12}", "LU": r"[0-9]{8}", "LV": r"[0-9]{11}",
-    "MT": r"[0-9]{8}", "NL": r"[A-Z0-9+*]{12}", "PL": r"[0-9]{10}", "PT": r"[0-9]{9}",
+    "MT": r"[0-9]{8}", "NL": r"[0-9]{9}B[0-9]{2}", "PL": r"[0-9]{10}", "PT": r"[0-9]{9}",
     "RO": r"[0-9]{2,10}", "SE": r"[0-9]{12}", "SI": r"[0-9]{8}", "SK": r"[0-9]{10}",
     "XI": r"[0-9]{9}|[0-9]{12}|(?:GD|HA)[0-9]{3}",
 }

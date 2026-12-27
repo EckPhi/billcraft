@@ -52,7 +52,8 @@ class ViesPilotTests(unittest.TestCase):
                 with self.subTest(country=country, number=number):
                     self.assertEqual(vat_parts(country + number), (country, number))
                     self.assertIsNone(vat_parts(country + number + "00000000000"))
-        for raw in ("BE000000000", "BE2000000000", "RO0", "MT0000000", "DK0000000O"):
+        for raw in ("BE000000000", "BE2000000000", "RO0", "MT0000000", "DK0000000O",
+                    "NLAAAAAAAAAAAA", "NL00000000OB00", "NL000000000800"):
             with self.subTest(raw=raw):
                 self.assertIsNone(vat_parts(raw))
 
