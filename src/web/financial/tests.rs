@@ -12,17 +12,19 @@ const PATH: &str = "/api/erp-connection";
 const CAPABILITIES: &str = r#"{"status":"ok","data":{"operation":"capabilities","data":["health","upsert_invoice","lookup_invoice_write"]}}"#;
 const HEALTH: &str = r#"{"status":"ok","data":{"operation":"health","data":{"state":"ready","provider_version":"Mock ERP 15","observed_at":"2026-12-28T10:00:00Z"}}}"#;
 
-/// An adapter with fixed answers. For `health` it first calls the ERP, unless `offline`, and
-/// passes on an error of that call.
-fn adapter(version: &str, health: &str, offline: bool) -> (Value, Vec<u8>) {
+/// An adapter with fixed answers. It calls the ERP for the operation `asks`, if any. For `health`
+/// it passes on an error of that call, and for `capabilities` it ignores the result.
+fn adapter(version: &str, health: &str, asks: &str) -> (Value, Vec<u8>) {
     let encode = |text: &str| text.replace('"', "\\22");
-    let request = r#"{"endpoint":"health"}"#;
+    let request = format!(r#"{{"endpoint":"{asks}"}}"#);
     let packed = |ptr: u64, text: &str| (ptr << 32) | text.len() as u64;
+    let call = format!(
+        "i32.const 16000 i32.const {} i32.const 20000 i32.const 4096 call $call local.set 2",
+        request.len()
+    );
     let exchange = format!(
-        "i32.const 16000 i32.const {} i32.const 20000 i32.const 4096 call $call local.set 2
-         i32.const 20011 i32.load8_u i32.const 101 i32.eq
+        "{call} i32.const 20011 i32.load8_u i32.const 101 i32.eq
          if i64.const {} local.get 2 i64.extend_i32_u i64.or return end",
-        request.len(),
         20000_u64 << 32
     );
     // The operation's last letter tells `capabilities` from `health`.
@@ -34,14 +36,15 @@ fn adapter(version: &str, health: &str, offline: bool) -> (Value, Vec<u8>) {
           (func (export "alloc") (param i32) (result i32) i32.const 0)
           (func (export "invoke") (param i32 i32) (result i64) (local i32)
             local.get 1 i32.const 18 i32.sub i32.load8_u i32.const 115 i32.eq
-            if i64.const {} return end
+            if {} i64.const {} return end
             {}
             i64.const {}))"#,
         encode(CAPABILITIES),
         encode(health),
-        encode(request),
+        encode(&request),
+        if asks == "capabilities" { &call } else { "" },
         packed(8192, CAPABILITIES),
-        if offline { "" } else { &exchange },
+        if asks == "health" { &exchange } else { "" },
         packed(12000, health),
     ))
     .unwrap();
@@ -49,7 +52,10 @@ fn adapter(version: &str, health: &str, offline: bool) -> (Value, Vec<u8>) {
         "kind": "financial-integration", "id": "mock-erp", "name": "Mock ERP", "version": version,
         "schemaVersion": 1, "contractVersion": 1, "wasmAbiVersion": 1,
         "authorization": "token", "wasm": test_digest(&module),
-        "endpoints": [{"name": "health", "operation": "health", "method": "GET", "path": "/api/health"}],
+        "endpoints": [
+            {"name": "health", "operation": "health", "method": "GET", "path": "/api/health"},
+            {"name": "capabilities", "operation": "capabilities", "method": "GET", "path": "/api/capabilities"},
+        ],
     });
     (definition, module)
 }
@@ -113,7 +119,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let fixture = Self::without_adapter().await;
-        fixture.publish(&adapter("1.0.0", HEALTH, false));
+        fixture.publish(&adapter("1.0.0", HEALTH, "health"));
         fixture.install().await;
         fixture
     }
@@ -332,29 +338,29 @@ async fn an_unreachable_erp_is_not_a_rejected_credential() {
 #[tokio::test]
 async fn a_test_without_a_successful_request_proves_nothing() {
     let unsupported = r#"{"status":"unsupported"}"#;
-    for (health, offline, outcome) in [
-        (HEALTH, true, "not_verified"),
-        (unsupported, true, "not_verified"),
-        (unsupported, false, "connected"),
+    for (health, asks, outcome) in [
+        (HEALTH, "", "not_verified"),
+        (unsupported, "", "not_verified"),
+        (unsupported, "health", "connected"),
         (
             r#"{"status":"error","data":"unavailable"}"#,
-            true,
+            "",
             "adapter_error",
         ),
         (
             r#"{"status":"error","data":"unauthorized"}"#,
-            false,
+            "health",
             "credential_rejected",
         ),
     ] {
         let erp = Erp::answering(200).await;
         let fixture = Fixture::without_adapter().await;
-        fixture.publish(&adapter("1.0.0", health, offline));
+        fixture.publish(&adapter("1.0.0", health, asks));
         fixture.install().await;
         fixture.connect(&erp.origin).await;
         let (_, tested) = fixture.test().await;
         let result = &tested["connection"]["last_test"];
-        assert_eq!(result["outcome"], outcome, "{health} {offline}");
+        assert_eq!(result["outcome"], outcome, "{health} {asks}");
     }
 }
 
@@ -364,7 +370,7 @@ async fn an_adapter_cannot_reveal_the_credential() {
         let erp = Erp::answering(200).await;
         let fixture = Fixture::without_adapter().await;
         let health = HEALTH.replace("Mock ERP 15", revealed);
-        fixture.publish(&adapter("1.0.0", &health, false));
+        fixture.publish(&adapter("1.0.0", &health, "health"));
         fixture.install().await;
         fixture.connect(&erp.origin).await;
         let (_, tested) = fixture.test().await;
@@ -385,13 +391,36 @@ async fn a_failure_before_a_successful_retry_is_not_the_cause() {
     let erp = Erp::start(Arc::new(answer), Duration::ZERO).await;
     let fixture = Fixture::without_adapter().await;
     let rejected = r#"{"status":"error","data":"unauthorized"}"#;
-    fixture.publish(&adapter("1.0.0", rejected, false));
+    fixture.publish(&adapter("1.0.0", rejected, "health"));
     fixture.install().await;
     fixture.connect(&erp.origin).await;
     let (_, tested) = fixture.test().await;
     assert_eq!(erp.requests(), 2);
     let result = &tested["connection"]["last_test"];
     assert_eq!(result["outcome"], "credential_rejected");
+}
+
+#[tokio::test]
+async fn an_error_is_not_explained_by_the_other_check() {
+    for (health, outcome) in [
+        // The adapter failed on its own, although the ERP was down for the first check.
+        (
+            r#"{"status":"error","data":"unauthorized"}"#,
+            "adapter_error",
+        ),
+        // Without an error, the outage is the only thing known about the ERP.
+        (r#"{"status":"unsupported"}"#, "erp_error"),
+    ] {
+        let erp = Erp::answering(503).await;
+        let fixture = Fixture::without_adapter().await;
+        fixture.publish(&adapter("1.0.0", health, "capabilities"));
+        fixture.install().await;
+        fixture.connect(&erp.origin).await;
+        let (_, tested) = fixture.test().await;
+        assert_eq!(erp.requests(), 3);
+        let result = &tested["connection"]["last_test"];
+        assert_eq!(result["outcome"], outcome, "{health}");
+    }
 }
 
 #[tokio::test]
@@ -509,7 +538,7 @@ async fn a_package_update_needs_a_new_approval() {
     let fixture = Fixture::new().await;
     let before = fixture.connect(&erp.origin).await;
     fixture.test().await;
-    fixture.publish(&adapter("1.1.0", HEALTH, false));
+    fixture.publish(&adapter("1.1.0", HEALTH, "health"));
     let (_, preview) = fixture
         .call(
             "GET",
