@@ -515,3 +515,25 @@ fn supplier_vat_periods_are_compared_with_the_lookup_date() {
     assert_eq!(assess(past, false), review::Assessment::Matching);
     assert_eq!(assess(current, false), review::Assessment::Inconclusive);
 }
+
+#[test]
+fn supplier_results_keep_the_newest_lookup() {
+    let results = cache::Results::default();
+    let query = vat_query("ES", "ESB00000000", &Default::default(), "").unwrap();
+    let first = chrono::Utc::now();
+    let second = first + chrono::TimeDelta::seconds(1);
+    let finished = first + chrono::TimeDelta::seconds(5);
+    let scope = ["org", "plugin", "activation"];
+    let checked_at = || {
+        let result = results.find(scope, &query, finished).unwrap();
+        result.vat.unwrap().checked_at
+    };
+    // The second lookup answers before the first one.
+    let result = |now| vat_result("Example", "returned", [None, None], now);
+    assert!(results.keep(scope, &query, &result(second), 60, finished));
+    assert!(!results.keep(scope, &query, &result(first), 60, finished));
+    assert_eq!(checked_at(), second);
+    let third = second + chrono::TimeDelta::seconds(1);
+    assert!(results.keep(scope, &query, &result(third), 60, finished));
+    assert_eq!(checked_at(), third);
+}

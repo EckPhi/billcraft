@@ -35,7 +35,8 @@ impl Results {
             .map(|entry| entry.result.clone())
     }
 
-    /// Keeps a conclusive VAT result and reports whether it did.
+    /// Keeps a conclusive VAT result and reports whether it did. Responses can arrive out of
+    /// order, so an older lookup never replaces a newer one.
     pub fn keep(
         &self,
         scope: [&str; 3],
@@ -56,6 +57,16 @@ impl Results {
             return false;
         }
         let mut entries = self.0.lock().unwrap();
+        let newer = |entry: &Entry| {
+            let kept = entry.result.vat.as_ref();
+            kept.is_some_and(|kept| kept.checked_at > vat.checked_at)
+        };
+        if entries
+            .iter()
+            .any(|entry| entry.belongs_to(scope, query) && newer(entry))
+        {
+            return false;
+        }
         entries.retain(|entry| !entry.belongs_to(scope, query));
         if entries.len() >= MAX_ENTRIES {
             entries.remove(0);
