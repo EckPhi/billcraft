@@ -15,6 +15,9 @@ function harness() {
   let canRetain = true;
   let retained = 0;
   let focused;
+  const confirmations = [];
+  const requests = [];
+  const notices = [];
   const h = (tag, attrs, ...children) => ({
     tag, attrs, children: children.flat(Infinity),
     append(...items) { this.children.push(...items); },
@@ -44,6 +47,12 @@ function harness() {
   const ctx = vm.createContext({
     S, currentOrg: 'org', h, fmtDate: (date) => date,
     avatar() {}, vendorWebsite() {}, newEmailIntegration() {},
+    confirmBox(title, message, label, confirm) { confirmations.push({ title, message, label, confirm }); },
+    async api(method, path, body) { requests.push({ method, path, body }); },
+    async reload() {},
+    toast(message) { notices.push(message); },
+    FormData: class { append() {} },
+    fail(error) { throw error; },
     $(selector, root = page) {
       return nodes(root).find((n) => selector.startsWith('.') ? withClass(n, selector.slice(1)) : n.tag === selector);
     },
@@ -71,13 +80,19 @@ function harness() {
   };
   const rows = () => nodes(page).filter((n) => withClass(n, 'inbox-open'));
   return {
-    ctx, S, control, choose,
+    ctx, S, control, choose, confirmations, requests, notices,
     page: () => page, focused: () => focused,
     retained: () => retained, refuseRetention() { canRetain = false; },
     rows: () => rows().map(text),
     groups: () => nodes(page).filter((n) => withClass(n, 'vendor-block'))
       .map((group) => nodes(group).find((n) => n.tag === 'b').children[0]),
     openFirst() { rows()[0].attrs.onclick({ stopPropagation() {} }); },
+    click(label) { return nodes(page).find((n) => n.tag === 'button' && text(n) === label).attrs.onclick(); },
+    async upload() {
+      const input = nodes(page).find((n) => n.tag === 'input' && n.attrs.type === 'file');
+      input.files = [{}];
+      await input.attrs.onchange();
+    },
   };
 }
 
@@ -119,6 +134,69 @@ test('Inbox filters by intake source and groups matching invoices by assigned ve
   app.ctx.render();
   assert.equal(app.control().value, app.control().children[0].attrs.value);
   assert.match(text(app.page()), /Inbox is empty/);
+});
+
+test('filtered Inbox vendor actions require confirmation of their vendor-wide scope', async () => {
+  for (const [label, mode] of [['Enable Auto Accept', 'auto_accepted'], ['Always Ignore', 'ignored']]) {
+    const app = harness();
+    app.choose('Email');
+    app.click(label);
+    assert.equal(app.requests.length, 0);
+    const [confirmation] = app.confirmations;
+    assert.equal(confirmation.label, label);
+    assert.match(confirmation.message, /all pending invoices.*Hosting Co.*including.*hidden by the source filter/);
+    if (mode === 'auto_accepted') assert.match(confirmation.message, /queued for automatic export/);
+    await confirmation.confirm();
+    assert.equal(app.requests.length, 1);
+    assert.equal(app.requests[0].method, 'PATCH');
+    assert.equal(app.requests[0].path, '/api/vendors/v1');
+    assert.equal(app.requests[0].body.acceptance, mode);
+  }
+});
+
+test('colliding Inbox labels identify each integration and leave the built-in label intact', () => {
+  const app = harness();
+  app.S.integrations.find((i) => i.id === 'p1').name = 'Portal';
+  app.S.integrations.find((i) => i.id === 'p2').name = 'Portal';
+  app.S.integrations.push({ id: 'p3', name: 'Email', kind: 'plugin' });
+  app.S.docs.push({ id: 'portal-3', invoice_id: 'portal-3', provider: 'portal', integration_id: 'p3', status: 'pending' });
+  app.ctx.render();
+  const options = Object.fromEntries(app.control().children.map((option) => [option.attrs.value, text(option)]));
+  assert.equal(new Set(Object.values(options)).size, Object.keys(options).length);
+  assert.equal(options.email, 'Email');
+  for (const id of ['p1', 'p2', 'p3']) {
+    const label = options[`integration:${id}`];
+    assert.match(label, new RegExp(id));
+    app.choose(label);
+    assert.equal(app.rows().length, 1);
+    assert.ok(app.rows()[0].includes(label));
+    assert.ok(app.rows()[0].includes(`portal-${id.slice(1)}`));
+  }
+  app.S.integrations.reverse();
+  app.ctx.render();
+  assert.deepEqual(Object.fromEntries(app.control().children.map((option) => [option.attrs.value, text(option)])), options);
+});
+
+test('a filtered Inbox offers direct review of a new scan and reports duplicates separately', async () => {
+  const app = harness();
+  app.choose('Email');
+  app.ctx.api = async () => ({ id: 'existing', status: 'pending', duplicate: true });
+  await app.upload();
+  assert.deepEqual(app.notices, ['This scan was already uploaded.']);
+  assert.doesNotMatch(text(app.page()), /Review uploaded scan/);
+
+  app.ctx.api = async () => {
+    app.S.docs.push({ id: 'new-scan', invoice_id: 'new-scan', provider: 'scan', status: 'pending' });
+    return { id: 'new-scan', status: 'pending', duplicate: false };
+  };
+  await app.upload();
+  assert.equal(app.control().value, 'email');
+  assert.equal(app.notices.at(-1), 'Scan uploaded.');
+  assert.ok(app.rows().every((row) => !row.includes('new-scan')));
+  app.click('Review uploaded scan');
+  assert.equal(app.control().value, 'manual_upload');
+  assert.equal(app.ctx.$('.inbox-review').attrs['data-invoice'], 'new-scan');
+  assert.doesNotMatch(text(app.page()), /Review uploaded scan/);
 });
 
 test('Inbox source changes retain review drafts and focus the replacement control', () => {
