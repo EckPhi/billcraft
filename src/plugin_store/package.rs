@@ -97,7 +97,7 @@ fn financial_metadata(
             "id" | "name" | "version" | "kind" | "description" | "homepage" | MIN_VERSION => {
                 ensure!(value.is_string(), "Plugin {field} must be a string");
             }
-            "schemaVersion" | "contractVersion" | "wasmAbiVersion" | "wasm" => {}
+            "schemaVersion" | "contractVersion" | "wasmAbiVersion" | "wasm" | "endpoints" => {}
             _ => bail!("Unsupported field in {FINANCIAL_INTEGRATION} package: {field}"),
         }
     }
@@ -110,6 +110,7 @@ fn financial_metadata(
         "Unsupported financial integration Wasm ABI version"
     );
     super::wasm_archive::manifest_digest(def)?;
+    crate::financial::transport::validate_grants(def)?;
 
     let id = required_text(def, "id")?;
     ensure!(

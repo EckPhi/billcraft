@@ -6,7 +6,7 @@ pub(crate) mod wasm;
 
 use self::contract::*;
 use crate::{
-    model::{DocStatus, State},
+    model::{DocStatus, Document, State},
     store::Store,
     tags::Catalog,
 };
@@ -20,6 +20,8 @@ mod tests;
 pub struct ConnectionSettings {
     pub enabled: bool,
     pub scope: Scope,
+    /// The ERP site. Requests and record links never leave it.
+    pub origin: reqwest::Url,
     pub accounts: HashSet<String>,
     /// BillCraft's installed package entry ID.
     pub package: String,
@@ -32,6 +34,9 @@ pub enum HostError {
     InvalidRequest,
     InvalidResponse,
     PackageUnavailable,
+    /// The invoice's PDF is missing or differs from the reviewed one.
+    OriginalUnavailable,
+    OriginalTooLarge,
 }
 
 pub type HostResult<T> = Result<T, HostError>;
@@ -41,8 +46,7 @@ pub type HostResult<T> = Result<T, HostError>;
 pub struct Cursor {
     scope: Scope,
     release: AdapterRelease,
-    operation: Operation,
-    query: BankQuery,
+    request: Request,
     value: String,
 }
 
@@ -50,8 +54,13 @@ pub struct Cursor {
 struct AdapterRelease {
     package: String,
     version: String,
-    digest: String,
+    /// Covers the module's digest and the endpoints it may call.
+    definition: String,
 }
+
+/// The largest PDF that `attach_original` sends.
+pub const MAX_ORIGINAL: u64 = 25 * 1024 * 1024;
+const MAX_MATCHES: usize = 50;
 
 pub struct Connection {
     settings: ConnectionSettings,
@@ -64,18 +73,19 @@ impl Connection {
     pub fn open_https(
         store: &Store,
         settings: ConnectionSettings,
-        origin: &reqwest::Url,
-        endpoints: Vec<transport::Endpoint>,
+        authorization: impl FnOnce() -> anyhow::Result<reqwest::header::HeaderValue>,
     ) -> HostResult<Self> {
-        Self::open(store, settings, || {
-            Ok(Arc::new(transport::Https::new(origin, endpoints)?))
+        let origin = settings.origin.clone();
+        Self::open(store, settings, |definition| {
+            let endpoints = transport::granted(definition, &origin, &authorization()?)?;
+            Ok(Arc::new(transport::Https::new(&origin, endpoints)?))
         })
     }
 
     pub fn open(
         store: &Store,
         settings: ConnectionSettings,
-        exchange: impl FnOnce() -> anyhow::Result<Arc<dyn Exchange>>,
+        exchange: impl FnOnce(&serde_json::Value) -> anyhow::Result<Arc<dyn Exchange>>,
     ) -> HostResult<Self> {
         if !settings.enabled {
             return Err(HostError::Disabled);
@@ -111,18 +121,15 @@ impl Connection {
             .map_err(|_| HostError::PackageUnavailable)?;
         let adapter = wasm::module(&plugin.definition, &plugin.wasm_module)
             .map_err(|_| HostError::PackageUnavailable)?;
-        let installed_digest =
-            crate::plugin_store::wasm_archive::manifest_digest(&plugin.definition)
-                .map_err(|_| HostError::PackageUnavailable)?
-                .to_owned();
+        let exchange = exchange(&plugin.definition).map_err(|_| HostError::PackageUnavailable)?;
         let release = AdapterRelease {
             package: plugin.id,
             version: plugin.version,
-            digest: installed_digest,
+            definition: definition_digest(&plugin.definition),
         };
         Ok(Self {
             settings,
-            exchange: exchange().map_err(|_| HostError::PackageUnavailable)?,
+            exchange,
             adapter,
             release,
         })
@@ -144,8 +151,7 @@ impl Connection {
                 request.paginated()
                     && cursor.scope == *scope
                     && cursor.release == self.release
-                    && cursor.operation == request.operation()
-                    && request.query() == Some(&cursor.query),
+                    && cursor.request == request,
                 HostError::OutOfScope,
             )?;
         }
@@ -156,7 +162,21 @@ impl Connection {
             cursor: cursor.map(|cursor| cursor.value.clone()),
         };
         let request = invocation.request.clone();
-        let reply = wasm::execute(self.adapter.clone(), self.exchange.clone(), invocation).await;
+        let original = match &request {
+            Request::AttachOriginal {
+                document,
+                document_sha256,
+                ..
+            } => Some(read_original(store, document, document_sha256).await?),
+            _ => None,
+        };
+        let reply = wasm::execute(
+            self.adapter.clone(),
+            self.exchange.clone(),
+            invocation,
+            original,
+        )
+        .await;
         let next = match store.read(|state| {
             self.validate_current(state)?;
             if matches!(request, Request::LookupInvoiceWrite { .. }) {
@@ -165,7 +185,7 @@ impl Connection {
             self.validate_response(state, &request, &reply)
         }) {
             Ok(next) => next,
-            Err(_) if request.operation() == Operation::UpsertInvoice => {
+            Err(_) if request.operation().is_write() => {
                 return Ok((Reply::Error(ProviderError::UncertainWrite), None));
             }
             Err(error) => return Err(error),
@@ -189,7 +209,7 @@ impl Connection {
             state.plugins.iter().any(|entry| {
                 entry.id == self.release.package
                     && entry.version == self.release.version
-                    && entry.definition["wasm"]["sha256"] == self.release.digest
+                    && definition_digest(&entry.definition) == self.release.definition
                     && entry.definition["kind"]
                         == crate::plugin_store::package::FINANCIAL_INTEGRATION
                     && !entry.wasm_module.is_empty()
@@ -213,24 +233,35 @@ impl Connection {
         }
         match request {
             Request::UpsertInvoice(draft) => {
-                let doc = state
-                    .documents
-                    .iter()
-                    .find(|doc| {
-                        doc.id == draft.document
-                            && doc.org_id == *organization
-                            && doc.deleted_at.is_none()
-                    })
-                    .ok_or(HostError::OutOfScope)?;
+                let doc = self.accepted_invoice(state, &draft.document, &draft.document_sha256)?;
                 let tags = catalog.effective(organization, &doc.tags);
+                let same_currency = |money: &Money| {
+                    money.currency == draft.total.currency && money.scale == draft.total.scale
+                };
                 require(
-                    doc.status == DocStatus::Accepted
-                        && doc.doc_type == "invoice"
-                        && doc.pdf_sha256 == draft.document_sha256
-                        && valid_digest(&draft.document_sha256)
-                        && valid_key(&draft.idempotency_key)
+                    valid_key(&draft.idempotency_key)
                         && valid_id(&draft.invoice_number)
                         && draft.total.is_valid()
+                        && draft
+                            .subtotal
+                            .iter()
+                            .all(|money| money.is_valid() && same_currency(money))
+                        && draft.taxes.iter().all(|tax| {
+                            tax.is_valid()
+                                && tax.taxable.iter().chain(&tax.amount).all(same_currency)
+                        })
+                        && draft
+                            .payment
+                            .iter()
+                            .flat_map(PaymentDetails::values)
+                            .all(|value| valid_id(value))
+                        && draft
+                            .payment
+                            .iter()
+                            .flat_map(|payment| &payment.iban)
+                            .all(|iban| {
+                                crate::payment::normalize("iban", iban).as_ref() == Some(iban)
+                            })
                         && draft
                             .service_period
                             .is_none_or(|period| period.from <= period.through),
@@ -257,14 +288,50 @@ impl Connection {
                 idempotency_key,
             } => {
                 require(valid_key(idempotency_key), HostError::InvalidRequest)?;
+                require(self.owns(state, document), HostError::OutOfScope)?;
+            }
+            Request::AttachOriginal {
+                document,
+                document_sha256,
+                idempotency_key,
+                invoice,
+                file_name,
+            } => {
+                self.accepted_invoice(state, document, document_sha256)?;
                 require(
-                    state
-                        .documents
-                        .iter()
-                        .any(|doc| doc.id == *document && doc.org_id == *organization),
+                    valid_key(idempotency_key) && valid_file_name(file_name),
+                    HostError::InvalidRequest,
+                )?;
+                require(
+                    self.record(invoice, RecordKind::Invoice, None),
                     HostError::OutOfScope,
                 )?;
             }
+            Request::FindInvoices {
+                document,
+                vendor,
+                invoice_number,
+            } => {
+                require(valid_id(invoice_number), HostError::InvalidRequest)?;
+                require(
+                    self.owns(state, document)
+                        && vendor
+                            .as_ref()
+                            .is_none_or(|record| self.record(record, RecordKind::Vendor, None)),
+                    HostError::OutOfScope,
+                )?;
+            }
+            // The BillCraft document may be gone, and its ERP record can still be checked.
+            Request::ReadInvoice { invoice } => require(
+                self.record(invoice, RecordKind::Invoice, None),
+                HostError::OutOfScope,
+            )?,
+            Request::SearchRecords { kind, text } => require(
+                matches!(kind, RecordKind::Vendor | RecordKind::TagTarget)
+                    && text.len() <= 200
+                    && !text.chars().any(char::is_control),
+                HostError::InvalidRequest,
+            )?,
             Request::ResolveVendor { vendor, candidate } => require(
                 state
                     .vendors
@@ -288,6 +355,84 @@ impl Connection {
             _ => {}
         }
         Ok(())
+    }
+
+    fn owns(&self, state: &State, document: &str) -> bool {
+        state
+            .documents
+            .iter()
+            .any(|doc| doc.id == document && doc.org_id == self.settings.scope.organization)
+    }
+
+    fn accepted_invoice<'a>(
+        &self,
+        state: &'a State,
+        document: &str,
+        sha256: &str,
+    ) -> HostResult<&'a Document> {
+        let doc = state
+            .documents
+            .iter()
+            .find(|doc| {
+                doc.id == document
+                    && doc.org_id == self.settings.scope.organization
+                    && doc.deleted_at.is_none()
+            })
+            .ok_or(HostError::OutOfScope)?;
+        require(
+            doc.status == DocStatus::Accepted
+                && doc.doc_type == "invoice"
+                && doc.pdf_sha256 == sha256
+                && valid_digest(sha256),
+            HostError::InvalidRequest,
+        )?;
+        Ok(doc)
+    }
+
+    /// A link that BillCraft may show. It cannot lead away from the ERP.
+    fn link(&self, url: &Option<String>) -> bool {
+        url.as_ref().is_none_or(|text| {
+            text.len() <= 2048
+                && reqwest::Url::parse(text).is_ok_and(|url| {
+                    url.scheme() == "https"
+                        && url.origin() == self.settings.origin.origin()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                })
+        })
+    }
+
+    fn attachment(&self, attachment: &Attachment) -> bool {
+        self.record(&attachment.record, RecordKind::Attachment, None)
+            && valid_digest(&attachment.sha256)
+    }
+
+    fn snapshot(&self, invoice: &InvoiceSnapshot) -> bool {
+        let content = &invoice.content;
+        self.version(&invoice.version, RecordKind::Invoice, None)
+            && invoice.document.as_deref().is_none_or(valid_id)
+            && self.link(&invoice.url)
+            && invoice.attachments.iter().all(|file| self.attachment(file))
+            && unique(invoice.attachments.iter().map(|file| &file.record.id))
+            && content
+                .vendor
+                .as_ref()
+                .is_none_or(|record| self.record(record, RecordKind::Vendor, None))
+            && content
+                .tags
+                .iter()
+                .all(|record| self.record(record, RecordKind::TagTarget, None))
+            && unique(content.tags.iter().map(|record| &record.id))
+            && content.invoice_number.as_deref().is_none_or(valid_id)
+            && content
+                .service_period
+                .is_none_or(|period| period.from <= period.through)
+            && content
+                .total
+                .iter()
+                .chain(&content.subtotal)
+                .all(Money::is_valid)
+            && content.taxes.iter().all(TaxLine::is_valid)
     }
 
     fn record(&self, record: &RecordId, kind: RecordKind, account: Option<&str>) -> bool {
@@ -386,6 +531,36 @@ impl Connection {
             (Request::LookupInvoiceWrite { .. }, Data::LookupInvoiceWrite(version)) => version
                 .as_ref()
                 .is_none_or(|version| self.version(version, RecordKind::Invoice, None)),
+            (
+                Request::AttachOriginal {
+                    document_sha256, ..
+                },
+                Data::AttachOriginal(attachment),
+            ) => {
+                self.attachment(attachment)
+                    && attachment.sha256.eq_ignore_ascii_case(document_sha256)
+            }
+            (Request::FindInvoices { document, .. }, Data::FindInvoices(matches)) => {
+                matches.len() <= MAX_MATCHES
+                    && matches.iter().all(|found| {
+                        self.snapshot(&found.invoice)
+                            && (found.basis != MatchBasis::Document
+                                || found.invoice.document.as_ref() == Some(document))
+                    })
+                    && unique(matches.iter().map(|found| &found.invoice.version.record.id))
+            }
+            (Request::ReadInvoice { invoice }, Data::ReadInvoice(snapshot)) => snapshot
+                .as_ref()
+                .is_none_or(|found| found.version.record == *invoice && self.snapshot(found)),
+            (Request::SearchRecords { kind, .. }, Data::SearchRecords(page)) => {
+                next = self.cursor(request, &page.next_cursor)?;
+                page.items.iter().all(|item| {
+                    self.record(&item.record, *kind, None)
+                        && valid_id(&item.label)
+                        && item.detail.as_deref().is_none_or(valid_id)
+                        && self.link(&item.url)
+                }) && unique(page.items.iter().map(|item| &item.record.id))
+            }
             (Request::ResolveVendor { candidate, .. }, Data::ResolveVendor(mapping)) => {
                 mapping.as_ref().is_none_or(|record| {
                     self.record(record, RecordKind::Vendor, None)
@@ -398,7 +573,7 @@ impl Connection {
                 self.resolutions(Catalog::of(state), tags, candidates, resolutions)
             }
             (Request::BookedTransactions(query), Data::BookedTransactions(page)) => {
-                next = self.cursor(request, query, &page.next_cursor)?;
+                next = self.cursor(request, &page.next_cursor)?;
                 page.items.iter().all(|item| {
                     self.bank_evidence(
                         query,
@@ -415,7 +590,7 @@ impl Connection {
                 }) && unique(page.items.iter().map(|item| &item.version.record.id))
             }
             (Request::ConfirmedAllocations(query), Data::ConfirmedAllocations(page)) => {
-                next = self.cursor(request, query, &page.next_cursor)?;
+                next = self.cursor(request, &page.next_cursor)?;
                 page.items.iter().all(|item| {
                     self.bank_evidence(
                         query,
@@ -444,12 +619,7 @@ impl Connection {
         Ok(next)
     }
 
-    fn cursor(
-        &self,
-        request: &Request,
-        query: &BankQuery,
-        value: &Option<String>,
-    ) -> HostResult<Option<Cursor>> {
+    fn cursor(&self, request: &Request, value: &Option<String>) -> HostResult<Option<Cursor>> {
         value
             .as_ref()
             .map(|value| {
@@ -457,8 +627,7 @@ impl Connection {
                 Ok(Cursor {
                     scope: self.settings.scope.clone(),
                     release: self.release.clone(),
-                    operation: request.operation(),
-                    query: query.clone(),
+                    request: request.clone(),
                     value: value.clone(),
                 })
             })
@@ -520,6 +689,60 @@ fn require(condition: bool, error: HostError) -> HostResult<()> {
 
 fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= 2048 && !id.chars().any(char::is_control)
+}
+
+/// Identifies the package content, because an adapter's version alone does not.
+fn definition_digest(definition: &serde_json::Value) -> String {
+    use sha2::{Digest, Sha256};
+    crate::store::hex(&Sha256::digest(definition.to_string()))
+}
+
+/// The document's PDF, only if it is still the file that was reviewed.
+async fn read_original(
+    store: &Store,
+    document: &str,
+    sha256: &str,
+) -> HostResult<transport::Original> {
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncReadExt;
+    let name = store
+        .read(|state| {
+            state
+                .documents
+                .iter()
+                .find(|doc| doc.id == document)
+                .map(|doc| doc.pdf_file.clone())
+        })
+        .ok_or(HostError::OutOfScope)?;
+    crate::store::validate_pdf_name(&name).map_err(|_| HostError::OriginalUnavailable)?;
+    let file = tokio::fs::File::open(store.pdf_path(&name))
+        .await
+        .map_err(|_| HostError::OriginalUnavailable)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ORIGINAL + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| HostError::OriginalUnavailable)?;
+    require(
+        bytes.len() as u64 <= MAX_ORIGINAL,
+        HostError::OriginalTooLarge,
+    )?;
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    require(
+        crate::store::hex(&digest).eq_ignore_ascii_case(sha256),
+        HostError::OriginalUnavailable,
+    )?;
+    Ok(transport::Original {
+        bytes: bytes.into(),
+        sha256: digest,
+    })
+}
+
+fn valid_file_name(name: &str) -> bool {
+    valid_id(name)
+        && name.len() <= 255
+        && name.to_ascii_lowercase().ends_with(".pdf")
+        && !name.contains(['/', '\\'])
 }
 
 fn valid_digest(digest: &str) -> bool {

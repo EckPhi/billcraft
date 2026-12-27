@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 pub(super) const MAX_BODY: usize = 512 * 1024;
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Uploading an original takes longer than exchanging JSON.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(100);
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize)]
@@ -25,11 +27,19 @@ pub enum CallResult {
     Error(ProviderError),
 }
 
+/// The invoice PDF of an `attach_original` request, already checked against its digest.
+#[derive(Clone)]
+pub struct Original {
+    pub bytes: axum::body::Bytes,
+    pub sha256: [u8; 32],
+}
+
 pub trait Exchange: Send + Sync {
     fn call(
         &self,
         operation: Operation,
         idempotency_key: Option<&str>,
+        original: Option<&Original>,
         call: Call,
         deadline: Instant,
     ) -> CallResult;
@@ -46,6 +56,100 @@ pub struct Endpoint {
     pub authorization: header::HeaderValue,
 }
 
+/// An endpoint that a package declares. The administrator supplies the origin.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EndpointGrant {
+    pub name: String,
+    pub operation: Operation,
+    pub method: GrantMethod,
+    pub path: String,
+    #[serde(default)]
+    pub query_fields: HashSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum GrantMethod {
+    Get,
+    Post,
+}
+
+impl From<GrantMethod> for Method {
+    fn from(method: GrantMethod) -> Self {
+        match method {
+            GrantMethod::Get => Self::GET,
+            GrantMethod::Post => Self::POST,
+        }
+    }
+}
+
+/// The endpoints in a package manifest, bound to an origin.
+pub fn granted(
+    definition: &serde_json::Value,
+    origin: &Url,
+    authorization: &header::HeaderValue,
+) -> anyhow::Result<Vec<Endpoint>> {
+    let grants = Vec::<EndpointGrant>::deserialize(&definition["endpoints"])
+        .map_err(|error| anyhow::anyhow!("Invalid financial integration endpoints: {error}"))?;
+    anyhow::ensure!(
+        grants.len() <= 64,
+        "Too many financial integration endpoints"
+    );
+    grants
+        .into_iter()
+        .map(|grant| {
+            let url = origin.join(&grant.path)?;
+            // Joining normalizes dot segments, backslashes and foreign hosts, so a path that
+            // is not already in its final form changes here.
+            anyhow::ensure!(
+                url.origin() == origin.origin()
+                    && url.path() == grant.path
+                    && url.query().is_none(),
+                "Financial integration endpoint {} needs a plain absolute path",
+                grant.name
+            );
+            Ok(Endpoint {
+                name: grant.name,
+                operation: grant.operation,
+                url,
+                method: grant.method.into(),
+                query_fields: grant.query_fields,
+                authorization: authorization.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Checks a manifest's endpoints without a connection.
+pub fn validate_grants(definition: &serde_json::Value) -> anyhow::Result<()> {
+    let origin = Url::parse("https://erp.invalid")?;
+    let authorization = header::HeaderValue::from_static("none");
+    check_endpoints(&origin, &granted(definition, &origin, &authorization)?)
+}
+
+fn check_endpoints(origin: &Url, endpoints: &[Endpoint]) -> anyhow::Result<()> {
+    let mut names = HashSet::new();
+    for endpoint in endpoints {
+        anyhow::ensure!(
+            clean_https(&endpoint.url)
+                && endpoint.url.origin() == origin.origin()
+                && super::valid_id(&endpoint.name)
+                && names.insert(&endpoint.name)
+                && matches!(endpoint.method, Method::GET | Method::POST)
+                && endpoint
+                    .url
+                    .query_pairs()
+                    .all(|(name, _)| !endpoint.query_fields.contains(name.as_ref()))
+                && (!endpoint.operation.is_write() || endpoint.method == Method::POST)
+                && (endpoint.operation != Operation::LookupInvoiceWrite
+                    || endpoint.method == Method::GET),
+            "Invalid financial integration endpoint grant"
+        );
+    }
+    Ok(())
+}
+
 pub struct Https {
     client: Client,
     endpoints: Vec<Endpoint>,
@@ -57,24 +161,8 @@ impl Https {
             clean_https(origin) && origin.path() == "/" && origin.query().is_none(),
             "Invalid financial integration HTTPS origin"
         );
-        let mut names = HashSet::new();
+        check_endpoints(origin, &endpoints)?;
         for endpoint in &mut endpoints {
-            anyhow::ensure!(
-                clean_https(&endpoint.url)
-                    && endpoint.url.origin() == origin.origin()
-                    && super::valid_id(&endpoint.name)
-                    && names.insert(endpoint.name.clone())
-                    && matches!(endpoint.method, Method::GET | Method::POST)
-                    && endpoint
-                        .url
-                        .query_pairs()
-                        .all(|(name, _)| { !endpoint.query_fields.contains(name.as_ref()) })
-                    && (endpoint.operation != Operation::UpsertInvoice
-                        || endpoint.method == Method::POST)
-                    && (endpoint.operation != Operation::LookupInvoiceWrite
-                        || endpoint.method == Method::GET),
-                "Invalid financial integration endpoint grant"
-            );
             endpoint.authorization.set_sensitive(true);
         }
         let client = Client::builder()
@@ -89,34 +177,60 @@ impl Https {
         Ok(Self { client, endpoints })
     }
 
+    fn prepare(
+        &self,
+        endpoint: &Endpoint,
+        key: Option<&str>,
+        original: Option<&Original>,
+        call: &Call,
+    ) -> reqwest::RequestBuilder {
+        let mut request = self
+            .client
+            .request(endpoint.method.clone(), endpoint.url.clone())
+            .header(header::AUTHORIZATION, endpoint.authorization.clone())
+            .query(&call.query);
+        if let Some(key) = key {
+            request = request.header("Idempotency-Key", key);
+        }
+        if let Some(body) = &call.body {
+            request = request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body.clone());
+        }
+        if let Some(original) = original {
+            use base64::Engine;
+            let digest = base64::engine::general_purpose::STANDARD.encode(original.sha256);
+            request = request
+                .header(header::CONTENT_TYPE, "application/pdf")
+                .header("Content-Digest", format!("sha-256=:{digest}:"))
+                .body(original.bytes.clone());
+        }
+        request
+    }
+
     async fn request(
         &self,
         endpoint: &Endpoint,
         key: Option<&str>,
+        original: Option<&Original>,
         call: &Call,
         deadline: Instant,
     ) -> CallResult {
-        let write = endpoint.operation == Operation::UpsertInvoice;
+        let write = endpoint.operation.is_write();
+        let attempt_timeout = if original.is_some() {
+            UPLOAD_TIMEOUT
+        } else {
+            ATTEMPT_TIMEOUT
+        };
         let attempts = if write { 1 } else { 3 };
         for attempt in 0..attempts {
             let time = deadline.saturating_duration_since(Instant::now());
             if time.is_zero() {
                 break;
             }
-            let mut request = self
-                .client
-                .request(endpoint.method.clone(), endpoint.url.clone())
-                .timeout(time.min(ATTEMPT_TIMEOUT))
-                .header(header::AUTHORIZATION, endpoint.authorization.clone())
-                .query(&call.query);
-            if let Some(key) = key {
-                request = request.header("Idempotency-Key", key);
-            }
-            if let Some(body) = &call.body {
-                request = request
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(body.clone());
-            }
+            let request = self
+                .prepare(endpoint, key, original, call)
+                .timeout(time.min(attempt_timeout));
             let (error, delay) = match request.send().await {
                 Ok(response) if response.status().is_success() => {
                     let result = read_body(response).await;
@@ -171,6 +285,7 @@ impl Exchange for Https {
         &self,
         operation: Operation,
         idempotency_key: Option<&str>,
+        original: Option<&Original>,
         call: Call,
         deadline: Instant,
     ) -> CallResult {
@@ -182,11 +297,16 @@ impl Exchange for Https {
             return CallResult::Error(ProviderError::Unauthorized);
         };
         if !matches!(
-            (endpoint.method.clone(), &call.body),
-            (Method::GET, None) | (Method::POST, Some(_))
-        ) || call.body.as_ref().is_some_and(|body| {
-            body.len() > MAX_BODY || serde_json::from_str::<serde::de::IgnoredAny>(body).is_err()
-        }) || call.query.len() > 16
+            (&endpoint.method, &call.body, original),
+            (&Method::GET, None, None)
+                | (&Method::POST, Some(_), None)
+                | (&Method::POST, None, Some(_))
+        ) || (operation == Operation::AttachOriginal) != original.is_some()
+            || call.body.as_ref().is_some_and(|body| {
+                body.len() > MAX_BODY
+                    || serde_json::from_str::<serde::de::IgnoredAny>(body).is_err()
+            })
+            || call.query.len() > 16
             || !call
                 .query
                 .iter()
@@ -197,6 +317,7 @@ impl Exchange for Https {
         tokio::runtime::Handle::current().block_on(self.request(
             endpoint,
             idempotency_key,
+            original,
             &call,
             deadline,
         ))
@@ -293,6 +414,7 @@ mod tests {
             .request(
                 &transport.endpoints[0],
                 Some("key"),
+                None,
                 &call,
                 Instant::now() + Duration::from_secs(3),
             )
@@ -340,6 +462,7 @@ mod tests {
                 .request(
                     &transport.endpoints[0],
                     Some("key"),
+                    None,
                     &call,
                     Instant::now() + Duration::from_secs(5),
                 )
@@ -374,6 +497,130 @@ mod tests {
     }
 
     #[test]
+    fn manifest_endpoints_stay_on_the_configured_origin() {
+        let origin = Url::parse("https://erp.example.test").unwrap();
+        let authorization = header::HeaderValue::from_static("Bearer synthetic");
+        let definition = |path: &str, operation: &str, method: &str| {
+            serde_json::json!({"endpoints": [{
+                "name": "test", "operation": operation, "method": method, "path": path,
+                "queryFields": ["invoice"]
+            }]})
+        };
+        let valid = definition("/api/billcraft/original", "attach_original", "POST");
+        validate_grants(&valid).unwrap();
+        let endpoints = granted(&valid, &origin, &authorization).unwrap();
+        assert_eq!(
+            endpoints[0].url.as_str(),
+            "https://erp.example.test/api/billcraft/original"
+        );
+        assert!(Https::new(&origin, endpoints).is_ok());
+        for path in [
+            "",
+            "relative",
+            "//another.example.test/path",
+            "https://another.example.test/path",
+            "/a/../b",
+            "/a/%2e%2e/b",
+            "/a\\b",
+            "/a?key=value",
+            "/a#fragment",
+        ] {
+            assert!(
+                validate_grants(&definition(path, "read_invoice", "GET")).is_err(),
+                "{path}"
+            );
+        }
+        for (operation, method) in [
+            ("upsert_invoice", "GET"),
+            ("attach_original", "GET"),
+            ("lookup_invoice_write", "POST"),
+            ("read_invoice", "DELETE"),
+            ("post_payment", "POST"),
+        ] {
+            assert!(
+                validate_grants(&definition("/path", operation, method)).is_err(),
+                "{operation} {method}"
+            );
+        }
+    }
+
+    #[test]
+    fn uploads_send_the_pdf_with_its_digest_and_key() {
+        let origin = Url::parse("https://erp.example.test").unwrap();
+        let mut grant = endpoint("https://erp.example.test/files");
+        grant.operation = Operation::AttachOriginal;
+        grant.method = Method::POST;
+        let transport = Https::new(&origin, vec![grant]).unwrap();
+        let original = Original {
+            bytes: b"%PDF-1.7"[..].into(),
+            sha256: [0; 32],
+        };
+        let call = Call {
+            endpoint: "books".into(),
+            query: BTreeMap::from([("invoice".into(), "erp invoice".into())]),
+            body: None,
+        };
+        let request = transport
+            .prepare(&transport.endpoints[0], Some("key"), Some(&original), &call)
+            .build()
+            .unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://erp.example.test/files?invoice=erp+invoice"
+        );
+        assert_eq!(request.body().unwrap().as_bytes().unwrap(), b"%PDF-1.7");
+        for (name, value) in [
+            ("content-type", "application/pdf"),
+            ("idempotency-key", "key"),
+            (
+                "content-digest",
+                "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:",
+            ),
+            ("authorization", "Bearer synthetic"),
+        ] {
+            assert_eq!(request.headers()[name], value, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_uploads_carry_an_original() {
+        let origin = Url::parse("https://erp.example.test").unwrap();
+        let original = Original {
+            bytes: b"%PDF-1.7"[..].into(),
+            sha256: [0; 32],
+        };
+        for (operation, original, body) in [
+            (Operation::AttachOriginal, None, None),
+            (
+                Operation::AttachOriginal,
+                Some(&original),
+                Some("{}".to_owned()),
+            ),
+            (Operation::UpsertInvoice, Some(&original), None),
+        ] {
+            let mut grant = endpoint("https://erp.example.test/files");
+            grant.operation = operation;
+            grant.method = Method::POST;
+            let call = Call {
+                endpoint: "books".into(),
+                query: BTreeMap::new(),
+                body,
+            };
+            let result = Https::new(&origin, vec![grant]).unwrap().call(
+                operation,
+                Some("key"),
+                original,
+                call,
+                Instant::now(),
+            );
+            assert!(matches!(
+                result,
+                CallResult::Error(ProviderError::InvalidRequest)
+            ));
+        }
+    }
+
+    #[test]
     fn grants_bind_exact_origins_operations_and_query_fields() {
         let origin = Url::parse("https://erp.example.test").unwrap();
         for invalid in [
@@ -400,6 +647,7 @@ mod tests {
             transport.call(
                 Operation::UpsertInvoice,
                 Some("key"),
+                None,
                 call(),
                 Instant::now()
             ),
@@ -408,7 +656,13 @@ mod tests {
         let mut call = call();
         call.query.insert("rogue".into(), "anything".into());
         assert!(matches!(
-            transport.call(Operation::BookedTransactions, None, call, Instant::now()),
+            transport.call(
+                Operation::BookedTransactions,
+                None,
+                None,
+                call,
+                Instant::now()
+            ),
             CallResult::Error(ProviderError::InvalidRequest)
         ));
     }
