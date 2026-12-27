@@ -3,12 +3,14 @@
 Investigation for [#13](https://github.com/EckPhi/billcraft/issues/13), using the
 [#12 seller evidence contract](vendor-matching.md) under [#3](https://github.com/EckPhi/billcraft/issues/3).
 
-**Recommendation, 27 December 2026.** Go ahead with the preparatory work in
+**Recommendation, 27 December 2026.** Go ahead with VIES as an advisory check, after
 [#77](https://github.com/EckPhi/billcraft/issues/77) and
-[#78](https://github.com/EckPhi/billcraft/issues/78). Do not ship a VIES provider yet: real
-identity coverage, latency and reference issuance are still unmeasured. A small live sample
-with approved suppliers decides that. A valid VAT number and corroborated seller identity are
-independent results.
+[#78](https://github.com/EckPhi/billcraft/issues/78). In a live sample of ten companies, nine
+numbers were confirmed as valid and one lookup was throttled. Two lookups took longer than the
+2 seconds a provider currently gets, and two correct companies came back under a name that differs
+from the published one. Raise the time limit and show name differences as something to review.
+Request references and invalid real numbers are still untested. A valid VAT number and
+corroborated seller identity are independent results.
 
 The usage terms do not block the recommendation. BillCraft is self-hosted, so the operator
 decides whether their use is permitted and confirms it when activating the provider.
@@ -64,12 +66,44 @@ Suggested notice for the terms field in #77, with a link to the
 
 | Jurisdiction | Documented or verified | Remaining evidence |
 | --- | --- | --- |
-| AT | The number starts with `U`. | Real name and address coverage and explicit matching are unmeasured. |
-| DE | Germany withholds registered names and addresses, per the Commission. | Real validity and any matching capability are unmeasured. |
+| AT, CZ, FI, FR, IT, LV, NL, SE | One live lookup each returned a valid number with a name and address. | One company per country says little about other companies. |
+| DE | The live lookup confirmed the number and returned no name or address, as the Commission documents. | None for identity. Expect validity only. |
+| DK | The live lookup was throttled (`MS_MAX_CONCURRENT_REQ`). | Validity and identity are unmeasured. |
 | ES | The database never returns the name or address. Name, address and company type must be submitted together to be validated. | Match results are unmeasured. The probe cannot send a company type yet, so its Spanish results would cover partial input only. |
 | EL | VIES uses `EL`. The replay maps a printed `GR` prefix to it and keeps the printed value. | Real responses are unmeasured. |
 | XI | Northern Ireland only. `GB` numbers are not supported since 2021. | Real responses are unmeasured. |
-| Other member states | Some return a name and address, others do not. The Commission publishes no list. | Real responses are unmeasured. |
+| Other member states | The Commission publishes no list of countries that return a name and address. | Real responses are unmeasured. |
+
+### Live sample
+
+On 27 December 2026 the probe sent one lookup for each of ten large companies in ten countries,
+using VAT numbers the companies publish themselves. It sent the VAT number and the published legal
+name, without a requester VAT number.
+
+| Country | Result | Name and address | Returned name equals published name | Time (ms) |
+| --- | --- | --- | --- | --- |
+| AT | Valid | Yes | Yes | 2,851 |
+| CZ | Valid | Yes | Yes | 354 |
+| DE | Valid | No | Not comparable | 255 |
+| DK | Unavailable, throttled | No | Not comparable | 154 |
+| FI | Valid | Yes | Yes | 375 |
+| FR | Valid | Yes | No | 2,820 |
+| IT | Valid | Yes | No | 251 |
+| LV | Valid | Yes | Yes | 1,618 |
+| NL | Valid | Yes | Yes | 267 |
+| SE | Valid | Yes | Yes | 1,498 |
+
+- **Time:** the median was 364 ms, but AT and FR exceeded the 2-second provider limit. AT was the
+  first call, so part of its time may be connection setup.
+- **Name matching:** all nine conclusive answers returned `NOT_PROCESSED` for the submitted name.
+  Submitting it added nothing for these countries, so send only the VAT number there.
+- **Different names:** the FR and IT names differed after ignoring case and spacing. The probe does
+  not keep returned names, so the exact difference is unknown. A plain text comparison would have
+  flagged two correct companies as conflicts.
+- **Throttling:** it can affect even a single, slow sequence of requests. The number was not retried.
+
+These are well-known companies with numbers taken from their websites. The sample does not measure
+OCR errors, small suppliers, invalid numbers or invoices. One lookup per country is not a service level.
 
 The replay accepts the official structure of all 28 service codes. It checks structure only.
 Codes that allow letters, such as ES, FR, IE and NL, can still hide an OCR error, so an invalid
@@ -90,10 +124,9 @@ run exposed two throttling codes, `GLOBAL_MAX_CONCURRENT_REQ_TIME` and `MS_MAX_C
 that the first version reported as inconclusive. They now count as unavailable. `INVALID_INPUT` and
 `INVALID_REQUESTER_INFO` are inconclusive and never mean that a VAT number is invalid.
 
-The test endpoint did not contact approved real supplier records. These measurements establish
-neither national-backend latency nor a service level. Real availability, cost, request-reference
-issuance and identity coverage remain unmeasured. Expected operational costs to price are
-request execution, cache and logging controls, support and manual follow-up during outages.
+The test endpoint did not contact real supplier records, so its timings say nothing about national
+services. The live sample above is the only evidence for those. Lookups are free of charge.
+Operating costs are request limits, support and manual follow-up during outages.
 
 The local replay has 16 observations: nine simulated upstream calls, one cache hit, three
 deferrals and three skips. AT has four simulated calls (one valid, one invalid, two unavailable).
@@ -135,19 +168,18 @@ permitted, no immediate retry after an uncertain transmission, and a persisted g
 organization-safe responses. The code exercises one process with an injected deterministic
 transport. The separate manual probe keeps an attempt ledger and can reach the live endpoint.
 
-## Controlled real-data follow-up
+## Remaining real-data checks
 
-Coordinate with [#6](https://github.com/EckPhi/billcraft/issues/6) for approved German/English
-invoices and independently verified seller-role evidence, including scans and repeated supplier
-invoices. Compare hand transcription to OCR before evaluating VIES. Begin with up to six
-distinct eligible suppliers across the approved jurisdictions, one in-flight request, a
-ten-second deadline and one attempt per VAT in a rolling 24-hour window, subject to stricter
-official guidance. The operator confirms the terms and provides the approved suppliers and, optionally, their own
-VAT number. Run it with the [manual probe](../../scripts/ocr_eval/README.md#vies-manual-probe),
-which enforces these limits and prints aggregate results only. Stop on access denial, unclear authorization or budget exhaustion.
-Report attempted and conclusive lookups, field coverage, reference issuance, OCR abstentions,
-latency, and operating and access costs. Country capabilities supported by the evidence can
-advance independently. Sample size limits any generalization.
+- **Request references:** repeat a lookup with the operator's own VAT number.
+- **DK:** try again after the 24-hour window.
+- **ES:** test matching with name, address and company type.
+- **Real invoices:** coordinate with [#6](https://github.com/EckPhi/billcraft/issues/6) for approved
+  German and English invoices, including scans and repeated suppliers. Compare hand transcription
+  with OCR before evaluating VIES.
+
+Use the [manual probe](../../scripts/ocr_eval/README.md#vies-manual-probe), which accepts up to ten
+approved suppliers, sends one request at a time with a ten-second deadline, tries each number once in
+24 hours and prints totals only. None of these checks blocks #77 or #78.
 
 ## Production work
 
@@ -160,14 +192,16 @@ separation and advisory review.
 2. **[#78](https://github.com/EckPhi/billcraft/issues/78): Extend the provider contract.** Today a
    provider has 2 seconds and one jurisdiction, cannot send the requester VAT number or
    name and address fields for matching, has no field for match results, and does not limit repeated
-   checks of one number across the server.
-3. **VIES provider package.** Create this issue only if the live sample supports it. Start with the
-   jurisdictions that qualified. Carry over the outcome rules from this pilot: independent validity
+   checks of one number across the server. The live sample makes the time limit the first priority:
+   allow about 10 seconds. It also shows that a name difference must not be presented as a firm
+   conflict. Optional name and address fields matter mainly for ES.
+3. **VIES provider package.** The sample supports creating this issue once #78 is settled.
+   Start with the countries that answered, and offer DE as a validity check only. Carry over the outcome rules from this pilot: independent validity
    and identity, unavailable for outages and throttling, no immediate retry, and no effect on
    invoices, vendors, payments or exports.
 
 A provider without #78 would cover one country per package and return validity plus any name and
-address the country discloses. It would have no match results and no request reference. Test real latency before relying on the 2-second limit.
+address the country discloses. It would have no match results or request reference, and would time out on answers as slow as those from AT and FR.
 
 Use [the investigation branch policy](README.md) to promote selectively reviewed implementation
 from a fresh branch. Keep these research artifacts on the investigation branch.

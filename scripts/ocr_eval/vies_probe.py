@@ -19,7 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from vies_pilot import DEADLINE, MATCH_KEYS, WINDOW, comparison_value, interpret_reply, vat_parts
 
 BASE = "https://ec.europa.eu/taxation_customs/vies/rest-api/"
-MAX_LIVE = 6
+MAX_LIVE = 10
 MAX_REPLY = 64 * 1024
 # Values and answers documented in checkVatTestService.wsdl.
 TEST_CASES = {
@@ -119,7 +119,7 @@ def record_attempt(path, attempts):
 def probe_live(queries, ledger, transport, clock=lambda: datetime.now(UTC)):
     ledger = Path(ledger)
     attempts = json.loads(ledger.read_text()) if ledger.exists() else {}
-    counts, samples, paused = defaultdict(Counter), [], set()
+    counts, samples, paused = defaultdict(Counter), defaultdict(list), set()
     report = {"mode": "live", "attempted": 0, "suppressed": 0, "skipped_paused": 0, "stopped": False}
     for query in queries:
         country, vat, now = query["countryCode"], query["countryCode"] + query["vatNumber"], clock()
@@ -134,7 +134,7 @@ def probe_live(queries, ledger, transport, clock=lambda: datetime.now(UTC)):
         record_attempt(ledger, attempts)
         (validity, reason, scope), payload, elapsed = attempt(transport, "check-vat-number", query)
         report["attempted"] += 1
-        samples.append(elapsed)
+        samples[country].append(elapsed)
         counts[country].update([validity] + ([f"reason_{reason}"] if reason else []))
         if validity in ("valid", "invalid"):
             if comparison_value(payload.get("requestIdentifier")):
@@ -144,13 +144,17 @@ def probe_live(queries, ledger, transport, clock=lambda: datetime.now(UTC)):
                                    if comparison_value(payload.get(field)))
             counts[country].update(f"{key}Match_{payload[key + 'Match']}" for key in MATCH_KEYS.values()
                                    if key in query and payload.get(key + "Match") in ("VALID", "INVALID", "NOT_PROCESSED"))
+            returned, submitted = (comparison_value(value) for value in (payload.get("name"), query.get("traderName")))
+            if returned and submitted:
+                counts[country]["name_same" if returned == submitted else "name_differs"] += 1
         if scope == "country":
             paused.add(country)
         if scope == "global":
             report["stopped"] = True
             break
     return report | {"by_country": {country: dict(count) for country, count in counts.items()},
-                     "latency_ms": latency(samples)}
+                     "latency_ms": latency([value for values in samples.values() for value in values]),
+                     "latency_ms_by_country": {country: latency(values) for country, values in samples.items()}}
 
 
 def main():

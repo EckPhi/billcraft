@@ -47,7 +47,7 @@ class ViesProbeTests(unittest.TestCase):
                                     "requesterMemberStateCode": "AT", "requesterNumber": "U00000001"}])
         for suppliers in ([], [{"vat_id": "DE00000000O"}], [{"vat_id": "DE000000001", "iban": "x"}],
                           [{"vat_id": "DE000000001"}, {"vat_id": "DE 000000001"}],
-                          [{"vat_id": f"DE00000000{n}"} for n in range(MAX_LIVE + 1)]):
+                          [{"vat_id": f"DE0000000{n:02}"} for n in range(MAX_LIVE + 1)]):
             with self.subTest(suppliers=suppliers), self.assertRaises(ValueError):
                 self.approved(suppliers)
 
@@ -68,7 +68,9 @@ class ViesProbeTests(unittest.TestCase):
         report = self.live(queries, transport)
         self.assertEqual(report["by_country"]["AT"]["name_returned"], 1)
         self.assertEqual(report["by_country"]["AT"]["traderNameMatch_VALID"], 1)
+        self.assertEqual(report["by_country"]["AT"]["name_same"], 1)
         self.assertNotIn("name_returned", report["by_country"]["DE"])
+        self.assertEqual(set(report["latency_ms_by_country"]), {"AT", "DE"})
         self.assertEqual(report["by_country"]["DE"]["reference_issued"], 1)
         for private in ("Secret", "00000001", "private-reference"):
             self.assertNotIn(private, json.dumps(report))
@@ -76,6 +78,13 @@ class ViesProbeTests(unittest.TestCase):
         self.assertEqual(len(sent), 2)
         self.live(queries, transport, NOW + timedelta(hours=24))
         self.assertEqual(len(sent), 4)
+
+    def test_different_returned_name_is_counted_without_being_shown(self):
+        queries = self.approved([{"vat_id": "ATU00000001", "legal_name": "Printed GmbH"}])
+        report = self.live(queries, lambda operation, query: (
+            200, {"countryCode": "AT", "vatNumber": "U00000001", "valid": True, "name": "Registered GmbH"}))
+        self.assertEqual(report["by_country"]["AT"]["name_differs"], 1)
+        self.assertNotIn("Registered", json.dumps(report))
 
     def test_uncertain_attempt_still_counts_and_timeout_is_unavailable(self):
         queries = self.approved([{"vat_id": "DE000000001"}])
