@@ -70,7 +70,8 @@ jobs:
         run: |
           export CHROME_PATH="$(command -v google-chrome)"
           test -x "$CHROME_PATH"
-          xvfb-run -a cargo test --no-default-features -- --ignored --test-threads=1
+          # Adapter repositories run external conformance with their own package and transcript.
+          xvfb-run -a cargo test --no-default-features -- --ignored --test-threads=1 --skip financial::tests::external_adapter_conformance
 
       - name: Build release
         # Build after the tests so the packaging steps get the tagged binary.

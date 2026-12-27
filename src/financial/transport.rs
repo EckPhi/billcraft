@@ -126,27 +126,12 @@ impl Https {
                     };
                 }
                 Ok(response) => {
-                    let error = match response.status() {
-                        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                            ProviderError::Unauthorized
-                        }
-                        StatusCode::CONFLICT => ProviderError::Conflict,
-                        StatusCode::TOO_MANY_REQUESTS => ProviderError::RateLimited,
-                        status
-                            if status.is_server_error()
-                                || status == StatusCode::REQUEST_TIMEOUT =>
-                        {
-                            if key.is_some() {
-                                ProviderError::UncertainWrite
-                            } else {
-                                ProviderError::Unavailable
-                            }
-                        }
-                        _ => ProviderError::InvalidRequest,
-                    };
+                    let error = http_failure(response.status(), key.is_some());
                     (error, retry_after(response.headers(), attempt))
                 }
-                Err(_) if key.is_some() => return CallResult::Error(ProviderError::UncertainWrite),
+                Err(error) if key.is_some() && !error.is_connect() => {
+                    return CallResult::Error(ProviderError::UncertainWrite);
+                }
                 Err(_) => (ProviderError::Unavailable, backoff(attempt)),
             };
             if !matches!(
@@ -161,6 +146,21 @@ impl Https {
             tokio::time::sleep(delay).await;
         }
         CallResult::Error(ProviderError::Unavailable)
+    }
+}
+
+fn http_failure(status: StatusCode, write: bool) -> ProviderError {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ProviderError::Unauthorized,
+        StatusCode::CONFLICT => ProviderError::Conflict,
+        StatusCode::TOO_MANY_REQUESTS => ProviderError::RateLimited,
+        status if write && (status == StatusCode::REQUEST_TIMEOUT || !status.is_client_error()) => {
+            ProviderError::UncertainWrite
+        }
+        status if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT => {
+            ProviderError::Unavailable
+        }
+        _ => ProviderError::InvalidRequest,
     }
 }
 
@@ -245,6 +245,26 @@ async fn read_body(mut response: reqwest::Response) -> Result<String, ()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_redirected_write_has_an_uncertain_outcome() {
+        assert_eq!(
+            http_failure(StatusCode::SEE_OTHER, true),
+            ProviderError::UncertainWrite
+        );
+        assert_eq!(
+            http_failure(StatusCode::SEE_OTHER, false),
+            ProviderError::InvalidRequest
+        );
+        assert_eq!(
+            http_failure(StatusCode::REQUEST_TIMEOUT, true),
+            ProviderError::UncertainWrite
+        );
+        assert_eq!(
+            http_failure(StatusCode::BAD_REQUEST, true),
+            ProviderError::InvalidRequest
+        );
+    }
+
     fn endpoint(url: &str) -> Endpoint {
         Endpoint {
             name: "books".into(),
@@ -254,6 +274,32 @@ mod tests {
             query_fields: HashSet::from(["page".into()]),
             authorization: header::HeaderValue::from_static("Bearer synthetic"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_write_connection_failure_is_unavailable() {
+        let origin = Url::parse("https://127.0.0.1:0").unwrap();
+        let mut grant = endpoint("https://127.0.0.1:0/drafts");
+        grant.method = Method::POST;
+        grant.operation = Operation::UpsertInvoice;
+        let transport = Https::new(&origin, vec![grant]).unwrap();
+        let call = Call {
+            endpoint: "books".into(),
+            query: BTreeMap::new(),
+            body: Some("{}".into()),
+        };
+        let result = transport
+            .request(
+                &transport.endpoints[0],
+                Some("key"),
+                &call,
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await;
+        assert!(matches!(
+            result,
+            CallResult::Error(ProviderError::Unavailable)
+        ));
     }
 
     #[test]

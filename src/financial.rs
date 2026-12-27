@@ -155,6 +155,10 @@ impl Connection {
             }
             Err(error) => return Err(error),
         };
+        require(
+            !matches!((&next, cursor), (Some(next), Some(current)) if next.value == current.value),
+            HostError::InvalidResponse,
+        )?;
         Ok((reply, next))
     }
 
@@ -295,6 +299,13 @@ impl Connection {
         reply: &Reply,
     ) -> HostResult<Option<Cursor>> {
         let Reply::Ok(data) = reply else {
+            require(
+                !matches!(
+                    (request, reply),
+                    (Request::Capabilities, Reply::Unsupported)
+                ),
+                HostError::InvalidResponse,
+            )?;
             return Ok(None);
         };
         let mut next = None;

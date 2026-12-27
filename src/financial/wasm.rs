@@ -14,6 +14,8 @@ const ABI: &str = "billcraft_financial_v1";
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_READ_CALLS: u8 = 8;
+const BASE_FUEL: u64 = 25_000_000;
+const FUEL_PER_BYTE: u64 = 1_000;
 static RUNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 pub fn module(definition: &Value, bytes: &[u8]) -> Result<Module> {
@@ -51,8 +53,7 @@ struct State {
     deadline: Instant,
     calls: u8,
     enabled: bool,
-    write_may_have_reached_erp: bool,
-    uncertain_write: bool,
+    write_exchange: Option<Result<(), ProviderError>>,
 }
 
 fn guest_call(
@@ -100,11 +101,10 @@ fn guest_call(
         state.deadline,
     );
     if state.operation == Operation::UpsertInvoice {
-        state.write_may_have_reached_erp = matches!(
-            result,
-            CallResult::Ok(_) | CallResult::Error(ProviderError::UncertainWrite)
-        );
-        state.uncertain_write = matches!(result, CallResult::Error(ProviderError::UncertainWrite));
+        state.write_exchange = Some(match &result {
+            CallResult::Ok(_) => Ok(()),
+            CallResult::Error(error) => Err(*error),
+        });
     }
     let bytes = serde_json::to_vec(&result)?;
     ensure!(
@@ -112,6 +112,9 @@ fn guest_call(
         "Financial exchange exceeds output capacity"
     );
     memory.write(&mut caller, out as usize, &bytes)?;
+    // Both reply size and call count are bounded. The epoch deadline also covers parsing.
+    let remaining = caller.get_fuel()?;
+    caller.set_fuel(remaining + FUEL_PER_BYTE * bytes.len() as u64)?;
     Ok(bytes.len() as u32)
 }
 
@@ -166,19 +169,19 @@ fn run(module: &Module, exchange: Arc<dyn Exchange>, request: Invocation) -> Rep
             deadline: Instant::now() + TIMEOUT,
             calls: 0,
             enabled: false,
-            write_may_have_reached_erp: false,
-            uncertain_write: false,
+            write_exchange: None,
         },
     );
     let outcome = invoke(module, &mut store, &request);
-    if store.data().uncertain_write
-        || (store.data().write_may_have_reached_erp
-            && !matches!(
-                &outcome,
-                Ok(Reply::Ok(_)) | Ok(Reply::Error(ProviderError::Conflict))
-            ))
-    {
-        return Reply::Error(ProviderError::UncertainWrite);
+    if store.data().operation == Operation::UpsertInvoice {
+        match (store.data().write_exchange, &outcome) {
+            (Some(Err(error)), _) => return Reply::Error(error),
+            // An ERP can report a refused precondition in a successful HTTP response.
+            (Some(Ok(())), Ok(Reply::Ok(_) | Reply::Error(ProviderError::Conflict))) => {}
+            (Some(Ok(())), _) => return Reply::Error(ProviderError::UncertainWrite),
+            (None, Ok(Reply::Ok(_))) => return Reply::Error(ProviderError::Unavailable),
+            (None, _) => {}
+        }
     }
     outcome.unwrap_or(Reply::Error(ProviderError::Unavailable))
 }
@@ -192,7 +195,7 @@ fn invoke(module: &Module, store: &mut Store<State>, request: &Invocation) -> Re
     let mut linker = Linker::new(module.engine());
     linker.func_wrap(ABI, "call", guest_call)?;
     store.limiter(|state| &mut state.limits);
-    store.set_fuel(25_000_000)?;
+    store.set_fuel(BASE_FUEL + FUEL_PER_BYTE * input.len() as u64)?;
     store.set_epoch_deadline((TIMEOUT.as_millis() as u64).div_ceil(TICK_MS));
     let instance = linker.instantiate(&mut *store, module)?;
     let memory = instance
@@ -215,4 +218,67 @@ fn invoke(module: &Module, store: &mut Store<State>, request: &Invocation) -> Re
         .get(ptr..ptr.saturating_add(len))
         .context("Invalid financial integration response")?;
     Ok(serde_json::from_slice(bytes)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::financial::contract::{Data, Request, Scope, VERSION};
+    use crate::financial::transport::Call;
+    use crate::plugin_store::wasm_archive::test_digest;
+    use serde_json::json;
+
+    struct LargeReply;
+
+    impl Exchange for LargeReply {
+        fn call(&self, _: Operation, _: Option<&str>, _: Call, _: Instant) -> CallResult {
+            CallResult::Ok("1".repeat(MAX_BODY))
+        }
+    }
+
+    #[tokio::test]
+    async fn fuel_allows_processing_a_maximum_size_exchange_reply() -> Result<()> {
+        let reply = r#"{"status":"ok","data":{"operation":"capabilities","data":[]}}"#;
+        let result = (1024_u64 << 32) | reply.len() as u64;
+        let module_bytes = wat::parse_str(format!(
+            r#"(module
+                (import "billcraft_financial_v1" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+                (memory (export "memory") 10)
+                (data (i32.const 512) "{{\22endpoint\22:\22large\22}}")
+                (data (i32.const 1024) "{}")
+                (func (export "alloc") (param i32) (result i32) i32.const 0)
+                (func (export "invoke") (param i32 i32) (result i64)
+                    (local $length i32) (local $index i32) (local $pass i32)
+                    i32.const 512 i32.const 20 i32.const 4096 i32.const 600000 call $call local.set $length
+                    ;; Model repeated byte scans for parsing and serializing the response.
+                    (loop $passes
+                        i32.const 0 local.set $index
+                        (loop $scan
+                            local.get $index i32.load8_u offset=4096 drop
+                            local.get $index i32.const 1 i32.add local.tee $index
+                            local.get $length i32.lt_u br_if $scan)
+                        local.get $pass i32.const 1 i32.add local.tee $pass
+                        i32.const 8 i32.lt_u br_if $passes)
+                    i64.const {result}))"#,
+            reply.replace('"', "\\22")
+        ))?;
+        let module = module(&json!({"wasm": test_digest(&module_bytes)}), &module_bytes)?;
+        let reply = execute(
+            module,
+            Arc::new(LargeReply),
+            Invocation {
+                contract_version: VERSION,
+                scope: Scope {
+                    organization: "org".into(),
+                    connection: "connection".into(),
+                    company: "company".into(),
+                },
+                request: Request::Capabilities,
+                cursor: None,
+            },
+        )
+        .await;
+        assert_eq!(reply, Reply::Ok(Data::Capabilities(vec![])));
+        Ok(())
+    }
 }

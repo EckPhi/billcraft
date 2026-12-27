@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    model::{Organization, PluginEntry},
+    model::{Organization, PluginEntry, Tag, TagGroup, Vendor},
     plugin_store::wasm_archive,
 };
 
@@ -17,6 +17,9 @@ const COMPANY: &str = "erp-company";
 const ACCOUNT: &str = "bank-a";
 const CONNECTION: &str = "connection-a";
 const PACKAGE: &str = "financial-mock";
+const VENDOR: &str = "billcraft-vendor";
+const GROUP: &str = "cost-centre";
+const TAG: &str = "building-a";
 
 fn scope() -> Scope {
     Scope {
@@ -39,6 +42,24 @@ fn setup(definition: Value, bytes: Vec<u8>) -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     store.update(|state| {
+        state.vendors.push(Vendor {
+            id: VENDOR.into(),
+            ..Vendor::new(ORG, "Fixture vendor")
+        });
+        state.tag_groups.push(TagGroup {
+            id: GROUP.into(),
+            org_id: ORG.into(),
+            name: "Cost centre".into(),
+            requirement: Default::default(),
+            created_at: Utc::now(),
+        });
+        state.tags.push(Tag {
+            id: TAG.into(),
+            org_id: ORG.into(),
+            name: "Building A".into(),
+            group_id: Some(GROUP.into()),
+            created_at: Utc::now(),
+        });
         state.organizations.push(Organization {
             id: ORG.into(),
             name: "Financial test organization".into(),
@@ -72,6 +93,15 @@ fn setup(definition: Value, bytes: Vec<u8>) -> (tempfile::TempDir, Store) {
 }
 
 fn mock(reply: &Reply, exchange: bool, trap: bool) -> (tempfile::TempDir, Store) {
+    mock_checking_request(reply, exchange, trap, None)
+}
+
+fn mock_checking_request(
+    reply: &Reply,
+    exchange: bool,
+    trap: bool,
+    request: Option<Request>,
+) -> (tempfile::TempDir, Store) {
     let response = serde_json::to_string(reply).unwrap();
     let encode = |text: &str| {
         text.as_bytes()
@@ -93,14 +123,40 @@ fn mock(reply: &Reply, exchange: bool, trap: bool) -> (tempfile::TempDir, Store)
     } else {
         format!("i64.const {}", (8192_u64 << 32) | response.len() as u64)
     };
+    let (request_data, check_request) = request.map_or_else(
+        || (String::new(), String::new()),
+        |request| {
+            let input = serde_json::to_string(&Invocation {
+                contract_version: VERSION,
+                scope: scope(),
+                request,
+                cursor: None,
+            })
+            .unwrap();
+            let data = format!(r#"(data (i32.const 32000) "{}")"#, encode(&input));
+            let check = format!(
+                r#"
+                local.get 1 i32.const {} i32.ne if unreachable end
+                (loop $compare
+                    local.get 2 i32.load8_u local.get 2 i32.load8_u offset=32000
+                    i32.ne if unreachable end
+                    local.get 2 i32.const 1 i32.add local.tee 2
+                    local.get 1 i32.lt_u br_if $compare)
+            "#,
+                input.len()
+            );
+            (data, check)
+        },
+    );
     let module = wat::parse_str(format!(
         r#"(module
             (import "billcraft_financial_v1" "call" (func $call (param i32 i32 i32 i32) (result i32)))
             (memory (export "memory") 1)
             (data (i32.const 8192) "{}")
             (data (i32.const 16000) "{}")
+            {request_data}
             (func (export "alloc") (param i32) (result i32) i32.const 0)
-            (func (export "invoke") (param i32 i32) (result i64) {} {}))"#,
+            (func (export "invoke") (param i32 i32) (result i64) (local i32) {check_request} {} {}))"#,
         encode(&response), encode(call), exchange, finish
     )).unwrap();
     setup(
@@ -114,7 +170,34 @@ fn mock(reply: &Reply, exchange: bool, trap: bool) -> (tempfile::TempDir, Store)
 }
 
 #[derive(Default)]
-struct Script(Mutex<VecDeque<Step>>);
+struct Script(Mutex<ScriptState>);
+
+#[derive(Default)]
+struct ScriptState {
+    steps: VecDeque<Step>,
+    mismatches: Vec<&'static str>,
+    keys: Vec<Option<String>>,
+}
+
+impl Script {
+    fn new(steps: VecDeque<Step>) -> Self {
+        Self(Mutex::new(ScriptState {
+            steps,
+            ..Default::default()
+        }))
+    }
+
+    fn verify(&self) -> anyhow::Result<()> {
+        let state = self.0.lock().unwrap();
+        anyhow::ensure!(
+            state.mismatches.is_empty(),
+            "Scripted HTTP mismatch: {:?}",
+            state.mismatches
+        );
+        anyhow::ensure!(state.steps.is_empty(), "Unused scripted HTTP steps");
+        Ok(())
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,17 +212,30 @@ struct Step {
 
 impl Exchange for Script {
     fn call(&self, operation: Operation, key: Option<&str>, call: Call, _: Instant) -> CallResult {
-        let step = self
-            .0
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("unexpected adapter HTTP request");
-        assert_eq!(operation, step.operation);
-        assert_eq!(call.endpoint, step.endpoint);
-        assert_eq!(call.query, step.query);
-        assert_eq!(call.body, step.body);
-        assert_eq!(key.is_some(), operation == Operation::UpsertInvoice);
+        let mut state = self.0.lock().unwrap();
+        state.keys.push(key.map(str::to_owned));
+        let Some(step) = state.steps.pop_front() else {
+            state.mismatches.push("unexpected HTTP call");
+            return CallResult::Error(ProviderError::Unavailable);
+        };
+        let count = state.mismatches.len();
+        for (different, field) in [
+            (operation != step.operation, "operation"),
+            (call.endpoint != step.endpoint, "endpoint"),
+            (call.query != step.query, "query"),
+            (call.body != step.body, "body"),
+            (
+                key.is_some() != (operation == Operation::UpsertInvoice),
+                "idempotency key",
+            ),
+        ] {
+            if different {
+                state.mismatches.push(field);
+            }
+        }
+        if state.mismatches.len() != count {
+            return CallResult::Error(ProviderError::Unavailable);
+        }
         match step.response {
             Ok(body) => CallResult::Ok(body),
             Err(error) => CallResult::Error(error),
@@ -176,6 +272,14 @@ fn record(kind: RecordKind, id: &str) -> RecordId {
     }
 }
 
+fn tag_mapping() -> TagMapping {
+    TagMapping {
+        tag: TAG.into(),
+        group: Some(GROUP.into()),
+        target: record(RecordKind::TagTarget, "erp-target"),
+    }
+}
+
 fn money(amount: &str, currency: &str, scale: u8) -> Money {
     Money {
         amount: amount.into(),
@@ -205,16 +309,9 @@ fn allocation(id: &str, invoice: &str, transaction: &str) -> Allocation {
 }
 
 fn draft(store: &Store) -> Request {
-    let hash = "a".repeat(64);
-    store.update(|state| {
-        state.documents.push(serde_json::from_value(json!({
-            "id": "billcraft-doc", "org_id": ORG, "type": "invoice", "date": "2026-12-01",
-            "provider": "local", "created_at": Utc::now(), "pdf_file": "original.pdf", "pdf_sha256": hash
-        })).unwrap());
-    });
-    Request::UpsertInvoice(Box::new(InvoiceDraft {
+    let draft = InvoiceDraft {
         document: "billcraft-doc".into(),
-        document_sha256: hash,
+        document_sha256: "a".repeat(64),
         idempotency_key: "draft:key-001".into(),
         expected: None,
         vendor: record(RecordKind::Vendor, "erp-vendor"),
@@ -228,7 +325,20 @@ fn draft(store: &Store) -> Request {
             through: date(7),
         }),
         total: money("10.00", "EUR", 2),
-    }))
+    };
+    seed_document(store, &draft);
+    Request::UpsertInvoice(Box::new(draft))
+}
+
+fn seed_document(store: &Store, draft: &InvoiceDraft) {
+    store.update(|state| {
+        state.documents.push(serde_json::from_value(json!({
+            "id": draft.document, "org_id": ORG, "type": "invoice", "date": draft.invoice_date,
+            "provider": "local", "vendor_id": VENDOR, "created_at": Utc::now(),
+            "pdf_file": "original.pdf", "pdf_sha256": draft.document_sha256,
+            "tags": {"manual": draft.tags.iter().map(|mapping| &mapping.tag).collect::<Vec<_>>()}
+        })).unwrap());
+    });
 }
 
 #[tokio::test]
@@ -290,6 +400,16 @@ async fn adapter_conformance_preserves_split_consolidated_and_reversed_allocatio
     assert_eq!(
         host.invoke(
             &store,
+            Request::ConfirmedAllocations(bank_query()),
+            cursor.as_ref()
+        )
+        .await
+        .unwrap_err(),
+        HostError::InvalidResponse
+    );
+    assert_eq!(
+        host.invoke(
+            &store,
             Request::BookedTransactions(bank_query()),
             cursor.as_ref()
         )
@@ -311,6 +431,18 @@ async fn adapter_conformance_preserves_split_consolidated_and_reversed_allocatio
             .await
             .unwrap_err(),
         HostError::OutOfScope
+    );
+}
+
+#[tokio::test]
+async fn capabilities_cannot_be_unsupported() {
+    let (_dir, store) = mock(&Reply::Unsupported, false, false);
+    assert_eq!(
+        open(&store, Arc::default())
+            .invoke(&store, Request::Capabilities, None)
+            .await
+            .unwrap_err(),
+        HostError::InvalidResponse
     );
 }
 
@@ -404,19 +536,58 @@ async fn issued_writes_are_uncertain_after_a_transport_failure_or_guest_trap() {
         ),
     ] {
         let (_dir, store) = mock(&success, true, trap);
-        let script = Arc::new(Script(Mutex::new(VecDeque::from([Step {
+        let script = Arc::new(Script::new(VecDeque::from([Step {
             operation: Operation::UpsertInvoice,
             endpoint: "test".into(),
             query: Default::default(),
             body: None,
             response,
-        }]))));
+        }])));
         let got = open(&store, script.clone())
             .invoke(&store, draft(&store), None)
             .await
             .unwrap();
         assert_eq!(got.0, expected);
-        assert!(script.0.lock().unwrap().is_empty());
+        script.verify().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn upsert_success_requires_a_successful_write_exchange() {
+    let success = Reply::Ok(Data::UpsertInvoice(RecordVersion {
+        record: record(RecordKind::Invoice, "erp-invoice"),
+        revision: "provider-revision".into(),
+    }));
+    for (exchange_error, expected) in [
+        (None, ProviderError::Unavailable),
+        (
+            Some(ProviderError::Unauthorized),
+            ProviderError::Unauthorized,
+        ),
+        (
+            Some(ProviderError::InvalidRequest),
+            ProviderError::InvalidRequest,
+        ),
+        (Some(ProviderError::Conflict), ProviderError::Conflict),
+    ] {
+        let (_dir, store) = mock(&success, exchange_error.is_some(), false);
+        let script = Arc::new(Script::new(
+            exchange_error
+                .into_iter()
+                .map(|error| Step {
+                    operation: Operation::UpsertInvoice,
+                    endpoint: "test".into(),
+                    query: Default::default(),
+                    body: None,
+                    response: Err(error),
+                })
+                .collect(),
+        ));
+        let got = open(&store, script)
+            .invoke(&store, draft(&store), None)
+            .await
+            .unwrap();
+        assert_eq!(got.0, Reply::Error(expected));
     }
 }
 
@@ -428,40 +599,167 @@ struct Scenario {
     expected: Reply,
 }
 
+fn write_step(response: Result<String, ProviderError>) -> Step {
+    Step {
+        operation: Operation::UpsertInvoice,
+        endpoint: "test".into(),
+        query: Default::default(),
+        body: None,
+        response,
+    }
+}
+
+#[tokio::test]
+async fn an_adapter_can_report_a_conflict_from_a_successful_response() {
+    let conflict = Reply::Error(ProviderError::Conflict);
+    let (_dir, store) = mock(&conflict, true, false);
+    let script = Arc::new(Script::new([write_step(Ok("{}".into()))].into()));
+    let got = open(&store, script)
+        .invoke(&store, draft(&store), None)
+        .await
+        .unwrap();
+    assert_eq!(got.0, conflict);
+}
+
+#[tokio::test]
+async fn replaying_an_uncertain_write_reuses_its_idempotency_key() {
+    let success = Reply::Ok(Data::UpsertInvoice(RecordVersion {
+        record: record(RecordKind::Invoice, "erp-invoice"),
+        revision: "provider-revision".into(),
+    }));
+    let (_dir, store) = mock(&success, true, false);
+    let script = Arc::new(Script::new(
+        [
+            write_step(Err(ProviderError::UncertainWrite)),
+            write_step(Ok("{}".into())),
+        ]
+        .into(),
+    ));
+    let request = draft(&store);
+    // Reopening the connection models a restart between the attempts.
+    for expected in [Reply::Error(ProviderError::UncertainWrite), success] {
+        let got = open(&store, script.clone())
+            .invoke(&store, request.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(got.0, expected);
+    }
+    script.verify().unwrap();
+    let keys = &script.0.lock().unwrap().keys;
+    assert!(keys[0].is_some());
+    assert_eq!(keys[0], keys[1]);
+}
+
+#[tokio::test]
+async fn scripted_request_mismatches_fail_verification() {
+    let reply = Reply::Error(ProviderError::Unavailable);
+    let (_dir, store) = mock(&reply, true, false);
+    let script = Arc::new(Script::new(
+        [Step {
+            operation: Operation::BookedTransactions,
+            endpoint: "another".into(),
+            query: Default::default(),
+            body: None,
+            response: Err(ProviderError::Unavailable),
+        }]
+        .into(),
+    ));
+    let got = open(&store, script.clone())
+        .invoke(&store, Request::BookedTransactions(bank_query()), None)
+        .await
+        .unwrap();
+    assert_eq!(got.0, reply);
+    assert!(script.verify().is_err());
+}
+
+#[tokio::test]
+async fn transcripts_send_their_own_update_and_vendor_lookup() {
+    let version = |revision: &str| RecordVersion {
+        record: record(RecordKind::Invoice, "erp-invoice"),
+        revision: revision.into(),
+    };
+    let update = Request::UpsertInvoice(Box::new(InvoiceDraft {
+        document: "transcript-doc".into(),
+        document_sha256: "b".repeat(64),
+        idempotency_key: "update:key-002".into(),
+        expected: Some(version("revision-1")),
+        vendor: record(RecordKind::Vendor, "erp-vendor"),
+        tags: vec![tag_mapping()],
+        invoice_number: "INV-002".into(),
+        invoice_date: date(4),
+        posting_date: None,
+        due_date: None,
+        service_period: None,
+        total: money("42.500", "KWD", 3),
+    }));
+    let vendor = record(RecordKind::Vendor, "erp-vendor");
+    for (request, exchange, expected) in [
+        (
+            update,
+            VecDeque::from([write_step(Ok("{}".into()))]),
+            Reply::Ok(Data::UpsertInvoice(version("revision-2"))),
+        ),
+        (
+            Request::ResolveVendor {
+                vendor: VENDOR.into(),
+                candidate: Some(vendor.clone()),
+            },
+            VecDeque::new(),
+            Reply::Ok(Data::ResolveVendor(Some(vendor))),
+        ),
+    ] {
+        // The guest traps unless it receives exactly this request.
+        let (_dir, store) = mock_checking_request(
+            &expected,
+            !exchange.is_empty(),
+            false,
+            Some(request.clone()),
+        );
+        assert_scenario(
+            &store,
+            Scenario {
+                request,
+                exchange,
+                expected,
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn synthetic_adapter_transcript_conformance() {
+    let expected = Reply::Ok(Data::BookedTransactions(Page {
+        items: vec![],
+        next_cursor: None,
+    }));
+    let (_dir, store) = mock(&expected, true, false);
+    assert_scenario(
+        &store,
+        Scenario {
+            request: Request::BookedTransactions(bank_query()),
+            exchange: VecDeque::from([Step {
+                operation: Operation::BookedTransactions,
+                endpoint: "test".into(),
+                query: Default::default(),
+                body: None,
+                response: Ok("[]".into()),
+            }]),
+            expected,
+        },
+    )
+    .await;
+}
+
 /// Adapter repos can run their synthetic transcripts through the same BillCraft host.
 #[tokio::test]
-async fn adapter_transcript_conformance() -> anyhow::Result<()> {
-    let package = std::env::var_os("BILLCRAFT_FINANCIAL_TEST_PACKAGE");
-    let transcript = std::env::var_os("BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT");
-    let (package, transcript) = match (package, transcript) {
-        (Some(package), Some(transcript)) => (package, transcript),
-        (None, None) => {
-            let expected = Reply::Ok(Data::BookedTransactions(Page {
-                items: vec![],
-                next_cursor: None,
-            }));
-            let (_dir, store) = mock(&expected, true, false);
-            assert_scenario(
-                &store,
-                Scenario {
-                    request: Request::BookedTransactions(bank_query()),
-                    exchange: VecDeque::from([Step {
-                        operation: Operation::BookedTransactions,
-                        endpoint: "test".into(),
-                        query: Default::default(),
-                        body: None,
-                        response: Ok("[]".into()),
-                    }]),
-                    expected,
-                },
-            )
-            .await;
-            return Ok(());
-        }
-        _ => anyhow::bail!(
-            "Set both BILLCRAFT_FINANCIAL_TEST_PACKAGE and BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT"
-        ),
-    };
+#[ignore = "requires an external adapter package and transcript"]
+async fn external_adapter_conformance() -> anyhow::Result<()> {
+    use anyhow::Context;
+    let package = std::env::var_os("BILLCRAFT_FINANCIAL_TEST_PACKAGE")
+        .context("Set BILLCRAFT_FINANCIAL_TEST_PACKAGE to a compiled adapter package")?;
+    let transcript = std::env::var_os("BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT")
+        .context("Set BILLCRAFT_FINANCIAL_TEST_TRANSCRIPT to a synthetic transcript")?;
     let package = wasm_archive::Package::from_archive(&std::fs::read(package)?)?;
     let scenarios: Vec<Scenario> = serde_json::from_slice(&std::fs::read(transcript)?)?;
     anyhow::ensure!(!scenarios.is_empty(), "Expected at least one scenario");
@@ -473,19 +771,15 @@ async fn adapter_transcript_conformance() -> anyhow::Result<()> {
 }
 
 async fn assert_scenario(store: &Store, scenario: Scenario) {
-    let script = Arc::new(Script(Mutex::new(scenario.exchange)));
+    let script = Arc::new(Script::new(scenario.exchange));
     let host = open(store, script.clone());
-    let request = match scenario.request {
-        Request::UpsertInvoice(_) => draft(store),
-        request => request,
-    };
+    if let Request::UpsertInvoice(draft) = &scenario.request {
+        seed_document(store, draft);
+    }
     let (reply, _) = host
-        .invoke(store, request, None)
+        .invoke(store, scenario.request, None)
         .await
         .expect("host rejected fixture response");
+    script.verify().unwrap();
     assert_eq!(reply, scenario.expected);
-    assert!(
-        script.0.lock().unwrap().is_empty(),
-        "unused scripted HTTP steps"
-    );
 }

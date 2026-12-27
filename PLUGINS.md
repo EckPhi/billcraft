@@ -227,7 +227,7 @@ JavaScript already running in the page.
 Browser regression tests require Chromium (or `CHROME_PATH`) and a local listener:
 
 ```sh
-cargo test --no-default-features -- --ignored --test-threads=1
+cargo test --no-default-features -- --ignored --test-threads=1 --skip financial::tests::external_adapter_conformance
 ```
 
 These tests run explicitly in Linux CI; ordinary `cargo test` skips them.
