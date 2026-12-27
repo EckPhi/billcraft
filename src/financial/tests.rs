@@ -1301,7 +1301,7 @@ async fn invoice_reads_reject_other_records_and_foreign_links() {
 }
 
 #[tokio::test]
-async fn duplicate_lookup_requires_proof_of_a_document_match() {
+async fn duplicate_lookup_requires_evidence_for_each_match() {
     let request = Request::FindInvoices {
         document: "billcraft-doc".into(),
         vendor: Some(record(RecordKind::Vendor, "erp-vendor")),
@@ -1312,11 +1312,22 @@ async fn duplicate_lookup_requires_proof_of_a_document_match() {
         invoice.document = document.map(str::to_owned);
         InvoiceMatch { basis, invoice }
     };
+    let numbered = |number: Option<&str>, vendor| {
+        let mut candidate = found(MatchBasis::InvoiceNumber, None);
+        candidate.invoice.content.invoice_number = number.map(str::to_owned);
+        candidate.invoice.content.vendor = Some(record(RecordKind::Vendor, vendor));
+        candidate
+    };
     let own = found(MatchBasis::Document, Some("billcraft-doc"));
     for (matches, valid) in [
         (vec![], true),
         (vec![own.clone()], true),
-        (vec![found(MatchBasis::InvoiceNumber, None)], true),
+        (vec![numbered(Some("INV-001"), "erp-vendor")], true),
+        (vec![numbered(Some(" inv-001 "), "erp-vendor")], true),
+        (vec![numbered(None, "erp-vendor")], false),
+        (vec![numbered(Some("INV-002"), "erp-vendor")], false),
+        (vec![numbered(Some("INV001"), "erp-vendor")], false),
+        (vec![numbered(Some("INV-001"), "another-vendor")], false),
         (vec![found(MatchBasis::Document, None)], false),
         (vec![found(MatchBasis::Document, Some("another"))], false),
         (vec![own.clone(), own], false),

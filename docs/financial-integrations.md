@@ -62,7 +62,7 @@ BillCraft owns the reviewed values and the ERP owns the accounting record. `read
 - `content` holds the ERP's current values. Leave out what the ERP does not store. To find edits, compare two reads, not a read with the sent draft, because an ERP can normalize or drop values.
 - `url` opens the record. The host accepts only HTTPS links on the connection's own origin.
 
-`find_invoices` looks for invoices that may already represent a document. The basis `document` means that the ERP record stores the BillCraft document ID. `invoice_number` means the same number, from the requested vendor if one was given, and is only a hint for a person to review. Return at most 50 matches, each invoice once. An empty list means that the ERP was searched and has none.
+`find_invoices` looks for invoices that may already represent a document. The basis `document` means that the ERP record stores the BillCraft document ID. `invoice_number` means the same number, from the requested vendor if one was given, and is only a hint for a person to review. The returned `content` must show that number, and the vendor if requested. The host ignores only case and surrounding spaces, and rejects the whole reply if a match lacks this evidence. Return at most 50 matches, each invoice once. An empty list means that the ERP was searched and has none.
 
 `search_records` returns vendors or tag targets that a person can choose for a mapping, with a label and an optional detail to tell similar records apart. Empty text lists all of them. Labels are for display only, and mappings store the record ID.
 

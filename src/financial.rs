@@ -549,12 +549,28 @@ impl Connection {
                 self.attachment(attachment)
                     && attachment.sha256.eq_ignore_ascii_case(document_sha256)
             }
-            (Request::FindInvoices { document, .. }, Data::FindInvoices(matches)) => {
+            (
+                Request::FindInvoices {
+                    document,
+                    vendor,
+                    invoice_number,
+                },
+                Data::FindInvoices(matches),
+            ) => {
                 matches.len() <= MAX_MATCHES
                     && matches.iter().all(|found| {
                         self.snapshot(&found.invoice)
-                            && (found.basis != MatchBasis::Document
-                                || found.invoice.document.as_ref() == Some(document))
+                            && match found.basis {
+                                MatchBasis::Document => {
+                                    found.invoice.document.as_ref() == Some(document)
+                                }
+                                MatchBasis::InvoiceNumber => {
+                                    let content = &found.invoice.content;
+                                    content.invoice_number.as_ref().is_some_and(|number| {
+                                        same_invoice_number(number, invoice_number)
+                                    }) && (vendor.is_none() || content.vendor == *vendor)
+                                }
+                            }
                     })
                     && unique(matches.iter().map(|found| &found.invoice.version.record.id))
             }
@@ -745,6 +761,11 @@ async fn read_original(
         bytes: bytes.into(),
         sha256: digest,
     })
+}
+
+/// Ignores only case and surrounding spaces. Punctuation can distinguish two invoices.
+fn same_invoice_number(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
 fn valid_file_name(name: &str) -> bool {
