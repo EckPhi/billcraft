@@ -5,9 +5,9 @@ Investigation for [#13](https://github.com/EckPhi/billcraft/issues/13), using th
 
 **Recommendation, 27 December 2026.** Go ahead with VIES as an advisory check, after
 [#77](https://github.com/EckPhi/billcraft/issues/77) and
-[#78](https://github.com/EckPhi/billcraft/issues/78). In a live sample of ten companies, nine
-numbers were confirmed as valid and one lookup was throttled. Two lookups took longer than the
-2 seconds a provider currently gets, and two correct companies came back under a name that differs
+[#78](https://github.com/EckPhi/billcraft/issues/78). In 13 live lookups for 13
+companies in 11 countries, twelve numbers were confirmed as valid and one lookup was throttled. Three
+took longer than the 2 seconds a provider currently gets, the slowest 7.9 seconds, and two correct companies came back under a name that differs
 from the published one. Raise the time limit and show name differences as something to review.
 Request references and invalid real numbers are still untested. A valid VAT number and
 corroborated seller identity are independent results.
@@ -71,8 +71,8 @@ Update the second sentence if #78 lets the provider send more than the supplier'
 | --- | --- | --- |
 | AT, CZ, FI, FR, IT, LV, NL, SE | One live lookup each returned a valid number with a name and address. | One company per country says little about other companies. |
 | DE | The live lookup confirmed the number and returned no name or address, as the Commission documents. | None for identity. Expect validity only. |
-| DK | The live lookup was throttled (`MS_MAX_CONCURRENT_REQ`). | Validity and identity are unmeasured. |
-| ES | The database never returns the name or address. Name, address and company type must be submitted together to be validated. | Match results are unmeasured. The probe cannot send a company type yet, so its Spanish results would cover partial input only. |
+| DK | The first lookup was throttled (`MS_MAX_CONCURRENT_REQ`). A later one for another company returned a valid number with a name and address after 7.9 seconds. | How often it is slow or throttled is unmeasured. |
+| ES | VIES returns no name or address. It confirmed all five submitted details of one company, and rejected only the invented name for another. | Small spelling differences, a wrong address and a missing company type are unmeasured. |
 | EL | VIES uses `EL`. The replay maps a printed `GR` prefix to it and keeps the printed value. | Real responses are unmeasured. |
 | XI | Northern Ireland only. `GB` numbers are not supported since 2021. | Real responses are unmeasured. |
 | Other member states | The Commission publishes no list of countries that return a name and address. | Real responses are unmeasured. |
@@ -105,7 +105,21 @@ name, without a requester VAT number.
   flagged two correct companies as conflicts.
 - **Throttling:** it can affect even a single, slow sequence of requests. The number was not retried.
 
-These are well-known companies with numbers taken from their websites. The sample does not measure
+**Follow-up lookups on the same day.** Three more companies were checked, one lookup each:
+
+| Case | Name | Street, postal code, city, company type | Time (ms) |
+| --- | --- | --- | --- |
+| ES, correct details | `VALID` | All `VALID` | 298 |
+| ES, invented name, other details correct | `INVALID` | All `VALID` | 598 |
+| DK, a different company | Returned, equals the published name | Address returned | 7,899 |
+
+- **ES:** the addresses came from the companies' legal notices, and `ES-3` is the code for an S.L. Both
+  numbers were valid. VIES returned no name or address of its own. It judges each detail separately, and
+  a wrong name does not make the number invalid. How it treats a small spelling difference, a wrong
+  address or a missing company type is untested.
+- **DK:** the slowest answer of all 13 lookups. It leaves little room within a 10-second limit.
+
+The ten companies are well known, with numbers taken from their websites. The sample does not measure
 OCR errors, small suppliers, invalid numbers or invoices. One lookup per country is not a service level.
 
 The replay accepts the official structure of all 28 service codes. It checks structure only. For NL
@@ -113,7 +127,8 @@ the Commission lists any 12 characters, so the replay uses the stricter
 [Dutch structure](https://www.belastingdienst.nl/wps/wcm/connect/nl/btw/content/btw-identificatienummer-en-omzetbelastingnummer):
 nine digits, `B` and two digits. Codes that allow letters, such as ES, FR and IE, can still hide an OCR error, so an invalid
 result should always be shown next to the printed number. Dots and hyphens are not removed, so
-numbers printed that way are skipped until a reviewer enters them.
+numbers printed that way are skipped until a reviewer enters them. The Spanish company in the live
+sample prints its number with a hyphen and a space, so a provider should handle it.
 
 [Commission FAQ and formats](https://ec.europa.eu/taxation_customs/vies/#/faq) ·
 [Commission privacy statement](https://taxation-customs.ec.europa.eu/document/download/a6cea373-9e05-45b8-9edb-e122ef35423a_en) ·
@@ -177,8 +192,7 @@ transport. The separate manual probe keeps an attempt ledger and can reach the l
 ## Remaining real-data checks
 
 - **Request references:** repeat a lookup with the operator's own VAT number.
-- **DK:** try again after the 24-hour window.
-- **ES:** test matching with name, address and company type.
+- **ES:** check a small spelling difference, a wrong address and a missing company type.
 - **Real invoices:** coordinate with [#6](https://github.com/EckPhi/billcraft/issues/6) for approved
   German and English invoices, including scans and repeated suppliers. Compare hand transcription
   with OCR before evaluating VIES.
@@ -200,15 +214,15 @@ separation and advisory review.
    provider has 2 seconds and one jurisdiction, cannot send the requester VAT number or
    name and address fields for matching, has no field for match results, and does not limit repeated
    checks of one number across the server. The live sample makes the time limit the first priority:
-   allow about 10 seconds. It also shows that a name difference must not be presented as a firm
-   conflict. Optional name and address fields matter mainly for ES.
+   allow at least 10 seconds, and preferably 15 because one answer took 7.9 seconds. It also shows that a name difference must not be presented as a firm
+   conflict. ES needs optional name, address and company type fields, and a place for the match results.
 3. **VIES provider package.** The sample supports creating this issue once #78 is settled.
    Start with the countries that answered, and offer DE as a validity check only. Carry over the outcome rules from this pilot: independent validity
    and identity, unavailable for outages and throttling, no immediate retry, and no effect on
    invoices, vendors, payments or exports.
 
 A provider without #78 would cover one country per package and return validity plus any name and
-address the country discloses. It would have no match results or request reference, and would time out on answers as slow as those from AT and FR.
+address the country discloses. It would have no match results or request reference, and would time out on answers as slow as those from AT, DK and FR.
 
 Use [the investigation branch policy](README.md) to promote selectively reviewed implementation
 from a fresh branch. Keep these research artifacts on the investigation branch.

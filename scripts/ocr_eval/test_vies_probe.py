@@ -54,6 +54,17 @@ class ViesProbeTests(unittest.TestCase):
             with self.subTest(suppliers=suppliers), self.assertRaises(ValueError):
                 self.approved(suppliers)
 
+    def test_spanish_company_type_is_checked_sent_and_counted(self):
+        supplier = {"vat_id": "ESB00000000", "legal_name": "Example SL", "company_type": "ES-3"}
+        queries = self.approved([supplier])
+        self.assertEqual(queries[0]["traderCompanyType"], "ES-3")
+        report = self.live(queries, lambda operation, query: (200, query | {
+            "valid": True, "traderNameMatch": "VALID", "traderCompanyTypeMatch": "INVALID"}))
+        self.assertEqual(report["by_country"]["ES"]["traderCompanyTypeMatch_INVALID"], 1)
+        for company_type in ("SL", "EL-3", "ES-0"):
+            with self.subTest(company_type=company_type), self.assertRaises(ValueError):
+                self.approved([supplier | {"company_type": company_type}])
+
     def test_approved_document_and_requester_types_are_checked(self):
         with self.assertRaises(ValueError):
             self.approved([{"vat_id": "DE000000001"}], requester={"vat_id": "ATU00000001"})

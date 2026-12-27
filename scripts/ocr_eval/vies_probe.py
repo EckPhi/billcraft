@@ -9,6 +9,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from vies_pilot import DEADLINE, MATCH_KEYS, WINDOW, comparison_value, interpret
 
 BASE = "https://ec.europa.eu/taxation_customs/vies/rest-api/"
 MAX_LIVE = 10
+TRADER_KEYS = MATCH_KEYS | {"company_type": "traderCompanyType"}
 MAX_REPLY = 64 * 1024
 # Values and answers documented in checkVatTestService.wsdl.
 TEST_CASES = {
@@ -105,14 +107,17 @@ def load_approved(path):
     for position, supplier in enumerate(suppliers, 1):
         if not isinstance(supplier, dict) or not all(isinstance(value, str) for value in supplier.values()):
             raise ValueError(f"Supplier {position} must be an object with text values")
-        if set(supplier) - {"vat_id", *MATCH_KEYS}:
+        if set(supplier) - {"vat_id", *TRADER_KEYS}:
             raise ValueError(f"Supplier {position} has a field that VIES does not need")
         parts = vat_parts(supplier.get("vat_id", ""))
         if not parts or parts in seen:
             raise ValueError(f"Supplier {position} has an unsupported or repeated VAT number")
+        company_type = supplier.get("company_type")
+        if company_type and not re.fullmatch(parts[0] + r"-[1-9][0-9]?", company_type):
+            raise ValueError(f"Supplier {position} needs an official company type code for its country")
         seen.add(parts)
         queries.append(dict(zip(("countryCode", "vatNumber"), parts, strict=True))
-                       | {key: supplier[field] for field, key in MATCH_KEYS.items() if supplier.get(field)}
+                       | {key: supplier[field] for field, key in TRADER_KEYS.items() if supplier.get(field)}
                        | requester)
     return queries
 
@@ -166,7 +171,7 @@ def run_live(queries, ledger, transport, clock):
         if validity == "valid":
             counts[country].update(f"{field}_returned" for field in ("name", "address")
                                    if comparison_value(payload.get(field)))
-            counts[country].update(f"{key}Match_{payload[key + 'Match']}" for key in MATCH_KEYS.values()
+            counts[country].update(f"{key}Match_{payload[key + 'Match']}" for key in TRADER_KEYS.values()
                                    if key in query and payload.get(key + "Match") in ("VALID", "INVALID", "NOT_PROCESSED"))
             returned, submitted = (comparison_value(value) for value in (payload.get("name"), query.get("traderName")))
             if returned and submitted:
