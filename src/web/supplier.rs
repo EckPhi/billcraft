@@ -79,3 +79,5 @@ pub(super) async fn reconcile(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vat_tests;

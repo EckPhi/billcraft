@@ -1,6 +1,9 @@
+pub(crate) mod cache;
 pub mod contract;
+pub mod contract_v2;
 pub(crate) mod fallback;
 mod host;
+pub(crate) mod query;
 mod review;
 pub mod service;
 pub(crate) mod storage;

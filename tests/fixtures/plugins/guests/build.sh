@@ -26,3 +26,5 @@ build
 publish trade
 build --features company
 publish company
+build --features vat
+publish vat

@@ -4,8 +4,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const MIN_VERSION: &str = "minBillCraftVersion";
-/// The first release that asks for acceptance of supplier terms. Older ones ignore the field.
-const TERMS_VERSION: semver::Version = semver::Version::new(2, 9, 0);
+/// The first release that asks for acceptance of supplier terms and supports version 2 of the
+/// supplier contract. Older ones ignore the terms.
+const SUPPLIER_V2_VERSION: semver::Version = semver::Version::new(2, 9, 0);
 
 pub use crate::export::package::KIND as EXPORTER;
 
@@ -208,8 +209,17 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
         }
         if wasm {
             let package = crate::supplier::wasm::Package::from_definition(def)?;
-            if package.terms.is_some() && minimum.is_none_or(|minimum| minimum < TERMS_VERSION) {
-                bail!("Packages with terms must set {MIN_VERSION} to {TERMS_VERSION} or later");
+            let required = if package.terms.is_some() {
+                Some("Packages with terms")
+            } else if package.contract_version > crate::supplier::contract::CONTRACT_VERSION {
+                Some("Packages with contractVersion 2")
+            } else {
+                None
+            };
+            if let Some(packages) = required {
+                if minimum.is_none_or(|minimum| minimum < SUPPLIER_V2_VERSION) {
+                    bail!("{packages} must set {MIN_VERSION} to {SUPPLIER_V2_VERSION} or later");
+                }
             }
         } else {
             match (def.get("adapter"), def.get("contractVersion")) {

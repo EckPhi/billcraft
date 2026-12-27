@@ -1,4 +1,12 @@
-use super::{contract::*, host, review, storage, synthetic::Adapter, wasm};
+use super::{
+    contract::{self, LookupContext, Settlement, SupplierProviderV1},
+    contract_v2::*,
+    host,
+    query::{self, Approval, SellerEvidence},
+    review, storage,
+    synthetic::Adapter,
+    wasm,
+};
 use crate::{
     model::{new_id, PluginEntry, State},
     plugin_store::package,
@@ -32,6 +40,8 @@ pub struct Provider {
     pending_charge: bool,
     active: bool,
     monthly_limit: Option<i64>,
+    /// The optional fields that the organization lets the provider send.
+    approved_fields: Approval,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +54,9 @@ pub struct ActivationInput {
     /// The person confirmed the terms of the package revision in this request.
     #[serde(default)]
     pub accept_terms: bool,
+    /// Optional fields that the provider may send. Leaving this out approves none.
+    #[serde(default)]
+    pub approved_fields: Approval,
     pub monthly_limit: Option<i64>,
 }
 
@@ -62,6 +75,9 @@ pub struct LookupInput {
     pub provider_id: String,
     pub request_id: String,
     pub fallback_after: Option<String>,
+    /// Ask the provider again instead of showing a recent result.
+    #[serde(default)]
+    pub refresh: bool,
     pub seller: SellerEvidence,
 }
 
@@ -94,8 +110,15 @@ enum Runtime {
 impl Runtime {
     fn capabilities(&self) -> Capabilities {
         match self {
-            Self::Legacy(adapter) => adapter.capabilities(),
+            Self::Legacy(adapter) => adapter.capabilities().into(),
             Self::Wasm(package) => package.capabilities.clone(),
+        }
+    }
+
+    fn contract_version(&self) -> u64 {
+        match self {
+            Self::Legacy(_) => contract::CONTRACT_VERSION,
+            Self::Wasm(package) => package.contract_version,
         }
     }
 
@@ -198,7 +221,12 @@ impl Provider {
                 && storage::has_credential(db, org, &entry.id)?,
             pending_charge,
             active,
-            monthly_limit: activation.and_then(|a| a.monthly_limit),
+            monthly_limit: activation.as_ref().and_then(|a| a.monthly_limit),
+            approved_fields: if active {
+                activation.map(|a| a.approval).unwrap_or_default()
+            } else {
+                Approval::default()
+            },
         })
     }
 }
@@ -244,6 +272,7 @@ pub fn ensure_replaceable(store: &Store, entry: &PluginEntry) -> anyhow::Result<
             !storage::has_pending_charge(&store.db.lock().unwrap(), runtime.scope(entry))?,
             "Reconcile pending supplier charges in each organization before changing the package"
         );
+        store.supplier_results.forget_plugin(&entry.id);
     }
     Ok(())
 }
@@ -291,7 +320,7 @@ pub fn configure(
 ) -> Result<Provider, AccessError> {
     store.read(|state| {
         let (entry, runtime) = installed(state, org, plugin)?;
-        let policy = runtime.capabilities().policy;
+        let caps = runtime.capabilities();
         let mut db = store.db.lock().unwrap();
         let activation = if input.enabled {
             let package_revision = fingerprint(entry, &runtime);
@@ -303,7 +332,19 @@ pub fn configure(
                     "Approve transient supplier evidence display",
                 ));
             }
-            match policy.charge {
+            if !input.approved_fields.is_declared_by(&caps) {
+                return Err(AccessError::Ineligible(
+                    "This provider does not send one of the approved fields",
+                ));
+            }
+            if input.approved_fields.requester_vat
+                && query::requester_vat(organization_vat(state, org)).is_err()
+            {
+                return Err(AccessError::Ineligible(
+                    "Enter your VAT number with its country prefix in the organization settings first",
+                ));
+            }
+            match caps.policy.charge {
                 Some(charge)
                     if !input
                         .monthly_limit
@@ -332,6 +373,7 @@ pub fn configure(
                     scope => scope?,
                 },
                 monthly_limit: input.monthly_limit,
+                approval: input.approved_fields,
             })
         } else {
             None
@@ -355,6 +397,7 @@ pub fn configure(
         }
         storage::set_activation(&tx, org, plugin, activation.as_ref())?;
         tx.commit()?;
+        store.supplier_results.forget_activation(org, plugin);
         Provider::from_package(entry, &runtime, org, &db, activation)
     })
 }
@@ -398,6 +441,14 @@ pub fn set_credential(
         let activation = storage::activation(&db, org, plugin)?;
         Provider::from_package(entry, &runtime, org, &db, activation)
     })
+}
+
+fn organization_vat<'a>(state: &'a State, org: &str) -> &'a str {
+    state
+        .organizations
+        .iter()
+        .find(|entry| entry.id == org)
+        .map_or("", |entry| &entry.vat_number)
 }
 
 fn installed<'a>(
@@ -454,6 +505,7 @@ struct Ready {
     query: SupplierQuery,
     activation: storage::Activation,
     request_id: String,
+    recent: Option<ProviderResult>,
 }
 
 pub async fn lookup(
@@ -478,7 +530,13 @@ pub async fn lookup(
             return Err(AccessError::Ineligible(reason));
         }
         let activation = approved(&db, org, entry, &runtime)?;
-        let exact_or_name = select_query(&input.seller, &caps).map_err(AccessError::Ineligible)?;
+        let exact_or_name = query::select(
+            &input.seller,
+            &caps,
+            &activation.approval,
+            organization_vat(state, org),
+        )
+        .map_err(AccessError::Ineligible)?;
         let query = if let Some(proof) = &input.fallback_after {
             if !matches!(exact_or_name, SupplierQuery::Identifier { .. })
                 || !store.supplier_fallbacks.verify(
@@ -490,11 +548,20 @@ pub async fn lookup(
             {
                 return Err(AccessError::Ineligible("identifier_lookup_required"));
             }
-            select_name_query(&input.seller, &caps).map_err(AccessError::Ineligible)?
+            query::select_name(&input.seller, &caps).map_err(AccessError::Ineligible)?
         } else {
             exact_or_name
         };
+        let recent = caps
+            .policy
+            .reuse_seconds
+            .filter(|_| !input.refresh)
+            .and_then(|_| {
+                let scope = [org, &entry.id, &activation.revision];
+                store.supplier_results.find(scope, &query, Utc::now())
+            });
         Ok(Ready {
+            recent,
             date,
             entry: entry.clone(),
             runtime,
@@ -510,11 +577,23 @@ pub async fn lookup(
         query,
         activation,
         request_id,
+        recent,
     } = match ready {
         Ok(ready) => ready,
         Err(AccessError::Ineligible(reason)) => return Ok(LookupReply::unavailable(reason, false)),
         Err(error) => return Err(error),
     };
+    let shared_service = runtime.contract_version() > contract::CONTRACT_VERSION;
+    let assess = |result| {
+        let mut review = review::assess(&input.seller, date, &query, shared_service, result);
+        review.submitted_vat_number = submitted_vat_number(&runtime, &input.seller, &query);
+        review
+    };
+    if let Some(result) = recent {
+        let mut review = assess(result);
+        review.reused = true;
+        return Ok(LookupReply::Review(Box::new(review)));
+    }
     // Module loading can wait for a worker or be canceled. Keep that wait outside
     // the lifetime of a charge reservation.
     let module = if let Runtime::Wasm(package) = &runtime {
@@ -526,6 +605,9 @@ pub async fn lookup(
     } else {
         None
     };
+    let repeat_key = store
+        .supplier_fallbacks
+        .repeat_key(org, runtime.scope(&entry), &query);
     let operation = store.read(|state| {
         if date != invoice_date(state, org, doc)? {
             return Err(AccessError::Ineligible("invoice_changed"));
@@ -547,6 +629,10 @@ pub async fn lookup(
             &scope,
             &request_id,
             runtime.capabilities().policy,
+            &storage::Target {
+                jurisdiction: query.jurisdiction(),
+                repeat_key: Some(&repeat_key),
+            },
             current.monthly_limit,
             Utc::now(),
         )?;
@@ -567,21 +653,30 @@ pub async fn lookup(
     let policy = &caps.policy;
     let retrieved_at = Utc::now();
     let revision = activation.revision;
-    let result = match &runtime {
+    let (result, settlement) = match &runtime {
         Runtime::Legacy(adapter) => {
             let context = LookupContext {
                 operation_key: &operation,
                 retrieved_at,
                 credential: activation.credential_scope.as_deref(),
             };
-            tokio::time::timeout(
+            // Without version 2 fields, the query has the version 1 format.
+            let query = serde_json::to_value(&query)
+                .and_then(serde_json::from_value)
+                .expect("a version 1 capability selects a version 1 query");
+            let result = tokio::time::timeout(
                 Duration::from_millis(policy.timeout_ms),
                 adapter.bind(&store.db).lookup(&query, &context),
             )
             .await
             .unwrap_or_else(|_| {
-                ProviderResult::empty(LookupStatus::ServiceError, Settlement::Unknown)
-            })
+                contract::ProviderResult::empty(
+                    contract::LookupStatus::ServiceError,
+                    Settlement::Unknown,
+                )
+            });
+            let settlement = result.settlement;
+            (result.into(), settlement)
         }
         Runtime::Wasm(package) => {
             let deadline = Instant::now() + Duration::from_millis(policy.timeout_ms);
@@ -603,18 +698,33 @@ pub async fn lookup(
                 charge: policy.charge.as_ref().map(|charge| charge.maximum_minor),
                 input: Some(input),
                 deadline,
+                slow: policy.is_slow(),
             }
             .exchange();
             let module = module.expect("approved Wasm lookup has a loaded module");
-            let outcome = wasm::run(module, wasm::LOOKUP, guest_input, exchange, deadline).await;
-            let evidence = outcome
-                .output
-                .and_then(|bytes| wasm::evidence(&bytes, &caps, retrieved_at));
-            let (mut result, fulfilled) = match evidence {
+            let outcome = wasm::run(
+                module,
+                wasm::LOOKUP,
+                guest_input,
+                exchange,
+                deadline,
+                policy.is_slow(),
+            )
+            .await;
+            let evidence = outcome.output.and_then(|bytes| {
+                wasm::evidence(&bytes, package.contract_version, &query, retrieved_at)
+            });
+            let (result, fulfilled) = match evidence {
                 Ok(result) => (result, true),
-                Err(error) => (guest_failure(error), false),
+                // A service that is too slow is unavailable, not broken.
+                Err(error) if shared_service && Instant::now() >= deadline => {
+                    let mut result = guest_failure(&error);
+                    result.status = LookupStatus::Unavailable;
+                    (result, false)
+                }
+                Err(error) => (guest_failure(&error), false),
             };
-            result.settlement = if !outcome.called || policy.charge.is_none() {
+            let settlement = if !outcome.called || policy.charge.is_none() {
                 Settlement::Uncharged
             } else if fulfilled
                 || matches!(package.access, wasm::Capability::Https { .. })
@@ -624,7 +734,7 @@ pub async fn lookup(
             } else {
                 Settlement::Unknown
             };
-            result
+            (result, settlement)
         }
     };
     let retry_until = result.retry_after_seconds.map(|seconds| {
@@ -632,12 +742,33 @@ pub async fn lookup(
             .timestamp()
             .saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
     });
-    let settled = storage::settle(
-        &store.db.lock().unwrap(),
-        &operation,
-        result.settlement,
-        retry_until,
-    );
+    let settled = {
+        let db = store.db.lock().unwrap();
+        // The service counts requests from every organization together, and a version 2 package
+        // says which part of it needs the pause.
+        let shared = match retry_until.filter(|_| shared_service) {
+            Some(until) => storage::pause(
+                &db,
+                runtime.scope(&entry),
+                match result.retry_scope {
+                    RetryScope::Jurisdiction => query.jurisdiction(),
+                    RetryScope::Service => "",
+                },
+                until,
+                Utc::now().timestamp(),
+            ),
+            None => Ok(()),
+        };
+        let released = if result.status.is_conclusive() {
+            Ok(())
+        } else {
+            storage::release_repeat(&db, &operation)
+        };
+        let retry_until = retry_until.filter(|_| !shared_service);
+        // Settle the charge even if a limit could not be saved.
+        let settled = storage::settle(&db, &operation, settlement, retry_until);
+        shared.and(released).and(settled)
+    };
     let response = store.read(|state| {
         let current_date = invoice_date(state, org, doc)?;
         if date != current_date {
@@ -663,7 +794,17 @@ pub async fn lookup(
                     .supplier_fallbacks
                     .issue(Utc::now(), [org, doc, &entry.id, &revision], &query)
             });
-        let mut review = review::assess(&input.seller, date, result);
+        if let Some(seconds) = policy.reuse_seconds {
+            let scope = [org, entry.id.as_str(), revision.as_str()];
+            let now = Utc::now();
+            if store
+                .supplier_results
+                .keep(scope, &query, &result, seconds, now)
+            {
+                forget_later(store, seconds);
+            }
+        }
+        let mut review = assess(result);
         review.name_fallback = name_fallback;
         Ok(LookupReply::Review(Box::new(review)))
     });
@@ -673,16 +814,52 @@ pub async fn lookup(
     }
 }
 
-pub(super) fn guest_failure(error: anyhow::Error) -> ProviderResult {
+/// Without further lookups, nothing else would remove an expired result from memory.
+fn forget_later(store: &Arc<Store>, seconds: u64) {
+    let store = Arc::downgrade(store);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        if let Some(store) = store.upgrade() {
+            store.supplier_results.purge(Utc::now());
+        }
+    });
+}
+
+/// The printed VAT number next to the one that was sent.
+fn submitted_vat_number(
+    runtime: &Runtime,
+    seller: &SellerEvidence,
+    query: &SupplierQuery,
+) -> Option<review::SubmittedVatNumber> {
+    let SupplierQuery::Identifier {
+        namespace, value, ..
+    } = query
+    else {
+        return None;
+    };
+    let caps = runtime.capabilities();
+    let is_vat = caps
+        .identifiers
+        .iter()
+        .any(|item| item.namespace == *namespace && item.format == IdentifierFormat::Vat);
+    let printed = seller.identifier.as_ref().filter(|_| is_vat)?;
+    Some(review::SubmittedVatNumber {
+        printed: printed.value.clone(),
+        submitted: value.clone(),
+    })
+}
+
+pub(super) fn guest_failure(error: &anyhow::Error) -> ProviderResult {
     if let Some(throttle) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<host::Throttled>())
     {
-        let mut result = ProviderResult::empty(LookupStatus::Unavailable, Settlement::Uncharged);
+        let mut result = ProviderResult::empty(LookupStatus::Unavailable);
+        result.retry_scope = RetryScope::Service;
         result.retry_after_seconds = Some(throttle.retry_after_seconds);
         return result;
     }
-    ProviderResult::empty(LookupStatus::ServiceError, Settlement::Unknown)
+    ProviderResult::empty(LookupStatus::ServiceError)
 }
 
 async fn load_guest(
@@ -779,6 +956,7 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
                 charge: policy.charge.as_ref().map(|charge| charge.maximum_minor),
                 input: None,
                 deadline,
+                slow: policy.is_slow(),
             };
             let outcome = match load_guest(package, &entry.definition, deadline).await {
                 Some(module) => {
@@ -788,6 +966,7 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
                         b"{}".to_vec(),
                         call.clone().exchange(),
                         deadline,
+                        policy.is_slow(),
                     )
                     .await
                 }

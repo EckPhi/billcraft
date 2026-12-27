@@ -22,6 +22,7 @@ pub struct Store {
     pub rules_wanted: tokio::sync::Notify,
     pub payment_wanted: tokio::sync::Notify,
     pub(crate) supplier_fallbacks: crate::supplier::fallback::FallbackProofs,
+    pub(crate) supplier_results: crate::supplier::cache::Results,
     _lock_file: std::fs::File,
 }
 
@@ -63,6 +64,7 @@ impl Store {
             rules_wanted: tokio::sync::Notify::new(),
             payment_wanted: tokio::sync::Notify::new(),
             supplier_fallbacks: crate::supplier::fallback::FallbackProofs::new()?,
+            supplier_results: Default::default(),
             _lock_file: lock_file,
         })
     }

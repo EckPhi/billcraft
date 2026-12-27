@@ -989,6 +989,7 @@ async fn org_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
         })
         .map_err(storage_failure)?
         .map_err(bad)?;
+    web.app.store.supplier_results.forget_organization(&id);
     for f in files {
         let _ = std::fs::remove_file(web.app.store.pdf_path(&f));
     }

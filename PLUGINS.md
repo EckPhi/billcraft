@@ -413,6 +413,7 @@ in `hostCapability` and its endpoints, settings `fields`, supplier `capabilities
 | Add a field type, or an option in a settings field, `hostCapability`, an endpoint, or `capabilities` | Set `minBillCraftVersion` to the first release that supports it. |
 | Remove, rename, or change the meaning of an existing manifest field | A new `schemaVersion`. |
 | Return an optional result field that a later release added, such as a failure `code` | Set `minBillCraftVersion` to the first release that supports it. |
+| Use supplier `contractVersion: 2` | Set `minBillCraftVersion` to `2.9.0` or later. BillCraft rejects the package otherwise. |
 | Make any other change to the JSON exchanged with the module, or to the meaning of an operation | A new `contractVersion`. |
 | Change required exports, imports, function signatures, or how buffers are passed | A new `wasmAbiVersion`. |
 
@@ -425,7 +426,7 @@ because older versions need to read the minimum.
 ### Supplier lookup packages
 
 Publish runnable supplier packages as ZIP archives with manifest schema version 2. They add
-`contractVersion: 1`, `wasmAbiVersion: 1`, a `capabilities` object, and a `hostCapability`
+`contractVersion` (`1` or `2`), `wasmAbiVersion: 1`, a `capabilities` object, and a `hostCapability`
 object. Publish a ZIP with `manifest.json` and the raw `plugin.wasm`. The manifest's `wasm`
 object contains the module's `sha256`. Publish a new `version` such as `1.2.3` whenever the
 package changes. BillCraft offers a Wasm package as an update only when its version is newer.
@@ -479,11 +480,12 @@ Each operation gets a fresh instance.
 | 2, reconcile | `{}` | `{}` after requesting status from the host |
 
 The Rust schema for discovery, supplier queries and evidence is in
-[`src/supplier/contract.rs`](src/supplier/contract.rs). BillCraft stamps retrieval time
+[`src/supplier/contract.rs`](src/supplier/contract.rs) for version 1 and
+[`src/supplier/contract_v2.rs`](src/supplier/contract_v2.rs) for version 2. BillCraft stamps retrieval time
 and enforces transient evidence handling. Guest output does not settle charges. The
 module limit is 1 MiB and the package ZIP limit is 2 MiB, with up to 64 KiB for the manifest.
 The invocation limits are 16 MiB of linear memory, 10 million fuel, 16 KiB input, 128 KiB output,
-and a provider deadline up to 2 seconds. BillCraft supplies no WASI imports.
+and a provider deadline up to 2 seconds, or 15 seconds with contract version 2. BillCraft supplies no WASI imports.
 
 A local provider declares `"hostCapability": {"kind":"local"}` and needs no imports.
 The company fixture uses the host's deterministic `synthetic_receipt` capability.
@@ -546,6 +548,75 @@ endpoint must treat the operation key as idempotent and return
 The other receipt statuses are `uncharged` and `pending`. Status responses omit evidence.
 BillCraft records the receipt and blocks new paid lookups when the charge is uncertain.
 
+#### Contract version 2
+
+Use `contractVersion: 2` for services that cover several countries, check VAT numbers, or compare
+submitted details. Version 1 packages keep working unchanged. The Wasm interface is the same.
+
+```json
+"contractVersion": 2,
+"minBillCraftVersion": "2.9.0",
+"capabilities": {
+  "jurisdictions": ["AT", "ES"],
+  "identifiers": [{"namespace": "vat", "requires_holder": false, "format": "vat"}],
+  "name_and_locality": false,
+  "match_fields": [{"field": "legal_name", "jurisdictions": ["ES"]}],
+  "requester_vat": true,
+  "policy": {
+    "timeout_ms": 15000,
+    "requests_per_minute": 10,
+    "server_requests_per_minute": 30,
+    "repeat_limit": {"lookups": 3, "seconds": 86400},
+    "reuse_seconds": 86400,
+    "retention": "transient",
+    "charge": null,
+    "requires_credential": false
+  }
+}
+```
+
+| Capability | Behavior |
+| --- | --- |
+| `jurisdictions` | Up to 64 country codes. The reviewer selects one, and BillCraft rejects evidence for another. |
+| `format: "vat"` | BillCraft removes spaces, dots and hyphens and shows the printed and the submitted number. The number needs its country prefix. A printed `GR` becomes `EL`. BillCraft never replaces or adds characters. |
+| `match_fields` | Details the source compares: `legal_name`, `street`, `postal_code`, `city` and `company_type`, an official code such as `ES-3`. The query has them in `match_fields`, only for the listed countries. |
+| `requester_vat` | The query can include the organization's own VAT number in `requester_vat`. BillCraft drops a `request_reference` returned without it. |
+| `timeout_ms` | Up to 15000. Providers above 2000 share two of the four lookup workers. A timeout is reported as unavailable. |
+| `server_requests_per_minute` | The limit for all organizations together. `requests_per_minute` still applies to each one. |
+| `repeat_limit` | Conclusive lookups of one identifier per organization, whichever details are submitted. |
+| `reuse_seconds` | How long BillCraft can show a conclusive VAT result again, up to 24 hours. |
+
+`format`, `match_fields`, `requester_vat` and the last three limits are optional. Each organization approves
+every match field and the requester VAT number separately at activation. API clients send them as
+`"approved_fields": {"match_fields": ["legal_name"], "requester_vat": true}`. Anything that is not
+declared, approved and relevant to the selected country stays in BillCraft.
+
+Version 2 results add:
+
+- **`vat.matches`:** a list such as `[{"field": "legal_name", "result": "invalid"}]`. Results are
+  `valid`, `invalid` or `not_processed`, and only submitted fields are accepted. A rejected detail
+  conflicts on its own. It affects neither VAT validity nor the other details.
+- **`not_checked` status:** for input that the source does not accept. Never report it as an invalid number.
+- **`retry_scope`:** `jurisdiction` (the default) or `service`. With `retry_after_seconds`, it pauses that
+  part of the service for every organization. An HTTP 429 reply to a named endpoint pauses the service.
+
+Mark submitted values that the source repeats as `echoed`. `vat.registration.id` must be the submitted number.
+
+The design follows a sample of VIES, the EU service for VAT numbers:
+
+| Need | Decision and reason |
+| --- | --- |
+| Slow services | Extended. Correct answers took up to 7.9 seconds. |
+| Several countries | Extended. One service covers all of them. |
+| Request reference | Extended. The service only returns one for the requester's own VAT number. |
+| Compared details | Extended for each country. Spain compares them, and other countries ignored the submitted name. |
+| Repeated and total requests | Extended. The service throttles, and can block a server's address. |
+| Older invoices | Limitation accepted. VIES confirms only the current day, so BillCraft labels version 2 VAT results as valid for the lookup date, not the invoice date. |
+| Separation of organizations | Limitation accepted. A shared limit or pause can show that someone else uses the provider, but not who, or which number they checked. |
+| Restart | Limitation accepted. Repeat limits use a key that changes with each start, so the database holds nothing that identifies a number. A restart resets them, but not the limits per minute. |
+
+#### Synthetic providers
+
 To try the fictional providers, copy
 [`synthetic-trade.json`](tests/fixtures/plugins/synthetic-trade.json) and
 [`synthetic-company.json`](tests/fixtures/plugins/synthetic-company.json) into a server-local
@@ -554,6 +625,11 @@ installed provider for the selected organization. The company provider issues a 
 credential grant scoped to that organization and adapter. Set a monthly cap of at least two EUR
 minor units for the simulated billing. A changed package requires approval again.
 
+[`synthetic-vat.json`](tests/fixtures/plugins/synthetic-vat.json) uses contract version 2. Valid numbers are
+`ATU00000017`, `DE000000017`, `ESB00000000`, `FR00000000017` and `EL000000017`. Spain compares details with
+`Example Comercio S.L.`, `Calle Ejemplo 1`, `28001`, `Madrid` and `ES-3`. Danish numbers are throttled, and
+`DEOUTAGE` and `DEERROR` simulate failures.
+
 Open **Supplier evidence** in the invoice review vendor picker. Confirm supplier details from
 the invoice. Try trade number `0012` with holder `Example Trade GmbH`, or search the company
 provider for `Example Register GmbH` in `Linz` to see two candidates. The company provider also
@@ -561,14 +637,21 @@ accepts company number `0017` or the fictional VAT number `ATU00000017` in their
 namespaces. A supported identifier is checked first. After a successful empty result, you can
 request a targeted name and locality lookup where supported.
 
-Lookups send only the supplier fields required by the adapter. BillCraft displays the dated
-observations alongside the review and retains them only for the current response. Current data
-with uncertain applicability to an older invoice is inconclusive. A VAT result describes
+Lookups send only the supplier fields required by the adapter and approved by the organization. BillCraft
+displays the dated observations alongside the review and retains them only for the current response, with one
+exception. If a version 2 package sets `reuse_seconds`, conclusive VAT results stay in memory for that time.
+BillCraft shows them only to the same organization for the same query, with the original lookup time and a
+**Check again** button. Restarting, changing the provider settings or package, and deleting the organization
+or plugin clear them. They are never written to the database.
+
+A different legal or trading name is marked for review, not as a conflict, because correct companies can be
+registered under another name. Current data with uncertain applicability to an older invoice is inconclusive,
+except for version 2 VAT results, which are labeled with the lookup date. A VAT result describes
 registration validity separately from any respondent identity evidence. Lookups make no changes
 to invoices, vendor records, assignments, payments or exports. Document-only review is always
 available.
 
-Both Wasm fixtures run locally in BillCraft without external requests. Use `OUTAGE`, `ERROR` or
+The Wasm fixtures run locally in BillCraft without external requests. For the first two, use `OUTAGE`, `ERROR` or
 `TIMEOUT` as an identifier to exercise provider unavailability, service failure or timeout.
 The company package simulates charges and their reconciliation. BillCraft reserves the maximum
 before submission, records operation metadata for quota and spend enforcement, and blocks further

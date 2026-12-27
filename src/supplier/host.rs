@@ -160,6 +160,7 @@ pub struct Call {
     pub charge: Option<i64>,
     pub input: Option<serde_json::Value>,
     pub deadline: Instant,
+    pub slow: bool,
 }
 
 impl Call {
@@ -180,7 +181,7 @@ impl Call {
             return Settlement::Unknown;
         }
         let runtime = tokio::runtime::Handle::current();
-        super::wasm::run_blocking(self.deadline, move || {
+        super::wasm::run_blocking(self.deadline, self.slow, move || {
             let mut settlement = Settlement::Unknown;
             let _ = self.dispatch(runtime, &mut settlement, None);
             settlement
@@ -573,7 +574,8 @@ mod tests {
                 adapter: &entry.id,
             },
             "test",
-            Adapter::Company.capabilities().policy,
+            Adapter::Company.capabilities().policy.into(),
+            &storage::Target::default(),
             Some(2),
             chrono::Utc::now(),
         )?
@@ -590,6 +592,7 @@ mod tests {
                 revision: "approved".into(),
                 credential_scope: Some(entry.id.clone()),
                 monthly_limit: Some(2),
+                approval: Default::default(),
             }),
         )?;
         tx.commit()?;
@@ -609,6 +612,7 @@ mod tests {
             charge: Some(2),
             input: Some(serde_json::json!({})),
             deadline: Instant::now() + Duration::from_millis(200),
+            slow: false,
         };
         let (send, receive) = mpsc::channel();
         let pending = call.clone();
