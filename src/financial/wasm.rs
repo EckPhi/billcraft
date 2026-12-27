@@ -53,7 +53,7 @@ struct State {
     deadline: Instant,
     calls: u8,
     enabled: bool,
-    write_exchange: Option<Result<(), ProviderError>>,
+    keyed_exchange: Option<Result<(), ProviderError>>,
 }
 
 fn guest_call(
@@ -64,7 +64,7 @@ fn guest_call(
     capacity: u32,
 ) -> Result<u32> {
     let state = caller.data();
-    let max_calls = if state.operation == Operation::UpsertInvoice {
+    let max_calls = if state.idempotency_key.is_some() {
         1
     } else {
         MAX_READ_CALLS
@@ -100,8 +100,8 @@ fn guest_call(
         call,
         state.deadline,
     );
-    if state.operation == Operation::UpsertInvoice {
-        state.write_exchange = Some(match &result {
+    if state.idempotency_key.is_some() {
+        state.keyed_exchange = Some(match &result {
             CallResult::Ok(_) => Ok(()),
             CallResult::Error(error) => Err(*error),
         });
@@ -137,21 +137,16 @@ pub async fn execute(module: Module, exchange: Arc<dyn Exchange>, request: Invoc
 }
 
 fn run(module: &Module, exchange: Arc<dyn Exchange>, request: Invocation) -> Reply {
-    let idempotency_key = match &request.request {
-        super::contract::Request::UpsertInvoice(draft) => {
+    let idempotency_key = match request.request.write_identity() {
+        Some((document, key)) => {
             use sha2::{Digest, Sha256};
-            let identity = (
-                "billcraft-financial-v1",
-                &request.scope,
-                &draft.document,
-                &draft.idempotency_key,
-            );
+            let identity = ("billcraft-financial-v1", &request.scope, document, key);
             let Ok(encoded) = serde_json::to_vec(&identity) else {
                 return Reply::Error(ProviderError::InvalidRequest);
             };
             Some(crate::store::hex(&Sha256::digest(encoded)))
         }
-        _ => None,
+        None => None,
     };
     let mut store = Store::new(
         module.engine(),
@@ -169,18 +164,20 @@ fn run(module: &Module, exchange: Arc<dyn Exchange>, request: Invocation) -> Rep
             deadline: Instant::now() + TIMEOUT,
             calls: 0,
             enabled: false,
-            write_exchange: None,
+            keyed_exchange: None,
         },
     );
     let outcome = invoke(module, &mut store, &request);
-    if store.data().operation == Operation::UpsertInvoice {
-        match (store.data().write_exchange, &outcome) {
+    if store.data().idempotency_key.is_some() {
+        match (store.data().keyed_exchange, &outcome) {
             (Some(Err(error)), _) => return Reply::Error(error),
             // An ERP can report a refused precondition in a successful HTTP response.
             (Some(Ok(())), Ok(Reply::Ok(_) | Reply::Error(ProviderError::Conflict))) => {}
-            (Some(Ok(())), _) => return Reply::Error(ProviderError::UncertainWrite),
+            (Some(Ok(())), _) if store.data().operation == Operation::UpsertInvoice => {
+                return Reply::Error(ProviderError::UncertainWrite);
+            }
             (None, Ok(Reply::Ok(_))) => return Reply::Error(ProviderError::Unavailable),
-            (None, _) => {}
+            _ => {}
         }
     }
     outcome.unwrap_or(Reply::Error(ProviderError::Unavailable))

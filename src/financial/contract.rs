@@ -149,6 +149,7 @@ pub enum Operation {
     Capabilities,
     Health,
     UpsertInvoice,
+    LookupInvoiceWrite,
     ResolveVendor,
     ResolveTags,
     BookedTransactions,
@@ -167,6 +168,10 @@ pub enum Request {
     Capabilities,
     Health,
     UpsertInvoice(Box<InvoiceDraft>),
+    LookupInvoiceWrite {
+        document: String,
+        idempotency_key: String,
+    },
     ResolveVendor {
         vendor: String,
         candidate: Option<RecordId>,
@@ -187,11 +192,23 @@ impl Request {
             Self::Capabilities => Operation::Capabilities,
             Self::Health => Operation::Health,
             Self::UpsertInvoice(_) => Operation::UpsertInvoice,
+            Self::LookupInvoiceWrite { .. } => Operation::LookupInvoiceWrite,
             Self::ResolveVendor { .. } => Operation::ResolveVendor,
             Self::ResolveTags { .. } => Operation::ResolveTags,
             Self::BookedTransactions(_) => Operation::BookedTransactions,
             Self::ConfirmedAllocations(_) => Operation::ConfirmedAllocations,
             Self::Coverage(_) => Operation::Coverage,
+        }
+    }
+
+    pub(super) fn write_identity(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::UpsertInvoice(draft) => Some((&draft.document, &draft.idempotency_key)),
+            Self::LookupInvoiceWrite {
+                document,
+                idempotency_key,
+            } => Some((document, idempotency_key)),
+            _ => None,
         }
     }
 
@@ -316,6 +333,8 @@ pub enum Data {
     Capabilities(Vec<Operation>),
     Health(Health),
     UpsertInvoice(RecordVersion),
+    /// The original write result, if retained by the provider for this key.
+    LookupInvoiceWrite(Option<RecordVersion>),
     /// A successful lookup may return no mapping.
     ResolveVendor(Option<RecordId>),
     /// Exactly one resolution for each requested tag.

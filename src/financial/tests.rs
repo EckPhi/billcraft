@@ -225,7 +225,11 @@ impl Exchange for Script {
             (call.query != step.query, "query"),
             (call.body != step.body, "body"),
             (
-                key.is_some() != (operation == Operation::UpsertInvoice),
+                key.is_some()
+                    != matches!(
+                        operation,
+                        Operation::UpsertInvoice | Operation::LookupInvoiceWrite
+                    ),
                 "idempotency key",
             ),
         ] {
@@ -331,13 +335,31 @@ fn draft(store: &Store) -> Request {
 }
 
 fn seed_document(store: &Store, draft: &InvoiceDraft) {
+    let tags = draft
+        .tags
+        .iter()
+        .map(|mapping| &mapping.tag)
+        .collect::<Vec<_>>();
+    seed_invoice(
+        store,
+        &draft.document,
+        &draft.document_sha256,
+        draft.invoice_date,
+        &tags,
+    );
+}
+
+fn seed_invoice(store: &Store, document: &str, digest: &str, date: NaiveDate, tags: &[&String]) {
     store.update(|state| {
-        state.documents.push(serde_json::from_value(json!({
-            "id": draft.document, "org_id": ORG, "type": "invoice", "date": draft.invoice_date,
-            "provider": "local", "vendor_id": VENDOR, "created_at": Utc::now(),
-            "pdf_file": "original.pdf", "pdf_sha256": draft.document_sha256,
-            "tags": {"manual": draft.tags.iter().map(|mapping| &mapping.tag).collect::<Vec<_>>()}
-        })).unwrap());
+        state.documents.push(
+            serde_json::from_value(json!({
+                "id": document, "org_id": ORG, "type": "invoice", "date": date,
+                "provider": "local", "vendor_id": VENDOR, "created_at": Utc::now(),
+                "pdf_file": "original.pdf", "pdf_sha256": digest,
+                "tags": {"manual": tags}
+            }))
+            .unwrap(),
+        );
     });
 }
 
@@ -428,6 +450,32 @@ async fn adapter_conformance_preserves_split_consolidated_and_reversed_allocatio
                 Request::ConfirmedAllocations(bank_query()),
                 cursor.as_ref()
             )
+            .await
+            .unwrap_err(),
+        HostError::OutOfScope
+    );
+}
+
+#[tokio::test]
+async fn cursors_cannot_cross_adapter_releases() {
+    let reply = Reply::Ok(Data::BookedTransactions(Page {
+        items: vec![],
+        next_cursor: Some("old-format".into()),
+    }));
+    let (_dir, store) = mock(&reply, false, false);
+    let request = Request::BookedTransactions(bank_query());
+    let (_, cursor) = open(&store, Arc::default())
+        .invoke(&store, request.clone(), None)
+        .await
+        .unwrap();
+    store.update(|state| {
+        let package = &mut state.plugins[0];
+        package.version = "1.1.0".into();
+        package.definition["version"] = json!("1.1.0");
+    });
+    assert_eq!(
+        open(&store, Arc::default())
+            .invoke(&store, request, cursor.as_ref())
             .await
             .unwrap_err(),
         HostError::OutOfScope
@@ -644,6 +692,61 @@ async fn replaying_an_uncertain_write_reuses_its_idempotency_key() {
             .unwrap();
         assert_eq!(got.0, expected);
     }
+    script.verify().unwrap();
+    let keys = &script.0.lock().unwrap().keys;
+    assert!(keys[0].is_some());
+    assert_eq!(keys[0], keys[1]);
+}
+
+#[tokio::test]
+async fn uncertain_write_lookup_survives_reclassification() {
+    let recovered = Reply::Ok(Data::LookupInvoiceWrite(Some(RecordVersion {
+        record: record(RecordKind::Invoice, "erp-invoice"),
+        revision: "original-revision".into(),
+    })));
+    let (_dir, store) = mock(&recovered, true, false);
+    let script = Arc::new(Script::new(
+        [
+            write_step(Err(ProviderError::UncertainWrite)),
+            Step {
+                operation: Operation::LookupInvoiceWrite,
+                endpoint: "test".into(),
+                query: Default::default(),
+                body: None,
+                response: Ok("{}".into()),
+            },
+        ]
+        .into(),
+    ));
+    let mut request = draft(&store);
+    let Request::UpsertInvoice(invoice) = &mut request else {
+        unreachable!()
+    };
+    invoice.tags.push(tag_mapping());
+    store.update(|state| state.documents[0].tags.manual.push(TAG.into()));
+    let lookup = Request::LookupInvoiceWrite {
+        document: invoice.document.clone(),
+        idempotency_key: invoice.idempotency_key.clone(),
+    };
+    let host = open(&store, script.clone());
+    assert_eq!(
+        host.invoke(&store, request.clone(), None).await.unwrap().0,
+        Reply::Error(ProviderError::UncertainWrite)
+    );
+    store.update(|state| state.documents[0].tags.manual.clear());
+    assert_eq!(
+        host.invoke(&store, request, None).await.unwrap_err(),
+        HostError::OutOfScope
+    );
+    assert_eq!(
+        host.invoke(&store, lookup.clone(), None).await.unwrap().0,
+        recovered
+    );
+    store.update(|state| state.documents[0].org_id = "another-org".into());
+    assert_eq!(
+        host.invoke(&store, lookup, None).await.unwrap_err(),
+        HostError::OutOfScope
+    );
     script.verify().unwrap();
     let keys = &script.0.lock().unwrap().keys;
     assert!(keys[0].is_some());
@@ -888,8 +991,12 @@ async fn external_adapter_conformance() -> anyhow::Result<()> {
 async fn assert_scenario(store: &Store, scenario: Scenario) {
     let script = Arc::new(Script::new(scenario.exchange));
     let host = open(store, script.clone());
-    if let Request::UpsertInvoice(draft) = &scenario.request {
-        seed_document(store, draft);
+    match &scenario.request {
+        Request::UpsertInvoice(draft) => seed_document(store, draft),
+        Request::LookupInvoiceWrite { document, .. } => {
+            seed_invoice(store, document, &"a".repeat(64), date(1), &[]);
+        }
+        _ => {}
     }
     let (reply, _) = host
         .invoke(store, scenario.request, None)

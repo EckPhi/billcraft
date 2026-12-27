@@ -70,7 +70,9 @@ impl Https {
                         .query_pairs()
                         .all(|(name, _)| { !endpoint.query_fields.contains(name.as_ref()) })
                     && (endpoint.operation != Operation::UpsertInvoice
-                        || endpoint.method == Method::POST),
+                        || endpoint.method == Method::POST)
+                    && (endpoint.operation != Operation::LookupInvoiceWrite
+                        || endpoint.method == Method::GET),
                 "Invalid financial integration endpoint grant"
             );
             endpoint.authorization.set_sensitive(true);
@@ -94,7 +96,8 @@ impl Https {
         call: &Call,
         deadline: Instant,
     ) -> CallResult {
-        let attempts = if key.is_some() { 1 } else { 3 };
+        let write = endpoint.operation == Operation::UpsertInvoice;
+        let attempts = if write { 1 } else { 3 };
         for attempt in 0..attempts {
             let time = deadline.saturating_duration_since(Instant::now());
             if time.is_zero() {
@@ -119,17 +122,15 @@ impl Https {
                     let result = read_body(response).await;
                     return match result {
                         Ok(body) => CallResult::Ok(body),
-                        Err(()) if key.is_some() => {
-                            CallResult::Error(ProviderError::UncertainWrite)
-                        }
+                        Err(()) if write => CallResult::Error(ProviderError::UncertainWrite),
                         Err(()) => CallResult::Error(ProviderError::Unavailable),
                     };
                 }
                 Ok(response) => {
-                    let error = http_failure(response.status(), key.is_some());
+                    let error = http_failure(response.status(), write);
                     (error, retry_after(response.headers(), attempt))
                 }
-                Err(error) if key.is_some() && !error.is_connect() => {
+                Err(error) if write && !error.is_connect() => {
                     return CallResult::Error(ProviderError::UncertainWrite);
                 }
                 Err(_) => (ProviderError::Unavailable, backoff(attempt)),

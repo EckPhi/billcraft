@@ -40,17 +40,24 @@ pub type HostResult<T> = Result<T, HostError>;
 #[derive(Clone, Debug)]
 pub struct Cursor {
     scope: Scope,
+    release: AdapterRelease,
     operation: Operation,
     query: BankQuery,
     value: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AdapterRelease {
+    package: String,
+    version: String,
+    digest: String,
 }
 
 pub struct Connection {
     settings: ConnectionSettings,
     exchange: Arc<dyn Exchange>,
     adapter: wasmtime::Module,
-    installed_version: String,
-    installed_digest: String,
+    release: AdapterRelease,
 }
 
 impl Connection {
@@ -108,12 +115,16 @@ impl Connection {
             crate::plugin_store::wasm_archive::manifest_digest(&plugin.definition)
                 .map_err(|_| HostError::PackageUnavailable)?
                 .to_owned();
+        let release = AdapterRelease {
+            package: plugin.id,
+            version: plugin.version,
+            digest: installed_digest,
+        };
         Ok(Self {
             settings,
             exchange: exchange().map_err(|_| HostError::PackageUnavailable)?,
             adapter,
-            installed_version: plugin.version,
-            installed_digest,
+            release,
         })
     }
 
@@ -132,6 +143,7 @@ impl Connection {
             require(
                 request.paginated()
                     && cursor.scope == *scope
+                    && cursor.release == self.release
                     && cursor.operation == request.operation()
                     && request.query() == Some(&cursor.query),
                 HostError::OutOfScope,
@@ -147,6 +159,9 @@ impl Connection {
         let reply = wasm::execute(self.adapter.clone(), self.exchange.clone(), invocation).await;
         let next = match store.read(|state| {
             self.validate_current(state)?;
+            if matches!(request, Request::LookupInvoiceWrite { .. }) {
+                self.validate_request(state, &request)?;
+            }
             self.validate_response(state, &request, &reply)
         }) {
             Ok(next) => next,
@@ -172,9 +187,9 @@ impl Connection {
         )?;
         require(
             state.plugins.iter().any(|entry| {
-                entry.id == self.settings.package
-                    && entry.version == self.installed_version
-                    && entry.definition["wasm"]["sha256"] == self.installed_digest
+                entry.id == self.release.package
+                    && entry.version == self.release.version
+                    && entry.definition["wasm"]["sha256"] == self.release.digest
                     && entry.definition["kind"]
                         == crate::plugin_store::package::FINANCIAL_INTEGRATION
                     && !entry.wasm_module.is_empty()
@@ -234,6 +249,19 @@ impl Connection {
                 let requested = tags.iter().map(|tag| tag.id.as_str()).collect();
                 require(
                     self.mappings(catalog, &requested, &draft.tags),
+                    HostError::OutOfScope,
+                )?;
+            }
+            Request::LookupInvoiceWrite {
+                document,
+                idempotency_key,
+            } => {
+                require(valid_key(idempotency_key), HostError::InvalidRequest)?;
+                require(
+                    state
+                        .documents
+                        .iter()
+                        .any(|doc| doc.id == *document && doc.org_id == *organization),
                     HostError::OutOfScope,
                 )?;
             }
@@ -351,6 +379,9 @@ impl Connection {
                         .as_ref()
                         .is_none_or(|expected| expected.record == version.record)
             }
+            (Request::LookupInvoiceWrite { .. }, Data::LookupInvoiceWrite(version)) => version
+                .as_ref()
+                .is_none_or(|version| self.version(version, RecordKind::Invoice, None)),
             (Request::ResolveVendor { candidate, .. }, Data::ResolveVendor(mapping)) => {
                 mapping.as_ref().is_none_or(|record| {
                     self.record(record, RecordKind::Vendor, None)
@@ -421,6 +452,7 @@ impl Connection {
                 require(valid_id(value), HostError::InvalidResponse)?;
                 Ok(Cursor {
                     scope: self.settings.scope.clone(),
+                    release: self.release.clone(),
                     operation: request.operation(),
                     query: query.clone(),
                     value: value.clone(),
