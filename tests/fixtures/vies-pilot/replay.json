@@ -57,6 +57,24 @@
       "language": "en", "pages": ["Seller\nVAT ID: DE000000003"]
     },
     {
+      "id": "greek-prefix-timeslot-limit", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Seller\nCountry: GR\nVAT ID: GR 000000001"],
+      "request": {"countryCode": "EL", "vatNumber": "000000001"},
+      "reply": {"status": 200, "payload": {"actionSucceed": false, "errorWrappers": [{"error": "MS_MAX_CONCURRENT_REQ_TIME"}]}}
+    },
+    {
+      "id": "spanish-name-confirmed", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Seller\nLegal name: Ejemplo SL\nVAT ID: ESX0000001X"], "match_fields": ["legal_name"],
+      "request": {"countryCode": "ES", "vatNumber": "X0000001X", "traderName": "Ejemplo SL"},
+      "reply": {"status": 200, "payload": {"countryCode": "ES", "vatNumber": "X0000001X", "valid": true, "name": "---", "address": "---", "traderNameMatch": "VALID"}}
+    },
+    {
+      "id": "input-rejected", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
+      "language": "en", "pages": ["Seller\nVAT ID: PL0000000001"],
+      "request": {"countryCode": "PL", "vatNumber": "0000000001"},
+      "reply": {"status": 200, "payload": {"actionSucceed": false, "errorWrappers": [{"error": "INVALID_INPUT"}]}}
+    },
+    {
       "id": "rate-limit", "org": "example-a", "revision": "1", "invoice_date": "2026-12-01",
       "advance_seconds": 86399,
       "language": "en", "pages": ["Seller\nVAT ID: ATU00000005"],
