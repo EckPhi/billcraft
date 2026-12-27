@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
+from http.client import IncompleteRead
 from pathlib import Path
 
 from vies_probe import MAX_LIVE, TEST_CASES, load_approved, probe_live, probe_test_service
@@ -119,6 +120,18 @@ class ViesProbeTests(unittest.TestCase):
 
         self.assertEqual(self.live(queries, transport)["by_country"]["DE"]["unavailable"], 1)
         self.assertEqual(self.live(queries, transport)["suppressed"], 1)
+
+    def test_truncated_reply_is_unavailable_and_the_batch_continues(self):
+        queries = self.approved([{"vat_id": "DE000000001"}, {"vat_id": "ATU00000001"}])
+
+        def transport(operation, query):
+            if query["countryCode"] == "DE":
+                raise IncompleteRead(b"{")
+            return 200, query | {"valid": True}
+
+        report = self.live(queries, transport)
+        self.assertEqual(report["by_country"]["DE"], {"unavailable": 1, "reason_transport_error": 1})
+        self.assertEqual(report["by_country"]["AT"]["valid"], 1)
 
     def test_stops_after_service_wide_refusal(self):
         queries = self.approved([{"vat_id": "DE000000001"}, {"vat_id": "ATU00000001"}])

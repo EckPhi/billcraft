@@ -12,6 +12,7 @@ import os
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from http.client import HTTPException
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -62,7 +63,7 @@ def attempt(transport, operation, query):
         status, payload = transport(operation, query)
     except TimeoutError:
         outcome, payload = ("unavailable", "timeout", None), {}
-    except OSError as error:
+    except (OSError, HTTPException) as error:
         timed_out = isinstance(getattr(error, "reason", None), TimeoutError)
         outcome, payload = ("unavailable", "timeout" if timed_out else "transport_error", None), {}
     else:
