@@ -303,6 +303,76 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn failed_lookups_are_retried_but_writes_are_not() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        for (operation, method, body, attempts) in [
+            (Operation::LookupInvoiceWrite, Method::GET, None, 3),
+            (
+                Operation::UpsertInvoice,
+                Method::POST,
+                Some("{}".to_owned()),
+                1,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("https://{}", listener.local_addr().unwrap());
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let count = accepted.clone();
+            // Dropping each connection fails its TLS handshake.
+            let server = tokio::spawn(async move {
+                while listener.accept().await.is_ok() {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            let mut grant = endpoint(&format!("{url}/drafts"));
+            grant.operation = operation;
+            grant.method = method;
+            let transport = Https::new(&Url::parse(&url).unwrap(), vec![grant]).unwrap();
+            let call = Call {
+                endpoint: "books".into(),
+                query: BTreeMap::new(),
+                body,
+            };
+            let result = transport
+                .request(
+                    &transport.endpoints[0],
+                    Some("key"),
+                    &call,
+                    Instant::now() + Duration::from_secs(5),
+                )
+                .await;
+            server.abort();
+            assert!(matches!(
+                result,
+                CallResult::Error(ProviderError::Unavailable)
+            ));
+            assert_eq!(accepted.load(Ordering::SeqCst), attempts, "{operation:?}");
+        }
+    }
+
+    #[test]
+    fn keyed_operations_require_their_own_http_method() {
+        let origin = Url::parse("https://erp.example.test").unwrap();
+        for (operation, method, valid) in [
+            (Operation::LookupInvoiceWrite, Method::GET, true),
+            (Operation::LookupInvoiceWrite, Method::POST, false),
+            (Operation::UpsertInvoice, Method::POST, true),
+            (Operation::UpsertInvoice, Method::GET, false),
+        ] {
+            let mut grant = endpoint("https://erp.example.test/drafts");
+            grant.operation = operation;
+            grant.method = method.clone();
+            assert_eq!(
+                Https::new(&origin, vec![grant]).is_ok(),
+                valid,
+                "{operation:?} {method}"
+            );
+        }
+    }
+
     #[test]
     fn grants_bind_exact_origins_operations_and_query_fields() {
         let origin = Url::parse("https://erp.example.test").unwrap();

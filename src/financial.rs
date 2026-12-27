@@ -370,7 +370,11 @@ impl Connection {
         };
         let mut next = None;
         let valid = match (request, data) {
-            (Request::Capabilities, Data::Capabilities(_)) => true,
+            // Without lookup, an uncertain write cannot be resolved once the invoice changes.
+            (Request::Capabilities, Data::Capabilities(operations)) => {
+                !operations.contains(&Operation::UpsertInvoice)
+                    || operations.contains(&Operation::LookupInvoiceWrite)
+            }
             (Request::Health, Data::Health(health)) => valid_id(&health.provider_version),
             (Request::UpsertInvoice(draft), Data::UpsertInvoice(version)) => {
                 self.version(version, RecordKind::Invoice, None)

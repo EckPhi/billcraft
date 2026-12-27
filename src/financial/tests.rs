@@ -495,6 +495,69 @@ async fn capabilities_cannot_be_unsupported() {
 }
 
 #[tokio::test]
+async fn upsert_capability_requires_write_lookup() {
+    for (operations, valid) in [
+        (vec![Operation::UpsertInvoice], false),
+        (
+            vec![Operation::UpsertInvoice, Operation::LookupInvoiceWrite],
+            true,
+        ),
+        (vec![Operation::BookedTransactions], true),
+        (vec![], true),
+    ] {
+        let reply = Reply::Ok(Data::Capabilities(operations));
+        let (_dir, store) = mock(&reply, false, false);
+        let got = open(&store, Arc::default())
+            .invoke(&store, Request::Capabilities, None)
+            .await
+            .map(|(reply, _)| reply);
+        let expected = if valid {
+            Ok(reply)
+        } else {
+            Err(HostError::InvalidResponse)
+        };
+        assert_eq!(got, expected);
+    }
+}
+
+#[tokio::test]
+async fn write_lookup_distinguishes_no_record_from_a_failed_request() {
+    // The guest always claims there is no record, so the host must preserve a failed exchange.
+    let no_record = Reply::Ok(Data::LookupInvoiceWrite(None));
+    for (response, expected) in [
+        (Ok("null".into()), no_record.clone()),
+        (
+            Err(ProviderError::InvalidRequest),
+            Reply::Error(ProviderError::InvalidRequest),
+        ),
+        (
+            Err(ProviderError::Unavailable),
+            Reply::Error(ProviderError::Unavailable),
+        ),
+    ] {
+        let (_dir, store) = mock(&no_record, true, false);
+        assert_scenario(
+            &store,
+            Scenario {
+                request: Request::LookupInvoiceWrite {
+                    document: "billcraft-doc".into(),
+                    idempotency_key: "draft:key-001".into(),
+                },
+                exchange: VecDeque::from([Step {
+                    operation: Operation::LookupInvoiceWrite,
+                    endpoint: "test".into(),
+                    query: Default::default(),
+                    body: None,
+                    response,
+                }]),
+                expected,
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn adapter_conformance_rejects_foreign_or_unproven_evidence() {
     let mut foreign_invoice = allocation("id", "invoice-a", "transaction-a");
     foreign_invoice.invoice.scope.organization = "foreign-org".into();
