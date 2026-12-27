@@ -162,6 +162,9 @@ impl Connection {
             cursor: cursor.map(|cursor| cursor.value.clone()),
         };
         let request = invocation.request.clone();
+        let Ok(permit) = wasm::RUNS.acquire().await else {
+            return Ok((Reply::Error(ProviderError::Unavailable), None));
+        };
         let original = match &request {
             Request::AttachOriginal {
                 document,
@@ -170,7 +173,13 @@ impl Connection {
             } => Some(read_original(store, document, document_sha256).await?),
             _ => None,
         };
+        // The wait can be long, and the invoice or package may have changed in the meantime.
+        store.read(|state| {
+            self.validate_current(state)?;
+            self.validate_request(state, &request)
+        })?;
         let reply = wasm::execute(
+            permit,
             self.adapter.clone(),
             self.exchange.clone(),
             invocation,

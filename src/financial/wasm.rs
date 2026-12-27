@@ -18,7 +18,10 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_READ_CALLS: u8 = 8;
 const BASE_FUEL: u64 = 25_000_000;
 const FUEL_PER_BYTE: u64 = 1_000;
-static RUNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+pub(super) const MAX_RUNS: u32 = 4;
+pub(super) static RUNS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAX_RUNS as usize);
+pub type Permit = tokio::sync::SemaphorePermit<'static>;
 
 pub fn module(definition: &Value, bytes: &[u8]) -> Result<Module> {
     verify_module(bytes, manifest_digest(definition)?)?;
@@ -122,15 +125,15 @@ fn guest_call(
     Ok(bytes.len() as u32)
 }
 
+/// `permit` comes from [`RUNS`]. The caller takes it before loading an original, so that waiting
+/// uploads hold no files.
 pub async fn execute(
+    permit: Permit,
     module: Module,
     exchange: Arc<dyn Exchange>,
     request: Invocation,
     original: Option<Original>,
 ) -> Reply {
-    let Ok(permit) = RUNS.acquire().await else {
-        return Reply::Error(ProviderError::Unavailable);
-    };
     // Move the permit to the worker so cancelling the caller cannot raise the concurrency limit.
     let task_failure = if request.request.operation().is_write() {
         ProviderError::UncertainWrite
@@ -300,6 +303,7 @@ mod tests {
         ))?;
         let module = module(&json!({"wasm": test_digest(&module_bytes)}), &module_bytes)?;
         let reply = execute(
+            RUNS.acquire().await?,
             module,
             Arc::new(LargeReply),
             Invocation {

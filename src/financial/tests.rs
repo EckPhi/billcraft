@@ -1154,6 +1154,65 @@ async fn originals_must_match_the_reviewed_document() {
     assert!(script.0.lock().unwrap().keys.is_empty());
 }
 
+/// Changes something while an upload waits for a slot, and returns the upload's result.
+async fn upload_after_waiting(change: impl FnOnce(&Store)) -> HostResult<Reply> {
+    let reply = Reply::Ok(Data::AttachOriginal(attachment(pdf_digest())));
+    let (_dir, store) = mock(&reply, true, false);
+    seed_invoice(&store, "billcraft-doc", &pdf_digest(), date(1), &[]);
+    let script = Arc::new(Script::new(
+        [step(Operation::AttachOriginal, Ok("{}".into()))].into(),
+    ));
+    let host = open(&store, script.clone());
+    let slots = wasm::RUNS.acquire_many(wasm::MAX_RUNS).await.unwrap();
+    let mut upload = std::pin::pin!(host.invoke(&store, attach_request(), None));
+    // Long enough to read the file, if the upload did not wait for its slot first.
+    tokio::time::timeout(std::time::Duration::from_millis(200), &mut upload)
+        .await
+        .expect_err("the upload did not wait for a slot");
+    change(&store);
+    drop(slots);
+    let result = upload.await.map(|(reply, _)| reply);
+    let sent = script.0.lock().unwrap().keys.len();
+    assert_eq!(sent, usize::from(result.is_ok()));
+    result
+}
+
+#[tokio::test]
+async fn waiting_uploads_hold_no_file() {
+    assert!(upload_after_waiting(|_| {}).await.is_ok());
+    let replaced = upload_after_waiting(|store| {
+        std::fs::write(store.pdf_path("original.pdf"), b"%PDF-1.7\nreplaced").unwrap();
+    });
+    assert_eq!(replaced.await.unwrap_err(), HostError::OriginalUnavailable);
+}
+
+#[tokio::test]
+async fn waiting_uploads_recheck_the_invoice_and_package() {
+    let changes: [(fn(&Store), HostError); 3] = [
+        (
+            |store| store.update(|state| state.documents[0].status = DocStatus::Ignored),
+            HostError::InvalidRequest,
+        ),
+        (
+            |store| store.update(|state| state.documents[0].deleted_at = Some(Utc::now())),
+            HostError::OutOfScope,
+        ),
+        (
+            |store| {
+                store.update(|state| {
+                    state.plugins[0].definition["endpoints"] = json!([{
+                        "name": "other", "operation": "health", "method": "GET", "path": "/other"
+                    }]);
+                })
+            },
+            HostError::PackageUnavailable,
+        ),
+    ];
+    for (change, expected) in changes {
+        assert_eq!(upload_after_waiting(change).await.unwrap_err(), expected);
+    }
+}
+
 #[tokio::test]
 async fn an_upload_does_not_share_the_key_of_the_draft_write() {
     let (_dir, store) = mock(&Reply::Unsupported, true, false);
