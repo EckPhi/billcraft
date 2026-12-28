@@ -221,6 +221,8 @@ pub struct Evaluation {
     pub results: Vec<(String, String)>,
     /// Rules that could not be decided because the PDF text is missing, failed or incomplete.
     pub undecided: Vec<String>,
+    /// Tags that the undecided rules would add if they matched.
+    pub possible: Vec<String>,
     /// Some rule waits for PDF text that has not been read yet.
     pub text_pending: bool,
     /// The PDF text status when a rule looked at it: "pending" or a `TextStatus`.
@@ -321,6 +323,18 @@ pub fn evaluate(
             Some(false) => continue,
             None => {
                 out.undecided.push(rule.id.clone());
+                // A higher rule that matched keeps its group.
+                out.possible.extend(
+                    rule.tags
+                        .iter()
+                        .filter(|id| {
+                            let group = catalog
+                                .tag(&doc.org_id, id)
+                                .and_then(|tag| catalog.group_of(tag));
+                            !group.is_some_and(|group| claimed.contains(&group.id.as_str()))
+                        })
+                        .cloned(),
+                );
                 continue;
             }
         }

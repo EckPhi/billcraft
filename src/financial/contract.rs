@@ -95,12 +95,12 @@ pub struct TagMapping {
     pub target: RecordId,
 }
 
-/// A tag's provider record, with the label that BillCraft shows for it.
+/// A tag's provider record, with the label that BillCraft shows for it. The tag's group is left out,
+/// because BillCraft knows it and a request without a candidate does not contain it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MappedTag {
     pub tag: String,
-    pub group: Option<String>,
     pub target: RecordSummary,
 }
 

@@ -335,10 +335,9 @@ fn summary(record: RecordId) -> RecordSummary {
 }
 
 fn mapped_tag() -> MappedTag {
-    let TagMapping { tag, group, target } = tag_mapping();
+    let TagMapping { tag, target, .. } = tag_mapping();
     MappedTag {
         tag,
-        group,
         target: summary(target),
     }
 }

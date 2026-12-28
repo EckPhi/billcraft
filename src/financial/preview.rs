@@ -6,8 +6,9 @@ use super::service::{seen, with_org, Error, Outcome, Session};
 use crate::classification::{Classification, EffectiveTag};
 use crate::export::{hold, Hold};
 use crate::invoice_details::{AccountField, Field};
-use crate::model::{Document, Requirement, State};
+use crate::model::{Document, Requirement, State, TagAssignments};
 use crate::payment::{Analysis, Settings};
+use crate::pdf_text::PdfText;
 use crate::store::Store;
 use crate::tags::Catalog;
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,11 @@ enum Reason {
     NegativeTotal,
     /// A tagging rule may still add a tag that excludes the invoice.
     AwaitingText,
+    /// The PDF text could not be read completely, so tagging rules may have missed a tag.
+    UndecidedRules {
+        /// A tag that would exclude the invoice.
+        exclusion: Option<String>,
+    },
     MissingNumber,
     MissingDate,
     MissingTotal,
@@ -171,7 +177,38 @@ impl Judged {
     }
 }
 
-fn judge(state: &State, doc: &Document) -> Judged {
+/// What tagging rules would still change if the unread part of the PDF matched them. A person's
+/// choice wins over rules, so it can settle this.
+fn undecided(state: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Option<Finding> {
+    doc.tags.retry_text.as_ref()?;
+    let catalog = Catalog::of(state);
+    let effective = |tags: &TagAssignments, id: &str| {
+        let tags = catalog.effective(&doc.org_id, tags);
+        tags.iter().any(|tag| tag.id == id)
+    };
+    let found = crate::rules::evaluate(&state.tagging_rules, catalog, doc, text);
+    let added: Vec<_> = found
+        .possible
+        .iter()
+        .filter(|id| {
+            let mut tags = doc.tags.clone();
+            tags.automatic.push(id.to_string());
+            effective(&tags, id) && !effective(&doc.tags, id)
+        })
+        .filter_map(|id| catalog.tag(&doc.org_id, id))
+        .collect();
+    if added.is_empty() {
+        return None;
+    }
+    let exclusion = added
+        .iter()
+        .find(|tag| tag.exclude_from_erp)
+        .map(|tag| tag.name.clone());
+    let finding = if exclusion.is_some() { block } else { warn };
+    Some(finding(Reason::UndecidedRules { exclusion }))
+}
+
+fn judge(state: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Judged {
     let catalog = Catalog::of(state);
     let classification = Classification::of(catalog, doc);
     let mut judged = Judged {
@@ -224,6 +261,8 @@ fn judge(state: &State, doc: &Document) -> Judged {
     }
     if doc.tags.awaiting_text {
         findings.push(block(Reason::AwaitingText));
+    } else {
+        findings.extend(undecided(state, doc, text));
     }
     if !super::valid_id(&judged.number) {
         findings.push(block(Reason::MissingNumber));
@@ -356,7 +395,18 @@ fn snapshot(
     let record = seen(db, org, revision)?;
     let choices = Choices::load(db, org, &record)?;
     let invoices: BTreeMap<_, _> = documents(state, org, ids)
-        .map(|doc| (doc.id.clone(), judge(state, doc)))
+        .map(|doc| {
+            // The database is already locked. Text that cannot be loaded decides no rule.
+            let text = || {
+                crate::database::pdf_text(db, &doc.org_id, &doc.pdf_sha256).unwrap_or_else(
+                    |error| {
+                        eprintln!("Could not read PDF text for the ERP preview: {error:#}");
+                        PdfText::Pending
+                    },
+                )
+            };
+            (doc.id.clone(), judge(state, doc, &text))
+        })
         .collect();
     if invoices.len() != ids.len() {
         return Err(Error::NotFound("Unknown invoice"));
@@ -477,17 +527,24 @@ async fn look_up(
             let resolution = resolve_vendor(session, &before.choices, vendor).await?;
             found.vendors.insert(vendor.clone(), resolution);
         }
-        let Resolution::Mapped { record } = &found.vendors[vendor] else {
-            continue;
+        // Even without a usable vendor, the ERP can already have this document.
+        let vendor = match &found.vendors[vendor] {
+            Resolution::Mapped { record } => Some(before.choices.vendor(&record.id)),
+            _ => None,
         };
+        let known_vendor = vendor.is_some();
         let request = Request::FindInvoices {
             document: id.clone(),
-            vendor: Some(before.choices.vendor(&record.id)),
+            vendor,
             invoice_number: judged.number.clone(),
         };
         let matches = match session.ask(request, None).await? {
             None => None,
-            Some((Data::FindInvoices(matches), _)) => Some(matches),
+            Some((Data::FindInvoices(mut matches), _)) => {
+                // The same number from any vendor says too little.
+                matches.retain(|found| known_vendor || found.basis == MatchBasis::Document);
+                Some(matches)
+            }
             Some(_) => return Err(Error::Erp(Outcome::AdapterError, None)),
         };
         found.matches.insert(id.clone(), matches);
@@ -548,9 +605,11 @@ impl Lookups {
                     }));
                 }
             }
-            Some(None) => findings.push(warn(Reason::DuplicatesNotChecked)),
-            // Without a confirmed vendor, the invoice is blocked anyway.
-            None => {}
+            // Without a usable vendor, the invoice is blocked anyway.
+            Some(None) if matches!(vendor, Some(Resolution::Mapped { .. })) => {
+                findings.push(warn(Reason::DuplicatesNotChecked));
+            }
+            Some(None) | None => {}
         }
         findings
     }

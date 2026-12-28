@@ -202,7 +202,7 @@ impl Connection {
             if matches!(request, Request::LookupInvoiceWrite { .. }) {
                 self.validate_request(state, &request)?;
             }
-            self.validate_response(state, &request, &reply)
+            self.validate_response(&request, &reply)
         }) {
             Ok(next) => next,
             Err(_) if request.operation().is_write() => {
@@ -494,7 +494,6 @@ impl Connection {
 
     fn resolutions(
         &self,
-        catalog: Catalog<'_>,
         tags: &[String],
         candidates: &[TagMapping],
         resolutions: &[TagResolution],
@@ -506,17 +505,11 @@ impl Connection {
                 && seen.insert(resolution.tag())
                 && match resolution {
                     TagResolution::Mapped(mapped) => {
-                        let mapping = TagMapping {
-                            tag: mapped.tag.clone(),
-                            group: mapped.group.clone(),
-                            target: mapped.target.record.clone(),
-                        };
                         self.summary(&mapped.target, RecordKind::TagTarget)
-                            && self.mappings(catalog, &requested, std::slice::from_ref(&mapping))
                             && candidates
                                 .iter()
-                                .find(|candidate| candidate.tag == mapping.tag)
-                                .is_none_or(|candidate| *candidate == mapping)
+                                .find(|candidate| candidate.tag == mapped.tag)
+                                .is_none_or(|candidate| candidate.target == mapped.target.record)
                     }
                     TagResolution::Unknown { .. } => true,
                     TagResolution::Ambiguous { targets, .. } => {
@@ -530,12 +523,7 @@ impl Connection {
         }) && seen.len() == requested.len()
     }
 
-    fn validate_response(
-        &self,
-        state: &State,
-        request: &Request,
-        reply: &Reply,
-    ) -> HostResult<Option<Cursor>> {
+    fn validate_response(&self, request: &Request, reply: &Reply) -> HostResult<Option<Cursor>> {
         let Reply::Ok(data) = reply else {
             require(
                 !matches!(
@@ -615,7 +603,7 @@ impl Connection {
                 })
             }
             (Request::ResolveTags { tags, candidates }, Data::ResolveTags(resolutions)) => {
-                self.resolutions(Catalog::of(state), tags, candidates, resolutions)
+                self.resolutions(tags, candidates, resolutions)
             }
             (Request::BookedTransactions(query), Data::BookedTransactions(page)) => {
                 next = self.cursor(request, &page.next_cursor)?;

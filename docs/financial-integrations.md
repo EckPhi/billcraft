@@ -55,8 +55,8 @@ Each organization can connect one ERP in **Settings → ERP Connection**: the ad
 | --- | --- |
 | Excluded | The invoice has a tag that excludes it |
 | Already in the ERP | An ERP invoice stores this BillCraft document ID |
-| Blocked | The invoice is not accepted, still waits for its PDF text, or lacks a number, date, total, currency or mapped vendor. It is not an ordinary invoice, or its total is negative. A tag from a group that blocks export is missing or has no ERP record |
-| Ready with warnings | A tag from a group that warns is missing or has no ERP record, the ERP has the same number from this vendor, duplicates could not be checked, or there are several IBANs or payment references |
+| Blocked | The invoice is not accepted, still waits for its PDF text, or lacks a number, date, total, currency or mapped vendor. It is not an ordinary invoice, or its total is negative. Its PDF could not be read completely, and a tagging rule that depends on the text could add an excluding tag. A tag from a group that blocks export is missing or has no ERP record |
+| Ready with warnings | A tag from a group that warns is missing or has no ERP record, the ERP has the same number from this vendor, duplicates could not be checked, a tagging rule could not be decided because the PDF could not be read completely, or there are several IBANs or payment references |
 | Ready | Everything else. Tags without an ERP record are noted if their group is optional or they have no group |
 
 An invoice that is excluded or blocked by its own data causes no request to the ERP. For the others, BillCraft sends only the IDs of vendors, tags, groups, mapped records and the document, and the invoice number. If the ERP fails, the preview stops instead of showing a status. It never considers whether an invoice is paid.
@@ -101,7 +101,7 @@ BillCraft owns the reviewed values and the ERP owns the accounting record. `read
 - `content` holds the ERP's current values. Leave out what the ERP does not store. To find edits, compare two reads, not a read with the sent draft, because an ERP can normalize or drop values.
 - `url` opens the record. The host accepts only HTTPS links on the connection's own origin.
 
-`find_invoices` looks for invoices that may already represent a document. The basis `document` means that the ERP record stores the BillCraft document ID. `invoice_number` means the same number, from the requested vendor if one was given, and is only a hint for a person to review. The returned `content` must show that number, and the vendor if requested. The host ignores only case and surrounding spaces, and rejects the whole reply if a match lacks this evidence. Return at most 50 matches, each invoice once. An empty list means that the ERP was searched and has none.
+`find_invoices` looks for invoices that may already represent a document. The basis `document` means that the ERP record stores the BillCraft document ID. BillCraft searches without a vendor if the vendor has no confirmed record, and then uses only `document` matches. `invoice_number` means the same number, from the requested vendor if one was given, and is only a hint for a person to review. The returned `content` must show that number, and the vendor if requested. The host ignores only case and surrounding spaces, and rejects the whole reply if a match lacks this evidence. Return at most 50 matches, each invoice once. An empty list means that the ERP was searched and has none.
 
 `search_records` returns vendors or tag targets that a person can choose for a mapping, with a label and an optional detail to tell similar records apart. Empty text lists all of them. Labels are for display only, and mappings store the record ID. BillCraft reads up to four pages of a search, so return the best matches first.
 
@@ -142,7 +142,7 @@ A mapping links a BillCraft tag ID, and the ID of its group if it has one, to a 
 
 ```json
 [
-  {"status":"mapped","data":{"tag":"tag-a","group":"group-a","target":{"record":{"scope":{"organization":"billcraft-org","connection":"connection-a","company":"erp-company"},"account":null,"kind":"tag_target","id":"erp-target"},"label":"House A","detail":null,"url":null}}},
+  {"status":"mapped","data":{"tag":"tag-a","target":{"record":{"scope":{"organization":"billcraft-org","connection":"connection-a","company":"erp-company"},"account":null,"kind":"tag_target","id":"erp-target"},"label":"House A","detail":null,"url":null}}},
   {"status":"unknown","data":{"tag":"tag-b"}},
   {"status":"ambiguous","data":{"tag":"tag-c","targets":[
     {"record":{"scope":{"organization":"billcraft-org","connection":"connection-a","company":"erp-company"},"account":null,"kind":"tag_target","id":"erp-target-a"},"label":"House A","detail":"100","url":null},
@@ -152,7 +152,7 @@ A mapping links a BillCraft tag ID, and the ID of its group if it has one, to a 
 ```
 
 - If the request has a candidate for a tag, only confirm that the record exists. Return `mapped` with it even if other records match.
-- Without a candidate, `mapped` is a suggestion that a person must confirm.
+- Without a candidate, `mapped` is a suggestion that a person must confirm. The reply contains no group, because BillCraft adds the tag's current one when it saves the mapping.
 - `unknown` means that no provider record matches, including when a configured candidate no longer exists.
 - `ambiguous` lists at least two different records. The adapter must not choose between them.
 - An empty list is valid only when no tags were requested. The host rejects a reply that omits a requested tag.

@@ -2756,6 +2756,8 @@ function erpFinding(found) {
     unsupported_type: () => `${TYPE_LABELS[found.document_type] || found.document_type} is not supported yet. Only ordinary invoices can be sent.`,
     negative_total: () => "Invoices with a negative total are not supported yet.",
     awaiting_text: () => "Tagging rules are still waiting for the PDF text.",
+    undecided_rules: () => found.exclusion ? `The PDF text could not be read completely, so a tagging rule could not decide whether to add ${found.exclusion}, which excludes invoices.`
+      : "The PDF text could not be read completely, so tagging rules may have missed a tag. Check the tags.",
     missing_number: () => "The invoice number is missing.",
     missing_date: () => "The invoice date is missing.",
     missing_total: () => "The total is missing.",

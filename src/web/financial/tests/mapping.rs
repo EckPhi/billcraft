@@ -6,6 +6,7 @@ use crate::financial::contract::{
     TagResolution,
 };
 use crate::model::{Tag, Vendor};
+use crate::pdf_text::{Extraction, TextStatus};
 use std::collections::BTreeMap;
 
 const OPERATIONS: [&str; 4] = [
@@ -178,7 +179,6 @@ impl Books {
                         match targets.len() {
                             0 => TagResolution::Unknown { tag },
                             1 => TagResolution::Mapped(MappedTag {
-                                group: candidate.and_then(|entry| entry.group.clone()),
                                 tag,
                                 target: targets.remove(0),
                             }),
@@ -192,11 +192,13 @@ impl Books {
                 vendor,
                 invoice_number,
             } => {
-                let vendor = vendor.as_ref().unwrap();
+                let vendor = vendor.as_ref().map(|vendor| &vendor.id);
                 let matches = self.invoices.iter().enumerate().filter_map(|(at, entry)| {
                     let basis = if entry.document.as_ref() == Some(document) {
                         MatchBasis::Document
-                    } else if entry.number == *invoice_number && entry.vendor == vendor.id {
+                    } else if entry.number == *invoice_number
+                        && vendor.is_none_or(|vendor| entry.vendor == *vendor)
+                    {
                         MatchBasis::InvoiceNumber
                     } else {
                         return None;
@@ -318,7 +320,8 @@ impl World {
             "pdf_sha256": id, "created_at": "2026-12-01T00:00:00Z", "tags": {"manual": tags},
         });
         let doc = serde_json::from_value(doc).unwrap();
-        self.fixture.store.update(|state| state.documents.push(doc));
+        let push = |state: &mut crate::model::State| state.documents.push(doc);
+        self.fixture.store.update_documents(push).unwrap();
         id.into()
     }
 
@@ -477,10 +480,8 @@ async fn the_group_decides_what_an_unresolved_tag_means() {
         };
         check("unmapped").await;
         // One link in the ERP is only a suggestion until a person confirms it.
-        if group.is_none() {
-            world.books().linked.insert(tag.clone(), vec!["T1".into()]);
-            assert_eq!(check("suggested").await["record"]["label"], "House A");
-        }
+        world.books().linked.insert(tag.clone(), vec!["T1".into()]);
+        assert_eq!(check("suggested").await["record"]["label"], "House A");
         let both = vec!["T1".into(), "T2".into()];
         world.books().linked.insert(tag.clone(), both);
         let records = check("ambiguous").await["records"].clone();
@@ -867,4 +868,95 @@ async fn mappings_belong_to_one_organization_company_and_erp() {
     let path = format!("/api/orgs/{}", fixture.org);
     let (status, _) = fixture.call_as(other, "DELETE", &path, Value::Null).await;
     assert_eq!((status, rows()), (StatusCode::OK, 0));
+}
+
+#[tokio::test]
+async fn an_invoice_in_the_erp_is_recognized_without_a_usable_vendor() {
+    let world = World::new().await;
+    world.map_vendor().await;
+    let invoice = world.invoice("one", &[]);
+    let entry = |document: Option<&str>| ErpInvoice {
+        number: "INV-one".into(),
+        vendor: "V1".into(),
+        document: document.map(Into::into),
+    };
+    let check = async |resolution: &str| {
+        // The number alone says too little without a vendor.
+        world.books().invoices = vec![entry(None)];
+        let (status, codes, findings) = world.preview(&invoice).await;
+        assert_eq!(status, "blocked");
+        assert_eq!(codes, ["blocked:vendor"], "{resolution}");
+        assert_eq!(findings[0]["resolution"]["status"], resolution);
+        world.books().invoices.push(entry(Some("one")));
+        let (status, codes, findings) = world.preview(&invoice).await;
+        assert_eq!(status, "in_erp", "{resolution}");
+        assert_eq!(codes, ["in_erp:in_erp", "blocked:vendor"]);
+        assert_eq!(findings[0]["records"][0]["id"], "erp-invoice-1");
+    };
+    world.books().vendors.remove("V1");
+    check("deleted").await;
+    world.books().unsupported = vec![Operation::ResolveVendor];
+    check("unsupported").await;
+    world.map("vendor", &world.vendor, Value::Null).await;
+    check("unmapped").await;
+    world.books().unsupported = vec![Operation::FindInvoices];
+    assert_eq!(world.preview(&invoice).await.1, ["blocked:vendor"]);
+}
+
+#[tokio::test]
+async fn an_undecided_rule_that_could_exclude_the_invoice_blocks_it() {
+    let world = World::new().await;
+    world.map_vendor().await;
+    let group = world.group("Use", Requirement::Optional);
+    let private = world.tag("Private", Some(&group));
+    let rule = json!({"name": "Private", "conditions": [{"field": "pdf_contains", "text": "Privat"}],
+                      "tags": [private]});
+    let (status, reply) = world.fixture.call("POST", "/api/tagging-rules", rule).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let invoice = world.invoice("one", &[]);
+    let store = &world.fixture.store;
+    let read = |status| {
+        let text = Extraction {
+            status,
+            text: String::new(),
+            pages: 1,
+            ocr_pages: 0,
+            ocr_text_pages: vec![],
+            unread_pages: 1,
+            missing_tool: true,
+            error: None,
+        };
+        let org = &world.fixture.org;
+        store.save_text(org, "one", &text).unwrap();
+    };
+    read(TextStatus::Partial);
+    world.edit(&invoice, |doc| doc.tags.awaiting_text = true);
+    store.update(|state| crate::rules::settle(state, &|doc| store.pdf_text(doc).unwrap()));
+    assert!(store.read(|state| !state.documents[0].tags.awaiting_text));
+
+    // The tag only classifies the invoice.
+    let (status, codes, findings) = world.preview(&invoice).await;
+    assert_eq!(
+        (status.as_str(), codes),
+        ("warning", vec!["warning:undecided_rules".into()])
+    );
+    assert_eq!(findings[0]["exclusion"], Value::Null);
+    assert_eq!(world.exclude(&private, true).await, StatusCode::OK);
+    world.books().seen.clear();
+    let (status, codes, findings) = world.preview(&invoice).await;
+    assert_eq!(
+        (status.as_str(), codes),
+        ("blocked", vec!["blocked:undecided_rules".into()])
+    );
+    assert_eq!(findings[0]["exclusion"], "Private");
+    assert!(world.books().seen.is_empty());
+
+    // A person's choice for the group wins over the rule, so nothing is open.
+    world.edit(&invoice, |doc| doc.tags.cleared_groups.push(group.clone()));
+    assert_eq!(world.preview(&invoice).await.0, "ready");
+    world.edit(&invoice, |doc| doc.tags.cleared_groups.clear());
+    assert_eq!(world.preview(&invoice).await.0, "blocked");
+    // Complete text decides the rule.
+    read(TextStatus::Extracted);
+    assert_eq!(world.preview(&invoice).await.0, "ready");
 }
