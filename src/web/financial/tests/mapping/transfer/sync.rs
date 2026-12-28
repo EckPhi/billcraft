@@ -81,8 +81,10 @@ impl World {
         row.content.total.as_ref().unwrap().amount.clone()
     }
 
-    /// An invoice whose draft and original are in the ERP.
+    /// An invoice whose draft and original are in the ERP. An unattended sync would race with it.
     async fn sent(&self, id: &str, tags: &[&String]) -> Value {
+        let overview = self.fixture.overview().await;
+        assert_eq!(overview["connection"]["unattended"], false);
         self.map_vendor().await;
         self.invoice(id, tags);
         save_pdf(&self.fixture, id, format!("%PDF-1.7 {id}").as_bytes());
@@ -320,9 +322,9 @@ async fn a_fixed_mapping_and_a_new_tag_update_drafts() {
 async fn an_erp_edit_stops_updates_until_a_person_decides() {
     let world = World::new().await;
     let _worker = worker(&world.fixture);
-    world.unattended(true).await;
     let id = "both-sides";
     world.sent(id, &[]).await;
+    world.unattended(true).await;
     world.in_erp(id, total("500.00"));
     world.recheck(id).await;
     let edited = world.is(id, "edited").await;
@@ -440,10 +442,10 @@ async fn an_unanswered_update_refused_on_repetition_needs_no_confirmation() {
 async fn posted_cancelled_and_deleted_records_are_never_changed_or_recreated() {
     let world = World::new().await;
     let _worker = worker(&world.fixture);
-    world.unattended(true).await;
     for id in ["posted", "cancelled", "deleted"] {
         world.sent(id, &[]).await;
     }
+    world.unattended(true).await;
     world.in_erp("posted", |row| row.state = InvoiceState::Posted);
     world.in_erp("cancelled", |row| row.state = InvoiceState::Cancelled);
     world
@@ -522,10 +524,10 @@ async fn a_failed_check_never_counts_as_a_deleted_record() {
 async fn an_invoice_that_leaves_billcraft_keeps_and_flags_its_record() {
     let world = World::new().await;
     let _worker = worker(&world.fixture);
-    world.unattended(true).await;
     let private = world.tag("Private", None);
     let id = "orphan";
     let linked = world.sent(id, &[]).await;
+    world.unattended(true).await;
     let writes = world.count(Operation::UpsertInvoice);
     type Change = fn(&mut Document, &String);
     let cases: [(&str, Change, Change); 3] = [
@@ -769,8 +771,8 @@ fn restore(world: World, backup: &tempfile::NamedTempFile) -> World {
 async fn an_older_backup_restores_links_without_creating_duplicates() {
     let world = World::new().await;
     let old = worker(&world.fixture);
-    world.unattended(true).await;
     world.sent("linked", &[]).await;
+    world.unattended(true).await;
     world.invoice("later", &[]);
     save_pdf(&world.fixture, "later", b"%PDF-1.7 later");
     world.is("later", "in_sync").await;
