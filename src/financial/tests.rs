@@ -174,6 +174,69 @@ fn mock_calling(
             (func (export "invoke") (param i32 i32) (result i64) (local i32) {check_request} {} {}))"#,
         encode(&response), encode(call.unwrap_or_default()), exchange, finish
     )).unwrap();
+    install(module)
+}
+
+/// A guest that answers a request without a cursor with `first`, and one with exactly `cursor` with `next`.
+/// It traps on any other input.
+fn mock_pages(
+    request: Request,
+    first: &Reply,
+    cursor: &str,
+    next: &Reply,
+) -> (tempfile::TempDir, Store) {
+    let encode = |text: &str| text.replace('"', "\\22");
+    let [first, next] = [first, next].map(|reply| serde_json::to_string(reply).unwrap());
+    let [first_input, next_input] = [None, Some(cursor.to_owned())].map(|cursor| {
+        serde_json::to_string(&Invocation {
+            contract_version: VERSION,
+            scope: scope(),
+            request: request.clone(),
+            cursor,
+        })
+        .unwrap()
+    });
+    let packed = |ptr: u64, text: &str| (ptr << 32) | text.len() as u64;
+    let module = wat::parse_str(format!(
+        r#"(module
+            (import "billcraft_financial_v1" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 8192) "{}") (data (i32.const 12000) "{}")
+            (data (i32.const 16000) "{{\22endpoint\22:\22test\22}}")
+            (data (i32.const 32000) "{}") (data (i32.const 40000) "{}")
+            (func (export "alloc") (param i32) (result i32) i32.const 0)
+            (func $check (param $len i32) (param $expected i32) (param $expected_len i32) (local $i i32)
+                local.get $len local.get $expected_len i32.ne if unreachable end
+                loop $next
+                    local.get $i i32.load8_u
+                    local.get $expected local.get $i i32.add i32.load8_u
+                    i32.ne if unreachable end
+                    local.get $i i32.const 1 i32.add local.tee $i
+                    local.get $len i32.lt_u br_if $next
+                end)
+            (func (export "invoke") (param i32 i32) (result i64) (local $first i32)
+                local.get 1 i32.const {} i32.eq local.set $first
+                local.get 1
+                local.get $first if (result i32) i32.const 32000 else i32.const 40000 end
+                local.get $first if (result i32) i32.const {} else i32.const {} end
+                call $check
+                i32.const 16000 i32.const 19 i32.const 20000 i32.const 4096 call $call drop
+                local.get $first if (result i64) i64.const {} else i64.const {} end))"#,
+        encode(&first),
+        encode(&next),
+        encode(&first_input),
+        encode(&next_input),
+        first_input.len(),
+        first_input.len(),
+        next_input.len(),
+        packed(8192, &first),
+        packed(12000, &next),
+    ))
+    .unwrap();
+    install(module)
+}
+
+fn install(module: Vec<u8>) -> (tempfile::TempDir, Store) {
     setup(
         json!({
             "kind": "financial-integration", "id": PACKAGE, "name": "Mock", "version": "1.0.0",
@@ -623,6 +686,7 @@ async fn write_lookup_distinguishes_no_record_from_a_failed_request() {
                     response,
                 }]),
                 expected,
+                next_pages: vec![],
             },
         )
         .await;
@@ -778,6 +842,16 @@ async fn upsert_success_requires_a_successful_write_exchange() {
 #[serde(deny_unknown_fields)]
 struct Scenario {
     request: Request,
+    exchange: VecDeque<Step>,
+    expected: Reply,
+    /// The pages after the first, each requested with the cursor of the page before it.
+    #[serde(default)]
+    next_pages: Vec<ScenarioPage>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioPage {
     exchange: VecDeque<Step>,
     expected: Reply,
 }
@@ -944,6 +1018,7 @@ async fn tag_mappings_survive_a_rename_on_either_side() {
                     response: Ok(json!({"id": "erp-target", "name": provider}).to_string()),
                 }]),
                 expected: expected.clone(),
+                next_pages: vec![],
             },
         )
         .await;
@@ -983,6 +1058,7 @@ async fn unknown_ambiguous_empty_and_unsupported_tag_results_are_distinct() {
                 request,
                 exchange: VecDeque::new(),
                 expected,
+                next_pages: vec![],
             },
         )
         .await;
@@ -1078,6 +1154,7 @@ async fn transcripts_send_their_own_update_and_vendor_lookup() {
                 request,
                 exchange,
                 expected,
+                next_pages: vec![],
             },
         )
         .await;
@@ -1162,6 +1239,7 @@ async fn originals_are_sent_by_the_host_and_failures_stay_uncertain() {
                 request: attach_request(),
                 exchange: [step(Operation::AttachOriginal, response)].into(),
                 expected: expected.clone(),
+                next_pages: vec![],
             },
         )
         .await;
@@ -1297,6 +1375,7 @@ async fn invoice_reads_return_state_content_and_a_missing_record() {
                 request: request.clone(),
                 exchange: [step(Operation::ReadInvoice, Ok("{}".into()))].into(),
                 expected,
+                next_pages: vec![],
             },
         )
         .await;
@@ -1501,9 +1580,39 @@ async fn synthetic_adapter_transcript_conformance() {
                 response: Ok("[]".into()),
             }]),
             expected,
+            next_pages: vec![],
         },
     )
     .await;
+}
+
+#[tokio::test]
+async fn transcripts_follow_page_cursors() {
+    let page = |id: &str, next: Option<&str>| {
+        Reply::Ok(Data::SearchRecords(Page {
+            items: vec![summary(record(RecordKind::Vendor, id))],
+            next_cursor: next.map(Into::into),
+        }))
+    };
+    let request = Request::SearchRecords {
+        kind: RecordKind::Vendor,
+        text: String::new(),
+    };
+    let (first, last) = (page("vendor-1", Some("page-2")), page("vendor-2", None));
+    let (_dir, store) = mock_pages(request.clone(), &first, "page-2", &last);
+    let call = json!([{"operation": "search_records", "endpoint": "test", "body": null,
+        "response": {"Ok": "{}"}}]);
+    let scenario = json!({
+        "request": request, "exchange": call, "expected": first,
+        "next_pages": [{"exchange": call, "expected": last}],
+    });
+    assert_scenario(&store, serde_json::from_value(scenario.clone()).unwrap()).await;
+
+    // A call that the script of a later page does not contain fails the case.
+    let mut incomplete = scenario;
+    incomplete["next_pages"][0]["exchange"] = json!([]);
+    let script = run_scenario(&store, serde_json::from_value(incomplete).unwrap(), None).await;
+    assert!(script.verify().is_err());
 }
 
 #[tokio::test]
@@ -1545,6 +1654,7 @@ async fn conformance_rejects_calls_that_the_connection_would_not_send() {
             }]
             .into(),
             expected: reply.clone(),
+            next_pages: vec![],
         };
         let script = run_scenario(&store, scenario, Some(endpoints)).await;
         assert_eq!(
@@ -1601,13 +1711,29 @@ async fn run_scenario(
         }
         _ => {}
     }
-    let (reply, _) = host
-        .invoke(store, scenario.request, None)
+    let (reply, mut cursor) = host
+        .invoke(store, scenario.request.clone(), None)
         .await
         .expect("host rejected fixture response");
     // A rejected call explains a different reply, so report it first.
-    if script.verify().is_ok() {
-        assert_eq!(reply, scenario.expected);
+    if script.verify().is_err() {
+        return script;
+    }
+    assert_eq!(reply, scenario.expected);
+    for page in scenario.next_pages {
+        let previous = cursor
+            .take()
+            .expect("the page before this one has no cursor");
+        script.0.lock().unwrap().steps = page.exchange;
+        let (reply, next) = host
+            .invoke(store, scenario.request.clone(), Some(&previous))
+            .await
+            .expect("host rejected fixture response");
+        if script.verify().is_err() {
+            return script;
+        }
+        assert_eq!(reply, page.expected);
+        cursor = next;
     }
     script
 }
