@@ -269,7 +269,9 @@ jobs:
       - name: Generate coverage
         # Wasmtime uses signals for guest traps. Compiler instrumentation avoids
         # ptrace intercepting them before Wasmtime can handle them.
-        run: cargo tarpaulin --engine llvm --out Xml --timeout 120
+        # Tarpaulin applies this limit to the whole test binary. Allow time for
+        # the instrumented mock ERP calls and restart tests on the Linux runner.
+        run: cargo tarpaulin --engine llvm --out Xml --timeout 240
 
       - name: Upload to codecov
         uses: codecov/codecov-action@v6
