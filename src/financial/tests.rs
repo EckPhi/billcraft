@@ -177,17 +177,25 @@ fn mock_calling(
     install(module)
 }
 
-/// A guest that answers a request without a cursor with `first`, and any other one with `next`.
-fn mock_pages(request: Request, first: &Reply, next: &Reply) -> (tempfile::TempDir, Store) {
+/// A guest that answers a request without a cursor with `first`, and one with exactly `cursor` with `next`.
+/// It traps on any other input.
+fn mock_pages(
+    request: Request,
+    first: &Reply,
+    cursor: &str,
+    next: &Reply,
+) -> (tempfile::TempDir, Store) {
     let encode = |text: &str| text.replace('"', "\\22");
     let [first, next] = [first, next].map(|reply| serde_json::to_string(reply).unwrap());
-    let first_request = serde_json::to_string(&Invocation {
-        contract_version: VERSION,
-        scope: scope(),
-        request,
-        cursor: None,
-    })
-    .unwrap();
+    let [first_input, next_input] = [None, Some(cursor.to_owned())].map(|cursor| {
+        serde_json::to_string(&Invocation {
+            contract_version: VERSION,
+            scope: scope(),
+            request: request.clone(),
+            cursor,
+        })
+        .unwrap()
+    });
     let packed = |ptr: u64, text: &str| (ptr << 32) | text.len() as u64;
     let module = wat::parse_str(format!(
         r#"(module
@@ -195,14 +203,32 @@ fn mock_pages(request: Request, first: &Reply, next: &Reply) -> (tempfile::TempD
             (memory (export "memory") 1)
             (data (i32.const 8192) "{}") (data (i32.const 12000) "{}")
             (data (i32.const 16000) "{{\22endpoint\22:\22test\22}}")
+            (data (i32.const 32000) "{}") (data (i32.const 40000) "{}")
             (func (export "alloc") (param i32) (result i32) i32.const 0)
-            (func (export "invoke") (param i32 i32) (result i64)
+            (func $check (param $len i32) (param $expected i32) (param $expected_len i32) (local $i i32)
+                local.get $len local.get $expected_len i32.ne if unreachable end
+                loop $next
+                    local.get $i i32.load8_u
+                    local.get $expected local.get $i i32.add i32.load8_u
+                    i32.ne if unreachable end
+                    local.get $i i32.const 1 i32.add local.tee $i
+                    local.get $len i32.lt_u br_if $next
+                end)
+            (func (export "invoke") (param i32 i32) (result i64) (local $first i32)
+                local.get 1 i32.const {} i32.eq local.set $first
+                local.get 1
+                local.get $first if (result i32) i32.const 32000 else i32.const 40000 end
+                local.get $first if (result i32) i32.const {} else i32.const {} end
+                call $check
                 i32.const 16000 i32.const 19 i32.const 20000 i32.const 4096 call $call drop
-                local.get 1 i32.const {} i32.eq
-                if (result i64) i64.const {} else i64.const {} end))"#,
+                local.get $first if (result i64) i64.const {} else i64.const {} end))"#,
         encode(&first),
         encode(&next),
-        first_request.len(),
+        encode(&first_input),
+        encode(&next_input),
+        first_input.len(),
+        first_input.len(),
+        next_input.len(),
         packed(8192, &first),
         packed(12000, &next),
     ))
@@ -1573,7 +1599,7 @@ async fn transcripts_follow_page_cursors() {
         text: String::new(),
     };
     let (first, last) = (page("vendor-1", Some("page-2")), page("vendor-2", None));
-    let (_dir, store) = mock_pages(request.clone(), &first, &last);
+    let (_dir, store) = mock_pages(request.clone(), &first, "page-2", &last);
     let call = json!([{"operation": "search_records", "endpoint": "test", "body": null,
         "response": {"Ok": "{}"}}]);
     let scenario = json!({
