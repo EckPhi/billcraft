@@ -40,6 +40,12 @@ group to the rules' result or leave it empty. BillCraft first shows what would c
 example which tags a new group tag replaces on how many invoices, and applies it after you
 confirm.
 
+### Tags and the ERP
+
+If your organization uses an ERP connection, **Settings → ERP Mappings** links tags to ERP records
+and can exclude invoices with a tag, for example *Private*. See
+[Mappings and preview](financial-integrations.md#mappings-and-preview). Exports ignore both.
+
 ### Finding invoices by tag
 
 The invoice list filters by the tags invoices show, after rules and your changes are combined:

@@ -748,6 +748,7 @@ pub fn create_tag(
         org_id: org_id.into(),
         name,
         group_id: group_id.map(Into::into),
+        exclude_from_erp: false,
         created_at: Utc::now(),
     };
     s.tags.push(tag.clone());
@@ -784,8 +785,13 @@ pub fn rename_tag(s: &mut State, id: &str, name: &str) -> Result<Tag, String> {
 /// Remove a tag and take it off every invoice and tagging rule. A rule left without tags is
 /// disabled; returns the names of the rules that were.
 pub fn delete_tag(s: &mut State, id: &str) -> Result<Vec<String>, String> {
-    if !s.tags.iter().any(|t| t.id == id) {
-        return Err("Not found".into());
+    let tag = s.tags.iter().find(|t| t.id == id).ok_or("Not found")?;
+    // Without the tag, the ERP sync would start to include its invoices.
+    if tag.exclude_from_erp {
+        return Err(format!(
+            "“{}” keeps invoices out of the ERP. Turn that off under Settings → ERP Mappings first.",
+            tag.name
+        ));
     }
     s.tags.retain(|t| t.id != id);
     for doc in &mut s.documents {

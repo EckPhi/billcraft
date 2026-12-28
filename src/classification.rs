@@ -3,7 +3,7 @@
 use crate::{model::*, tags::Catalog};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct EffectiveTag {
     pub id: String,
     pub name: String,

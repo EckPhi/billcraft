@@ -281,6 +281,14 @@ fn router_with_credentials(
         )
         .route("/api/erp-connection/enabled", put(financial::set_enabled))
         .route("/api/erp-connection/test", post(financial::test))
+        .route(
+            "/api/erp-mappings",
+            get(financial::mappings).put(financial::save_mapping),
+        )
+        .route("/api/erp-mappings/exclusion", put(financial::exclude_tag))
+        .route("/api/erp-mappings/search", post(financial::search_records))
+        .route("/api/erp-mappings/check", post(financial::check_mappings))
+        .route("/api/erp-preview", post(financial::preview))
         .route("/api/vendors", get(vendors::list).post(vendors::create))
         .route(
             "/api/vendors/{id}",
@@ -701,6 +709,7 @@ async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
         })
     });
     let mut s = s;
+    s["erpConnection"] = json!(crate::financial::service::connected(&app.store, &org.id));
     s["running"] = json!(app.is_running());
     s["browserFound"] = json!(crate::cdp::find_chrome().is_some());
     s["pdfTools"] = json!(crate::pdf_text::Tools::from_env().complete());

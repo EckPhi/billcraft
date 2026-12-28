@@ -1,6 +1,8 @@
 //! ERP connections and their credentials. They stay out of the application state, so listings
 //! and portable backups never contain them.
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS erp_connections (
@@ -16,6 +18,15 @@ pub const SCHEMA: &str = "
     );
     CREATE TABLE IF NOT EXISTS erp_credentials (
         connection_id TEXT PRIMARY KEY NOT NULL, secret TEXT NOT NULL
+    );
+    -- The ERP record of a vendor or tag. The label is only for display.
+    CREATE TABLE IF NOT EXISTS erp_mappings (
+        connection_id TEXT NOT NULL, company TEXT NOT NULL,
+        kind TEXT NOT NULL, local_id TEXT NOT NULL,
+        -- The tag's group when the mapping was saved.
+        group_id TEXT,
+        target_id TEXT NOT NULL, label TEXT NOT NULL, detail TEXT,
+        PRIMARY KEY (connection_id, company, kind, local_id)
     );
 ";
 
@@ -51,11 +62,17 @@ pub fn connection(db: &Connection, org: &str) -> rusqlite::Result<Option<Record>
     .optional()
 }
 
-/// Saves the organization's connection. The credential of another connection ID is deleted.
+/// Saves the organization's connection. The credential and mappings of another connection ID are
+/// deleted.
 pub fn save(db: &mut Connection, org: &str, record: &Record) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     tx.execute(
         "DELETE FROM erp_credentials WHERE connection_id IN
+         (SELECT id FROM erp_connections WHERE org_id = ?1 AND id <> ?2)",
+        params![org, record.id],
+    )?;
+    tx.execute(
+        "DELETE FROM erp_mappings WHERE connection_id IN
          (SELECT id FROM erp_connections WHERE org_id = ?1 AND id <> ?2)",
         params![org, record.id],
     )?;
@@ -120,10 +137,15 @@ pub fn has_credential(db: &Connection, connection: &str) -> rusqlite::Result<boo
     )
 }
 
-/// Removes the organization's connection and credential. The caller provides the transaction.
+/// Removes the organization's connection, credential and mappings. The caller provides the transaction.
 pub fn remove(tx: &rusqlite::Transaction<'_>, org: &str) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM erp_credentials WHERE connection_id IN
+         (SELECT id FROM erp_connections WHERE org_id = ?1)",
+        [org],
+    )?;
+    tx.execute(
+        "DELETE FROM erp_mappings WHERE connection_id IN
          (SELECT id FROM erp_connections WHERE org_id = ?1)",
         [org],
     )?;
@@ -131,8 +153,95 @@ pub fn remove(tx: &rusqlite::Transaction<'_>, org: &str) -> rusqlite::Result<()>
     Ok(())
 }
 
+/// What a mapping belongs to.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Subject {
+    Vendor,
+    Tag,
+}
+
+impl Subject {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Vendor => "vendor",
+            Self::Tag => "tag",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Target {
+    pub id: String,
+    pub label: String,
+    pub detail: Option<String>,
+    /// The tag's group when the mapping was saved.
+    #[serde(skip)]
+    pub group: Option<String>,
+}
+
+/// The mappings of a connection for its current company, by vendor or tag ID.
+pub fn mappings(
+    db: &Connection,
+    connection: &Record,
+    subject: Subject,
+) -> rusqlite::Result<HashMap<String, Target>> {
+    db.prepare(
+        "SELECT local_id, target_id, label, detail, group_id FROM erp_mappings
+         WHERE connection_id = ?1 AND company = ?2 AND kind = ?3",
+    )?
+    .query_map(
+        params![connection.id, connection.company, subject.key()],
+        |row| {
+            Ok((
+                row.get(0)?,
+                Target {
+                    id: row.get(1)?,
+                    label: row.get(2)?,
+                    detail: row.get(3)?,
+                    group: row.get(4)?,
+                },
+            ))
+        },
+    )?
+    .collect()
+}
+
+pub fn save_mapping(
+    db: &Connection,
+    connection: &Record,
+    subject: Subject,
+    local: &str,
+    target: Option<&Target>,
+) -> rusqlite::Result<()> {
+    let key = subject.key();
+    match target {
+        Some(target) => db.execute(
+            "INSERT OR REPLACE INTO erp_mappings
+             (connection_id, company, kind, local_id, group_id, target_id, label, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                connection.id,
+                connection.company,
+                key,
+                local,
+                target.group,
+                target.id,
+                target.label,
+                target.detail
+            ],
+        )?,
+        None => db.execute(
+            "DELETE FROM erp_mappings
+             WHERE connection_id = ?1 AND company = ?2 AND kind = ?3 AND local_id = ?4",
+            params![connection.id, connection.company, key, local],
+        )?,
+    };
+    Ok(())
+}
+
 /// Disables every connection of an uninstalled adapter and deletes the credentials. The
-/// connection ID stays, because the ERP is still the same one if the adapter returns.
+/// connection ID and mappings stay, because the ERP is still the same one if the adapter returns.
 pub fn forget_package(db: &mut Connection, package: &str) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     tx.execute(

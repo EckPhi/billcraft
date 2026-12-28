@@ -747,6 +747,7 @@ function invoicesView() {
       h("button", { class: "btn sm", onclick: () => downloadInvoices(checkedIds).catch(fail) }, "ZIP"),
       h("button", { class: "btn sm", onclick: () => bulkTagDialog(checkedIds) }, icon("tag"), "Tags"),
       h("button", { class: "btn sm", onclick: () => exportDialog(checkedIds) }, "Export"),
+      S.state.erpConnection ? h("button", { class: "btn sm", onclick: () => erpPreview(checkedIds).catch(fail) }, "ERP preview") : null,
       h("button", { class: "btn sm danger", onclick: async () => { await api("POST", "/api/documents/delete", { ids: checkedIds }); u.checked.clear(); toast("Moved to Recently Deleted"); await reload("docs", "state"); render(); } }, "Delete")) : null,
     total > limit ? h("div", { class: "col-tools" },
       h("button", { class: "btn sm", disabled: offset === 0, onclick: () => { u.invoiceOffset = offset - limit; render(); } }, "Previous"),
@@ -1064,6 +1065,7 @@ function docPane(d, extra, review, sourceLabel) {
       saveError,
       h("div", { class: "row" }, extra, h("span", { class: "spacer" }),
         h("button", { class: "btn sm", onclick: () => exportDialog([d.id]) }, "Export"),
+        S.state?.erpConnection ? h("button", { class: "btn sm", onclick: () => erpPreview([d.id]).catch(fail) }, "ERP preview") : null,
         h("button", { class: "btn sm danger", onclick: async () => { await api("POST", "/api/documents/delete", { ids: [d.id] }); toast("Moved to Recently Deleted"); await reload("docs", "state"); render(); } }, "Delete"),
         h("button", { class: "btn sm primary", onclick: save }, "Save"))));
   return pane;
@@ -2452,12 +2454,12 @@ function settingsShell(page, arg) {
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
       h("div", { class: "side-head" }, "General"),
-      link("general", "sliders", "Settings"), link("plugins", "box", "Invoice Collectors"), link("provider-plugins", "box", "Provider Plugins"), link("exporter-plugins", "box", "Exporter Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("erp", "building", "ERP Connection"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
+      link("general", "sliders", "Settings"), link("plugins", "box", "Invoice Collectors"), link("provider-plugins", "box", "Provider Plugins"), link("exporter-plugins", "box", "Exporter Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("erp", "building", "ERP Connection"), link("erp-mappings", "tag", "ERP Mappings"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i)))),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), "exporter-plugins": () => pluginsSettings("exporter", arg), tags: tagsSettings, export: exportSettings, erp: erpSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
-  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, page === "plugins" ? "Invoice Collectors" : page === "provider-plugins" ? "Provider Plugins" : page === "exporter-plugins" ? "Exporter Plugins" : page === "erp" ? "ERP Connection" : "Settings")), (pages[page] || generalSettings)()));
+  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), "exporter-plugins": () => pluginsSettings("exporter", arg), tags: tagsSettings, export: exportSettings, erp: erpSettings, "erp-mappings": erpMappings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, page === "plugins" ? "Invoice Collectors" : page === "provider-plugins" ? "Provider Plugins" : page === "exporter-plugins" ? "Exporter Plugins" : page === "erp" ? "ERP Connection" : page === "erp-mappings" ? "ERP Mappings" : "Settings")), (pages[page] || generalSettings)()));
 }
 
 const ERP_OPERATIONS = {
@@ -2481,7 +2483,7 @@ const ERP_OUTCOMES = {
   erp_error: "The ERP was reached but reported an error. Check its logs.",
   endpoint_missing: "The ERP does not have the requested endpoint. Check that the BillCraft module is installed there.",
   unexpected_response: "The address gave an unexpected response. Check that it leads directly to the ERP.",
-  adapter_error: "The adapter could not complete the test. Check for an adapter update.",
+  adapter_error: "The adapter could not complete the request. Check for an adapter update.",
 };
 const ERP_HEALTH = { ready: "Ready", degraded: "Working with problems", unavailable: "Unavailable" };
 
@@ -2543,7 +2545,7 @@ function erpSettings() {
       const save = send("PUT", "", settings, "Settings saved");
       const other = connection && (chosen.value !== connection.package || movedAddress());
       if (!other) return save(event);
-      confirmBox("Connect another ERP", "BillCraft treats another address or adapter as a new ERP. It deletes the saved credential and disables the connection.", "Continue", () => save());
+      confirmBox("Connect another ERP", "BillCraft treats another address or adapter as a new ERP. It deletes the saved credential and mappings, and disables the connection.", "Continue", () => save());
     };
     const credential = h("input", { type: "password", autocomplete: "new-password", "aria-label": "Credential", value: kept.credential, placeholder: connection?.credential_saved ? "Saved" : "" });
     unsaved = () => ({ settings: edited() ? { package: chosen.value, origin: origin.value, company: company.value } : null, credential: credential.value });
@@ -2554,7 +2556,7 @@ function erpSettings() {
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
     const enabled = connection?.status === "enabled";
     wrap.replaceChildren(...[
-      h("p", { class: "muted" }, "Connect this organization to its ERPNext or Odoo system. BillCraft does not send invoices yet."),
+      h("p", { class: "muted" }, "Connect this organization to its ERPNext or Odoo system. You can then ", h("a", { href: "#/settings/erp-mappings" }, "map vendors and tags"), " and preview a sync. BillCraft does not send invoices yet."),
       status,
       !options.length ? h("div", { class: "rows" }, rowItem("Install an ERP adapter", "An adapter plugin connects BillCraft to your ERP.",
         h("a", { class: "btn primary", href: "#/settings/provider-plugins" }, "Browse provider plugins"))) : [
@@ -2586,7 +2588,7 @@ function erpSettings() {
           }), "primary") : null,
           enabled ? button("Test connection", afterSaving((event) => { status.textContent = "Testing the connection…"; return send("POST", "/test", { revision: connection.revision }, "Test finished")(event); }), "primary") : null,
           enabled || connection.status === "approval_required" ? button("Disable", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "Connection disabled")) : null,
-          button("Remove connection", () => confirmBox("Remove ERP connection", "Remove this connection and its credential? Records in the ERP stay unchanged.", "Remove",
+          button("Remove connection", () => confirmBox("Remove ERP connection", "Remove this connection, its credential and its mappings? Records in the ERP stay unchanged.", "Remove",
             () => send("DELETE", "", { revision: connection.revision }, "Connection removed")()), "danger")),
         connection.last_test ? [h("h2", {}, "Connection test"), erpTestResult(connection.last_test)] : null,
       ],
@@ -2596,6 +2598,213 @@ function erpSettings() {
     if (org === currentOrg) wrap.replaceChildren(h("p", { class: "notice" }, error.message));
   });
   return wrap;
+}
+
+const erpFailure = (error) => error.data?.outcome
+  ? ERP_OUTCOMES[error.data.outcome] + (error.data.http_status ? ` (HTTP ${error.data.http_status})` : "") : error.message;
+const erpRecord = (record) => h("span", {}, record.url ? h("a", { href: record.url, target: "_blank", rel: "noreferrer" }, record.label) : record.label,
+  h("span", { class: "muted small" }, ` · ${[record.detail, record.id].filter(Boolean).join(" · ")}`));
+
+// What the ERP says about a vendor or tag, as one phrase.
+function erpResolution(found) {
+  return ({
+    mapped: () => `Mapped to ${found.record.label}`,
+    unmapped: () => "Not mapped to an ERP record",
+    deleted: () => `“${found.label}” no longer exists in the ERP`,
+    regrouped: () => "The tag's group was deleted. Confirm the ERP record again",
+    suggested: () => `The ERP suggests “${found.record.label}”. Confirm it or choose another record`,
+    ambiguous: () => `${found.records.length} ERP records match. Choose one`,
+    unsupported: () => "The ERP adapter cannot check this",
+  })[found.status]();
+}
+
+function erpMappings() {
+  const org = currentOrg;
+  const status = h("p", { class: "small", role: "status" }, "");
+  const list = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  let listing = null, found = { vendors: {}, tags: {} }, checking = 0;
+  const show = (reply, message = "") => {
+    if (org !== currentOrg) return;
+    listing = reply; status.textContent = message; draw();
+  };
+  const failed = (error) => { if (org === currentOrg) status.textContent = erpFailure(error); };
+  // Vendors need one request each, so they are only checked when someone asks for it.
+  const check = async (withVendors) => {
+    const run = ++checking;
+    const tags = listing.tags.map((tag) => tag.id);
+    const vendors = withVendors ? listing.vendors.filter((vendor) => vendor.target).map((vendor) => vendor.id) : [];
+    const parts = [];
+    for (let at = 0; at < tags.length; at += 100) parts.push({ vendors: [], tags: tags.slice(at, at + 100) });
+    for (let at = 0; at < vendors.length; at += 20) parts.push({ vendors: vendors.slice(at, at + 20), tags: [] });
+    try {
+      for (const [index, part] of parts.entries()) {
+        status.textContent = `Checking in the ERP… ${index + 1} of ${parts.length}`;
+        const reply = await api("POST", "/api/erp-mappings/check", { revision: listing.revision, ...part });
+        if (org !== currentOrg || run !== checking) return;
+        Object.assign(found.vendors, reply.vendors); Object.assign(found.tags, reply.tags);
+        draw();
+      }
+      status.textContent = withVendors ? "Mappings checked" : "";
+    } catch (error) { if (run === checking) failed(error); }
+  };
+  const save = async (kind, item, target) => {
+    const reply = await api("PUT", "/api/erp-mappings", { revision: listing.revision, subject: kind, id: item.id, target })
+      .catch((error) => { throw new Error(erpFailure(error)); });
+    // A check that is still running may answer for the previous record.
+    checking++;
+    delete found[kind + "s"][item.id];
+    show(reply, target ? `${item.name} is mapped` : `${item.name} is no longer mapped`);
+  };
+  const choose = (kind, item, resolution) => {
+    const text = inp(item.name, { "aria-label": "Search the ERP", placeholder: "Leave empty to list all" });
+    const results = h("div", { class: "rows", style: "margin-top:10px" });
+    const note = h("p", { class: "small muted", role: "status" });
+    let close, searches = 0;
+    const pick = (record) => async (event) => {
+      const target = event.currentTarget;
+      target.disabled = true;
+      try { await save(kind, item, record.id); close(); } catch (error) { note.textContent = error.message; target.disabled = false; }
+    };
+    const offer = (records) => results.replaceChildren(...records.map((record) => h("div", { class: "rowi" }, h("div", { class: "t" }, erpRecord(record)), h("button", { class: "btn sm", onclick: pick(record) }, "Choose"))));
+    const search = async () => {
+      const run = ++searches;
+      note.textContent = "Searching…";
+      try {
+        const reply = await api("POST", "/api/erp-mappings/search", { revision: listing.revision, subject: kind, text: text.value });
+        if (run !== searches) return;
+        offer(reply.items);
+        note.textContent = !reply.items.length ? "Nothing found. Try a shorter text." : reply.more ? "There are more matches. Enter a longer text to narrow them down." : "";
+      } catch (error) { if (run === searches) note.textContent = erpFailure(error); }
+    };
+    text.addEventListener?.("keydown", (event) => { if (event.key === "Enter") search(); });
+    const matching = resolution?.status === "ambiguous" ? resolution.records : resolution?.status === "suggested" ? [resolution.record] : [];
+    offer(matching);
+    if (matching.length) note.textContent = "The ERP links these records to the tag. You can also search for another one.";
+    close = modal(`ERP record for ${item.name}`, [
+      field(kind === "vendor" ? "Search ERP vendors" : "Search ERP records for tags", h("div", { class: "row", style: "flex-wrap:nowrap" }, text, h("button", { class: "btn", onclick: search }, "Search"))),
+      note, results], []);
+    if (!matching.length) search();
+  };
+  const exclude = (tag) => async (event) => {
+    const input = event.target;
+    input.disabled = true;
+    try { show(await api("PUT", "/api/erp-mappings/exclusion", { tag: tag.id, excluded: input.checked }), "Saved"); }
+    catch (error) { input.checked = tag.excluded; input.disabled = false; failed(error); }
+  };
+  const REQUIRED = { optional: "Invoices are sent without this tag unless it is mapped", warning: "Warns unless it is mapped", error: "Blocks its invoices unless it is mapped" };
+  const draw = () => {
+    const connected = !!listing.revision;
+    const state = (kind, item) => {
+      const resolution = found[kind + "s"][item.id];
+      if (resolution) return resolution;
+      if (item.regrouped) return { status: "regrouped" };
+      return item.target ? { status: "mapped", record: item.target } : { status: "unmapped" };
+    };
+    const row = (kind) => (item) => {
+      const resolution = state(kind, item);
+      const about = kind === "tag" ? `${item.group ? `${item.group} · ` : ""}${item.excluded ? "Its invoices stay out of the ERP" : REQUIRED[item.requirement]}` : null;
+      return h("div", { class: "rowi" },
+        h("div", { class: "t" }, h("div", {}, h("b", {}, item.name)),
+          h("div", { class: "d" }, resolution.status === "mapped" ? ["Mapped to ", erpRecord(resolution.record)] : erpResolution(resolution)),
+          about ? h("div", { class: "d" }, about) : null),
+        kind === "tag" ? h("label", { class: "small" }, h("input", { type: "checkbox", checked: item.excluded, "aria-label": `Exclude invoices tagged ${item.name}`, onchange: exclude(item) }), " Exclude") : null,
+        connected ? h("button", { class: "btn sm", "aria-label": `Choose the ERP record for ${item.name}`, onclick: () => choose(kind, item, resolution) }, item.target ? "Change" : "Choose") : null,
+        connected && item.target ? h("button", { class: "btn sm ghost", "aria-label": `Remove the mapping of ${item.name}`, onclick: () => save(kind, item, null).catch(failed) }, "Remove") : null);
+    };
+    const sections = (kind, items, empty) => {
+      const groups = [["Several ERP records match", ["ambiguous"]], ["Needs attention", ["deleted", "regrouped", "suggested", "unsupported"]], ["Not mapped", ["unmapped"]], ["Mapped", ["mapped"]]];
+      const parts = groups.map(([title, states]) => [title, items.filter((item) => states.includes(state(kind, item).status))]).filter(([, rows]) => rows.length);
+      return parts.length ? parts.map(([title, rows]) => [h("h3", {}, `${title} (${rows.length})`), h("div", { class: "rows" }, rows.map(row(kind)))]) : h("p", { class: "muted" }, empty);
+    };
+    list.replaceChildren(...[
+      connected ? h("div", { class: "row" }, h("span", { class: "muted small" }, `Company: ${listing.company}`), h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => check(true) }, "Check mappings"))
+        : h("p", { class: "notice" }, "This organization has no ERP connection. ", h("a", { href: "#/settings/erp" }, "Connect an ERP"), " to map vendors and tags."),
+      h("h2", {}, "Tags"),
+      h("p", { class: "muted small" }, "Exclude keeps all invoices with the tag out of the ERP, for example Private. Exports are not affected."),
+      sections("tag", listing.tags, "No tags yet."),
+      h("h2", {}, "Vendors"),
+      h("p", { class: "muted small" }, "An invoice can only be sent if its vendor is mapped."),
+      sections("vendor", listing.vendors, "No vendors yet."),
+    ].flat(Infinity).filter(Boolean));
+  };
+  api("GET", "/api/erp-mappings").then((reply) => {
+    show(reply);
+    if (org === currentOrg && reply.revision && reply.tags.length) return check(false);
+  }, (error) => { if (org === currentOrg) list.replaceChildren(h("p", { class: "notice" }, error.message)); });
+  return h("div", { class: "content", style: "max-width:900px" },
+    h("p", { class: "muted" }, "Choose which ERP record each vendor and tag belongs to. BillCraft saves the record's ID, so you can rename either side."), status, list);
+}
+
+const ERP_PREVIEW = {
+  blocked: ["Blocked", "red"], warning: ["Ready with warnings", "amber"], ready: ["Ready", "green"],
+  in_erp: ["Already in the ERP", ""], excluded: ["Excluded", ""],
+};
+const ERP_PAYMENT = { iban: "IBAN", reference: "payment reference" };
+
+// Why an invoice has its status in the preview.
+function erpFinding(found) {
+  const records = () => found.records.map((record, index) => [index ? ", " : "", record.url ? h("a", { href: record.url, target: "_blank", rel: "noreferrer" }, record.id) : record.id, ` (${record.state})`]);
+  const tag = () => {
+    const effect = found.level === "blocked" ? "" : " The invoice is sent without this tag.";
+    const matches = found.resolution.status === "ambiguous" ? ` (${found.resolution.records.map((record) => `${record.label} · ${record.id}`).join(", ")})` : "";
+    return `Tag ${found.tag}${found.group ? ` in ${found.group}` : ""}: ${erpResolution(found.resolution)}${matches}.${effect}`;
+  };
+  return ({
+    excluded_by_tag: () => `Excluded by the tag ${found.tag}.`,
+    deleted: () => "The invoice is in Recently Deleted.",
+    not_accepted: () => "Accept the invoice in the Inbox first.",
+    unsupported_type: () => `${TYPE_LABELS[found.document_type] || found.document_type} is not supported yet. Only ordinary invoices can be sent.`,
+    negative_total: () => "Invoices with a negative total are not supported yet.",
+    awaiting_text: () => "Tagging rules are still waiting for the PDF text.",
+    undecided_rules: () => found.exclusion ? `The PDF text could not be read completely, so a tagging rule could not decide whether to add ${found.exclusion}, which excludes invoices.`
+      : "The PDF text could not be read completely, so tagging rules may have missed a tag. Check the tags.",
+    missing_number: () => "The invoice number is missing.",
+    missing_date: () => "The invoice date is missing.",
+    missing_total: () => "The total is missing.",
+    missing_currency: () => "The currency is missing.",
+    missing_vendor: () => "Choose a vendor for the invoice.",
+    missing_group: () => `A tag from ${found.group} is missing.`,
+    vendor: () => `Vendor: ${erpResolution(found.resolution)}.`,
+    tag,
+    in_erp: () => ["The ERP already has this invoice: ", records()],
+    same_number: () => ["The ERP has an invoice with this number from this vendor: ", records()],
+    duplicates_not_checked: () => "The ERP adapter cannot check for duplicates.",
+    ambiguous_payment: () => `Several values for the ${ERP_PAYMENT[found.field]}: ${found.values.join(", ")}. Review the payment details.`,
+    unreviewed_payment: () => `The ${ERP_PAYMENT[found.field]} ${found.value} was found but not reviewed.`,
+  })[found.code]?.() ?? found.code;
+}
+
+async function erpPreview(ids) {
+  const org = currentOrg;
+  const { revision } = await api("GET", "/api/erp-mappings");
+  if (!revision) { toast("Connect an ERP first", true); location.hash = "#/settings/erp"; return; }
+  const progress = h("p", { role: "status" }, "");
+  const results = h("div", {});
+  const rows = [];
+  const draw = () => results.replaceChildren(...Object.entries(ERP_PREVIEW).flatMap(([status, [label, color]]) => {
+    const group = rows.filter((row) => row.status === status);
+    return group.length ? [h("h3", {}, `${label} (${group.length})`), h("div", { class: "rows" }, group.map((row) => h("div", { class: "rowi" },
+      h("div", { class: "t" }, h("div", {}, h("b", {}, row.vendor || "Unknown Vendor"), ` ${row.invoice_number || ""} `, h("span", { class: "muted" }, fmtDate(row.date))),
+        row.findings.map((found) => h("div", { class: "d" }, erpFinding(found)))),
+      h("span", { class: `badge ${color}` }, label))))] : [];
+  }));
+  modal("ERP preview", [h("p", { class: "muted" }, "This shows what a sync would do. Nothing is sent or created."), progress, results,
+    h("p", {}, h("a", { href: "#/settings/erp-mappings", onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings"))], [], true);
+  try {
+    for (let at = 0; at < ids.length; at += 10) {
+      progress.textContent = `Checking ${at + 1}–${Math.min(at + 10, ids.length)} of ${ids.length}…`;
+      const reply = await api("POST", "/api/erp-preview", { revision, ids: ids.slice(at, at + 10) });
+      // Stop asking the ERP once the dialog is closed.
+      if (org !== currentOrg || !progress.isConnected) return;
+      rows.push(...reply.invoices);
+      draw();
+    }
+    progress.textContent = `${rows.length} ${rows.length === 1 ? "invoice" : "invoices"} checked.`;
+  } catch (error) {
+    const left = ids.length - rows.length;
+    progress.className = "notice";
+    progress.textContent = `The preview stopped: ${erpFailure(error)} ${left} ${left === 1 ? "invoice was" : "invoices were"} not checked.`;
+  }
 }
 
 function backupSettings() {

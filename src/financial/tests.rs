@@ -62,6 +62,7 @@ fn setup(definition: Value, bytes: Vec<u8>) -> (tempfile::TempDir, Store) {
             org_id: ORG.into(),
             name: "Building A".into(),
             group_id: Some(GROUP.into()),
+            exclude_from_erp: false,
             created_at: Utc::now(),
         });
         state.organizations.push(Organization {
@@ -321,6 +322,23 @@ fn tag_mapping() -> TagMapping {
         tag: TAG.into(),
         group: Some(GROUP.into()),
         target: record(RecordKind::TagTarget, "erp-target"),
+    }
+}
+
+fn summary(record: RecordId) -> RecordSummary {
+    RecordSummary {
+        label: format!("Label of {}", record.id),
+        record,
+        detail: None,
+        url: None,
+    }
+}
+
+fn mapped_tag() -> MappedTag {
+    let TagMapping { tag, target, .. } = tag_mapping();
+    MappedTag {
+        tag,
+        target: summary(target),
     }
 }
 
@@ -902,9 +920,7 @@ fn resolve_tag(candidates: Vec<TagMapping>) -> Request {
 #[tokio::test]
 async fn tag_mappings_survive_a_rename_on_either_side() {
     let request = resolve_tag(vec![tag_mapping()]);
-    let expected = Reply::Ok(Data::ResolveTags(vec![
-        TagResolution::Mapped(tag_mapping()),
-    ]));
+    let expected = Reply::Ok(Data::ResolveTags(vec![TagResolution::Mapped(mapped_tag())]));
     // The guest traps unless its input is byte-identical, so a local rename cannot reach it.
     let (_dir, store) = mock_checking_request(&expected, true, false, Some(request.clone()));
     for (local, provider) in [
@@ -940,8 +956,8 @@ async fn unknown_ambiguous_empty_and_unsupported_tag_results_are_distinct() {
     let ambiguous = TagResolution::Ambiguous {
         tag: TAG.into(),
         targets: vec![
-            record(RecordKind::TagTarget, "erp-target-a"),
-            record(RecordKind::TagTarget, "erp-target-b"),
+            summary(record(RecordKind::TagTarget, "erp-target-a")),
+            summary(record(RecordKind::TagTarget, "erp-target-b")),
         ],
     };
     let nothing_requested = Request::ResolveTags {
@@ -975,16 +991,18 @@ async fn unknown_ambiguous_empty_and_unsupported_tag_results_are_distinct() {
 
 #[tokio::test]
 async fn tag_results_must_answer_each_tag_once_with_valid_targets() {
-    let target = |id| record(RecordKind::TagTarget, id);
+    let target = |id| summary(record(RecordKind::TagTarget, id));
     let ambiguous = |targets| TagResolution::Ambiguous {
         tag: TAG.into(),
         targets,
     };
     let unknown = TagResolution::Unknown { tag: TAG.into() };
     let mut foreign = target("erp-target-b");
-    foreign.scope.company = "other-company".into();
-    let mut changed = tag_mapping();
-    changed.target.id = "another-target".into();
+    foreign.record.scope.company = "other-company".into();
+    let mut changed = mapped_tag();
+    changed.target.record.id = "another-target".into();
+    let mut unlabelled = mapped_tag();
+    unlabelled.target.label = String::new();
     for invalid in [
         vec![],
         vec![unknown.clone(), unknown],
@@ -998,6 +1016,7 @@ async fn tag_results_must_answer_each_tag_once_with_valid_targets() {
         ])],
         vec![ambiguous(vec![target("erp-target-a"), foreign])],
         vec![TagResolution::Mapped(changed)],
+        vec![TagResolution::Mapped(unlabelled)],
     ] {
         let (_dir, store) = mock(&Reply::Ok(Data::ResolveTags(invalid)), false, false);
         let got = open(&store, Arc::default())
@@ -1043,7 +1062,7 @@ async fn transcripts_send_their_own_update_and_vendor_lookup() {
                 candidate: Some(vendor.clone()),
             },
             VecDeque::new(),
-            Reply::Ok(Data::ResolveVendor(Some(vendor))),
+            Reply::Ok(Data::ResolveVendor(Some(summary(vendor)))),
         ),
     ] {
         // The guest traps unless it receives exactly this request.

@@ -23,14 +23,29 @@ fn f(dest: &Destination, key: &str) -> String {
         .to_string()
 }
 
+/// Why an invoice may not leave BillCraft yet, whatever the destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Hold {
+    Deleted,
+    NotAccepted,
+    NoDate,
+}
+
+pub fn hold(doc: &Document) -> Option<Hold> {
+    if doc.deleted_at.is_some() {
+        Some(Hold::Deleted)
+    } else if doc.status != DocStatus::Accepted {
+        Some(Hold::NotAccepted)
+    } else if doc.date.is_empty() {
+        Some(Hold::NoDate)
+    } else {
+        None
+    }
+}
+
 /// Does this destination take this document automatically?
 pub fn applies(doc: &Document, dest: &Destination, manual: bool) -> bool {
-    if !dest.enabled
-        || doc.org_id != dest.org_id
-        || doc.date.is_empty()
-        || doc.status != DocStatus::Accepted
-        || doc.deleted_at.is_some()
-    {
+    if !dest.enabled || doc.org_id != dest.org_id || hold(doc).is_some() {
         return false;
     }
     if !manual

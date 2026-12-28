@@ -212,6 +212,9 @@ pub struct Tag {
     pub name: String,
     #[serde(default)]
     pub group_id: Option<String>,
+    /// Invoices with this tag are never sent to the ERP. Exports ignore this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude_from_erp: bool,
     pub created_at: DateTime<Utc>,
 }
 

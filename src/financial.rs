@@ -1,6 +1,9 @@
 //! Versioned financial provider boundary. [`service`] owns the connection settings and
-//! credentials. The invoice transfer and booking import workflows will use this host.
+//! credentials, [`mapping`] the ERP records of vendors and tags, and [`preview`] what a sync would
+//! do. The invoice transfer and booking import workflows will use this host.
 pub mod contract;
+pub mod mapping;
+pub mod preview;
 pub mod service;
 pub mod storage;
 pub mod transport;
@@ -199,7 +202,7 @@ impl Connection {
             if matches!(request, Request::LookupInvoiceWrite { .. }) {
                 self.validate_request(state, &request)?;
             }
-            self.validate_response(state, &request, &reply)
+            self.validate_response(&request, &reply)
         }) {
             Ok(next) => next,
             Err(_) if request.operation().is_write() => {
@@ -459,6 +462,13 @@ impl Connection {
             && valid_id(&record.id)
     }
 
+    fn summary(&self, summary: &RecordSummary, kind: RecordKind) -> bool {
+        self.record(&summary.record, kind, None)
+            && valid_id(&summary.label)
+            && summary.detail.as_deref().is_none_or(valid_id)
+            && self.link(&summary.url)
+    }
+
     fn version(&self, version: &RecordVersion, kind: RecordKind, account: Option<&str>) -> bool {
         self.record(&version.record, kind, account) && valid_id(&version.revision)
     }
@@ -484,7 +494,6 @@ impl Connection {
 
     fn resolutions(
         &self,
-        catalog: Catalog<'_>,
         tags: &[String],
         candidates: &[TagMapping],
         resolutions: &[TagResolution],
@@ -495,31 +504,26 @@ impl Connection {
             requested.contains(resolution.tag())
                 && seen.insert(resolution.tag())
                 && match resolution {
-                    TagResolution::Mapped(mapping) => {
-                        self.mappings(catalog, &requested, std::slice::from_ref(mapping))
+                    TagResolution::Mapped(mapped) => {
+                        self.summary(&mapped.target, RecordKind::TagTarget)
                             && candidates
                                 .iter()
-                                .find(|candidate| candidate.tag == mapping.tag)
-                                .is_none_or(|candidate| candidate == mapping)
+                                .find(|candidate| candidate.tag == mapped.tag)
+                                .is_none_or(|candidate| candidate.target == mapped.target.record)
                     }
                     TagResolution::Unknown { .. } => true,
                     TagResolution::Ambiguous { targets, .. } => {
                         targets.len() > 1
-                            && unique(targets.iter().map(|target| &target.id))
+                            && unique(targets.iter().map(|target| &target.record.id))
                             && targets
                                 .iter()
-                                .all(|target| self.record(target, RecordKind::TagTarget, None))
+                                .all(|target| self.summary(target, RecordKind::TagTarget))
                     }
                 }
         }) && seen.len() == requested.len()
     }
 
-    fn validate_response(
-        &self,
-        state: &State,
-        request: &Request,
-        reply: &Reply,
-    ) -> HostResult<Option<Cursor>> {
+    fn validate_response(&self, request: &Request, reply: &Reply) -> HostResult<Option<Cursor>> {
         let Reply::Ok(data) = reply else {
             require(
                 !matches!(
@@ -587,23 +591,19 @@ impl Connection {
                 .is_none_or(|found| found.version.record == *invoice && self.snapshot(found)),
             (Request::SearchRecords { kind, .. }, Data::SearchRecords(page)) => {
                 next = self.cursor(request, &page.next_cursor)?;
-                page.items.iter().all(|item| {
-                    self.record(&item.record, *kind, None)
-                        && valid_id(&item.label)
-                        && item.detail.as_deref().is_none_or(valid_id)
-                        && self.link(&item.url)
-                }) && unique(page.items.iter().map(|item| &item.record.id))
+                page.items.iter().all(|item| self.summary(item, *kind))
+                    && unique(page.items.iter().map(|item| &item.record.id))
             }
             (Request::ResolveVendor { candidate, .. }, Data::ResolveVendor(mapping)) => {
-                mapping.as_ref().is_none_or(|record| {
-                    self.record(record, RecordKind::Vendor, None)
+                mapping.as_ref().is_none_or(|found| {
+                    self.summary(found, RecordKind::Vendor)
                         && candidate
                             .as_ref()
-                            .is_none_or(|candidate| candidate == record)
+                            .is_none_or(|candidate| *candidate == found.record)
                 })
             }
             (Request::ResolveTags { tags, candidates }, Data::ResolveTags(resolutions)) => {
-                self.resolutions(Catalog::of(state), tags, candidates, resolutions)
+                self.resolutions(tags, candidates, resolutions)
             }
             (Request::BookedTransactions(query), Data::BookedTransactions(page)) => {
                 next = self.cursor(request, &page.next_cursor)?;
