@@ -1,6 +1,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+mod sync;
+
 const TRANSFERS: &str = "/api/erp-transfers";
 
 fn worker(fixture: &Fixture) -> tokio::task::JoinHandle<()> {

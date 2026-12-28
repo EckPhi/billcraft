@@ -159,12 +159,7 @@ impl Choices {
     }
 
     fn record(&self, kind: RecordKind, id: &str) -> RecordId {
-        RecordId {
-            scope: self.scope.clone(),
-            account: None,
-            kind,
-            id: id.to_owned(),
-        }
+        super::transfer::record_id(&self.scope, kind, id)
     }
 
     pub fn vendor(&self, id: &str) -> RecordId {
@@ -487,6 +482,7 @@ pub async fn save(store: &Arc<Store>, org: &str, input: MappingInput) -> Result<
             return Err(Error::Changed("The tag changed. Try again."));
         }
         storage::save_mapping(db, &record, input.subject, &input.id, target.as_ref())?;
+        store.erp_wanted.notify_one();
         listing(state, db, org)
     })
 }

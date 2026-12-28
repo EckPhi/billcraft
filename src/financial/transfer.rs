@@ -1,12 +1,15 @@
-//! Manual ERP transfers. The database is the source of truth for each write and its recovery.
+//! ERP transfers. Each one writes a single draft, and the database is the source of truth for that
+//! write and its recovery.
 pub(crate) mod storage;
 mod worker;
 
 pub use worker::run;
+pub(super) use worker::StepFailure;
 
 use super::contract::{
-    InvoiceDraft, Operation, RecordId, RecordKind, RecordVersion, Request, Scope,
+    InvoiceDraft, InvoiceSnapshot, Operation, RecordId, RecordKind, RecordVersion, Request, Scope,
 };
+use super::link;
 use super::preview;
 use super::service::{self, with_org, Error};
 use super::{storage::Record, ConnectionSettings};
@@ -39,8 +42,22 @@ pub(super) struct Candidate {
     pub file: String,
     pub release: String,
     pub revision: String,
+    /// The deleted ERP record that this draft replaces.
     #[serde(default)]
     pub replaces: Option<String>,
+    /// Changes the ERP record named by the draft's `expected` version.
+    #[serde(default)]
+    pub update: bool,
+}
+
+/// Who started a transfer. Work that a person waits for goes first.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Origin {
+    #[default]
+    Manual,
+    Unattended,
+    Backfill,
 }
 
 pub(super) struct Context {
@@ -48,7 +65,18 @@ pub(super) struct Context {
     pub release: String,
     pub settings: ConnectionSettings,
     pub can_send: bool,
+    pub can_read: bool,
+    /// Updates also need to notice edits in the ERP.
+    pub can_update: bool,
 }
+
+/// What an adapter needs to create drafts.
+const REQUIRED: [Operation; 4] = [
+    Operation::UpsertInvoice,
+    Operation::LookupInvoiceWrite,
+    Operation::AttachOriginal,
+    Operation::FindInvoices,
+];
 
 pub(super) fn context(
     state: &State,
@@ -59,25 +87,22 @@ pub(super) fn context(
     let (record, release, settings) = service::prepare(state, db, org, revision)?;
     let entry = service::adapter(state, &record.package).ok_or(service::SETTINGS_CHANGED)?;
     let grants = super::transport::declared(&entry.definition).map_err(Error::Storage)?;
-    let can_send = [
-        Operation::UpsertInvoice,
-        Operation::LookupInvoiceWrite,
-        Operation::AttachOriginal,
-        Operation::FindInvoices,
-    ]
-    .iter()
-    .all(|operation| grants.iter().any(|grant| grant.operation == *operation));
+    let supports = |operation| grants.iter().any(|grant| grant.operation == operation);
+    let can_send = REQUIRED.into_iter().all(supports);
+    let can_read = supports(Operation::ReadInvoice);
     Ok(Context {
         record,
         release,
         settings,
         can_send,
+        can_read,
+        can_update: can_send && can_read,
     })
 }
 
-pub(super) fn record_id(context: &Context, kind: RecordKind, id: &str) -> RecordId {
+pub(super) fn record_id(scope: &Scope, kind: RecordKind, id: &str) -> RecordId {
     RecordId {
-        scope: context.settings.scope.clone(),
+        scope: scope.clone(),
         account: None,
         kind,
         id: id.into(),
@@ -115,22 +140,35 @@ impl Phase {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Job {
     id: String,
-    candidate: Candidate,
+    pub candidate: Candidate,
     phase: Phase,
     uncertain: bool,
-    version: Option<RecordVersion>,
+    pub version: Option<RecordVersion>,
     original: Option<Request>,
     attachment: Option<RecordId>,
-    url: Option<String>,
-    error: Option<String>,
+    pub url: Option<String>,
+    pub error: Option<String>,
     attempts: u32,
     due: Option<i64>,
     #[serde(default)]
     not_before: Option<i64>,
+    #[serde(default)]
+    pub origin: Origin,
+    /// Comes from a backup. The original installation may have continued without it.
+    #[serde(default)]
+    restored: bool,
+    #[serde(default)]
+    cancelled: bool,
+    /// Stopped by BillCraft before anything was sent, so the unattended sync may start over.
+    #[serde(skip)]
+    pub withdrawn: bool,
+    /// The ERP record as this step read it.
+    #[serde(skip)]
+    pub snapshot: Option<InvoiceSnapshot>,
 }
 
 impl Job {
-    fn new(mut candidate: Candidate) -> Self {
+    pub fn new(mut candidate: Candidate, origin: Origin) -> Self {
         let id = uuid::Uuid::new_v4().to_string();
         candidate.draft.idempotency_key = id.clone();
         Self {
@@ -146,14 +184,32 @@ impl Job {
             attempts: 0,
             due: Some(now()),
             not_before: None,
+            origin,
+            restored: false,
+            cancelled: false,
+            withdrawn: false,
+            snapshot: None,
         }
     }
 
-    fn scope(&self) -> &Scope {
+    pub fn stopped(&self) -> bool {
+        self.phase == Phase::Stopped
+    }
+
+    /// Whether a person should look at a transfer that has no ERP record to show.
+    pub fn attention(&self) -> bool {
+        match self.phase {
+            Phase::ReviewDraft | Phase::ReviewOriginal => true,
+            Phase::Stopped => !self.candidate.update && !self.cancelled,
+            _ => false,
+        }
+    }
+
+    pub fn scope(&self) -> &Scope {
         &self.candidate.draft.vendor.scope
     }
 
-    fn document(&self) -> &str {
+    pub fn document(&self) -> &str {
         &self.candidate.draft.document
     }
 
@@ -176,10 +232,11 @@ impl Job {
             && !storage::has_draft_request(db, &self.id)?)
     }
 
-    fn view(&self, db: &Connection, available: bool) -> Result<View, Error> {
+    pub fn view(&self, db: &Connection, available: bool) -> Result<View, Error> {
         let pending = self.phase.active();
         Ok(View {
             id: self.id.clone(),
+            update: self.candidate.update,
             working: pending && self.due.is_some(),
             document: self.document().to_owned(),
             phase: self.phase,
@@ -207,6 +264,8 @@ impl Job {
 #[derive(Serialize)]
 pub struct View {
     id: String,
+    /// Changes an existing draft instead of creating one.
+    update: bool,
     working: bool,
     document: String,
     phase: Phase,
@@ -220,6 +279,12 @@ pub struct View {
     record: Option<String>,
     attachment: Option<String>,
     url: Option<String>,
+}
+
+impl View {
+    pub fn working(&self) -> bool {
+        self.working
+    }
 }
 
 #[derive(Deserialize)]
@@ -260,18 +325,20 @@ pub(super) fn existing(db: &Connection, candidate: &Candidate) -> Result<Option<
     .filter(|job| job.phase.active()))
 }
 
-pub(super) fn previous_record(
-    db: &Connection,
-    candidate: &Candidate,
-) -> Result<Option<(String, RecordId)>, Error> {
-    storage::last_sent(db, &candidate.draft.vendor.scope, &candidate.draft.document)?
-        .map(|job| {
-            let version = job.version.ok_or(Error::Changed(
-                "The previous ERP record could not be verified.",
-            ))?;
-            Ok((job.id, version.record))
-        })
-        .transpose()
+/// Creates the transfer that a person or an unattended sync decided on, unless one is running.
+pub(super) fn accept(db: &Connection, candidate: Candidate, origin: Origin) -> Result<Job, Error> {
+    if let Some(job) = existing(db, &candidate)? {
+        return Ok(job);
+    }
+    let link = link::storage::get(db, &candidate.draft.vendor.scope, &candidate.draft.document)?;
+    if link.map(|link| link.record) != candidate.replaces {
+        return Err(Error::Changed(
+            "The invoice's ERP record changed. Preview the invoice again.",
+        ));
+    }
+    let job = Job::new(candidate, origin);
+    storage::insert(db, &job)?;
+    Ok(job)
 }
 
 pub fn start(store: &Store, org: &str, input: Start) -> Result<Vec<View>, Error> {
@@ -321,18 +388,7 @@ pub fn start(store: &Store, org: &str, input: Start) -> Result<Vec<View>, Error>
                     "An invoice or its ERP settings changed. Preview the invoices again.",
                 ));
             }
-            let job = if let Some(job) = existing(&tx, &candidate)? {
-                job
-            } else {
-                if previous_record(&tx, &candidate)?.map(|(id, _)| id) != candidate.replaces {
-                    return Err(Error::Changed(
-                        "The previous ERP transfer changed. Preview the invoice again.",
-                    ));
-                }
-                let job = Job::new(candidate);
-                storage::insert(&tx, &job)?;
-                job
-            };
+            let job = accept(&tx, candidate, Origin::Manual)?;
             storage::accept_preview(&tx, token, &job.id)?;
             views.push(job.view(&tx, available(state, &tx, &job)?)?);
         }
@@ -343,7 +399,7 @@ pub fn start(store: &Store, org: &str, input: Start) -> Result<Vec<View>, Error>
     Ok(views)
 }
 
-fn available(state: &State, db: &Connection, job: &Job) -> Result<bool, Error> {
+pub(super) fn available(state: &State, db: &Connection, job: &Job) -> Result<bool, Error> {
     Ok(
         service::usable(state, db, &job.scope().organization)?.is_some_and(|(record, _)| {
             service::scope(&job.scope().organization, &record) == *job.scope()
@@ -402,8 +458,9 @@ pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Resu
         match (input.action, job.phase, job.due) {
             (Action::Cancel, Phase::Draft, _) if job.can_cancel(db)? => {
                 job.advance(Phase::Stopped);
+                job.cancelled = true;
                 job.error = Some("The transfer was cancelled before a draft was sent.".into());
-                storage::update(db, &job)?;
+                storage::finish(db, &mut job, None, false)?;
             }
             (Action::CloseOriginal, Phase::ReviewOriginal, None) => {
                 job.advance(Phase::FinishedWithoutOriginal);
@@ -417,6 +474,8 @@ pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Resu
                 storage::update(db, &job)?;
             }
             (Action::Retry, Phase::ReviewOriginal, None) => {
+                // From now on a person is responsible, even while the unattended sync is off.
+                job.origin = Origin::Manual;
                 job.phase = Phase::Original;
                 job.due = Some(now());
                 storage::retry_original(db, &mut job)?;
@@ -432,4 +491,58 @@ pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Resu
     })?;
     store.erp_wanted.notify_one();
     Ok(view)
+}
+
+/// Stops unattended transfers that have not sent anything, after a person turned the sync off.
+pub(super) fn stop_unattended(db: &Connection, org: &str) -> Result<(), Error> {
+    for mut job in storage::active_jobs(db, org)? {
+        if job.origin == Origin::Unattended && job.can_cancel(db)? {
+            job.advance(Phase::Stopped);
+            job.cancelled = true;
+            job.error = Some("Unattended sync was turned off before a draft was sent.".into());
+            storage::update(db, &job)?;
+        }
+    }
+    Ok(())
+}
+
+/// A transfer in a backup, with the exact requests that may already have reached the ERP.
+#[derive(Deserialize, Serialize)]
+pub(super) struct Saved {
+    job: Job,
+    /// Requests by step.
+    requests: Vec<(String, String)>,
+}
+
+pub(super) fn unfinished(db: &Connection, scope: &Scope) -> rusqlite::Result<Vec<Saved>> {
+    storage::active_jobs(db, &scope.organization)?
+        .into_iter()
+        .filter(|job| job.scope() == scope)
+        .map(|job| {
+            Ok(Saved {
+                requests: storage::requests(db, &job.id)?,
+                job,
+            })
+        })
+        .collect()
+}
+
+/// The original installation may have sent these writes after the backup, so each one first looks
+/// up its key.
+pub(super) fn restore(db: &Connection, scope: &Scope, saved: Vec<Saved>) -> rusqlite::Result<()> {
+    for Saved { mut job, requests } in saved {
+        if job.scope() != scope || !job.phase.active() || !super::valid_id(&job.id) {
+            continue;
+        }
+        job.restored = true;
+        job.url = None;
+        job.uncertain |= matches!(job.phase, Phase::Draft | Phase::Original);
+        job.not_before = None;
+        job.due = job.due.map(|_| now());
+        storage::insert(db, &job)?;
+        for (step, request) in requests {
+            storage::save_request(db, &job.id, &step, &request)?;
+        }
+    }
+    Ok(())
 }

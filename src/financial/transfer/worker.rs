@@ -1,16 +1,19 @@
-use super::{now, storage, Candidate, Job, Phase};
+use super::{now, storage, Candidate, Job, Origin, Phase, REQUIRED};
 use crate::financial::contract::{Data, InvoiceState, Operation, ProviderError, Reply, Request};
+use crate::financial::preview::Purpose;
 use crate::financial::service::{self, with_org, Error, Outcome, Session};
 use crate::financial::transport::{Failure, WriteCheckpoint};
-use crate::financial::{preview, read_original, HostError};
+use crate::financial::{preview, read_original, sync, HostError};
 use crate::store::Store;
-use futures_util::{stream::FuturesUnordered, StreamExt};
+use futures_util::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 const CONCURRENT_CONNECTIONS: usize = 3;
 const INVOICE_CHANGED: &str = "The invoice changed before dispatch.";
+const SYNC_OFF: &str = "Unattended sync is off, so a person has to decide about this transfer.";
+const UNDECIDED: &str = "A tagging rule could not be decided, so a person has to check the tags.";
 
 pub async fn run(store: Arc<Store>) {
     let Ok(_worker) = store.erp_worker.try_lock() else {
@@ -19,9 +22,11 @@ pub async fn run(store: Arc<Store>) {
     // Store owns an exclusive process lock. When the worker sees an in-flight marker from
     // a previous process, the next step reconciles that write before trying it again.
     let mut connections = HashSet::new();
-    let mut running = FuturesUnordered::new();
+    let mut running: FuturesUnordered<BoxFuture<'_, String>> = FuturesUnordered::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut scan = sync::Scan::default();
     loop {
+        scan.run(&store);
         if running.len() < CONCURRENT_CONNECTIONS {
             let jobs = store.read(|state| {
                 let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
@@ -39,13 +44,32 @@ pub async fn run(store: Arc<Store>) {
                             continue;
                         }
                         let store = store.clone();
-                        running.push(async move {
-                            step(&store, job).await;
-                            connection
-                        });
+                        running.push(
+                            async move {
+                                step(&store, job).await;
+                                connection
+                            }
+                            .boxed(),
+                        );
                         if running.len() >= CONCURRENT_CONNECTIONS {
                             break;
                         }
+                    }
+                    // Transfers go first. Other work uses connections that have none.
+                    for task in sync::tasks(&store, &connections) {
+                        if running.len() >= CONCURRENT_CONNECTIONS {
+                            break;
+                        }
+                        let connection = task.connection().to_owned();
+                        connections.insert(connection.clone());
+                        let store = store.clone();
+                        running.push(
+                            async move {
+                                task.run(&store).await;
+                                connection
+                            }
+                            .boxed(),
+                        );
                     }
                 }
                 Err(_) => eprintln!("Could not load pending ERP transfers"),
@@ -53,8 +77,11 @@ pub async fn run(store: Arc<Store>) {
         }
         tokio::select! {
             _ = tick.tick() => {}
-            _ = store.erp_wanted.notified() => {}
-            Some(connection) = running.next() => { connections.remove(&connection); }
+            _ = store.erp_wanted.notified() => scan.request(),
+            Some(connection) = running.next() => {
+                connections.remove(&connection);
+                scan.request();
+            }
         }
     }
 }
@@ -72,6 +99,7 @@ async fn step(store: &Arc<Store>, mut job: Job) {
     });
     let Ok(context) = context else { return };
     let revision = &context.record.revision;
+    let known = job.version.is_some();
     let result = process(store, &mut job, revision, &context.release).await;
     let mut cooldown = None;
     if let Err(failure) = result {
@@ -79,6 +107,8 @@ async fn step(store: &Arc<Store>, mut job: Job) {
             eprintln!("Could not pause ERP connection after a rejected credential");
         }
         job.uncertain |= failure.uncertain;
+        // The version that an update expects never returns, so an earlier attempt cannot succeed.
+        job.uncertain &= !(failure.conflict && job.candidate.update);
         job.error = Some(failure.message.into());
         job.attempts = job.attempts.saturating_add(1);
         if failure.retry {
@@ -91,6 +121,11 @@ async fn step(store: &Arc<Store>, mut job: Job) {
                 cooldown = job.due;
             }
         } else {
+            job.withdrawn = job.origin == Origin::Unattended
+                && job.phase == Phase::Draft
+                && !job.uncertain
+                && (failure.withheld || overtaken(store, &job));
+            job.cancelled |= job.withdrawn;
             job.phase = match job.phase {
                 Phase::Draft if !job.uncertain => Phase::Stopped,
                 Phase::Draft | Phase::ReviewDraft => Phase::ReviewDraft,
@@ -102,7 +137,8 @@ async fn step(store: &Arc<Store>, mut job: Job) {
     }
     let saved = {
         let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-        storage::finish(&mut db, &job, cooldown)
+        let wrote = !known && job.version.is_some();
+        storage::finish(&mut db, &mut job, cooldown, wrote)
     };
     if saved.is_err() {
         eprintln!("Could not save an ERP transfer result");
@@ -110,6 +146,20 @@ async fn step(store: &Arc<Store>, mut job: Job) {
         // claimed briefly so a storage failure cannot hammer the ERP.
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
+}
+
+/// Whether the invoice is no longer the one that the unattended sync decided to send.
+fn overtaken(store: &Store, job: &Job) -> bool {
+    let org = &job.scope().organization;
+    with_org(store, org, |state, db| {
+        let record =
+            crate::financial::storage::connection(db, org)?.ok_or(service::SETTINGS_CHANGED)?;
+        let local = preview::Locals::load(state, db, &record, org)?.get(job.document());
+        Ok(local.is_none_or(|local| {
+            local.undecided() || local.stamp.as_ref() != Some(&job.candidate.stamp)
+        }))
+    })
+    .unwrap_or(false)
 }
 
 fn delay(job: &Job, retry_after: Option<Duration>) -> i64 {
@@ -168,10 +218,19 @@ async fn draft(
             }
             Some(Data::LookupInvoiceWrite(None)) if job.phase == Phase::ReviewDraft => {
                 job.advance(Phase::Stopped);
-                job.error = Some("The previous draft was confirmed absent. Preview the invoice again to send it.".into());
+                job.error = Some(if job.candidate.update {
+                    "The earlier update did not reach the ERP. Send the changes again."
+                } else {
+                    "The previous draft was confirmed absent. Preview the invoice again to send it."
+                }.into());
                 return Ok(());
             }
-            Some(Data::LookupInvoiceWrite(None)) => {}
+            Some(Data::LookupInvoiceWrite(None)) => {
+                // The original installation may have sent the invoice again with another key.
+                if job.restored {
+                    review(store, job, revision).await?;
+                }
+            }
             _ => return Err(StepFailure::review("The ERP did not confirm the original draft key. Check the connection and the ERP before resolving this transfer.")),
         }
     } else {
@@ -187,16 +246,9 @@ async fn draft(
                     "The ERP adapter changed. Preview the invoice again.",
                 ));
             }
-            check_capabilities(session).await?;
+            check_capabilities(session, job.candidate.update).await?;
         }
-        let current = preview::refresh(store, &job.scope().organization, revision, job.document())
-            .await
-            .map_err(StepFailure::from_service)?;
-        if !current.is_some_and(|candidate| same_review(&job.candidate, candidate)) {
-            return Err(StepFailure::review(
-                "The invoice, its mappings or the ERP duplicate check changed. Preview it again.",
-            ));
-        }
+        review(store, job, revision).await?;
     }
     // An unavailable or damaged original should be caught before a draft can be created.
     if !super::super::valid_file_name(&job.candidate.file) {
@@ -204,9 +256,11 @@ async fn draft(
             "The original PDF has an invalid filename.",
         ));
     }
-    read_original(store, &draft.document, &draft.document_sha256)
-        .await
-        .map_err(|error| StepFailure::review(original_error(error)))?;
+    if !job.candidate.update {
+        read_original(store, &draft.document, &draft.document_sha256)
+            .await
+            .map_err(|error| StepFailure::review(original_error(error)))?;
+    }
     match ask(session, Request::UpsertInvoice(Box::new(draft.clone()))).await? {
         Some(Data::UpsertInvoice(version)) => {
             save_draft(job, version);
@@ -218,18 +272,37 @@ async fn draft(
     }
 }
 
-async fn check_capabilities(session: &Session<'_>) -> Result<(), StepFailure> {
+/// The ERP may have changed since the person or the unattended sync decided.
+async fn review(store: &Arc<Store>, job: &Job, revision: &str) -> Result<(), StepFailure> {
+    let purpose = if job.candidate.update {
+        Purpose::Update
+    } else {
+        Purpose::New
+    };
+    let ids = vec![job.document().to_owned()];
+    let current = preview::examine(store, &job.scope().organization, revision, ids, purpose)
+        .await
+        .map_err(StepFailure::from_service)?
+        .pop()
+        .and_then(|row| row.candidate);
+    if current.is_some_and(|candidate| same_review(&job.candidate, candidate)) {
+        return Ok(());
+    }
+    Err(StepFailure::review(if job.candidate.update {
+        "The invoice or its mappings changed, or the ERP no longer has a mapped record. Check the mappings and send the changes again."
+    } else {
+        "The invoice, its mappings or the ERP duplicate check changed. Preview it again."
+    }))
+}
+
+async fn check_capabilities(session: &Session<'_>, update: bool) -> Result<(), StepFailure> {
     let capabilities = session
         .ask(Request::Capabilities, None)
         .await
         .map_err(StepFailure::from_service)?;
-    let required = [
-        Operation::UpsertInvoice,
-        Operation::LookupInvoiceWrite,
-        Operation::AttachOriginal,
-        Operation::FindInvoices,
-    ];
-    if matches!(capabilities, Some((Data::Capabilities(operations), _)) if required.iter().all(|op| operations.contains(op)))
+    if matches!(capabilities, Some((Data::Capabilities(operations), _))
+        if REQUIRED.iter().all(|op| operations.contains(op))
+            && (!update || operations.contains(&Operation::ReadInvoice)))
     {
         return Ok(());
     }
@@ -241,6 +314,7 @@ fn same_review(approved: &Candidate, mut current: Candidate) -> bool {
         .draft
         .idempotency_key
         .clone_from(&approved.draft.idempotency_key);
+    current.draft.expected.clone_from(&approved.draft.expected);
     current.draft == approved.draft
         && current.stamp == approved.stamp
         && current.similar == approved.similar
@@ -248,6 +322,12 @@ fn same_review(approved: &Candidate, mut current: Candidate) -> bool {
 }
 
 fn save_draft(job: &mut Job, version: crate::financial::contract::RecordVersion) {
+    if job.candidate.update {
+        // The original is already there, or a person decided about it. A check reads the draft back.
+        job.version = Some(version);
+        job.advance(Phase::Complete);
+        return;
+    }
     job.original = Some(Request::AttachOriginal {
         document: job.document().to_owned(),
         document_sha256: job.candidate.draft.document_sha256.clone(),
@@ -277,7 +357,8 @@ async fn original(job: &mut Job, session: &Session<'_>) -> Result<(), StepFailur
                     "The ERP record belongs to a different invoice.",
                 ));
             }
-            job.url = invoice.url;
+            job.url.clone_from(&invoice.url);
+            job.snapshot = Some((*invoice).clone());
             let file = invoice
                 .attachments
                 .into_iter()
@@ -336,12 +417,23 @@ fn checkpoint(store: &Arc<Store>, job: &Job, revision: &str) -> WriteCheckpoint 
             if settings.scope != *scope {
                 return Err(service::SETTINGS_CHANGED);
             }
-            let stamp =
-                preview::local_stamp(state, db, &record, &scope.organization, job.document())?;
+            let local =
+                preview::Locals::load(state, db, &record, &scope.organization)?.get(job.document());
+            let undecided = local.as_ref().is_some_and(preview::Local::undecided);
+            let stamp = local.and_then(|local| local.stamp);
             if stamp.is_none()
                 || job.phase == Phase::Draft && stamp.as_ref() != Some(&job.candidate.stamp)
             {
                 return Err(Error::Changed(INVOICE_CHANGED));
+            }
+            // A backup or an earlier attempt may contain a decision that no longer holds.
+            if job.origin == Origin::Unattended {
+                if !record.unattended {
+                    return Err(Error::Changed(SYNC_OFF));
+                }
+                if job.phase == Phase::Draft && undecided {
+                    return Err(Error::Changed(UNDECIDED));
+                }
             }
             let plugin =
                 service::adapter(state, &record.package).ok_or(service::SETTINGS_CHANGED)?;
@@ -355,6 +447,7 @@ fn checkpoint(store: &Arc<Store>, job: &Job, revision: &str) -> WriteCheckpoint 
         })
         .map_err(|error| match error {
             Error::Changed(INVOICE_CHANGED) => Failure::WriteChanged,
+            Error::Changed(reason @ (SYNC_OFF | UNDECIDED)) => Failure::Withheld(reason),
             Error::Storage(error) if error.is::<storage::ChangedRequest>() => Failure::WriteChanged,
             Error::Storage(_) => Failure::CheckpointUnavailable,
             _ => Failure::Revoked,
@@ -362,23 +455,34 @@ fn checkpoint(store: &Arc<Store>, job: &Job, revision: &str) -> WriteCheckpoint 
     })
 }
 
-struct StepFailure {
-    message: &'static str,
-    retry: bool,
-    connection_backoff: bool,
+pub(in crate::financial) struct StepFailure {
+    pub message: &'static str,
+    pub retry: bool,
+    pub connection_backoff: bool,
     uncertain: bool,
-    unauthorized: bool,
-    retry_after: Option<Duration>,
+    pub unauthorized: bool,
+    conflict: bool,
+    /// BillCraft itself held back an unattended write.
+    withheld: bool,
+    pub retry_after: Option<Duration>,
+}
+
+impl From<Error> for StepFailure {
+    fn from(error: Error) -> Self {
+        Self::from_service(error)
+    }
 }
 
 impl StepFailure {
-    fn review(message: &'static str) -> Self {
+    pub fn review(message: &'static str) -> Self {
         Self {
             message,
             retry: false,
             connection_backoff: false,
             uncertain: false,
             unauthorized: false,
+            conflict: false,
+            withheld: false,
             retry_after: None,
         }
     }
@@ -458,12 +562,19 @@ async fn ask(session: &Session<'_>, request: Request) -> Result<Option<Data>, St
         (Some(Failure::WriteChanged), _) => StepFailure::review(
             "The invoice or the adapter's saved request changed before sending.",
         ),
+        (Some(Failure::Withheld(reason)), _) => StepFailure {
+            withheld: true,
+            ..StepFailure::review(reason)
+        },
         (_, Ok(Reply::Ok(data))) => return Ok(Some(data)),
         (None, Ok(Reply::Unsupported)) => return Ok(None),
         (_, Ok(Reply::Error(ProviderError::Conflict))) => {
-            return Err(StepFailure::review(
-                "The ERP refused the request because the record is in conflict.",
-            ));
+            return Err(StepFailure {
+                conflict: true,
+                ..StepFailure::review(
+                    "The ERP refused the request because the record is in conflict.",
+                )
+            });
         }
         (_, Ok(Reply::Error(ProviderError::UncertainWrite | ProviderError::Unavailable))) => {
             StepFailure::erp_later(

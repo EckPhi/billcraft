@@ -154,6 +154,8 @@ struct Books {
     plans: Vec<ResponsePlan>,
     wire: Vec<Wire>,
     drafts: BTreeMap<String, InvoiceSnapshot>,
+    /// The result of each write by its key, so a repeated request changes nothing.
+    results: BTreeMap<String, RecordVersion>,
     uploads: BTreeMap<String, Attachment>,
     origins: BTreeMap<String, String>,
     seen: Vec<Invocation>,
@@ -279,45 +281,70 @@ impl Books {
                     .values()
                     .filter(|invoice| {
                         invoice.version.record.scope == call.scope
-                            && invoice.document.as_ref() == Some(document)
+                            && (invoice.document.as_ref() == Some(document)
+                                || invoice.content.invoice_number.as_ref() == Some(invoice_number)
+                                    && invoice.content.vendor.as_ref().map(|row| &row.id) == vendor)
                     })
                     .map(|invoice| InvoiceMatch {
-                        basis: MatchBasis::Document,
+                        basis: if invoice.document.as_ref() == Some(document) {
+                            MatchBasis::Document
+                        } else {
+                            MatchBasis::InvoiceNumber
+                        },
                         invoice: invoice.clone(),
                     });
                 Data::FindInvoices(matches.chain(sent).collect())
             }
             contract::Request::UpsertInvoice(draft) => {
-                assert!(draft.expected.is_none());
-                let id = format!("sent-{}", self.drafts.len() + 1);
-                let invoice =
-                    self.drafts
-                        .entry(key.unwrap().into())
-                        .or_insert_with(|| InvoiceSnapshot {
-                            version: RecordVersion {
-                                record: record(RecordKind::Invoice, &id),
-                                revision: "saved-revision".into(),
-                            },
+                let key = key.unwrap().to_owned();
+                if let Some(version) = self.results.get(&key) {
+                    return Reply::Ok(Data::UpsertInvoice(version.clone()));
+                }
+                let content = InvoiceContent {
+                    vendor: Some(draft.vendor.clone()),
+                    tags: draft.tags.iter().map(|tag| tag.target.clone()).collect(),
+                    invoice_number: Some(draft.invoice_number.clone()),
+                    invoice_date: Some(draft.invoice_date),
+                    due_date: draft.due_date,
+                    total: Some(draft.total.clone()),
+                    ..Default::default()
+                };
+                let version =
+                    if let Some(expected) = &draft.expected {
+                        let writes = self.results.len();
+                        let Some(row) = self.drafts.values_mut().find(|row| {
+                            row.version == *expected && row.state == InvoiceState::Draft
+                        }) else {
+                            return Reply::Error(contract::ProviderError::Conflict);
+                        };
+                        row.content = content;
+                        row.document = Some(draft.document.clone());
+                        row.version.revision = format!("updated-{writes}");
+                        row.version.clone()
+                    } else {
+                        let id = format!("sent-{}", self.drafts.len() + 1);
+                        let version = RecordVersion {
+                            record: record(RecordKind::Invoice, &id),
+                            revision: "saved-revision".into(),
+                        };
+                        let origin = self.origins.get(&call.scope.organization);
+                        let invoice = InvoiceSnapshot {
+                            version: version.clone(),
                             state: InvoiceState::Draft,
                             document: Some(draft.document.clone()),
-                            content: InvoiceContent {
-                                vendor: Some(draft.vendor.clone()),
-                                invoice_number: Some(draft.invoice_number.clone()),
-                                ..Default::default()
-                            },
+                            content,
                             attachments: vec![],
-                            url: self
-                                .origins
-                                .get(&call.scope.organization)
-                                .map(|origin| format!("{origin}/invoices/{id}")),
-                        });
-                Data::UpsertInvoice(invoice.version.clone())
+                            url: origin.map(|origin| format!("{origin}/invoices/{id}")),
+                        };
+                        self.drafts.insert(key.clone(), invoice);
+                        version
+                    };
+                self.results.insert(key, version.clone());
+                Data::UpsertInvoice(version)
             }
-            contract::Request::LookupInvoiceWrite { .. } => Data::LookupInvoiceWrite(
-                self.drafts
-                    .get(key.unwrap())
-                    .map(|invoice| invoice.version.clone()),
-            ),
+            contract::Request::LookupInvoiceWrite { .. } => {
+                Data::LookupInvoiceWrite(self.results.get(key.unwrap()).cloned())
+            }
             contract::Request::ReadInvoice { invoice } => Data::ReadInvoice(
                 self.drafts
                     .values()

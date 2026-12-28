@@ -1,9 +1,11 @@
 use super::*;
+use crate::financial::link;
 use crate::financial::mapping::{self, CheckInput, ExclusionInput, MappingInput, SearchInput};
 use crate::financial::preview::{self, PreviewInput};
 use crate::financial::service::{
     self, CredentialInput, EnabledInput, Error, RevisionInput, SettingsInput,
 };
+use crate::financial::sync;
 
 fn reply<T: serde::Serialize>(result: Result<T, Error>) -> ApiResult {
     result
@@ -175,6 +177,84 @@ pub(super) async fn transfer_action(
         &id,
         action,
     ))
+}
+
+pub(super) async fn set_unattended(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<service::UnattendedInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(service::set_unattended(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn attach(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<link::AttachInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(link::attach(&web.app.store, &org.id, input).await)
+}
+
+pub(super) async fn link_status(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(link::status(&web.app.store, &org.id, &id))
+}
+
+pub(super) async fn link_action(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<link::ActionInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(link::act(&web.app.store, &org.id, &id, input))
+}
+
+pub(super) async fn sync_overview(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(sync::overview(&web.app.store, &org.id))
+}
+
+pub(super) async fn check_links(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<RevisionInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(sync::check_all(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn start_backfill(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<sync::BackfillInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(sync::start_backfill(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn send_backfill(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<sync::SendInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(sync::send_backfill(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn close_backfill(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<sync::CloseInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(sync::close_backfill(&web.app.store, &org.id, input))
 }
 
 #[cfg(test)]

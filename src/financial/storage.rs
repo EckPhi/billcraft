@@ -14,7 +14,9 @@ pub const SCHEMA: &str = "
         approval TEXT,
         -- Changes with every setting and credential, so stale work can be detected.
         revision TEXT NOT NULL,
-        last_test TEXT
+        last_test TEXT,
+        -- Send accepted invoices and changes without a person.
+        unattended INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS erp_credentials (
         connection_id TEXT PRIMARY KEY NOT NULL, secret TEXT NOT NULL
@@ -40,11 +42,32 @@ pub struct Record {
     pub approval: Option<String>,
     pub revision: String,
     pub last_test: Option<String>,
+    pub unattended: bool,
+}
+
+/// Adds columns that older installations do not have.
+pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
+    for (table, column) in [
+        ("erp_connections", "unattended"),
+        ("erp_transfers", "priority"),
+    ] {
+        let exists: bool = db.query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2",
+            [table, column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            db.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"
+            ))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn connection(db: &Connection, org: &str) -> rusqlite::Result<Option<Record>> {
     db.query_row(
-        "SELECT id, package, origin, company, approval, revision, last_test
+        "SELECT id, package, origin, company, approval, revision, last_test, unattended
          FROM erp_connections WHERE org_id = ?1",
         [org],
         |row| {
@@ -56,6 +79,7 @@ pub fn connection(db: &Connection, org: &str) -> rusqlite::Result<Option<Record>
                 approval: row.get(4)?,
                 revision: row.get(5)?,
                 last_test: row.get(6)?,
+                unattended: row.get(7)?,
             })
         },
     )
@@ -78,8 +102,8 @@ pub fn save(db: &mut Connection, org: &str, record: &Record) -> rusqlite::Result
     )?;
     tx.execute(
         "INSERT OR REPLACE INTO erp_connections
-         (org_id, id, package, origin, company, approval, revision, last_test)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         (org_id, id, package, origin, company, approval, revision, last_test, unattended)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             org,
             record.id,
@@ -88,7 +112,8 @@ pub fn save(db: &mut Connection, org: &str, record: &Record) -> rusqlite::Result
             record.company,
             record.approval,
             record.revision,
-            record.last_test
+            record.last_test,
+            record.unattended
         ],
     )?;
     tx.commit()

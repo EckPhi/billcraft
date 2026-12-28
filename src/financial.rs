@@ -1,11 +1,15 @@
 //! Versioned financial provider boundary. [`service`] owns the connection settings and
 //! credentials, [`mapping`] the ERP records of vendors and tags, and [`preview`] what a sync would
-//! do. The invoice transfer and booking import workflows will use this host.
+//! do. [`transfer`] writes drafts, [`link`] remembers their ERP records, and [`sync`] checks and
+//! updates them. The booking import will use this host as well.
+pub(crate) mod backup;
 pub mod contract;
+pub mod link;
 pub mod mapping;
 pub mod preview;
 pub mod service;
 pub mod storage;
+pub mod sync;
 pub mod transfer;
 pub mod transport;
 pub(crate) mod wasm;

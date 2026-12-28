@@ -714,6 +714,15 @@ async fn api_tokens_cannot_use_the_connection() {
         ("POST", "/api/erp-mappings/search"),
         ("POST", "/api/erp-mappings/check"),
         ("POST", "/api/erp-preview"),
+        ("PUT", "/api/erp-connection/unattended"),
+        ("GET", "/api/erp-links"),
+        ("POST", "/api/erp-links"),
+        ("POST", "/api/erp-links/x"),
+        ("GET", "/api/erp-sync"),
+        ("POST", "/api/erp-sync/check"),
+        ("POST", "/api/erp-backfill"),
+        ("DELETE", "/api/erp-backfill"),
+        ("POST", "/api/erp-backfill/send"),
     ] {
         let request = Request::builder()
             .method(method)
@@ -727,7 +736,7 @@ async fn api_tokens_cannot_use_the_connection() {
 }
 
 #[tokio::test]
-async fn backups_contain_neither_the_connection_nor_its_credential() {
+async fn backups_without_invoices_contain_neither_the_connection_nor_its_credential() {
     let fixture = Fixture::new().await;
     fixture.connect("https://erp-backup.example.test").await;
     let contents = crate::archive::Contents {

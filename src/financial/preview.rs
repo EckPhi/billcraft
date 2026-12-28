@@ -1,11 +1,12 @@
 //! What a sync would do with invoices, without sending any. It uses the same eligibility and
 //! classification rules as exports, and asks the ERP only what those rules leave open.
 use super::contract::{
-    Data, InvoiceDraft, InvoiceMatch, InvoiceState, MatchBasis, Money, PaymentDetails, Request,
-    TagMapping, TaxLine,
+    Data, InvoiceDraft, InvoiceMatch, InvoiceSnapshot, InvoiceState, MatchBasis, Money,
+    PaymentDetails, RecordKind, Request, Scope, TagMapping, TaxLine,
 };
+use super::link;
 use super::mapping::{resolve_tags, resolve_vendor, Choices, Resolution, TagKey};
-use super::service::{seen, with_org, Error, Outcome, Session};
+use super::service::{scope, seen, with_org, Error, Outcome, Session};
 use super::storage::Record;
 use super::transfer::{self, Candidate};
 use crate::classification::{Classification, EffectiveTag};
@@ -36,25 +37,50 @@ pub struct Preview {
 }
 
 #[derive(Serialize)]
-struct Row {
-    id: String,
+pub(super) struct Row {
+    pub id: String,
     vendor: String,
     invoice_number: String,
     date: String,
     status: Status,
-    findings: Vec<Finding>,
+    pub findings: Vec<Finding>,
+    /// The invoice already has an ERP record in BillCraft.
+    linked: bool,
     #[serde(skip)]
-    candidate: Option<Candidate>,
+    pub candidate: Option<Candidate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transfer_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transfer_issue: Option<&'static str>,
 }
 
+impl Row {
+    /// Whether BillCraft may create this draft without a person. A possible duplicate, or a tag that
+    /// a rule could still add, needs a decision.
+    pub fn unattended(&self) -> bool {
+        self.candidate
+            .as_ref()
+            .is_some_and(|candidate| candidate.replaces.is_none())
+            && self.status < Status::Blocked
+            && !self.findings.iter().any(|finding| {
+                matches!(
+                    finding.reason,
+                    Reason::SameNumber { .. }
+                        | Reason::DuplicatesNotChecked
+                        | Reason::UndecidedRules { .. }
+                )
+            })
+    }
+
+    pub fn undecided(&self) -> bool {
+        self.findings.iter().any(Finding::undecided)
+    }
+}
+
 /// The most important finding decides, so the order matters.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Status {
+pub(super) enum Status {
     Ready,
     Warning,
     Blocked,
@@ -64,15 +90,15 @@ enum Status {
 
 /// A reason, and the status that it alone would give the invoice. `Ready` marks a note.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-struct Finding {
-    level: Status,
+pub(super) struct Finding {
+    pub level: Status,
     #[serde(flatten)]
     reason: Reason,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
-enum Reason {
+pub(super) enum Reason {
     ExcludedByTag {
         tag: String,
     },
@@ -130,18 +156,18 @@ enum Reason {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-struct Existing {
+pub(super) struct Existing {
     id: String,
     state: InvoiceState,
     url: Option<String>,
 }
 
-impl From<InvoiceMatch> for Existing {
-    fn from(found: InvoiceMatch) -> Self {
+impl From<InvoiceSnapshot> for Existing {
+    fn from(invoice: InvoiceSnapshot) -> Self {
         Self {
-            id: found.invoice.version.record.id,
-            state: found.invoice.state,
-            url: found.invoice.url,
+            id: invoice.version.record.id,
+            state: invoice.state,
+            url: invoice.url,
         }
     }
 }
@@ -181,11 +207,7 @@ struct Judged {
 
 impl Judged {
     fn status(&self) -> Status {
-        self.findings
-            .iter()
-            .map(|finding| finding.level)
-            .max()
-            .unwrap_or(Status::Ready)
+        highest(&self.findings)
     }
 }
 
@@ -441,7 +463,7 @@ fn documents<'a>(
 }
 
 pub async fn run(store: &Arc<Store>, org: &str, input: PreviewInput) -> Result<Preview, Error> {
-    let mut preview = evaluate(store, org, &input).await?;
+    let mut preview = evaluate(store, org, &input, Purpose::New).await?;
     if preview.invoices.iter().any(|row| row.candidate.is_some()) {
         with_org(store, org, |state, db| {
             let tx = db.transaction()?;
@@ -474,24 +496,33 @@ pub async fn run(store: &Arc<Store>, org: &str, input: PreviewInput) -> Result<P
     Ok(preview)
 }
 
-pub(super) async fn refresh(
+/// What a lookup is for. An update writes to a known record, so it needs no duplicate search.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Purpose {
+    New,
+    Update,
+}
+
+pub(super) async fn examine(
     store: &Arc<Store>,
     org: &str,
     revision: &str,
-    document: &str,
-) -> Result<Option<Candidate>, Error> {
+    ids: Vec<String>,
+    purpose: Purpose,
+) -> Result<Vec<Row>, Error> {
     let input = PreviewInput {
         revision: revision.to_owned(),
-        ids: vec![document.to_owned()],
+        ids,
     };
-    Ok(evaluate(store, org, &input)
-        .await?
-        .invoices
-        .pop()
-        .and_then(|row| row.candidate))
+    Ok(evaluate(store, org, &input, purpose).await?.invoices)
 }
 
-async fn evaluate(store: &Arc<Store>, org: &str, input: &PreviewInput) -> Result<Preview, Error> {
+async fn evaluate(
+    store: &Arc<Store>,
+    org: &str,
+    input: &PreviewInput,
+    purpose: Purpose,
+) -> Result<Preview, Error> {
     let ids: HashSet<&str> = input.ids.iter().map(String::as_str).collect();
     if ids.is_empty() || ids.len() > MAX_INVOICES {
         return Err(Error::Invalid("Choose between 1 and 20 invoices"));
@@ -532,7 +563,7 @@ async fn evaluate(store: &Arc<Store>, org: &str, input: &PreviewInput) -> Result
         Some(Session::open(store, org, revision).await?)
     };
     if let Some(session) = &session {
-        found = look_up(session, &before, &open).await?;
+        found = look_up(session, &before, &open, purpose).await?;
         let after = with_org(store, org, |state, db| {
             snapshot(state, db, org, revision, &ids)
         })?;
@@ -546,40 +577,63 @@ async fn evaluate(store: &Arc<Store>, org: &str, input: &PreviewInput) -> Result
     for doc in docs {
         let judged = &before.invoices[&doc.id];
         let mut findings = judged.findings.clone();
-        let mut candidate = context
-            .as_ref()
-            .and_then(|context| found.candidate(&doc, judged, stamps[&doc.id].clone(), context));
+        let mut candidate = context.as_ref().and_then(|context| {
+            found.candidate(&doc, judged, stamps[&doc.id].clone(), context, purpose)
+        });
+        let mut transfer_issue = None;
+        let mut has_record = false;
         if judged.status() < Status::Blocked {
+            if candidate.is_none() {
+                transfer_issue = Some("Sending requires an adapter with draft creation, draft recovery, original upload and a successful duplicate search.");
+            }
             findings.extend(found.findings(&doc.id, judged));
             findings.extend(evidence(store, &doc, &settings)?);
-        }
-        let status = findings
-            .iter()
-            .map(|finding| finding.level)
-            .max()
-            .unwrap_or(Status::Ready);
-        findings.sort_by_key(|finding| std::cmp::Reverse(finding.level));
-        let mut transfer_issue = if status < Status::Blocked && candidate.is_none() {
-            Some("Sending requires an adapter with draft creation, draft recovery, original upload and a successful duplicate search.")
-        } else {
-            None
-        };
-        if status < Status::Blocked {
-            if let (Some(proposed), Some(session)) = (&mut candidate, &session) {
-                let previous =
-                    with_org(store, org, |_, db| transfer::previous_record(db, proposed))?;
-                if let Some((id, invoice)) = previous {
-                    if matches!(
-                        session.ask(Request::ReadInvoice { invoice }, None).await?,
-                        Some((Data::ReadInvoice(None), _))
-                    ) {
-                        proposed.replaces = Some(id);
-                    } else {
-                        candidate = None;
-                        transfer_issue = Some("The previous ERP record must be confirmed absent before sending again.");
+            if let (Purpose::New, Some(session)) = (purpose, &session) {
+                // An invoice linked by a person is not marked in the ERP, so only the link shows it.
+                let linked = with_org(store, org, |_, db| {
+                    let record = seen(db, org, revision)?;
+                    Ok(link::storage::get(db, &scope(org, &record), &doc.id)?
+                        .map(|link| link.record_id(&scope(org, &record))))
+                })?;
+                if let Some(invoice) = linked {
+                    let request = Request::ReadInvoice {
+                        invoice: invoice.clone(),
+                    };
+                    match session.ask(request, None).await? {
+                        Some((Data::ReadInvoice(None), _)) => {
+                            if let Some(candidate) = &mut candidate {
+                                candidate.replaces = Some(invoice.id);
+                            }
+                        }
+                        answer => {
+                            has_record = true;
+                            candidate = None;
+                            transfer_issue = Some(
+                                "The previous ERP record must be confirmed absent before sending again.",
+                            );
+                            if let Some((Data::ReadInvoice(Some(invoice)), _)) = answer {
+                                transfer_issue = None;
+                                let known = |finding: &Finding| {
+                                    matches!(finding.reason, Reason::InErp { .. })
+                                };
+                                if !findings.iter().any(known) {
+                                    findings.push(Finding {
+                                        level: Status::InErp,
+                                        reason: Reason::InErp {
+                                            records: vec![Existing::from(*invoice)],
+                                        },
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+        let status = highest(&findings);
+        findings.sort_by_key(|finding| std::cmp::Reverse(finding.level));
+        if status >= Status::Blocked {
+            transfer_issue = None;
         }
         invoices.push(Row {
             id: doc.id,
@@ -588,12 +642,21 @@ async fn evaluate(store: &Arc<Store>, org: &str, input: &PreviewInput) -> Result
             date: doc.date,
             status,
             findings,
+            linked: has_record,
             candidate: candidate.filter(|_| status < Status::Blocked),
             transfer_token: None,
             transfer_issue,
         });
     }
     Ok(Preview { invoices })
+}
+
+fn highest(findings: &[Finding]) -> Status {
+    findings
+        .iter()
+        .map(|finding| finding.level)
+        .max()
+        .unwrap_or(Status::Ready)
 }
 
 fn evidence(store: &Store, doc: &Document, settings: &Settings) -> Result<Vec<Finding>, Error> {
@@ -616,6 +679,7 @@ async fn look_up(
     session: &Session<'_>,
     before: &Snapshot,
     open: &[&String],
+    purpose: Purpose,
 ) -> Result<Lookups, Error> {
     let mut found = Lookups::default();
     let invoices = || open.iter().map(|id| (*id, &before.invoices[*id]));
@@ -635,6 +699,9 @@ async fn look_up(
         if !found.vendors.contains_key(vendor) {
             let resolution = resolve_vendor(session, &before.choices, vendor).await?;
             found.vendors.insert(vendor.clone(), resolution);
+        }
+        if purpose == Purpose::Update {
+            continue;
         }
         // Even without a usable vendor, the ERP can already have this document.
         let vendor = match &found.vendors[vendor] {
@@ -662,28 +729,80 @@ async fn look_up(
 }
 
 impl Lookups {
+    /// The mappings as saved, without asking the ERP whether its records still exist.
+    fn assumed(choices: &Choices, judged: &Judged) -> Self {
+        let mapped = |target: &super::storage::Target| Resolution::Mapped {
+            record: super::mapping::Shown {
+                id: target.id.clone(),
+                label: target.label.clone(),
+                detail: target.detail.clone(),
+                url: None,
+            },
+        };
+        Self {
+            vendors: judged
+                .vendor
+                .iter()
+                .map(|id| {
+                    let target = choices.vendors.get(id);
+                    (id.clone(), target.map_or(Resolution::Unmapped, mapped))
+                })
+                .collect(),
+            tags: judged
+                .tags
+                .iter()
+                .map(|tag| {
+                    let resolution = match choices.tags.get(&tag.id) {
+                        None => Resolution::Unmapped,
+                        Some(target) if target.group != tag.group_id => Resolution::Regrouped,
+                        Some(target) => mapped(target),
+                    };
+                    (tag.id.clone(), resolution)
+                })
+                .collect(),
+            matches: HashMap::new(),
+        }
+    }
+
     fn candidate(
         &self,
         doc: &Document,
         judged: &Judged,
         stamp: String,
         context: &transfer::Context,
+        purpose: Purpose,
     ) -> Option<Candidate> {
         if judged.status() >= Status::Blocked || !context.can_send {
             return None;
         }
-        let matches = self.matches.get(&doc.id)?.as_ref()?;
-        if matches
-            .iter()
-            .any(|entry| entry.basis == MatchBasis::Document)
-        {
-            return None;
+        let mut similar = Vec::new();
+        if purpose == Purpose::New {
+            let matches = self.matches.get(&doc.id)?.as_ref()?;
+            if matches
+                .iter()
+                .any(|entry| entry.basis == MatchBasis::Document)
+            {
+                return None;
+            }
+            similar = matches
+                .iter()
+                .map(|entry| entry.invoice.version.record.id.clone())
+                .collect();
+            similar.sort();
         }
-        let mut similar: Vec<_> = matches
-            .iter()
-            .map(|entry| entry.invoice.version.record.id.clone())
-            .collect();
-        similar.sort();
+        Some(Candidate {
+            draft: self.draft(doc, judged, &context.settings.scope)?,
+            stamp,
+            similar,
+            file: doc.pdf_file.clone(),
+            release: context.release.clone(),
+            revision: context.record.revision.clone(),
+            replaces: None,
+            update: purpose == Purpose::Update,
+        })
+    }
+
+    fn draft(&self, doc: &Document, judged: &Judged, scope: &Scope) -> Option<InvoiceDraft> {
         let Resolution::Mapped { record } = self.vendors.get(judged.vendor.as_ref()?)? else {
             return None;
         };
@@ -697,11 +816,7 @@ impl Lookups {
                 Some(TagMapping {
                     tag: tag.id.clone(),
                     group: tag.group_id.clone(),
-                    target: super::transfer::record_id(
-                        context,
-                        super::contract::RecordKind::TagTarget,
-                        &record.id,
-                    ),
+                    target: transfer::record_id(scope, RecordKind::TagTarget, &record.id),
                 })
             })
             .collect();
@@ -709,16 +824,12 @@ impl Lookups {
         let amount = total(doc)?;
         let currency = doc.currency.as_deref()?;
         let (total, subtotal, taxes) = draft_amounts(doc, &amount, currency)?;
-        let draft = InvoiceDraft {
+        Some(InvoiceDraft {
             document: doc.id.clone(),
             document_sha256: doc.pdf_sha256.clone(),
             idempotency_key: String::new(),
             expected: None,
-            vendor: super::transfer::record_id(
-                context,
-                super::contract::RecordKind::Vendor,
-                &record.id,
-            ),
+            vendor: transfer::record_id(scope, RecordKind::Vendor, &record.id),
             tags,
             invoice_number: judged.number.clone(),
             invoice_date: doc.date.parse().ok()?,
@@ -734,15 +845,6 @@ impl Lookups {
             subtotal,
             taxes,
             payment: reviewed_payment(doc),
-        };
-        Some(Candidate {
-            draft,
-            stamp,
-            similar,
-            file: doc.pdf_file.clone(),
-            release: context.release.clone(),
-            revision: context.record.revision.clone(),
-            replaces: None,
         })
     }
 
@@ -784,7 +886,9 @@ impl Lookups {
                 let (linked, similar): (Vec<_>, Vec<_>) = matches
                     .into_iter()
                     .partition(|found| found.basis == MatchBasis::Document);
-                let records = |found: Vec<InvoiceMatch>| found.into_iter().map(Existing::from);
+                let records = |found: Vec<InvoiceMatch>| {
+                    found.into_iter().map(|entry| Existing::from(entry.invoice))
+                };
                 if !linked.is_empty() {
                     findings.push(Finding {
                         level: Status::InErp,
@@ -975,6 +1079,91 @@ fn stamp(doc: &Document, judged: &Judged, choices: &Choices) -> String {
     crate::store::hex(&Sha256::digest(value.to_string()))
 }
 
+/// What BillCraft alone knows about an invoice and the draft it would send.
+pub(super) struct Local<'a> {
+    pub doc: &'a Document,
+    pub status: Status,
+    pub findings: Vec<Finding>,
+    /// Missing if the invoice's own data keeps it out of the ERP.
+    pub stamp: Option<String>,
+    /// Missing if the invoice cannot be sent. Assumes that mapped ERP records still exist.
+    pub draft: Option<InvoiceDraft>,
+}
+
+impl Local<'_> {
+    /// A tagging rule could still change the tags, so nothing is sent without a person.
+    pub fn undecided(&self) -> bool {
+        self.findings.iter().any(Finding::undecided)
+    }
+
+    pub fn unsupported_type(&self) -> bool {
+        let other = |finding: &Finding| matches!(finding.reason, Reason::UnsupportedType { .. });
+        self.findings.iter().any(other)
+    }
+}
+
+impl Finding {
+    fn undecided(&self) -> bool {
+        matches!(self.reason, Reason::UndecidedRules { .. })
+    }
+}
+
+/// Judges many invoices of an organization with its mappings read once.
+pub(super) struct Locals<'a> {
+    state: &'a State,
+    db: &'a rusqlite::Connection,
+    pub choices: Choices,
+    scope: Scope,
+    docs: HashMap<&'a str, &'a Document>,
+}
+
+impl<'a> Locals<'a> {
+    pub fn load(
+        state: &'a State,
+        db: &'a rusqlite::Connection,
+        record: &Record,
+        org: &str,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            state,
+            db,
+            choices: Choices::load(db, org, record)?,
+            scope: scope(org, record),
+            docs: state
+                .documents
+                .iter()
+                .filter(|doc| doc.org_id == org)
+                .map(|doc| (doc.id.as_str(), doc))
+                .collect(),
+        })
+    }
+
+    pub fn get(&self, id: &str) -> Option<Local<'a>> {
+        let doc = *self.docs.get(id)?;
+        let text = || {
+            crate::database::pdf_text(self.db, &doc.org_id, &doc.pdf_sha256)
+                .unwrap_or(PdfText::Pending)
+        };
+        let judged = judge(self.state, doc, &text);
+        let stamp = (judged.status() < Status::Blocked).then(|| stamp(doc, &judged, &self.choices));
+        let mut findings = judged.findings.clone();
+        let mut draft = None;
+        if stamp.is_some() {
+            let mut saved = Lookups::assumed(&self.choices, &judged);
+            draft = saved.draft(doc, &judged, &self.scope);
+            findings.extend(saved.findings(id, &judged));
+        }
+        let status = highest(&findings);
+        Some(Local {
+            doc,
+            status,
+            findings,
+            stamp,
+            draft: draft.filter(|_| status < Status::Blocked),
+        })
+    }
+}
+
 pub(super) fn local_stamp(
     state: &State,
     db: &rusqlite::Connection,
@@ -982,15 +1171,7 @@ pub(super) fn local_stamp(
     org: &str,
     id: &str,
 ) -> Result<Option<String>, Error> {
-    let Some(doc) = state
-        .documents
-        .iter()
-        .find(|doc| doc.id == id && doc.org_id == org)
-    else {
-        return Ok(None);
-    };
-    let choices = Choices::load(db, org, record)?;
-    let text = || crate::database::pdf_text(db, org, &doc.pdf_sha256).unwrap_or(PdfText::Pending);
-    let judged = judge(state, doc, &text);
-    Ok((judged.status() < Status::Blocked).then(|| stamp(doc, &judged, &choices)))
+    Ok(Locals::load(state, db, record, org)?
+        .get(id)
+        .and_then(|local| local.stamp))
 }

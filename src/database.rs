@@ -1,12 +1,12 @@
 //! SQLite storage for invoice records and the application configuration.
-use crate::model::{Document, State};
+use crate::model::{DocStatus, Document, State};
 use crate::pdf_text::{Extraction, PdfText, TextStatus, EXTRACTOR_VERSION};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 8;
+const SCHEMA_VERSION: u32 = 9;
 /// Plugin modules by SHA-256, so saving the state does not rewrite them.
 const WASM_MODULES: &str = "CREATE TABLE IF NOT EXISTS wasm_modules (
     sha256 TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL
@@ -192,13 +192,31 @@ pub fn write_document(db: &Connection, doc: &Document, replace: bool) -> Result<
     Ok(())
 }
 
+/// Saves a new invoice, and queues it for an unattended ERP sync if it is already accepted.
+pub fn add_document(db: &mut Connection, doc: &Document) -> Result<()> {
+    let tx = db.transaction()?;
+    write_document(&tx, doc, false)?;
+    if doc.status == DocStatus::Accepted {
+        crate::financial::link::storage::enqueue(&tx, &doc.org_id, &doc.id)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> Result<()> {
     let tx = db.transaction()?;
     save_state(&tx, after)?;
     let mut old: HashMap<_, _> = before.documents.iter().map(|doc| (&doc.id, doc)).collect();
     for doc in &after.documents {
-        if old.remove(&doc.id) != Some(doc) {
+        let previous = old.remove(&doc.id);
+        if previous != Some(doc) {
             write_document(&tx, doc, true)?;
+            // Only newly accepted invoices. Older ones need the backfill, where a person sees them.
+            if doc.status == DocStatus::Accepted
+                && previous.is_none_or(|previous| previous.status != DocStatus::Accepted)
+            {
+                crate::financial::link::storage::enqueue(&tx, &doc.org_id, &doc.id)?;
+            }
         }
     }
     for (id, doc) in &old {
@@ -496,6 +514,8 @@ fn migrate(db: &mut Connection) -> Result<()> {
     crate::supplier::storage::migrate(&tx)?;
     tx.execute_batch(crate::financial::storage::SCHEMA)?;
     tx.execute_batch(crate::financial::transfer::storage::SCHEMA)?;
+    crate::financial::storage::migrate(&tx)?;
+    crate::financial::link::storage::migrate(&tx)?;
     let has_operation: bool = tx.query_row(
         "SELECT count(*) > 0 FROM pragma_table_info('payment_analysis') WHERE name = 'operation'",
         [],
