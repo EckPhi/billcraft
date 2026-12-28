@@ -514,6 +514,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
     crate::supplier::storage::migrate(&tx)?;
     tx.execute_batch(crate::financial::storage::SCHEMA)?;
     tx.execute_batch(crate::financial::transfer::storage::SCHEMA)?;
+    tx.execute_batch(crate::financial::bank::storage::SCHEMA)?;
     crate::financial::storage::migrate(&tx)?;
     crate::financial::link::storage::migrate(&tx)?;
     let has_operation: bool = tx.query_row(

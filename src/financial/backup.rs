@@ -1,5 +1,6 @@
 //! The part of an ERP connection that a portable backup contains. Without the links, a restored
 //! installation would send its invoices again. Credentials and approvals are never included.
+use super::bank;
 use super::link::{self, Link};
 use super::service::scope;
 use super::storage::{self, Record, Subject, Target};
@@ -27,6 +28,8 @@ struct Company {
     company: String,
     mappings: Vec<Mapping>,
     links: Vec<Link>,
+    #[serde(default)]
+    bank: bank::Saved,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -84,6 +87,7 @@ fn save_company(
     }
     Ok(Company {
         links: link::storage::all(db, &scope(org, &record), false)?,
+        bank: bank::save(db, &scope(org, &record))?,
         company: record.company,
         mappings,
     })
@@ -144,6 +148,7 @@ pub(crate) fn restore(db: &mut Connection, state: &State, entries: Vec<Entry>) -
                     .filter(|url| Url::parse(url).is_ok_and(|url| url.origin() == origin.origin()));
                 link::storage::save(&tx, &scope, &link, Some(0))?;
             }
+            bank::restore(&tx, &scope, saved.bank)?;
         }
         transfer::restore(&tx, &current, entry.transfers)?;
         tx.commit()?;

@@ -1,5 +1,6 @@
-//! Work without a person: checking linked records, sending newly accepted invoices, updating
+//! Work without a person: checking linked records, reading bookings, sending newly accepted invoices, updating
 //! untouched drafts and reviewing a backfill. The transfer worker runs it between transfers.
+use super::bank;
 use super::contract::{Data, Request, Scope};
 use super::link::{self, storage, Desk};
 use super::preview::{self, Locals, Purpose};
@@ -115,6 +116,7 @@ enum Work {
     Send(String),
     /// The time at which the check was due tells it apart from a later request.
     Check(String, i64),
+    Bookings(bank::storage::Window),
     Review(Vec<String>),
 }
 
@@ -132,7 +134,7 @@ pub(super) fn tasks(store: &Store, busy: &HashSet<String>) -> Vec<Task> {
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         let mut tasks = Vec::new();
         for org in transfer::storage::idle(&db, time)? {
-            let Some((record, _)) = service::usable(state, &db, &org)? else {
+            let Some((record, entry)) = service::usable(state, &db, &org)? else {
                 continue;
             };
             if busy.contains(&record.id) {
@@ -147,6 +149,8 @@ pub(super) fn tasks(store: &Store, busy: &HashSet<String>) -> Vec<Task> {
                 Work::Send(document)
             } else if let Some((document, due)) = storage::due_check(&db, &scope, time)? {
                 Work::Check(document, due)
+            } else if let Some(window) = bank::due(&db, &scope, entry, time)? {
+                Work::Bookings(window)
             } else {
                 let mut documents = Vec::new();
                 if storage::backfill(&db, &scope)?.is_some() {
@@ -181,6 +185,9 @@ impl Task {
         let result = match &self.work {
             Work::Send(document) => self.send(store, document).await,
             Work::Check(document, due) => self.check(store, document, *due).await,
+            Work::Bookings(window) => {
+                bank::import(store, &self.org, &self.revision, &self.scope, window).await
+            }
             Work::Review(documents) => self.review(store, documents).await,
         };
         let Err(failure) = result else { return };
@@ -208,6 +215,11 @@ impl Task {
     fn settle(&self, store: &Store, failure: StepFailure) -> Result<i64, Error> {
         if failure.unauthorized {
             service::pause_unauthorized(store, &self.org, &self.revision)?;
+        }
+        if let Work::Bookings(window) = &self.work {
+            with_org(store, &self.org, |_, db| {
+                Ok(bank::failed(db, &self.scope, window, &failure)?)
+            })?;
         }
         if failure.retry {
             let advertised = failure
@@ -238,6 +250,7 @@ impl Task {
                     let stamp = stamp.unwrap_or_default();
                     storage::hold(db, &self.org, document, &stamp, &reason)?;
                 }
+                Work::Bookings(_) => {}
                 Work::Review(documents) => {
                     for document in documents {
                         let failed = Reviewed::failed(message);

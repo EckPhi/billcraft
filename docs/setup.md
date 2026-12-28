@@ -152,7 +152,7 @@ export credentials, custom plugins and integration configuration. This ZIP is no
 Without that option, custom plugin definitions, arbitrary integration configuration, and
 connection URLs that may contain secrets are omitted. API keys and access tokens of provider
 plugins and of the ERP connection are never included, so enter them again after a restore. A
-backup with invoices contains the ERP address, mappings and record links, so that a restored
+backup with invoices contains the ERP address, mappings, record links and bank settings, so that a restored
 installation does not send invoices twice. The [ERP connection stays
 disabled](financial-integrations.md#backups) until you enter its credential. Browser sessions,
 exported copies, and environment variables such as `BC_PASSWORD` are outside the backup. You

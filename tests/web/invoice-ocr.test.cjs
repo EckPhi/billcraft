@@ -24,7 +24,7 @@ function harness() {
     sel: (value) => ({ value }), field: (_, input) => input,
     TYPE_LABELS: {}, paymentDrafts: new Map(), currentOrg: "org", S: { vendors: [], destinations: [], ui: { inboxInvoiceDrafts: new Map() } },
     invoiceAvatar() {}, icon() {}, money() {}, providerLabel() {}, fmtTime() {},
-    pdfTextLine() {}, erpTransferLine() {}, erpLinkLine() {}, tagEditor() {}, exportDialog() {}, toast() {}, render() {}, fail(error) { throw error; },
+    pdfTextLine() {}, erpTransferLine() {}, erpPaymentLine() {}, erpLinkLine() {}, tagEditor() {}, exportDialog() {}, toast() {}, render() {}, fail(error) { throw error; },
     paymentPanel: (_, onResult) => { receiveSuggestions = onResult; },
     api: async (method, url, body) => requests.push({ method, url, body }),
     reload: async () => {},

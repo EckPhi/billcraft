@@ -542,6 +542,7 @@ async fn adapter_conformance_preserves_split_consolidated_and_reversed_allocatio
     reversed.status = BankStatus::Reversed;
     reversed.reverses = Some(split.version.record.clone());
     reversed.bank_amount = money("-9007199254740993.13", "EUR", 2);
+    reversed.invoice_amount = Some(money("-123.456", "KWD", 3));
     let reply = Reply::Ok(Data::ConfirmedAllocations(Page {
         items: vec![first, split, consolidated, reversed],
         next_cursor: Some("opaque-next".into()),
@@ -701,7 +702,9 @@ async fn adapter_conformance_rejects_foreign_or_unproven_evidence() {
     foreign_account.transaction.account = Some("bank-b".into());
     let mut wrong_date = allocation("id", "invoice-a", "transaction-a");
     wrong_date.booking_date = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
-    for invalid in [foreign_invoice, foreign_account, wrong_date] {
+    let mut opposite = allocation("id", "invoice-a", "transaction-a");
+    opposite.invoice_amount = Some(money("-123.456", "KWD", 3));
+    for invalid in [foreign_invoice, foreign_account, wrong_date, opposite] {
         let reply = Reply::Ok(Data::ConfirmedAllocations(Page {
             items: vec![invalid],
             next_cursor: None,
@@ -1205,6 +1208,10 @@ fn snapshot() -> InvoiceSnapshot {
             ..Default::default()
         },
         attachments: vec![attachment(pdf_digest())],
+        settlement: Some(Settlement {
+            open: money("4.00", "EUR", 2),
+            credited: money("0.00", "EUR", 2),
+        }),
         url: Some(format!("{ORIGIN}/app/invoice#erp-invoice")),
     }
 }
@@ -1390,7 +1397,11 @@ async fn invoice_reads_reject_other_records_and_foreign_links() {
     foreign.content.vendor.as_mut().unwrap().scope.company = "other-company".into();
     let mut wrong_kind = snapshot();
     wrong_kind.attachments[0].record.kind = RecordKind::Invoice;
-    let mut invalid = vec![other, foreign, wrong_kind];
+    let mut mixed = snapshot();
+    mixed.settlement.as_mut().unwrap().open.currency = "USD".into();
+    let mut negative = snapshot();
+    negative.settlement.as_mut().unwrap().credited.amount = "-1.00".into();
+    let mut invalid = vec![other, foreign, wrong_kind, mixed, negative];
     for url in [
         "https://another.example.test/app/invoice",
         "https://erp.example.test:8443/app/invoice",

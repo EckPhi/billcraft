@@ -1,0 +1,579 @@
+//! Bookings and confirmed payments, read from the mock ERP by the worker.
+use super::*;
+use crate::financial::contract::{BankStatus, Money, Provenance, Scope, Settlement};
+use chrono::{Days, NaiveDate, Utc};
+
+const BANK: &str = "/api/erp-bank";
+const ACCOUNT: &str = "bank-a";
+
+fn ago(days: u64) -> NaiveDate {
+    let today = chrono::Local::now().date_naive();
+    today.checked_sub_days(Days::new(days)).unwrap()
+}
+
+fn money(amount: &str, currency: &str) -> Money {
+    Money {
+        amount: amount.into(),
+        currency: currency.into(),
+        scale: 2,
+    }
+}
+
+impl World {
+    async fn scope(&self) -> Scope {
+        let connection = self.fixture.overview().await["connection"].clone();
+        let text = |name: &str| connection[name].as_str().unwrap().to_owned();
+        Scope {
+            organization: self.fixture.org.clone(),
+            connection: text("id"),
+            company: text("company"),
+        }
+    }
+
+    async fn bank(&self, method: &str, path: &str, mut body: Value) -> (StatusCode, Value) {
+        body["revision"] = self.fixture.revision().await["revision"].clone();
+        let path = format!("{BANK}{path}");
+        self.fixture.call(method, &path, body).await
+    }
+
+    async fn select(&self, account: &str, start: Value) -> Value {
+        let body = json!({"account": account, "start": start});
+        let (code, reply) = self.bank("PUT", "/accounts", body).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        reply
+    }
+
+    /// Reads every month again and waits for the answers.
+    async fn refresh(&self) -> Value {
+        let pending = || {
+            let db = self.fixture.store.db.lock().unwrap();
+            db.query_row(
+                "SELECT count(*) = 0 OR min(due) <= 0 FROM erp_bank_windows",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+        };
+        let (code, reply) = self.bank("POST", "/refresh", json!({})).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        wait_for(|| (!pending()).then_some(())).await;
+        self.fixture.call("GET", BANK, Value::Null).await.1
+    }
+
+    async fn payment(&self, id: &str) -> Value {
+        let path = format!("/api/erp-payments/{id}");
+        let (code, view) = self.fixture.call("GET", &path, Value::Null).await;
+        assert_eq!(code, StatusCode::OK, "{view}");
+        view
+    }
+
+    /// Waits, because a changed payment first lets the worker read the invoice again.
+    async fn paid(&self, id: &str, status: &str) -> Value {
+        let mut last = Value::Null;
+        for _ in 0..500 {
+            last = self.payment(id).await;
+            if last["status"] == status {
+                return last;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        panic!("{id} never became {status}: {last}");
+    }
+
+    async fn doubt(&self, id: &str, doubt: &str) -> Value {
+        let mut last = Value::Null;
+        for _ in 0..500 {
+            last = self.payment(id).await;
+            if last["doubt"] == doubt {
+                assert_eq!(last["status"], "unknown");
+                return last;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        panic!("{id} never got the doubt {doubt}: {last}");
+    }
+
+    async fn entries(&self, month: Option<NaiveDate>) -> Vec<Value> {
+        let query = month.map_or(String::new(), |month| format!("?month={month}"));
+        let path = format!("{BANK}/entries{query}");
+        let (code, reply) = self.fixture.call("GET", &path, Value::Null).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        reply.as_array().unwrap().clone()
+    }
+
+    /// An invoice of 100 EUR from three weeks ago, posted in the ERP.
+    async fn posted(&self, id: &str, open: &str, credited: &str) -> String {
+        self.sent(id, &[]).await;
+        self.edit(id, |doc| doc.date = ago(20).to_string());
+        self.in_erp(id, |row| {
+            row.state = InvoiceState::Posted;
+            row.content.total = Some(money("100.00", "EUR"));
+        });
+        self.settle_in_erp(id, open, credited);
+        let books = self.books();
+        let mut rows = books.drafts.values();
+        let row = rows
+            .find(|row| row.document.as_deref() == Some(id))
+            .unwrap();
+        row.version.record.id.clone()
+    }
+
+    fn settle_in_erp(&self, id: &str, open: &str, credited: &str) {
+        self.in_erp(id, |row| {
+            row.settlement = Some(Settlement {
+                open: money(open, "EUR"),
+                credited: money(credited, "EUR"),
+            });
+        });
+    }
+}
+
+struct Ledger {
+    scope: Scope,
+}
+
+impl Ledger {
+    fn version(&self, kind: RecordKind, id: &str) -> RecordVersion {
+        RecordVersion {
+            record: RecordId {
+                scope: self.scope.clone(),
+                account: Some(ACCOUNT.into()),
+                kind,
+                id: id.into(),
+            },
+            revision: "1".into(),
+        }
+    }
+
+    fn booking(&self, id: &str, days: u64, amount: &str) -> BankTransaction {
+        BankTransaction {
+            version: self.version(RecordKind::BankTransaction, id),
+            booking_date: ago(days),
+            value_date: None,
+            amount: money(amount, "EUR"),
+            status: BankStatus::Confirmed,
+            reverses: None,
+            provenance: provenance(),
+            counterparty: Some("Acme".into()),
+            counterparty_iban: None,
+            description: Some(format!("Booking {id}")),
+            url: None,
+        }
+    }
+
+    fn allocation(
+        &self,
+        id: &str,
+        booking: &BankTransaction,
+        to: &str,
+        amount: &str,
+    ) -> Allocation {
+        let mut invoice = self.version(RecordKind::Invoice, to).record;
+        invoice.account = None;
+        Allocation {
+            version: self.version(RecordKind::Allocation, id),
+            invoice,
+            transaction: booking.version.record.clone(),
+            booking_date: booking.booking_date,
+            bank_amount: money(amount, "EUR"),
+            invoice_amount: None,
+            status: BankStatus::Confirmed,
+            reverses: None,
+            provenance: provenance(),
+        }
+    }
+}
+
+fn provenance() -> Provenance {
+    Provenance {
+        provider_status: "Reconciled".into(),
+        observed_at: Utc::now(),
+    }
+}
+
+/// An ERP with one bank account, which is complete, and a selected start date.
+async fn bank_world() -> (World, tokio::task::JoinHandle<()>, Ledger) {
+    let world = World::new().await;
+    world.books().bank_accounts = named(&[(ACCOUNT, "Giro"), ("bank-b", "Savings")]);
+    world.books().complete = Some(DateRange {
+        from: ago(60),
+        through: ago(0),
+    });
+    let worker = worker(&world.fixture);
+    let ledger = Ledger {
+        scope: world.scope().await,
+    };
+    world.select(ACCOUNT, json!(ago(45))).await;
+    world.refresh().await;
+    (world, worker, ledger)
+}
+
+fn count(world: &World, table: &str) -> i64 {
+    let db = world.fixture.store.db.lock().unwrap();
+    let query = format!("SELECT count(*) FROM {table}");
+    db.query_row(&query, [], |row| row.get(0)).unwrap()
+}
+
+#[tokio::test]
+async fn partial_split_and_consolidated_payments_follow_the_erp() {
+    let (world, _worker, ledger) = bank_world().await;
+    let first = world.posted("first", "100.00", "0.00").await;
+    let second = world.posted("second", "100.00", "0.00").await;
+    let unpaid = world.paid_after_refresh("first", "unpaid").await;
+    assert_eq!(unpaid["remaining"]["amount"], "100.00");
+    assert_eq!(unpaid["covered_through"], json!(ago(0)));
+
+    let partial = ledger.booking("t1", 10, "-60.00");
+    let shared = ledger.booking("t2", 5, "-140.00");
+    {
+        let mut books = world.books();
+        books.allocations = vec![ledger.allocation("a1", &partial, &first, "-60.00")];
+        books.bookings = vec![partial, shared.clone()];
+    }
+    world.settle_in_erp("first", "0.00", "0.00");
+    // The ERP counts a payment of 40 that no booking confirms.
+    let view = world.paid_after_refresh("first", "partial").await;
+    assert_eq!(view["paid"]["amount"], "60.00");
+    assert_eq!(view["remaining"]["amount"], "40.00");
+    assert_eq!(view["pending"]["amount"], "40.00");
+    assert_eq!(view["payments"][0]["booking_date"], json!(ago(10)));
+    assert_eq!(view["payments"][0]["value_date"], Value::Null);
+    assert_eq!(view["payments"][0]["account"], "Giro");
+
+    // Three allocations need a second page if they are in the same month.
+    world.books().allocations.extend([
+        ledger.allocation("a2", &shared, &first, "-40.00"),
+        ledger.allocation("a3", &shared, &second, "-100.00"),
+    ]);
+    world.settle_in_erp("second", "0.00", "0.00");
+    let view = world.paid_after_refresh("first", "paid").await;
+    assert_eq!(view["payments"].as_array().unwrap().len(), 2);
+    assert_eq!(view["pending"], Value::Null);
+    world.paid("second", "paid").await;
+    // Reading the same months again adds nothing.
+    world.refresh().await;
+    assert_eq!(count(&world, "erp_bank_transactions"), 2);
+    assert_eq!(count(&world, "erp_bank_allocations"), 3);
+    assert!(world.entries(None).await.is_empty());
+}
+
+impl World {
+    async fn paid_after_refresh(&self, id: &str, status: &str) -> Value {
+        self.refresh().await;
+        self.recheck(id).await;
+        self.paid(id, status).await
+    }
+}
+
+#[tokio::test]
+async fn an_undone_match_never_counts_and_needs_an_explanation() {
+    let (world, _worker, ledger) = bank_world().await;
+    let invoice = world.posted("undone", "0.00", "0.00").await;
+    let booking = ledger.booking("t1", 10, "-100.00");
+    let allocation = ledger.allocation("a1", &booking, &invoice, "-100.00");
+    world.books().bookings = vec![booking];
+    world.books().allocations = vec![allocation.clone()];
+    world.paid_after_refresh("undone", "paid").await;
+
+    // The ERP leaves the match out without a word.
+    world.books().allocations.clear();
+    world.settle_in_erp("undone", "100.00", "0.00");
+    world.refresh().await;
+    let view = world.doubt("undone", "no_longer_reported").await;
+    assert_eq!(view["payments"][0]["standing"], "missing");
+    assert_eq!(world.entries(None).await[0]["matching"], "unmatched");
+
+    // Its log says that a person undid it.
+    let mut retracted = allocation.clone();
+    retracted.status = BankStatus::Retracted;
+    retracted.version.revision = "2".into();
+    retracted.provenance = provenance();
+    world.books().allocations = vec![retracted.clone()];
+    let view = world.paid_after_refresh("undone", "unpaid").await;
+    assert_eq!(view["payments"][0]["standing"], "retracted");
+
+    // A late answer from before the correction changes nothing.
+    world.books().allocations = vec![allocation.clone()];
+    world.refresh().await;
+    world.paid("undone", "unpaid").await;
+    let mut again = allocation;
+    again.version.revision = "3".into();
+    again.provenance = provenance();
+    world.books().allocations = vec![again.clone()];
+    world.settle_in_erp("undone", "0.00", "0.00");
+    world.paid_after_refresh("undone", "paid").await;
+
+    // The bank returns the money, and the ERP reverses the allocation.
+    let returned = ledger.booking("t2", 3, "100.00");
+    let mut reversal = ledger.allocation("a2", &returned, &invoice, "100.00");
+    reversal.status = BankStatus::Reversed;
+    reversal.reverses = Some(again.version.record.clone());
+    world.books().bookings.push(returned);
+    world.books().allocations.push(reversal);
+    world.settle_in_erp("undone", "100.00", "0.00");
+    let view = world.paid_after_refresh("undone", "unpaid").await;
+    assert_eq!(view["payments"][0]["standing"], "reversed");
+}
+
+#[tokio::test]
+async fn an_invoice_counts_as_unpaid_only_if_the_bookings_are_complete() {
+    let (world, _worker, _ledger) = bank_world().await;
+    world.books().complete = None;
+    world.posted("open", "100.00", "0.00").await;
+    world.refresh().await;
+    world.recheck("open").await;
+    world.doubt("open", "coverage").await;
+    let confirm = |from: NaiveDate, through: NaiveDate, note: &str| json!({"account": ACCOUNT, "from": from, "through": through, "note": note});
+    let path = "/confirmations";
+    for refused in [
+        confirm(ago(40), ago(2), " "),
+        confirm(ago(2), ago(40), "Statement"),
+        confirm(ago(50), ago(2), "Statement"),
+    ] {
+        assert_eq!(
+            world.bank("POST", path, refused).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let body = confirm(ago(40), ago(2), "Compared with the statement");
+    let (code, reply) = world.bank("POST", path, body).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    let view = world.paid("open", "unpaid").await;
+    assert_eq!(view["covered_through"], json!(ago(2)));
+    let overview = world.refresh().await;
+    let account = &overview["accounts"][0];
+    // The ERP's own statement stays apart from the person's.
+    assert_eq!(account["months"][0]["coverage"]["state"], "unknown");
+    let confirmation = &account["confirmations"][0];
+    assert_eq!(confirmation["note"], "Compared with the statement");
+    let body = json!({"confirmation": confirmation["id"]});
+    assert_eq!(world.bank("DELETE", path, body).await.0, StatusCode::OK);
+    world.doubt("open", "coverage").await;
+}
+
+#[tokio::test]
+async fn credits_overpayments_currencies_and_contradictions_are_told_apart() {
+    let (world, _worker, ledger) = bank_world().await;
+    let ids = [
+        "credited",
+        "reduced",
+        "over",
+        "foreign",
+        "vague",
+        "contradicting",
+    ];
+    let mut records = Vec::new();
+    for (id, open, credit) in [
+        (ids[0], "0.00", "100.00"),
+        (ids[1], "0.00", "30.00"),
+        (ids[2], "-20.00", "0.00"),
+        (ids[3], "0.00", "0.00"),
+        (ids[4], "0.00", "0.00"),
+        (ids[5], "0.00", "0.00"),
+    ] {
+        records.push(world.posted(id, open, credit).await);
+    }
+    let mut dollars = ledger.booking("t3", 8, "-110.00");
+    dollars.amount.currency = "USD".into();
+    let mut foreign = ledger.allocation("a3", &dollars, &records[3], "-110.00");
+    foreign.bank_amount.currency = "USD".into();
+    let mut vague_booking = dollars.clone();
+    vague_booking.version.record.id = "t4".into();
+    let mut vague = ledger.allocation("a4", &vague_booking, &records[4], "-110.00");
+    vague.bank_amount.currency = "USD".into();
+    foreign.invoice_amount = Some(money("-100.00", "EUR"));
+    let reduced = ledger.booking("t1", 9, "-70.00");
+    let over = ledger.booking("t2", 9, "-120.00");
+    let small = ledger.booking("t5", 7, "-50.00");
+    {
+        let mut books = world.books();
+        books.allocations = vec![
+            ledger.allocation("a1", &reduced, &records[1], "-70.00"),
+            ledger.allocation("a2", &over, &records[2], "-120.00"),
+            foreign,
+            vague,
+            ledger.allocation("a5", &small, &records[5], "-100.00"),
+        ];
+        books.bookings = vec![reduced, over, dollars, vague_booking, small];
+    }
+    world.refresh().await;
+    for id in ids {
+        world.recheck(id).await;
+    }
+    world.paid("credited", "credited").await;
+    world.paid("reduced", "paid").await;
+    let over = world.paid("over", "overpaid").await;
+    assert_eq!(over["remaining"]["amount"], "-20.00");
+    world.paid("foreign", "paid").await;
+    world.doubt("vague", "currency").await;
+    world.doubt("contradicting", "mismatch").await;
+    let open = world.entries(None).await;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["matching"], "mismatch");
+
+    // Without the ERP's amounts, or before it is posted, nothing is claimed.
+    world.in_erp("reduced", |row| row.settlement = None);
+    world.recheck("reduced").await;
+    world.doubt("reduced", "no_amounts").await;
+    world.in_erp("over", |row| row.state = InvoiceState::Draft);
+    world.recheck("over").await;
+    world.doubt("over", "not_posted").await;
+    world.invoice("local", &[]);
+    world.doubt("local", "not_linked").await;
+}
+
+#[tokio::test]
+async fn an_interrupted_or_stale_import_keeps_the_facts_but_claims_nothing_new() {
+    let (world, _worker, ledger) = bank_world().await;
+    let invoice = world.posted("stale", "0.00", "0.00").await;
+    let booking = ledger.booking("t1", 10, "-100.00");
+    world.books().allocations = vec![ledger.allocation("a1", &booking, &invoice, "-100.00")];
+    world.books().bookings = vec![booking];
+    world.paid_after_refresh("stale", "paid").await;
+
+    // The payments arrive without their match, but the bookings do not arrive at all.
+    world.books().allocations.clear();
+    for _ in 0..40 {
+        let failure = plan(Operation::BookedTransactions, 500, false);
+        world.books().plans.push(failure);
+    }
+    let (code, _) = world.bank("POST", "/refresh", json!({})).await;
+    assert_eq!(code, StatusCode::OK);
+    let mut problem = Value::Null;
+    for _ in 0..500 {
+        let overview = world.fixture.call("GET", BANK, Value::Null).await.1;
+        problem = overview["accounts"][0]["problem"].clone();
+        if !problem.is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(problem, "The ERP is temporarily unavailable.");
+    assert_eq!(world.payment("stale").await["status"], "paid");
+    {
+        let db = world.fixture.store.db.lock().unwrap();
+        db.execute("UPDATE erp_bank_windows SET refreshed=refreshed-200000", [])
+            .unwrap();
+    }
+    let view = world.doubt("stale", "stale").await;
+    // The evidence is still visible.
+    assert_eq!(view["paid"]["amount"], "100.00");
+    let overview = world.fixture.call("GET", BANK, Value::Null).await.1;
+    assert_eq!(overview["accounts"][0]["stale"], true);
+}
+
+#[tokio::test]
+async fn outgoing_bookings_need_an_invoice_or_an_explicit_reason() {
+    let (world, _worker, ledger) = bank_world().await;
+    let mut fee = ledger.booking("fee", 10, "-4.90");
+    let incoming = ledger.booking("rent", 10, "850.00");
+    world.books().bookings = vec![fee.clone(), incoming];
+    world.refresh().await;
+    let open = world.entries(None).await;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["matching"], "unmatched");
+    assert_eq!(open[0]["description"], "Booking fee");
+    // Incoming bookings stay available, without any interpretation.
+    let all = world.entries(Some(ago(10))).await;
+    let rent = all.iter().find(|row| row["transaction"] == "rent").unwrap();
+    assert_eq!(rent["incoming"], true);
+    assert_eq!(rent["matching"], "unmatched");
+
+    let review = |row: &Value, reason: Value, note: &str| json!({"account": ACCOUNT, "transaction": row["transaction"], "stamp": row["stamp"], "reason": reason, "note": note});
+    let path = "/reviews";
+    for (body, expected) in [
+        (
+            review(&open[0], json!("no_document"), ""),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            review(&open[0], json!("guess"), ""),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (review(rent, json!("fee"), ""), StatusCode::BAD_REQUEST),
+        (
+            review(&open[0], json!("fee"), "Account fee"),
+            StatusCode::OK,
+        ),
+    ] {
+        let (code, reply) = world.bank("PUT", path, body).await;
+        assert_eq!(code, expected, "{reply}");
+    }
+    assert!(world.entries(None).await.is_empty());
+
+    // The reason was given for another amount.
+    fee.amount = money("-49.00", "EUR");
+    fee.provenance = provenance();
+    world.books().bookings = vec![fee];
+    world.refresh().await;
+    let open = world.entries(None).await;
+    assert_eq!(open[0]["amount"]["amount"], "-49.00");
+    assert_eq!(open[0]["review"], Value::Null);
+}
+
+#[tokio::test]
+async fn bank_data_stays_within_its_organization_and_selected_accounts() {
+    let (world, _worker, ledger) = bank_world().await;
+    let mut other = ledger.booking("hidden", 10, "-5.00");
+    other.version.record.account = Some("bank-b".into());
+    world.books().bookings = vec![ledger.booking("own", 10, "-5.00"), other];
+    world.refresh().await;
+    assert_eq!(count(&world, "erp_bank_transactions"), 1);
+    for path in [BANK.to_owned(), format!("{BANK}/entries")] {
+        let (code, reply) = world
+            .fixture
+            .call_as("other-org", "GET", &path, Value::Null)
+            .await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(!reply.to_string().contains("Giro") && !reply.to_string().contains("own"));
+    }
+    world.invoice("mine", &[]);
+    let (code, _) = world
+        .fixture
+        .call_as("other-org", "GET", "/api/erp-payments/mine", Value::Null)
+        .await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let body = json!({"account": "unknown", "start": ago(5)});
+    let (code, _) = world.bank("PUT", "/accounts", body).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let body = json!({"revision": "outdated", "account": ACCOUNT, "start": null});
+    let path = format!("{BANK}/accounts");
+    let (code, _) = world.fixture.call("PUT", &path, body).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+
+    // Removing the account forgets its bookings, and a later start the earlier ones.
+    world.select(ACCOUNT, json!(ago(9))).await;
+    assert_eq!(count(&world, "erp_bank_transactions"), 0);
+    world.select(ACCOUNT, Value::Null).await;
+    for table in ["erp_bank_accounts", "erp_bank_windows"] {
+        assert_eq!(count(&world, table), 0, "{table}");
+    }
+    assert_eq!(world.payment("mine").await, Value::Null);
+}
+
+#[tokio::test]
+async fn a_backup_keeps_decisions_and_the_bookings_are_read_again() {
+    let (world, worker, ledger) = bank_world().await;
+    world.sent("kept", &[]).await;
+    world.books().bookings = vec![ledger.booking("fee", 10, "-4.90")];
+    world.refresh().await;
+    let open = world.entries(None).await;
+    let body = json!({"account": ACCOUNT, "transaction": "fee", "stamp": open[0]["stamp"], "reason": "fee"});
+    assert_eq!(world.bank("PUT", "/reviews", body).await.0, StatusCode::OK);
+    let backup = backup(&world, true, true);
+    worker.abort();
+    let world = restore(world, &backup);
+    let overview = world.fixture.call("GET", BANK, Value::Null).await.1;
+    assert_eq!(overview["accounts"][0]["label"], "Giro");
+    assert_eq!(count(&world, "erp_bank_transactions"), 0);
+    assert_eq!(count(&world, "erp_bank_reviews"), 1);
+    assert_eq!(
+        world.fixture.save_credential(json!(SECRET)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(world.fixture.enable().await.0, StatusCode::OK);
+    let _worker = self::worker(&world.fixture);
+    world.refresh().await;
+    wait_for(|| (count(&world, "erp_bank_transactions") == 1).then_some(())).await;
+    assert!(world.entries(None).await.is_empty());
+}

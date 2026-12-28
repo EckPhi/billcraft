@@ -1,9 +1,9 @@
 //! Mappings and the preview, against a mock ERP with vendors, tag targets and invoices.
 use super::*;
 use crate::financial::contract::{
-    self, Attachment, Data, Invocation, InvoiceContent, InvoiceMatch, InvoiceSnapshot,
-    InvoiceState, MappedTag, MatchBasis, Operation, Page, RecordId, RecordKind, RecordSummary,
-    RecordVersion, Reply, TagResolution,
+    self, Allocation, Attachment, BankTransaction, Coverage, CoverageState, Data, DateRange,
+    Invocation, InvoiceContent, InvoiceMatch, InvoiceSnapshot, InvoiceState, MappedTag, MatchBasis,
+    Operation, Page, RecordId, RecordKind, RecordSummary, RecordVersion, Reply, TagResolution,
 };
 use crate::model::{Tag, Vendor};
 use crate::pdf_text::{Extraction, TextStatus};
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 mod transfer;
 
-const OPERATIONS: [&str; 9] = [
+const OPERATIONS: [&str; 12] = [
     "capabilities",
     "search_records",
     "resolve_vendor",
@@ -21,6 +21,9 @@ const OPERATIONS: [&str; 9] = [
     "lookup_invoice_write",
     "read_invoice",
     "attach_original",
+    "coverage",
+    "booked_transactions",
+    "confirmed_allocations",
 ];
 
 /// An adapter that sends each request to the endpoint named like its operation, and returns the
@@ -158,6 +161,11 @@ struct Books {
     results: BTreeMap<String, RecordVersion>,
     uploads: BTreeMap<String, Attachment>,
     origins: BTreeMap<String, String>,
+    bank_accounts: BTreeMap<String, String>,
+    bookings: Vec<BankTransaction>,
+    allocations: Vec<Allocation>,
+    /// The period that the ERP knows to be complete.
+    complete: Option<DateRange>,
     seen: Vec<Invocation>,
     /// Runs during the next request.
     meanwhile: Option<Hook>,
@@ -195,6 +203,7 @@ impl Books {
             contract::Request::SearchRecords { kind, text } => {
                 let records = match kind {
                     RecordKind::Vendor => &self.vendors,
+                    RecordKind::BankAccount => &self.bank_accounts,
                     _ => &self.targets,
                 };
                 // Two records on each page.
@@ -272,6 +281,7 @@ impl Books {
                                 ..Default::default()
                             },
                             attachments: vec![],
+                            settlement: None,
                             url: None,
                         },
                     })
@@ -334,6 +344,7 @@ impl Books {
                             document: Some(draft.document.clone()),
                             content,
                             attachments: vec![],
+                            settlement: None,
                             url: origin.map(|origin| format!("{origin}/invoices/{id}")),
                         };
                         self.drafts.insert(key.clone(), invoice);
@@ -377,8 +388,56 @@ impl Books {
                 self.uploads.insert(key, upload.clone());
                 Data::AttachOriginal(upload)
             }
-            other => panic!("unexpected {:?}", other.operation()),
+            contract::Request::BookedTransactions(query) => {
+                let rows = self.bookings.iter().filter(|row| {
+                    let record = &row.version.record;
+                    record.scope == call.scope
+                        && record.account.as_ref() == Some(&query.account)
+                        && query.dates.contains(row.booking_date)
+                });
+                Data::BookedTransactions(page_of_two(rows, call))
+            }
+            contract::Request::ConfirmedAllocations(query) => {
+                let rows = self.allocations.iter().filter(|row| {
+                    let record = &row.version.record;
+                    record.scope == call.scope
+                        && record.account.as_ref() == Some(&query.account)
+                        && query.dates.contains(row.booking_date)
+                });
+                Data::ConfirmedAllocations(page_of_two(rows, call))
+            }
+            contract::Request::Health => panic!("unexpected health check"),
+            contract::Request::Coverage(query) => {
+                let part = self.complete.and_then(|complete| {
+                    let part = DateRange {
+                        from: complete.from.max(query.dates.from),
+                        through: complete.through.min(query.dates.through),
+                    };
+                    (part.from <= part.through).then_some(part)
+                });
+                Data::Coverage(Coverage {
+                    scope: call.scope.clone(),
+                    account: query.account.clone(),
+                    state: match part {
+                        Some(part) if part == query.dates => CoverageState::Complete,
+                        Some(_) => CoverageState::Partial,
+                        None => CoverageState::Unknown,
+                    },
+                    intervals: part.into_iter().collect(),
+                    source: part.map(|_| "Statement balances".into()),
+                    last_successful_at: part.map(|_| chrono::Utc::now()),
+                })
+            }
         })
+    }
+}
+
+fn page_of_two<'a, T: Clone + 'a>(rows: impl Iterator<Item = &'a T>, call: &Invocation) -> Page<T> {
+    let start: usize = call.cursor.as_ref().map_or(0, |at| at.parse().unwrap());
+    let rows: Vec<_> = rows.skip(start).take(3).cloned().collect();
+    Page {
+        next_cursor: (rows.len() > 2).then(|| (start + 2).to_string()),
+        items: rows.into_iter().take(2).collect(),
     }
 }
 

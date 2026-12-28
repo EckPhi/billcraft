@@ -443,7 +443,10 @@ pub(super) fn prepare(
         enabled: true,
         scope: scope(org, &record),
         origin: Url::parse(&record.origin).map_err(|error| Error::Storage(error.into()))?,
-        accounts: Default::default(),
+        accounts: super::bank::storage::accounts(db, &scope(org, &record))?
+            .into_iter()
+            .map(|account| account.id)
+            .collect(),
         package: entry.id.clone(),
     };
     Ok((record, package_revision(entry), settings))
@@ -638,8 +641,15 @@ impl<'a> Session<'a> {
                 ProbeError::Host(HostError::InvalidResponse)
             }
             Ok((Reply::Ok(data), cursor)) => {
-                if matches!(operation, Operation::FindInvoices | Operation::ReadInvoice)
-                    && (!observed.succeeded || observed.last_failure.is_some())
+                // Nothing but the ERP itself can say that something does not exist.
+                if matches!(
+                    operation,
+                    Operation::FindInvoices
+                        | Operation::ReadInvoice
+                        | Operation::BookedTransactions
+                        | Operation::ConfirmedAllocations
+                        | Operation::Coverage
+                ) && (!observed.succeeded || observed.last_failure.is_some())
                 {
                     return Err(Error::Erp(Outcome::UnexpectedResponse, None));
                 }

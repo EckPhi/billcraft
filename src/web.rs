@@ -313,6 +313,20 @@ fn router_with_credentials(
             post(financial::start_backfill).delete(financial::close_backfill),
         )
         .route("/api/erp-backfill/send", post(financial::send_backfill))
+        .route("/api/erp-bank", get(financial::bank_overview))
+        .route("/api/erp-bank/accounts", put(financial::save_bank_account))
+        .route(
+            "/api/erp-bank/accounts/search",
+            post(financial::search_bank_accounts),
+        )
+        .route("/api/erp-bank/refresh", post(financial::refresh_bank))
+        .route(
+            "/api/erp-bank/confirmations",
+            post(financial::confirm_bank_period).delete(financial::withdraw_bank_period),
+        )
+        .route("/api/erp-bank/entries", get(financial::bank_entries))
+        .route("/api/erp-bank/reviews", put(financial::review_bank_entry))
+        .route("/api/erp-payments/{id}", get(financial::invoice_payment))
         .route("/api/vendors", get(vendors::list).post(vendors::create))
         .route(
             "/api/vendors/{id}",
