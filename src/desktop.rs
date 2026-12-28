@@ -287,6 +287,8 @@ pub fn run(
             .build_as_child(&window)?;
         (toolbar, content)
     };
+    #[cfg(target_os = "macos")]
+    let _key_stops = [&toolbar, &content].map(crate::desktop_keys::stop_unhandled_keys);
     #[cfg(target_os = "linux")]
     let (toolbar, content, toolbar_box) = {
         use gtk::prelude::*;
