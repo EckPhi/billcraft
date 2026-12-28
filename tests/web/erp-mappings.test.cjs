@@ -15,7 +15,7 @@ function harness(answer) {
     get textContent() { return this.children.join(''); }, set textContent(value) { this.children = [value]; },
   });
   const context = vm.createContext({
-    h, currentOrg: 'org', location: {}, TYPE_LABELS: { refund: 'Refund' }, fmtDate: (value) => value,
+    h, currentOrg: 'org', location: {}, document: { querySelectorAll: () => [] }, TYPE_LABELS: { refund: 'Refund' }, fmtDate: (value) => value,
     inp: (value, attrs) => h('input', { value, ...attrs }), field: (label, input) => h('div', {}, label, input),
     toast: (message) => toasts.push(message),
     modal: (title, body) => { const entry = { title, tree: h('div', {}, body), closed: false }; modals.push(entry); return () => { entry.closed = true; }; },
@@ -96,4 +96,46 @@ test('every reason has its own text', () => {
     const text = app.context.erpFinding({ code, level: 'warning', resolution: { status: 'unmapped' }, records: [], values: [], tag: 'T', group: 'G' });
     assert.notEqual(text, code);
   }
+});
+
+test('sending requires confirmation and only submits selected transfer tokens', async () => {
+  const row = (id, status, token, findings = []) => ({
+    id, vendor: 'Acme', invoice_number: id, date: '2026-12-01', status, transfer_token: token, findings,
+  });
+  const app = harness((method, path) => {
+    if (path === '/api/erp-mappings') return listing;
+    if (path === '/api/erp-transfers') return [{ id: 'queued' }];
+    return { invoices: [
+      row('001', 'ready', 'ready-token'),
+      row('002', 'warning', 'warning-token', [{ level: 'warning', code: 'missing_group', group: 'Department' }]),
+      row('003', 'excluded'),
+      row('004', 'blocked'),
+    ] };
+  });
+  await app.context.erpPreview(['001', '002', '003', '004']);
+  const dialog = app.modals[0].tree;
+  assert.equal(app.calls.filter((call) => call.path === '/api/erp-transfers').length, 0);
+  assert.match(app.text(dialog), /A tag from Department is missing/);
+  assert.equal(app.labelled(dialog, 'Send Acme 003 to ERP'), undefined);
+  assert.equal(app.labelled(dialog, 'Send Acme 004 to ERP'), undefined);
+  const omit = app.labelled(dialog, 'Send Acme 001 to ERP');
+  omit.checked = false;
+  omit.attrs.onchange({ target: omit });
+  await app.press(app.button(dialog, 'Send drafts to ERP'));
+  assert.deepEqual(app.calls.at(-1), { method: 'POST', path: '/api/erp-transfers', body: { tokens: ['warning-token'] } });
+  assert.match(app.text(dialog), /1 invoice queued for the ERP/);
+});
+
+test('invoice status shows the ERP link and retries only the displayed transfer', async () => {
+  const app = harness(() => null);
+  const actions = [];
+  const transfer = { id: 'transfer-one', phase: 'original', can_retry: true, url: 'https://erp.example.com/drafts/1', error: 'ERP is temporarily unavailable' };
+  const contents = app.context.erpTransferContent(transfer, (...args) => actions.push(args));
+  assert.match(app.text(contents), /Sending original PDF.*Open in ERP.*temporarily unavailable/);
+  assert.equal(walk(contents).find((node) => node.tag === 'a').attrs.href, transfer.url);
+  await app.press(app.button(contents, 'Retry'));
+  assert.deepEqual(actions, [[transfer, 'retry']]);
+  const review = app.context.erpTransferContent({ ...transfer, phase: 'review_draft', can_retry: false, can_confirm_absent: true }, () => {});
+  assert.match(app.text(review), /Needs review.*Resolve draft status/);
+  assert.equal(app.button(review, 'Retry'), undefined);
 });

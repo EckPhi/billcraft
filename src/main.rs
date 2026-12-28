@@ -97,6 +97,7 @@ fn start_workers(
     schedule: bool,
 ) {
     tokio::spawn(runner::export_worker(app.clone(), rx));
+    tokio::spawn(financial::transfer::run(app.store.clone()));
     tokio::spawn(pdf_text::worker(app.store.clone()));
     tokio::spawn(payment::worker::worker(app.store.clone()));
     tokio::spawn(rules::worker(app.clone()));

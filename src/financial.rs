@@ -6,6 +6,7 @@ pub mod mapping;
 pub mod preview;
 pub mod service;
 pub mod storage;
+pub mod transfer;
 pub mod transport;
 pub(crate) mod wasm;
 
@@ -75,21 +76,20 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn open_https(
+    fn open_https_with_checkpoint(
         store: &Store,
         settings: ConnectionSettings,
         authorize: transport::Authorize,
         observations: transport::Observations,
+        checkpoint: Option<transport::WriteCheckpoint>,
     ) -> HostResult<Self> {
         let origin = settings.origin.clone();
         Self::open(store, settings, |definition| {
             let endpoints = transport::granted(definition, &origin)?;
-            Ok(Arc::new(transport::Https::new(
-                &origin,
-                endpoints,
-                authorize,
-                observations,
-            )?))
+            Ok(Arc::new(
+                transport::Https::new(&origin, endpoints, authorize, observations)?
+                    .with_checkpoint(checkpoint),
+            ))
         })
     }
 

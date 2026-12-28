@@ -1,19 +1,26 @@
 //! Mappings and the preview, against a mock ERP with vendors, tag targets and invoices.
 use super::*;
 use crate::financial::contract::{
-    self, Data, Invocation, InvoiceContent, InvoiceMatch, InvoiceSnapshot, InvoiceState, MappedTag,
-    MatchBasis, Operation, Page, RecordId, RecordKind, RecordSummary, RecordVersion, Reply,
-    TagResolution,
+    self, Attachment, Data, Invocation, InvoiceContent, InvoiceMatch, InvoiceSnapshot,
+    InvoiceState, MappedTag, MatchBasis, Operation, Page, RecordId, RecordKind, RecordSummary,
+    RecordVersion, Reply, TagResolution,
 };
 use crate::model::{Tag, Vendor};
 use crate::pdf_text::{Extraction, TextStatus};
 use std::collections::BTreeMap;
 
-const OPERATIONS: [&str; 4] = [
+mod transfer;
+
+const OPERATIONS: [&str; 9] = [
+    "capabilities",
     "search_records",
     "resolve_vendor",
     "resolve_tags",
     "find_invoices",
+    "upsert_invoice",
+    "lookup_invoice_write",
+    "read_invoice",
+    "attach_original",
 ];
 
 /// An adapter that sends each request to the endpoint named like its operation, and returns the
@@ -25,6 +32,7 @@ fn relay() -> (Value, Vec<u8>) {
           (memory (export "memory") 32)
           (global $out (mut i32) (i32.const 0))
           (data (i32.const 61440) "{\"endpoint\":\"") (data (i32.const 61460) "\",\"body\":\"")
+          (data (i32.const 61480) "\",\"query\":{\"input\":\"")
           (func (export "alloc") (param i32) (result i32) i32.const 0)
           (func $put (param $byte i32)
             global.get $out local.get $byte i32.store8
@@ -36,7 +44,7 @@ fn relay() -> (Value, Vec<u8>) {
               local.get $from i32.const 1 i32.add local.set $from
               br $next)))
           (func (export "invoke") (param $ptr i32) (param $len i32) (result i64)
-            (local $at i32) (local $byte i32) (local $size i32)
+            (local $at i32) (local $byte i32) (local $size i32) (local $query i32)
             i32.const 65536 global.set $out
             (call $copy (i32.const 61440) (i32.const 61453))
             ;; The operation follows `request":{"operation":"`.
@@ -44,12 +52,16 @@ fn relay() -> (Value, Vec<u8>) {
               local.get $at i32.const 1 i32.add local.tee $at
               i32.load i32.const 0x7b3a2274 i32.ne br_if $find)
             local.get $at i32.const 17 i32.add local.set $at
+            local.get $at i32.load8_u local.tee $byte i32.const 97 i32.eq
+            local.get $byte i32.const 108 i32.eq i32.or local.set $query
             (block $named (loop $next
               local.get $at i32.load8_u local.tee $byte i32.const 34 i32.eq br_if $named
               local.get $byte call $put
               local.get $at i32.const 1 i32.add local.set $at
               br $next))
-            (call $copy (i32.const 61460) (i32.const 61470))
+            local.get $query
+            if (call $copy (i32.const 61480) (i32.const 61500))
+            else (call $copy (i32.const 61460) (i32.const 61470)) end
             i32.const 0 local.set $at
             (loop $next
               local.get $at i32.load8_u local.set $byte
@@ -59,6 +71,7 @@ fn relay() -> (Value, Vec<u8>) {
               local.get $at i32.const 1 i32.add local.tee $at
               local.get $len i32.lt_u br_if $next)
             i32.const 34 call $put i32.const 125 call $put
+            local.get $query if i32.const 125 call $put end
             (call $call (i32.const 65536) (i32.sub (global.get $out) (i32.const 65536))
               (i32.const 262144) (i32.const 524288))
             local.set $size
@@ -82,8 +95,18 @@ fn relay() -> (Value, Vec<u8>) {
     )
     .unwrap();
     let endpoints = OPERATIONS.map(|operation| {
-        json!({"name": operation, "operation": operation, "method": "POST",
-               "path": format!("/api/{operation}")})
+        let method = if operation == "lookup_invoice_write" {
+            "GET"
+        } else {
+            "POST"
+        };
+        let query = if matches!(operation, "lookup_invoice_write" | "attach_original") {
+            vec!["input"]
+        } else {
+            vec![]
+        };
+        json!({"name": operation, "operation": operation, "method": method,
+               "path": format!("/api/{operation}"), "queryFields": query})
     });
     let definition = json!({
         "kind": "financial-integration", "id": "mock-erp", "name": "Mock ERP", "version": "1.0.0",
@@ -101,6 +124,22 @@ struct ErpInvoice {
 
 type Hook = Box<dyn FnOnce() + Send>;
 
+#[derive(Debug)]
+struct Wire {
+    operation: Operation,
+    key: Option<String>,
+    bytes: Vec<u8>,
+    digest: Option<String>,
+}
+
+struct ResponsePlan {
+    operation: Operation,
+    status: u16,
+    commit: bool,
+    retry_after: Option<&'static str>,
+    gate: Option<Arc<tokio::sync::Notify>>,
+}
+
 #[derive(Default)]
 struct Books {
     /// Labels by record ID.
@@ -111,13 +150,18 @@ struct Books {
     invoices: Vec<ErpInvoice>,
     unsupported: Vec<Operation>,
     status: Option<u16>,
+    plans: Vec<ResponsePlan>,
+    wire: Vec<Wire>,
+    drafts: BTreeMap<String, InvoiceSnapshot>,
+    uploads: BTreeMap<String, Attachment>,
+    origins: BTreeMap<String, String>,
     seen: Vec<Invocation>,
     /// Runs during the next request.
     meanwhile: Option<Hook>,
 }
 
 impl Books {
-    fn answer(&mut self, call: &Invocation) -> Reply {
+    fn answer(&mut self, call: &Invocation, key: Option<&str>) -> Reply {
         let record = |kind, id: &str| RecordId {
             scope: call.scope.clone(),
             account: None,
@@ -138,6 +182,13 @@ impl Books {
             return Reply::Unsupported;
         }
         Reply::Ok(match &call.request {
+            contract::Request::Capabilities => Data::Capabilities(vec![
+                Operation::UpsertInvoice,
+                Operation::LookupInvoiceWrite,
+                Operation::AttachOriginal,
+                Operation::FindInvoices,
+                Operation::ReadInvoice,
+            ]),
             contract::Request::SearchRecords { kind, text } => {
                 let records = match kind {
                     RecordKind::Vendor => &self.vendors,
@@ -222,7 +273,81 @@ impl Books {
                         },
                     })
                 });
-                Data::FindInvoices(matches.collect())
+                let sent = self
+                    .drafts
+                    .values()
+                    .filter(|invoice| {
+                        invoice.version.record.scope == call.scope
+                            && invoice.document.as_ref() == Some(document)
+                    })
+                    .map(|invoice| InvoiceMatch {
+                        basis: MatchBasis::Document,
+                        invoice: invoice.clone(),
+                    });
+                Data::FindInvoices(matches.chain(sent).collect())
+            }
+            contract::Request::UpsertInvoice(draft) => {
+                assert!(draft.expected.is_none());
+                let id = format!("sent-{}", self.drafts.len() + 1);
+                let invoice =
+                    self.drafts
+                        .entry(key.unwrap().into())
+                        .or_insert_with(|| InvoiceSnapshot {
+                            version: RecordVersion {
+                                record: record(RecordKind::Invoice, &id),
+                                revision: "saved-revision".into(),
+                            },
+                            state: InvoiceState::Draft,
+                            document: Some(draft.document.clone()),
+                            content: InvoiceContent {
+                                vendor: Some(draft.vendor.clone()),
+                                invoice_number: Some(draft.invoice_number.clone()),
+                                ..Default::default()
+                            },
+                            attachments: vec![],
+                            url: self
+                                .origins
+                                .get(&call.scope.organization)
+                                .map(|origin| format!("{origin}/invoices/{id}")),
+                        });
+                Data::UpsertInvoice(invoice.version.clone())
+            }
+            contract::Request::LookupInvoiceWrite { .. } => Data::LookupInvoiceWrite(
+                self.drafts
+                    .get(key.unwrap())
+                    .map(|invoice| invoice.version.clone()),
+            ),
+            contract::Request::ReadInvoice { invoice } => Data::ReadInvoice(
+                self.drafts
+                    .values()
+                    .find(|row| row.version.record == *invoice)
+                    .cloned()
+                    .map(Box::new),
+            ),
+            contract::Request::AttachOriginal {
+                invoice,
+                document_sha256,
+                ..
+            } => {
+                let key = key.unwrap().to_owned();
+                if let Some(upload) = self.uploads.get(&key) {
+                    return Reply::Ok(Data::AttachOriginal(upload.clone()));
+                }
+                let upload = Attachment {
+                    record: record(
+                        RecordKind::Attachment,
+                        &format!("pdf-{}", self.uploads.len() + 1),
+                    ),
+                    sha256: document_sha256.clone(),
+                };
+                let draft = self
+                    .drafts
+                    .values_mut()
+                    .find(|row| row.version.record == *invoice)
+                    .unwrap();
+                draft.attachments.push(upload.clone());
+                self.uploads.insert(key, upload.clone());
+                Data::AttachOriginal(upload)
             }
             other => panic!("unexpected {:?}", other.operation()),
         })
@@ -233,6 +358,7 @@ struct World {
     fixture: Fixture,
     books: Arc<Mutex<Books>>,
     vendor: String,
+    service: String,
 }
 
 fn named(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -260,31 +386,96 @@ impl World {
         let router = Router::new().fallback(move |request: Request<Body>| {
             let books = shared.clone();
             async move {
-                let path = request.uri().path().to_owned();
-                let body = axum::body::to_bytes(request.into_body(), 1 << 20)
-                    .await
-                    .unwrap();
-                let call: Invocation = serde_json::from_slice(&body).unwrap();
+                let (parts, body) = request.into_parts();
+                let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+                let key = parts
+                    .headers
+                    .get("idempotency-key")
+                    .map(|key| key.to_str().unwrap().to_owned());
+                let digest = parts
+                    .headers
+                    .get("content-digest")
+                    .map(|digest| digest.to_str().unwrap().to_owned());
+                let input = parts.uri.query().map(|query| {
+                    let url = reqwest::Url::parse(&format!("http://mock/?{query}")).unwrap();
+                    url.query_pairs()
+                        .find(|(key, _)| key == "input")
+                        .unwrap()
+                        .1
+                        .into_owned()
+                });
+                let call: Invocation = serde_json::from_slice(
+                    input
+                        .as_ref()
+                        .map_or(bytes.as_ref(), |input| input.as_bytes()),
+                )
+                .unwrap();
+                let operation = call.request.operation();
                 assert_eq!(
-                    path,
-                    format!("/api/{}", json!(call.request.operation()).as_str().unwrap())
+                    parts.uri.path(),
+                    format!("/api/{}", json!(operation).as_str().unwrap())
                 );
+                if operation == Operation::LookupInvoiceWrite {
+                    assert_eq!(parts.method, axum::http::Method::GET);
+                    assert!(bytes.is_empty());
+                }
                 let meanwhile = books.lock().unwrap().meanwhile.take();
                 if let Some(action) = meanwhile {
                     action();
                 }
-                let mut books = books.lock().unwrap();
-                let reply = books.answer(&call);
-                books.seen.push(call);
-                let status = StatusCode::from_u16(books.status.unwrap_or(200)).unwrap();
-                (status, json!(reply).to_string()).into_response()
+                let (reply, status, plan) = {
+                    let mut books = books.lock().unwrap();
+                    let plan = books
+                        .plans
+                        .iter()
+                        .position(|plan| plan.operation == operation)
+                        .map(|index| books.plans.remove(index));
+                    let status = plan
+                        .as_ref()
+                        .map(|plan| plan.status)
+                        .or(books.status)
+                        .unwrap_or(200);
+                    let reply = if plan.as_ref().is_none_or(|plan| plan.commit) {
+                        books.answer(&call, key.as_deref())
+                    } else {
+                        Reply::Error(contract::ProviderError::Unavailable)
+                    };
+                    books.wire.push(Wire {
+                        operation,
+                        key,
+                        bytes: bytes.to_vec(),
+                        digest,
+                    });
+                    books.seen.push(call);
+                    (reply, status, plan)
+                };
+                if let Some(gate) = plan.as_ref().and_then(|plan| plan.gate.as_ref()) {
+                    gate.notified().await;
+                }
+                let mut response = (
+                    StatusCode::from_u16(status).unwrap(),
+                    json!(reply).to_string(),
+                )
+                    .into_response();
+                if let Some(delay) = plan.and_then(|plan| plan.retry_after) {
+                    response
+                        .headers_mut()
+                        .insert("Retry-After", header::HeaderValue::from_static(delay));
+                }
+                response
             }
         });
         tokio::spawn(async move { axum::serve(listener, router).await });
         let fixture = Fixture::without_adapter().await;
         fixture.publish(&relay());
         fixture.install().await;
-        fixture.connect(&address(&service)).await;
+        let origin = address(&service);
+        fixture.connect(&origin).await;
+        books
+            .lock()
+            .unwrap()
+            .origins
+            .insert(fixture.org.clone(), origin);
         let vendor = Vendor::new(&fixture.org, "Acme");
         let id = vendor.id.clone();
         fixture.store.update(|state| state.vendors.push(vendor));
@@ -292,6 +483,7 @@ impl World {
             fixture,
             books,
             vendor: id,
+            service,
         }
     }
 

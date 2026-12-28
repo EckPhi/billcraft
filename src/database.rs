@@ -201,7 +201,8 @@ pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> R
             write_document(&tx, doc, true)?;
         }
     }
-    for id in old.keys() {
+    for (id, doc) in &old {
+        crate::financial::transfer::storage::remove_document(&tx, &doc.org_id, id)?;
         tx.execute("DELETE FROM documents WHERE id = ?1", [id])?;
     }
     for org in before.organizations.iter().filter(|org| {
@@ -240,6 +241,7 @@ pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> R
             "DELETE FROM supplier_operations WHERE org_id = ?1",
             [&org.id],
         )?;
+        crate::financial::transfer::storage::remove_org(&tx, &org.id)?;
         crate::financial::storage::remove(&tx, &org.id)?;
     }
     if !old.is_empty() {
@@ -493,6 +495,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
     tx.execute_batch(crate::supplier::storage::SCHEMA)?;
     crate::supplier::storage::migrate(&tx)?;
     tx.execute_batch(crate::financial::storage::SCHEMA)?;
+    tx.execute_batch(crate::financial::transfer::storage::SCHEMA)?;
     let has_operation: bool = tx.query_row(
         "SELECT count(*) > 0 FROM pragma_table_info('payment_analysis') WHERE name = 'operation'",
         [],

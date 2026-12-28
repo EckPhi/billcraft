@@ -95,12 +95,29 @@ impl Scheme {
 /// attempt, so disabling a connection also stops retries.
 pub type Authorize = Box<dyn Fn() -> Option<header::HeaderValue> + Send + Sync>;
 
+#[derive(Serialize)]
+pub(super) struct WriteRequest<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub query: &'a BTreeMap<String, String>,
+    pub key: Option<&'a str>,
+    pub body: Option<&'a str>,
+    pub original_sha256: Option<String>,
+}
+
+pub(super) type WriteCheckpoint =
+    Box<dyn Fn(&WriteRequest<'_>) -> Result<header::HeaderValue, Failure> + Send + Sync>;
+
 /// Why an attempt failed, as the host saw it. An adapter only learns a [`ProviderError`], and
 /// can report something else.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
     /// The connection was disabled or changed, so nothing was sent.
     Revoked,
+    /// The reviewed inputs or the adapter's write changed before dispatch.
+    WriteChanged,
+    /// BillCraft could not persist the write checkpoint.
+    CheckpointUnavailable,
     /// No connection, including a failed TLS handshake, or one that broke.
     Unreachable,
     TimedOut,
@@ -114,6 +131,8 @@ pub struct Observed {
     pub succeeded: bool,
     /// The latest failure, unless a request succeeded after it.
     pub last_failure: Option<Failure>,
+    pub retry_after: Option<Duration>,
+    pub may_have_written: bool,
 }
 
 pub type Observations = Arc<Mutex<Observed>>;
@@ -222,6 +241,7 @@ pub struct Https {
     endpoints: Vec<Endpoint>,
     authorize: Authorize,
     observations: Observations,
+    checkpoint: Option<WriteCheckpoint>,
 }
 
 impl Https {
@@ -251,7 +271,13 @@ impl Https {
             endpoints,
             authorize,
             observations,
+            checkpoint: None,
         })
+    }
+
+    pub(super) fn with_checkpoint(mut self, checkpoint: Option<WriteCheckpoint>) -> Self {
+        self.checkpoint = checkpoint;
+        self
     }
 
     fn failed(&self, failure: Failure) {
@@ -315,25 +341,43 @@ impl Https {
             if time.is_zero() {
                 break;
             }
-            let Some(authorization) = (self.authorize)() else {
-                self.failed(Failure::Revoked);
-                return CallResult::Error(ProviderError::Unauthorized);
-            };
             let Ok(url) = address(endpoint.url.clone()) else {
                 self.failed(Failure::Unreachable);
                 return CallResult::Error(ProviderError::Unavailable);
+            };
+            let authorization = if let Some(checkpoint) = self.checkpoint.as_ref().filter(|_| write)
+            {
+                checkpoint(&WriteRequest {
+                    method: endpoint.method.as_str(),
+                    url: endpoint.url.as_str(),
+                    query: &call.query,
+                    key,
+                    body: call.body.as_deref(),
+                    original_sha256: original.map(|original| crate::store::hex(&original.sha256)),
+                })
+            } else {
+                (self.authorize)().ok_or(Failure::Revoked)
+            };
+            let authorization = match authorization {
+                Ok(authorization) => authorization,
+                Err(failure) => {
+                    self.failed(failure);
+                    return CallResult::Error(ProviderError::Unavailable);
+                }
             };
             let request = self
                 .prepare(endpoint, url, authorization, key, original, call)
                 .timeout(time.min(attempt_timeout));
             let (error, delay) = match request.send().await {
                 Ok(response) if response.status().is_success() => {
+                    self.observe(|seen| seen.may_have_written = write);
                     match read_body(response).await {
                         Ok(body) => {
                             self.observe(|seen| {
                                 *seen = Observed {
                                     succeeded: true,
-                                    last_failure: None,
+                                    may_have_written: write,
+                                    ..Observed::default()
                                 }
                             });
                             return CallResult::Ok(body);
@@ -352,13 +396,23 @@ impl Https {
                     }
                 }
                 Ok(response) => {
-                    self.failed(Failure::Status(response.status().as_u16()));
-                    let error = http_failure(response.status(), write);
-                    (error, retry_after(response.headers(), attempt))
+                    let status = response.status();
+                    let delay = retry_after(response.headers());
+                    self.observe(|seen| {
+                        seen.last_failure = Some(Failure::Status(status.as_u16()));
+                        seen.retry_after = delay;
+                        seen.may_have_written =
+                            write && http_failure(status, write) == ProviderError::UncertainWrite;
+                    });
+                    (
+                        http_failure(status, write),
+                        delay.unwrap_or_else(|| backoff(attempt)),
+                    )
                 }
                 Err(error) => {
                     self.failed(transfer_failure(&error));
                     if write && !error.is_connect() {
+                        self.observe(|seen| seen.may_have_written = true);
                         return CallResult::Error(ProviderError::UncertainWrite);
                     }
                     (ProviderError::Unavailable, backoff(attempt))
@@ -500,20 +554,17 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(100 << attempt)
 }
 
-fn retry_after(headers: &header::HeaderMap, attempt: u32) -> Duration {
-    let Some(value) = headers
-        .get(header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return backoff(attempt);
-    };
+fn retry_after(headers: &header::HeaderMap) -> Option<Duration> {
+    let value = headers.get(header::RETRY_AFTER)?.to_str().ok()?;
     if let Ok(seconds) = value.trim().parse::<u64>() {
-        return Duration::from_secs(seconds);
+        return Some(Duration::from_secs(seconds));
     }
-    chrono::DateTime::parse_from_rfc2822(value)
-        .ok()
-        .and_then(|date| (date.to_utc() - chrono::Utc::now()).to_std().ok())
-        .unwrap_or_else(|| backoff(attempt))
+    let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    Some(
+        (date.to_utc() - chrono::Utc::now())
+            .to_std()
+            .unwrap_or_default(),
+    )
 }
 
 fn transfer_failure(error: &reqwest::Error) -> Failure {

@@ -22,6 +22,7 @@ pub enum Error {
     NotFound(&'static str),
     /// The ERP or its adapter did not give a usable answer.
     Erp(Outcome, Option<u16>),
+    RateLimited(std::time::Duration),
     Storage(anyhow::Error),
 }
 
@@ -145,7 +146,7 @@ struct TestResult {
 }
 
 /// The installed adapter with this manifest ID.
-fn adapter<'a>(state: &'a State, id: &str) -> Option<&'a PluginEntry> {
+pub(super) fn adapter<'a>(state: &'a State, id: &str) -> Option<&'a PluginEntry> {
     state.plugins.iter().find(|entry| {
         entry.definition["kind"] == package::FINANCIAL_INTEGRATION
             && entry.definition["id"] == id
@@ -160,7 +161,7 @@ fn package_revision(entry: &PluginEntry) -> String {
     crate::store::hex(&Sha256::digest(encoded))
 }
 
-fn scheme(entry: &PluginEntry) -> Result<Scheme, Error> {
+pub(super) fn scheme(entry: &PluginEntry) -> Result<Scheme, Error> {
     Scheme::declared(&entry.definition).map_err(Error::Storage)
 }
 
@@ -279,6 +280,8 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
             if adapter(state, &input.package).is_none() {
                 return Err(Error::Invalid("Install the ERP adapter first"));
             }
+            super::transfer::storage::guard_removal(db, org, None)
+                .map_err(connection_change_error)?;
             let record = Record {
                 id: same_erp.map_or_else(new_id, |record| record.id),
                 package: input.package,
@@ -343,14 +346,35 @@ pub fn remove(store: &Store, org: &str, input: RevisionInput) -> Result<Overview
     with_org(store, org, |state, db| {
         seen(db, org, &input.revision)?;
         let tx = db.transaction()?;
+        super::transfer::storage::guard_removal(&tx, org, None).map_err(connection_change_error)?;
         storage::remove(&tx, org)?;
         tx.commit()?;
         overview_in(state, db, org)
     })
 }
 
+fn connection_change_error(error: anyhow::Error) -> Error {
+    if error.is::<super::transfer::PendingTransfer>() {
+        Error::Changed("Resolve the pending ERP transfer before changing its destination.")
+    } else {
+        Error::Storage(error)
+    }
+}
+
+pub(super) fn pause_unauthorized(store: &Store, org: &str, revision: &str) -> Result<(), Error> {
+    with_org(store, org, |_, db| {
+        // The rejected request may have used a credential that has since been replaced.
+        db.execute(
+            "UPDATE erp_connections SET approval=NULL, revision=?3, last_test=NULL
+             WHERE org_id=?1 AND revision=?2 AND approval IS NOT NULL",
+            rusqlite::params![org, revision, new_id()],
+        )?;
+        Ok(())
+    })
+}
+
 /// The connection and its adapter, only while it is enabled and its package approved.
-fn usable<'a>(
+pub(super) fn usable<'a>(
     state: &'a State,
     db: &rusqlite::Connection,
     org: &str,
@@ -362,7 +386,7 @@ fn usable<'a>(
 }
 
 /// The settings of the connection that the person saw, if it may call the ERP.
-fn prepare(
+pub(super) fn prepare(
     state: &State,
     db: &rusqlite::Connection,
     org: &str,
@@ -475,6 +499,7 @@ async fn open(
     revision: &str,
     settings: ConnectionSettings,
     observations: &Observations,
+    checkpoint: Option<transport::WriteCheckpoint>,
 ) -> Result<Connection, HostError> {
     let (store, observations) = (store.clone(), observations.clone());
     let (org, revision) = (org.to_owned(), revision.to_owned());
@@ -482,7 +507,13 @@ async fn open(
     tokio::task::spawn_blocking(move || {
         let reader = store.clone();
         let authorize = Box::new(move || authorize(&reader, &org, &revision));
-        Connection::open_https(&store, settings, authorize, observations)
+        Connection::open_https_with_checkpoint(
+            &store,
+            settings,
+            authorize,
+            observations,
+            checkpoint,
+        )
     })
     .await
     .unwrap_or(Err(HostError::PackageUnavailable))
@@ -503,9 +534,18 @@ impl<'a> Session<'a> {
         org: &'a str,
         revision: &'a str,
     ) -> Result<Self, Error> {
+        Self::open_checkpoint(store, org, revision, None).await
+    }
+
+    pub(super) async fn open_checkpoint(
+        store: &'a Arc<Store>,
+        org: &'a str,
+        revision: &'a str,
+        checkpoint: Option<transport::WriteCheckpoint>,
+    ) -> Result<Self, Error> {
         let (_, _, settings) = with_org(store, org, |state, db| prepare(state, db, org, revision))?;
         let observations = Observations::default();
-        let connection = open(store, org, revision, settings, &observations)
+        let connection = open(store, org, revision, settings, &observations, checkpoint)
             .await
             .map_err(|_| Error::Erp(Outcome::AdapterError, None))?;
         Ok(Self {
@@ -525,6 +565,7 @@ impl<'a> Session<'a> {
     ) -> Result<Option<(Data, Option<Cursor>)>, Error> {
         debug_assert!(!request.operation().is_write());
         *self.observations.lock().unwrap_or_else(|e| e.into_inner()) = Observed::default();
+        let operation = request.operation();
         let answer = self.connection.invoke(self.store, request, cursor).await;
         let observed = *self.observations.lock().unwrap_or_else(|e| e.into_inner());
         // An answer for a connection that was changed or disabled meanwhile is worthless.
@@ -533,6 +574,18 @@ impl<'a> Session<'a> {
                 prepare(state, db, self.org, self.revision).map_err(|_| SETTINGS_CHANGED)?;
             Ok(storage::credential(db, &record.id)?.unwrap_or_default())
         })?;
+        match observed.last_failure {
+            Some(Failure::Status(401)) => {
+                return Err(Error::Erp(Outcome::CredentialRejected, Some(401)))
+            }
+            Some(Failure::Status(429)) => {
+                return Err(observed.retry_after.map_or(
+                    Error::Erp(Outcome::RateLimited, Some(429)),
+                    Error::RateLimited,
+                ))
+            }
+            _ => {}
+        }
         let error = match answer {
             // An adapter could mistake a failure for an empty result. Only a 404 can mean that a
             // record does not exist.
@@ -542,6 +595,11 @@ impl<'a> Session<'a> {
                 ProbeError::Host(HostError::InvalidResponse)
             }
             Ok((Reply::Ok(data), cursor)) => {
+                if operation == Operation::FindInvoices
+                    && (!observed.succeeded || observed.last_failure.is_some())
+                {
+                    return Err(Error::Erp(Outcome::UnexpectedResponse, None));
+                }
                 let text =
                     serde_json::to_string(&data).map_err(|error| Error::Storage(error.into()))?;
                 if reveals_in_text(&text, &credential) {
@@ -549,7 +607,8 @@ impl<'a> Session<'a> {
                 }
                 return Ok(Some((data, cursor)));
             }
-            Ok((Reply::Unsupported, _)) => return Ok(None),
+            Ok((Reply::Unsupported, _)) if observed.last_failure.is_none() => return Ok(None),
+            Ok((Reply::Unsupported, _)) => ProbeError::Host(HostError::InvalidResponse),
             Ok((Reply::Error(error), _)) => ProbeError::Provider(error),
             // The vendor, tag or invoice in the request changed or was deleted.
             Err(HostError::OutOfScope | HostError::InvalidRequest) => {
@@ -561,6 +620,43 @@ impl<'a> Session<'a> {
         };
         let (outcome, status) = outcome(Some(error), observed);
         Err(Error::Erp(outcome, status))
+    }
+
+    /// Execute a transfer step and keep the transport evidence separate from the adapter's reply.
+    pub(super) async fn transfer(&self, request: Request) -> (Result<Reply, HostError>, Observed) {
+        *self.observations.lock().unwrap_or_else(|e| e.into_inner()) = Observed::default();
+        let operation = request.operation();
+        let answer = self
+            .connection
+            .invoke(self.store, request, None)
+            .await
+            .map(|(reply, _)| reply);
+        let mut observed = *self.observations.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(Reply::Ok(data)) = &answer {
+            if !(observed.succeeded
+                || operation == Operation::ReadInvoice
+                    && observed.last_failure == Some(Failure::Status(404)))
+            {
+                return (Err(HostError::InvalidResponse), observed);
+            }
+            let credential = with_org(self.store, self.org, |state, db| {
+                let (record, _, _) = prepare(state, db, self.org, self.revision)?;
+                Ok(storage::credential(db, &record.id)?.unwrap_or_default())
+            });
+            match credential {
+                Ok(credential)
+                    if !reveals_in_text(
+                        &serde_json::to_string(data).unwrap_or_default(),
+                        &credential,
+                    ) => {}
+                Ok(_) => return (Err(HostError::InvalidResponse), observed),
+                Err(_) => {
+                    observed.last_failure = Some(Failure::Revoked);
+                    return (Err(HostError::Disabled), observed);
+                }
+            }
+        }
+        (answer, observed)
     }
 }
 
@@ -579,7 +675,7 @@ async fn probe(
     observations: &Observations,
 ) -> Probe {
     let mut probe = Probe::default();
-    let connection = match open(store, org, revision, settings, observations).await {
+    let connection = match open(store, org, revision, settings, observations, None).await {
         Ok(connection) => connection,
         Err(error) => {
             probe.error = Some(ProbeError::Host(error));
@@ -635,7 +731,9 @@ fn outcome(error: Option<ProbeError>, observed: Observed) -> (Outcome, Option<u1
             Failure::Unreachable => (Outcome::Unreachable, None),
             Failure::UnreadableBody => (Outcome::UnexpectedResponse, None),
             // The result is discarded, because the connection changed.
-            Failure::Revoked => (Outcome::AdapterError, None),
+            Failure::Revoked | Failure::WriteChanged | Failure::CheckpointUnavailable => {
+                (Outcome::AdapterError, None)
+            }
         };
     }
     let outcome = match error {
