@@ -95,6 +95,15 @@ pub struct TagMapping {
     pub target: RecordId,
 }
 
+/// A tag's provider record, with the label that BillCraft shows for it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MappedTag {
+    pub tag: String,
+    pub group: Option<String>,
+    pub target: RecordSummary,
+}
+
 /// The outcome for one requested tag. Tags, groups and targets are identified by ID, never by name.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -104,7 +113,7 @@ pub struct TagMapping {
     deny_unknown_fields
 )]
 pub enum TagResolution {
-    Mapped(TagMapping),
+    Mapped(MappedTag),
     /// The provider has no record for this tag.
     Unknown {
         tag: String,
@@ -112,14 +121,14 @@ pub enum TagResolution {
     /// Several provider records match, and the adapter must not choose between them.
     Ambiguous {
         tag: String,
-        targets: Vec<RecordId>,
+        targets: Vec<RecordSummary>,
     },
 }
 
 impl TagResolution {
     pub fn tag(&self) -> &str {
         match self {
-            Self::Mapped(mapping) => &mapping.tag,
+            Self::Mapped(mapped) => &mapped.tag,
             Self::Unknown { tag } | Self::Ambiguous { tag, .. } => tag,
         }
     }
@@ -254,7 +263,7 @@ pub struct InvoiceMatch {
     pub invoice: InvoiceSnapshot,
 }
 
-/// A vendor or tag target that a person can choose for a mapping.
+/// A vendor or tag target that a person can choose for a mapping, or that is already mapped.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordSummary {
@@ -515,7 +524,7 @@ pub enum Data {
     ReadInvoice(Option<Box<InvoiceSnapshot>>),
     SearchRecords(Page<RecordSummary>),
     /// A successful lookup may return no mapping.
-    ResolveVendor(Option<RecordId>),
+    ResolveVendor(Option<RecordSummary>),
     /// Exactly one resolution for each requested tag.
     ResolveTags(Vec<TagResolution>),
     BookedTransactions(Page<BankTransaction>),

@@ -2,7 +2,7 @@
 use super::contract::{Data, HealthState, Operation, ProviderError, Reply, Request, Scope};
 use super::storage::{self, Record};
 use super::transport::{self, EndpointGrant, Failure, Observations, Observed, Scheme};
-use super::{Connection, ConnectionSettings, HostError};
+use super::{Connection, ConnectionSettings, Cursor, HostError};
 use crate::model::{new_id, PluginEntry, State};
 use crate::plugin_store::package;
 use crate::store::Store;
@@ -18,6 +18,10 @@ pub enum Error {
     /// Something changed since the person or the test looked at it.
     Changed(&'static str),
     Invalid(&'static str),
+    /// Something in the request does not exist in this organization.
+    NotFound(&'static str),
+    /// The ERP or its adapter did not give a usable answer.
+    Erp(Outcome, Option<u16>),
     Storage(anyhow::Error),
 }
 
@@ -27,7 +31,7 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-const SETTINGS_CHANGED: Error =
+pub(super) const SETTINGS_CHANGED: Error =
     Error::Changed("The ERP connection changed. Reload the page and try again.");
 
 #[derive(Deserialize)]
@@ -214,7 +218,7 @@ fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Ov
 }
 
 /// Runs with the state and database locked, so checks and changes cannot interleave.
-fn with_org<T>(
+pub(super) fn with_org<T>(
     store: &Store,
     org: &str,
     action: impl FnOnce(&State, &mut rusqlite::Connection) -> Result<T, Error>,
@@ -229,7 +233,7 @@ fn with_org<T>(
 }
 
 /// The organization's connection, if it is still the one that the person saw.
-fn seen(db: &rusqlite::Connection, org: &str, revision: &str) -> Result<Record, Error> {
+pub(super) fn seen(db: &rusqlite::Connection, org: &str, revision: &str) -> Result<Record, Error> {
     storage::connection(db, org)?
         .filter(|record| record.revision == revision)
         .ok_or(SETTINGS_CHANGED)
@@ -237,6 +241,14 @@ fn seen(db: &rusqlite::Connection, org: &str, revision: &str) -> Result<Record, 
 
 pub fn overview(store: &Store, org: &str) -> Result<Overview, Error> {
     with_org(store, org, |state, db| overview_in(state, db, org))
+}
+
+/// Whether the organization has set up a connection, enabled or not.
+pub fn connected(store: &Store, org: &str) -> bool {
+    with_org(store, org, |_, db| {
+        Ok(storage::connection(db, org)?.is_some())
+    })
+    .unwrap_or(false)
 }
 
 pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, Error> {
@@ -349,6 +361,35 @@ fn usable<'a>(
     }))
 }
 
+/// The settings of the connection that the person saw, if it may call the ERP.
+fn prepare(
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+    revision: &str,
+) -> Result<(Record, String, ConnectionSettings), Error> {
+    seen(db, org, revision)?;
+    let (record, entry) = usable(state, db, org)?.ok_or(Error::Invalid(
+        "Approve and enable the ERP connection first",
+    ))?;
+    let settings = ConnectionSettings {
+        enabled: true,
+        scope: scope(org, &record),
+        origin: Url::parse(&record.origin).map_err(|error| Error::Storage(error.into()))?,
+        accounts: Default::default(),
+        package: entry.id.clone(),
+    };
+    Ok((record, package_revision(entry), settings))
+}
+
+pub(super) fn scope(org: &str, record: &Record) -> Scope {
+    Scope {
+        organization: org.to_owned(),
+        connection: record.id.clone(),
+        company: record.company.clone(),
+    }
+}
+
 /// Reads the credential if the connection is still usable and has the same revision.
 fn authorize(store: &Store, org: &str, revision: &str) -> Option<HeaderValue> {
     with_org(store, org, |state, db| {
@@ -367,22 +408,7 @@ fn authorize(store: &Store, org: &str, revision: &str) -> Option<HeaderValue> {
 
 pub async fn test(store: &Arc<Store>, org: &str, input: RevisionInput) -> Result<Overview, Error> {
     let (record, package_revision, settings) = with_org(store, org, |state, db| {
-        seen(db, org, &input.revision)?;
-        let (record, entry) = usable(state, db, org)?.ok_or(Error::Invalid(
-            "Approve and enable the connection before testing it",
-        ))?;
-        let settings = ConnectionSettings {
-            enabled: true,
-            scope: Scope {
-                organization: org.to_owned(),
-                connection: record.id.clone(),
-                company: record.company.clone(),
-            },
-            origin: Url::parse(&record.origin).map_err(|error| Error::Storage(error.into()))?,
-            accounts: Default::default(),
-            package: entry.id.clone(),
-        };
-        Ok((record, package_revision(entry), settings))
+        prepare(state, db, org, &input.revision)
     })?;
     let observations = Observations::default();
     let probe = probe(store, org, &record.revision, settings, &observations).await;
@@ -443,6 +469,108 @@ enum ProbeError {
     Host(HostError),
 }
 
+async fn open(
+    store: &Arc<Store>,
+    org: &str,
+    revision: &str,
+    settings: ConnectionSettings,
+    observations: &Observations,
+) -> Result<Connection, HostError> {
+    let (store, observations) = (store.clone(), observations.clone());
+    let (org, revision) = (org.to_owned(), revision.to_owned());
+    // Compiling the adapter takes a moment.
+    tokio::task::spawn_blocking(move || {
+        let reader = store.clone();
+        let authorize = Box::new(move || authorize(&reader, &org, &revision));
+        Connection::open_https(&store, settings, authorize, observations)
+    })
+    .await
+    .unwrap_or(Err(HostError::PackageUnavailable))
+}
+
+/// An open connection for lookups on behalf of a person.
+pub(super) struct Session<'a> {
+    store: &'a Arc<Store>,
+    org: &'a str,
+    revision: &'a str,
+    connection: Connection,
+    observations: Observations,
+}
+
+impl<'a> Session<'a> {
+    pub async fn open(
+        store: &'a Arc<Store>,
+        org: &'a str,
+        revision: &'a str,
+    ) -> Result<Self, Error> {
+        let (_, _, settings) = with_org(store, org, |state, db| prepare(state, db, org, revision))?;
+        let observations = Observations::default();
+        let connection = open(store, org, revision, settings, &observations)
+            .await
+            .map_err(|_| Error::Erp(Outcome::AdapterError, None))?;
+        Ok(Self {
+            store,
+            org,
+            revision,
+            connection,
+            observations,
+        })
+    }
+
+    /// The answer to a lookup, or `None` if the adapter does not support it.
+    pub async fn ask(
+        &self,
+        request: Request,
+        cursor: Option<&Cursor>,
+    ) -> Result<Option<(Data, Option<Cursor>)>, Error> {
+        debug_assert!(!request.operation().is_write());
+        *self.observations.lock().unwrap_or_else(|e| e.into_inner()) = Observed::default();
+        let answer = self.connection.invoke(self.store, request, cursor).await;
+        let observed = *self.observations.lock().unwrap_or_else(|e| e.into_inner());
+        // An answer for a connection that was changed or disabled meanwhile is worthless.
+        let credential = with_org(self.store, self.org, |state, db| {
+            let (record, _, _) =
+                prepare(state, db, self.org, self.revision).map_err(|_| SETTINGS_CHANGED)?;
+            Ok(storage::credential(db, &record.id)?.unwrap_or_default())
+        })?;
+        let error = match answer {
+            // An adapter could mistake a failure for an empty result. Only a 404 can mean that a
+            // record does not exist.
+            Ok((Reply::Ok(_), _))
+                if !matches!(observed.last_failure, None | Some(Failure::Status(404))) =>
+            {
+                ProbeError::Host(HostError::InvalidResponse)
+            }
+            Ok((Reply::Ok(data), cursor)) => {
+                let text =
+                    serde_json::to_string(&data).map_err(|error| Error::Storage(error.into()))?;
+                if reveals_in_text(&text, &credential) {
+                    return Err(Error::Erp(Outcome::AdapterError, None));
+                }
+                return Ok(Some((data, cursor)));
+            }
+            Ok((Reply::Unsupported, _)) => return Ok(None),
+            Ok((Reply::Error(error), _)) => ProbeError::Provider(error),
+            // The vendor, tag or invoice in the request changed or was deleted.
+            Err(HostError::OutOfScope | HostError::InvalidRequest) => {
+                return Err(Error::Changed(
+                    "Something changed in the meantime. Try again.",
+                ));
+            }
+            Err(error) => ProbeError::Host(error),
+        };
+        let (outcome, status) = outcome(Some(error), observed);
+        Err(Error::Erp(outcome, status))
+    }
+}
+
+/// Like [`reveals`], but ignores short parts, which can occur in ordinary labels.
+fn reveals_in_text(text: &str, credential: &str) -> bool {
+    credential
+        .split(':')
+        .any(|part| part.len() >= 8 && text.contains(part))
+}
+
 async fn probe(
     store: &Arc<Store>,
     org: &str,
@@ -451,19 +579,7 @@ async fn probe(
     observations: &Observations,
 ) -> Probe {
     let mut probe = Probe::default();
-    let open = {
-        let (store, observations) = (store.clone(), observations.clone());
-        let (org, revision) = (org.to_owned(), revision.to_owned());
-        // Compiling the adapter takes a moment.
-        tokio::task::spawn_blocking(move || {
-            let reader = store.clone();
-            let authorize = Box::new(move || authorize(&reader, &org, &revision));
-            Connection::open_https(&store, settings, authorize, observations)
-        })
-        .await
-        .unwrap_or(Err(HostError::PackageUnavailable))
-    };
-    let connection = match open {
+    let connection = match open(store, org, revision, settings, observations).await {
         Ok(connection) => connection,
         Err(error) => {
             probe.error = Some(ProbeError::Host(error));

@@ -7,6 +7,8 @@ use futures_util::StreamExt;
 use std::time::Duration;
 use tower::ServiceExt;
 
+mod mapping;
+
 const SECRET: &str = "marker-key:marker-secret";
 const PATH: &str = "/api/erp-connection";
 const CAPABILITIES: &str = r#"{"status":"ok","data":{"operation":"capabilities","data":["health","upsert_invoice","lookup_invoice_write"]}}"#;
@@ -700,16 +702,22 @@ async fn api_tokens_cannot_use_the_connection() {
         .create_api_credential("robot", &fixture.org, scopes);
     let token = format!("Bearer {}", created.unwrap().1.expose());
     for (method, path) in [
-        ("GET", ""),
-        ("PUT", ""),
-        ("DELETE", ""),
-        ("PUT", "/credential"),
-        ("PUT", "/enabled"),
-        ("POST", "/test"),
+        ("GET", PATH),
+        ("PUT", PATH),
+        ("DELETE", PATH),
+        ("PUT", "/api/erp-connection/credential"),
+        ("PUT", "/api/erp-connection/enabled"),
+        ("POST", "/api/erp-connection/test"),
+        ("GET", "/api/erp-mappings"),
+        ("PUT", "/api/erp-mappings"),
+        ("PUT", "/api/erp-mappings/exclusion"),
+        ("POST", "/api/erp-mappings/search"),
+        ("POST", "/api/erp-mappings/check"),
+        ("POST", "/api/erp-preview"),
     ] {
         let request = Request::builder()
             .method(method)
-            .uri(format!("{PATH}{path}"))
+            .uri(path)
             .header(header::AUTHORIZATION, &token)
             .body(Body::empty())
             .unwrap();
@@ -743,7 +751,7 @@ async fn an_installation_without_the_tables_gains_them_and_keeps_its_settings() 
     let folder = tempfile::tempdir().unwrap();
     let store = Store::open(folder.path()).unwrap();
     let org = store.org("").id;
-    let old = "DROP TABLE erp_connections; DROP TABLE erp_credentials;";
+    let old = "DROP TABLE erp_connections; DROP TABLE erp_credentials; DROP TABLE erp_mappings;";
     store.db.lock().unwrap().execute_batch(old).unwrap();
     let before = store.read(|state| json!(state));
     drop(store);

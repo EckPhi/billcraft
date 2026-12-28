@@ -50,6 +50,20 @@ impl Store {
         })
         .transpose()
     }
+    /// The cached analysis, combined with payment details in the PDF's own text.
+    pub fn payment_evidence(
+        &self,
+        doc: &crate::model::Document,
+        fingerprint: &str,
+    ) -> Result<Option<Analysis>> {
+        let mut analysis = self
+            .payment_job(&doc.org_id, &doc.pdf_sha256, fingerprint)?
+            .and_then(|job| job.analysis);
+        if let crate::pdf_text::PdfText::Read(text) = self.pdf_text(doc)? {
+            invoice::include_local_payments(&mut analysis, &text);
+        }
+        Ok(analysis)
+    }
     pub fn queue_payment(
         &self,
         org: &str,
