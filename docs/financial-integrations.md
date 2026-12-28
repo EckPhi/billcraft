@@ -65,6 +65,18 @@ An invoice that is excluded or blocked by its own data causes no request to the 
 
 The ERP needs a certificate from a public certificate authority. BillCraft does not trust self-signed certificates or a private authority, even if the operating system does.
 
+### Sending and recovering a transfer
+
+After previewing a selection in **Invoices**, choose the rows to send and select **Send drafts to ERP**. A send requires a successful duplicate search and an adapter that can create a draft, check its original key and upload an attachment. A document already linked in the ERP stays out of the selection. Review any invoice-number matches before sending. BillCraft creates drafts and uploads the original PDF in a separate step. Posting and payment happen in the ERP.
+
+Open an invoice's **ERP transfer** section to see the current step, the last error, the scheduled retry and the ERP record. An ERP that supplies a record URL gets an **Open in ERP** link. Queued work survives a restart. BillCraft saves each request and its key before sending and checks the same key if it cannot tell whether the draft was created. It checks the recorded PDF digest or retries the attachment with its saved key when the upload result is uncertain.
+
+If an invoice changed while the draft result was uncertain and the key lookup finds no draft, the transfer shows **Needs review**. Check in the ERP that the earlier request has settled without creating a draft, then select **Resolve draft status**. BillCraft checks the old key again. A new send requires a fresh preview. You can move an invoice to Recently Deleted while a transfer is pending. Permanent deletion and replacing its ERP destination become available after the transfer is resolved.
+
+You can cancel a queued transfer before its first draft write, including while the connection is disabled. If the original PDF needs attention and you have confirmed the ERP record and the outcome of any pending upload, you can close the PDF step from the invoice details. The ERP record remains in the transfer history. To send an invoice again after deleting its previous record in the ERP, start from a new preview. BillCraft checks for duplicates and verifies directly that the previous record is gone.
+
+An HTTP 401 during transfer disables the connection. In **Settings → ERP Connection**, repair the credential and enable the same connection to resume. Rate limits and outages delay the connection's queue with increasing waits.
+
 ## Guest ABI
 
 Export a 32-bit, unshared `memory`, `alloc(len: i32) -> i32` and `invoke(ptr: i32, len: i32) -> i64`. The host copies a UTF-8 JSON request into the buffer from `alloc`. Return a packed 64-bit value with the reply pointer in the high 32 bits and the byte length in the low 32 bits. Each invocation gets a fresh bounded Wasm instance. The host checks both memory ranges. No network or filesystem access is available directly from the guest.

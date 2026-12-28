@@ -14,13 +14,8 @@ fn reply<T: serde::Serialize>(result: Result<T, Error>) -> ApiResult {
             Error::Changed(reason) => err(StatusCode::CONFLICT, reason),
             Error::Invalid(reason) => bad(reason),
             // The outcome lets the page name the cause in the same words as a connection test.
-            Error::Erp(outcome, http_status) => (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "error": "The ERP did not give a usable answer. Test the connection under Settings → ERP Connection.",
-                    "outcome": outcome, "http_status": http_status,
-                })),
-            ),
+            Error::Erp(outcome, http_status) => erp_failure(outcome, http_status),
+            Error::RateLimited(_) => erp_failure(service::Outcome::RateLimited, Some(429)),
             Error::Storage(error) => {
                 eprintln!("ERP connection storage failed: {error:#}");
                 err(
@@ -29,6 +24,16 @@ fn reply<T: serde::Serialize>(result: Result<T, Error>) -> ApiResult {
                 )
             }
         })
+}
+
+fn erp_failure(outcome: service::Outcome, http_status: Option<u16>) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({
+            "error": "The ERP did not give a usable answer. Test the connection under Settings → ERP Connection.",
+            "outcome": outcome, "http_status": http_status,
+        })),
+    )
 }
 
 pub(super) async fn overview(State(web): S, headers: HeaderMap) -> ApiResult {
@@ -129,6 +134,47 @@ pub(super) async fn preview(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     reply(preview::run(&web.app.store, &org.id, input).await)
+}
+
+pub(super) async fn start_transfer(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<crate::financial::transfer::Start>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(crate::financial::transfer::start(
+        &web.app.store,
+        &org.id,
+        input,
+    ))
+}
+
+pub(super) async fn transfer_status(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(crate::financial::transfer::status(
+        &web.app.store,
+        &org.id,
+        &id,
+    ))
+}
+
+pub(super) async fn transfer_action(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(action): Json<crate::financial::transfer::ActionInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(crate::financial::transfer::act(
+        &web.app.store,
+        &org.id,
+        &id,
+        action,
+    ))
 }
 
 #[cfg(test)]

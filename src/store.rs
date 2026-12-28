@@ -21,6 +21,8 @@ pub struct Store {
     /// Signals the tagging rule worker that PDF text was read or rules changed.
     pub rules_wanted: tokio::sync::Notify,
     pub payment_wanted: tokio::sync::Notify,
+    pub erp_wanted: tokio::sync::Notify,
+    pub(crate) erp_worker: tokio::sync::Mutex<()>,
     pub(crate) supplier_fallbacks: crate::supplier::fallback::FallbackProofs,
     pub(crate) supplier_results: crate::supplier::cache::Results,
     _lock_file: std::fs::File,
@@ -63,6 +65,8 @@ impl Store {
             text_wanted: tokio::sync::Notify::new(),
             rules_wanted: tokio::sync::Notify::new(),
             payment_wanted: tokio::sync::Notify::new(),
+            erp_wanted: tokio::sync::Notify::new(),
+            erp_worker: tokio::sync::Mutex::new(()),
             supplier_fallbacks: crate::supplier::fallback::FallbackProofs::new()?,
             supplier_results: Default::default(),
             _lock_file: lock_file,

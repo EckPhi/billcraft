@@ -1061,6 +1061,7 @@ function docPane(d, extra, review, sourceLabel) {
       detailEditor.form,
       field("Note", h("div", {}, f.note, selectedSlots.note)),
       field("Tags", tagEditor(d)),
+      erpTransferLine(d.id),
       exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null,
       saveError,
       h("div", { class: "row" }, extra, h("span", { class: "spacer" }),
@@ -2419,7 +2420,12 @@ function deletedPage() {
   for (const d of del) tb.append(h("tr", {}, h("td", {}, fmtDate(d.date)), h("td", {}, d.vendor), h("td", { class: "mono" }, d.invoice_id), h("td", { class: "num" }, money(d)), h("td", { class: "muted" }, ago(d.deleted_at)),
     h("td", {}, h("div", { class: "row", style: "justify-content:flex-end" },
       h("button", { class: "btn sm", onclick: async () => { await api("POST", "/api/documents/restore", { ids: [d.id] }); toast("Restored"); await reload("docs", "state"); render(); } }, "Restore"),
-      h("button", { class: "btn sm ghost danger", onclick: async () => { await api("POST", "/api/documents/purge", { ids: [d.id] }); await reload("docs", "state"); render(); } }, "Delete Permanently")))));
+      h("button", { class: "btn sm ghost danger", onclick: async () => {
+        try {
+          await api("POST", "/api/documents/purge", { ids: [d.id] });
+          await reload("docs", "state"); render();
+        } catch (error) { fail(error); }
+      } }, "Delete Permanently")), S.state?.erpConnection ? erpTransferLine(d.id) : null)));
   tbl.append(tb);
   body.append(h("div", { class: "card", style: "padding:0" }, tbl));
   return main;
@@ -2556,7 +2562,7 @@ function erpSettings() {
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
     const enabled = connection?.status === "enabled";
     wrap.replaceChildren(...[
-      h("p", { class: "muted" }, "Connect this organization to its ERPNext or Odoo system. You can then ", h("a", { href: "#/settings/erp-mappings" }, "map vendors and tags"), " and preview a sync. BillCraft does not send invoices yet."),
+      h("p", { class: "muted" }, "Connect this organization to its ERPNext or Odoo system. You can then ", h("a", { href: "#/settings/erp-mappings" }, "map vendors and tags"), " and send selected accepted invoices as drafts after previewing them."),
       status,
       !options.length ? h("div", { class: "rows" }, rowItem("Install an ERP adapter", "An adapter plugin connects BillCraft to your ERP.",
         h("a", { class: "btn primary", href: "#/settings/provider-plugins" }, "Browse provider plugins"))) : [
@@ -2762,6 +2768,7 @@ function erpFinding(found) {
     missing_date: () => "The invoice date is missing.",
     missing_total: () => "The total is missing.",
     missing_currency: () => "The currency is missing.",
+    invalid_tax_or_subtotal: () => "The saved subtotal or tax details cannot be sent as exact ERP amounts. Check these values in the invoice.",
     missing_vendor: () => "Choose a vendor for the invoice.",
     missing_group: () => `A tag from ${found.group} is missing.`,
     vendor: () => `Vendor: ${erpResolution(found.resolution)}.`,
@@ -2777,34 +2784,164 @@ function erpFinding(found) {
 async function erpPreview(ids) {
   const org = currentOrg;
   const { revision } = await api("GET", "/api/erp-mappings");
+  if (org !== currentOrg) return;
   if (!revision) { toast("Connect an ERP first", true); location.hash = "#/settings/erp"; return; }
   const progress = h("p", { role: "status" }, "");
   const results = h("div", {});
   const rows = [];
-  const draw = () => results.replaceChildren(...Object.entries(ERP_PREVIEW).flatMap(([status, [label, color]]) => {
-    const group = rows.filter((row) => row.status === status);
-    return group.length ? [h("h3", {}, `${label} (${group.length})`), h("div", { class: "rows" }, group.map((row) => h("div", { class: "rowi" },
-      h("div", { class: "t" }, h("div", {}, h("b", {}, row.vendor || "Unknown Vendor"), ` ${row.invoice_number || ""} `, h("span", { class: "muted" }, fmtDate(row.date))),
-        row.findings.map((found) => h("div", { class: "d" }, erpFinding(found)))),
-      h("span", { class: `badge ${color}` }, label))))] : [];
-  }));
-  modal("ERP preview", [h("p", { class: "muted" }, "This shows what a sync would do. Nothing is sent or created."), progress, results,
-    h("p", {}, h("a", { href: "#/settings/erp-mappings", onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings"))], [], true);
+  const selected = new Set();
+  let checked = false;
+  let sending = false;
+  const send = h("button", { class: "btn primary", disabled: true, hidden: true, onclick: async () => {
+    if (org !== currentOrg || !checked || sending || !selected.size) return;
+    sending = true;
+    update();
+    let queued = 0;
+    const tokens = [...selected];
+    try {
+      for (let at = 0; at < tokens.length; at += 20) {
+        if (org !== currentOrg || !progress.isConnected) break;
+        const batch = tokens.slice(at, at + 20);
+        const transfers = await api("POST", "/api/erp-transfers", { tokens: batch });
+        queued += transfers.length;
+        batch.forEach((token) => selected.delete(token));
+        for (const row of rows.filter((row) => batch.includes(row.transfer_token))) {
+          row.transfer_token = null;
+          row.transfer_issue = "Queued for the ERP. Open the invoice details for the status.";
+        }
+        if (org === currentOrg) {
+          document.querySelectorAll(".erp-transfer").forEach((panel) => panel.dispatchEvent(new Event("erp-transfer-queued")));
+        }
+        draw();
+      }
+      progress.textContent = `${queued} ${queued === 1 ? "invoice queued" : "invoices queued"} for the ERP.`;
+    } catch (error) {
+      progress.className = "notice";
+      progress.textContent = `${queued ? `${queued} queued. ` : ""}${error.message}`;
+    } finally { sending = false; draw(); }
+  } }, "Send drafts to ERP");
+  const update = () => {
+    send.hidden = !checked || !rows.some((row) => row.transfer_token);
+    send.disabled = !checked || sending || !selected.size;
+  };
+  const draw = () => {
+    results.replaceChildren(...Object.entries(ERP_PREVIEW).flatMap(([status, [label, color]]) => {
+      const group = rows.filter((row) => row.status === status);
+      return group.length ? [h("h3", {}, `${label} (${group.length})`), h("div", { class: "rows" }, group.map((row) => h("div", { class: "rowi" },
+        row.transfer_token ? h("input", { type: "checkbox", checked: selected.has(row.transfer_token), disabled: sending,
+          "aria-label": `Send ${row.vendor || "invoice"} ${row.invoice_number} to ERP`,
+          onchange: (event) => {
+            if (event.target.checked) selected.add(row.transfer_token);
+            else selected.delete(row.transfer_token);
+            update();
+          } }) : null,
+        h("div", { class: "t" }, h("div", {}, h("b", {}, row.vendor || "Unknown Vendor"), ` ${row.invoice_number || ""} `, h("span", { class: "muted" }, fmtDate(row.date))),
+          row.findings.map((found) => h("div", { class: "d" }, erpFinding(found))),
+          row.transfer_issue ? h("div", { class: "d" }, row.transfer_issue) : null),
+        h("span", { class: `badge ${color}` }, label))))] : [];
+    }));
+    update();
+  };
+  modal("ERP preview", [h("p", { class: "muted" }, "Review the selected invoices before sending them as drafts with their original PDFs."), progress, results,
+    h("div", { class: "row" }, send,
+      h("a", { href: "#/settings/erp-mappings", onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings"))], [], true);
   try {
     for (let at = 0; at < ids.length; at += 10) {
       progress.textContent = `Checking ${at + 1}–${Math.min(at + 10, ids.length)} of ${ids.length}…`;
       const reply = await api("POST", "/api/erp-preview", { revision, ids: ids.slice(at, at + 10) });
-      // Stop asking the ERP once the dialog is closed.
       if (org !== currentOrg || !progress.isConnected) return;
       rows.push(...reply.invoices);
+      reply.invoices.filter((row) => row.transfer_token).forEach((row) => selected.add(row.transfer_token));
       draw();
     }
-    progress.textContent = `${rows.length} ${rows.length === 1 ? "invoice" : "invoices"} checked.`;
+    checked = true;
+    update();
+    progress.textContent = `${rows.length} ${rows.length === 1 ? "invoice was" : "invoices were"} checked.`;
   } catch (error) {
     const left = ids.length - rows.length;
     progress.className = "notice";
     progress.textContent = `The preview stopped: ${erpFailure(error)} ${left} ${left === 1 ? "invoice was" : "invoices were"} not checked.`;
   }
+}
+
+const ERP_TRANSFER_PHASES = {
+  draft: ["Preparing ERP draft", "amber"],
+  original: ["Sending original PDF", "amber"],
+  review_draft: ["Needs review", "amber"],
+  review_original: ["Original PDF needs attention", "amber"],
+  complete: ["Draft and original sent", "green"],
+  finished_without_original: ["Original PDF step closed", ""],
+  stopped: ["Transfer stopped", ""],
+};
+
+function erpTransferContent(transfer, act) {
+  const [label, color] = transfer.paused ? ["ERP connection paused", "amber"] : ERP_TRANSFER_PHASES[transfer.phase];
+  const retry = transfer.retry_at ? new Date(transfer.retry_at * 1000).toLocaleString() : null;
+  return [
+    h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
+      transfer.url ? h("a", { href: transfer.url, target: "_blank", rel: "noreferrer" }, "Open in ERP")
+        : transfer.record ? h("span", { class: "muted" }, `ERP record ${transfer.record}`) : null),
+    transfer.error ? h("div", { class: "muted" }, transfer.error) : null,
+    transfer.paused ? h("a", { href: "#/settings/erp" }, "ERP Connection settings")
+      : retry ? h("div", { class: "muted" }, `Next retry ${retry}`) : null,
+    transfer.can_retry ? h("button", { class: "btn sm", onclick: () => act(transfer, "retry") }, "Retry") : null,
+    transfer.can_confirm_absent ? h("button", { class: "btn sm", onclick: () => confirmBox(
+      "Confirm no ERP draft",
+      "Confirm that you checked the ERP and the previous request has settled without creating a draft. BillCraft will check the original key again before a new preview can send the invoice.",
+      "Confirm no draft", () => act(transfer, "confirm_absent")) }, "Resolve draft status") : null,
+    transfer.can_cancel ? h("button", { class: "btn sm", onclick: () => confirmBox(
+      "Cancel ERP transfer", "Cancel this transfer before BillCraft sends the draft?",
+      "Cancel transfer", () => act(transfer, "cancel")) }, "Cancel transfer") : null,
+    transfer.can_close_original ? h("button", { class: "btn sm", onclick: () => confirmBox(
+      "Close original PDF step",
+      "Confirm that you checked the ERP record and any earlier PDF upload has settled. Closing this step keeps the ERP record in the transfer history.",
+      "Close PDF step", () => act(transfer, "close_original")) }, "Close PDF step") : null,
+  ];
+}
+
+function erpTransferLine(id) {
+  const org = currentOrg;
+  const path = `/api/erp-transfers/${encodeURIComponent(id)}`;
+  const panel = h("div", { class: "erp-transfer small", hidden: true, role: "status" });
+  let timer;
+  let request = 0;
+  let last;
+  const show = (transfer) => {
+    panel.hidden = !transfer;
+    const state = JSON.stringify(transfer);
+    if (state !== last) {
+      last = state;
+      panel.replaceChildren(...(transfer ? [field("ERP transfer", h("div", {}, erpTransferContent(transfer, act)))] : []));
+    }
+    if (transfer?.working || transfer?.paused) timer = setTimeout(refresh, 3000);
+  };
+  const active = () => org === currentOrg && panel.isConnected;
+  const act = async (transfer, action) => {
+    if (!active()) return;
+    clearTimeout(timer);
+    const sequence = ++request;
+    try {
+      const current = await api("POST", path, { transfer: transfer.id, action });
+      if (active() && sequence === request) show(current);
+    } catch (error) {
+      fail(error);
+      if (active() && sequence === request) await refresh();
+    }
+  };
+  const refresh = async () => {
+    clearTimeout(timer);
+    if (!active()) return;
+    const sequence = ++request;
+    try {
+      const transfer = await api("GET", path);
+      if (active() && sequence === request) show(transfer);
+    } catch {
+      if (active() && last && sequence === request) timer = setTimeout(refresh, 5000);
+    }
+  };
+  panel.addEventListener("erp-transfer-queued", refresh);
+  queueMicrotask(refresh);
+  return panel;
 }
 
 function backupSettings() {

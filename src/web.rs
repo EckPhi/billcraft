@@ -66,6 +66,9 @@ fn bad(msg: impl ToString) -> (StatusCode, Json<Value>) {
     err(StatusCode::BAD_REQUEST, msg)
 }
 fn storage_failure(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+    if error.is::<crate::financial::transfer::PendingTransfer>() {
+        return err(StatusCode::CONFLICT, error);
+    }
     err(StatusCode::INTERNAL_SERVER_ERROR, error)
 }
 /// A busy collection worker is a conflict (409), so clients can retry instead of fixing input.
@@ -289,6 +292,11 @@ fn router_with_credentials(
         .route("/api/erp-mappings/search", post(financial::search_records))
         .route("/api/erp-mappings/check", post(financial::check_mappings))
         .route("/api/erp-preview", post(financial::preview))
+        .route("/api/erp-transfers", post(financial::start_transfer))
+        .route(
+            "/api/erp-transfers/{id}",
+            get(financial::transfer_status).post(financial::transfer_action),
+        )
         .route("/api/vendors", get(vendors::list).post(vendors::create))
         .route(
             "/api/vendors/{id}",
