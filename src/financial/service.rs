@@ -105,6 +105,9 @@ struct View {
     origin: String,
     company: String,
     status: Status,
+    unattended: bool,
+    /// The adapter can update drafts and read them back.
+    can_sync_unattended: bool,
     credential_saved: bool,
     last_test: Option<TestResult>,
 }
@@ -198,6 +201,9 @@ fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Ov
                     (Some(current), Some(approved)) if current == approved => Status::Enabled,
                     _ => Status::ApprovalRequired,
                 },
+                unattended: record.unattended,
+                can_sync_unattended: super::transfer::context(state, db, org, &record.revision)
+                    .is_ok_and(|context| context.can_update),
                 credential_saved: storage::has_credential(db, &record.id)?,
                 last_test: record
                     .last_test
@@ -290,7 +296,9 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
                 approval: None,
                 revision: new_id(),
                 last_test: None,
+                unattended: false,
             };
+            super::link::storage::clear_work(db, org)?;
             storage::save(db, org, &record)?;
         }
         overview_in(state, db, org)
@@ -342,11 +350,46 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnattendedInput {
+    pub revision: String,
+    pub unattended: bool,
+}
+
+/// Turns the unattended sync on or off. It covers linked drafts and invoices accepted from now on.
+pub fn set_unattended(store: &Store, org: &str, input: UnattendedInput) -> Result<Overview, Error> {
+    let overview = with_org(store, org, |state, db| {
+        let tx = db.transaction()?;
+        seen(&tx, org, &input.revision)?;
+        if input.unattended {
+            if !super::transfer::context(state, &tx, org, &input.revision)?.can_update {
+                return Err(Error::Invalid(
+                    "The ERP adapter cannot update drafts and read them back",
+                ));
+            }
+        } else {
+            super::link::storage::clear_queue(&tx, org)?;
+            super::transfer::stop_unattended(&tx, org)?;
+        }
+        tx.execute(
+            "UPDATE erp_connections SET unattended=?2 WHERE org_id=?1",
+            rusqlite::params![org, input.unattended],
+        )?;
+        let overview = overview_in(state, &tx, org)?;
+        tx.commit()?;
+        Ok(overview)
+    })?;
+    store.erp_wanted.notify_one();
+    Ok(overview)
+}
+
 pub fn remove(store: &Store, org: &str, input: RevisionInput) -> Result<Overview, Error> {
     with_org(store, org, |state, db| {
         seen(db, org, &input.revision)?;
         let tx = db.transaction()?;
         super::transfer::storage::guard_removal(&tx, org, None).map_err(connection_change_error)?;
+        super::link::storage::clear_work(&tx, org)?;
         storage::remove(&tx, org)?;
         tx.commit()?;
         overview_in(state, db, org)

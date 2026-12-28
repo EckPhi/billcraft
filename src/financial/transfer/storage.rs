@@ -11,7 +11,9 @@ pub const SCHEMA: &str = "
         id TEXT PRIMARY KEY NOT NULL, org TEXT NOT NULL, document TEXT NOT NULL,
         connection TEXT NOT NULL, company TEXT NOT NULL, data TEXT NOT NULL,
         active INTEGER NOT NULL, protected INTEGER NOT NULL,
-        due INTEGER, in_flight INTEGER NOT NULL DEFAULT 0
+        due INTEGER, in_flight INTEGER NOT NULL DEFAULT 0,
+        -- Lower numbers go first.
+        priority INTEGER NOT NULL DEFAULT 0
     );
     CREATE UNIQUE INDEX IF NOT EXISTS erp_active_document
         ON erp_transfers(org, document, connection) WHERE active = 1;
@@ -118,32 +120,82 @@ pub(super) fn for_document(
     .optional()
 }
 
-pub(super) fn last_sent(
+fn jobs(
+    db: &Connection,
+    filter: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<Job>> {
+    db.prepare(&format!(
+        "SELECT data, in_flight, due FROM erp_transfers t WHERE {filter} ORDER BY rowid"
+    ))?
+    .query_map(params, read_job)?
+    .collect()
+}
+
+pub(super) fn active_jobs(db: &Connection, org: &str) -> rusqlite::Result<Vec<Job>> {
+    jobs(db, "org=?1 AND active", [org])
+}
+
+pub(in crate::financial) fn active(
     db: &Connection,
     scope: &super::Scope,
     document: &str,
-) -> rusqlite::Result<Option<Job>> {
+) -> rusqlite::Result<bool> {
     db.query_row(
-        "SELECT data, in_flight, due FROM erp_transfers
-         WHERE org=?1 AND document=?2 AND connection=?3 AND company=?4
-           AND json_extract(data, '$.phase') IN ('complete', 'finished_without_original')
-         ORDER BY rowid DESC LIMIT 1",
-        params![
-            scope.organization,
-            document,
-            scope.connection,
-            scope.company
-        ],
-        read_job,
+        "SELECT EXISTS(SELECT 1 FROM erp_transfers
+         WHERE org=?1 AND document=?2 AND connection=?3 AND active)",
+        params![scope.organization, document, scope.connection],
+        |row| row.get(0),
     )
-    .optional()
 }
 
-pub(super) fn insert(db: &Connection, job: &Job) -> rusqlite::Result<()> {
+/// The latest transfer of each invoice to this ERP company.
+pub(in crate::financial) fn latest(
+    db: &Connection,
+    scope: &super::Scope,
+) -> rusqlite::Result<Vec<Job>> {
+    jobs(
+        db,
+        "org=?1 AND connection=?2 AND company=?3 AND rowid IN
+         (SELECT max(rowid) FROM erp_transfers WHERE org=?1 AND connection=?2 AND company=?3
+          GROUP BY document)",
+        params![scope.organization, scope.connection, scope.company],
+    )
+}
+
+/// Every transfer that created an ERP record, oldest first.
+pub(in crate::financial) fn with_record(db: &Connection) -> rusqlite::Result<Vec<Job>> {
+    jobs(
+        db,
+        "json_extract(data, '$.version') IS NOT NULL AND json_extract(data, '$.phase') <> 'stopped'",
+        [],
+    )
+}
+
+pub(super) fn requests(db: &Connection, job: &str) -> rusqlite::Result<Vec<(String, String)>> {
+    db.prepare("SELECT step, request FROM erp_transfer_requests WHERE job=?1")?
+        .query_map([job], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+}
+
+pub(super) fn save_request(
+    db: &Connection,
+    job: &str,
+    step: &str,
+    request: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO erp_transfer_requests(job, step, request) VALUES(?1, ?2, ?3)",
+        params![job, step, request],
+    )?;
+    Ok(())
+}
+
+pub(in crate::financial) fn insert(db: &Connection, job: &Job) -> rusqlite::Result<()> {
     let scope = job.scope();
     db.execute(
-        "INSERT INTO erp_transfers(id, org, document, connection, company, data, active, protected, due)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 1, ?7)",
+        "INSERT INTO erp_transfers(id, org, document, connection, company, data, active, protected, due, priority)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9)",
         params![
             job.id,
             scope.organization,
@@ -151,9 +203,12 @@ pub(super) fn insert(db: &Connection, job: &Job) -> rusqlite::Result<()> {
             scope.connection,
             scope.company,
             encode(job)?,
-            job.due
+            job.protects_removal(),
+            job.due,
+            job.origin as i64
         ],
     )?;
+    crate::financial::link::storage::settle(db, &scope.organization, job.document())?;
     Ok(())
 }
 
@@ -175,19 +230,42 @@ pub(super) fn has_draft_request(db: &Connection, job: &str) -> rusqlite::Result<
 
 pub(super) fn finish(
     db: &mut Connection,
-    job: &Job,
+    job: &mut Job,
     cooldown: Option<i64>,
+    wrote: bool,
 ) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     if let Some(until) = cooldown {
-        tx.execute(
-            "INSERT INTO erp_transfer_cooldowns(connection, org, until) VALUES(?1, ?2, ?3)
-             ON CONFLICT(connection) DO UPDATE SET until=max(until, excluded.until)",
-            params![job.scope().connection, job.scope().organization, until],
-        )?;
+        cool_down(&tx, job.scope(), until)?;
     }
     update(&tx, job)?;
+    crate::financial::link::after_step(&tx, job, wrote)?;
     tx.commit()
+}
+
+pub(in crate::financial) fn cool_down(
+    db: &Connection,
+    scope: &super::Scope,
+    until: i64,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO erp_transfer_cooldowns(connection, org, until) VALUES(?1, ?2, ?3)
+         ON CONFLICT(connection) DO UPDATE SET until=max(until, excluded.until)",
+        params![scope.connection, scope.organization, until],
+    )?;
+    Ok(())
+}
+
+/// Organizations with an enabled connection that may contact the ERP now.
+pub(in crate::financial) fn idle(db: &Connection, now: i64) -> rusqlite::Result<Vec<String>> {
+    db.prepare(
+        "SELECT c.org_id FROM erp_connections c WHERE c.approval IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM erp_transfer_cooldowns wait
+                           WHERE wait.connection=c.id AND wait.until>?1)
+         ORDER BY c.org_id",
+    )?
+    .query_map([now], |row| row.get(0))?
+    .collect()
 }
 
 pub(super) fn retry_original(db: &mut Connection, job: &mut Job) -> rusqlite::Result<()> {
@@ -220,7 +298,7 @@ pub(super) fn due(db: &Connection, now: i64) -> rusqlite::Result<Vec<Job>> {
     let mut statement = db.prepare(
         "SELECT data, in_flight, due FROM (
            SELECT t.data, t.in_flight, t.due, t.rowid AS position,
-                  row_number() OVER (PARTITION BY t.connection ORDER BY t.due, t.rowid) AS turn
+                  row_number() OVER (PARTITION BY t.connection ORDER BY t.priority, t.due, t.rowid) AS turn
            FROM erp_transfers t
            JOIN erp_connections c ON c.org_id=t.org AND c.id=t.connection AND c.company=t.company
            WHERE t.due<=?1 AND c.approval IS NOT NULL
@@ -312,6 +390,7 @@ pub(crate) fn remove_document(db: &Connection, org: &str, document: &str) -> any
         "DELETE FROM erp_transfers WHERE org=?1 AND document=?2",
         params![org, document],
     )?;
+    crate::financial::link::storage::remove_document(db, org, document)?;
     Ok(())
 }
 
@@ -320,5 +399,5 @@ pub(crate) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute("DELETE FROM erp_transfer_previews WHERE org=?1", [org])?;
     db.execute("DELETE FROM erp_transfer_requests WHERE job IN (SELECT id FROM erp_transfers WHERE org=?1)", [org])?;
     db.execute("DELETE FROM erp_transfers WHERE org=?1", [org])?;
-    Ok(())
+    crate::financial::link::storage::remove_org(db, org)
 }

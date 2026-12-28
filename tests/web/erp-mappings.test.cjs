@@ -36,7 +36,8 @@ const records = [{ id: 'A', label: 'House', detail: '100', url: null }, { id: 'B
 
 test('ambiguous tags are listed apart and only a person chooses a record', async () => {
   const mapped = { ...listing, tags: [listing.tags[0], { ...listing.tags[1], target: records[1] }] };
-  const app = harness((method, path) => path.endsWith('/check') ? { vendors: {}, tags: { t1: { status: 'unmapped' }, t2: { status: 'ambiguous', records } } } : method === 'PUT' ? mapped : listing);
+  const sync = { unattended: false, links: [{ can_send: true, changes: [{ field: 'tags' }] }, { can_send: true, changes: [{ field: 'total' }] }] };
+  const app = harness((method, path) => path === '/api/erp-sync' ? sync : path.endsWith('/check') ? { vendors: {}, tags: { t1: { status: 'unmapped' }, t2: { status: 'ambiguous', records } } } : method === 'PUT' ? mapped : listing);
   const page = app.context.erpMappings();
   await settle(); await settle();
   assert.match(app.text(page), /Several ERP records match \(1\).*Tag t2.*Not mapped \(1\).*Tag t1/);
@@ -45,9 +46,11 @@ test('ambiguous tags are listed apart and only a person chooses a record', async
   const dialog = app.modals[0];
   assert.match(app.text(dialog.tree), /100 · A.*200 · B/);
   await app.press(walk(dialog.tree).filter((node) => node.children.includes('Choose'))[1]);
-  assert.deepEqual(app.calls.at(-1), { method: 'PUT', path: '/api/erp-mappings', body: { revision: 'r1', subject: 'tag', id: 't2', target: 'B' } });
+  assert.deepEqual(app.calls.find((call) => call.method === 'PUT'), { method: 'PUT', path: '/api/erp-mappings', body: { revision: 'r1', subject: 'tag', id: 't2', target: 'B' } });
   assert.equal(dialog.closed, true);
   assert.match(app.text(page), /Mapped \(1\)/);
+  await settle();
+  assert.match(app.text(page), /1 draft was sent with other tags\. .*Review and update/);
 });
 
 test('exclusions work without a connection', async () => {

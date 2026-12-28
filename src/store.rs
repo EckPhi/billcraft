@@ -98,6 +98,7 @@ impl Store {
             state.documents = documents;
             eprintln!("Could not save BillCraft settings: {error:#}");
         }
+        self.erp_wanted.notify_one();
         out
     }
 
@@ -121,6 +122,7 @@ impl Store {
             *state = before;
             state.documents = documents;
         }
+        self.erp_wanted.notify_one();
         result
     }
 
@@ -136,6 +138,7 @@ impl Store {
         }
         // A change can make an invoice need its text, such as restoring it from the trash.
         self.text_wanted.notify_one();
+        self.erp_wanted.notify_one();
         Ok(out)
     }
 
@@ -220,7 +223,7 @@ impl Store {
         let hash = hex(&Sha256::digest(pdf));
         {
             let mut state = self.lock();
-            let db = self.db.lock().unwrap();
+            let mut db = self.db.lock().unwrap();
             if let Some(prior) = database::duplicate(&db, &doc, &hash).map_err(storage_error)? {
                 return Err(IntakeError::Duplicate {
                     id: prior.id,
@@ -250,13 +253,14 @@ impl Store {
             file.as_file().sync_all().map_err(IntakeError::Storage)?;
             file.persist_noclobber(&path)
                 .map_err(|e| IntakeError::Storage(e.error))?;
-            if let Err(error) = database::write_document(&db, &doc, false) {
+            if let Err(error) = database::add_document(&mut db, &doc) {
                 let _ = std::fs::remove_file(&path);
                 return Err(storage_error(error));
             }
             state.documents.push(doc.clone());
         }
         self.text_wanted.notify_one();
+        self.erp_wanted.notify_one();
         if let Err(error) = self.schedule_payment_intake(&doc) {
             eprintln!("Could not schedule payment analysis: {error}");
         }
@@ -276,6 +280,7 @@ impl Store {
     ) -> anyhow::Result<()> {
         database::save_text(&self.db.lock().unwrap(), org_id, hash, text)?;
         self.rules_wanted.notify_one();
+        self.erp_wanted.notify_one();
         Ok(())
     }
 

@@ -151,11 +151,14 @@ The default ZIP includes invoices, PDFs, and settings with saved credentials exc
 export credentials, custom plugins and integration configuration. This ZIP is not encrypted.
 Without that option, custom plugin definitions, arbitrary integration configuration, and
 connection URLs that may contain secrets are omitted. API keys and access tokens of provider
-plugins and the ERP connection are never included, so set them up again after a restore. Browser sessions, exported copies,
-and environment variables such as `BC_PASSWORD` are outside the backup. You may need to
-sign in again or update local paths on the destination installation. The text read from PDFs
-for tagging rules is not in the backup: the restored instance reads the PDFs again in the
-background.
+plugins and of the ERP connection are never included, so enter them again after a restore. A
+backup with invoices contains the ERP address, mappings and record links, so that a restored
+installation does not send invoices twice. The [ERP connection stays
+disabled](financial-integrations.md#backups) until you enter its credential. Browser sessions,
+exported copies, and environment variables such as `BC_PASSWORD` are outside the backup. You
+may need to sign in again or update local paths on the destination installation. The text read
+from PDFs for tagging rules is not in the backup: the restored instance reads the PDFs again in
+the background.
 
 Restore requires a new folder, verifies the PDFs and imports the records before making the
 folder available. Point the destination instance at the restored folder with `--data` or

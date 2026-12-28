@@ -283,6 +283,10 @@ fn router_with_credentials(
             put(financial::set_credential),
         )
         .route("/api/erp-connection/enabled", put(financial::set_enabled))
+        .route(
+            "/api/erp-connection/unattended",
+            put(financial::set_unattended),
+        )
         .route("/api/erp-connection/test", post(financial::test))
         .route(
             "/api/erp-mappings",
@@ -297,6 +301,18 @@ fn router_with_credentials(
             "/api/erp-transfers/{id}",
             get(financial::transfer_status).post(financial::transfer_action),
         )
+        .route("/api/erp-links", post(financial::attach))
+        .route(
+            "/api/erp-links/{id}",
+            get(financial::link_status).post(financial::link_action),
+        )
+        .route("/api/erp-sync", get(financial::sync_overview))
+        .route("/api/erp-sync/check", post(financial::check_links))
+        .route(
+            "/api/erp-backfill",
+            post(financial::start_backfill).delete(financial::close_backfill),
+        )
+        .route("/api/erp-backfill/send", post(financial::send_backfill))
         .route("/api/vendors", get(vendors::list).post(vendors::create))
         .route(
             "/api/vendors/{id}",

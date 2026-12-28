@@ -25,6 +25,9 @@ pub(crate) struct Contents {
 struct Manifest {
     version: u32,
     state: State,
+    /// The ERP records of the invoices, so that a restored installation does not send them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    erp: Vec<crate::financial::backup::Entry>,
 }
 
 pub fn run_cli() -> Result<bool> {
@@ -271,6 +274,13 @@ pub(crate) fn backup_file(
 }
 
 fn write_backup(store: &Store, state: State, dir: &Path) -> Result<tempfile::NamedTempFile> {
+    // Without its invoices, a link has no meaning.
+    let erp = if state.documents.is_empty() {
+        Vec::new()
+    } else {
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        crate::financial::backup::save(&db, &state)?
+    };
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     let mut zip = ZipWriter::new(tmp.as_file_mut());
     let stored = SimpleFileOptions::default()
@@ -296,6 +306,7 @@ fn write_backup(store: &Store, state: State, dir: &Path) -> Result<tempfile::Nam
         &Manifest {
             version: VERSION,
             state,
+            erp,
         },
     )?;
     zip.finish()?;
@@ -347,7 +358,12 @@ pub(crate) fn restore(path: &Path, dir: &Path) -> Result<()> {
     }
     let legacy = stage.path().join("state.json");
     serde_json::to_writer(File::create(&legacy)?, &manifest.state)?;
-    drop(Store::open(stage.path())?);
+    let store = Store::open(stage.path())?;
+    store.read(|state| {
+        let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        crate::financial::backup::restore(&mut db, state, manifest.erp)
+    })?;
+    drop(store);
     fs::remove_file(legacy)?;
     fs::rename(stage.path(), dir)?;
     Ok(())

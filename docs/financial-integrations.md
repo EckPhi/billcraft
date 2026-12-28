@@ -38,7 +38,7 @@ Each organization can connect one ERP in **Settings → ERP Connection**: the ad
 - BillCraft never returns the credential. It is stored without encryption in the instance database, which only the account running BillCraft can read. Browsers can only replace or remove it, and API tokens cannot use the connection.
 - Before each attempt, BillCraft checks that the connection is still enabled and unchanged, and only then reads the credential. Disabling a connection therefore also stops retries.
 - Uninstalling the adapter disables the connection and deletes its credential. The address, company and connection ID remain in case the adapter is installed again. Deleting the organization or the connection removes everything.
-- Portable backups do not contain the connection.
+- Portable backups with invoices contain the address, adapter, company and mappings, but never the credential. See [Backups](#backups).
 
 ### Mappings and preview
 
@@ -46,7 +46,7 @@ Each organization can connect one ERP in **Settings → ERP Connection**: the ad
 
 - BillCraft never chooses a record itself. If the ERP links one record to a tag, the page suggests it. If several match, it lists them. Until someone chooses, the tag counts as not mapped.
 - If a tag's group is deleted, its mapping needs a new confirmation.
-- Mappings belong to one connection and company. Another company starts without mappings, and the previous ones return with the previous company. Another ERP address or adapter deletes them. Reinstalling the same adapter keeps them. Portable backups do not contain them.
+- Mappings belong to one connection and company. Another company starts without mappings, and the previous ones return with the previous company. Another ERP address or adapter deletes them. Reinstalling the same adapter keeps them.
 - **Exclude** keeps every invoice with that tag out of the ERP. It is saved with the tag, so backups contain it. A tag that excludes invoices cannot be deleted.
 
 **ERP preview** in the invoice list shows what a sync would do with the selected invoices. It creates nothing in the ERP.
@@ -54,7 +54,7 @@ Each organization can connect one ERP in **Settings → ERP Connection**: the ad
 | Status | Reason |
 | --- | --- |
 | Excluded | The invoice has a tag that excludes it |
-| Already in the ERP | An ERP invoice stores this BillCraft document ID |
+| Already in the ERP | An ERP invoice stores this BillCraft document ID, or the invoice is linked to an ERP record |
 | Blocked | The invoice is not accepted, still waits for its PDF text, or lacks a number, date, total, currency or mapped vendor. It is not an ordinary invoice, or its total is negative. Its PDF could not be read completely, and a tagging rule that depends on the text could add an excluding tag. A tag from a group that blocks export is missing or has no ERP record |
 | Ready with warnings | A tag from a group that warns is missing or has no ERP record, the ERP has the same number from this vendor, duplicates could not be checked, a tagging rule could not be decided because the PDF could not be read completely, or there are several IBANs or payment references |
 | Ready | Everything else. Tags without an ERP record are noted if their group is optional or they have no group |
@@ -75,7 +75,42 @@ If an invoice changed while the draft result was uncertain and the key lookup fi
 
 You can cancel a queued transfer before its first draft write, including while the connection is disabled. If the original PDF needs attention and you have confirmed the ERP record and the outcome of any pending upload, you can close the PDF step from the invoice details. The ERP record remains in the transfer history. To send an invoice again after deleting its previous record in the ERP, start from a new preview. BillCraft checks for duplicates and verifies directly that the previous record is gone.
 
-An HTTP 401 during transfer disables the connection. In **Settings → ERP Connection**, repair the credential and enable the same connection to resume. Rate limits and outages delay the connection's queue with increasing waits.
+An HTTP 401 during a transfer or check disables the connection. In **Settings → ERP Connection**, repair the credential and enable the same connection to resume. Rate limits and outages delay the connection's queue with increasing waits.
+
+### Linked records
+
+BillCraft remembers the ERP record of each invoice that it sent, and shows it as **ERP record** in the invoice details. It reads drafts back every hour, posted invoices daily, and cancelled or deleted ones weekly. **Check now** reads one at once. A record counts as deleted only if the ERP answers successfully that it does not exist.
+
+These rules decide who may change what:
+
+- **Ownership.** BillCraft owns the reviewed invoice, and the ERP owns its accounting record. Invoice data flows only from BillCraft to the ERP. BillCraft shows the ERP's values, but never copies them into the invoice.
+- **Changes in BillCraft.** If the invoice, its tags or a mapping changes, the details show **Changes not sent** with each difference. **Send changes** updates the draft. This also adds a tag that had no ERP record when the draft was sent.
+- **Changes in the ERP.** If somebody edits the draft in the ERP, BillCraft shows the differences and stops updating it. **Keep ERP version** accepts the edit. BillCraft then never updates the draft by itself, because an update always sends all values. **Overwrite** replaces the version on screen. If the ERP changes again in the meantime, it refuses the update and BillCraft shows the new differences. After an overwrite, updates continue.
+- **Corrections.** BillCraft never changes a posted invoice. If the values differ, it shows **Correct in the ERP**. An invoice that the ERP returns to a draft counts as edited.
+- **Deletion.** BillCraft never recreates a cancelled or deleted record by itself. To send an invoice again after its record was deleted, use the ERP preview. If an invoice is deleted, ignored or excluded in BillCraft, its ERP record stays unchanged and is flagged. After a permanent deletion, BillCraft keeps only the record's ID, link, state and invoice number.
+
+**Settings → ERP Sync** lists every record that needs a decision. **Dismiss** hides one until something changes.
+
+### Unattended sync
+
+**Settings → ERP Connection** can turn on unattended sync for an enabled connection. It needs an adapter that can create drafts, update them and read them back. It is off by default and after a change of the ERP or company.
+
+- BillCraft sends invoices that are accepted from then on. As with automatic exports, they wait until tagging rules have read the PDF text. Older invoices need the backfill.
+- It updates drafts that nobody edited in the ERP. This includes drafts that were sent before.
+- Warnings about tags or payment details do not stop an invoice. A possible duplicate, or a tagging rule that could not be decided, holds it for review under **ERP Sync**.
+- Turning it off cancels unattended transfers that have not sent anything yet.
+
+### Existing invoices
+
+**Settings → ERP Sync → Preview existing invoices** checks all accepted invoices that have no ERP record in BillCraft, optionally from a start date. The check runs on the server, so you can close the page. It lists exclusions, blocked invoices and possible duplicates, and sends nothing. Select the invoices to send and confirm. BillCraft checks each one again before it creates the draft, and continues after a restart. An invoice that changed since the check is checked again instead of being sent.
+
+If the ERP already has the invoice, select **Link to** next to the record in this list or in the ERP preview. Linking writes nothing to the ERP and does not upload the PDF. The record then counts as a kept ERP version, so only **Overwrite** changes it. An ERP record can belong to only one invoice.
+
+### Backups
+
+Backups that include invoices also include the ERP address, adapter, company, mappings, record links and unfinished transfers, even without settings. They never contain the credential. After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
+
+BillCraft then checks every linked record. A draft that changed after the backup counts as edited, so you decide which version to keep. Unfinished transfers first look up their original key. Invoices that were sent after the backup have no link, but the ERP preview finds them by their document ID, and you can link them again. Do not let the original and the restored installation use the same ERP at the same time.
 
 ## Guest ABI
 
