@@ -1,4 +1,4 @@
-use super::{now, storage, Candidate, Job, Phase, REQUIRED};
+use super::{now, storage, Candidate, Job, Origin, Phase, REQUIRED};
 use crate::financial::contract::{Data, InvoiceState, Operation, ProviderError, Reply, Request};
 use crate::financial::preview::Purpose;
 use crate::financial::service::{self, with_org, Error, Outcome, Session};
@@ -12,6 +12,8 @@ use std::time::Duration;
 
 const CONCURRENT_CONNECTIONS: usize = 3;
 const INVOICE_CHANGED: &str = "The invoice changed before dispatch.";
+const SYNC_OFF: &str = "Unattended sync is off, so a person has to decide about this transfer.";
+const UNDECIDED: &str = "A tagging rule could not be decided, so a person has to check the tags.";
 
 pub async fn run(store: Arc<Store>) {
     let Ok(_worker) = store.erp_worker.try_lock() else {
@@ -119,6 +121,11 @@ async fn step(store: &Arc<Store>, mut job: Job) {
                 cooldown = job.due;
             }
         } else {
+            job.withdrawn = job.origin == Origin::Unattended
+                && job.phase == Phase::Draft
+                && !job.uncertain
+                && (failure.withheld || overtaken(store, &job));
+            job.cancelled |= job.withdrawn;
             job.phase = match job.phase {
                 Phase::Draft if !job.uncertain => Phase::Stopped,
                 Phase::Draft | Phase::ReviewDraft => Phase::ReviewDraft,
@@ -139,6 +146,20 @@ async fn step(store: &Arc<Store>, mut job: Job) {
         // claimed briefly so a storage failure cannot hammer the ERP.
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
+}
+
+/// Whether the invoice is no longer the one that the unattended sync decided to send.
+fn overtaken(store: &Store, job: &Job) -> bool {
+    let org = &job.scope().organization;
+    with_org(store, org, |state, db| {
+        let record =
+            crate::financial::storage::connection(db, org)?.ok_or(service::SETTINGS_CHANGED)?;
+        let local = preview::Locals::load(state, db, &record, org)?.get(job.document());
+        Ok(local.is_none_or(|local| {
+            local.undecided() || local.stamp.as_ref() != Some(&job.candidate.stamp)
+        }))
+    })
+    .unwrap_or(false)
 }
 
 fn delay(job: &Job, retry_after: Option<Duration>) -> i64 {
@@ -396,12 +417,23 @@ fn checkpoint(store: &Arc<Store>, job: &Job, revision: &str) -> WriteCheckpoint 
             if settings.scope != *scope {
                 return Err(service::SETTINGS_CHANGED);
             }
-            let stamp =
-                preview::local_stamp(state, db, &record, &scope.organization, job.document())?;
+            let local =
+                preview::Locals::load(state, db, &record, &scope.organization)?.get(job.document());
+            let undecided = local.as_ref().is_some_and(preview::Local::undecided);
+            let stamp = local.and_then(|local| local.stamp);
             if stamp.is_none()
                 || job.phase == Phase::Draft && stamp.as_ref() != Some(&job.candidate.stamp)
             {
                 return Err(Error::Changed(INVOICE_CHANGED));
+            }
+            // A backup or an earlier attempt may contain a decision that no longer holds.
+            if job.origin == Origin::Unattended {
+                if !record.unattended {
+                    return Err(Error::Changed(SYNC_OFF));
+                }
+                if job.phase == Phase::Draft && undecided {
+                    return Err(Error::Changed(UNDECIDED));
+                }
             }
             let plugin =
                 service::adapter(state, &record.package).ok_or(service::SETTINGS_CHANGED)?;
@@ -415,6 +447,7 @@ fn checkpoint(store: &Arc<Store>, job: &Job, revision: &str) -> WriteCheckpoint 
         })
         .map_err(|error| match error {
             Error::Changed(INVOICE_CHANGED) => Failure::WriteChanged,
+            Error::Changed(reason @ (SYNC_OFF | UNDECIDED)) => Failure::Withheld(reason),
             Error::Storage(error) if error.is::<storage::ChangedRequest>() => Failure::WriteChanged,
             Error::Storage(_) => Failure::CheckpointUnavailable,
             _ => Failure::Revoked,
@@ -429,6 +462,8 @@ pub(in crate::financial) struct StepFailure {
     uncertain: bool,
     pub unauthorized: bool,
     conflict: bool,
+    /// BillCraft itself held back an unattended write.
+    withheld: bool,
     pub retry_after: Option<Duration>,
 }
 
@@ -447,6 +482,7 @@ impl StepFailure {
             uncertain: false,
             unauthorized: false,
             conflict: false,
+            withheld: false,
             retry_after: None,
         }
     }
@@ -526,6 +562,10 @@ async fn ask(session: &Session<'_>, request: Request) -> Result<Option<Data>, St
         (Some(Failure::WriteChanged), _) => StepFailure::review(
             "The invoice or the adapter's saved request changed before sending.",
         ),
+        (Some(Failure::Withheld(reason)), _) => StepFailure {
+            withheld: true,
+            ..StepFailure::review(reason)
+        },
         (_, Ok(Reply::Ok(data))) => return Ok(Some(data)),
         (None, Ok(Reply::Unsupported)) => return Ok(None),
         (_, Ok(Reply::Error(ProviderError::Conflict))) => {

@@ -87,7 +87,7 @@ These rules decide who may change what:
 - **Changes in BillCraft.** If the invoice, its tags or a mapping changes, the details show **Changes not sent** with each difference. **Send changes** updates the draft. This also adds a tag that had no ERP record when the draft was sent.
 - **Changes in the ERP.** If somebody edits the draft in the ERP, BillCraft shows the differences and stops updating it. **Keep ERP version** accepts the edit. BillCraft then never updates the draft by itself, because an update always sends all values. **Overwrite** replaces the version on screen. If the ERP changes again in the meantime, it refuses the update and BillCraft shows the new differences. After an overwrite, updates continue.
 - **Corrections.** BillCraft never changes a posted invoice. If the values differ, it shows **Correct in the ERP**. An invoice that the ERP returns to a draft counts as edited.
-- **Deletion.** BillCraft never recreates a cancelled or deleted record by itself. To send an invoice again after its record was deleted, use the ERP preview. If an invoice is deleted, ignored or excluded in BillCraft, its ERP record stays unchanged and is flagged. After a permanent deletion, BillCraft keeps only the record's ID, link, state and invoice number.
+- **Deletion.** BillCraft never recreates a cancelled or deleted record by itself. To send an invoice again after its record was deleted, use the ERP preview. If an invoice is deleted, ignored or excluded in BillCraft, its ERP record stays unchanged and is flagged. After a permanent deletion, BillCraft keeps only the record's ID, link, state and invoice number. Later checks update the link and state, but save no invoice values.
 
 **Settings → ERP Sync** lists every record that needs a decision. **Dismiss** hides one until something changes.
 
@@ -97,8 +97,8 @@ These rules decide who may change what:
 
 - BillCraft sends invoices that are accepted from then on. As with automatic exports, they wait until tagging rules have read the PDF text. Older invoices need the backfill.
 - It updates drafts that nobody edited in the ERP. This includes drafts that were sent before.
-- Warnings about tags or payment details do not stop an invoice. A possible duplicate, or a tagging rule that could not be decided, holds it for review under **ERP Sync**.
-- Turning it off cancels unattended transfers that have not sent anything yet.
+- Warnings about tags or payment details do not stop an invoice. A possible duplicate, or a tagging rule that could not be decided, holds it for review under **ERP Sync**. BillCraft checks this again right before each write.
+- Turning it off cancels unattended transfers that have not sent anything yet. If an earlier attempt may have reached the ERP, BillCraft only looks up its result. If the ERP has none, the transfer shows **Needs review** and nothing is sent without a person.
 
 ### Existing invoices
 
@@ -108,9 +108,9 @@ If the ERP already has the invoice, select **Link to** next to the record in thi
 
 ### Backups
 
-Backups that include invoices also include the ERP address, adapter, company, mappings, record links and unfinished transfers, even without settings. They never contain the credential. After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
+Backups that include invoices also include the ERP address, adapter, company, mappings, record links and unfinished transfers, even without settings. Mappings and links of companies that the connection used before are included, because they apply again if it returns to that company. They never contain the credential. After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
 
-BillCraft then checks every linked record. A draft that changed after the backup counts as edited, so you decide which version to keep. Unfinished transfers first look up their original key. Invoices that were sent after the backup have no link, but the ERP preview finds them by their document ID, and you can link them again. Do not let the original and the restored installation use the same ERP at the same time.
+BillCraft then checks every linked record. A draft that changed after the backup counts as edited, so you decide which version to keep. Unfinished transfers first look up their original key. Unattended ones then wait for a person while unattended sync is off. Invoices that were sent after the backup have no link, but the ERP preview finds them by their document ID, and you can link them again. Do not let the original and the restored installation use the same ERP at the same time.
 
 ## Guest ABI
 

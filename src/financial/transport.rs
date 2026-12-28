@@ -116,6 +116,8 @@ pub enum Failure {
     Revoked,
     /// The reviewed inputs or the adapter's write changed before dispatch.
     WriteChanged,
+    /// Nobody allows this unattended write now, for the given reason.
+    Withheld(&'static str),
     /// BillCraft could not persist the write checkpoint.
     CheckpointUnavailable,
     /// No connection, including a failed TLS handshake, or one that broke.

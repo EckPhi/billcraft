@@ -159,6 +159,9 @@ pub(super) struct Job {
     restored: bool,
     #[serde(default)]
     cancelled: bool,
+    /// Stopped by BillCraft before anything was sent, so the unattended sync may start over.
+    #[serde(skip)]
+    pub withdrawn: bool,
     /// The ERP record as this step read it.
     #[serde(skip)]
     pub snapshot: Option<InvoiceSnapshot>,
@@ -184,6 +187,7 @@ impl Job {
             origin,
             restored: false,
             cancelled: false,
+            withdrawn: false,
             snapshot: None,
         }
     }
@@ -470,6 +474,8 @@ pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Resu
                 storage::update(db, &job)?;
             }
             (Action::Retry, Phase::ReviewOriginal, None) => {
+                // From now on a person is responsible, even while the unattended sync is off.
+                job.origin = Origin::Manual;
                 job.phase = Phase::Original;
                 job.due = Some(now());
                 storage::retry_original(db, &mut job)?;

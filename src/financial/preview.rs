@@ -71,6 +71,10 @@ impl Row {
                 )
             })
     }
+
+    pub fn undecided(&self) -> bool {
+        self.findings.iter().any(Finding::undecided)
+    }
 }
 
 /// The most important finding decides, so the order matters.
@@ -1089,13 +1093,18 @@ pub(super) struct Local<'a> {
 impl Local<'_> {
     /// A tagging rule could still change the tags, so nothing is sent without a person.
     pub fn undecided(&self) -> bool {
-        let undecided = |finding: &Finding| matches!(finding.reason, Reason::UndecidedRules { .. });
-        self.findings.iter().any(undecided)
+        self.findings.iter().any(Finding::undecided)
     }
 
     pub fn unsupported_type(&self) -> bool {
         let other = |finding: &Finding| matches!(finding.reason, Reason::UnsupportedType { .. });
         self.findings.iter().any(other)
+    }
+}
+
+impl Finding {
+    fn undecided(&self) -> bool {
+        matches!(self.reason, Reason::UndecidedRules { .. })
     }
 }
 

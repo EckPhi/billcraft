@@ -145,6 +145,20 @@ pub(in crate::financial) fn save(
     Ok(())
 }
 
+/// Every company with links or mappings that the connection knows.
+pub(in crate::financial) fn companies(
+    db: &Connection,
+    org: &str,
+    connection: &str,
+) -> rusqlite::Result<Vec<String>> {
+    db.prepare(
+        "SELECT company FROM erp_links WHERE org=?1 AND connection=?2
+         UNION SELECT company FROM erp_mappings WHERE connection_id=?2",
+    )?
+    .query_map([org, connection], |row| row.get(0))?
+    .collect()
+}
+
 /// Checks these linked records as soon as possible. Also looks again at invoices that were held.
 pub(in crate::financial) fn request_checks(
     db: &Connection,

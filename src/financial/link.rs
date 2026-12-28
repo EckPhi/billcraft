@@ -203,6 +203,13 @@ pub(super) fn after_step(
     if !job.stopped() {
         return Ok(());
     }
+    if job.withdrawn {
+        // The next scan sends the invoice or its update again once nothing is in the way.
+        if !job.candidate.update {
+            storage::enqueue(db, &scope.organization, job.document())?;
+        }
+        return Ok(());
+    }
     let message = job.error.clone().unwrap_or_default();
     let stamp = job.candidate.stamp.clone();
     if job.candidate.update {

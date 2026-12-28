@@ -17,9 +17,16 @@ pub(crate) struct Entry {
     package: String,
     origin: String,
     company: String,
+    companies: Vec<Company>,
+    transfers: Vec<Saved>,
+}
+
+/// The connection can return to a company that it left, and then uses its records again.
+#[derive(Deserialize, Serialize)]
+struct Company {
+    company: String,
     mappings: Vec<Mapping>,
     links: Vec<Link>,
-    transfers: Vec<Saved>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -38,32 +45,48 @@ pub(crate) fn save(db: &Connection, state: &State) -> Result<Vec<Entry>> {
         let Some(record) = storage::connection(db, &org.id)? else {
             continue;
         };
-        let scope = scope(&org.id, &record);
-        let mut mappings = Vec::new();
-        for subject in [Subject::Vendor, Subject::Tag] {
-            for (local, target) in storage::mappings(db, &record, subject)? {
-                mappings.push(Mapping {
-                    subject,
-                    local,
-                    group: target.group,
-                    id: target.id,
-                    label: target.label,
-                    detail: target.detail,
-                });
-            }
+        let mut companies = Vec::new();
+        for company in link::storage::companies(db, &org.id, &record.id)? {
+            companies.push(save_company(db, &org.id, record.clone(), company)?);
         }
         entries.push(Entry {
-            links: link::storage::all(db, &scope, false)?,
-            transfers: transfer::unfinished(db, &scope)?,
+            companies,
+            transfers: transfer::unfinished(db, &scope(&org.id, &record))?,
             org: org.id.clone(),
             id: record.id,
             package: record.package,
             origin: record.origin,
             company: record.company,
-            mappings,
         });
     }
     Ok(entries)
+}
+
+fn save_company(
+    db: &Connection,
+    org: &str,
+    mut record: Record,
+    company: String,
+) -> Result<Company> {
+    record.company = company;
+    let mut mappings = Vec::new();
+    for subject in [Subject::Vendor, Subject::Tag] {
+        for (local, target) in storage::mappings(db, &record, subject)? {
+            mappings.push(Mapping {
+                subject,
+                local,
+                group: target.group,
+                id: target.id,
+                label: target.label,
+                detail: target.detail,
+            });
+        }
+    }
+    Ok(Company {
+        links: link::storage::all(db, &scope(org, &record), false)?,
+        company: record.company,
+        mappings,
+    })
 }
 
 /// Restores the connections disabled, without a credential and without unattended sync.
@@ -74,11 +97,12 @@ pub(crate) fn restore(db: &mut Connection, state: &State, entries: Vec<Entry>) -
             super::transport::is_origin(&origin)
                 && [&entry.id, &entry.package, &entry.company]
                     .into_iter()
+                    .chain(entry.companies.iter().map(|saved| &saved.company))
                     .all(|id| super::valid_id(id))
                 && state.organizations.iter().any(|org| org.id == entry.org),
             "The backup contains an invalid ERP connection"
         );
-        let record = Record {
+        let mut record = Record {
             id: entry.id,
             package: entry.package,
             origin: entry.origin,
@@ -89,29 +113,39 @@ pub(crate) fn restore(db: &mut Connection, state: &State, entries: Vec<Entry>) -
             unattended: false,
         };
         storage::save(db, &entry.org, &record)?;
-        let scope = scope(&entry.org, &record);
+        let current = scope(&entry.org, &record);
         let tx = db.transaction()?;
-        for mapping in entry.mappings {
-            let target = Target {
-                id: mapping.id,
-                label: mapping.label,
-                detail: mapping.detail,
-                group: mapping.group,
-            };
-            storage::save_mapping(&tx, &record, mapping.subject, &mapping.local, Some(&target))?;
+        for saved in entry.companies {
+            record.company = saved.company;
+            let scope = scope(&entry.org, &record);
+            for mapping in saved.mappings {
+                let target = Target {
+                    id: mapping.id,
+                    label: mapping.label,
+                    detail: mapping.detail,
+                    group: mapping.group,
+                };
+                storage::save_mapping(
+                    &tx,
+                    &record,
+                    mapping.subject,
+                    &mapping.local,
+                    Some(&target),
+                )?;
+            }
+            for mut link in saved.links {
+                ensure!(
+                    super::valid_id(&link.record),
+                    "The backup contains an invalid ERP record"
+                );
+                // The page shows this link, so it must lead to the ERP.
+                link.url = link
+                    .url
+                    .filter(|url| Url::parse(url).is_ok_and(|url| url.origin() == origin.origin()));
+                link::storage::save(&tx, &scope, &link, Some(0))?;
+            }
         }
-        for mut link in entry.links {
-            ensure!(
-                super::valid_id(&link.record),
-                "The backup contains an invalid ERP record"
-            );
-            // The page shows this link, so it must lead to the ERP.
-            link.url = link
-                .url
-                .filter(|url| Url::parse(url).is_ok_and(|url| url.origin() == origin.origin()));
-            link::storage::save(&tx, &scope, &link, Some(0))?;
-        }
-        transfer::restore(&tx, &scope, entry.transfers)?;
+        transfer::restore(&tx, &current, entry.transfers)?;
         tx.commit()?;
     }
     Ok(())

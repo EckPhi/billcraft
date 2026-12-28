@@ -568,12 +568,27 @@ async fn an_invoice_that_leaves_billcraft_keeps_and_flags_its_record() {
     let row = &view["links"][0];
     assert_eq!(row["record"], linked["record"]);
     assert_eq!(row["invoice_number"], "INV-orphan");
-    let saved: String = {
+    let saved = || -> String {
         let db = world.fixture.store.db.lock().unwrap();
         db.query_row("SELECT data FROM erp_links", [], |row| row.get(0))
             .unwrap()
     };
-    assert!(!saved.contains("1234.56"), "{saved}");
+    assert!(!saved().contains("1234.56"), "{}", saved());
+    // Later checks do not bring the values back, whether or not the draft was edited.
+    for edited in [false, true] {
+        if edited {
+            world.in_erp(id, total("777.00"));
+        }
+        world.recheck(id).await;
+        settle().await;
+        let after: Value = serde_json::from_str(&saved()).unwrap();
+        for values in ["baseline", "basis", "edit"] {
+            assert_eq!(after[values], Value::Null, "{values}");
+        }
+        assert_eq!(after["state"], "draft");
+    }
+    let view = world.sync(|_| true).await;
+    let row = &view["links"][0];
     let (code, _) = world.act_on(id, "dismiss", &row["version"]).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(world.sync(|_| true).await["links"], json!([]));
@@ -854,14 +869,20 @@ async fn backups_contain_links_only_together_with_their_invoices() {
         serde_json::from_reader::<_, Value>(entry).unwrap()
     };
     let invoices = manifest(&backup(&world, true, false));
-    assert_eq!(invoices["erp"][0]["links"][0]["record"], "sent-1");
+    assert_eq!(
+        invoices["erp"][0]["companies"][0]["links"][0]["record"],
+        "sent-1"
+    );
     let full = manifest(&backup(&world, true, true)).to_string();
     assert!(full.contains("sent-1") && !full.contains("marker-"));
-    assert_eq!(invoices["erp"][0]["mappings"][0]["id"], "V1");
+    assert_eq!(
+        invoices["erp"][0]["companies"][0]["mappings"][0]["id"],
+        "V1"
+    );
     assert!(manifest(&backup(&world, false, true)).get("erp").is_none());
     // A manipulated backup cannot make BillCraft show a link to another site.
     let mut entry = invoices["erp"].clone();
-    entry[0]["links"][0]["url"] = json!("javascript:alert(1)");
+    entry[0]["companies"][0]["links"][0]["url"] = json!("javascript:alert(1)");
     let store = &world.fixture.store;
     store.read(|state| {
         let mut db = store.db.lock().unwrap();
@@ -893,4 +914,239 @@ async fn invoices_sent_by_an_earlier_version_get_links() {
     // There is no earlier reading to compare with.
     assert_eq!(edited["edits_from_sent"], true);
     assert_eq!(field(&edited["edits"], "total")["after"], "3 EUR");
+}
+
+/// Lets the connection continue at once after a failure.
+fn clear_cooldown(world: &World) {
+    let db = world.fixture.store.db.lock().unwrap();
+    db.execute("DELETE FROM erp_transfer_cooldowns", [])
+        .unwrap();
+}
+
+/// Runs a rule on text that could not be read completely, so it might still add a tag.
+fn leave_a_rule_undecided(store: &Store, org: &str, id: &str) {
+    let text = crate::pdf_text::Extraction {
+        status: crate::pdf_text::TextStatus::Partial,
+        text: String::new(),
+        pages: 1,
+        ocr_pages: 0,
+        ocr_text_pages: vec![],
+        unread_pages: 1,
+        missing_tool: true,
+        error: None,
+    };
+    let hash = store.read(|state| {
+        let doc = state.documents.iter().find(|doc| doc.id == id).unwrap();
+        doc.pdf_sha256.clone()
+    });
+    store.save_text(org, &hash, &text).unwrap();
+    store.update(|state| {
+        let doc = state.documents.iter_mut().find(|doc| doc.id == id).unwrap();
+        doc.tags.awaiting_text = true;
+        crate::rules::settle(state, &|doc| store.pdf_text(doc).unwrap());
+    });
+    assert!(store.read(|state| {
+        let doc = state.documents.iter().find(|doc| doc.id == id).unwrap();
+        !doc.tags.awaiting_text && doc.tags.retry_text.is_some()
+    }));
+}
+
+#[tokio::test]
+async fn a_rule_that_becomes_undecided_withholds_unattended_writes() {
+    let world = World::new().await;
+    let _worker = worker(&world.fixture);
+    let id = "undecided";
+    world.sent(id, &[]).await;
+    let tag = world.tag("Private", None);
+    let rule = json!({"name": "Private", "conditions": [{"field": "pdf_contains", "text": "Privat"}],
+                      "tags": [tag]});
+    let (code, reply) = world.fixture.call("POST", "/api/tagging-rules", rule).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    settle().await;
+    world.unattended(true).await;
+    let writes = world.count(Operation::UpsertInvoice);
+    // The rule becomes undecided between BillCraft's last lookup and its write.
+    let withhold = |id: &'static str| {
+        let (store, org) = (world.fixture.store.clone(), world.fixture.org.clone());
+        world.books().meanwhile = Some(Box::new(move || leave_a_rule_undecided(&store, &org, id)));
+    };
+    let decide = |id: &str| {
+        world.edit(id, |doc| doc.tags.retry_text = None);
+    };
+    withhold(id);
+    world.edit(id, |doc| doc.amount = Some(20.0));
+    wait_for(|| world.books().meanwhile.is_none().then_some(())).await;
+    world.is(id, "changes_not_sent").await;
+    settle().await;
+    assert_eq!(world.count(Operation::UpsertInvoice), writes);
+    // Nothing else changed, so the update continues once the rule is decided.
+    decide(id);
+    wait_for(|| (world.erp_total(id) == "20").then_some(())).await;
+    world.is(id, "in_sync").await;
+
+    withhold("new");
+    // The PDF has to be there before the invoice is accepted, because the sync starts at once.
+    std::fs::write(world.fixture.store.pdf_path("new.pdf"), b"%PDF-1.7 new").unwrap();
+    world
+        .fixture
+        .store
+        .update_documents(|state| {
+            let mut doc = state.documents[0].clone();
+            doc.id = "new".into();
+            doc.invoice_id = "INV-new".into();
+            doc.pdf_file = "new.pdf".into();
+            doc.pdf_sha256 = crate::store::hex(&Sha256::digest(b"%PDF-1.7 new"));
+            state.documents.push(doc);
+        })
+        .unwrap();
+    wait_for(|| world.books().meanwhile.is_none().then_some(())).await;
+    let view = world
+        .sync(|view| view["waiting"][0]["document"] == "new")
+        .await;
+    assert_eq!(view["waiting"][0]["findings"][0]["code"], "undecided_rules");
+    settle().await;
+    assert_eq!(world.books().drafts.len(), 1);
+    decide("new");
+    world.is("new", "in_sync").await;
+    assert_eq!(world.books().drafts.len(), 2);
+
+    // A rule that could exclude the invoice blocks it only until it is decided.
+    assert_eq!(world.exclude(&tag, true).await, StatusCode::OK);
+    withhold(id);
+    world.edit(id, |doc| doc.amount = Some(30.0));
+    wait_for(|| world.books().meanwhile.is_none().then_some(())).await;
+    world.is(id, "blocked").await;
+    settle().await;
+    assert_eq!(world.erp_total(id), "20");
+    decide(id);
+    wait_for(|| (world.erp_total(id) == "30").then_some(())).await;
+}
+
+#[tokio::test]
+async fn a_restored_unattended_transfer_needs_a_person_while_the_sync_is_off() {
+    let world = World::new().await;
+    let sender = worker(&world.fixture);
+    world.sent("update", &[]).await;
+    world.unattended(true).await;
+    // Neither write arrives, and the backup contains both transfers.
+    for id in ["update", "create"] {
+        world
+            .books()
+            .plans
+            .push(plan(Operation::UpsertInvoice, 503, false));
+        if id == "update" {
+            world.edit(id, |doc| doc.amount = Some(20.0));
+        } else {
+            clear_cooldown(&world);
+            world.invoice(id, &[]);
+            save_pdf(&world.fixture, id, b"%PDF-1.7 create");
+        }
+        status(&world.fixture, id, |view| view["retry_at"].is_number()).await;
+    }
+    sender.abort();
+    let _ = sender.await;
+    let file = backup(&world, true, true);
+    let world = restore(world, &file);
+    world.fixture.save_credential(json!(SECRET)).await;
+    assert_eq!(world.fixture.enable().await.0, StatusCode::OK);
+    let writes = world.count(Operation::UpsertInvoice);
+    let _worker = worker(&world.fixture);
+    for id in ["update", "create"] {
+        let view = status(&world.fixture, id, |view| view["phase"] == "review_draft").await;
+        assert!(view["error"]
+            .as_str()
+            .unwrap()
+            .contains("Unattended sync is off"));
+    }
+    assert!(world.count(Operation::LookupInvoiceWrite) >= 2);
+    assert_eq!(world.count(Operation::UpsertInvoice), writes);
+    assert_eq!(world.erp_total("update"), "1234.56");
+    // A person confirms that nothing arrived, and then decides what to send.
+    for id in ["update", "create"] {
+        let transfer = status(&world.fixture, id, |_| true).await["id"].clone();
+        let path = format!("{TRANSFERS}/{id}");
+        let body = json!({"transfer": transfer, "action": "confirm_absent"});
+        let (code, reply) = world.fixture.call("POST", &path, body).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        status(&world.fixture, id, |view| view["phase"] == "stopped").await;
+    }
+    settle().await;
+    assert_eq!(world.count(Operation::UpsertInvoice), writes);
+    enqueue(&world.fixture, &token(&world, "create").await).await;
+    world.is("create", "in_sync").await;
+    let changed = world.is("update", "changes_not_sent").await;
+    world.act_on("update", "send", &changed["version"]).await;
+    world.is("update", "in_sync").await;
+    assert_eq!(world.erp_total("update"), "20");
+}
+
+#[tokio::test]
+async fn a_restored_original_upload_needs_a_person_while_the_sync_is_off() {
+    let world = World::new().await;
+    world.map_vendor().await;
+    world.unattended(true).await;
+    world
+        .books()
+        .plans
+        .push(plan(Operation::AttachOriginal, 503, false));
+    let sender = worker(&world.fixture);
+    let id = "upload";
+    world.invoice(id, &[]);
+    save_pdf(&world.fixture, id, b"%PDF-1.7 upload");
+    status(&world.fixture, id, |view| {
+        view["phase"] == "original" && view["retry_at"].is_number()
+    })
+    .await;
+    sender.abort();
+    let _ = sender.await;
+    let file = backup(&world, true, true);
+    let world = restore(world, &file);
+    world.fixture.save_credential(json!(SECRET)).await;
+    assert_eq!(world.fixture.enable().await.0, StatusCode::OK);
+    let _worker = worker(&world.fixture);
+    let view = status(&world.fixture, id, |view| {
+        view["phase"] == "review_original"
+    })
+    .await;
+    assert_eq!(world.books().uploads.len(), 0);
+    let path = format!("{TRANSFERS}/{id}");
+    let body = json!({"transfer": view["id"], "action": "retry"});
+    let (code, reply) = world.fixture.call("POST", &path, body).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    status(&world.fixture, id, |view| view["phase"] == "complete").await;
+    let books = world.books();
+    assert_eq!((books.drafts.len(), books.uploads.len()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_backup_keeps_the_links_of_a_company_that_the_connection_left() {
+    let world = World::new().await;
+    let sender = worker(&world.fixture);
+    let linked = world.sent("first", &[]).await;
+    sender.abort();
+    let _ = sender.await;
+    let origin = world.fixture.overview().await["connection"]["origin"].clone();
+    let origin = origin.as_str().unwrap().to_owned();
+    let (code, reply) = world.fixture.save(&origin, "Another GmbH").await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    let file = backup(&world, true, true);
+    let world = restore(world, &file);
+    let get = "/api/erp-links/first";
+    let (_, link) = world.fixture.call("GET", get, Value::Null).await;
+    assert_eq!(link, Value::Null, "the other company has no record");
+    let (code, reply) = world.fixture.save(&origin, "Example GmbH").await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    world.fixture.save_credential(json!(SECRET)).await;
+    assert_eq!(world.fixture.enable().await.0, StatusCode::OK);
+    let _worker = worker(&world.fixture);
+    let link = world.is("first", "in_sync").await;
+    assert_eq!(link["record"], linked["record"]);
+    let backfill = start_backfill(&world, Value::Null).await;
+    assert_eq!(backfill["rows"], json!([]));
+    // The vendor mapping came back, too.
+    world.edit("first", |doc| doc.amount = Some(5.0));
+    assert_eq!(
+        world.is("first", "changes_not_sent").await["can_send"],
+        true
+    );
 }

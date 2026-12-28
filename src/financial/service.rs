@@ -774,9 +774,10 @@ fn outcome(error: Option<ProbeError>, observed: Observed) -> (Outcome, Option<u1
             Failure::Unreachable => (Outcome::Unreachable, None),
             Failure::UnreadableBody => (Outcome::UnexpectedResponse, None),
             // The result is discarded, because the connection changed.
-            Failure::Revoked | Failure::WriteChanged | Failure::CheckpointUnavailable => {
-                (Outcome::AdapterError, None)
-            }
+            Failure::Revoked
+            | Failure::WriteChanged
+            | Failure::Withheld(_)
+            | Failure::CheckpointUnavailable => (Outcome::AdapterError, None),
         };
     }
     let outcome = match error {

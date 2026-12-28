@@ -268,7 +268,7 @@ impl Task {
                 return Err(StepFailure::review("The ERP adapter cannot read invoices."));
             }
         };
-        with_org(store, &self.org, |_, db| {
+        with_org(store, &self.org, |state, db| {
             // A person may have decided about the record in the meantime.
             let Some(mut link) = storage::get(db, &self.scope, document)?
                 .filter(|link| link.record == before.record)
@@ -277,6 +277,10 @@ impl Task {
             };
             let time = now();
             link.observe(invoice, time);
+            if !state.documents.iter().any(|doc| doc.id == document) {
+                // Only the record's state matters after the invoice was permanently deleted.
+                link.forget_values();
+            }
             storage::save(db, &self.scope, &link, Some(link.next_check(time)))?;
             Ok(())
         })?;
@@ -305,6 +309,9 @@ impl Task {
                 if let Some(candidate) = row.candidate {
                     transfer::accept(&tx, candidate, Origin::Unattended)?;
                 }
+            } else if row.undecided() {
+                // The scan notices when the rule is decided, so this needs no lasting hold.
+                storage::set_ready(&tx, &self.org, document, false)?;
             } else {
                 let reason = json!({"findings": row.findings, "message": null});
                 let stamp = stamp.unwrap_or_default();
