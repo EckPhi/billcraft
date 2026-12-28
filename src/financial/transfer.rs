@@ -39,6 +39,8 @@ pub(super) struct Candidate {
     pub file: String,
     pub release: String,
     pub revision: String,
+    #[serde(default)]
+    pub replaces: Option<String>,
 }
 
 pub(super) struct Context {
@@ -90,12 +92,16 @@ enum Phase {
     ReviewDraft,
     ReviewOriginal,
     Complete,
+    FinishedWithoutOriginal,
     Stopped,
 }
 
 impl Phase {
     fn active(self) -> bool {
-        !matches!(self, Self::Complete | Self::Stopped)
+        !matches!(
+            self,
+            Self::Complete | Self::FinishedWithoutOriginal | Self::Stopped
+        )
     }
 
     fn step(self) -> &'static str {
@@ -164,9 +170,15 @@ impl Job {
         self.phase.active() && (self.phase != Phase::ReviewOriginal || self.uncertain)
     }
 
-    fn view(&self, available: bool) -> View {
+    fn can_cancel(&self, db: &Connection) -> Result<bool, Error> {
+        Ok(self.phase == Phase::Draft
+            && !self.uncertain
+            && !storage::has_draft_request(db, &self.id)?)
+    }
+
+    fn view(&self, db: &Connection, available: bool) -> Result<View, Error> {
         let pending = self.phase.active();
-        View {
+        Ok(View {
             id: self.id.clone(),
             working: pending && self.due.is_some(),
             document: self.document().to_owned(),
@@ -180,13 +192,15 @@ impl Job {
                         && self.due.is_some_and(|due| due > now())
                         && self.not_before.is_none_or(|limit| limit <= now())),
             can_confirm_absent: available && self.phase == Phase::ReviewDraft && self.due.is_none(),
+            can_close_original: self.phase == Phase::ReviewOriginal && self.due.is_none(),
+            can_cancel: self.can_cancel(db)?,
             record: self
                 .version
                 .as_ref()
                 .map(|version| version.record.id.clone()),
             attachment: self.attachment.as_ref().map(|record| record.id.clone()),
             url: self.url.clone(),
-        }
+        })
     }
 }
 
@@ -201,6 +215,8 @@ pub struct View {
     retry_at: Option<i64>,
     can_retry: bool,
     can_confirm_absent: bool,
+    can_close_original: bool,
+    can_cancel: bool,
     record: Option<String>,
     attachment: Option<String>,
     url: Option<String>,
@@ -217,6 +233,8 @@ pub struct Start {
 enum Action {
     Retry,
     ConfirmAbsent,
+    CloseOriginal,
+    Cancel,
 }
 
 #[derive(Deserialize)]
@@ -239,7 +257,21 @@ pub(super) fn existing(db: &Connection, candidate: &Candidate) -> Result<Option<
         Some(&scope.connection),
         Some(&scope.company),
     )?
-    .filter(|job| job.phase != Phase::Stopped))
+    .filter(|job| job.phase.active()))
+}
+
+pub(super) fn previous_record(
+    db: &Connection,
+    candidate: &Candidate,
+) -> Result<Option<(String, RecordId)>, Error> {
+    storage::last_sent(db, &candidate.draft.vendor.scope, &candidate.draft.document)?
+        .map(|job| {
+            let version = job.version.ok_or(Error::Changed(
+                "The previous ERP record could not be verified.",
+            ))?;
+            Ok((job.id, version.record))
+        })
+        .transpose()
 }
 
 pub fn start(store: &Store, org: &str, input: Start) -> Result<Vec<View>, Error> {
@@ -268,7 +300,7 @@ pub fn start(store: &Store, org: &str, input: Start) -> Result<Vec<View>, Error>
             if let Some(id) = accepted {
                 let job = storage::by_id(&tx, org, &id)?
                     .ok_or(Error::NotFound("ERP transfer removed"))?;
-                views.push(job.view(available(state, &tx, &job)?));
+                views.push(job.view(&tx, available(state, &tx, &job)?)?);
                 continue;
             }
             let context = context(state, &tx, org, &candidate.revision)?;
@@ -292,12 +324,17 @@ pub fn start(store: &Store, org: &str, input: Start) -> Result<Vec<View>, Error>
             let job = if let Some(job) = existing(&tx, &candidate)? {
                 job
             } else {
+                if previous_record(&tx, &candidate)?.map(|(id, _)| id) != candidate.replaces {
+                    return Err(Error::Changed(
+                        "The previous ERP transfer changed. Preview the invoice again.",
+                    ));
+                }
                 let job = Job::new(candidate);
                 storage::insert(&tx, &job)?;
                 job
             };
             storage::accept_preview(&tx, token, &job.id)?;
-            views.push(job.view(available(state, &tx, &job)?));
+            views.push(job.view(&tx, available(state, &tx, &job)?)?);
         }
         tx.commit()?;
         Ok(views)
@@ -342,7 +379,7 @@ fn invoice_job(
 pub fn status(store: &Store, org: &str, document: &str) -> Result<Option<View>, Error> {
     with_org(store, org, |state, db| {
         invoice_job(state, db, org, document)?
-            .map(|job| Ok(job.view(available(state, db, &job)?)))
+            .map(|job| job.view(db, available(state, db, &job)?))
             .transpose()
     })
 }
@@ -356,12 +393,24 @@ pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Resu
                 "The ERP transfer changed. Refresh its status.",
             ));
         }
-        if !available(state, db, &job)? {
+        let enabled = available(state, db, &job)?;
+        if !enabled && !matches!(input.action, Action::CloseOriginal | Action::Cancel) {
             return Err(Error::Changed(
                 "Enable the original ERP connection before retrying.",
             ));
         }
         match (input.action, job.phase, job.due) {
+            (Action::Cancel, Phase::Draft, _) if job.can_cancel(db)? => {
+                job.advance(Phase::Stopped);
+                job.error = Some("The transfer was cancelled before a draft was sent.".into());
+                storage::update(db, &job)?;
+            }
+            (Action::CloseOriginal, Phase::ReviewOriginal, None) => {
+                job.advance(Phase::FinishedWithoutOriginal);
+                job.error =
+                    Some("The original PDF step was closed after review in the ERP.".into());
+                storage::update(db, &job)?;
+            }
             (Action::ConfirmAbsent, Phase::ReviewDraft, None) => {
                 job.due = Some(now());
                 job.error = Some("Checking the original draft key again.".into());
@@ -370,7 +419,7 @@ pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Resu
             (Action::Retry, Phase::ReviewOriginal, None) => {
                 job.phase = Phase::Original;
                 job.due = Some(now());
-                storage::update(db, &job)?;
+                storage::retry_original(db, &mut job)?;
             }
             (Action::Retry, Phase::Draft | Phase::Original, Some(due)) if due > now() => {
                 let earliest = job.not_before.unwrap_or_default().max(now());
@@ -379,7 +428,7 @@ pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Resu
             }
             _ => return Err(Error::Changed("This transfer no longer needs that action.")),
         }
-        Ok(job.view(true))
+        job.view(db, enabled)
     })?;
     store.erp_wanted.notify_one();
     Ok(view)

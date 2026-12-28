@@ -17,6 +17,9 @@ pub const SCHEMA: &str = "
         ON erp_transfers(org, document, connection) WHERE active = 1;
     CREATE INDEX IF NOT EXISTS erp_transfer_document ON erp_transfers(org, document, connection);
     CREATE INDEX IF NOT EXISTS erp_transfer_due ON erp_transfers(due) WHERE due IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS erp_transfer_cooldowns (
+        connection TEXT PRIMARY KEY NOT NULL, org TEXT NOT NULL, until INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS erp_transfer_requests (
         job TEXT NOT NULL REFERENCES erp_transfers(id) ON DELETE CASCADE,
         step TEXT NOT NULL, request TEXT NOT NULL, PRIMARY KEY(job, step)
@@ -115,6 +118,27 @@ pub(super) fn for_document(
     .optional()
 }
 
+pub(super) fn last_sent(
+    db: &Connection,
+    scope: &super::Scope,
+    document: &str,
+) -> rusqlite::Result<Option<Job>> {
+    db.query_row(
+        "SELECT data, in_flight, due FROM erp_transfers
+         WHERE org=?1 AND document=?2 AND connection=?3 AND company=?4
+           AND json_extract(data, '$.phase') IN ('complete', 'finished_without_original')
+         ORDER BY rowid DESC LIMIT 1",
+        params![
+            scope.organization,
+            document,
+            scope.connection,
+            scope.company
+        ],
+        read_job,
+    )
+    .optional()
+}
+
 pub(super) fn insert(db: &Connection, job: &Job) -> rusqlite::Result<()> {
     let scope = job.scope();
     db.execute(
@@ -135,7 +159,7 @@ pub(super) fn insert(db: &Connection, job: &Job) -> rusqlite::Result<()> {
 
 pub(super) fn update(db: &Connection, job: &Job) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE erp_transfers SET data=?2, active=?3, protected=?4, due=?5, in_flight=0 WHERE id=?1",
+        "UPDATE erp_transfers SET data=?2, active=?3, protected=?4, due=?5, in_flight=0 WHERE id=?1 AND active",
         params![job.id, encode(job)?, job.phase.active(), job.protects_removal(), job.due],
     )?;
     Ok(())
@@ -147,6 +171,41 @@ pub(super) fn has_draft_request(db: &Connection, job: &str) -> rusqlite::Result<
         [job],
         |row| row.get(0),
     )
+}
+
+pub(super) fn finish(
+    db: &mut Connection,
+    job: &Job,
+    cooldown: Option<i64>,
+) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    if let Some(until) = cooldown {
+        tx.execute(
+            "INSERT INTO erp_transfer_cooldowns(connection, org, until) VALUES(?1, ?2, ?3)
+             ON CONFLICT(connection) DO UPDATE SET until=max(until, excluded.until)",
+            params![job.scope().connection, job.scope().organization, until],
+        )?;
+    }
+    update(&tx, job)?;
+    tx.commit()
+}
+
+pub(super) fn retry_original(db: &mut Connection, job: &mut Job) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    if !job.uncertain {
+        if let Some(super::Request::AttachOriginal {
+            idempotency_key, ..
+        }) = &mut job.original
+        {
+            tx.execute(
+                "DELETE FROM erp_transfer_requests WHERE job=?1 AND step='original'",
+                [&job.id],
+            )?;
+            *idempotency_key = uuid::Uuid::new_v4().to_string();
+        }
+    }
+    update(&tx, job)?;
+    tx.commit()
 }
 
 pub(super) fn schedule(db: &Connection, job: &Job) -> rusqlite::Result<()> {
@@ -165,6 +224,8 @@ pub(super) fn due(db: &Connection, now: i64) -> rusqlite::Result<Vec<Job>> {
            FROM erp_transfers t
            JOIN erp_connections c ON c.org_id=t.org AND c.id=t.connection AND c.company=t.company
            WHERE t.due<=?1 AND c.approval IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM erp_transfer_cooldowns wait
+                             WHERE wait.connection=t.connection AND wait.until>?1)
          ) WHERE turn=1 ORDER BY due, position",
     )?;
     let rows = statement.query_map([now], read_job)?;
@@ -255,6 +316,7 @@ pub(crate) fn remove_document(db: &Connection, org: &str, document: &str) -> any
 }
 
 pub(crate) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM erp_transfer_cooldowns WHERE org=?1", [org])?;
     db.execute("DELETE FROM erp_transfer_previews WHERE org=?1", [org])?;
     db.execute("DELETE FROM erp_transfer_requests WHERE job IN (SELECT id FROM erp_transfers WHERE org=?1)", [org])?;
     db.execute("DELETE FROM erp_transfers WHERE org=?1", [org])?;

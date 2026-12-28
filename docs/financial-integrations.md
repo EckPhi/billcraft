@@ -73,7 +73,9 @@ Open an invoice's **ERP transfer** section to see the current step, the last err
 
 If an invoice changed while the draft result was uncertain and the key lookup finds no draft, the transfer shows **Needs review**. Check in the ERP that the earlier request has settled without creating a draft, then select **Resolve draft status**. BillCraft checks the old key again. A new send requires a fresh preview. You can move an invoice to Recently Deleted while a transfer is pending. Permanent deletion and replacing its ERP destination become available after the transfer is resolved.
 
-An HTTP 401 during transfer disables the connection. In **Settings → ERP Connection**, repair the credential and enable the same connection to resume. Rate limits and outages are retried with increasing delays.
+You can cancel a queued transfer before its first draft write, including while the connection is disabled. If the original PDF needs attention and you have confirmed the ERP record and the outcome of any pending upload, you can close the PDF step from the invoice details. The ERP record remains in the transfer history. To send an invoice again after deleting its previous record in the ERP, start from a new preview. BillCraft checks for duplicates and verifies directly that the previous record is gone.
+
+An HTTP 401 during transfer disables the connection. In **Settings → ERP Connection**, repair the credential and enable the same connection to resume. Rate limits and outages delay the connection's queue with increasing waits.
 
 ## Guest ABI
 

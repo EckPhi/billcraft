@@ -2768,6 +2768,7 @@ function erpFinding(found) {
     missing_date: () => "The invoice date is missing.",
     missing_total: () => "The total is missing.",
     missing_currency: () => "The currency is missing.",
+    invalid_tax_or_subtotal: () => "The saved subtotal or tax details cannot be sent as exact ERP amounts. Check these values in the invoice.",
     missing_vendor: () => "Choose a vendor for the invoice.",
     missing_group: () => `A tag from ${found.group} is missing.`,
     vendor: () => `Vendor: ${erpResolution(found.resolution)}.`,
@@ -2869,6 +2870,7 @@ const ERP_TRANSFER_PHASES = {
   review_draft: ["Needs review", "amber"],
   review_original: ["Original PDF needs attention", "amber"],
   complete: ["Draft and original sent", "green"],
+  finished_without_original: ["Original PDF step closed", ""],
   stopped: ["Transfer stopped", ""],
 };
 
@@ -2887,6 +2889,13 @@ function erpTransferContent(transfer, act) {
       "Confirm no ERP draft",
       "Confirm that you checked the ERP and the previous request has settled without creating a draft. BillCraft will check the original key again before a new preview can send the invoice.",
       "Confirm no draft", () => act(transfer, "confirm_absent")) }, "Resolve draft status") : null,
+    transfer.can_cancel ? h("button", { class: "btn sm", onclick: () => confirmBox(
+      "Cancel ERP transfer", "Cancel this transfer before BillCraft sends the draft?",
+      "Cancel transfer", () => act(transfer, "cancel")) }, "Cancel transfer") : null,
+    transfer.can_close_original ? h("button", { class: "btn sm", onclick: () => confirmBox(
+      "Close original PDF step",
+      "Confirm that you checked the ERP record and any earlier PDF upload has settled. Closing this step keeps the ERP record in the transfer history.",
+      "Close PDF step", () => act(transfer, "close_original")) }, "Close PDF step") : null,
   ];
 }
 

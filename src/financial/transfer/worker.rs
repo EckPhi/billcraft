@@ -73,6 +73,7 @@ async fn step(store: &Arc<Store>, mut job: Job) {
     let Ok(context) = context else { return };
     let revision = &context.record.revision;
     let result = process(store, &mut job, revision, &context.release).await;
+    let mut cooldown = None;
     if let Err(failure) = result {
         if failure.unauthorized && service::pause_unauthorized(store, &org, revision).is_err() {
             eprintln!("Could not pause ERP connection after a rejected credential");
@@ -86,6 +87,9 @@ async fn step(store: &Arc<Store>, mut job: Job) {
                 .retry_after
                 .map(|wait| time.saturating_add(i64::try_from(wait.as_secs()).unwrap_or(i64::MAX)));
             job.due = Some(time.saturating_add(delay(&job, failure.retry_after)));
+            if failure.connection_backoff {
+                cooldown = job.due;
+            }
         } else {
             job.phase = match job.phase {
                 Phase::Draft if !job.uncertain => Phase::Stopped,
@@ -96,9 +100,15 @@ async fn step(store: &Arc<Store>, mut job: Job) {
             job.not_before = None;
         }
     }
-    let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-    if storage::update(&db, &job).is_err() {
+    let saved = {
+        let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        storage::finish(&mut db, &job, cooldown)
+    };
+    if saved.is_err() {
         eprintln!("Could not save an ERP transfer result");
+        // The due row and dispatch marker are still on disk. Keep this connection
+        // claimed briefly so a storage failure cannot hammer the ERP.
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 
@@ -130,7 +140,7 @@ async fn process(
     match job.phase {
         Phase::Draft | Phase::ReviewDraft => draft(store, job, &session, revision, release).await,
         Phase::Original | Phase::ReviewOriginal => original(job, &session).await,
-        Phase::Complete | Phase::Stopped => Ok(()),
+        Phase::Complete | Phase::FinishedWithoutOriginal | Phase::Stopped => Ok(()),
     }
 }
 
@@ -234,6 +244,7 @@ fn same_review(approved: &Candidate, mut current: Candidate) -> bool {
     current.draft == approved.draft
         && current.stamp == approved.stamp
         && current.similar == approved.similar
+        && current.replaces == approved.replaces
 }
 
 fn save_draft(job: &mut Job, version: crate::financial::contract::RecordVersion) {
@@ -354,6 +365,7 @@ fn checkpoint(store: &Arc<Store>, job: &Job, revision: &str) -> WriteCheckpoint 
 struct StepFailure {
     message: &'static str,
     retry: bool,
+    connection_backoff: bool,
     uncertain: bool,
     unauthorized: bool,
     retry_after: Option<Duration>,
@@ -364,6 +376,7 @@ impl StepFailure {
         Self {
             message,
             retry: false,
+            connection_backoff: false,
             uncertain: false,
             unauthorized: false,
             retry_after: None,
@@ -374,6 +387,13 @@ impl StepFailure {
         Self {
             retry: true,
             ..Self::review(message)
+        }
+    }
+
+    fn erp_later(message: &'static str) -> Self {
+        Self {
+            connection_backoff: true,
+            ..Self::later(message)
         }
     }
 
@@ -391,13 +411,13 @@ impl StepFailure {
             Error::Erp(_, Some(401)) => Self::rejected(),
             Error::RateLimited(wait) => Self {
                 retry_after: Some(wait),
-                ..Self::later("The ERP is rate limiting requests.")
+                ..Self::erp_later("The ERP is rate limiting requests.")
             },
             Error::Erp(Outcome::RateLimited, _) => {
-                Self::later("The ERP is rate limiting requests.")
+                Self::erp_later("The ERP is rate limiting requests.")
             }
             Error::Erp(Outcome::Unreachable | Outcome::TimedOut | Outcome::ErpError, _) => {
-                Self::later("The ERP is temporarily unavailable.")
+                Self::erp_later("The ERP is temporarily unavailable.")
             }
             Error::NotFound(_) => Self::review("The original invoice is no longer available."),
             Error::Changed(_) => {
@@ -422,13 +442,13 @@ async fn ask(session: &Session<'_>, request: Request) -> Result<Option<Data>, St
     let mut failure = match (observed.last_failure, answer) {
         (Some(Failure::Status(401)), _) => StepFailure::rejected(),
         (Some(Failure::Status(429)), _) | (_, Ok(Reply::Error(ProviderError::RateLimited))) => {
-            StepFailure::later("The ERP is rate limiting requests.")
+            StepFailure::erp_later("The ERP is rate limiting requests.")
         }
-        (Some(Failure::TimedOut), _) => StepFailure::later("The ERP request timed out."),
+        (Some(Failure::TimedOut), _) => StepFailure::erp_later("The ERP request timed out."),
         (
             Some(Failure::Unreachable | Failure::UnreadableBody | Failure::Status(408 | 500..=599)),
             _,
-        ) => StepFailure::later("The ERP is temporarily unavailable."),
+        ) => StepFailure::erp_later("The ERP is temporarily unavailable."),
         (Some(Failure::Revoked), _) => {
             StepFailure::later("The ERP connection was changed or disabled.")
         }
@@ -440,8 +460,15 @@ async fn ask(session: &Session<'_>, request: Request) -> Result<Option<Data>, St
         ),
         (_, Ok(Reply::Ok(data))) => return Ok(Some(data)),
         (None, Ok(Reply::Unsupported)) => return Ok(None),
+        (_, Ok(Reply::Error(ProviderError::Conflict))) => {
+            return Err(StepFailure::review(
+                "The ERP refused the request because the record is in conflict.",
+            ));
+        }
         (_, Ok(Reply::Error(ProviderError::UncertainWrite | ProviderError::Unavailable))) => {
-            StepFailure::later("The ERP could not confirm the result. BillCraft will check again.")
+            StepFailure::erp_later(
+                "The ERP could not confirm the result. BillCraft will check again.",
+            )
         }
         (_, Err(error @ (HostError::OriginalTooLarge | HostError::OriginalUnavailable))) => {
             StepFailure::review(original_error(error))

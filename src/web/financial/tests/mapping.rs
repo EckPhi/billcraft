@@ -133,6 +133,7 @@ struct Wire {
 }
 
 struct ResponsePlan {
+    refusal: Option<contract::ProviderError>,
     operation: Operation,
     status: u16,
     commit: bool,
@@ -411,9 +412,10 @@ impl World {
                 )
                 .unwrap();
                 let operation = call.request.operation();
-                assert_eq!(
-                    parts.uri.path(),
-                    format!("/api/{}", json!(operation).as_str().unwrap())
+                assert!(
+                    parts.uri.path() == format!("/api/{}", json!(operation).as_str().unwrap())
+                        || operation == Operation::AttachOriginal
+                            && parts.uri.path() == "/api/new-original"
                 );
                 if operation == Operation::LookupInvoiceWrite {
                     assert_eq!(parts.method, axum::http::Method::GET);
@@ -435,7 +437,9 @@ impl World {
                         .map(|plan| plan.status)
                         .or(books.status)
                         .unwrap_or(200);
-                    let reply = if plan.as_ref().is_none_or(|plan| plan.commit) {
+                    let reply = if let Some(refusal) = plan.as_ref().and_then(|plan| plan.refusal) {
+                        Reply::Error(refusal)
+                    } else if plan.as_ref().is_none_or(|plan| plan.commit) {
                         books.answer(&call, key.as_deref())
                     } else {
                         Reply::Error(contract::ProviderError::Unavailable)

@@ -76,3 +76,52 @@ fn payment_suggestions_need_a_review() {
         assert_eq!(payment_findings(&invoice(reviewed), Some(&analysis)), []);
     }
 }
+
+#[test]
+fn signed_tax_rates_are_normalized_and_unrepresentable_amounts_block_the_invoice() {
+    let doc = invoice(json!({
+        "invoice_id": "INV-001", "currency": "EUR",
+        "invoice_details": {
+            "fields": {"subtotal": "+100.00", "total": "+119.00"},
+            "tax_breakdown": [{"rate": "+19", "taxable_amount": "+100.00", "tax_amount": "+19.00"}]
+        },
+    }));
+    let (_, subtotal, taxes) = draft_amounts(&doc, "119.00", "EUR").unwrap();
+    assert_eq!(subtotal.unwrap().amount, "100.00");
+    assert_eq!(taxes[0].rate.as_deref(), Some("19"));
+    assert_eq!(taxes[0].amount.as_ref().unwrap().amount, "19.00");
+    let mut invalid = doc;
+    invalid.invoice_details.tax_breakdown.as_mut().unwrap()[0]
+        .insert(TaxField::TaxAmount, Some("0.0000000000000000001".into()));
+    let judged = judge(&State::default(), &invalid, &|| PdfText::Pending);
+    assert!(judged
+        .findings
+        .contains(&block(Reason::InvalidTaxOrSubtotal)));
+}
+
+#[test]
+fn payment_details_stay_with_the_selected_iban_and_keep_explicit_field_choices() {
+    let iban = "AT611904300234573201";
+    let doc = invoice(json!({
+        "payment_review": {"fields": {"iban": iban}},
+        "invoice_details": {"accounts": [
+            {"iban": iban, "reference": "Invoice A"},
+            {"iban": "DE89370400440532013000", "bic": "COBADEFFXXX", "payee": "Account B", "reference": "Invoice B"}
+        ]}
+    }));
+    let payment = reviewed_payment(&doc).unwrap();
+    assert_eq!(payment.iban.as_deref(), Some(iban));
+    assert_eq!(payment.reference.as_deref(), Some("Invoice A"));
+    assert!(payment.bic.is_none());
+    assert!(payment.payee.is_none());
+    let mut doc = doc;
+    doc.payment_review
+        .as_mut()
+        .unwrap()
+        .fields
+        .insert("payee".into(), Some("Reviewed payee".into()));
+    assert_eq!(
+        reviewed_payment(&doc).unwrap().payee.as_deref(),
+        Some("Reviewed payee")
+    );
+}

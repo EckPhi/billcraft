@@ -94,6 +94,7 @@ enum Reason {
     MissingDate,
     MissingTotal,
     MissingCurrency,
+    InvalidTaxOrSubtotal,
     MissingVendor,
     MissingGroup {
         group: String,
@@ -289,6 +290,9 @@ fn judge(state: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Judged {
     match total(doc) {
         None => findings.push(block(Reason::MissingTotal)),
         Some(amount) if is_negative(&amount) => findings.push(block(Reason::NegativeTotal)),
+        Some(amount) if known_currency && draft_amounts(doc, &amount, currency).is_none() => {
+            findings.push(block(Reason::InvalidTaxOrSubtotal));
+        }
         Some(_) => {}
     }
     if judged.vendor.is_none() {
@@ -522,9 +526,13 @@ async fn evaluate(store: &Arc<Store>, org: &str, input: &PreviewInput) -> Result
         .map(|(id, _)| id)
         .collect();
     let mut found = Lookups::default();
-    if !open.is_empty() {
-        let session = Session::open(store, org, revision).await?;
-        found = look_up(&session, &before, &open).await?;
+    let session = if open.is_empty() {
+        None
+    } else {
+        Some(Session::open(store, org, revision).await?)
+    };
+    if let Some(session) = &session {
+        found = look_up(session, &before, &open).await?;
         let after = with_org(store, org, |state, db| {
             snapshot(state, db, org, revision, &ids)
         })?;
@@ -538,7 +546,7 @@ async fn evaluate(store: &Arc<Store>, org: &str, input: &PreviewInput) -> Result
     for doc in docs {
         let judged = &before.invoices[&doc.id];
         let mut findings = judged.findings.clone();
-        let candidate = context
+        let mut candidate = context
             .as_ref()
             .and_then(|context| found.candidate(&doc, judged, stamps[&doc.id].clone(), context));
         if judged.status() < Status::Blocked {
@@ -551,11 +559,28 @@ async fn evaluate(store: &Arc<Store>, org: &str, input: &PreviewInput) -> Result
             .max()
             .unwrap_or(Status::Ready);
         findings.sort_by_key(|finding| std::cmp::Reverse(finding.level));
-        let transfer_issue = if status < Status::Blocked && candidate.is_none() {
+        let mut transfer_issue = if status < Status::Blocked && candidate.is_none() {
             Some("Sending requires an adapter with draft creation, draft recovery, original upload and a successful duplicate search.")
         } else {
             None
         };
+        if status < Status::Blocked {
+            if let (Some(proposed), Some(session)) = (&mut candidate, &session) {
+                let previous =
+                    with_org(store, org, |_, db| transfer::previous_record(db, proposed))?;
+                if let Some((id, invoice)) = previous {
+                    if matches!(
+                        session.ask(Request::ReadInvoice { invoice }, None).await?,
+                        Some((Data::ReadInvoice(None), _))
+                    ) {
+                        proposed.replaces = Some(id);
+                    } else {
+                        candidate = None;
+                        transfer_issue = Some("The previous ERP record must be confirmed absent before sending again.");
+                    }
+                }
+            }
+        }
         invoices.push(Row {
             id: doc.id,
             vendor: doc.vendor,
@@ -682,55 +707,8 @@ impl Lookups {
             .collect();
         tags.sort_by(|first, second| first.tag.cmp(&second.tag));
         let amount = total(doc)?;
-        let currency = doc.currency.clone()?;
-        let parts = doc.invoice_details.tax_breakdown.iter().flatten();
-        let decimals = |text: &str| {
-            text.split_once('.')
-                .map_or(0, |(_, fraction)| fraction.len())
-        };
-        let optional = doc
-            .invoice_details
-            .fields
-            .get(&Field::Subtotal)
-            .and_then(Option::as_deref);
-        let scale = parts
-            .clone()
-            .flat_map(|line| {
-                [TaxField::TaxableAmount, TaxField::TaxAmount]
-                    .map(|key| line.get(&key).and_then(Option::as_deref))
-            })
-            .flatten()
-            .chain(optional)
-            .map(decimals)
-            .filter(|&scale| scale <= 18)
-            .fold(decimals(&amount), usize::max);
-        let money = |text: &str| {
-            let mut amount = text.trim_start_matches('+').to_owned();
-            let places = decimals(&amount);
-            if places < scale {
-                if !amount.contains('.') {
-                    amount.push('.');
-                }
-                amount.extend(std::iter::repeat_n('0', scale - places));
-            }
-            let money = Money {
-                amount,
-                currency: currency.clone(),
-                scale: scale as u8,
-            };
-            money.is_valid().then_some(money)
-        };
-        let taxes = parts
-            .filter_map(|row| {
-                let get = |key| row.get(&key).and_then(Option::as_deref);
-                let line = TaxLine {
-                    rate: get(TaxField::Rate).map(str::to_owned),
-                    taxable: get(TaxField::TaxableAmount).and_then(money),
-                    amount: get(TaxField::TaxAmount).and_then(money),
-                };
-                line.is_valid().then_some(line)
-            })
-            .collect();
+        let currency = doc.currency.as_deref()?;
+        let (total, subtotal, taxes) = draft_amounts(doc, &amount, currency)?;
         let draft = InvoiceDraft {
             document: doc.id.clone(),
             document_sha256: doc.pdf_sha256.clone(),
@@ -752,8 +730,8 @@ impl Lookups {
                 .and_then(Option::as_ref)
                 .and_then(|value| value.parse().ok()),
             service_period: None,
-            total: money(&amount)?,
-            subtotal: optional.and_then(money),
+            total,
+            subtotal,
             taxes,
             payment: reviewed_payment(doc),
         };
@@ -764,6 +742,7 @@ impl Lookups {
             file: doc.pdf_file.clone(),
             release: context.release.clone(),
             revision: context.record.revision.clone(),
+            replaces: None,
         })
     }
 
@@ -832,8 +811,80 @@ impl Lookups {
 #[cfg(test)]
 mod tests;
 
+fn draft_amounts(
+    doc: &Document,
+    amount: &str,
+    currency: &str,
+) -> Option<(Money, Option<Money>, Vec<TaxLine>)> {
+    let parts = doc.invoice_details.tax_breakdown.iter().flatten();
+    let decimals = |text: &str| {
+        text.split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len())
+    };
+    let optional = doc
+        .invoice_details
+        .fields
+        .get(&Field::Subtotal)
+        .and_then(Option::as_deref);
+    let scale = parts
+        .clone()
+        .flat_map(|line| {
+            [TaxField::TaxableAmount, TaxField::TaxAmount]
+                .map(|key| line.get(&key).and_then(Option::as_deref))
+        })
+        .flatten()
+        .chain(optional)
+        .map(decimals)
+        .filter(|&scale| scale <= 18)
+        .fold(decimals(amount), usize::max);
+    let money = |text: &str| {
+        let mut amount = text.strip_prefix('+').unwrap_or(text).to_owned();
+        let places = decimals(&amount);
+        if places < scale {
+            if !amount.contains('.') {
+                amount.push('.');
+            }
+            amount.extend(std::iter::repeat_n('0', scale - places));
+        }
+        let money = Money {
+            amount,
+            currency: currency.to_owned(),
+            scale: scale as u8,
+        };
+        money.is_valid().then_some(money)
+    };
+    let optional_money = |text| match text {
+        Some(text) => Some(Some(money(text)?)),
+        None => Some(None),
+    };
+    let mut taxes = Vec::new();
+    for row in parts {
+        let get = |key| row.get(&key).and_then(Option::as_deref);
+        let rate =
+            get(TaxField::Rate).map(|rate| rate.strip_prefix('+').unwrap_or(rate).to_owned());
+        let taxable = optional_money(get(TaxField::TaxableAmount))?;
+        let amount = optional_money(get(TaxField::TaxAmount))?;
+        if rate.is_none() && taxable.is_none() && amount.is_none() {
+            continue;
+        }
+        let line = TaxLine {
+            rate,
+            taxable,
+            amount,
+        };
+        if !line.is_valid() {
+            return None;
+        }
+        taxes.push(line);
+    }
+    Some((money(amount)?, optional_money(optional)?, taxes))
+}
+
 fn reviewed_payment(doc: &Document) -> Option<PaymentDetails> {
-    let get = |field: &str, key: AccountField| {
+    let accounts = doc.invoice_details.accounts.as_deref().unwrap_or_default();
+    let get = |field: &str,
+               key: AccountField,
+               rows: &[&crate::invoice_details::Fields<AccountField, String>]| {
         let normalize = |value: &str| {
             crate::payment::normalize(field, value).filter(|value| super::valid_id(value))
         };
@@ -844,11 +895,8 @@ fn reviewed_payment(doc: &Document) -> Option<PaymentDetails> {
         {
             return saved.as_deref().and_then(normalize);
         }
-        let values: BTreeSet<_> = doc
-            .invoice_details
-            .accounts
+        let values: BTreeSet<_> = rows
             .iter()
-            .flatten()
             .filter_map(|row| row.get(&key)?.as_deref())
             .filter_map(normalize)
             .collect();
@@ -856,12 +904,27 @@ fn reviewed_payment(doc: &Document) -> Option<PaymentDetails> {
             .then(|| values.into_iter().next())
             .flatten()
     };
+    let all: Vec<_> = accounts.iter().collect();
+    let iban = get("iban", AccountField::Iban, &all);
+    let matching: Vec<_> = accounts
+        .iter()
+        .filter(|row| {
+            iban.as_ref().is_some_and(|iban| {
+                row.get(&AccountField::Iban)
+                    .and_then(Option::as_deref)
+                    .and_then(|value| crate::payment::normalize("iban", value))
+                    .as_ref()
+                    == Some(iban)
+            })
+        })
+        .collect();
+    let references = if iban.is_some() { &matching } else { &all };
     let payment = PaymentDetails {
-        payee: get("payee", AccountField::Payee),
-        iban: get("iban", AccountField::Iban),
-        bic: get("bic", AccountField::Bic),
-        reference: get("reference", AccountField::Reference),
-        remittance: get("remittance", AccountField::Remittance),
+        payee: get("payee", AccountField::Payee, &matching),
+        bic: get("bic", AccountField::Bic, &matching),
+        reference: get("reference", AccountField::Reference, references),
+        remittance: get("remittance", AccountField::Remittance, references),
+        iban,
     };
     let has_details = payment.values().next().is_some();
     has_details.then_some(payment)

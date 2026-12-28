@@ -9,6 +9,7 @@ fn worker(fixture: &Fixture) -> tokio::task::JoinHandle<()> {
 
 fn plan(operation: Operation, status: u16, commit: bool) -> ResponsePlan {
     ResponsePlan {
+        refusal: None,
         operation,
         status,
         commit,
@@ -78,16 +79,20 @@ async fn status(fixture: &Fixture, id: &str, filter: impl Fn(&Value) -> bool) ->
 }
 
 fn make_due(fixture: &Fixture, id: &str) {
-    fixture
-        .store
-        .db
-        .lock()
-        .unwrap()
-        .execute(
+    {
+        let db = fixture.store.db.lock().unwrap();
+        db.execute(
+            "DELETE FROM erp_transfer_cooldowns WHERE connection IN
+             (SELECT connection FROM erp_transfers WHERE document=?1)",
+            [id],
+        )
+        .unwrap();
+        db.execute(
             "UPDATE erp_transfers SET due=0 WHERE document=?1 AND due IS NOT NULL",
             [id],
         )
         .unwrap();
+    }
     fixture.store.erp_wanted.notify_one();
 }
 
@@ -391,6 +396,13 @@ async fn a_rate_limit_defers_retries_and_401_pauses_the_connection() {
     let world = World::new().await;
     let id = "rate-limited";
     let token = a_ready_invoice(&world, id).await;
+    world.invoice("second-rate-limit", &[]);
+    save_pdf(
+        &world.fixture,
+        "second-rate-limit",
+        b"%PDF-1.7 second rate-limited invoice",
+    );
+    let second = self::token(&world, "second-rate-limit").await;
     let queued = enqueue(&world.fixture, &token).await;
     let mut limited = plan(Operation::UpsertInvoice, 429, false);
     limited.retry_after = Some("90");
@@ -408,6 +420,10 @@ async fn a_rate_limit_defers_retries_and_401_pauses_the_connection() {
         .call("POST", &format!("{TRANSFERS}/{id}"), retry)
         .await;
     assert_eq!(after["retry_at"], limited["retry_at"]);
+    let requests = world.books().wire.len();
+    enqueue(&world.fixture, &second).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(world.books().wire.len(), requests);
     make_due(&world.fixture, id);
     status(&world.fixture, id, |view| view["paused"] == true).await;
     assert_eq!(
@@ -432,7 +448,11 @@ async fn a_rate_limit_defers_retries_and_401_pauses_the_connection() {
     let attempts: Vec<_> = books
         .wire
         .iter()
-        .filter(|wire| wire.operation == Operation::UpsertInvoice)
+        .filter(|wire| {
+            wire.operation == Operation::UpsertInvoice
+                && matches!(serde_json::from_slice::<Invocation>(&wire.bytes).unwrap().request,
+                contract::Request::UpsertInvoice(draft) if draft.document == id)
+        })
         .collect();
     assert_eq!(attempts.len(), 3);
     assert!(attempts
@@ -665,24 +685,12 @@ async fn an_http_404_cannot_resolve_an_uncertain_draft_key() {
     );
 }
 
-#[tokio::test]
-async fn an_upgraded_adapter_cannot_replay_a_key_with_a_different_endpoint() {
-    let world = World::new().await;
-    let id = "adapter-changed";
-    let token = a_ready_invoice(&world, id).await;
-    enqueue(&world.fixture, &token).await;
-    world
-        .books()
-        .plans
-        .push(plan(Operation::UpsertInvoice, 503, false));
-    let _worker = worker(&world.fixture);
-    status(&world.fixture, id, |view| view["retry_at"].is_number()).await;
-
+async fn update_endpoint(world: &World, operation: &str, path: &str) {
     let (mut definition, module) = relay();
     definition["version"] = json!("1.1.0");
     for endpoint in definition["endpoints"].as_array_mut().unwrap() {
-        if endpoint["operation"] == "upsert_invoice" {
-            endpoint["path"] = json!("/api/new-draft");
+        if endpoint["operation"] == operation {
+            endpoint["path"] = json!(path);
         }
     }
     world.fixture.publish(&(definition, module));
@@ -701,6 +709,22 @@ async fn an_upgraded_adapter_cannot_replay_a_key_with_a_different_endpoint() {
         .await;
     assert_eq!(code, StatusCode::OK, "{response}");
     assert_eq!(world.fixture.enable().await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_upgraded_adapter_cannot_replay_a_key_with_a_different_endpoint() {
+    let world = World::new().await;
+    let id = "adapter-changed";
+    let token = a_ready_invoice(&world, id).await;
+    enqueue(&world.fixture, &token).await;
+    world
+        .books()
+        .plans
+        .push(plan(Operation::UpsertInvoice, 503, false));
+    let _worker = worker(&world.fixture);
+    status(&world.fixture, id, |view| view["retry_at"].is_number()).await;
+
+    update_endpoint(&world, "upsert_invoice", "/api/new-draft").await;
     make_due(&world.fixture, id);
 
     let held = status(&world.fixture, id, |view| view["phase"] == "review_draft").await;
@@ -722,4 +746,227 @@ async fn an_upgraded_adapter_cannot_replay_a_key_with_a_different_endpoint() {
         .wire
         .iter()
         .any(|wire| wire.operation == Operation::LookupInvoiceWrite));
+}
+
+async fn action(
+    fixture: &Fixture,
+    document: &str,
+    transfer: &Value,
+    action: &str,
+) -> (StatusCode, Value) {
+    fixture
+        .call(
+            "POST",
+            &format!("{TRANSFERS}/{document}"),
+            json!({"transfer": transfer["id"], "action": action}),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn closing_an_original_after_review_releases_a_posted_erp_record() {
+    let world = World::new().await;
+    let id = "posted-draft";
+    let token = a_ready_invoice(&world, id).await;
+    enqueue(&world.fixture, &token).await;
+    world
+        .books()
+        .plans
+        .push(plan(Operation::AttachOriginal, 503, false));
+    let _worker = worker(&world.fixture);
+    status(&world.fixture, id, |view| {
+        view["phase"] == "original" && view["retry_at"].is_number()
+    })
+    .await;
+    world.books().drafts.values_mut().next().unwrap().state = InvoiceState::Posted;
+    make_due(&world.fixture, id);
+    let held = status(&world.fixture, id, |view| {
+        view["can_close_original"] == true
+    })
+    .await;
+    assert_eq!(
+        world
+            .fixture
+            .call("POST", "/api/documents/purge", json!({"ids": [id]}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(world.fixture.disable().await.0, StatusCode::OK);
+    let (code, closed) = action(&world.fixture, id, &held, "close_original").await;
+    assert_eq!(code, StatusCode::OK, "{closed}");
+    assert_eq!(closed["phase"], "finished_without_original");
+    assert_eq!(closed["record"], "sent-1");
+    assert_eq!(
+        world
+            .fixture
+            .call("POST", "/api/documents/purge", json!({"ids": [id]}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn an_http_success_with_a_contract_conflict_stops_the_draft() {
+    let world = World::new().await;
+    let id = "conflict";
+    let token = a_ready_invoice(&world, id).await;
+    enqueue(&world.fixture, &token).await;
+    let mut conflict = plan(Operation::UpsertInvoice, 200, false);
+    conflict.refusal = Some(contract::ProviderError::Conflict);
+    world.books().plans.push(conflict);
+    let _worker = worker(&world.fixture);
+    let stopped = status(&world.fixture, id, |view| view["phase"] == "stopped").await;
+    assert!(stopped["retry_at"].is_null());
+    assert!(stopped["error"].as_str().unwrap().contains("in conflict"));
+    assert!(world.books().drafts.is_empty());
+    assert!(!world
+        .books()
+        .wire
+        .iter()
+        .any(|wire| wire.operation == Operation::LookupInvoiceWrite));
+}
+
+#[tokio::test]
+async fn a_cancelled_transfer_cannot_be_dispatched_by_a_worker_already_doing_lookups() {
+    let world = World::new().await;
+    let id = "cancel-before-write";
+    let token = a_ready_invoice(&world, id).await;
+    let queued = enqueue(&world.fixture, &token).await;
+    assert_eq!(queued["can_cancel"], true);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mut lookup = plan(Operation::Capabilities, 200, true);
+    lookup.gate = Some(gate.clone());
+    world.books().plans.push(lookup);
+    let _worker = worker(&world.fixture);
+    wait_for(|| {
+        world
+            .books()
+            .wire
+            .iter()
+            .any(|wire| wire.operation == Operation::Capabilities)
+            .then_some(())
+    })
+    .await;
+    assert_eq!(world.fixture.disable().await.0, StatusCode::OK);
+    let (code, cancelled) = action(&world.fixture, id, &queued, "cancel").await;
+    assert_eq!(code, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["phase"], "stopped");
+    gate.notify_one();
+    assert_eq!(world.fixture.enable().await.0, StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        world
+            .fixture
+            .call("GET", &format!("{TRANSFERS}/{id}"), Value::Null)
+            .await
+            .1["phase"],
+        "stopped"
+    );
+    assert!(world.books().drafts.is_empty());
+    assert_eq!(
+        world
+            .fixture
+            .call("POST", "/api/documents/purge", json!({"ids": [id]}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn resending_a_completed_transfer_requires_the_previous_record_to_be_gone() {
+    let world = World::new().await;
+    let id = "replace-deleted";
+    let token = a_ready_invoice(&world, id).await;
+    let first = enqueue(&world.fixture, &token).await;
+    let _worker = worker(&world.fixture);
+    status(&world.fixture, id, |view| view["phase"] == "complete").await;
+    world.books().drafts.values_mut().next().unwrap().document = None;
+    let (code, preview) = world.try_preview(&[id]).await;
+    assert_eq!(code, StatusCode::OK, "{preview}");
+    assert!(preview["invoices"][0]["transfer_token"].is_null());
+    world.books().drafts.clear();
+    let fresh = self::token(&world, id).await;
+    let second = enqueue(&world.fixture, &fresh).await;
+    assert_ne!(first["id"], second["id"]);
+    status(&world.fixture, id, |view| {
+        view["phase"] == "complete" && view["id"] == second["id"]
+    })
+    .await;
+    let books = world.books();
+    let writes: Vec<_> = books
+        .wire
+        .iter()
+        .filter(|wire| wire.operation == Operation::UpsertInvoice)
+        .collect();
+    assert_eq!(writes.len(), 2);
+    assert_ne!(writes[0].key, writes[1].key);
+}
+
+#[tokio::test]
+async fn a_failed_result_save_does_not_repeat_network_work_in_a_loop() {
+    let world = World::new().await;
+    let id = "storage-full";
+    let token = a_ready_invoice(&world, id).await;
+    enqueue(&world.fixture, &token).await;
+    world
+        .fixture
+        .store
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_transfer_results BEFORE UPDATE OF data ON erp_transfers
+         BEGIN SELECT RAISE(ABORT, 'storage failure'); END;",
+        )
+        .unwrap();
+    let _worker = worker(&world.fixture);
+    wait_for(|| (!world.books().drafts.is_empty()).then_some(())).await;
+    let wire = world.books().wire.len();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(world.books().wire.len(), wire);
+    world
+        .fixture
+        .store
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER reject_transfer_results")
+        .unwrap();
+    status(&world.fixture, id, |view| view["phase"] == "complete").await;
+    assert_eq!(world.books().drafts.len(), 1);
+}
+
+#[tokio::test]
+async fn a_definitely_rejected_upload_can_retry_using_a_corrected_endpoint() {
+    let world = World::new().await;
+    let id = "correct-upload-path";
+    let token = a_ready_invoice(&world, id).await;
+    enqueue(&world.fixture, &token).await;
+    world
+        .books()
+        .plans
+        .push(plan(Operation::AttachOriginal, 404, false));
+    let _worker = worker(&world.fixture);
+    let held = status(&world.fixture, id, |view| {
+        view["phase"] == "review_original"
+    })
+    .await;
+    update_endpoint(&world, "attach_original", "/api/new-original").await;
+    assert_eq!(
+        action(&world.fixture, id, &held, "retry").await.0,
+        StatusCode::OK
+    );
+    status(&world.fixture, id, |view| view["phase"] == "complete").await;
+    let books = world.books();
+    let uploads: Vec<_> = books
+        .wire
+        .iter()
+        .filter(|wire| wire.operation == Operation::AttachOriginal)
+        .collect();
+    assert_eq!(uploads.len(), 2);
+    assert_ne!(uploads[0].key, uploads[1].key);
+    assert_eq!(books.drafts.len(), 1);
 }

@@ -595,7 +595,7 @@ impl<'a> Session<'a> {
                 ProbeError::Host(HostError::InvalidResponse)
             }
             Ok((Reply::Ok(data), cursor)) => {
-                if operation == Operation::FindInvoices
+                if matches!(operation, Operation::FindInvoices | Operation::ReadInvoice)
                     && (!observed.succeeded || observed.last_failure.is_some())
                 {
                     return Err(Error::Erp(Outcome::UnexpectedResponse, None));
