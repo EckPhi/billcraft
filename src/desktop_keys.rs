@@ -2,7 +2,7 @@
 //!
 //! WebKit passes such keys up the responder chain, for example an arrow key at the end of a
 //! text field. The view of the tao window then interprets the key again while the web view still
-//! has the keyboard focus, so macOS inserts the arrow's private character into the field.
+//! has the keyboard focus, so macOS inserts a control character into the field.
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSEvent, NSResponder};

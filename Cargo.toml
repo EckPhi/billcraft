@@ -62,7 +62,7 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22", optional = true, default-features = false }
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSEvent", "NSResponder", "NSView"] }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSView"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.19", optional = true }
@@ -70,9 +70,6 @@ gtk = { version = "0.19", optional = true }
 [dev-dependencies]
 wat = "1"
 tower = { version = "0.5", features = ["util"] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
 
 [[test]]
 name = "desktop_keys"

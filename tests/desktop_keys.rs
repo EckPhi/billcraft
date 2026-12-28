@@ -9,8 +9,12 @@ fn main() {}
 
 #[cfg(all(target_os = "macos", feature = "desktop"))]
 fn main() {
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
-    use objc2_foundation::{NSPoint, NSString};
+    use objc2::encode::{Encoding, RefEncode};
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::{class, msg_send, sel, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSEvent};
+    use std::ffi::c_void;
     use std::time::{Duration, Instant};
     use tao::dpi::{LogicalPosition, LogicalSize};
     use tao::event::Event;
@@ -19,21 +23,60 @@ fn main() {
     use tao::window::WindowBuilder;
     use wry::{Rect, WebView, WebViewBuilder, WebViewExtMacOS};
 
-    fn press(webview: &WebView, characters: &str, code: u16) {
-        let arrow = characters.starts_with(['\u{F702}', '\u{F703}']);
-        let flags = if arrow {
-            NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad
-        } else {
-            NSEventModifierFlags::empty()
-        };
+    const LEFT: u16 = 123;
+    const RIGHT: u16 = 124;
+    const D: u16 = 2;
+
+    #[repr(C)]
+    struct CGEvent([u8; 0]);
+    // SAFETY: This is the encoding of the CoreGraphics type behind CGEventRef.
+    unsafe impl RefEncode for CGEvent {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreateKeyboardEvent(source: *const c_void, code: u16, down: bool)
+            -> *mut CGEvent;
+        fn CGEventSetFlags(event: *mut CGEvent, flags: u64);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(object: *const c_void);
+    }
+
+    extern "C-unwind" fn yes(_: *mut AnyObject, _: Sel) -> Bool {
+        Bool::YES
+    }
+    /// Makes this process treat its window as the key window of the active app. macOS does not
+    /// activate an app while the screen is locked, and WebKit has no input context without it.
+    fn pretend_key(webview: &WebView) {
         let window = webview.ns_window();
-        let text = NSString::from_str(characters);
-        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
-            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                kind, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &text, &text, false, code,
-            )
-            .expect("key event");
-            window.sendEvent(&event);
+        let class = (window.class() as *const AnyClass).cast_mut();
+        // SAFETY: The replacement has the signature of -[NSWindow isKeyWindow].
+        unsafe {
+            let yes: Imp = std::mem::transmute(yes as extern "C-unwind" fn(_, _) -> _);
+            objc2::ffi::class_replaceMethod(class, sel!(isKeyWindow), yes, c"B@:".as_ptr());
+        }
+    }
+
+    /// Queues a key press for this app only, built like one from the keyboard. macOS turns an
+    /// arrow key into a control character only for such an event, not for a plain NSEvent.
+    fn press(webview: &WebView, code: u16) {
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        // SAFETY: The selectors have these signatures, and the CGEvent is valid until released.
+        unsafe {
+            let context: Option<Retained<AnyObject>> = msg_send![&*webview.webview(), inputContext];
+            let _: () = msg_send![&*context.expect("input context"), activate];
+            for down in [true, false] {
+                let key = CGEventCreateKeyboardEvent(std::ptr::null(), code, down);
+                let arrow = matches!(code, LEFT | RIGHT);
+                // The function and numeric pad flags that arrow keys have.
+                CGEventSetFlags(key, if arrow { 0xA0_0000 } else { 0 });
+                let event: Option<Retained<NSEvent>> =
+                    msg_send![class!(NSEvent), eventWithCGEvent: key];
+                CFRelease(key.cast());
+                app.postEvent_atStart(&event.expect("key event"), false);
+            }
         }
     }
 
@@ -85,14 +128,15 @@ fn main() {
         if next.is_some_and(|at| at <= Instant::now()) {
             match step {
                 0 => {
+                    pretend_key(&content);
                     content.focus().unwrap();
                     caret(3);
                 }
-                1 | 2 => press(&content, "\u{F703}", 124),
+                1 | 2 => press(&content, RIGHT),
                 3 => caret(0),
-                4 | 5 => press(&content, "\u{F702}", 123),
+                4 | 5 => press(&content, LEFT),
                 // Proves that the keys reach the field and that the caret is still at the start.
-                6 => press(&content, "d", 2),
+                6 => press(&content, D),
                 7 => content
                     .evaluate_script(
                         "ipc.postMessage('value:' + document.querySelector('input').value)",
