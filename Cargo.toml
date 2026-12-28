@@ -76,6 +76,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [[test]]
 name = "desktop_keys"
+path = "tests/desktop_keys.rs"
 harness = false
 
 [profile.release]
