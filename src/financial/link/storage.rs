@@ -166,7 +166,8 @@ pub(in crate::financial) fn request_checks(
     document: Option<&str>,
 ) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE erp_links SET next_check=0
+        // A new value each time, so a check that is already running notices the request.
+        "UPDATE erp_links SET next_check=coalesce(min(next_check, 0), 0)-1
          WHERE org=?1 AND connection=?2 AND company=?3 AND (?4 IS NULL OR document=?4)",
         params![
             scope.organization,
@@ -187,15 +188,42 @@ pub(in crate::financial) fn due_check(
     db: &Connection,
     scope: &Scope,
     now: i64,
-) -> rusqlite::Result<Option<String>> {
+) -> rusqlite::Result<Option<(String, i64)>> {
     db.query_row(
-        "SELECT document FROM erp_links
+        "SELECT document, next_check FROM erp_links
          WHERE org=?1 AND connection=?2 AND company=?3 AND next_check<=?4
          ORDER BY next_check LIMIT 1",
         params![scope.organization, scope.connection, scope.company, now],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()
+}
+
+/// Saves the result of the check that was due at `due`. If a person asked for another one in the
+/// meantime, it stays due, because this answer may be older than the request.
+pub(in crate::financial) fn save_checked(
+    db: &Connection,
+    scope: &Scope,
+    link: &Link,
+    due: i64,
+    next_check: i64,
+) -> rusqlite::Result<()> {
+    let current: Option<i64> = db.query_row(
+        "SELECT next_check FROM erp_links WHERE org=?1 AND document=?2 AND connection=?3 AND company=?4",
+        params![
+            scope.organization,
+            link.document,
+            scope.connection,
+            scope.company
+        ],
+        |row| row.get(0),
+    )?;
+    save(
+        db,
+        scope,
+        link,
+        (current == Some(due)).then_some(next_check),
+    )
 }
 
 /// Queues a newly accepted invoice if the organization syncs unattended.

@@ -113,7 +113,8 @@ fn scan(state: &State, db: &mut rusqlite::Connection, org: &str) -> Result<(), E
 
 enum Work {
     Send(String),
-    Check(String),
+    /// The time at which the check was due tells it apart from a later request.
+    Check(String, i64),
     Review(Vec<String>),
 }
 
@@ -144,8 +145,8 @@ pub(super) fn tasks(store: &Store, busy: &HashSet<String>) -> Vec<Task> {
             };
             let work = if let Some(document) = send {
                 Work::Send(document)
-            } else if let Some(document) = storage::due_check(&db, &scope, time)? {
-                Work::Check(document)
+            } else if let Some((document, due)) = storage::due_check(&db, &scope, time)? {
+                Work::Check(document, due)
             } else {
                 let mut documents = Vec::new();
                 if storage::backfill(&db, &scope)?.is_some() {
@@ -179,7 +180,7 @@ impl Task {
     pub async fn run(self, store: &Arc<Store>) {
         let result = match &self.work {
             Work::Send(document) => self.send(store, document).await,
-            Work::Check(document) => self.check(store, document).await,
+            Work::Check(document, due) => self.check(store, document, *due).await,
             Work::Review(documents) => self.review(store, documents).await,
         };
         let Err(failure) = result else { return };
@@ -223,11 +224,11 @@ impl Task {
         let message = failure.message;
         with_org(store, &self.org, |state, db| {
             match &self.work {
-                Work::Check(document) => {
+                Work::Check(document, due) => {
                     if let Some(mut link) = storage::get(db, &self.scope, document)? {
                         link.problem = Some(message.into());
                         let time = now();
-                        storage::save(db, &self.scope, &link, Some(link.next_check(time)))?;
+                        storage::save_checked(db, &self.scope, &link, *due, link.next_check(time))?;
                     }
                 }
                 Work::Send(document) => {
@@ -249,7 +250,7 @@ impl Task {
         Ok(0)
     }
 
-    async fn check(&self, store: &Arc<Store>, document: &str) -> Result<(), StepFailure> {
+    async fn check(&self, store: &Arc<Store>, document: &str, due: i64) -> Result<(), StepFailure> {
         let load = || {
             with_org(store, &self.org, |_, db| {
                 Ok(storage::get(db, &self.scope, document)?)
@@ -281,7 +282,7 @@ impl Task {
                 // Only the record's state matters after the invoice was permanently deleted.
                 link.forget_values();
             }
-            storage::save(db, &self.scope, &link, Some(link.next_check(time)))?;
+            storage::save_checked(db, &self.scope, &link, due, link.next_check(time))?;
             Ok(())
         })?;
         Ok(())

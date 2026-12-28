@@ -1150,3 +1150,29 @@ async fn a_backup_keeps_the_links_of_a_company_that_the_connection_left() {
         true
     );
 }
+
+#[tokio::test]
+async fn a_check_requested_during_another_check_still_runs() {
+    let world = World::new().await;
+    let _worker = worker(&world.fixture);
+    let id = "asked-twice";
+    world.sent(id, &[]).await;
+    settle().await;
+    for status in [200, 404] {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let mut slow = plan(Operation::ReadInvoice, status, true);
+        slow.gate = Some(gate.clone());
+        world.books().plans.push(slow);
+        world.recheck(id).await;
+        // The first answer is still on its way, so it cannot stand for this request.
+        let reads = world.count(Operation::ReadInvoice);
+        let (code, reply) = world.act_on(id, "check", &json!("")).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        gate.notify_one();
+        wait_for(|| (world.count(Operation::ReadInvoice) > reads).then_some(())).await;
+        world.link(id, |view| view["problem"].is_null()).await;
+        // Both requests are answered, so the checks stop.
+        settle().await;
+        assert_eq!(world.count(Operation::ReadInvoice), reads + 1);
+    }
+}
