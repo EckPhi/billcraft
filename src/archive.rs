@@ -28,6 +28,9 @@ struct Manifest {
     /// The ERP records of the invoices, so that a restored installation does not send them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     erp: Vec<crate::financial::backup::Entry>,
+    /// The packages by booking month, so that a later export continues with a correction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    booking_exports: Vec<crate::export::booking::storage::Saved>,
 }
 
 pub fn run_cli() -> Result<bool> {
@@ -281,6 +284,13 @@ fn write_backup(store: &Store, state: State, dir: &Path) -> Result<tempfile::Nam
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         crate::financial::backup::save(&db, &state)?
     };
+    // They belong to both an invoice and a destination.
+    let booking_exports = if state.documents.is_empty() || state.destinations.is_empty() {
+        Vec::new()
+    } else {
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        crate::export::booking::storage::all(&db)?
+    };
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     let mut zip = ZipWriter::new(tmp.as_file_mut());
     let stored = SimpleFileOptions::default()
@@ -307,6 +317,7 @@ fn write_backup(store: &Store, state: State, dir: &Path) -> Result<tempfile::Nam
             version: VERSION,
             state,
             erp,
+            booking_exports,
         },
     )?;
     zip.finish()?;
@@ -361,7 +372,8 @@ pub(crate) fn restore(path: &Path, dir: &Path) -> Result<()> {
     let store = Store::open(stage.path())?;
     store.read(|state| {
         let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-        crate::financial::backup::restore(&mut db, state, manifest.erp)
+        crate::financial::backup::restore(&mut db, state, manifest.erp)?;
+        crate::export::booking::storage::restore(&db, &manifest.booking_exports)
     })?;
     drop(store);
     fs::remove_file(legacy)?;

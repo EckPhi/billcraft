@@ -2,11 +2,13 @@
 //! never outlives the evidence. Anything that is not proven is unknown.
 use super::amount::Exact;
 use super::storage::{self, Account, Confirmation, Filter, Known, Read};
-use crate::financial::contract::{Allocation, BankStatus, BankTransaction, Money, Scope};
+use crate::financial::contract::{
+    Allocation, BankStatus, BankTransaction, DateRange, Money, Scope,
+};
 use crate::financial::link::{Link, State};
 use chrono::NaiveDate;
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
 const HOUR: i64 = 3600;
@@ -66,6 +68,23 @@ impl Feed {
         self.reads.iter().any(|read| stale(read, now, today))
     }
 
+    pub fn gap(&self, month: DateRange, now: i64, today: NaiveDate) -> Option<Gap> {
+        let read = self
+            .reads
+            .iter()
+            .find(|read| read.month == month.from && read.refreshed.is_some());
+        let Some(read) = read else {
+            return Some(Gap::NotImported);
+        };
+        let complete = self
+            .covered_through(month.from)
+            .is_some_and(|day| day >= month.through);
+        if !complete {
+            return Some(Gap::Incomplete);
+        }
+        stale(read, now, today).then_some(Gap::Stale)
+    }
+
     /// The last day up to which the account is known to be complete, without a gap since `from`.
     pub fn covered_through(&self, from: NaiveDate) -> Option<NaiveDate> {
         // Bookings before the start are deleted, while the coverage stays until the next read.
@@ -105,10 +124,22 @@ impl Feed {
     }
 }
 
+/// Why the bookings of a month may be incomplete.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Gap {
+    /// The month was never read, or the account starts later.
+    NotImported,
+    /// The ERP does not confirm that all bookings of the month are there.
+    Incomplete,
+    /// All bookings were there, but the last check is too long ago.
+    Stale,
+}
+
 /// Whether an allocation proves a payment.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Standing {
+pub(crate) enum Standing {
     Confirmed,
     Reversed,
     Retracted,
@@ -384,7 +415,7 @@ fn judge(
 mod tests {
     use super::*;
     use crate::financial::bank::Coverage;
-    use crate::financial::contract::{CoverageState, DateRange};
+    use crate::financial::contract::CoverageState;
     use chrono::{DateTime, Utc};
 
     fn day(text: &str) -> NaiveDate {

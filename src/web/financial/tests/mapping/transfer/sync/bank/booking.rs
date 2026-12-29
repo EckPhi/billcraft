@@ -1,0 +1,550 @@
+//! Monthly packages by booking date, made from what the mock ERP reported.
+use super::*;
+use chrono::Months;
+use std::collections::BTreeMap;
+use std::io::Read;
+
+const PREVIEW: &str = "/api/booking-exports/preview";
+const EXPORT: &str = "/api/booking-exports";
+
+/// A day of an earlier month, so all months in these tests are over.
+fn day(months: u32, day: u32) -> NaiveDate {
+    let today = chrono::Local::now().date_naive();
+    let first = today.with_day(1).unwrap();
+    let month = first.checked_sub_months(Months::new(months)).unwrap();
+    month.with_day(day).unwrap()
+}
+
+fn name(date: NaiveDate) -> String {
+    date.format("%Y-%m").to_string()
+}
+
+struct Office {
+    world: World,
+    _worker: tokio::task::JoinHandle<()>,
+    ledger: Ledger,
+    group: String,
+    house: String,
+    folder: std::path::PathBuf,
+}
+
+impl Office {
+    async fn new() -> Self {
+        let world = World::new().await;
+        world.books().bank_accounts = named(&[(ACCOUNT, "Giro")]);
+        world.books().complete = Some(DateRange {
+            from: day(4, 1),
+            through: ago(0),
+        });
+        let worker = worker(&world.fixture);
+        let ledger = Ledger {
+            scope: world.scope().await,
+        };
+        world.select(ACCOUNT, json!(day(3, 1))).await;
+        let group = world.group("Cost center", crate::model::Requirement::Optional);
+        let house = world.tag("House 1", Some(&group));
+        let folder = world.fixture.directory.path().join("out");
+        Self {
+            world,
+            _worker: worker,
+            ledger,
+            group,
+            house,
+            folder,
+        }
+    }
+
+    /// An invoice of 100 EUR from two months ago, in the ERP and tagged.
+    async fn invoice(&self, id: &str) -> String {
+        let record = self.world.posted(id, "0.00", "0.00").await;
+        self.world.edit(id, |doc| {
+            doc.date = day(2, 20).to_string();
+            doc.tags.manual = vec![self.house.clone()];
+        });
+        record
+    }
+
+    fn pay(&self, id: &str, date: NaiveDate, record: &str, amount: &str) -> Allocation {
+        let mut booking = self.ledger.booking(&format!("t-{id}"), 0, amount);
+        booking.booking_date = date;
+        let allocation = self.ledger.allocation(id, &booking, record, amount);
+        let mut books = self.world.books();
+        books.bookings.push(booking);
+        books.allocations.push(allocation.clone());
+        allocation
+    }
+
+    /// The bank returns the money of a payment.
+    fn undo(&self, payment: &Allocation, date: NaiveDate) {
+        let amount = payment.bank_amount.amount.trim_start_matches('-');
+        let mut booking = self.ledger.booking("back", 0, amount);
+        booking.booking_date = date;
+        let invoice = &payment.invoice.id;
+        let mut reversal = self.ledger.allocation("undo", &booking, invoice, amount);
+        reversal.status = BankStatus::Reversed;
+        reversal.reverses = Some(payment.version.record.clone());
+        let mut books = self.world.books();
+        books.bookings.push(booking);
+        books.allocations.push(reversal);
+    }
+
+    async fn destination(&self, folder: &std::path::Path, excluded: Value) -> (StatusCode, Value) {
+        let mut booking = json!({"group": self.group});
+        if !excluded.is_null() {
+            booking["excluded_tags"] = excluded;
+        }
+        let body = json!({"type": "billcraft-folder", "name": "Adviser", "booking": booking,
+            "fields": {"directoryPath": folder}});
+        let fixture = &self.world.fixture;
+        fixture.call("POST", "/api/destinations", body).await
+    }
+
+    async fn adviser(&self) -> String {
+        let (code, dest) = self.destination(&self.folder, Value::Null).await;
+        assert_eq!(code, StatusCode::OK, "{dest}");
+        assert_eq!(dest["manual_only"], true);
+        dest["id"].as_str().unwrap().into()
+    }
+
+    async fn preview(&self, dest: &str, date: NaiveDate) -> Value {
+        let body = json!({"destination_id": dest, "month": name(date)});
+        let (code, reply) = self.world.fixture.call("POST", PREVIEW, body).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        reply
+    }
+
+    async fn save(&self, dest: &str, date: NaiveDate, token: &Value) -> (StatusCode, Value) {
+        let body = json!({"destination_id": dest, "month": name(date), "output": "folder",
+            "confirmation": token});
+        self.world.fixture.call("POST", EXPORT, body).await
+    }
+
+    async fn saved(&self, dest: &str, date: NaiveDate) -> Value {
+        let token = self.preview(dest, date).await["validation_token"].clone();
+        let (code, reply) = self.save(dest, date, &token).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        reply["run"].clone()
+    }
+
+    async fn zip(&self, body: &Value) -> BTreeMap<String, Vec<u8>> {
+        let request = Request::post(EXPORT)
+            .header("X-Org", &self.world.fixture.org)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let router = self.world.fixture.router.clone();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 24).await;
+        let bytes = std::io::Cursor::new(bytes.unwrap().to_vec());
+        let mut zip = zip::ZipArchive::new(bytes).unwrap();
+        (0..zip.len())
+            .map(|index| {
+                let mut file = zip.by_index(index).unwrap();
+                let mut content = Vec::new();
+                file.read_to_end(&mut content).unwrap();
+                (file.name().to_owned(), content)
+            })
+            .collect()
+    }
+}
+
+/// Every file below a folder, by relative path.
+fn files(root: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![root.to_path_buf()];
+    while let Some(dir) = open.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                open.push(path);
+            } else {
+                let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
+                found.insert(relative.replace('\\', "/"), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+fn lines(file: &[u8]) -> Vec<String> {
+    let text = std::str::from_utf8(file).unwrap();
+    text.lines().skip(1).map(str::to_owned).collect()
+}
+
+fn rows(store: &Store) -> Vec<String> {
+    let db = store.db.lock().unwrap();
+    let mut query = db
+        .prepare("SELECT data FROM booking_exports ORDER BY month, revision")
+        .unwrap();
+    let rows = query.query_map([], |row| row.get(0)).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+#[tokio::test]
+async fn a_package_follows_booking_dates_and_keeps_its_history() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let late = office.invoice("late").await;
+    let split = office.invoice("split").await;
+    office.pay("p1", day(1, 3), &late, "-100.00");
+    office.pay("p2", day(2, 25), &split, "-30.00");
+    office.pay("p3", day(1, 5), &split, "-20.50");
+    let last = office.pay("p4", day(1, 9), &split, "-49.50");
+    world.refresh().await;
+    world.paid("late", "paid").await;
+    world.paid("split", "paid").await;
+    let dest = office.adviser().await;
+    let (before, after) = (name(day(2, 1)), name(day(1, 1)));
+
+    // The invoice of the earlier month was paid later, so only the split one is here.
+    let first = office.preview(&dest, day(2, 1)).await;
+    assert_eq!(first["items"].as_array().unwrap().len(), 1, "{first}");
+    assert_eq!(first["items"][0]["paid"]["amount"], "30.00");
+    assert_eq!(first["gaps"], json!([]));
+    let run = office.saved(&dest, day(2, 1)).await;
+    let later = office.saved(&dest, day(1, 1)).await;
+    let out = files(&office.folder);
+    let mut expected = [
+        format!("{before}/House 1/{}_Acme_30.00.pdf", day(2, 25)),
+        format!("{before}/export_manifest.csv"),
+        format!("{before}/reconciliation_report.pdf"),
+        format!("{after}/House 1/{}_Acme_100.00.pdf", day(1, 3)),
+        format!("{after}/House 1/{}_Acme_70.00.pdf", day(1, 5)),
+        format!("{after}/export_manifest.csv"),
+        format!("{after}/reconciliation_report.pdf"),
+    ];
+    assert_eq!(out[&expected[0]], b"%PDF-1.7 split");
+    expected.sort_unstable();
+    assert!(out.keys().eq(expected.iter()), "{:?}", out.keys());
+    let manifest = lines(&out[&format!("{after}/export_manifest.csv")]);
+    assert_eq!(manifest.len(), 3, "{manifest:?}");
+    let parts: Vec<_> = manifest.iter().filter(|l| l.contains(",split,")).collect();
+    let amounts = ",20.50,EUR,-20.50,EUR,100.00,";
+    assert!(parts[0].contains(amounts), "{parts:?}");
+    let other = format!(",{before},");
+    assert!(parts.iter().all(|line| line.contains(&other)));
+
+    // A repeat changes nothing, and the ZIP has the same files.
+    assert_eq!(office.preview(&dest, day(2, 1)).await["change"], "none");
+    assert_eq!(office.saved(&dest, day(2, 1)).await, run);
+    assert_eq!(files(&office.folder), out);
+    let query = json!({"destination_id": dest, "month": after, "output": "zip",
+        "repeat": later["id"]});
+    let zip = office.zip(&query).await;
+    let of_month = out.iter().filter(|(path, _)| path.starts_with(&after));
+    assert!(zip.iter().eq(of_month));
+
+    // A new tag needs a new decision, and an old preview does not count.
+    let stale = office.preview(&dest, day(1, 1)).await["validation_token"].clone();
+    let garden = world.tag("Garden", Some(&office.group));
+    world.edit("late", |doc| doc.tags.manual = vec![garden]);
+    let (code, reply) = office.save(&dest, day(1, 1), &stale).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(reply["preview"]["change"], "correction");
+    assert_eq!(files(&office.folder), out);
+    // Repeating still gives what the recipient already has.
+    assert_eq!(office.zip(&query).await, zip);
+
+    // The ERP also reverses a payment before the correction is made.
+    office.undo(&last, day(1, 20));
+    world.refresh().await;
+    let run = office.saved(&dest, day(1, 1)).await;
+    assert_eq!(run["revision"], 2);
+    let corrected = files(&office.folder);
+    // Nothing disappears, and the new manifest says what no longer counts.
+    assert!(out.iter().all(|(path, file)| corrected[path] == *file));
+    for path in [
+        format!("{after}/Garden/{}_Acme_100.00.pdf", day(1, 3)),
+        format!("{after}/House 1/{}_Acme_20.50.pdf", day(1, 5)),
+    ] {
+        assert!(corrected.contains_key(&path), "{path}");
+    }
+    let manifest = lines(&corrected[&format!("{after}/export_manifest_r2.csv")]);
+    let replaced = manifest.iter().filter(|l| l.contains(",replaced,"));
+    assert_eq!(replaced.count(), 2, "{manifest:?}");
+
+    // A restored installation continues with the same revision.
+    let contents = crate::archive::Contents {
+        documents: true,
+        settings: true,
+        credentials: false,
+    };
+    let base = world.fixture.directory.path();
+    let backup = crate::archive::backup_file(&world.fixture.store, base, contents).unwrap();
+    let target = base.join("restored");
+    crate::archive::restore(backup.path(), &target).unwrap();
+    let restored = rows(&Store::open(&target).unwrap());
+    assert_eq!(restored, rows(&world.fixture.store));
+    assert_eq!(restored.len(), 3);
+}
+
+#[tokio::test]
+async fn corrections_respect_what_recipients_already_have() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let split = office.invoice("split").await;
+    let secret = office.invoice("secret").await;
+    world.edit("secret", |doc| doc.vendor = "Hidden".into());
+    office.pay("p1", day(2, 25), &split, "-30.00");
+    office.pay("p2", day(2, 26), &secret, "-100.00");
+    world.refresh().await;
+    world.paid("secret", "paid").await;
+    let private = world.tag("Private", None);
+    let (code, dest) = office.destination(&office.folder, json!([private])).await;
+    assert_eq!(code, StatusCode::OK, "{dest}");
+    let dest = dest["id"].as_str().unwrap().to_owned();
+    let month = name(day(2, 1));
+
+    let token = office.preview(&dest, day(2, 1)).await["validation_token"].clone();
+    let first = office
+        .zip(
+            &json!({"destination_id": dest, "month": month, "output": "zip",
+            "confirmation": token}),
+        )
+        .await;
+    let view = office.preview(&dest, day(2, 1)).await;
+    let id = view["previous"]["id"].clone();
+    let again = json!({"destination_id": dest, "month": month, "output": "zip", "repeat": id});
+
+    // The ZIP already named the path, so the folder cannot use another one.
+    let path = format!("{month}/House 1/{}_Acme_30.00.pdf", day(2, 25));
+    let file = office.folder.join(&path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"mine").unwrap();
+    let token = &view["validation_token"];
+    let (code, reply) = office.save(&dest, day(2, 1), token).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains(&path), "{reply}");
+    assert_eq!(files(&office.folder).len(), 1);
+    assert_eq!(office.zip(&again).await, first);
+    std::fs::remove_file(&file).unwrap();
+    office.saved(&dest, day(2, 1)).await;
+    assert_eq!(files(&office.folder), first);
+
+    // A later payment changes what the manifest says about the other months.
+    office.pay("p3", day(1, 5), &split, "-70.00");
+    world.refresh().await;
+    world.paid("split", "paid").await;
+    let view = office.preview(&dest, day(2, 1)).await;
+    assert_eq!(view["change"], "correction");
+    assert_eq!(view["items"][0]["change"], "changed");
+    assert_eq!(office.saved(&dest, day(2, 1)).await["revision"], 2);
+    let out = files(&office.folder);
+    let manifest = lines(&out[&format!("{month}/export_manifest_r2.csv")]);
+    let other = format!(",{},", name(day(1, 1)));
+    assert!(manifest[0].contains(&other), "{manifest:?}");
+    assert_eq!(manifest.len(), 2);
+
+    // An exported invoice becomes private. The person sees which one, the recipient does not.
+    world.edit("secret", |doc| doc.tags.manual.push(private));
+    let view = office.preview(&dest, day(2, 1)).await;
+    assert_eq!(view["obsolete"][0]["document"], "secret");
+    assert_eq!(view["obsolete"][0]["withheld"], true);
+    assert_eq!(office.saved(&dest, day(2, 1)).await["revision"], 3);
+    let out = files(&office.folder);
+    let manifest = lines(&out[&format!("{month}/export_manifest_r3.csv")]);
+    assert_eq!(manifest.len(), 2, "{manifest:?}");
+    assert!(manifest[1].contains(",withdrawn,"));
+    let text = manifest.join("").to_lowercase();
+    for word in ["secret", "hidden", "private"] {
+        assert!(!text.contains(word), "{text}");
+    }
+    // Even if the invoice is deleted for good.
+    world
+        .fixture
+        .store
+        .update(|state| state.documents.retain(|doc| doc.id != "secret"));
+    let view = office.preview(&dest, day(2, 1)).await;
+    assert_eq!(view["change"], "none", "{view}");
+
+    // The first revision can still be repeated, and is not mistaken for the newest one.
+    assert_eq!(office.zip(&again).await, first);
+    let body = json!({"destination_id": dest, "month": month, "output": "zip", "repeat": "gone"});
+    let (code, _) = world.fixture.call("POST", EXPORT, body).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn exclusions_are_explicit_and_a_broken_package_writes_nothing() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let store = &world.fixture.store;
+    let ids = [
+        "good", "private", "untagged", "nofile", "reversed", "vague", "trash", "double",
+    ];
+    let mut paid = Vec::new();
+    for (date, id) in (2..).zip(ids) {
+        let record = office.invoice(id).await;
+        paid.push(office.pay(id, day(1, date), &record, "-100.00"));
+    }
+    // The ERP has a paid invoice that BillCraft does not know.
+    office.pay("elsewhere", day(1, 15), "foreign", "-5.00");
+    office.undo(&paid[4], day(1, 20));
+    world.refresh().await;
+    // The ERP leaves one payment out without a word.
+    let vague = |item: &Allocation| item.version.record.id == "vague";
+    world.books().allocations.retain(|item| !vague(item));
+    world.refresh().await;
+
+    let secret = world.tag("Private", None);
+    store.update(|state| {
+        let tag = state.tags.iter_mut().find(|tag| tag.id == secret).unwrap();
+        tag.exclude_from_erp = true;
+    });
+    let garden = world.tag("Garden", Some(&office.group));
+    world.edit("private", |doc| doc.tags.manual.push(secret.clone()));
+    world.edit("untagged", |doc| doc.tags.manual.clear());
+    world.edit("trash", |doc| doc.deleted_at = Some(Utc::now()));
+    world.edit("double", |doc| doc.tags.manual.push(garden));
+    std::fs::remove_file(store.pdf_path("nofile.pdf")).unwrap();
+    world.paid("good", "paid").await;
+    let dest = office.adviser().await;
+    let view = office.preview(&dest, day(1, 1)).await;
+    let codes = |list: &str| -> BTreeMap<String, String> {
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        let rows = view[list].as_array().unwrap().iter();
+        rows.map(|row| (text(&row["document"]), text(&row["code"])))
+            .collect()
+    };
+    assert_eq!(
+        codes("blocked"),
+        named(&[
+            ("double", "ambiguous_tag"),
+            ("nofile", "missing_pdf"),
+            ("trash", "deleted"),
+            ("untagged", "missing_tag"),
+            ("vague", "unconfirmed"),
+        ])
+    );
+    assert_eq!(codes("skipped"), named(&[("reversed", "reversed")]));
+    assert_eq!(codes("left_out"), named(&[("private", "excluded_tag")]));
+    assert_eq!(view["unknown_invoices"], 1);
+    assert_eq!(view["items"].as_array().unwrap().len(), 1);
+
+    // Without the token of this preview nothing leaves.
+    let (code, _) = office.save(&dest, day(1, 1), &json!("")).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    // A file that is damaged after the preview stops the whole package.
+    let pdf = std::fs::read(store.pdf_path("good.pdf")).unwrap();
+    std::fs::write(store.pdf_path("good.pdf"), b"%PDF-1.7 other").unwrap();
+    let token = &view["validation_token"];
+    let (code, reply) = office.save(&dest, day(1, 1), token).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(files(&office.folder).is_empty());
+    assert!(rows(store).is_empty());
+    std::fs::write(store.pdf_path("good.pdf"), pdf).unwrap();
+
+    // An unrelated file with the same name survives, and the manifest names the other one.
+    let month = name(day(1, 1));
+    let taken = office.folder.join(&month).join("House 1");
+    let wanted = format!("{}_Acme_100.00", day(1, 2));
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join(format!("{wanted}.pdf")), b"mine").unwrap();
+    office.saved(&dest, day(1, 1)).await;
+    let out = files(&office.folder);
+    let file = |suffix: &str| &out[&format!("{month}/House 1/{wanted}{suffix}.pdf")];
+    assert_eq!(file(""), b"mine");
+    assert_eq!(file("-good"), b"%PDF-1.7 good");
+    let manifest = out[&format!("{month}/export_manifest.csv")].clone();
+    let text = String::from_utf8(manifest).unwrap();
+    assert!(text.contains(&format!("{wanted}-good.pdf")));
+    let stored = rows(store).join("");
+    for text in [text, stored] {
+        assert!(!text.to_lowercase().contains("private"), "{text}");
+    }
+    assert_eq!(office.preview(&dest, day(1, 1)).await["change"], "none");
+
+    // The user's own archive can include private invoices, in its own folder.
+    let (code, reply) = office.destination(&office.folder, json!([])).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{reply}");
+    let own = office.folder.with_file_name("own");
+    let (_, archive) = office.destination(&own, json!([])).await;
+    let archive = archive["id"].as_str().unwrap();
+    let view = office.preview(archive, day(1, 1)).await;
+    assert_eq!(view["items"].as_array().unwrap().len(), 2, "{view}");
+    // Deleting the tag must not put its invoices into the adviser's package.
+    store.update(|state| state.tags.retain(|tag| tag.id != secret));
+    let body = json!({"destination_id": dest, "month": month});
+    let (code, reply) = world.fixture.call("POST", PREVIEW, body).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{reply}");
+}
+
+#[tokio::test]
+async fn a_booking_destination_never_exports_by_invoice_date() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let fixture = &world.fixture;
+    let record = office.invoice("first").await;
+    office.pay("p1", day(1, 3), &record, "-100.00");
+    // Only a part of the month is known to be complete.
+    world.books().complete = Some(DateRange {
+        from: day(3, 1),
+        through: day(1, 10),
+    });
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    let dest = office.adviser().await;
+    let view = office.preview(&dest, day(1, 1)).await;
+    assert_eq!(view["gaps"][0]["gap"], "incomplete");
+
+    fixture.store.read(|state| {
+        let dest = state.destinations.iter().find(|d| d.id == dest).unwrap();
+        let doc = state.documents.iter().find(|d| d.id == "first").unwrap();
+        assert!(!crate::export::applies(doc, dest, false));
+        assert!(!crate::export::applies(doc, dest, true));
+    });
+    let body = json!({"ids": ["first"], "destination_id": dest});
+    let (code, _) = fixture.call("POST", "/api/documents/export", body).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+
+    // Another organization sees neither the destination nor its months.
+    let body = json!({"destination_id": dest, "month": name(day(1, 1))});
+    let other = fixture.call_as("other-org", "POST", PREVIEW, body);
+    assert_eq!(other.await.0, StatusCode::NOT_FOUND);
+    for month in ["2026-1", "../..", "9999-01"] {
+        let body = json!({"destination_id": dest, "month": month});
+        let (code, _) = fixture.call("POST", PREVIEW, body).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{month}");
+    }
+
+    let settings = format!("/api/destinations/{dest}");
+    let custom = json!({"patternMode": "custom", "subPathPattern": "{{bookingYear}}",
+        "filePattern": "{{invoiceId}}_{{paidAmount}}"});
+    let body = json!({"fields": custom});
+    let (code, reply) = fixture.call("PATCH", &settings, body).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    let view = office.preview(&dest, day(1, 1)).await;
+    let path = view["items"][0]["path"].as_str().unwrap();
+    assert!(path.ends_with("/INV-first_100.00.pdf"), "{path}");
+    // The same pattern has no meaning by invoice date, and a group must exist.
+    for booking in [Value::Null, json!({"group": "foreign"})] {
+        let body = json!({"booking": booking});
+        let (code, reply) = fixture.call("PATCH", &settings, body).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{reply}");
+    }
+    let mail = json!({"type": "billcraft-email", "booking": {"group": office.group},
+        "fields": {"recipientEmail": "a@example.com"}});
+    let (code, _) = fixture.call("POST", "/api/destinations", mail).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+
+    // A failed export can be corrected before anybody saw a manifest, so it stays revision 1.
+    std::fs::write(&office.folder, b"not a folder").unwrap();
+    let (code, reply) = office
+        .save(&dest, day(1, 1), &view["validation_token"])
+        .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{reply}");
+    let view = office.preview(&dest, day(1, 1)).await;
+    assert_eq!(view["change"], "unfinished");
+    std::fs::remove_file(&office.folder).unwrap();
+    world.edit("first", |doc| doc.invoice_id = "INV-9".into());
+    let run = office.saved(&dest, day(1, 1)).await;
+    assert_eq!(
+        (&run["revision"], &run["complete"]),
+        (&json!(1), &json!(true))
+    );
+    assert_eq!(files(&office.folder).len(), 3);
+    assert_eq!(count(world, "booking_exports"), 1);
+    fixture.call("DELETE", &settings, Value::Null).await;
+    assert_eq!(count(world, "booking_exports"), 0);
+}

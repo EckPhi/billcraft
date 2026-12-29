@@ -54,6 +54,8 @@ wry = { version = "0.58.2", optional = true }
 tao = { version = "0.38", optional = true }
 rfd = { version = "0.18", optional = true, default-features = false, features = ["gtk3"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
+ttf-parser = "0.25"
 iban = { version = "5.0.1", package = "iban_validate", default-features = false }
 
 [target.'cfg(unix)'.dependencies]

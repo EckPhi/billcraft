@@ -5,7 +5,8 @@ mod status;
 pub(crate) mod storage;
 
 use self::amount::Exact;
-use self::status::{booking_standing, Doubt, Feed, Standing, Status};
+use self::status::{booking_standing, Doubt, Feed, Status};
+pub(crate) use self::status::{Gap, Standing};
 use self::storage::{Account, Batch, Confirmation, Filter, Known, Window};
 use super::contract::{
     Allocation, BankQuery, BankTransaction, CoverageState, Data, DateRange, Money, Operation,
@@ -736,6 +737,141 @@ fn payment_in(
             .and_then(|settled| settled.settlement)
             .map(|settlement| settlement.credited),
     }))
+}
+
+/// What the bank data says about one month, for the export by booking month.
+pub(crate) struct Booked {
+    /// The ID and label of each account, and why its bookings may be incomplete.
+    pub accounts: Vec<(String, String, Option<Gap>)>,
+    pub invoices: Vec<BookedInvoice>,
+}
+
+/// An ERP invoice for which the ERP reported a payment in the month, in whatever standing.
+pub(crate) struct BookedInvoice {
+    pub record: String,
+    /// The linked BillCraft invoice.
+    pub document: Option<String>,
+    /// The ERP cancelled or deleted the invoice.
+    pub void: bool,
+    pub total: Option<Money>,
+    /// All payments, also those of other months.
+    pub payments: Vec<BookedPayment>,
+}
+
+pub(crate) struct BookedPayment {
+    pub account: String,
+    pub transaction: String,
+    pub allocation: String,
+    pub booking_date: NaiveDate,
+    pub bank_amount: Money,
+    /// In the currency of the invoice, and negative for a refund. `None` if that is not known.
+    pub paid: Option<Money>,
+    pub standing: Standing,
+}
+
+/// `None` as long as nobody selected a bank account.
+pub(crate) fn booked(
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+    month: DateRange,
+) -> rusqlite::Result<Option<Booked>> {
+    let Some(record) = super::storage::connection(db, org)? else {
+        return Ok(None);
+    };
+    let scope = scope(org, &record);
+    let feeds = Feed::all(db, &scope)?;
+    if feeds.is_empty() {
+        return Ok(None);
+    }
+    let mut links: HashMap<_, _> = link::storage::all(db, &scope, false)?
+        .into_iter()
+        .map(|link| (link.record.clone(), link))
+        .collect();
+    let mut records: Vec<String> = storage::facts::<Allocation>(db, &scope, Filter::Dates(month))?
+        .into_iter()
+        .map(|known| known.item.invoice.id)
+        .collect();
+    records.sort_unstable();
+    records.dedup();
+    let mut invoices = Vec::new();
+    for record in records {
+        let link = links.remove(&record);
+        let doc = link.as_ref().and_then(|link| {
+            state
+                .documents
+                .iter()
+                .find(|doc| doc.id == link.document && doc.org_id == org)
+        });
+        let total = link
+            .as_ref()
+            .and_then(|link| link.settled.as_ref())
+            .map(|settled| settled.total.clone());
+        let currency = total
+            .as_ref()
+            .map(|total| total.currency.clone())
+            .or_else(|| doc?.currency.clone())
+            .unwrap_or_default();
+        let scale = total.as_ref().map_or(0, |total| total.scale);
+        let payments = status::payments(db, &scope, &record)?
+            .into_iter()
+            .map(|payment| {
+                let scale = scale.max(payment.allocation.bank_amount.scale);
+                let paid = payment
+                    .amount(&currency)
+                    .and_then(|amount| amount.money(&currency, scale));
+                let allocation = payment.allocation;
+                let account = allocation.transaction.account.unwrap_or_default();
+                BookedPayment {
+                    account: feeds
+                        .iter()
+                        .find(|feed| feed.account.id == account)
+                        .map_or(account, |feed| feed.account.label.clone()),
+                    transaction: allocation.transaction.id,
+                    allocation: allocation.version.record.id,
+                    booking_date: allocation.booking_date,
+                    bank_amount: allocation.bank_amount,
+                    paid,
+                    standing: payment.standing,
+                }
+            })
+            .collect();
+        invoices.push(BookedInvoice {
+            document: doc.map(|doc| doc.id.clone()),
+            void: link.is_some_and(|link| {
+                matches!(link.state, link::State::Cancelled | link::State::Deleted)
+            }),
+            record,
+            total,
+            payments,
+        });
+    }
+    let (now, today) = (now(), today());
+    Ok(Some(Booked {
+        accounts: feeds
+            .iter()
+            .map(|feed| {
+                let gap = feed.gap(month, now, today);
+                (feed.account.id.clone(), feed.account.label.clone(), gap)
+            })
+            .collect(),
+        invoices,
+    }))
+}
+
+/// The exact sum of amounts in one currency.
+pub(crate) fn sum<'a>(amounts: impl IntoIterator<Item = &'a Money>) -> Option<Money> {
+    let mut amounts = amounts.into_iter();
+    let first = amounts.next()?;
+    let (mut total, mut scale) = (Exact::of(first)?, first.scale);
+    for amount in amounts.by_ref() {
+        if amount.currency != first.currency {
+            return None;
+        }
+        total = total.plus(Exact::of(amount)?)?;
+        scale = scale.max(amount.scale);
+    }
+    total.money(&first.currency, scale)
 }
 
 /// The decisions of people, for a backup. The ERP can report everything else again.

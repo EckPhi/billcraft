@@ -54,6 +54,25 @@ impl<'a> Catalog<'a> {
             .and_then(|id| self.tag(org_id, id))
     }
 
+    /// Every tag of the layer that decides about a group. More than one is ambiguous, which can
+    /// happen when a tag moves to another group.
+    pub(crate) fn candidates(&self, org_id: &str, a: &TagAssignments, group: &str) -> Vec<&'a Tag> {
+        let of = |ids: &[String]| {
+            let mut found: Vec<&'a Tag> = Vec::new();
+            for tag in ids.iter().filter_map(|id| self.tag(org_id, id)) {
+                if self.in_group(org_id, &tag.id, group) && !found.iter().any(|t| t.id == tag.id) {
+                    found.push(tag);
+                }
+            }
+            found
+        };
+        let manual = of(&a.manual);
+        if !manual.is_empty() || a.cleared_groups.iter().any(|id| id == group) {
+            return manual;
+        }
+        of(&a.automatic)
+    }
+
     /// The tags that apply to an invoice: per group the manual choice, an explicitly empty
     /// group, or the automatic choice; ungrouped tags are the automatic ones a person did not
     /// remove plus the manual ones. Tags of other organizations are ignored. Catalog order.

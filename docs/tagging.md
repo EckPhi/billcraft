@@ -132,6 +132,66 @@ uses current classifications and may leave an older file in its previous folder.
 never overwrite a different PDF at the same path: a filename collision adds the invoice ID
 (and a counter if needed). Repeating an export with identical content reuses its existing path.
 
+### Monthly packages by bank booking date
+
+A folder destination can receive whole months instead of single invoices, for example for a tax
+adviser. It needs the [bank data of an ERP](financial-integrations.md#bank-data-and-payments).
+Set **Organize by** to **Bank booking month** in the destination settings, and choose the tag group
+for folders and totals. Such a destination never exports automatically. Use **Export month**, check
+the preview, and save to the folder or download a ZIP with the same files:
+
+```
+2026-12/House 1/2026-12-03_Supplier_184.20.pdf
+2026-12/reconciliation_report.pdf
+2026-12/export_manifest.csv
+```
+
+- Only payments that the ERP confirms with a bank booking count. The invoice date is never used
+  instead. An invoice that was paid in two months is in both, each time with the first booking date
+  and the amount paid in that month. Refunds are named `refund-20.00`.
+- An invoice is **blocked** if you can correct the reason, such as a missing or ambiguous tag of a
+  group in the path, a missing tag of a group that blocks export, a missing PDF, an unconfirmed
+  payment, or an invoice that is not accepted. The package does not contain it, and the report gives
+  the reason.
+- **Leave out invoices tagged** keeps for example private invoices away. Only the preview shows
+  them. A new destination starts with the tags that are never sent to the ERP. The same applies to
+  invoices whose tagging rules still wait for the PDF text. Use a second destination with its own
+  folder for your archive.
+- Invoices that are not in the ERP have no booking, so no package contains them. This includes
+  private invoices that are never sent to the ERP.
+- If the bank data of the month is not complete or not recent, the preview and the report say so.
+- If a PDF is damaged or disappears, nothing is exported.
+
+The manifest has one line for each payment. Add up `allocated_amount`, and not `invoice_total`,
+which repeats on each line. `other_months` names the other months with a confirmed payment of the
+same invoice at the time of the export, so a later payment in another month leads to a correction. The manifest is written last, so a month folder without one
+is not finished. Export it again to complete it.
+
+Exporting an unchanged month again gives the same run ID and files. If an invoice, tag or payment of
+the month changed, the preview offers a **correction**. It adds the new files with
+`export_manifest_r2.csv` and `reconciliation_report_r2.pdf`. Earlier files stay, and the new manifest
+lists the ones that no longer count as `replaced` or `withdrawn`. The newest manifest always
+describes the whole month. You can still download the previous revision as it was.
+
+If you tag an exported invoice so that the destination leaves it out, the correction only has a
+`withdrawn` line without its name, number or path. The preview shows which file it is. The recipient
+still has the earlier files, so tell them yourself what to delete. A repeated revision also contains
+the invoice, because it is delivered as it was.
+
+A path that was exported once stays with its invoice. If a different file has that name in the
+folder, nothing is exported until you move it away.
+
+The pattern can be customized with `{{bookingDate}}`, `{{bookingPeriod}}` (such as `2026-12`),
+`{{bookingYear}}`, `{{bookingMonth}}`, `{{bookingDay}}` and `{{paidAmount}}`. The folder of the month
+always comes first. Patterns by invoice date do not accept these variables.
+
+`POST /api/booking-exports/preview` takes `{destination_id, month}`. `POST /api/booking-exports` also
+takes `output` (`folder` or `zip`) and the `validation_token` of the preview as `confirmation`, or the ID of a revision as `repeat` to deliver exactly that one. It
+returns HTTP 409 with a new preview if something changed. API credentials have no access, because
+the reply contains bank data.
+
+### Webhook payload and API
+
 Webhook exports add a `classification` object while retaining the existing invoice fields and
 `pdfBase64`. Version 1 contains:
 

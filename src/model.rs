@@ -503,7 +503,19 @@ pub struct Destination {
     pub secret_fields: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub exporter_grant: Option<String>,
+    /// Set for a folder that receives monthly packages by bank booking date instead of invoices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub booking: Option<BookingExport>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BookingExport {
+    /// The tag group of the folders and totals, such as the cost center.
+    pub group: String,
+    /// Invoices with one of these tags are left out.
+    #[serde(default)]
+    pub excluded_tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
