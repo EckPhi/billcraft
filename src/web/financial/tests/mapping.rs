@@ -166,6 +166,8 @@ struct Books {
     allocations: Vec<Allocation>,
     /// The period that the ERP knows to be complete.
     complete: Option<DateRange>,
+    /// When the source of the bank data was last read, if not just now.
+    observed: Option<chrono::DateTime<chrono::Utc>>,
     seen: Vec<Invocation>,
     /// Runs during the next request.
     meanwhile: Option<Hook>,
@@ -425,7 +427,8 @@ impl Books {
                     },
                     intervals: part.into_iter().collect(),
                     source: part.map(|_| "Statement balances".into()),
-                    last_successful_at: part.map(|_| chrono::Utc::now()),
+                    last_successful_at: part
+                        .map(|_| self.observed.unwrap_or_else(chrono::Utc::now)),
                 })
             }
         })

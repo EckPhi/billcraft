@@ -32,10 +32,10 @@ function harness(answer = () => null) {
 
 const eur = (amount) => ({ amount, currency: 'EUR', scale: 2 });
 const payment = (extra) => ({ status: 'unpaid', doubt: null, total: eur('100.00'), credited: eur('0.00'), paid: eur('0.00'), remaining: eur('100.00'), pending: null,
-  covered_through: '2026-12-20', refreshed_at: 1, payments: [], ...extra });
+  covered_through: '2026-12-20', observed_at: 1, payments: [], ...extra });
 const row = (extra) => ({ account: 'Giro', transaction: 't1', allocation: 'a1', booking_date: '2026-12-02', value_date: null, bank_amount: eur('-60.00'), invoice_amount: null,
   standing: 'confirmed', provider_status: 'Reconciled', url: null, ...extra });
-const account = (extra) => ({ id: 'a', label: 'Giro', detail: null, start: '2026-11-01', months: [], refreshed_at: 1, pending: 0, stale: false, problem: null, covered_through: null, confirmations: [], ...extra });
+const account = (extra) => ({ id: 'a', label: 'Giro', detail: null, start: '2026-11-01', months: [], refreshed_at: 1, observed_at: 1, pending: 0, stale: false, problem: null, covered_through: null, confirmations: [], ...extra });
 const overview = (extra) => ({ revision: 'r1', enabled: true, supported: true, accounts: [account()], ...extra });
 const entry = (extra) => ({ account: 'a', transaction: 't1', stamp: 's1', booking_date: '2026-12-02', value_date: null, amount: eur('-4.90'), incoming: false, counterparty: 'Bank',
   description: null, url: null, matching: 'unmatched', allocated: eur('0.00'), invoices: [], review: null, ...extra });
@@ -94,6 +94,17 @@ test('a period is confirmed with a note, and accounts are removed only after a c
   assert.equal(app.calls.some((call) => call.path.endsWith('/accounts')), false);
   await app.confirms[0].action();
   assert.deepEqual(app.calls.find((call) => call.path.endsWith('/accounts')).body, { revision: 'r1', account: 'a', start: null });
+});
+
+test('an account with outdated bank data shows how old the data is', async () => {
+  const load = async (extra) => {
+    const app = harness((method, path) => path.includes('/entries') ? [] : overview({ accounts: [account(extra)] }));
+    const page = app.context.erpBank();
+    await settle();
+    return app.text(page);
+  };
+  assert.match(await load({ stale: true }), /Not up to date.*All months read since.*Bank data from/);
+  assert.doesNotMatch(await load(), /Bank data from/);
 });
 
 test('an adapter without bank operations offers no accounts', async () => {

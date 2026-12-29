@@ -447,6 +447,32 @@ async fn an_allocation_against_the_direction_of_its_booking_proves_nothing() {
 }
 
 #[tokio::test]
+async fn successful_reads_of_an_outdated_source_do_not_look_current() {
+    let (world, _worker, ledger) = bank_world().await;
+    let invoice = world.posted("cached", "0.00", "0.00").await;
+    let booking = ledger.booking("t1", 10, "-100.00");
+    world.books().allocations = vec![ledger.allocation("a1", &booking, &invoice, "-100.00")];
+    world.books().bookings = vec![booking];
+    world.paid_after_refresh("cached", "paid").await;
+
+    // The ERP keeps answering, but its bank data stays the same.
+    let observed = Utc::now() - chrono::Duration::days(3);
+    world.books().observed = Some(observed);
+    for _ in 0..2 {
+        let overview = world.refresh().await;
+        let account = &overview["accounts"][0];
+        assert_eq!(account["stale"], true);
+        assert_eq!(account["observed_at"], observed.timestamp());
+        assert!(account["refreshed_at"].as_i64().unwrap() > observed.timestamp() + 200_000);
+        let view = world.doubt("cached", "stale").await;
+        assert_eq!(view["observed_at"], observed.timestamp());
+    }
+    world.books().observed = None;
+    world.refresh().await;
+    world.paid("cached", "paid").await;
+}
+
+#[tokio::test]
 async fn an_interrupted_or_stale_import_keeps_the_facts_but_claims_nothing_new() {
     let (world, _worker, ledger) = bank_world().await;
     let invoice = world.posted("stale", "0.00", "0.00").await;

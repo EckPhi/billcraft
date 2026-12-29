@@ -23,7 +23,7 @@ pub(super) fn interval(month: NaiveDate, today: NaiveDate) -> i64 {
 
 fn stale(read: &Read, now: i64, today: NaiveDate) -> bool {
     let limit = (3 * interval(read.month, today)).max(2 * DAY);
-    read.refreshed.is_some_and(|at| at + limit < now)
+    read.observed().is_some_and(|at| at + limit < now)
 }
 
 /// How far the imported data of an account can be trusted.
@@ -57,6 +57,11 @@ impl Feed {
         !self.reads.is_empty() && self.reads.iter().all(|read| read.refreshed.is_some())
     }
 
+    /// The oldest data of all months that were read, so nothing is older than this.
+    pub fn observed(&self) -> Option<i64> {
+        self.reads.iter().filter_map(Read::observed).min()
+    }
+
     pub fn stale(&self, now: i64, today: NaiveDate) -> bool {
         self.reads.iter().any(|read| stale(read, now, today))
     }
@@ -65,7 +70,7 @@ impl Feed {
     pub fn covered_through(&self, from: NaiveDate) -> Option<NaiveDate> {
         let mut periods = Vec::new();
         for read in &self.reads {
-            let (Some(coverage), Some(refreshed)) = (&read.coverage, read.refreshed) else {
+            let (Some(coverage), Some(observed)) = (&read.coverage, read.observed()) else {
                 continue;
             };
             periods.extend(
@@ -74,9 +79,9 @@ impl Feed {
                     .iter()
                     .map(|part| (part.from, part.through)),
             );
-            // A person can only vouch for bookings that were read after the confirmation.
+            // A person can only vouch for bookings that the ERP observed after the confirmation.
             for entry in &self.confirmations {
-                if refreshed >= entry.confirmed_at.timestamp() {
+                if observed >= entry.confirmed_at.timestamp() {
                     periods.push((
                         entry.period.from.max(coverage.dates.from),
                         entry.period.through.min(coverage.dates.through),
@@ -418,7 +423,15 @@ mod tests {
             feed.covered_through(day("2026-11-10")),
             Some(november.through)
         );
+        // An answer from later does not help if its data is from before.
         feed.reads[1].refreshed = Some(200);
+        let source = |at| DateTime::<Utc>::from_timestamp(at, 0);
+        feed.reads[1].coverage.as_mut().unwrap().last_successful_at = source(199);
+        assert_eq!(
+            feed.covered_through(day("2026-11-10")),
+            Some(november.through)
+        );
+        feed.reads[1].coverage.as_mut().unwrap().last_successful_at = source(200);
         assert_eq!(
             feed.covered_through(day("2026-11-10")),
             Some(december.through)

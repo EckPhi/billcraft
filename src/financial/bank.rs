@@ -215,6 +215,8 @@ struct AccountView {
     months: Vec<MonthView>,
     /// The oldest of the last successful reads, so nothing is older than this.
     refreshed_at: Option<i64>,
+    /// How old the data in these reads can be, according to the ERP.
+    observed_at: Option<i64>,
     /// Months that were never read.
     pending: usize,
     stale: bool,
@@ -246,6 +248,7 @@ fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Ov
         .map(|feed| AccountView {
             covered_through: feed.covered_through(feed.account.start),
             stale: feed.stale(now(), today()),
+            observed_at: feed.observed(),
             refreshed_at: feed.reads.iter().filter_map(|read| read.refreshed).min(),
             pending: feed
                 .reads
@@ -735,7 +738,8 @@ pub struct PaymentView {
     pending: Option<Money>,
     /// Bookings of all accounts are complete up to this day, from the invoice date.
     covered_through: Option<NaiveDate>,
-    refreshed_at: Option<i64>,
+    /// The bank data is at least as recent as this.
+    observed_at: Option<i64>,
     payments: Vec<PaymentRow>,
 }
 
@@ -822,11 +826,7 @@ fn payment_in(
         remaining: verdict.remaining,
         pending: verdict.pending,
         covered_through: verdict.covered_through,
-        refreshed_at: feeds
-            .iter()
-            .flat_map(|feed| &feed.reads)
-            .filter_map(|read| read.refreshed)
-            .min(),
+        observed_at: feeds.iter().filter_map(Feed::observed).min(),
         payments: rows.collect(),
         total: settled.as_ref().map(|settled| settled.total.clone()),
         credited: settled.map(|settled| settled.settlement.credited),

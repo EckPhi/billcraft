@@ -336,6 +336,18 @@ pub(in crate::financial) struct Read {
     pub problem: Option<String>,
 }
 
+impl Read {
+    /// When the data was current. The ERP can answer with data that its own source delivered earlier.
+    pub fn observed(&self) -> Option<i64> {
+        let source = self
+            .coverage
+            .as_ref()
+            .and_then(|coverage| coverage.last_successful_at);
+        let refreshed = self.refreshed?;
+        Some(source.map_or(refreshed, |at| refreshed.min(at.timestamp())))
+    }
+}
+
 pub(in crate::financial) fn windows(
     db: &Connection,
     scope: &Scope,
