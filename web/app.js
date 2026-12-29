@@ -1122,7 +1122,10 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     po_number: "invoice_details.po_number", project: "invoice_details.project",
     recipient_name: "recipient.name", attention: "recipient.attention", billing_address: "recipient.address",
     subtotal: "totals.subtotal", outstanding_balance: "totals.total_due",
+    service_start: "invoice_details.service_start", service_end: "invoice_details.service_end",
   };
+  // BillCraft reads these itself, so a Mistral template neither has nor hides them.
+  const ownPaths = [scalarPaths.service_start, scalarPaths.service_end];
   let layout = null;
   let layoutKey;
   const scalarInputs = {};
@@ -1278,6 +1281,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     ["description", "Description", "multiline"], ["quantity", "Quantity", "decimal"],
     ["unit_price", "Unit price", "decimal"], ["amount", "Line amount", "decimal"],
     ["tax_rate", "Tax rate (%)", "decimal"], ["tax_amount", "Tax amount", "decimal"],
+    ["service_start", "Service from", "date"], ["service_end", "Service through", "date"],
   ]);
   const tax = group("tax_breakdown", "Tax breakdown", "Tax rate", [
     ["rate", "Rate (%)", "decimal"], ["taxable_amount", "Taxable base", "decimal"], ["tax_amount", "Tax amount", "decimal"],
@@ -1290,6 +1294,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   const scalarGroups = [
     ["invoice_details", "Invoice details", [
       scalar("due_date", "Due date", "date"), scalar("payment_terms", "Payment terms"),
+      scalar("service_start", "Service from", "date"), scalar("service_end", "Service through", "date"),
       scalar("po_number", "Purchase order number"), scalar("project", "Project")]],
     ["recipient", "Bill to", [
       scalar("recipient_name", "Recipient name"), scalar("attention", "Attention"),
@@ -1326,7 +1331,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     receive(data, org) {
       sourceOrg = org;
       savedSources = data.invoice_field_sources || {};
-      layout = data.mistral_template ?? null;
+      layout = data.mistral_template ? [...data.mistral_template, ...ownPaths] : null;
+      if (layout?.some((path) => path.startsWith("items."))) layout.push("items.service_start", "items.service_end");
       const key = JSON.stringify(layout);
       if (layoutKey !== key) {
         layoutKey = key;

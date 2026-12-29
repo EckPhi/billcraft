@@ -146,6 +146,30 @@ test('a Mistral template hides excluded controls and retains saved values in edi
   assert.equal(details.fields.due_date, undefined);
 });
 
+test('service dates stay visible with a custom Mistral template and are saved with the rows', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  ctx.docPane({ id: 'period', status: 'pending', metadata: {} }, undefined, {});
+  const printed = (value) => ({ value, evidence: { page: 1 } });
+  receive({
+    mistral_template: ['items.description', 'invoice_details.po_number'],
+    invoice_details: { items: [{ description: 'Power', service_start: '2026-11-01', service_end: '2026-11-30' }] },
+    invoice_detail_suggestions: { details: { fields: {
+      service_start: printed('2026-11-01'), service_end: printed('2026-11-30') } } },
+  });
+  const input = (label) => nodes.findLast((n) => n.attrs['aria-label'] === label && n.tag === 'input');
+  assert.equal(input('Service from').value, '2026-11-01');
+  assert.equal(input('Service through').value, '2026-11-30');
+  const end = input('Service through 1');
+  end.value = '2026-10-31';
+  end.attrs.oninput();
+  await nodes.find((n) => n.children.includes('Save')).attrs.onclick();
+  const { fields, items } = requests.at(-1).body.invoice_details;
+  assert.equal(fields.service_start, '2026-11-01');
+  assert.equal(fields.service_end, '2026-11-30');
+  assert.equal(items[0].service_start, '2026-11-01');
+  assert.equal(items[0].service_end, '2026-10-31');
+});
+
 test('Mistral orders issue and due dates together in the invoice details section', () => {
   const { ctx, inputs, receive } = harness();
   const pane = ctx.docPane({id:'i',status:'pending'}, undefined, {});

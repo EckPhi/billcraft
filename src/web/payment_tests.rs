@@ -1613,3 +1613,73 @@ async fn invoice_field_sources_follow_saved_values_and_require_ocr_evidence() ->
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_service_period_is_saved_as_a_pair_and_listed_for_clients() -> anyhow::Result<()> {
+    let (_dir, store, router, org) = setup().await?;
+    let patch = |details: Value| {
+        let payload = json!({"note": "changed", "invoice_details": details});
+        router
+            .clone()
+            .oneshot(req("PATCH", "/api/documents/mine", &org, payload))
+    };
+    let known = || {
+        store.read(|state| {
+            let doc = state.documents.iter().find(|doc| doc.id == "mine").unwrap();
+            let listed = super::safe_document(doc);
+            assert!(listed.get("invoice_details").is_none());
+            (listed["service_period"].clone(), doc.note.clone())
+        })
+    };
+    let fields = |fields: Value| json!({"fields": fields});
+    let bad = [
+        fields(json!({"service_start": "2026-11-01"})),
+        fields(json!({"service_start": "2026-11-30", "service_end": "2026-11-01"})),
+        fields(json!({"service_start": "01.11.2026", "service_end": "2026-11-30"})),
+        json!({"items": [{"description": "Power", "service_end": "2026-11-30"}]}),
+        json!({"items": [{"service_start": "2026-11-31", "service_end": "2026-12-01"}]}),
+    ];
+    for details in &bad {
+        assert_eq!(
+            patch(details.clone()).await?.status(),
+            StatusCode::BAD_REQUEST,
+            "{details}"
+        );
+        assert_eq!(known().0, Value::Null);
+        assert_ne!(known().1, "changed");
+    }
+
+    let days = json!({"service_start": "2025-12-15", "service_end": "2026-12-14"});
+    let row =
+        json!({"description": "Power", "service_start": "2026-11-01", "service_end": "2026-11-01"});
+    let details = json!({"fields": days, "items": [row]});
+    assert_eq!(patch(details).await?.status(), StatusCode::OK);
+    let period = json!({"from": "2025-12-15", "through": "2026-12-14"});
+    assert_eq!(known().0, period);
+
+    // One date can change alone, if the result is still a period.
+    let end = |date: Value| patch(fields(json!({"service_end": date})));
+    assert_eq!(end(Value::Null).await?.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        end(json!("2025-12-14")).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(known().0, period);
+    assert_eq!(end(json!("2025-12-31")).await?.status(), StatusCode::OK);
+    assert_eq!(known().0["through"], "2025-12-31");
+
+    let cleared = fields(json!({"service_start": null, "service_end": null}));
+    assert_eq!(patch(cleared).await?.status(), StatusCode::OK);
+    assert_eq!(known().0, Value::Null);
+    store.read(|state| {
+        let doc = state.documents.iter().find(|doc| doc.id == "mine").unwrap();
+        let saved = serde_json::to_value(&doc.invoice_details).unwrap();
+        // The empty value stays, so a later analysis does not fill it again.
+        assert_eq!(
+            saved["fields"],
+            json!({"service_start": null, "service_end": null})
+        );
+        assert_eq!(saved["items"][0]["service_end"], "2026-11-01");
+    });
+    Ok(())
+}

@@ -1,13 +1,14 @@
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 macro_rules! field_keys {
-    ($name:ident { $($key:ident),+ $(,)? }) => {
+    ($name:ident { $($(#[$note:meta])* $key:ident),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(rename_all = "snake_case")]
-        pub(crate) enum $name { $($key),+ }
+        pub(crate) enum $name { $($(#[$note])* $key),+ }
     };
 }
 
@@ -22,6 +23,9 @@ field_keys!(Field {
     Total,
     Subtotal,
     OutstandingBalance,
+    /// The first and last day of the service, both or neither.
+    ServiceStart,
+    ServiceEnd,
 });
 field_keys!(ItemField {
     Description,
@@ -29,7 +33,9 @@ field_keys!(ItemField {
     UnitPrice,
     Amount,
     TaxRate,
-    TaxAmount
+    TaxAmount,
+    ServiceStart,
+    ServiceEnd,
 });
 field_keys!(TaxField {
     Rate,
@@ -105,22 +111,20 @@ impl Details<String> {
         }
         let mut details: Self = serde_json::from_value(value.clone())?;
         validate(&mut details.fields, |key, raw| match key {
-            Field::DueDate => {
-                let date = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")?;
-                ensure!(
-                    date.format("%Y-%m-%d").to_string() == raw,
-                    "Use YYYY-MM-DD for the due date"
-                );
-                Ok(raw.into())
-            }
+            Field::DueDate => date(raw, "due date"),
+            Field::ServiceStart | Field::ServiceEnd => date(raw, "service period"),
             Field::Subtotal | Field::OutstandingBalance | Field::Total => manual_decimal(raw),
             Field::BillingAddress => text(raw, true),
             _ => text(raw, false),
         })?;
         validate_rows(&mut details.items, 1000, |key, raw| match key {
             ItemField::Description => text(raw, true),
+            ItemField::ServiceStart | ItemField::ServiceEnd => date(raw, "service period"),
             _ => manual_decimal(raw),
         })?;
+        for row in details.items.iter().flatten() {
+            period(row, ItemField::ServiceStart, ItemField::ServiceEnd)?;
+        }
         validate_rows(&mut details.tax_breakdown, 100, |_, raw| {
             manual_decimal(raw)
         })?;
@@ -131,6 +135,35 @@ impl Details<String> {
         })?;
         Ok(details)
     }
+
+    /// The service period of the whole invoice. A patch can contain only one of its dates, so this
+    /// also checks the merged result.
+    pub fn service_period(&self) -> Result<Option<(NaiveDate, NaiveDate)>> {
+        period(&self.fields, Field::ServiceStart, Field::ServiceEnd)
+    }
+}
+
+fn date(raw: &str, name: &str) -> Result<String> {
+    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        .ok()
+        .filter(|date| date.format("%Y-%m-%d").to_string() == raw)
+        .with_context(|| format!("Use YYYY-MM-DD for the {name}"))?;
+    Ok(raw.into())
+}
+
+fn period<K: Ord>(
+    fields: &Fields<K, String>,
+    start: K,
+    end: K,
+) -> Result<Option<(NaiveDate, NaiveDate)>> {
+    let read = |key| fields.get(&key).and_then(Option::as_ref);
+    let (start, end) = match (read(start), read(end)) {
+        (None, None) => return Ok(None),
+        (Some(start), Some(end)) => (start.parse()?, end.parse()?),
+        _ => bail!("Enter both dates of the service period. Use the same date for a single day"),
+    };
+    ensure!(start <= end, "The service period ends before it starts");
+    Ok(Some((start, end)))
 }
 
 fn bank_field(field: &str, raw: &str) -> Result<String> {

@@ -1168,10 +1168,12 @@ async fn invoice_list(
 /// Automation receives invoice data and its tags, never exporter responses or arbitrary
 /// provider fields. Callers add `effective_tags` / `missing_groups` with `Catalog::annotate`.
 fn safe_document(doc: &Document) -> Value {
+    let period = doc.invoice_details.service_period().ok().flatten();
+    let period = period.map(|(from, through)| json!({"from": from, "through": through}));
     json!({"id": doc.id, "org_id": doc.org_id, "type": doc.doc_type, "date": doc.date,
         "vendor": doc.vendor, "vendor_id": doc.vendor_id, "invoice_id": doc.invoice_id,
         "amount": doc.amount, "currency": doc.currency, "note": doc.note,
-        "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
+        "service_period": period, "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
         "deleted_at": doc.deleted_at, "exported_at": doc.exported_at, "run_id": doc.run_id,
         "tags": doc.tags})
 }
@@ -1690,7 +1692,14 @@ async fn doc_patch(
                 });
             }
             if let Some(details) = invoice_details {
+                let dated = |fields: &crate::invoice_details::Fields<Field, String>| {
+                    fields.contains_key(&Field::ServiceStart) || fields.contains_key(&Field::ServiceEnd)
+                };
+                let changed = dated(&details.fields);
                 d.invoice_details.apply(details);
+                if changed {
+                    d.invoice_details.service_period().map_err(bad)?;
+                }
             }
             if let Some(x) = v.get("currency").and_then(|x| x.as_str()) {
                 d.currency = if x.is_empty() { None } else { Some(x.into()) };

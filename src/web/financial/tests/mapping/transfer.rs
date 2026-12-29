@@ -109,7 +109,12 @@ async fn a_ready_invoice(world: &World, id: &str) -> String {
 async fn simultaneous_confirmations_reuse_one_transfer_and_save_the_draft_and_original() {
     let world = World::new().await;
     let id = "accepted-invoice";
-    let token = a_ready_invoice(&world, id).await;
+    a_ready_invoice(&world, id).await;
+    world.edit(id, |doc| {
+        let period = json!({"service_start": "2025-12-15", "service_end": "2026-12-14"});
+        doc.invoice_details = serde_json::from_value(json!({"fields": period})).unwrap();
+    });
+    let token = self::token(&world, id).await;
     let another_preview = self::token(&world, id).await;
     assert_eq!(world.books().drafts.len(), 0);
     assert_eq!(
@@ -173,7 +178,10 @@ async fn simultaneous_confirmations_reuse_one_transfer_and_save_the_draft_and_or
             panic!("expected draft")
         };
         assert_eq!(draft.total.amount, "1234.56");
-        assert!(draft.service_period.is_none());
+        assert_eq!(
+            json!(draft.service_period),
+            json!({"from": "2025-12-15", "through": "2026-12-14"})
+        );
     }
     let raw: String = world
         .fixture
