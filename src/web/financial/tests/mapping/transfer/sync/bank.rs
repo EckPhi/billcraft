@@ -1,7 +1,7 @@
 //! Bookings and confirmed payments, read from the mock ERP by the worker.
 use super::*;
 use crate::financial::contract::{BankStatus, Money, Provenance, Scope, Settlement};
-use chrono::{Days, NaiveDate, Utc};
+use chrono::{Datelike, Days, NaiveDate, Utc};
 
 const BANK: &str = "/api/erp-bank";
 const ACCOUNT: &str = "bank-a";
@@ -470,6 +470,25 @@ async fn successful_reads_of_an_outdated_source_do_not_look_current() {
     world.books().observed = None;
     world.refresh().await;
     world.paid("cached", "paid").await;
+}
+
+#[tokio::test]
+async fn a_later_start_ends_the_coverage_before_it_at_once() {
+    let (world, worker, _ledger) = bank_world().await;
+    world.select(ACCOUNT, json!(ago(60))).await;
+    world.posted("early", "100.00", "0.00").await;
+    let first = ago(20).with_day(1).unwrap();
+    world.edit("early", |doc| doc.date = first.to_string());
+    world.paid_after_refresh("early", "unpaid").await;
+
+    // The month is not read again.
+    worker.abort();
+    world
+        .select(ACCOUNT, json!(first.with_day(15).unwrap()))
+        .await;
+    let view = world.payment("early").await;
+    assert_eq!(view["doubt"], "coverage");
+    assert_eq!(view["covered_through"], Value::Null);
 }
 
 #[tokio::test]

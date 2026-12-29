@@ -68,6 +68,10 @@ impl Feed {
 
     /// The last day up to which the account is known to be complete, without a gap since `from`.
     pub fn covered_through(&self, from: NaiveDate) -> Option<NaiveDate> {
+        // Bookings before the start are deleted, while the coverage stays until the next read.
+        if from < self.account.start {
+            return None;
+        }
         let mut periods = Vec::new();
         for read in &self.reads {
             let (Some(coverage), Some(observed)) = (&read.coverage, read.observed()) else {
