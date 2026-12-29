@@ -1014,7 +1014,7 @@ function docPane(d, extra, review, sourceLabel) {
   const retainDraft = () => {
     const fields = changedFields();
     if (fields.length || detailEditor.hasChanges()) {
-      S.ui.inboxInvoiceDrafts.set(draftKey, { edited: [...edited], details: detailEditor.patch(), detailSources: detailEditor.sourcePatch(false),
+      S.ui.inboxInvoiceDrafts.set(draftKey, { edited: [...edited], details: detailEditor.patch(false), detailSources: detailEditor.sourcePatch(false),
         sources: { ...selectedSources }, values: Object.fromEntries(fields.map(([name, input]) => [name, input.value])) });
     } else {
       S.ui.inboxInvoiceDrafts.delete(draftKey);
@@ -1122,7 +1122,11 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     po_number: "invoice_details.po_number", project: "invoice_details.project",
     recipient_name: "recipient.name", attention: "recipient.attention", billing_address: "recipient.address",
     subtotal: "totals.subtotal", outstanding_balance: "totals.total_due",
+    service_start: "invoice_details.service_start", service_end: "invoice_details.service_end",
   };
+  // BillCraft reads these itself, so a Mistral template neither has nor hides them.
+  const PERIOD = { service_start: true, service_end: true };
+  const ownPaths = Object.keys(PERIOD).map((name) => scalarPaths[name]);
   let layout = null;
   let layoutKey;
   const scalarInputs = {};
@@ -1130,6 +1134,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   const scalarControls = {};
   const changedFields = new Set();
   const savedFields = {};
+  const prefilled = {};
   const selected = {};
   let savedSources = {};
   let sourceOrg;
@@ -1146,14 +1151,17 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     const paint = () => indicator.replaceChildren(review ? fieldSource(d,
       Object.hasOwn(selected, path) ? selected[path] : savedSources[path], label, sourceOrg) : null);
     const input = makeInput(label, kind, draft?.fields?.[name] ?? "", () => {
-      changedFields.add(name);
+      // The dates of a period belong together, so a later suggestion must not replace only one.
+      // Before the saved details arrive, the other date is still empty.
+      for (const key of Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name]) if (key === name || scalarInputs[key].value) changedFields.add(key);
       selected[path] = { kind: "manual" };
       paint();
       rememberDraft();
     });
     if (Object.hasOwn(draft?.fields || {}, name)) {
       changedFields.add(name);
-      selected[path] = draftSources[path] ?? null;
+      // The other date of an edited period keeps its saved source.
+      if (!Object.hasOwn(PERIOD, name) || Object.hasOwn(draftSources, path)) selected[path] = draftSources[path] ?? null;
       paint();
     }
     scalarInputs[name] = input;
@@ -1278,6 +1286,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     ["description", "Description", "multiline"], ["quantity", "Quantity", "decimal"],
     ["unit_price", "Unit price", "decimal"], ["amount", "Line amount", "decimal"],
     ["tax_rate", "Tax rate (%)", "decimal"], ["tax_amount", "Tax amount", "decimal"],
+    ["service_start", "Service from", "date"], ["service_end", "Service through", "date"],
   ]);
   const tax = group("tax_breakdown", "Tax breakdown", "Tax rate", [
     ["rate", "Rate (%)", "decimal"], ["taxable_amount", "Taxable base", "decimal"], ["tax_amount", "Tax amount", "decimal"],
@@ -1290,6 +1299,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   const scalarGroups = [
     ["invoice_details", "Invoice details", [
       scalar("due_date", "Due date", "date"), scalar("payment_terms", "Payment terms"),
+      scalar("service_start", "Service from", "date"), scalar("service_end", "Service through", "date"),
       scalar("po_number", "Purchase order number"), scalar("project", "Project")]],
     ["recipient", "Bill to", [
       scalar("recipient_name", "Recipient name"), scalar("attention", "Attention"),
@@ -1326,7 +1336,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     receive(data, org) {
       sourceOrg = org;
       savedSources = data.invoice_field_sources || {};
-      layout = data.mistral_template ?? null;
+      layout = data.mistral_template ? [...data.mistral_template, ...ownPaths, "items.service_start", "items.service_end"] : null;
       const key = JSON.stringify(layout);
       if (layoutKey !== key) {
         layoutKey = key;
@@ -1341,23 +1351,37 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
           if (Object.hasOwn(saved.fields || {}, name)) {
             savedFields[name] = saved.fields[name];
             input.value = savedFields[name] ?? "";
-          } else if (d.status === "pending" && !input.value && candidate) {
-            input.value = candidate.value;
-            selected[`fields.${name}`] = invoiceCandidateSource(candidate);
+          } else if (d.status === "pending" && !(Object.hasOwn(PERIOD, name) && Object.keys(PERIOD).some((key) => changedFields.has(key))) && input.value === (prefilled[name] ?? "")) {
+            // A later analysis can change or withdraw a suggestion that nobody confirmed.
+            input.value = prefilled[name] = candidate?.value ?? "";
+            if (candidate) selected[`fields.${name}`] = invoiceCandidateSource(candidate);
+            else delete selected[`fields.${name}`];
           }
+        }
+        const source = selected[`fields.${name}`];
+        if (Object.hasOwn(PERIOD, name) && changedFields.has(name) && source && source.kind !== "manual") {
+          // Its evidence can be out of date after a new analysis, but the person kept the date.
+          selected[`fields.${name}`] = candidate?.value === input.value ? invoiceCandidateSource(candidate) : { kind: "manual" };
         }
         paint();
         suggestions.replaceChildren();
         if (candidate) {
           suggestions.append(h("button", { type: "button", class: "btn sm", onclick: () => {
-            input.value = candidate.value;
-            changedFields.add(name);
-            selected[`fields.${name}`] = invoiceCandidateSource(candidate);
-            paint();
+            // The dates of a period belong together.
+            const names = Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name];
+            for (const key of names.filter((key) => candidates.fields[key])) {
+              scalarInputs[key].value = candidates.fields[key].value;
+              changedFields.add(key);
+              selected[`fields.${key}`] = invoiceCandidateSource(candidates.fields[key]);
+              scalarSources[key].paint();
+            }
             rememberDraft();
           } }, `Use ${candidate.ocr ? "OCR" : "printed"} value · ${candidate.value}`),
           fieldSource(d, { evidence: candidate.evidence }, label, org));
         }
+      }
+      if (review && data.invoice_detail_suggestions?.several_periods) {
+        scalarSources.service_start.suggestions.replaceChildren("The invoice prints several service periods. Check which one applies, or enter them in the line items.");
       }
       for (const group of groups) group.receive(saved[group.name], candidates[group.name]);
     },
@@ -1367,9 +1391,10 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         ...groups.filter((group) => group.hasChanges()).flatMap((group) => group.sources())];
       return Object.fromEntries(entries.map(([path, source]) => [path, forSave ? invoiceSourcePatch(source) : source]));
     },
-    patch() {
+    // A draft leaves out suggestions that nobody touched, because a later analysis can change them.
+    patch(forSave = true) {
       const patch = {};
-      const edited = fields();
+      const edited = fields().filter(([name, input]) => forSave || changedFields.has(name) || input.value !== (prefilled[name] ?? ""));
       if (edited.length) patch.fields = Object.fromEntries(edited.map(([name, input]) => [name, input.value.trim() || null]));
       for (const group of groups) {
         if (group.hasChanges()) patch[group.name] = group.values();

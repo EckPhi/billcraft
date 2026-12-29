@@ -129,6 +129,9 @@ configuration files/directories are rejected. Newly created personal configurati
 mode 700 and profile files use mode 600. Use a private directory for `BC_CLI_CONFIG` on shared runners.
 Bearer invoice lists contain an explicit set of invoice fields, excluding exporter error/response
 text and arbitrary provider metadata that could contain other services' credentials.
+`service_period` holds the reviewed service period as `{"from": "2026-11-01", "through": "2026-11-30"}`,
+or `null` if the invoice has none. `item_service_periods` lists the different periods of its line
+items in the same form.
 
 Concurrent profile changes are serialized with a sibling lock file. Loopback profiles bypass
 environment proxies so the HTTP loopback exception cannot forward credentials to an outbound proxy.
