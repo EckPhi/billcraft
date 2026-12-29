@@ -481,3 +481,16 @@ test('line items saved from an open editor no longer follow the analysis', async
     else assert.equal(saved, undefined, 'nothing is left to save');
   }
 });
+
+test('an untouched line item next to an edited one follows a corrected amount', async () => {
+  const { receive, open, type, save } = itemEditor();
+  const rows = (...list) => analysis(...list.map(([description, amount]) => ({ description: printed(description), amount: printed(amount) })));
+  open('corrected');
+  receive(rows(['Power', '10'], ['Water', '20'], ['Gas', '1'], ['Gas', '2']));
+  type('Description 1', 'Electricity');
+  receive(rows(['Setup', '5'], ['Power', '10'], ['Water', '200'], ['Gas', '3'], ['Gas', '4']));
+  const { items, sources } = await save();
+  assert.deepEqual(items.map((row) => [row.description, row.amount]), [['Electricity', '10'], ['Water', '200'], ['Gas', '1'], ['Gas', '2']]);
+  assert.equal(sources['items.1.amount'].kind, 'pdf_text');
+  assert.equal(sources['items.2.amount'].kind, 'manual', 'two rows with one description have no clear match');
+});

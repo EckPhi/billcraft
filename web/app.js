@@ -1234,7 +1234,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     // Where the analysis printed a row and what it printed there, with and without the service dates.
     const placeOf = (candidate, index) => {
       const printed = (names) => JSON.stringify(names.map(([fieldName]) => valueOf(candidate[fieldName])));
-      return { index, exact: printed(columns), key: printed(columns.filter(([fieldName]) => !["service_start", "service_end"].includes(fieldName))) };
+      return { index, exact: printed(columns), key: printed(columns.filter(([fieldName]) => !["service_start", "service_end"].includes(fieldName))), name: valueOf(candidate[columns[0][0]]) };
     };
     // An untouched row follows the latest analysis. A person decided about every other row.
     const refreshRows = (candidates) => {
@@ -1264,6 +1264,12 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         const waiting = open.filter((entry) => entry.place.key === key);
         const matches = [...free].filter((place) => place.key === key);
         if (waiting.length === matches.length) waiting.forEach((entry, index) => claim(entry, matches[index]));
+      }
+      // Another reading can correct an amount. The first column, such as the description, still tells the row.
+      for (const entry of open.filter((entry) => !found.has(entry) && entry.place.name)) {
+        const same = (place) => place.name === entry.place.name;
+        const matches = [...free].filter(same);
+        if (matches.length === 1 && open.filter((other) => !found.has(other) && same(other.place)).length === 1) claim(entry, matches[0]);
       }
       for (const entry of entries) entry.place = found.get(entry) ?? entry.place;
       for (const row of current) {
