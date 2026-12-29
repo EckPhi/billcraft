@@ -415,7 +415,7 @@ async fn credits_overpayments_currencies_and_contradictions_are_told_apart() {
     assert_eq!(small["matching"], "mismatch");
 
     // Without the open amount, only confirmed payments count. The credit of 30 is not known then.
-    for id in ["credited", "reduced", "over", "foreign"] {
+    for id in ["credited", "reduced", "over", "foreign", "contradicting"] {
         world.in_erp(id, |row| row.settlement = None);
         world.recheck(id).await;
     }
@@ -423,6 +423,8 @@ async fn credits_overpayments_currencies_and_contradictions_are_told_apart() {
     world.paid("reduced", "partial").await;
     world.paid("over", "overpaid").await;
     world.paid("foreign", "paid").await;
+    let view = world.doubt("contradicting", "mismatch").await;
+    assert_eq!(view["credited"], Value::Null);
     // Before it is posted, nothing is claimed.
     world.in_erp("over", |row| row.state = InvoiceState::Draft);
     world.recheck("over").await;

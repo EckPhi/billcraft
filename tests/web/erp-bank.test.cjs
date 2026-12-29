@@ -71,6 +71,9 @@ test('a payment status without the open amount says what is not known', () => {
   assert.match(text({ status: 'partial', paid: eur('98.00') }), /Partly paid.*98\.00 EUR of 100\.00 EUR confirmed by the bank.*did not report the open amount.*discount.*or still open/);
   assert.match(text({ status: 'paid', paid: eur('100.00') }), /Paid.*did not report the open amount.*credit note/);
   assert.doesNotMatch(text({ status: 'unknown', doubt: 'no_amounts' }), /credit note|discount/);
+  const contradiction = text({ status: 'unknown', doubt: 'mismatch', paid: null });
+  assert.match(contradiction, /contradict each other/);
+  assert.doesNotMatch(contradiction, /open amount/);
   assert.doesNotMatch(app.text(app.context.erpPaymentContent(payment({ status: 'paid', paid: eur('100.00') }))), /did not report/);
 });
 
