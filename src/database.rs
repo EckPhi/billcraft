@@ -542,6 +542,14 @@ fn migrate(db: &mut Connection) -> Result<()> {
             "ALTER TABLE document_text ADD COLUMN ocr_text_pages TEXT NOT NULL DEFAULT '[]';",
         )?;
     }
+    let has_digest: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('notifications') WHERE name = 'digest'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_digest {
+        tx.execute_batch("ALTER TABLE notifications ADD COLUMN digest TEXT NOT NULL DEFAULT '';")?;
+    }
     tx.commit()?;
     Ok(())
 }

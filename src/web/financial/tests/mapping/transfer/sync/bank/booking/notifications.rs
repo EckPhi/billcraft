@@ -395,3 +395,63 @@ async fn an_incomplete_package_stays_an_open_issue() {
     assert_eq!(code, StatusCode::OK);
     assert_eq!(office.issue(&id).await.unwrap()["state"], "acknowledged");
 }
+
+#[tokio::test]
+async fn old_bank_data_counts_only_if_it_was_old_during_the_export() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let good = office.invoice("good").await;
+    office.pay("p1", day(1, 3), &good, "-100.00");
+    world.refresh().await;
+    world.paid("good", "paid").await;
+    let dest = office.adviser().await;
+    let id = format!("monthly_export:{dest}:{}", name(day(1, 1)));
+    let old = "UPDATE erp_bank_windows SET refreshed=refreshed-2592000, due=9e15";
+
+    // Months without a payment are checked as well, also long ago ones.
+    office.schedule(&dest, day(3, 1), 0).await;
+    office.tick(0).await;
+    let empty = format!("monthly_export:{dest}:{}", name(day(3, 1)));
+    assert_eq!(
+        office.month(&dest, day(3, 1)).await["job"]["status"],
+        "empty"
+    );
+    office.edit(&dest, |schedule| schedule.paused = true);
+
+    // The package was complete, so newer bank data is not needed for it.
+    office.sql(old);
+    for id in [&id, &empty] {
+        let overview = office.overview().await;
+        assert!(office.issue(id).await.is_none(), "{overview}");
+    }
+    office.sql(&format!(
+        "DELETE FROM booking_exports WHERE month='{}'",
+        name(day(1, 1))
+    ));
+
+    // This one was exported although nobody knew whether the bookings are complete.
+    let run = office.saved(&dest, day(1, 1)).await;
+    assert_eq!(run["incomplete"].as_array().unwrap().len(), 1, "{run}");
+    let issue = office.issue(&id).await.unwrap();
+    let detail = issue["detail"].as_str().unwrap();
+    assert!(detail.contains("not recent"), "{detail}");
+}
+
+#[test]
+fn an_older_table_gets_the_new_column() {
+    let base = tempfile::tempdir().unwrap();
+    let drop = "ALTER TABLE notifications DROP COLUMN digest";
+    let store = Store::open(base.path()).unwrap();
+    store.db.lock().unwrap().execute_batch(drop).unwrap();
+    std::mem::drop(store);
+    let store = Store::open(base.path()).unwrap();
+    let count =
+        store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT count(digest) FROM notifications", [], |row| {
+                row.get::<_, u32>(0)
+            });
+    assert_eq!(count.unwrap(), 0);
+}

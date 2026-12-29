@@ -364,6 +364,26 @@ async fn an_erp_edit_stops_updates_until_a_person_decides() {
     let refused = world.link(id, |view| view["message"].is_string()).await;
     assert_eq!(world.erp_total(id), "600.00");
     assert_ne!(refused["status"], "in_sync");
+    // Another reason for the refusal is another issue.
+    let store = &world.fixture.store;
+    store.read(|state| {
+        let db = store.db.lock().unwrap();
+        let facts = || {
+            let found = crate::financial::sync::attention(state, &db, &world.fixture.org);
+            let mut found = found.ok().unwrap().into_iter();
+            found.find(|(document, _)| document == id).unwrap().1
+        };
+        let before = facts();
+        assert!(
+            before.contains(refused["message"].as_str().unwrap()),
+            "{before}"
+        );
+        let transaction = db.unchecked_transaction().unwrap();
+        let query = "UPDATE erp_links SET data=json_set(data, '$.hold.message', 'Closed period')";
+        assert_eq!(db.execute(query, []).unwrap(), 1);
+        assert_ne!(facts(), before);
+        transaction.rollback().unwrap();
+    });
     let latest = world
         .link(id, |view| {
             let rows = view["overwrite"].as_array().unwrap();
