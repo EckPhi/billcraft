@@ -270,6 +270,10 @@ fn router_with_credentials(
             post(supplier::reconcile),
         )
         .route(
+            "/api/company-search",
+            post(supplier::search).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/api/documents/{id}/supplier-lookup",
             post(supplier::lookup).layer(DefaultBodyLimit::max(8192)),
         )

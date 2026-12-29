@@ -612,6 +612,7 @@ submitted details. Version 1 packages keep working unchanged. The Wasm interface
 | --- | --- |
 | `jurisdictions` | Up to 64 country codes. The reviewer selects one, and BillCraft rejects evidence for another. |
 | `format: "vat"` | BillCraft removes spaces, dots and hyphens and shows the printed and the submitted number. The number needs its country prefix. A printed `GR` becomes `EL`. BillCraft never replaces or adds characters. |
+| `company_search` | The provider finds companies by name for **Search company register** in the **Add vendor** form, without an invoice. See [Company search](#company-search). |
 | `match_fields` | Details the source compares: `legal_name`, `street`, `postal_code`, `city` and `company_type`, an official code such as `ES-3`. The query has them in `match_fields`, only for the listed countries. |
 | `requester_vat` | The query can include the organization's own VAT number in `requester_vat`. BillCraft drops a `request_reference` returned without it. |
 | `timeout_ms` | Up to 15000. Providers above 2000 share two of the four lookup workers. A timeout is reported as unavailable. |
@@ -619,7 +620,7 @@ submitted details. Version 1 packages keep working unchanged. The Wasm interface
 | `repeat_limit` | Conclusive lookups of one identifier per organization, whichever details are submitted. The same number of submitted lookups may end without an answer, counted over at most an hour. Lookups that never reached the service do not count. |
 | `reuse_seconds` | How long BillCraft can show a conclusive VAT result again, up to 24 hours. |
 
-`format`, `match_fields`, `requester_vat` and the last three limits are optional. Each organization approves
+`format`, `company_search`, `match_fields`, `requester_vat` and the last three limits are optional. Each organization approves
 every match field and the requester VAT number separately at activation. API clients send them as
 `"approved_fields": {"match_fields": ["legal_name"], "requester_vat": true}`. Anything that is not
 declared, approved and relevant to the selected country stays in BillCraft.
@@ -635,6 +636,25 @@ Version 2 results add:
 
 Mark submitted values that the source repeats as `echoed`. If a returned value equals a submitted one,
 BillCraft relies on the match result. A returned name that differs is still marked for review. `vat.registration.id` must be the submitted number.
+
+##### Company search
+
+Declare `"company_search": {"save": ["legal_name", "registered_office"]}` if the source can search
+companies by name. This needs BillCraft 2.12.0. `save` lists the returned fields that the terms of the
+source allow users to save in a vendor. BillCraft fills in only those.
+
+1. The user enters a name and optionally a locality. The provider receives a `name_location` query.
+   Unlike in an invoice review, `locality` can be empty. If the source cannot narrow a search by
+   locality, filter the results in the provider.
+2. Return up to 32 companies with the legal name, the locality or registered office, and the register
+   reference as `record.namespace` and `record.id`. Use `ambiguous` for several companies and
+   `candidates` for one. Set `"more": true` with `ambiguous` if the source found more.
+3. After the user selects a company, BillCraft sends an `identifier` query with its reference if the
+   provider declares that namespace. Return the current record. Otherwise BillCraft uses the search result.
+
+BillCraft fills in the vendor form and shows the source and the reference. The user reviews the form and saves
+it. Each search and each selection is one request that counts towards the limits and the monthly cap.
+API clients use `POST /api/company-search` with the same body as a supplier lookup.
 
 The design follows a sample of VIES, the EU service for VAT numbers:
 

@@ -1,0 +1,75 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const source = fs.readFileSync('web/app.js', 'utf8');
+const walk = (node) => Array.isArray(node) ? node.flatMap(walk) : node && typeof node === 'object' ? [node, ...node.children.flatMap(walk)] : [];
+const text = (tree) => walk(tree).flatMap((node) => node.children.filter((child) => typeof child === 'string')).join(' ');
+
+function harness(replies) {
+  const calls = [];
+  const h = (tag, attrs = {}, ...children) => {
+    const node = { tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity).filter((child) => child != null), addEventListener() {},
+      append(...nodes) { for (const child of nodes) { child.parent = node; node.children.push(child); } },
+      replaceChildren(...nodes) { node.children = nodes.flat(Infinity).filter((child) => child != null); },
+      querySelectorAll: (tag) => walk(node).filter((entry) => entry.tag === tag),
+      remove() { node.parent.children = node.parent.children.filter((child) => child !== node); } };
+    return node;
+  };
+  const context = vm.createContext({
+    h, SUPPLIER_STATUS: { quota_reached: 'Limit reached' }, supplierCountry: (code) => code, crypto, currentOrg: 'org',
+    inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }),
+    field: (label, input) => h('div', {}, label, input),
+    api: async (method, path, body) => { calls.push([path, JSON.parse(JSON.stringify(body))]); return replies.shift(); },
+  });
+  vm.runInContext(source.slice(source.indexOf('function reconcileCharge('), source.indexOf('const SUPPLIER_MATCH =')), context);
+  return { context, calls };
+}
+
+const entry = (field, value, extra) => ({ field, value, origin: 'returned', effective_from: null, effective_to: null, ...extra });
+const candidate = (id, fields) => ({ record: { source: 'Register', namespace: 'register', id }, fields });
+const provider = (extra) => ({ id: 'p', capabilities: { jurisdictions: ['AT'], identifiers: [{ namespace: 'register', requires_holder: false }], company_search: { save: ['legal_name', 'registered_office'] }, policy: { charge: null }, ...extra } });
+const button = (tree, label) => walk(tree).find((node) => node.tag === 'button' && node.children.includes(label));
+const found = { status: 'ambiguous', more: true, candidates: [candidate('1', [entry('legal_name', 'Old GmbH', { effective_to: '2020-01-01' }), entry('legal_name', 'New GmbH'), entry('registered_office', 'Linz')]), candidate('2', [entry('legal_name', 'Other GmbH')])] };
+
+test('a selected company fills in the form from its current record', async () => {
+  const full = { status: 'candidates', candidates: [candidate('1', [entry('legal_name', 'New GmbH'), entry('registered_office', 'Hauptplatz 1, 4020 Linz')])] };
+  const { context, calls } = harness([found, full]);
+  const inputs = { name: { value: 'New' }, postal_address: { value: '' } };
+  const form = context.companySearchForm(provider(), inputs, 'org');
+  await button(form, 'Search').attrs.onclick();
+  assert.equal(calls[0][0], '/api/company-search');
+  assert.deepEqual(calls[0][1].seller, { jurisdiction: 'AT', legal_name: 'New', locality: '' });
+  assert.match(text(form), /found more companies.*New GmbH.*Linz.*Register · register 1.*Other GmbH/);
+  assert.deepEqual(inputs.name.value, 'New', 'nothing is filled in before a selection');
+  await button(form, 'Select').attrs.onclick();
+  assert.deepEqual(calls[1][1].seller.identifier, { namespace: 'register', value: '1' });
+  assert.notEqual(calls[0][1].request_id, calls[1][1].request_id);
+  assert.deepEqual(inputs, { name: { value: 'New GmbH' }, postal_address: { value: 'Hauptplatz 1, 4020 Linz' } });
+  assert.match(text(form), /Filled in the name and address.*Source: Register · register 1/);
+});
+
+test('only details that the source lets us save are filled in', async () => {
+  const { context } = harness([found]);
+  const inputs = { name: { value: 'x' }, postal_address: { value: 'typed' } };
+  const form = context.companySearchForm(provider({ identifiers: [], company_search: { save: ['legal_name'] } }), inputs, 'org');
+  await button(form, 'Search').attrs.onclick();
+  await button(form, 'Select').attrs.onclick();
+  assert.deepEqual(inputs, { name: { value: 'New GmbH' }, postal_address: { value: 'typed' } });
+});
+
+test('a failed search leaves the form usable', async () => {
+  const { context } = harness([{ status: 'no_result', candidates: [] }, { status: 'unavailable', reason: 'quota_reached' }, found, { status: 'unavailable', candidates: [] }]);
+  const inputs = { name: { value: 'x' }, postal_address: { value: '' } };
+  const form = context.companySearchForm(provider(), inputs, 'org');
+  for (const message of [/No company found/, /Limit reached/]) {
+    await button(form, 'Search').attrs.onclick();
+    assert.match(text(form), message);
+    assert.equal(button(form, 'Search').disabled, false);
+  }
+  await button(form, 'Search').attrs.onclick();
+  await button(form, 'Select').attrs.onclick();
+  assert.match(text(form), /New GmbH.*enter the vendor by hand/, 'another company can still be selected');
+  assert.equal(inputs.name.value, 'x');
+});
