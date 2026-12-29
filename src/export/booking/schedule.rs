@@ -172,7 +172,13 @@ fn attempt(store: &Store, org: &str, input: &Input, job: &mut Job) -> Result<Out
             // The current revision was never written to the folder, or not completely.
             Some(_) if storage::revisions(db, org, &dest.id, &input.month)?
                 .iter()
-                .any(|run| run.folder.is_some()) =>
+                .rev()
+                .enumerate()
+                // An earlier version did not record whether it wrote to the folder.
+                .any(|(age, run)| {
+                    run.folder.is_some()
+                        || age > 0 && run.published && run.content.open.is_none()
+                }) =>
             {
                 return Ok(Err(Outcome::Review(
                     "The folder has an earlier export of this month. Export the correction to the folder",

@@ -882,7 +882,7 @@ async fn an_unread_page_that_could_make_an_invoice_private_keeps_it_out() {
     let private = world.tag("Private", None);
     let (_, dest) = office.destination(&office.folder, json!([private])).await;
     let dest = dest["id"].as_str().unwrap().to_owned();
-    let rule = json!({"name": "Private", "tags": [private],
+    let rule = json!({"name": "Private", "tags": [private.clone()],
         "conditions": [{"field": "pdf_contains", "text": "Privat"}]});
     let (code, reply) = world.fixture.call("POST", "/api/tagging-rules", rule).await;
     assert_eq!(code, StatusCode::OK, "{reply}");
@@ -934,6 +934,19 @@ async fn an_unread_page_that_could_make_an_invoice_private_keeps_it_out() {
     let row = office.month(&dest, day(1, 1)).await;
     assert_eq!(row["job"]["status"], "needs_review", "{row}");
     assert!(files(&office.folder).is_empty());
+    // The invoice is left out now, but the page could change that as well.
+    let set = |excluded: Vec<String>| {
+        office.world.fixture.store.update(|state| {
+            let mut all = state.destinations.iter_mut();
+            let dest = all.find(|entry| entry.id == dest).unwrap();
+            dest.booking.as_mut().unwrap().excluded_tags = excluded;
+        });
+    };
+    set(vec![house.clone()]);
+    office.tick(3).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+    set(vec![private]);
     // A person decides about the folder.
     world.edit("first", |doc| doc.tags.manual = vec![house]);
     office.tick(4).await;

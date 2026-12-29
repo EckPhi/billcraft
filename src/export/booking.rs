@@ -472,6 +472,23 @@ impl Selector<'_> {
             .any(|group| needed.contains(&group.id))
     }
 
+    /// Whether such a rule could replace every tag that leaves the invoice out.
+    fn could_return(&self, doc: &Document) -> bool {
+        let catalog = Catalog::of(self.state);
+        let possible = crate::rules::possible_tags(self.state, doc, &|| (self.text)(doc));
+        let group = |id: &str| catalog.group_of(catalog.tag(&doc.org_id, id)?);
+        let mut tags = Classification::of(catalog, doc).tags;
+        tags.retain(|tag| self.booking.excluded_tags.contains(&tag.id));
+        !tags.is_empty()
+            && tags.iter().all(|tag| {
+                group(&tag.id).is_some_and(|own| {
+                    let other = |id: &&String| !self.booking.excluded_tags.contains(id);
+                    let mut others = possible.iter().filter(other);
+                    others.any(|id| group(id).is_some_and(|group| group.id == own.id))
+                })
+            })
+    }
+
     /// The invoices of earlier files that a correction must not name. The tags of an invoice that
     /// no longer exists are unknown, so it counts as well.
     fn withheld(&self, run: &Run) -> HashSet<String> {
@@ -841,7 +858,10 @@ fn plan(
             }
             Choice::Block(entry) => blocked.push(entry),
             Choice::Skip(entry) => skipped.push(entry),
-            Choice::Hide(entry) => hidden.push(entry),
+            Choice::Hide(entry) => {
+                undecided |= selector.could_return(doc);
+                hidden.push(entry);
+            }
         }
     }
     items.sort_by(|a, b| {
