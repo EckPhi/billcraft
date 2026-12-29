@@ -339,6 +339,21 @@ impl Table {
             .then_some(Self::Tax(tax))
     }
 
+    /// Whether the cells are a line item with a quantity or an amount.
+    fn item(&self, cells: &[&str]) -> bool {
+        let Self::Items(columns) = self else {
+            return false;
+        };
+        let number = |(key, raw): (&Option<ItemField>, &&str)| match key {
+            None
+            | Some(ItemField::Description | ItemField::ServiceStart | ItemField::ServiceEnd) => {
+                false
+            }
+            Some(key) => decimal(raw, *key == ItemField::TaxRate).is_some(),
+        };
+        cells.len() == columns.len() && columns.iter().zip(cells).any(number)
+    }
+
     fn push_row(
         &self,
         out: &mut Details<Suggestion>,
@@ -368,7 +383,7 @@ impl Table {
                 let printed = match column {
                     Some(index) => period::parse(cells[index]),
                     None => match period::labelled(&line.text).0[..] {
-                        [only] => Some(only),
+                        [only] if self.item(cells) => Some(only),
                         _ => None,
                     },
                 };
@@ -490,9 +505,18 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
             if collection_notice(text) && result.collection_notices.len() < 100 {
                 result.collection_notices.push(evidence(line, page.number));
             }
-            // A period within a table row belongs to that line item.
             let (periods, leads) = period::labelled(text);
-            if table.is_none() || leads || cells(text).len() == 1 {
+            let row = cells(text);
+            // A period within a table row belongs to that line item. Other text, such as a summary
+            // below the table, can look like a row but has no amount.
+            let whole = match &table {
+                Some(table @ Table::Items(columns)) => {
+                    !table.item(&row) && (leads || row.len() == 1 || row.len() == columns.len())
+                }
+                Some(Table::Tax(_)) => leads || row.len() == 1,
+                None => true,
+            };
+            if whole {
                 for (from, through) in periods {
                     let found = |date: chrono::NaiveDate| {
                         Some(suggestion(date.to_string(), line, page.number))
@@ -736,6 +760,23 @@ mod tests {
         let items = found.details.items.unwrap();
         let start = |row: usize| items[row][&ItemField::ServiceStart].clone().unwrap().value;
         assert_eq!([start(0), start(1)], ["2026-11-01", "2026-12-01"]);
+
+        // The label can come first in the row.
+        let row = "Service period: November 2026 (Electricity) | 100.00";
+        let found =
+            details_from_layout(&[page(&["Invoice number: A", "Description | Amount", row])]);
+        assert!(!found.details.fields.contains_key(&Field::ServiceStart));
+        assert!(found.details.items.unwrap()[0].contains_key(&ItemField::ServiceStart));
+
+        // A summary below the table is about the whole invoice.
+        let found = details_from_layout(&[page(&[
+            "Invoice number: A",
+            "Description | Amount",
+            "Electricity | 100.00",
+            "Contract 123 | Service period: November 2026",
+        ])]);
+        assert!(found.details.fields.contains_key(&Field::ServiceStart));
+        assert_eq!(found.details.items.unwrap().len(), 1);
     }
 
     #[test]

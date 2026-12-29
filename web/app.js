@@ -1014,7 +1014,7 @@ function docPane(d, extra, review, sourceLabel) {
   const retainDraft = () => {
     const fields = changedFields();
     if (fields.length || detailEditor.hasChanges()) {
-      S.ui.inboxInvoiceDrafts.set(draftKey, { edited: [...edited], details: detailEditor.patch(), detailSources: detailEditor.sourcePatch(false),
+      S.ui.inboxInvoiceDrafts.set(draftKey, { edited: [...edited], details: detailEditor.patch(false), detailSources: detailEditor.sourcePatch(false),
         sources: { ...selectedSources }, values: Object.fromEntries(fields.map(([name, input]) => [name, input.value])) });
     } else {
       S.ui.inboxInvoiceDrafts.delete(draftKey);
@@ -1151,7 +1151,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     const paint = () => indicator.replaceChildren(review ? fieldSource(d,
       Object.hasOwn(selected, path) ? selected[path] : savedSources[path], label, sourceOrg) : null);
     const input = makeInput(label, kind, draft?.fields?.[name] ?? "", () => {
-      changedFields.add(name);
+      // The dates of a period belong together, so a later suggestion must not replace only one.
+      for (const key of Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name]) changedFields.add(key);
       selected[path] = { kind: "manual" };
       paint();
       rememberDraft();
@@ -1355,6 +1356,11 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
             else delete selected[`fields.${name}`];
           }
         }
+        const source = selected[`fields.${name}`];
+        if (Object.hasOwn(PERIOD, name) && changedFields.has(name) && source && source.kind !== "manual") {
+          // Its evidence can be out of date after a new analysis, but the person kept the date.
+          selected[`fields.${name}`] = candidate?.value === input.value ? invoiceCandidateSource(candidate) : { kind: "manual" };
+        }
         paint();
         suggestions.replaceChildren();
         if (candidate) {
@@ -1383,9 +1389,10 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         ...groups.filter((group) => group.hasChanges()).flatMap((group) => group.sources())];
       return Object.fromEntries(entries.map(([path, source]) => [path, forSave ? invoiceSourcePatch(source) : source]));
     },
-    patch() {
+    // A draft leaves out suggestions that nobody touched, because a later analysis can change them.
+    patch(forSave = true) {
       const patch = {};
-      const edited = fields();
+      const edited = fields().filter(([name, input]) => forSave || changedFields.has(name) || input.value !== (prefilled[name] ?? ""));
       if (edited.length) patch.fields = Object.fromEntries(edited.map(([name, input]) => [name, input.value.trim() || null]));
       for (const group of groups) {
         if (group.hasChanges()) patch[group.name] = group.values();

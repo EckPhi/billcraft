@@ -131,7 +131,10 @@ pub(super) fn parse(text: &str) -> Option<(NaiveDate, NaiveDate)> {
         // "from 1 November 2026" has no end.
         return first.dates().filter(|_| word.is_none());
     };
-    let (last, _) = Point::read(&rest[to.end()..])?;
+    let (last, rest) = Point::read(&rest[to.end()..])?;
+    if ISO_NEXT.is_match(rest) {
+        return None;
+    }
     let (_, through) = last.dates()?;
     let implied = first.year.is_none();
     first.year = first.year.or(Some(through.year()));
@@ -259,6 +262,7 @@ mod tests {
             "Service period: From 1 November 2026",
             "Leistungszeitraum: ab 01.11.2026",
             "Service period: 2026-11-01-20",
+            "Service period: 2026-11-01-2026-11-30-2026-12-31",
         ] {
             assert_eq!(labelled(line).0, [], "{line}");
         }

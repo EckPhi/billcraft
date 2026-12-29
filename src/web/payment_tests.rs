@@ -1226,8 +1226,11 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
     wait_for(
         &browser,
         r#"(() => {
-        const dates = [...document.querySelectorAll('.invoice-detail-form input[type="date"]')];
-        return dates.length === 2 && dates[0].getAttribute("aria-label") === "Due date"
+        const all = [...document.querySelectorAll('.invoice-detail-form input[type="date"]')];
+        // BillCraft reads the service period itself, so the template does not hide it.
+        const service = (input) => !!input.getAttribute("aria-label")?.startsWith("Service");
+        const dates = all.filter((input) => !service(input));
+        return all.some(service) && dates.length === 2 && dates[0].getAttribute("aria-label") === "Due date"
             && dates[0].closest("section") === dates[1].closest("section");
     })()"#,
     )

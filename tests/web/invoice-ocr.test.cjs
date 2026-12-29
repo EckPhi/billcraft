@@ -193,6 +193,30 @@ test('a printed period is adopted as a pair and disappears when a later analysis
   assert.equal(requests.at(-1).body.invoice_field_sources?.['fields.service_start'], undefined);
 });
 
+test('a later analysis never replaces one date of a period, or fills a reopened draft with old dates', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const printed = (value) => ({ value, evidence: { page: 1 } });
+  const suggest = (from, through) => ({ invoice_details: {}, invoice_detail_suggestions: { details: { fields: { service_start: printed(from), service_end: printed(through) } } } });
+  const input = (label) => nodes.findLast((n) => n.attrs['aria-label'] === label && n.tag === 'input');
+  const type = (label, value) => { input(label).value = value; input(label).attrs.oninput(); };
+  ctx.docPane({ id: 'edited', status: 'pending', metadata: {} }, undefined, {});
+  receive(suggest('2026-01-01', '2026-01-31'));
+  type('Service from', '2026-01-02');
+  receive(suggest('2026-02-01', '2026-02-28'));
+  await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  const { invoice_details, invoice_field_sources } = requests.at(-1).body;
+  assert.deepEqual([invoice_details.fields.service_start, invoice_details.fields.service_end], ['2026-01-02', '2026-01-31']);
+  assert.equal(invoice_field_sources['fields.service_end'].kind, 'manual');
+
+  ctx.docPane({ id: 'reopened', status: 'pending', metadata: {} }, undefined, {});
+  receive(suggest('2026-01-01', '2026-01-31'));
+  type('Purchase order number', 'PO-1');
+  ctx.docPane({ id: 'reopened', status: 'pending', metadata: {} }, undefined, {});
+  receive({ invoice_details: {}, invoice_detail_suggestions: { details: { fields: {} } } });
+  assert.equal(input('Purchase order number').value, 'PO-1');
+  assert.equal(input('Service from').value, '');
+});
+
 test('Mistral orders issue and due dates together in the invoice details section', () => {
   const { ctx, inputs, receive } = harness();
   const pane = ctx.docPane({id:'i',status:'pending'}, undefined, {});
