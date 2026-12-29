@@ -205,6 +205,9 @@ pub(crate) struct Run {
     created_at: DateTime<Utc>,
     /// A recipient may have seen the manifest of this revision.
     published: bool,
+    /// A recipient may have seen its PDFs. Set before the first one is written.
+    #[serde(default)]
+    started: bool,
     complete: bool,
     /// When it was written to the folder. A ZIP does not count.
     #[serde(default)]
@@ -214,6 +217,16 @@ pub(crate) struct Run {
 }
 
 impl Run {
+    /// A recipient may have seen some of it, so it is only finished or corrected, never replaced.
+    fn visible(&self) -> bool {
+        self.published || self.started
+    }
+
+    /// An earlier version did not record whether it wrote a package to the folder.
+    fn unknown_channel(&self) -> bool {
+        self.published && self.folder.is_none() && self.content.open.is_none()
+    }
+
     fn file(&self, stem: &str, extension: &str) -> String {
         let month = &self.content.month;
         match self.revision {
@@ -445,7 +458,7 @@ impl Selector<'_> {
             ));
         }
         // Such a rule could still make the invoice private.
-        if doc.tags.awaiting_text {
+        if doc.tags.awaiting_text || self.outdated(doc) {
             let reason = "The tagging rules still wait for the text of the PDF";
             return Some((UNDECIDED, reason.into()));
         }
@@ -461,6 +474,11 @@ impl Selector<'_> {
         })
     }
 
+    /// The rules have not seen the current text of the PDF.
+    fn outdated(&self, doc: &Document) -> bool {
+        crate::rules::outdated(doc, &|| (self.text)(doc))
+    }
+
     /// Whether a rule that waits for an unread page could change the folder or the totals.
     fn undecided(&self, doc: &Document) -> bool {
         let catalog = Catalog::of(self.state);
@@ -474,6 +492,9 @@ impl Selector<'_> {
 
     /// Whether such a rule could replace every tag that leaves the invoice out.
     fn could_return(&self, doc: &Document) -> bool {
+        if self.outdated(doc) {
+            return true;
+        }
         let catalog = Catalog::of(self.state);
         let possible = crate::rules::possible_tags(self.state, doc, &|| (self.text)(doc));
         let group = |id: &str| catalog.group_of(catalog.tag(&doc.org_id, id)?);
@@ -1021,7 +1042,8 @@ impl Plan {
 fn summary(run: &Run) -> Value {
     json!({"id": run.id, "revision": run.revision, "created_at": run.created_at,
         "complete": run.complete, "invoices": run.content.items.len(),
-        "incomplete": run.content.reasons(), "folder": run.folder})
+        "incomplete": run.content.reasons(), "folder": run.folder,
+        "unknown_channel": run.unknown_channel()})
 }
 
 #[derive(Clone, Deserialize)]
@@ -1199,13 +1221,13 @@ impl Delivery {
 }
 
 impl Plan {
-    /// The next revision. One whose manifest was never written is replaced.
+    /// The next revision. One of which nothing was written is replaced.
     fn next(self, org: &str, destination: &str) -> Run {
         let obsolete = self.obsolete();
         let revision = self
             .previous
             .as_ref()
-            .map_or(1, |run| run.revision + u32::from(run.published));
+            .map_or(1, |run| run.revision + u32::from(run.visible()));
         let basis = json!([
             org,
             destination,
@@ -1219,6 +1241,7 @@ impl Plan {
             revision,
             created_at: Utc::now(),
             published: false,
+            started: false,
             complete: false,
             folder: None,
             content: self.content,
@@ -1307,15 +1330,38 @@ fn folder(
             None => name.into_owned(),
         })
     };
-    let before = run.content.clone();
-    for item in &mut run.content.items {
-        let path = write(&item.path, &item.document, &pdfs.read(item)?)?;
-        if path != item.path && fixed.contains(&item.path) {
-            return Err(taken(&item.path));
-        }
-        item.path = path;
+    // The record comes before the first file. Without it, a failure between two files could leave one
+    // that no manifest ever names.
+    let first = !run.visible();
+    if first {
+        run.started = true;
+        save(run)?;
     }
-    if !run.published || run.content != before {
+    for index in 0..run.content.items.len() {
+        let item = &run.content.items[index];
+        let path = match pdfs
+            .read(item)
+            .and_then(|pdf| write(&item.path, &item.document, &pdf))
+        {
+            Ok(path) => path,
+            Err(failure) => {
+                // Nothing was written, for example because the drive is missing.
+                if first && index == 0 {
+                    run.started = false;
+                    save(run)?;
+                }
+                return Err(failure);
+            }
+        };
+        if path != item.path {
+            if fixed.contains(&item.path) {
+                return Err(taken(&item.path));
+            }
+            run.content.items[index].path = path;
+            save(run)?;
+        }
+    }
+    if !run.published {
         run.published = true;
         save(run)?;
     }
@@ -1357,6 +1403,7 @@ mod tests {
             revision: 1,
             created_at: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
             published: true,
+            started: true,
             complete: true,
             folder: None,
             content: Content {
