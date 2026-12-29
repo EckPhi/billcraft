@@ -147,6 +147,30 @@ fn render_pattern(pattern: &str, vars: &Value) -> String {
     clean_segments(&rendered)
 }
 
+/// Variables that only the export by bank booking month knows.
+const BOOKING_VARS: [&str; 6] = [
+    "bookingDate",
+    "bookingPeriod",
+    "bookingYear",
+    "bookingMonth",
+    "bookingDay",
+    "paidAmount",
+];
+
+/// An export by invoice date has no booking, so these variables would silently stay empty there.
+pub fn reject_booking_vars(pattern: &crate::model::ExportPattern) -> anyhow::Result<()> {
+    for part in [&pattern.sub_path_pattern, &pattern.file_pattern] {
+        for found in var_re().captures_iter(part) {
+            anyhow::ensure!(
+                !BOOKING_VARS.contains(&&found[1]),
+                "{} is only available in an export by bank booking month",
+                &found[1]
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Group references must resolve in this invoice's organization; names may change freely.
 pub fn validate_groups(
     pattern: &crate::model::ExportPattern,
@@ -186,8 +210,61 @@ pub fn export_path(
     pattern: &crate::model::ExportPattern,
     classification: &crate::classification::Classification,
 ) -> anyhow::Result<String> {
-    validate_groups(pattern, classification)?;
+    render_path(doc, export_vars(doc), pattern, classification)
+}
+
+/// The path of an invoice in the package of a booking month, below the folder of that month.
+/// `paid` is the exact amount paid in the month, and negative for a refund.
+pub fn booking_path(
+    doc: &crate::model::Document,
+    date: NaiveDate,
+    paid: &str,
+    pattern: &crate::model::ExportPattern,
+    classification: &crate::classification::Classification,
+) -> anyhow::Result<String> {
     let mut vars = export_vars(doc);
+    // A long name must not push the amount out of the filename.
+    vars["vendor"] = shorten(&value_to_text(&vars["vendor"]), 120).into();
+    if NaiveDate::parse_from_str(&doc.date, "%Y-%m-%d").is_err() {
+        // `export_vars` uses today, which would change the path with every export.
+        for key in ["year", "month", "day", "quarter"] {
+            vars[key] = "undated".into();
+        }
+    }
+    vars["bookingDate"] = date.to_string().into();
+    vars["bookingPeriod"] = date.format("%Y-%m").to_string().into();
+    vars["bookingYear"] = date.format("%Y").to_string().into();
+    vars["bookingMonth"] = date.format("%m").to_string().into();
+    vars["bookingDay"] = date.format("%d").to_string().into();
+    // The cleanup of separators would drop a minus sign, and a refund would look like a payment.
+    vars["paidAmount"] = match paid.strip_prefix('-') {
+        Some(refund) => format!("refund-{refund}"),
+        None => paid.to_owned(),
+    }
+    .into();
+    let path = render_path(doc, vars, pattern, classification)?;
+    let stem = path.strip_suffix(".pdf").unwrap_or(&path);
+    // Leaves room for the invoice ID after a collision.
+    let parts: Vec<_> = stem.split('/').map(|part| shorten(part, 200)).collect();
+    Ok(format!("{}.pdf", parts.join("/")))
+}
+
+/// At most `limit` bytes, without splitting a character.
+fn shorten(text: &str, limit: usize) -> &str {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].trim_end()
+}
+
+fn render_path(
+    doc: &crate::model::Document,
+    mut vars: Value,
+    pattern: &crate::model::ExportPattern,
+    classification: &crate::classification::Classification,
+) -> anyhow::Result<String> {
+    validate_groups(pattern, classification)?;
     vars["groups"] = classification
         .groups
         .iter()
@@ -419,6 +496,51 @@ mod tests {
         s.tag_groups.clear();
         let c = Classification::of(Catalog::of(&s), &d);
         assert!(export_path(&d, &p, &c).is_err());
+    }
+
+    #[test]
+    fn booking_paths_name_the_payment_and_stay_inside_their_folder() {
+        use crate::{classification::Classification, model::*, tags::Catalog};
+        let mut s = State::default();
+        let g =
+            crate::tags::create_group(&mut s, "o", "Cost center", Requirement::Optional).unwrap();
+        let t = crate::tags::create_tag(&mut s, "o", "../House 1", Some(&g.id)).unwrap();
+        let mut d: Document = serde_json::from_value(serde_json::json!({
+            "id":"inv", "org_id":"o", "type":"invoice", "date":"",
+            "vendor":"A/B: Ltd.", "invoice_id":"42", "provider":"local", "pdf_file":"",
+            "created_at":"2026-12-01T00:00:00Z", "tags": {"manual": [t.id]}
+        }))
+        .unwrap();
+        let pattern = |sub: &str, file: &str| ExportPattern {
+            sub_path_pattern: sub.into(),
+            file_pattern: file.into(),
+        };
+        let p = pattern(
+            &format!("{{{{groups.{}}}}}", g.id),
+            "{{bookingDate}}_{{vendor}}_{{paidAmount}}",
+        );
+        let c = Classification::of(Catalog::of(&s), &d);
+        let day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let path = |d: &Document, paid: &str, p: &ExportPattern| {
+            booking_path(d, day, paid, p, &c).unwrap()
+        };
+        assert_eq!(
+            path(&d, "184.20", &p),
+            "House 1/2026-12-03_A_B Ltd_184.20.pdf"
+        );
+        // A refund must not look like a payment.
+        assert!(path(&d, "-20.00", &p).ends_with("_refund-20.00.pdf"));
+        // Today's date would give another path tomorrow.
+        assert_eq!(
+            path(&d, "1.00", &pattern("{{year}}", "{{invoiceId}}")),
+            "undated/42.pdf"
+        );
+        d.vendor = "ü".repeat(300);
+        let long = path(&d, "184.20", &p);
+        assert!(long.ends_with("_184.20.pdf") && long.len() < 200, "{long}");
+        // An export by invoice date has no booking.
+        assert!(reject_booking_vars(&p).is_err());
+        assert!(reject_booking_vars(&pattern("{{year}}", "{{amount}}")).is_ok());
     }
 
     #[test]

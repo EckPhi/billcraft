@@ -169,3 +169,43 @@ test('failed exports offer the next step that fits the failure', () => {
   assert.equal(step('billcraft-lexware', undefined), null);
   assert.equal(step('billcraft-lexware', 'from_the_future'), null);
 });
+
+test('a booking month shows every exclusion and exports exactly the preview', async () => {
+  const h = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat(Infinity).filter((x) => x != null && x !== false) });
+  const context = vm.createContext({ h, fmtDate: (x) => x, fmtTime: (x) => x });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('const exactMoney'), source.indexOf('// Organization and custom folder patterns')), context);
+  const money = (amount) => ({ amount, currency: 'EUR', scale: 2 });
+  const row = (document, reason) => ({ document, vendor: document, invoice_number: '1', reason, groups: [] });
+  const report = {
+    month: '2026-12', change: 'correction', exportable: true, validation_token: 'seen', unknown_invoices: 2,
+    previous: { revision: 1, created_at: '2027-01-02', complete: true }, totals: [{ tag: 'House', amount: '70.00', currency: 'EUR' }],
+    gaps: [{ account: 'Giro', text: 'Not recent.' }], obsolete: [{ path: '2026-12/Old/a.pdf' }],
+    items: [{ vendor: 'Acme', invoice_number: '7', paid: money('70.00'), total: money('100.00'), path: '2026-12/House/a.pdf', change: 'changed',
+      payments: [{ booking_date: '2026-12-03' }, { booking_date: '2026-12-03' }], other_months: ['2026-11'], missing_groups: [], notes: ['Not confirmed'] }],
+    blocked: [row('Blocked', 'Missing tag: House')], skipped: [row('Skipped', 'Reversed')], left_out: [row('Private', 'Tag Private')],
+  };
+  const calls = [];
+  const flat = (node) => node && typeof node === 'object' ? [node, ...node.children.flatMap(flat)] : [node];
+  const render = (value) => context.bookingReport(value, null, (...args) => calls.push(args)).filter(Boolean).flatMap(flat);
+  const nodes = render(report);
+  const text = nodes.filter((x) => typeof x === 'string').join(' ');
+  for (const part of ['Giro: Not recent.', '70.00 EUR', '100.00 EUR', '2026-11', 'Not confirmed', 'Missing tag: House', 'Reversed', 'Tag Private', '2026-12/Old/a.pdf', '2 more paid']) assert.ok(text.includes(part), part);
+  const press = (all, label) => all.find((x) => x?.tag === 'button' && x.children.includes(label)).attrs.onclick();
+  press(nodes, 'Export correction to folder');
+  press(nodes, 'Repeat revision 1 as ZIP');
+  assert.deepEqual(calls.map(([, output, repeat]) => [output, repeat]), [['folder', false], ['zip', true]]);
+  assert.equal(calls[0][0].validation_token, 'seen');
+  const empty = render({ ...report, change: 'new', previous: null, exportable: false, items: [], blocked: [] });
+  assert.ok(!empty.some((x) => x?.tag === 'button'));
+});
+
+test('single invoices are not sent to a destination by booking month', () => {
+  const { context, dialogs } = harness({});
+  let offered;
+  context.S.destinations = [{ id: 'folder', enabled: true, name: 'Folder' }, { id: 'months', enabled: true, name: 'Adviser', booking: { group: 'g' } }];
+  context.sel = (value, options) => { offered = options.map(([id]) => id); return { value }; };
+  context.exportDialog(['a']);
+  assert.equal(dialogs.length, 1);
+  assert.deepEqual([...offered], ['', 'folder']);
+});

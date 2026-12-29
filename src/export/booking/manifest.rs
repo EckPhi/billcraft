@@ -1,0 +1,107 @@
+//! `export_manifest.csv`: one line per payment, and one per file that no longer counts.
+use super::Run;
+
+const COLUMNS: [&str; 22] = [
+    "run_id",
+    "revision",
+    "status",
+    "booking_month",
+    "document_id",
+    "erp_invoice_id",
+    "transaction_id",
+    "allocation_id",
+    "bank_account",
+    "supplier",
+    "invoice_number",
+    "invoice_date",
+    "booking_date",
+    "allocated_amount",
+    "currency",
+    "bank_amount",
+    "bank_currency",
+    "invoice_total",
+    "other_months",
+    "group_tag",
+    "missing_groups",
+    "path",
+];
+
+/// Quotes a value, and keeps spreadsheets from running text of an invoice as a formula.
+fn text(value: &str) -> String {
+    let formula = value.starts_with(['=', '+', '-', '@', '\t', '\r']);
+    let value = value.replace('"', "\"\"");
+    let guard = if formula { "'" } else { "" };
+    if formula || value.contains(['"', ',', ';', '\n', '\r']) || value.trim() != value {
+        format!("\"{guard}{value}\"")
+    } else {
+        value
+    }
+}
+
+pub(super) fn render(run: &Run) -> Vec<u8> {
+    // The mark tells Excel that the file is UTF-8.
+    let mut out = String::from("\u{feff}");
+    let mut line = |fields: [String; 22]| {
+        out.push_str(&fields.join(","));
+        out.push_str("\r\n");
+    };
+    line(COLUMNS.map(String::from));
+    let content = &run.content;
+    let revision = run.revision.to_string();
+    for item in &content.items {
+        let total = item.total.as_ref();
+        for payment in &item.payments {
+            line([
+                text(&run.id),
+                revision.clone(),
+                "exported".into(),
+                content.month.clone(),
+                text(&item.document),
+                text(&item.record),
+                text(&payment.transaction),
+                text(&payment.allocation),
+                text(&payment.account),
+                text(&item.vendor),
+                text(&item.invoice_number),
+                text(&item.invoice_date),
+                payment.booking_date.to_string(),
+                // Checked decimals, so a minus sign is safe.
+                payment.paid.amount.clone(),
+                payment.paid.currency.clone(),
+                payment.bank_amount.amount.clone(),
+                payment.bank_amount.currency.clone(),
+                total.map(|total| total.amount.clone()).unwrap_or_default(),
+                item.other_months.join(" "),
+                text(&item.tag.name),
+                text(&item.missing_groups.join("; ")),
+                text(&item.path),
+            ]);
+        }
+    }
+    for file in &run.obsolete {
+        let mut fields = [const { String::new() }; 22];
+        fields[0] = text(&run.id);
+        fields[1] = revision.clone();
+        fields[2] = file.status(content).into();
+        fields[3] = content.month.clone();
+        fields[4] = text(&file.document);
+        fields[9] = text(&file.vendor);
+        fields[10] = text(&file.invoice_number);
+        fields[21] = text(&file.path);
+        line(fields);
+    }
+    out.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text;
+
+    #[test]
+    fn text_is_quoted_and_never_a_formula() {
+        assert_eq!(text("Acme"), "Acme");
+        assert_eq!(text("Acme, \"Inc\""), "\"Acme, \"\"Inc\"\"\"");
+        assert_eq!(text("=HYPERLINK(1)"), "\"'=HYPERLINK(1)\"");
+        assert_eq!(text("-1"), "\"'-1\"");
+    }
+}

@@ -3,6 +3,8 @@ use super::*;
 use crate::financial::contract::{BankStatus, Money, Provenance, Scope, Settlement};
 use chrono::{Datelike, Days, NaiveDate, Utc};
 
+mod booking;
+
 const BANK: &str = "/api/erp-bank";
 const ACCOUNT: &str = "bank-a";
 

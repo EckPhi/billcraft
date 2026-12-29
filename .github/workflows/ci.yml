@@ -107,6 +107,7 @@ jobs:
           install -m 755 target/release/billcraft dist/linux/billcraft
           install -m 755 "$(command -v cosign)" dist/linux/billcraft-cosign
           install -m 644 assets/licenses/cosign.txt dist/linux/Cosign-LICENSE.txt
+          install -m 644 assets/licenses/noto-sans.txt dist/linux/Noto-Sans-LICENSE.txt
 
       - name: Upload Linux binary
         if: runner.os == 'Linux'
@@ -333,7 +334,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           chmod +x linux-build/billcraft linux-build/billcraft-cosign
-          tar -czf release-assets/BillCraft-Linux-x86_64.tar.gz -C linux-build billcraft billcraft-cosign Cosign-LICENSE.txt
+          tar -czf release-assets/BillCraft-Linux-x86_64.tar.gz -C linux-build billcraft billcraft-cosign Cosign-LICENSE.txt Noto-Sans-LICENSE.txt
           assets=(release-assets/BillCraft-macOS-arm64.dmg release-assets/BillCraft-Linux-x86_64.tar.gz)
           for asset in "${assets[@]}"; do
             test -s "$asset"

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+mod booking;
 mod financial;
 #[cfg(test)]
 mod mcp_tests;
@@ -382,6 +383,8 @@ fn router_with_credentials(
         )
         .route("/api/destinations/{id}/test", post(destination_test))
         .route("/api/export/preview", post(export_preview))
+        .route("/api/booking-exports", post(booking::export))
+        .route("/api/booking-exports/preview", post(booking::preview))
         .route("/api/run", get(run_get).post(run_start))
         .route("/api/run/stop", post(run_stop))
         .route("/api/runs", get(runs))
@@ -987,7 +990,9 @@ fn validate_org_pattern(
         .filter(|g| g.org_id == org)
         .map(|g| g.id.as_str())
         .collect();
-    crate::template::validate_group_ids(p, &groups).map_err(|e| e.to_string())
+    crate::template::validate_group_ids(p, &groups)
+        .and_then(|()| crate::template::reject_booking_vars(p))
+        .map_err(|e| e.to_string())
 }
 
 async fn org_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
@@ -1280,6 +1285,8 @@ fn export_selection(
             return Err(err(StatusCode::NOT_FOUND, "Unknown invoice"));
         }
         let dests: Vec<_> = s.destinations.iter().filter(|d| d.org_id == org && d.enabled
+            // A monthly package has its own export.
+            && d.booking.is_none()
             && b.destination_id.as_ref().is_none_or(|id| &d.id == id)).collect();
         if !b.for_zip && dests.is_empty() {
             return Err(bad("Add and turn on an export destination first"));
@@ -3136,6 +3143,7 @@ async fn destination_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
         fields: Default::default(),
         secret_fields: Default::default(),
         exporter_grant: None,
+        booking: None,
         created_at: Utc::now(),
     };
     let store = &web.app.store;
@@ -3143,6 +3151,7 @@ async fn destination_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
     check_exporter_version(&v, &entry, false)?;
     dest.name = manifest.name.clone();
     apply_destination(&mut dest, &v).map_err(bad)?;
+    configure_booking(store, &mut dest, &v).map_err(bad)?;
     configure_destination(store, &mut dest, manifest, &v["fields"])
         .await
         .map_err(bad)?;
@@ -3154,6 +3163,21 @@ async fn destination_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
             Ok(Json(value))
         })
         .map_err(bad)
+}
+
+fn configure_booking(
+    store: &crate::store::Store,
+    dest: &mut Destination,
+    v: &Value,
+) -> anyhow::Result<()> {
+    if let Some(booking) = v.get("booking") {
+        store.read(|s| crate::export::booking::configure(s, dest, booking))?;
+    }
+    if dest.booking.is_some() {
+        // Only a person starts such an export.
+        dest.manual_only = true;
+    }
+    Ok(())
 }
 
 fn check_exporter_version(
@@ -3187,12 +3211,16 @@ fn check_destination_update(
         .iter()
         .find(|org| org.id == dest.org_id)
         .ok_or_else(|| anyhow::anyhow!("Unknown organization"))?;
-    if matches!(
+    if dest.booking.is_some() {
+        crate::export::booking::validate(state, dest, &manifest.host_capability)?;
+    } else if matches!(
         manifest.host_capability,
         crate::export::package::Access::Folder { .. }
     ) {
         let pattern = crate::export::pattern_for(dest, org);
-        if previous.is_none_or(|old| pattern != crate::export::pattern_for(old, org)) {
+        if previous.is_none_or(|old| {
+            old.booking.is_some() || pattern != crate::export::pattern_for(old, org)
+        }) {
             validate_org_pattern(state, &org.id, &pattern)
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
         }
@@ -3218,7 +3246,8 @@ async fn destination_patch(
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Destination not found"))?;
     let mut dest = previous.clone();
     apply_destination(&mut dest, &v).map_err(bad)?;
-    let entry = if v.get("fields").is_some() {
+    configure_booking(store, &mut dest, &v).map_err(bad)?;
+    let entry = if v.get("fields").is_some() || dest.booking != previous.booking {
         let (entry, manifest) = crate::export::plan(store, &dest).map_err(bad)?;
         check_exporter_version(
             &v,
@@ -3268,6 +3297,10 @@ async fn destination_delete(
     if !removed {
         return Err(err(StatusCode::NOT_FOUND, "Destination not found"));
     }
+    let db = web.app.store.db.lock().unwrap_or_else(|e| e.into_inner());
+    crate::export::booking::storage::remove_destination(&db, &org.id, &id)
+        .map_err(|error| storage_failure(error.into()))?;
+    drop(db);
     ok()
 }
 
@@ -3297,11 +3330,21 @@ async fn destination_test(State(web): S, headers: HeaderMap, Path(id): Path<Stri
     Ok(Json(json!({"ok": true, "message": message})))
 }
 
+#[derive(Deserialize)]
+struct PatternPreview {
+    #[serde(flatten)]
+    pattern: ExportPattern,
+    /// The pattern is for the export by bank booking month.
+    #[serde(default)]
+    booking: bool,
+}
+
 async fn export_preview(
     State(web): S,
     headers: HeaderMap,
-    Json(p): Json<ExportPattern>,
+    Json(body): Json<PatternPreview>,
 ) -> ApiResult {
+    let p = body.pattern;
     let org = org_of(&web, &headers)?;
     let sample = web.app.store.read(|s| {
         s.documents
@@ -3338,15 +3381,21 @@ async fn export_preview(
         run_id: None,
         tags: Default::default(),
     });
-    let path = crate::template::export_path(
-        &doc,
-        &p,
-        &web.app
-            .store
-            .read(|s| crate::classification::Classification::of(crate::tags::Catalog::of(s), &doc)),
-    )
+    let classification = web
+        .app
+        .store
+        .read(|s| crate::classification::Classification::of(crate::tags::Catalog::of(s), &doc));
+    let path = if body.booking {
+        // An example only: the real date and amount come from the bank.
+        let date = doc.date.parse().unwrap_or_else(|_| Utc::now().date_naive());
+        let paid = format!("{:.2}", doc.amount.unwrap_or(19.99));
+        crate::template::booking_path(&doc, date, &paid, &p, &classification)
+            .map(|path| format!("{}/{path}", date.format("%Y-%m")))
+    } else {
+        crate::template::reject_booking_vars(&p)
+            .and_then(|()| crate::template::export_path(&doc, &p, &classification))
+    }
     .map_err(bad)?;
-    let _ = &org;
     Ok(Json(
         json!({"path": path, "sample_invoice": sample_invoice}),
     ))

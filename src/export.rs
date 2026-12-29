@@ -8,6 +8,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::io::Write;
 
+pub mod booking;
 mod host;
 pub mod package;
 pub mod runtime;
@@ -45,7 +46,8 @@ pub fn hold(doc: &Document) -> Option<Hold> {
 
 /// Does this destination take this document automatically?
 pub fn applies(doc: &Document, dest: &Destination, manual: bool) -> bool {
-    if !dest.enabled || doc.org_id != dest.org_id || hold(doc).is_some() {
+    // A monthly package has its own export, because the booking date is not known here.
+    if dest.booking.is_some() || !dest.enabled || doc.org_id != dest.org_id || hold(doc).is_some() {
         return false;
     }
     if !manual
@@ -71,6 +73,16 @@ pub fn applies(doc: &Document, dest: &Destination, manual: bool) -> bool {
         return false;
     }
     true
+}
+
+/// The folder of a folder destination.
+fn folder_root(data_dir: &std::path::Path, dest: &Destination, key: &str) -> std::path::PathBuf {
+    let path = f(dest, key);
+    if path.is_empty() {
+        data_dir.join("exports")
+    } else {
+        path.into()
+    }
 }
 
 /// The pattern a folder destination uses: its own, or the organization's.
@@ -129,6 +141,15 @@ fn same_pdf(path: &std::path::Path, pdf: &[u8]) -> bool {
 /// Publish a complete PDF without replacing a different file that shares its rendered name.
 /// Identical retries reuse the existing path; collisions get an invoice ID and then a counter.
 fn write_folder_pdf(path: &std::path::Path, document_id: &str, pdf: &[u8]) -> Result<String> {
+    write_folder_file(path, document_id, pdf).map(|path| path.display().to_string())
+}
+
+/// The same for any file. Returns the path that has the content.
+fn write_folder_file(
+    path: &std::path::Path,
+    document_id: &str,
+    pdf: &[u8],
+) -> Result<std::path::PathBuf> {
     let parent = path.parent().context("Export path has no parent folder")?;
     std::fs::create_dir_all(parent)?;
     let mut builder = tempfile::Builder::new();
@@ -145,16 +166,20 @@ fn write_folder_pdf(path: &std::path::Path, document_id: &str, pdf: &[u8]) -> Re
         .file_stem()
         .context("Export path has no filename")?
         .to_string_lossy();
+    let extension = path
+        .extension()
+        .context("Export path has no extension")?
+        .to_string_lossy();
     let id = crate::template::safe_name(document_id);
     let mut candidate = path.to_path_buf();
     let mut collision = 0u64;
     loop {
         match pending.persist_noclobber(&candidate) {
-            Ok(_) => return Ok(candidate.display().to_string()),
+            Ok(_) => return Ok(candidate),
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 pending = error.file;
                 if same_pdf(&candidate, pdf) {
-                    return Ok(candidate.display().to_string());
+                    return Ok(candidate);
                 }
                 collision += 1;
                 let suffix = if collision == 1 {
@@ -162,7 +187,7 @@ fn write_folder_pdf(path: &std::path::Path, document_id: &str, pdf: &[u8]) -> Re
                 } else {
                     format!("{id}-{collision}")
                 };
-                let tail = format!("-{suffix}.pdf");
+                let tail = format!("-{suffix}.{extension}");
                 // Leave room for the ID, growing counter and extension within a 255-byte component.
                 let mut end = stem.len().min(255usize.saturating_sub(tail.len()));
                 while !stem.is_char_boundary(end) {

@@ -20,6 +20,7 @@ app="$disk/BillCraft.app"
 iconset="$staging/BillCraft.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$iconset"
 install -m 755 "$binary" "$app/Contents/MacOS/billcraft"
+install -m 644 "$repo_root/assets/licenses/noto-sans.txt" "$app/Contents/Resources/Noto-Sans-LICENSE.txt"
 if [[ $# == 3 ]]; then
     install -m 755 "$3" "$app/Contents/MacOS/billcraft-cosign"
     install -m 644 "$repo_root/assets/licenses/cosign.txt" "$app/Contents/Resources/Cosign-LICENSE.txt"

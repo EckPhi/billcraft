@@ -1413,7 +1413,8 @@ function exportNextStep(dest, e) {
 }
 
 function exportDialog(ids, destinationId = null) {
-  const enabled = S.destinations.filter((d) => d.enabled);
+  // A destination by booking month receives whole months, not single invoices.
+  const enabled = S.destinations.filter((d) => d.enabled && !d.booking);
   if (!enabled.length) { toast("Add an export destination first", true); location.hash = "#/settings/export"; return; }
   const s = sel(destinationId || "", [["", "All destinations"], ...enabled.map((d) => [d.id, d.name || d.type])]);
   modal(`Export ${ids.length} ${ids.length === 1 ? "document" : "documents"}`, [field("Send to", s, "Explicit exports send documents again. Current tags and names are used; older exported files stay where they are.")],
@@ -4896,11 +4897,12 @@ function exportSettings() {
         const failedIds = S.docs.filter((x) => !x.deleted_at && x.exports?.[d.id]?.status === "failed").map((x) => x.id);
         const tog = h("input", { type: "checkbox", role: "switch", checked: d.enabled, title: "On", "aria-label": `Enable ${d.name || title}`, onchange: async (e) => { await api("PATCH", `/api/destinations/${d.id}`, { enabled: e.target.checked }); await refreshDestinations(); } });
         return h("div", { class: "rowi", style: "background:var(--muted)" }, h("span", { style: "width:18px" }),
-          h("div", { class: "t" }, h("div", {}, d.name || title, d.manual_only ? h("span", { class: "pill", style: "margin-left:6px" }, "only when asked") : null),
-            h("div", { class: "d" }, `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
+          h("div", { class: "t" }, h("div", {}, d.name || title, d.booking ? h("span", { class: "pill", style: "margin-left:6px" }, "by booking month") : d.manual_only ? h("span", { class: "pill", style: "margin-left:6px" }, "only when asked") : null),
+            h("div", { class: "d" }, d.booking ? "Monthly packages" : `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
             d.exporter_error ? h("div", { class: "plugin-incompatible" }, d.exporter_error) : null),
           h("label", { class: "row small" }, tog, "On"),
           definition ? h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(r.message); } catch (e) { fail(e); } } }, "Test") : null,
+          definition && d.booking && d.enabled ? h("button", { class: "btn sm", onclick: () => bookingDialog(d) }, "Export month") : null,
           definition && failedIds.length ? h("button", { class: "btn sm", onclick: () => exportDialog(failedIds, d.id) }, "Retry failed") : null,
           definition ? h("button", { class: "btn sm", onclick: () => editDestination(d) }, "Settings") : null,
           h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Remove destination", "Remove this destination?", "Remove", async () => { await api("DELETE", `/api/destinations/${d.id}`); await reload("destinations", "state"); render(); }) }, "Remove"));
@@ -4923,15 +4925,99 @@ function oneTimeExport() {
     await downloadInvoices(ids);
   } }]);
 }
+const exactMoney = (m) => m ? `${m.amount} ${m.currency}` : "–";
+
+// One month of a destination by booking date: a preview of everything, then the export of exactly that.
+function bookingDialog(d) {
+  const org = currentOrg;
+  const now = new Date(), last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const month = h("input", { type: "month", value: `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}`, placeholder: "YYYY-MM", "aria-label": "Booking month" });
+  const box = h("div", { "aria-live": "polite" });
+  let request = 0;
+  const load = async () => {
+    const current = ++request;
+    box.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+    try {
+      const report = await api("POST", "/api/booking-exports/preview", { destination_id: d.id, month: month.value });
+      if (current === request) show(report);
+    } catch (error) { if (current === request) box.replaceChildren(h("p", { class: "notice" }, error.message)); }
+  };
+  const show = (report, note) => box.replaceChildren(...bookingReport(report, note, deliver).filter(Boolean));
+  const deliver = async (report, output, repeat) => {
+    if (org !== currentOrg) throw new Error("The organization changed. Open the export again.");
+    const buttons = [...box.querySelectorAll("button")];
+    buttons.forEach((button) => { button.disabled = true; });
+    try {
+      const response = await fetch(instancePath("/api/booking-exports"), {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Org": org },
+        body: JSON.stringify({ destination_id: d.id, month: report.month, output, repeat, confirmation: report.validation_token }),
+      });
+      if (!response.ok) {
+        const reply = await response.json().catch(() => ({}));
+        if (reply.preview) { show(reply.preview, reply.error); return; }
+        throw new Error(reply.error || "The export failed");
+      }
+      if (output === "zip") {
+        const url = URL.createObjectURL(await response.blob());
+        h("a", { href: url, download: `${report.month}.zip` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      } else toast(`${report.month} was saved to the folder`);
+      await load();
+    } catch (error) { fail(error); }
+    finally { buttons.forEach((button) => { button.disabled = false; }); }
+  };
+  month.addEventListener("change", load);
+  modal(`Export month · ${d.name || "Folder"}`, [field("Booking month", month), box], [], true);
+  load();
+}
+
+function bookingReport(report, note, deliver) {
+  const who = (x) => [h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_number || fmtDate(x.invoice_date)];
+  const reasons = (title, rows, open) => rows.length ? h("details", { open }, h("summary", {}, `${title} (${rows.length})`),
+    h("ul", {}, rows.map((x) => h("li", {}, who(x), h("span", { class: "muted" }, " · " + x.reason))))) : null;
+  const attention = report.blocked;
+  const changes = { added: "new", changed: "changed" };
+  const previous = report.previous;
+  const correction = report.change === "correction";
+  const button = (label, output, repeat, main) => h("button", { class: "btn" + (main ? " primary" : ""), onclick: () => deliver(report, output, repeat) }, label);
+  const verb = correction ? "Export correction" : report.change === "none" ? "Repeat" : "Export";
+  return [
+    note ? h("p", { class: "notice", role: "alert" }, note) : null,
+    previous ? h("p", { class: "small muted" }, `Revision ${previous.revision} from ${fmtTime(previous.created_at)}${previous.complete ? "" : " was not finished"}. `,
+      correction ? "Something changed since. A correction adds new files with a new manifest. The earlier files stay." : report.change === "none" ? "Nothing changed since." : "") : null,
+    report.gaps.length ? h("div", { class: "notice" }, h("b", {}, "The bank data of this month may be incomplete. "), "Payments could be missing.", h("ul", {}, report.gaps.map((x) => h("li", {}, `${x.account}: ${x.text}`)))) : null,
+    h("p", {}, `${report.items.length} ${report.items.length === 1 ? "invoice" : "invoices"} selected`, report.totals.map((t) => h("span", { class: "pill", style: "margin-left:6px" }, `${t.tag}: ${t.amount} ${t.currency}`))),
+    report.items.length ? h("div", { class: "rows", style: "padding:0;overflow:auto" }, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", {}, "Booked"), h("th", {}, "Invoice"), h("th", { style: "text-align:right" }, "Paid this month"), h("th", { style: "text-align:right" }, "Invoice total"), h("th", {}, "File"))),
+      h("tbody", {}, report.items.map((x) => h("tr", {}, h("td", {}, [...new Set(x.payments.map((p) => p.booking_date))].map(fmtDate).join(", ")),
+        h("td", {}, who(x), correction && changes[x.change] ? h("span", { class: "pill", style: "margin-left:6px" }, changes[x.change]) : null,
+          x.other_months.length ? h("div", { class: "small muted" }, `Also paid in ${x.other_months.join(", ")}`) : null,
+          x.missing_groups.length ? h("div", { class: "small muted" }, `Missing recommended tag: ${x.missing_groups.join(", ")}`) : null,
+          x.notes.map((text) => h("div", { class: "small", style: "color:var(--red)" }, text))),
+        h("td", { class: "num" }, exactMoney(x.paid)), h("td", { class: "num" }, exactMoney(x.total)), h("td", { class: "small mono", style: "overflow-wrap:anywhere" }, x.path)))))) : null,
+    reasons("Blocked: not in the package until you fix them", report.blocked, true),
+    reasons("Skipped", report.skipped, false),
+    reasons("Left out by tag, and not mentioned in the package", report.left_out, true),
+    correction && report.obsolete.length ? h("details", {}, h("summary", {}, `Earlier files that no longer count (${report.obsolete.length})`), h("ul", {}, report.obsolete.map((x) => h("li", { class: "small mono" }, x.path)))) : null,
+    report.unknown_invoices ? h("p", { class: "small muted" }, `The ERP has ${report.unknown_invoices} more paid ${report.unknown_invoices === 1 ? "invoice" : "invoices"} in this month without an invoice in BillCraft.`) : null,
+    h("div", { class: "row", style: "margin-top:12px" },
+      report.exportable ? [button(`${verb} to folder`, "folder", false, true), button(`${verb} as ZIP`, "zip", false)] : h("span", { class: "muted" }, "There is nothing to export for this month."),
+      correction ? button(`Repeat revision ${previous.revision} as ZIP`, "zip", true) : null,
+      attention.length ? h("button", { class: "btn", onclick: () => {
+        document.querySelectorAll(".modal-back").forEach((m) => m.remove());
+        showExportScope(attention.map((x) => ({ id: x.document, group_ids: x.groups.map((g) => g.id), groups: x.groups.map((g) => g.name) })));
+      } }, "Open blocked invoices") : null),
+  ];
+}
 // Organization and custom folder patterns use the same group picker and server preview.
-function patternEditor(sub, file) {
+function patternEditor(sub, file, byBooking = () => false) {
   const preview = h("div", { class: "mono", style: "padding:8px 10px;background:var(--muted);border-radius:6px;border:1px solid var(--border);overflow-wrap:anywhere" }, "…");
   const sample = h("div", { class: "small muted" });
   let revision = 0;
   const update = async () => {
     const current = ++revision;
     try {
-      const result = await api("POST", "/api/export/preview", { sub_path_pattern: sub.value, file_pattern: file.value });
+      const result = await api("POST", "/api/export/preview", { sub_path_pattern: sub.value, file_pattern: file.value, booking: byBooking() });
       if (current !== revision) return;
       preview.textContent = result.path;
       sample.textContent = result.sample_invoice ? "Preview uses an existing invoice and its effective tags." : "Example invoice. Unassigned groups use the Unassigned folder.";
@@ -4946,7 +5032,7 @@ function patternEditor(sub, file) {
   });
   return [h("div", { class: "grid2" }, field("Folder pattern", sub), field("File name pattern", file)),
     S.tags.groups.length ? field("Add a group folder", group, "Uses the invoice's effective tag. Missing permitted assignments use Unassigned. Existing exported files stay in place.") : h("p", { class: "muted small" }, "Create tag groups in Settings → Tags to file invoices by classification."),
-    h("div", { class: "small muted", style: "margin-bottom:10px" }, "Available variables: {{vendor}}, {{invoiceId}}, {{documentId}}, {{year}}, {{month}}, {{day}}, {{quarter}}, {{amount}}, {{currency}}, {{type}}"),
+    h("div", { class: "small muted", style: "margin-bottom:10px" }, "Available variables: {{vendor}}, {{invoiceId}}, {{documentId}}, {{year}}, {{month}}, {{day}}, {{quarter}}, {{amount}}, {{currency}}, {{type}}. Only by bank booking month: {{bookingDate}}, {{bookingPeriod}}, {{bookingYear}}, {{bookingMonth}}, {{bookingDay}}, {{paidAmount}}"),
     field("Example", preview), sample];
 }
 
@@ -4988,12 +5074,36 @@ function editDestination(d, isNew) {
     const input = field(label, el, hint);
     return clear ? h("div", {}, input, clear) : input;
   });
-  let patternEls = [];
+  let patternEls = [], bookingEls = [], booking = () => undefined;
+  const invoiceOnly = h("div", {});
   if (fields.some((f) => f.type === "folder_pattern")) {
     const mode = sel(d.fields?.patternMode || "inherit", [["inherit", "Same as organization default"], ["custom", "Custom pattern"]]);
     const sp = inp(d.fields?.subPathPattern || "", { placeholder: "{{year}}/{{month}}" }), fp = inp(d.fields?.filePattern || "", { placeholder: "{{vendor}}-{{invoiceId}}" });
     inputs.patternMode = () => mode.value; inputs.subPathPattern = () => sp.value; inputs.filePattern = () => fp.value;
-    const custom = h("div", {}, patternEditor(sp, fp));
+    const basis = sel(d.booking ? "booking" : "invoice", [["invoice", "Invoice date"], ["booking", "Bank booking month"]]);
+    const byBooking = () => basis.value === "booking";
+    const group = sel(d.booking?.group || "", [["", "Choose a tag group…"], ...S.tags.groups.map((g) => [g.id, g.name])]);
+    // Tags that stay out of the ERP are private, so a new export leaves them out until a person decides.
+    const left = S.tags.tags.map((t) => { const c = checkbox(t.name, d.booking ? (d.booking.excluded_tags || []).includes(t.id) : !!t.exclude_from_erp); c.key = t.id; return c; });
+    const settings = h("div", {},
+      h("p", { class: "small muted" }, "You export whole months with Export month. Each month folder has the invoices that the bank paid in it, a manifest and a report. The dates come from the ERP bank data."),
+      field("Folders and totals by", group, "Every invoice needs exactly one tag of this group."),
+      left.length ? field("Leave out invoices tagged", h("div", { class: "grid2" }, left), "For example private invoices in the package for your tax adviser. The manifest and the report do not mention them.") : null);
+    const custom = h("div", {}, patternEditor(sp, fp, byBooking));
+    const draw = () => {
+      settings.hidden = !byBooking(); invoiceOnly.hidden = byBooking();
+      mode.options[0].textContent = byBooking() ? "Tag, then booking date, vendor and paid amount" : "Same as organization default";
+      sp.placeholder = byBooking() ? "{{vendor}}" : "{{year}}/{{month}}";
+      fp.placeholder = byBooking() ? "{{bookingDate}}_{{vendor}}_{{paidAmount}}" : "{{vendor}}-{{invoiceId}}";
+    };
+    basis.addEventListener("change", () => { draw(); sp.dispatchEvent(new Event("input")); });
+    draw();
+    booking = () => {
+      if (!byBooking()) return d.booking ? null : undefined;
+      if (!group.value) throw new Error("Choose a tag group for the folders.");
+      return { group: group.value, excluded_tags: left.filter((t) => t.input.checked).map((t) => t.key) };
+    };
+    bookingEls = [field("Organize by", basis), settings];
     custom.hidden = mode.value !== "custom";
     mode.addEventListener("change", () => { custom.hidden = mode.value !== "custom"; });
     patternEls = [field("Export pattern", mode), custom];
@@ -5001,11 +5111,12 @@ function editDestination(d, isNew) {
   const manual = checkbox("Only export when I ask", d.manual_only, "Otherwise every new accepted invoice is sent automatically.", true);
   const start = h("input", { type: "date", value: d.start_date || "" });
   const types = Object.entries(TYPE_LABELS).map(([k, l]) => { const c = checkbox(l, (d.document_types || []).includes(k)); c.key = k; return c; });
-  modal(isNew ? `Add ${d.name}` : `${d.name || d.type} settings`, [field("Name", name), fieldEls, patternEls,
+  invoiceOnly.append(manual, field("Only documents from", start, "Empty: all documents."));
+  modal(isNew ? `Add ${d.name}` : `${d.name || d.type} settings`, [field("Name", name), fieldEls, bookingEls, patternEls,
       d.exporter_error ? h("div", { class: "notice" }, d.exporter_error) : null, exporterAccess(definition?.hostCapability, fields),
-      manual, field("Only documents from", start, "Empty: all documents."), field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
+      invoiceOnly, field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
     [{ label: "Save", class: "primary", onclick: async () => {
-      const body = { type: d.type, exporter_version: definition?.version, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), fields: Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()])) };
+      const body = { type: d.type, exporter_version: definition?.version, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), booking: booking(), fields: Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()])) };
       if (isNew) await api("POST", "/api/destinations", { ...body, enabled: true }); else await api("PATCH", `/api/destinations/${d.id}`, body);
       toast("Saved"); await reload("destinations", "state"); render();
     } }], true);

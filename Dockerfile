@@ -39,6 +39,7 @@ RUN apt-get update \
 COPY --from=build /src/target/release/billcraft /usr/local/bin/billcraft
 COPY --from=cosign /ko-app/cosign /usr/local/bin/billcraft-cosign
 COPY assets/licenses/cosign.txt /usr/local/share/licenses/cosign.txt
+COPY assets/licenses/noto-sans.txt /usr/local/share/licenses/noto-sans.txt
 RUN /usr/local/bin/billcraft-cosign version
 ENV BC_DATA_DIR=/data \
     BC_HOST=0.0.0.0 \

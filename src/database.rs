@@ -259,6 +259,7 @@ pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> R
             "DELETE FROM supplier_operations WHERE org_id = ?1",
             [&org.id],
         )?;
+        crate::export::booking::storage::remove_org(&tx, &org.id)?;
         crate::financial::transfer::storage::remove_org(&tx, &org.id)?;
         crate::financial::storage::remove(&tx, &org.id)?;
     }
@@ -515,6 +516,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
     tx.execute_batch(crate::financial::storage::SCHEMA)?;
     tx.execute_batch(crate::financial::transfer::storage::SCHEMA)?;
     tx.execute_batch(crate::financial::bank::storage::SCHEMA)?;
+    tx.execute_batch(crate::export::booking::storage::SCHEMA)?;
     crate::financial::storage::migrate(&tx)?;
     crate::financial::link::storage::migrate(&tx)?;
     let has_operation: bool = tx.query_row(

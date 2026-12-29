@@ -320,12 +320,7 @@ impl Invocation {
     }
 
     fn root(&self, key: &str) -> PathBuf {
-        let path = f(&self.destination, key);
-        if path.is_empty() {
-            self.data_dir.join("exports")
-        } else {
-            PathBuf::from(path)
-        }
+        super::folder_root(&self.data_dir, &self.destination, key)
     }
 
     fn folder(&self, key: &str) -> Result<String> {
