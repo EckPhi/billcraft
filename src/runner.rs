@@ -494,6 +494,18 @@ impl App {
             });
             self.end_choice(&id);
             if test_only {
+                // The old result no longer says what is wrong. The next run collects as usual.
+                if matches!(outcome.status.as_str(), "success" | "signed_in") {
+                    self.store.update(|s| {
+                        let mut known = s.integrations.iter_mut();
+                        if let Some(i) =
+                            known.find(|i| i.id == id && i.last_run.status == "needs_sign_in")
+                        {
+                            i.last_run.status = "signed_in".into();
+                            i.last_run.message.clear();
+                        }
+                    });
+                }
                 continue;
             }
             let last = LastRun {

@@ -26,6 +26,7 @@ function h(tag, attrs, ...kids) {
 const $ = (sel, root = document) => root.querySelector(sel);
 
 const ICONS = {
+  alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
@@ -444,6 +445,7 @@ function render() {
     else if (a === "inbox") view = mainShell(inboxPage(), "inbox-shell");
     else if (a === "collect") view = mainShell(collectPage());
     else if (a === "deleted") view = mainShell(deletedPage());
+    else if (a === "attention") view = mainShell(attentionPage());
     else if (a === "integration") view = settingsShell("integration", b);
     else view = invoicesView();
   } catch (e) {
@@ -571,6 +573,7 @@ function mainSidebar() {
     h("nav", { class: "side-nav" },
       sideNavLink("#/invoices", icon("stack"), "All Invoices", (!a || a === "invoices") && !S.ui.integration && !S.ui.vendor),
       sideNavLink("#/inbox", icon("inbox"), "Inbox", a === "inbox", c.inbox ? h("span", { class: "badge amber" }, c.inbox) : null),
+      sideNavLink("#/attention", icon("alert"), "Open Issues", a === "attention"),
       sideNavLink("#/vendors", icon("users"), "Vendors", a === "vendors" || (a === "settings" && parts()[1] === "vendors")),
       sideNavLink("#/collect", icon("radar"), "Collect", a === "collect", S.state?.running ? h("span", { class: "badge green" }, "Running") : null),
       missingGroupLinks(a),
@@ -2342,6 +2345,107 @@ function itemText(it) {
   return (STATUS_TEXT[it.status] || ["", it.status])[1];
 }
 
+// Everything that needs a person. The server calculates it from current facts on every request.
+const ISSUE_KINDS = {
+  overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
+  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"],
+  export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"],
+};
+const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
+
+function attentionPage() {
+  const org = currentOrg;
+  if (S.ui.attention?.org !== org) S.ui.attention = { org, kind: "", tag: "", month: "", show: "open", data: null };
+  const view = S.ui.attention;
+  const body = h("div", { class: "page-body" }, h("p", { class: "muted" }, "Loading…"));
+  const active = () => org === currentOrg && body.isConnected;
+  const show = (data) => { view.data = data; body.replaceChildren(...issueList(data, view, { redraw: () => show(view.data), decide })); };
+  const load = async () => {
+    try {
+      const data = await api("GET", "/api/attention");
+      if (active()) show(data);
+    } catch (error) { if (active()) body.replaceChildren(h("p", { class: "notice", role: "alert" }, error.message)); }
+  };
+  const decide = async (issue, action, reason = "") => {
+    try {
+      const data = await api("POST", "/api/attention/decisions", { issue: issue.id, facts: issue.facts, action, reason });
+      if (active()) show(data);
+    } catch (error) { fail(error); await load(); }
+  };
+  if (view.data) show(view.data);
+  queueMicrotask(load);
+  return h("main", { class: "main" }, pageHead("Open Issues", "Unpaid invoices, missing data and failures that need a person."), body);
+}
+
+function issueList(data, view, { redraw, decide }) {
+  const { issues, totals, payments } = data;
+  const tags = new Map(issues.flatMap((issue) => issue.tags.map((tag) => [tag.id, tag.name])));
+  const months = [...new Set(issues.flatMap((issue) => issue.months))].sort().reverse();
+  const choose = (key, label, options) => {
+    if (!options.some(([value]) => value === view[key])) view[key] = options[0][0];
+    return sel(view[key], options, { "aria-label": label, onchange: (event) => { view[key] = event.target.value; redraw(); } });
+  };
+  const kinds = Object.keys(ISSUE_KINDS).filter((kind) => issues.some((issue) => issue.kind === kind));
+  const filters = h("div", { class: "row", style: "flex-wrap:wrap;margin-bottom:12px" },
+    choose("show", "State", ISSUE_SHOW),
+    choose("kind", "Kind", [["", "Every kind"], ...kinds.map((kind) => [kind, ISSUE_KINDS[kind][0]])]),
+    choose("tag", "Tag", [["", "Every tag"], ...[...tags].sort((a, b) => a[1].localeCompare(b[1]))]),
+    choose("month", "Booking month", [["", "Every booking month"], ...months.map((month) => [month, month])]));
+  const shown = issues.filter((issue) => (!view.show || issue.state === view.show) && (!view.kind || issue.kind === view.kind)
+    && (!view.tag || issue.tags.some((tag) => tag.id === view.tag)) && (!view.month || issue.months.includes(view.month)));
+  const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
+  const groups = Object.entries(ISSUE_KINDS).map(([kind, [label, color]]) => {
+    const rows = shown.filter((issue) => issue.kind === kind);
+    return rows.length ? h("section", { style: "margin-bottom:16px" }, h("div", { class: "section-title" }, label, " ", h("span", { class: `badge ${color}` }, rows.length)),
+      h("div", { class: "rows" }, rows.map((issue) => issueRow(issue, decide)))) : null;
+  });
+  return [
+    payments ? h("p", {}, `${count(payments.settled, "invoice is", "invoices are")} paid, ${payments.open} open, and ${payments.unknown} unknown.`,
+      payments.not_in_erp ? h("span", { class: "muted" }, ` ${count(payments.not_in_erp, "invoice has", "invoices have")} no ERP record, so nothing is known about a payment.`) : null)
+      : h("p", { class: "muted" }, "Payments are unknown, because no ERP bank account is selected. ", h("a", { href: "#/settings/erp-bank" }, "Open bank data")),
+    data.bank_data_old ? h("p", { class: "notice" }, "The bank data is not recent, so newer payments may be missing here.") : null,
+    totals.length ? h("div", { class: "chips", style: "margin-bottom:12px" }, totals.map((total) => h("span", { class: "pill" }, `${ISSUE_KINDS[total.kind][0]}: ${exactMoney(total.amount)} (${total.count})`))) : null,
+    filters,
+    shown.length ? null : h("div", { class: "card empty" }, h("h3", {}, issues.length ? "Nothing matches these filters" : "Nothing needs your attention")),
+    ...groups,
+  ].filter(Boolean);
+}
+
+function issueRow(issue, decide) {
+  const invoice = issue.document ? [h("b", {}, issue.vendor || "Unknown Vendor"), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : null;
+  const last = issue.decisions.at(-1);
+  const link = (label, href) => h("a", { class: "btn sm", href }, label);
+  const target = () => {
+    if (issue.document) return h("button", { class: "btn sm", onclick: () => {
+      S.ui.selected = issue.document; S.ui.scope = null;
+      goToInvoices({ search: issue.invoice_number, period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
+    } }, "Open invoice");
+    if (issue.kind === "monthly_export") {
+      const dest = S.destinations.find((dest) => dest.id === issue.destination);
+      return dest ? h("button", { class: "btn sm", onclick: () => bookingDialog(dest, issue.months[0]) }, "Open month") : null;
+    }
+    if (issue.kind === "collection") return link("Open integration", "#/integration/" + issue.integration);
+    return issue.kind === "bank_data" ? link("Open bank data", "#/settings/erp-bank") : null;
+  };
+  const ignore = () => {
+    const reason = inp("", { maxlength: 500, placeholder: "For example: paid in cash" });
+    modal("Ignore this issue", [h("p", {}, "It stays ignored until something about it changes."), field("Reason", reason)],
+      [{ label: "Ignore", class: "primary", onclick: async () => { if (!reason.value.trim()) throw new Error("Say why this can be ignored"); await decide(issue, "ignored", reason.value.trim()); } }]);
+  };
+  return h("div", { class: "rowi" }, h("div", { class: "t" },
+    invoice ? h("div", {}, invoice) : null,
+    h("div", { class: invoice ? "small" : "" }, issue.doubt ? ERP_PAYMENT_DOUBT[issue.doubt] || issue.detail : issue.detail),
+    issue.amount || issue.due ? h("div", { class: "small" }, [issue.amount ? `${exactMoney(issue.amount)} ${issue.kind === "overpaid" ? "difference" : "open"}` : null, issue.due ? `due ${fmtDate(issue.due)}` : null].filter(Boolean).join(" · ")) : null,
+    issue.tags.length ? h("div", { class: "chips" }, issue.tags.map((tag) => h("span", { class: "pill" }, tag.name))) : null,
+    last?.applies && issue.state !== "open" ? h("div", { class: "d" }, `${issue.state === "ignored" ? "Ignored" : "Acknowledged"} ${fmtTime(last.at)}${last.reason ? `: ${last.reason}` : ""}`) : null,
+    last && !last.applies ? h("div", { class: "d" }, `Open again, because something changed since ${fmtTime(last.at)}.`) : null),
+  issue.url ? h("a", { href: issue.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
+  issue.kind === "erp_sync" ? link("Open ERP Sync", "#/settings/erp-sync") : null,
+  target(),
+  issue.state === "open" ? [h("button", { class: "btn sm", onclick: () => decide(issue, "acknowledged") }, "Acknowledge"), h("button", { class: "btn sm", onclick: ignore }, "Ignore…")]
+    : h("button", { class: "btn sm", onclick: () => decide(issue, "open") }, "Reopen"));
+}
+
 function collectPage() {
   const data = S.run || {};
   const run = data.run, running = !!data.running;
@@ -3112,7 +3216,7 @@ function erpSync() {
   const active = () => org === currentOrg && body.isConnected;
   const name = (row) => [h("b", {}, row.vendor || "Unknown Vendor"), ` ${row.invoice_number || ""} `, row.date ? h("span", { class: "muted" }, fmtDate(row.date)) : null];
   const open = (row) => h("button", { class: "btn sm", onclick: () => {
-    S.ui.selected = row.document;
+    S.ui.selected = row.document; S.ui.scope = null;
     goToInvoices({ search: row.invoice_number, period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
   } }, "Open invoice");
   const run = async (work, done) => {
@@ -3573,6 +3677,7 @@ function generalSettings() {
   const org = S.orgs.find((o) => o.id === currentOrg) || {};
   const name = inp(org.name), vat = inp(org.vat_number, { placeholder: "Enter your VAT number (optional)" }), skip = h("input", { type: "date", value: org.skip_before || "" });
   const zone = inp(org.timezone, { placeholder: "Time zone of the server", list: "time-zones" });
+  const grace = h("input", { type: "number", min: 0, max: 365, value: org.overdue_after_days || 0 });
   const theme = sel(S.settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { onchange: async (e) => { await api("PUT", "/api/settings", { ...S.settings, theme: e.target.value }); await reload("settings"); } });
   const vendorFilters = h("input", { type: "checkbox", role: "switch", checked: S.settings.show_vendor_filters !== false, "aria-label": "Show vendor invoice filters",
     onchange: async (e) => {
@@ -3582,11 +3687,12 @@ function generalSettings() {
       } catch (e) { fail(e); }
     } });
   // Keep the inputs mounted: native date controls can fire change for each year digit.
-  const saveOrg = async () => { try { await api("PATCH", `/api/orgs/${org.id}`, { name: name.value, vat_number: vat.value, skip_before: skip.value, timezone: zone.value }); toast("Saved"); await reload("orgs", "state"); } catch (e) { fail(e); } };
-  [name, vat, skip, zone].forEach((el) => el.addEventListener("change", saveOrg));
+  const saveOrg = async () => { try { await api("PATCH", `/api/orgs/${org.id}`, { name: name.value, vat_number: vat.value, skip_before: skip.value, timezone: zone.value, overdue_after_days: Number(grace.value) }); toast("Saved"); await reload("orgs", "state"); } catch (e) { fail(e); } };
+  [name, vat, skip, zone, grace].forEach((el) => el.addEventListener("change", saveOrg));
   return h("div", { class: "content", style: "max-width:820px" },
     h("div", { class: "section-title" }, icon("building"), "Organization"),
     h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("VAT Number", "It is used to detect if an invoice includes your VAT number.", vat),
+      rowItem("Days until overdue", "An unpaid invoice counts as overdue this many days after its due date.", grace),
       rowItem("Time zone", "It decides when a scheduled month ends. For example Europe/Vienna.", h("div", {}, zone, h("datalist", { id: "time-zones" }, (Intl.supportedValuesOf?.("timeZone") || []).map((value) => h("option", { value })))))),
     h("div", { class: "section-title" }, icon("download"), "Download Settings"),
     h("div", { class: "rows" }, rowItem("Skip documents before this date", "Documents older than this date will not be downloaded", skip)),
@@ -5093,10 +5199,10 @@ function oneTimeExport() {
 const exactMoney = (m) => m ? `${m.amount} ${m.currency}` : "–";
 
 // One month of a destination by booking date: a preview of everything, then the export of exactly that.
-function bookingDialog(d) {
+function bookingDialog(d, chosen) {
   const org = currentOrg;
   const now = new Date(), last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const month = h("input", { type: "month", value: `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}`, placeholder: "YYYY-MM", "aria-label": "Booking month" });
+  const month = h("input", { type: "month", value: chosen || `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}`, placeholder: "YYYY-MM", "aria-label": "Booking month" });
   const box = h("div", { "aria-live": "polite" });
   const past = h("div");
   const history = async (reply) => {

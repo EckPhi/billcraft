@@ -5,8 +5,8 @@ mod status;
 pub(crate) mod storage;
 
 use self::amount::Exact;
-use self::status::{booking_standing, Doubt, Feed, Status};
-pub(crate) use self::status::{Gap, Standing};
+use self::status::{booking_standing, Feed};
+pub(crate) use self::status::{Doubt, Gap, Standing, Status};
 use self::storage::{Account, Batch, Confirmation, Filter, Known, Window};
 use super::contract::{
     Allocation, BankQuery, BankTransaction, CoverageState, Data, DateRange, Money, Operation,
@@ -17,7 +17,7 @@ use super::mapping::{self, Found};
 use super::service::{self, scope, with_org, Error, Session};
 use super::storage::Record;
 use super::transfer::{now, StepFailure};
-use crate::model::{new_id, PluginEntry, State};
+use crate::model::{new_id, DocStatus, PluginEntry, State};
 use crate::store::Store;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -772,13 +772,16 @@ pub(crate) struct BookedPayment {
     pub standing: Standing,
 }
 
+/// What all months of an organization have in common. Read it once for several months.
+pub(crate) struct Books {
+    scope: Scope,
+    feeds: Vec<Feed>,
+    /// By the ID of the ERP record.
+    links: HashMap<String, link::Link>,
+}
+
 /// `None` as long as nobody selected a bank account.
-pub(crate) fn booked(
-    state: &State,
-    db: &rusqlite::Connection,
-    org: &str,
-    month: DateRange,
-) -> rusqlite::Result<Option<Booked>> {
+pub(crate) fn books(db: &rusqlite::Connection, org: &str) -> rusqlite::Result<Option<Books>> {
     let Some(record) = super::storage::connection(db, org)? else {
         return Ok(None);
     };
@@ -787,11 +790,30 @@ pub(crate) fn booked(
     if feeds.is_empty() {
         return Ok(None);
     }
-    let mut links: HashMap<_, _> = link::storage::all(db, &scope, false)?
+    let links = link::storage::all(db, &scope, false)?
         .into_iter()
         .map(|link| (link.record.clone(), link))
         .collect();
-    let mut records: Vec<String> = storage::facts::<Allocation>(db, &scope, Filter::Dates(month))?
+    Ok(Some(Books {
+        scope,
+        feeds,
+        links,
+    }))
+}
+
+pub(crate) fn booked(
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+    books: &Books,
+    month: DateRange,
+) -> rusqlite::Result<Booked> {
+    let Books {
+        scope,
+        feeds,
+        links,
+    } = books;
+    let mut records: Vec<String> = storage::facts::<Allocation>(db, scope, Filter::Dates(month))?
         .into_iter()
         .map(|known| known.item.invoice.id)
         .collect();
@@ -799,15 +821,14 @@ pub(crate) fn booked(
     records.dedup();
     let mut invoices = Vec::new();
     for record in records {
-        let link = links.remove(&record);
-        let doc = link.as_ref().and_then(|link| {
+        let link = links.get(&record);
+        let doc = link.and_then(|link| {
             state
                 .documents
                 .iter()
                 .find(|doc| doc.id == link.document && doc.org_id == org)
         });
         let total = link
-            .as_ref()
             .and_then(|link| link.settled.as_ref())
             .map(|settled| settled.total.clone());
         let currency = total
@@ -816,7 +837,7 @@ pub(crate) fn booked(
             .or_else(|| doc?.currency.clone())
             .unwrap_or_default();
         let scale = total.as_ref().map_or(0, |total| total.scale);
-        let payments = status::payments(db, &scope, &record)?
+        let payments = status::payments(db, scope, &record)?
             .into_iter()
             .map(|payment| {
                 let scale = scale.max(payment.allocation.bank_amount.scale);
@@ -851,7 +872,7 @@ pub(crate) fn booked(
         });
     }
     let (now, today) = (now(), today());
-    Ok(Some(Booked {
+    Ok(Booked {
         accounts: feeds
             .iter()
             .map(|feed| {
@@ -859,6 +880,110 @@ pub(crate) fn booked(
                 (feed.account.id.clone(), feed.account.label.clone(), gap)
             })
             .collect(),
+        invoices,
+    })
+}
+
+/// What is known about the payments of an organization, for the overview of open issues.
+pub(crate) struct Payments {
+    /// The connection can read new bookings.
+    pub enabled: bool,
+    /// The ID and label of each bank account that has no recent or complete data, and why.
+    pub accounts: Vec<(String, String, String)>,
+    /// Invoices with an ERP record.
+    pub invoices: Vec<Settling>,
+}
+
+pub(crate) struct Settling {
+    pub document: String,
+    pub status: Status,
+    pub doubt: Option<Doubt>,
+    pub remaining: Option<Money>,
+    /// The ERP counts a payment that no booking confirms yet.
+    pub pending: bool,
+    /// The last day up to which all bookings since the invoice date are known.
+    pub covered: Option<NaiveDate>,
+    /// Months with a confirmed payment (YYYY-MM).
+    pub months: Vec<String>,
+    pub url: Option<String>,
+}
+
+/// `None` as long as nobody selected a bank account.
+pub(crate) fn payments(
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+) -> Result<Option<Payments>, Error> {
+    let Some(record) = super::storage::connection(db, org)? else {
+        return Ok(None);
+    };
+    let scope = scope(org, &record);
+    let feeds = Feed::all(db, &scope)?;
+    if feeds.is_empty() {
+        return Ok(None);
+    }
+    let (now, today) = (now(), today());
+    let mut invoices = Vec::new();
+    let docs = state.documents.iter().filter(|doc| {
+        doc.org_id == org && doc.deleted_at.is_none() && doc.status == DocStatus::Accepted
+    });
+    let dates: HashMap<_, _> = docs.map(|doc| (doc.id.as_str(), &doc.date)).collect();
+    for link in link::storage::all(db, &scope, false)? {
+        let Some(date) = dates.get(link.document.as_str()) else {
+            continue;
+        };
+        let payments = status::payments(db, &scope, &link.record)?;
+        let verdict = status::verdict(
+            Some(&link),
+            date.parse().ok(),
+            &payments,
+            &feeds,
+            now,
+            today,
+        );
+        let mut months: Vec<_> = payments
+            .iter()
+            .filter(|payment| payment.standing == Standing::Confirmed)
+            .map(|payment| payment.allocation.booking_date.format("%Y-%m").to_string())
+            .collect();
+        months.sort_unstable();
+        months.dedup();
+        invoices.push(Settling {
+            status: verdict.status.unwrap_or(Status::Unknown),
+            doubt: verdict.doubt,
+            remaining: verdict.remaining,
+            pending: verdict.pending.is_some(),
+            covered: verdict.covered_through.filter(|_| !verdict.interrupted),
+            months,
+            url: link.url,
+            document: link.document,
+        });
+    }
+    let accounts = feeds.into_iter().filter_map(|feed| {
+        let stale = feed.stale(now, today);
+        // Banks and imports need some days, and nothing before that matters here.
+        let recent = (today - chrono::Duration::days(35)).max(feed.account.start);
+        let late = feed
+            .covered_through(recent)
+            .is_none_or(|day| day < today - chrono::Duration::days(7));
+        let problem = feed.reads.iter().rev().find_map(|r| r.problem.clone());
+        let text = problem.or_else(|| {
+            let text = if !feed.imported() {
+                "The bookings are still being read for the first time."
+            } else if stale {
+                "The bank data is not recent."
+            } else if late {
+                "The ERP does not confirm that all recent bookings are there."
+            } else {
+                return None;
+            };
+            Some(text.into())
+        })?;
+        Some((feed.account.id, feed.account.label, text))
+    });
+    Ok(Some(Payments {
+        enabled: service::usable(state, db, org)?.is_some(),
+        accounts: accounts.collect(),
         invoices,
     }))
 }

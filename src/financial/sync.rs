@@ -485,6 +485,45 @@ pub fn overview(store: &Store, org: &str) -> Result<Overview, Error> {
     with_org(store, org, |state, db| overview_in(state, db, org))
 }
 
+/// The invoices whose ERP record needs a person, and why in a form that changes with the reason.
+pub(crate) fn attention(
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+) -> Result<Vec<(String, String)>, Error> {
+    let overview = json!(overview_in(state, db, org)?);
+    let rows = |list: &str| overview[list].as_array().cloned().unwrap_or_default();
+    let id = |row: &Value| row["document"].as_str().unwrap_or_default().to_owned();
+    let mut found: Vec<_> = rows("links")
+        .iter()
+        .map(|row| {
+            let facts = json!([
+                row["status"],
+                row["orphan"],
+                row["changes"],
+                row["edits"],
+                row["problem"]
+            ]);
+            (id(row), facts.to_string())
+        })
+        .collect();
+    found.extend(rows("transfers").iter().map(|row| {
+        let transfer = &row["transfer"];
+        (
+            id(row),
+            json!([transfer["phase"], transfer["error"]]).to_string(),
+        )
+    }));
+    found.extend(rows("waiting").iter().map(|row| {
+        let facts = json!([row["held"], row["findings"], row["message"]]);
+        (id(row), facts.to_string())
+    }));
+    // One entry for each invoice is enough, because the page shows everything about it.
+    found.sort_unstable();
+    found.dedup_by(|next, first| next.0 == first.0);
+    Ok(found)
+}
+
 fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Overview, Error> {
     let Some(record) = super::storage::connection(db, org)? else {
         return Ok(Overview {

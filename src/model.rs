@@ -693,6 +693,9 @@ pub struct Organization {
     /// An IANA name such as `Europe/Vienna`. Empty: the time zone of the server.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub timezone: String,
+    /// Days after the due date before an unpaid invoice counts as overdue.
+    #[serde(default)]
+    pub overdue_after_days: u16,
     #[serde(default)]
     pub export_pattern: ExportPattern,
     pub created_at: DateTime<Utc>,

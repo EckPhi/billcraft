@@ -1,0 +1,766 @@
+//! Everything that needs a person: unpaid invoices, missing data and failures. The issues are
+//! calculated from current facts each time, so nothing here can be out of date. Only what people
+//! decide about them is stored.
+use crate::classification::{Classification, EffectiveTag};
+use crate::export::booking::schedule;
+use crate::financial::bank::{self, Doubt, Payments, Status};
+use crate::financial::contract::Money;
+use crate::financial::sync;
+use crate::invoice_details::Field;
+use crate::model::*;
+use crate::store::{hex, Store};
+use crate::tags::Catalog;
+use anyhow::{ensure, Context, Result};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+pub(crate) const SCHEMA: &str = "
+    -- Decisions are only added, so they show who decided what and when it stopped to apply.
+    CREATE TABLE IF NOT EXISTS issue_decisions (
+        id INTEGER PRIMARY KEY, org TEXT NOT NULL, issue TEXT NOT NULL,
+        -- The facts that the person saw.
+        facts TEXT NOT NULL,
+        action TEXT NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL,
+        -- The issue was solved, so the decision does not apply if it comes back.
+        ended TEXT
+    );
+    CREATE INDEX IF NOT EXISTS issue_decision ON issue_decisions(org, issue);
+";
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Kind {
+    Overdue,
+    PartlyPaid,
+    NotDue,
+    NoDueDate,
+    Overpaid,
+    /// Neither paid nor unpaid can be said.
+    PaymentUnknown,
+    MissingTag,
+    MissingPdf,
+    ExportFailed,
+    MonthlyExport,
+    ErpSync,
+    BankData,
+    Collection,
+}
+
+impl Kind {
+    /// Whether it depends on the payments of an invoice.
+    fn payment(self) -> bool {
+        self <= Self::PaymentUnknown
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Issue {
+    /// Stays the same as long as the issue exists.
+    pub id: String,
+    pub kind: Kind,
+    /// Changes when a fact changes that a person decided about, but not with the time of a check.
+    pub facts: String,
+    pub detail: String,
+    pub document: Option<String>,
+    pub vendor: String,
+    pub invoice_number: String,
+    pub invoice_date: String,
+    pub destination: Option<String>,
+    pub integration: Option<String>,
+    pub tags: Vec<EffectiveTag>,
+    /// Booking months of the invoice or the export (YYYY-MM).
+    pub months: Vec<String>,
+    pub amount: Option<Money>,
+    pub due: Option<NaiveDate>,
+    /// Why nobody can say whether the invoice is paid.
+    pub doubt: Option<Doubt>,
+    /// The record in the ERP.
+    pub url: Option<String>,
+    pub decisions: Vec<Decision>,
+    /// The decision that applies now.
+    pub state: Action,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Action {
+    /// Nobody decided yet, or a person took the decision back.
+    Open,
+    /// A person knows about it.
+    Acknowledged,
+    /// It does not matter.
+    Ignored,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Acknowledged => "acknowledged",
+            Self::Ignored => "ignored",
+        }
+    }
+
+    fn of(name: &str) -> Self {
+        match name {
+            "acknowledged" => Self::Acknowledged,
+            "ignored" => Self::Ignored,
+            _ => Self::Open,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Decision {
+    pub action: Action,
+    pub reason: String,
+    pub at: String,
+    /// The facts are still the same.
+    pub applies: bool,
+    #[serde(skip)]
+    facts: String,
+}
+
+#[derive(Serialize)]
+struct Total {
+    kind: Kind,
+    currency: String,
+    count: usize,
+    amount: Money,
+}
+
+/// How many accepted invoices are in which state according to the bank.
+#[derive(Default, Serialize)]
+struct Counts {
+    settled: usize,
+    open: usize,
+    unknown: usize,
+    /// Without a record in the ERP, so nothing is known about a payment.
+    not_in_erp: usize,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Overview {
+    pub issues: Vec<Issue>,
+    totals: Vec<Total>,
+    /// Missing without bank data from an ERP.
+    payments: Option<Counts>,
+    overdue_after_days: u16,
+    /// Payments are not known well enough at the moment to remind anybody.
+    pub bank_data_old: bool,
+}
+
+struct Builder<'a> {
+    state: &'a State,
+    org: &'a Organization,
+    issues: Vec<Issue>,
+}
+
+impl Builder<'_> {
+    fn add(&mut self, kind: Kind, subject: &str, facts: Value, detail: String) -> &mut Issue {
+        let kind_name = json!(kind);
+        self.issues.push(Issue {
+            id: format!("{}:{subject}", kind_name.as_str().unwrap_or_default()),
+            kind,
+            facts: hex(&Sha256::digest(facts.to_string().as_bytes()))[..16].to_owned(),
+            detail,
+            document: None,
+            vendor: String::new(),
+            invoice_number: String::new(),
+            invoice_date: String::new(),
+            destination: None,
+            integration: None,
+            tags: Vec::new(),
+            months: Vec::new(),
+            amount: None,
+            due: None,
+            doubt: None,
+            url: None,
+            decisions: Vec::new(),
+            state: Action::Open,
+        });
+        self.issues.last_mut().expect("it was just added")
+    }
+
+    fn invoice(
+        &mut self,
+        kind: Kind,
+        doc: &Document,
+        part: &str,
+        facts: Value,
+        detail: String,
+    ) -> &mut Issue {
+        let tags = Classification::of(Catalog::of(self.state), doc).tags;
+        let issue = self.add(kind, &format!("{}{part}", doc.id), facts, detail);
+        issue.document = Some(doc.id.clone());
+        issue.vendor = doc.vendor.clone();
+        issue.invoice_number = doc.invoice_id.clone();
+        issue.invoice_date = doc.date.clone();
+        issue.tags = tags;
+        issue
+    }
+
+    fn payments(&mut self, docs: &[&Document], payments: &Payments, today: NaiveDate) -> Counts {
+        let known: HashMap<_, _> = payments
+            .invoices
+            .iter()
+            .map(|invoice| (invoice.document.as_str(), invoice))
+            .collect();
+        let mut counts = Counts::default();
+        for doc in docs {
+            let Some(found) = known.get(doc.id.as_str()) else {
+                counts.not_in_erp += 1;
+                continue;
+            };
+            let due = doc.invoice_details.fields.get(&Field::DueDate);
+            let due = due.and_then(|due| due.as_ref()?.parse::<NaiveDate>().ok());
+            let mut doubt = found.doubt;
+            // The amount that is still open is known.
+            let mut certain = true;
+            let (kind, detail) = match found.status {
+                Status::Paid | Status::Credited => {
+                    counts.settled += 1;
+                    continue;
+                }
+                Status::Overpaid => {
+                    counts.settled += 1;
+                    (
+                        Kind::Overpaid,
+                        "More was paid than the invoice asks for".into(),
+                    )
+                }
+                Status::Unknown => {
+                    counts.unknown += 1;
+                    // The issue about the bank data covers these for all invoices.
+                    if matches!(found.doubt, Some(Doubt::Stale | Doubt::NotImported) | None) {
+                        continue;
+                    }
+                    (
+                        Kind::PaymentUnknown,
+                        "It is not clear whether this invoice is paid".into(),
+                    )
+                }
+                Status::Unpaid | Status::Partial => {
+                    counts.open += 1;
+                    let grace = Duration::days(self.org.overdue_after_days.into());
+                    let late = due.map(|due| due + grace).filter(|last| *last < today);
+                    // It may have been paid on a day whose bookings are not known yet, or later. Banks
+                    // and imports need some days.
+                    let recent = today - Duration::days(7);
+                    let needed = late.map_or(recent, |last| recent.max(last + Duration::days(1)));
+                    let proven = found.covered >= Some(needed);
+                    let partial = found.status == Status::Partial;
+                    let note = if partial { "Partly paid" } else { "Unpaid" };
+                    certain = !found.pending && proven && !(partial && found.covered.is_none());
+                    match due {
+                        // The rest may be on its way, so nobody should pay it again.
+                        _ if found.pending => (
+                            Kind::PartlyPaid,
+                            "Partly paid. The ERP has another payment that no booking confirms yet"
+                                .into(),
+                        ),
+                        // A gap in the bookings can hide the payment of the rest.
+                        _ if partial && (found.covered.is_none() || !proven) => (
+                            Kind::PartlyPaid,
+                            "Partly paid. Bookings can be missing, so the rest may be paid as well"
+                                .into(),
+                        ),
+                        _ if !proven => {
+                            counts.open -= 1;
+                            counts.unknown += 1;
+                            doubt = Some(Doubt::Coverage);
+                            (Kind::PaymentUnknown, "It may be paid by now".into())
+                        }
+                        _ if late.is_some() => (Kind::Overdue, note.into()),
+                        _ if partial => (Kind::PartlyPaid, note.into()),
+                        Some(_) => (Kind::NotDue, note.into()),
+                        None => (Kind::NoDueDate, format!("{note}, without a due date")),
+                    }
+                }
+            };
+            // The ERP may not say how much of a partly paid invoice is still open.
+            let facts = json!([
+                found.status,
+                doubt,
+                found.remaining,
+                found.pending,
+                kind,
+                due
+            ]);
+            let issue = self.invoice(kind, doc, "", facts, detail);
+            if kind != Kind::PaymentUnknown && certain {
+                issue.amount = found.remaining.clone();
+            }
+            issue.due = due;
+            issue.doubt = doubt;
+            issue.months = found.months.clone();
+            issue.url = found.url.clone();
+        }
+        for (id, label, reason) in &payments.accounts {
+            self.add(
+                Kind::BankData,
+                id,
+                json!(reason),
+                format!("{label}: {reason}"),
+            );
+        }
+        if !payments.enabled {
+            let reason = "The ERP connection is off, so no payments are read".to_owned();
+            self.add(Kind::BankData, "", json!(reason), reason);
+        }
+        counts
+    }
+
+    fn invoices(&mut self, store: &Store, docs: &[&Document]) {
+        for doc in docs {
+            let missing = Classification::of(Catalog::of(self.state), doc).missing_groups;
+            let missing: Vec<_> = missing
+                .into_iter()
+                .filter(|group| group.requirement != Requirement::Optional)
+                .collect();
+            if !missing.is_empty() {
+                let names: Vec<_> = missing.iter().map(|group| group.name.as_str()).collect();
+                let ids: Vec<_> = missing.iter().map(|group| &group.id).collect();
+                let detail = format!("Missing tag: {}", names.join(", "));
+                self.invoice(Kind::MissingTag, doc, "", json!(ids), detail);
+            }
+            let readable = crate::store::validate_pdf_name(&doc.pdf_file).is_ok()
+                && std::fs::metadata(store.pdf_path(&doc.pdf_file))
+                    .is_ok_and(|file| file.is_file() && file.len() > 0);
+            if !readable {
+                let detail = "The PDF file is missing".into();
+                self.invoice(Kind::MissingPdf, doc, "", Value::Null, detail);
+            }
+            for (id, export) in &doc.exports {
+                let dest = self.state.destinations.iter();
+                let dest = dest.clone().find(|dest| dest.id == *id && dest.enabled);
+                let Some(dest) = dest.filter(|_| export.status == "failed") else {
+                    continue;
+                };
+                let detail = format!("The export to {} failed", dest.name);
+                // The text of an error can contain changing values, such as a request ID.
+                let facts = json!([export.code, export.existing]);
+                let part = format!(":{id}");
+                let issue = self.invoice(Kind::ExportFailed, doc, &part, facts, detail);
+                issue.destination = Some(id.clone());
+            }
+        }
+    }
+
+    fn collection(&mut self) {
+        let known = self.state.integrations.iter();
+        for entry in known.filter(|entry| entry.org_id == self.org.id) {
+            let status = entry.last_run.status.as_str();
+            let what = match status {
+                "failed" => "Collecting invoices failed",
+                "needs_sign_in" => "The sign-in expired",
+                "needs_choice" => "A choice is needed before invoices can be collected",
+                _ => continue,
+            };
+            let message = entry.last_run.message.trim();
+            let mut detail = format!("{}: {what}", entry.name);
+            if !message.is_empty() {
+                detail = format!("{detail}. {message}");
+            }
+            // Another reason is another issue, but a new time or request number is not.
+            let facts = json!([status, stable(message)]);
+            let issue = self.add(Kind::Collection, &entry.id, facts, detail);
+            issue.integration = Some(entry.id.clone());
+        }
+    }
+}
+
+/// The words of a failure without times, request numbers and the like. The status code of an HTTP
+/// error stays, because it tells an expired password from an outage.
+fn stable(message: &str) -> Vec<&str> {
+    let plain = |word: &str| {
+        word.trim_matches(|c: char| c.is_ascii_punctuation())
+            .to_lowercase()
+    };
+    let (mut first, mut second) = (String::new(), String::new());
+    let mut found = Vec::new();
+    for word in message.split_whitespace() {
+        let next = plain(word);
+        let (marker, code) = next.split_once(['/', ':', '=']).unwrap_or(("", &next));
+        let code = code.len() == 3
+            && matches!(code.as_bytes()[0], b'4' | b'5')
+            && code.bytes().all(|byte| byte.is_ascii_digit());
+        let named = matches!(marker, "http" | "status" | "code")
+            || matches!(second.as_str(), "http" | "status" | "code")
+            || second.starts_with("http/")
+            || (first == "status" && second == "of");
+        if (code && named) || !next.contains(|c: char| c.is_ascii_digit()) {
+            found.push(word);
+        }
+        (first, second) = (second, next);
+    }
+    found
+}
+
+fn evaluate(
+    state: &State,
+    db: &Connection,
+    store: &Store,
+    org: &str,
+    now: DateTime<Utc>,
+) -> Result<Overview> {
+    let org = state.organizations.iter().find(|entry| entry.id == org);
+    let org = org.context("Unknown organization")?;
+    let docs: Vec<_> = state
+        .documents
+        .iter()
+        .filter(|doc| {
+            doc.org_id == org.id && doc.deleted_at.is_none() && doc.status == DocStatus::Accepted
+        })
+        .collect();
+    let mut build = Builder {
+        state,
+        org,
+        issues: Vec::new(),
+    };
+    let payments = bank::payments(state, db, &org.id).map_err(|_| read_failed("the bank data"))?;
+    // Nobody knows about these at the moment, so decisions about their payment stay.
+    let mut uncertain = HashSet::new();
+    let mut old = false;
+    let counts = payments.map(|payments| {
+        old = !payments.enabled || !payments.accounts.is_empty();
+        let unknown = payments.invoices.iter();
+        let unknown = unknown.filter(|invoice| invoice.status == Status::Unknown);
+        uncertain.extend(unknown.map(|invoice| invoice.document.clone()));
+        let counts = build.payments(&docs, &payments, org.date(now));
+        let doubtful = build.issues.iter();
+        let doubtful = doubtful.filter(|issue| issue.kind == Kind::PaymentUnknown);
+        uncertain.extend(doubtful.filter_map(|issue| issue.document.clone()));
+        counts
+    });
+    build.invoices(store, &docs);
+    for (id, facts) in
+        sync::attention(state, db, &org.id).map_err(|_| read_failed("the ERP records"))?
+    {
+        let detail = "The ERP record needs a decision".to_owned();
+        match state.documents.iter().find(|doc| doc.id == id) {
+            Some(doc) => build.invoice(Kind::ErpSync, doc, "", json!(facts), detail),
+            None => build.add(Kind::ErpSync, &id, json!(facts), detail),
+        };
+    }
+    let months = schedule::open(state, db, store, &org.id);
+    for month in months.map_err(|_| read_failed("the monthly exports"))? {
+        let subject = format!("{}:{}", month.destination, month.month);
+        let reasons = month.reasons.iter().map(|text| text.trim_end_matches('.'));
+        let reasons = reasons.collect::<Vec<_>>().join(". ");
+        let detail = format!("{} for {}: {reasons}", month.name, month.month);
+        let facts = json!([month.reasons, month.changed, month.facts]);
+        let issue = build.add(Kind::MonthlyExport, &subject, facts, detail);
+        issue.destination = Some(month.destination);
+        issue.months = vec![month.month];
+    }
+    build.collection();
+    let mut issues = build.issues;
+    decide_all(db, &org.id, &mut issues, &uncertain, now)?;
+    let mut sums: BTreeMap<_, Vec<&Money>> = BTreeMap::new();
+    for issue in issues.iter().filter(|issue| issue.state != Action::Ignored) {
+        if let Some(amount) = &issue.amount {
+            let key = (issue.kind, amount.currency.clone());
+            sums.entry(key).or_default().push(amount);
+        }
+    }
+    let totals = sums.into_iter().filter_map(|((kind, currency), amounts)| {
+        Some(Total {
+            kind,
+            currency,
+            count: amounts.len(),
+            amount: bank::sum(amounts)?,
+        })
+    });
+    Ok(Overview {
+        totals: totals.collect(),
+        issues,
+        payments: counts,
+        overdue_after_days: org.overdue_after_days,
+        bank_data_old: old,
+    })
+}
+
+fn read_failed(what: &str) -> anyhow::Error {
+    anyhow::anyhow!("Could not read {what}")
+}
+
+/// Adds what people decided, and ends the decisions about issues that are solved.
+fn decide_all(
+    db: &Connection,
+    org: &str,
+    issues: &mut [Issue],
+    uncertain: &HashSet<String>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let mut known: HashMap<String, Vec<Decision>> = HashMap::new();
+    let mut query = db.prepare(
+        "SELECT issue, facts, action, reason, at, ended IS NULL FROM issue_decisions
+         WHERE org=?1 ORDER BY id",
+    )?;
+    let rows = query.query_map([org], |row| {
+        let action: String = row.get(2)?;
+        Ok((
+            row.get::<_, String>(0)?,
+            Decision {
+                facts: row.get(1)?,
+                action: Action::of(&action),
+                reason: row.get(3)?,
+                at: row.get(4)?,
+                applies: row.get(5)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (issue, decision) = row?;
+        known.entry(issue).or_default().push(decision);
+    }
+    for issue in issues.iter_mut() {
+        let mut decisions = known.remove(&issue.id).unwrap_or_default();
+        // It stays over, even if the old facts come back.
+        if decisions
+            .iter()
+            .any(|decision| decision.applies && decision.facts != issue.facts)
+        {
+            db.execute(
+                "UPDATE issue_decisions SET ended=?4
+                 WHERE org=?1 AND issue=?2 AND facts<>?3 AND ended IS NULL",
+                params![org, issue.id, issue.facts, now.to_rfc3339()],
+            )?;
+        }
+        let last = decisions.len().saturating_sub(1);
+        for (index, decision) in decisions.iter_mut().enumerate() {
+            decision.applies &= index == last && decision.facts == issue.facts;
+            if decision.applies {
+                issue.state = decision.action;
+            }
+        }
+        issue.decisions = decisions;
+    }
+    // Payment issues of an invoice disappear while the bank data is old, without being solved.
+    let payment = |id: &str| {
+        let (kind, document) = id.split_once(':').unwrap_or_default();
+        let kinds = [
+            Kind::Overdue,
+            Kind::PartlyPaid,
+            Kind::NotDue,
+            Kind::NoDueDate,
+            Kind::Overpaid,
+            Kind::PaymentUnknown,
+        ];
+        debug_assert!(kinds.iter().all(|kind| kind.payment()));
+        kinds.iter().any(|known| json!(known) == kind) && uncertain.contains(document)
+    };
+    for (id, decisions) in known {
+        if decisions.iter().any(|decision| decision.applies) && !payment(&id) {
+            db.execute(
+                "UPDATE issue_decisions SET ended=?3 WHERE org=?1 AND issue=?2 AND ended IS NULL",
+                params![org, id, now.to_rfc3339()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn overview(store: &Store, org: &str, now: DateTime<Utc>) -> Result<Overview> {
+    store.read(|state| {
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        evaluate(state, &db, store, org, now)
+    })
+}
+
+/// Ends the decisions about solved issues, even if nobody opens the overview. Otherwise a decision
+/// would also apply to the same issue when it comes back much later.
+pub(crate) fn refresh(store: &Store, now: DateTime<Utc>) -> Result<()> {
+    let orgs: Vec<String> = {
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        let mut query =
+            db.prepare("SELECT DISTINCT org FROM issue_decisions WHERE ended IS NULL")?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for org in orgs {
+        overview(store, &org, now)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn worker(store: Arc<Store>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        let store = store.clone();
+        // Reading every invoice must not block other tasks.
+        let done = tokio::task::spawn_blocking(move || refresh(&store, Utc::now())).await;
+        if let Err(error) = done.context("The check stopped").and_then(|done| done) {
+            eprintln!("Could not check the open issues: {error:#}");
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    issue: String,
+    /// What the person saw.
+    facts: String,
+    action: Action,
+    #[serde(default)]
+    reason: String,
+}
+
+pub(crate) enum Refused {
+    Invalid(&'static str),
+    /// The issue changed or is solved.
+    Changed,
+    Failed(anyhow::Error),
+}
+
+/// Stores a decision about exactly the facts that the person saw.
+pub(crate) fn decide(
+    store: &Store,
+    org: &str,
+    input: &Input,
+    now: DateTime<Utc>,
+) -> std::result::Result<Overview, Refused> {
+    let reason = input.reason.trim();
+    if input.action == Action::Ignored && reason.is_empty() {
+        return Err(Refused::Invalid("Say why this can be ignored"));
+    }
+    if reason.len() > 500 || reason.chars().any(char::is_control) {
+        return Err(Refused::Invalid("Enter one line of at most 500 characters"));
+    }
+    store.read(|state| {
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        let before = evaluate(state, &db, store, org, now).map_err(Refused::Failed)?;
+        let same = |issue: &Issue| issue.id == input.issue && issue.facts == input.facts;
+        if !before.issues.iter().any(same) {
+            return Err(Refused::Changed);
+        }
+        db.execute(
+            "INSERT INTO issue_decisions(org, issue, facts, action, reason, at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                org,
+                input.issue,
+                input.facts,
+                input.action.name(),
+                reason,
+                now.to_rfc3339()
+            ],
+        )
+        .map_err(|error| Refused::Failed(error.into()))?;
+        evaluate(state, &db, store, org, now).map_err(Refused::Failed)
+    })
+}
+
+/// A decision in a backup.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Saved {
+    org: String,
+    issue: String,
+    facts: String,
+    action: String,
+    reason: String,
+    at: String,
+    ended: Option<String>,
+}
+
+/// All decisions of the organizations in a full backup, also about what was deleted since.
+/// Otherwise only those about what the backup contains.
+pub(crate) fn saved(db: &Connection, state: &State, full: bool) -> rusqlite::Result<Vec<Saved>> {
+    let known = |saved: &Saved| {
+        let (kind, subject) = saved.issue.split_once(':').unwrap_or_default();
+        let id = subject.split(':').next().unwrap_or_default();
+        // A backup without invoices has no exported months and no ERP connection.
+        let invoices = !state.documents.is_empty();
+        state.organizations.iter().any(|org| org.id == saved.org)
+            && (full
+                || match kind {
+                    "collection" => state
+                        .integrations
+                        .iter()
+                        .any(|entry| entry.id == id && !entry.last_run.status.is_empty()),
+                    "monthly_export" => {
+                        invoices && state.destinations.iter().any(|dest| dest.id == id)
+                    }
+                    "bank_data" => invoices,
+                    _ => state.documents.iter().any(|doc| doc.id == id),
+                })
+    };
+    let mut query = db.prepare(
+        "SELECT org, issue, facts, action, reason, at, ended FROM issue_decisions ORDER BY id",
+    )?;
+    let rows = query.query_map([], |row| {
+        Ok(Saved {
+            org: row.get(0)?,
+            issue: row.get(1)?,
+            facts: row.get(2)?,
+            action: row.get(3)?,
+            reason: row.get(4)?,
+            at: row.get(5)?,
+            ended: row.get(6)?,
+        })
+    })?;
+    rows.filter(|entry| entry.as_ref().map_or(true, known))
+        .collect()
+}
+
+pub(crate) fn restore(db: &Connection, state: &State, saved: &[Saved]) -> Result<()> {
+    for entry in saved {
+        ensure!(
+            state.organizations.iter().any(|org| org.id == entry.org),
+            "The backup contains a decision of an unknown organization"
+        );
+        db.execute(
+            "INSERT INTO issue_decisions(org, issue, facts, action, reason, at, ended)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                entry.org,
+                entry.issue,
+                entry.facts,
+                Action::of(&entry.action).name(),
+                entry.reason,
+                entry.at,
+                entry.ended
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM issue_decisions WHERE org=?1", [org])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stable;
+
+    #[test]
+    fn only_the_status_of_an_http_error_counts() {
+        for (one, other) in [
+            ("HTTP 503 (request 501)", "HTTP 503 (request 502)"),
+            ("Timed out after 500 ms", "Timed out after 501 ms"),
+            ("HTTP/1.1 401 at 10:15", "HTTP/1.1 401 at 11:20"),
+        ] {
+            assert_eq!(stable(one), stable(other));
+        }
+        for text in [
+            "Failed (HTTP ?)",
+            "HTTP/1.1 ? Error",
+            "status: ?",
+            "status=?",
+            "a status of ?",
+            "status code ?.",
+        ] {
+            let with = |code: &str| text.replace('?', code);
+            assert_ne!(stable(&with("401")), stable(&with("503")), "{text}");
+        }
+    }
+}

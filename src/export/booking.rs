@@ -822,6 +822,17 @@ fn plan(
     org: &str,
     input: &Input,
 ) -> Result<Plan, Failure> {
+    plan_from(state, db, store, org, input, bank::books(db, org)?.as_ref())
+}
+
+fn plan_from(
+    state: &State,
+    db: &rusqlite::Connection,
+    store: &Store,
+    org: &str,
+    input: &Input,
+    books: Option<&bank::Books>,
+) -> Result<Plan, Failure> {
     let dates = month(&input.month).ok_or_else(|| invalid("Choose a month"))?;
     if dates.from > chrono::Local::now().date_naive() {
         return Err(invalid("Choose a month that has started"));
@@ -829,9 +840,10 @@ fn plan(
     let (dest, booking, _) = destination(state, org, &input.destination_id)?;
     let catalog = Catalog::of(state);
     check(catalog, dest, booking).map_err(invalid)?;
-    let Booked { accounts, invoices } = bank::booked(state, db, org, dates)?.ok_or_else(|| {
+    let books = books.ok_or_else(|| {
         invalid("Connect an ERP and select its bank accounts under Settings → ERP Bank Data first")
     })?;
+    let Booked { accounts, invoices } = bank::booked(state, db, org, books, dates)?;
     let (mut gaps, mut covered) = (Vec::new(), Vec::new());
     for (id, account, gap) in accounts {
         match gap {

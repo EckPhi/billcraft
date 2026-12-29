@@ -31,6 +31,9 @@ struct Manifest {
     /// The packages by booking month, so that a later export continues with a correction.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     booking_exports: Vec<crate::export::booking::storage::Saved>,
+    /// What people decided about issues in the overview.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decisions: Vec<crate::attention::Saved>,
 }
 
 pub fn run_cli() -> Result<bool> {
@@ -273,10 +276,16 @@ pub(crate) fn backup_file(
         !contents.credentials || contents.settings,
         "Credentials require settings"
     );
-    store.read(|state| write_backup(store, selected_state(state.clone(), contents), dir))
+    let full = contents.documents && contents.settings;
+    store.read(|state| write_backup(store, selected_state(state.clone(), contents), full, dir))
 }
 
-fn write_backup(store: &Store, state: State, dir: &Path) -> Result<tempfile::NamedTempFile> {
+fn write_backup(
+    store: &Store,
+    state: State,
+    full: bool,
+    dir: &Path,
+) -> Result<tempfile::NamedTempFile> {
     // Without its invoices, a link has no meaning.
     let erp = if state.documents.is_empty() {
         Vec::new()
@@ -290,6 +299,10 @@ fn write_backup(store: &Store, state: State, dir: &Path) -> Result<tempfile::Nam
     } else {
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         crate::export::booking::storage::all(&db)?
+    };
+    let decisions = {
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        crate::attention::saved(&db, &state, full)?
     };
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     let mut zip = ZipWriter::new(tmp.as_file_mut());
@@ -318,6 +331,7 @@ fn write_backup(store: &Store, state: State, dir: &Path) -> Result<tempfile::Nam
             state,
             erp,
             booking_exports,
+            decisions,
         },
     )?;
     zip.finish()?;
@@ -380,7 +394,8 @@ pub(crate) fn restore(path: &Path, dir: &Path) -> Result<()> {
     store.read(|state| {
         let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         crate::financial::backup::restore(&mut db, state, manifest.erp)?;
-        crate::export::booking::storage::restore(&db, &manifest.booking_exports)
+        crate::export::booking::storage::restore(&db, &manifest.booking_exports)?;
+        crate::attention::restore(&db, state, &manifest.decisions)
     })?;
     drop(store);
     fs::remove_file(legacy)?;
