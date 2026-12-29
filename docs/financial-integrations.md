@@ -116,12 +116,13 @@ The invoice details show the **payment according to the bank**, separately from 
 
 | Status | Meaning |
 | --- | --- |
-| Paid, Partly paid, Overpaid | Confirmed allocations compared with the total minus credits |
+| Paid, Partly paid, Overpaid | Confirmed allocations compared with the total minus credits, or with the total if the ERP does not report the open amount |
 | Settled by credit | Credit notes or write-offs cover the whole total |
 | Unpaid | No payment in the bank data or the ERP, and the bookings of all accounts are complete from the invoice date to the day shown |
 | Unknown | Everything else, with the reason. Examples are bank data that is not recent, a missing amount in the invoice's currency, and amounts that contradict each other |
 
 - Only a confirmed allocation of a confirmed booking counts as paid. If the ERP considers more paid than the bookings confirm, the rest is shown as not confirmed. If the bank confirms nothing yet, the invoice is **Unknown** and not **Unpaid**, so that nobody pays it twice.
+- After a discount or write-off, an invoice stays **Partly paid**, for example with 98 of 100, because the bank paid only that. BillCraft does not need to know the reason for the difference. If the ERP does not report the open amount, the page says so, because the rest can also still be open. Without a confirmed payment, the invoice is then **Unknown**.
 - If the ERP stops reporting an allocation or booking without a reversal or retraction, it no longer counts and the invoice becomes **Unknown**.
 - BillCraft shows the booking date that the ERP reports. It never derives one from another date. The value date stays empty if the ERP has none.
 
@@ -171,7 +172,7 @@ BillCraft owns the reviewed values and the ERP owns the accounting record. `read
 - `version.revision` must change whenever a value in `content` or the state changes. It must not change for anything else, such as a comment or an attached file. Otherwise BillCraft would mistake its own upload for an edit.
 - The draft endpoint must compare `expected` with the current revision in the same transaction as the update, and refuse to update an invoice that is no longer a draft. Report both as `conflict`.
 - `content` holds the ERP's current values. Leave out what the ERP does not store. To find edits, compare two reads, not a read with the sent draft, because an ERP can normalize or drop values.
-- `settlement` holds the `open` amount of a posted invoice and the amount `credited` by credit notes, write-offs and discounts, both in the currency of the total. A payment changes it without a new `revision`. An adapter that supports `confirmed_allocations` must report it, or the payment status stays unknown. It never counts as a bank payment.
+- `settlement` holds the `open` amount of a posted invoice and the amount `credited` by credit notes, both in the currency of the total. A discount or write-off can also be reported as `credited`, but does not have to be. A payment changes it without a new `revision`. An adapter that supports `confirmed_allocations` should report it. Leave it out if the ERP cannot explain what reduced the open amount. BillCraft then compares the confirmed payments with the total, and the payment status stays unknown if there are none. It never counts as a bank payment.
 - `url` opens the record. The host accepts only HTTPS links on the connection's own origin.
 
 `find_invoices` looks for invoices that may already represent a document. The basis `document` means that the ERP record stores the BillCraft document ID. BillCraft searches without a vendor if the vendor has no confirmed record, and then uses only `document` matches. `invoice_number` means the same number, from the requested vendor if one was given, and is only a hint for a person to review. The returned `content` must show that number, and the vendor if requested. The host ignores only case and surrounding spaces, and rejects the whole reply if a match lacks this evidence. Return at most 50 matches, each invoice once. An empty list means that the ERP was searched and has none.

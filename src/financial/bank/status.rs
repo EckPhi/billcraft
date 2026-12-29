@@ -246,7 +246,7 @@ pub(super) enum Doubt {
     /// The first import is not complete.
     NotImported,
     Stale,
-    /// The ERP does not report the invoice's total and open amount.
+    /// The ERP does not report the invoice's total, or neither its open amount nor a payment.
     NoAmounts,
     NoLongerReported,
     Mismatch,
@@ -311,7 +311,7 @@ fn judge(
         return Err(Doubt::NotPosted);
     }
     let settled = link.settled.as_ref().ok_or(Doubt::NoAmounts)?;
-    let (total, settlement) = (&settled.total, &settled.settlement);
+    let total = &settled.total;
     let exact = |money| Exact::of(money).ok_or(Doubt::Mismatch);
     let mut paid = Exact::ZERO;
     let mut confirmed = 0;
@@ -328,6 +328,28 @@ fn judge(
     }
     let show = |amount: Exact| amount.money(&total.currency, total.scale);
     verdict.paid = show(paid);
+    let current = || {
+        if !feeds.iter().all(Feed::imported) {
+            return Err(Doubt::NotImported);
+        }
+        if feeds.iter().any(|feed| feed.stale(now, today)) {
+            return Err(Doubt::Stale);
+        }
+        Ok(())
+    };
+    let Some(settlement) = &settled.settlement else {
+        // The rest can be a discount, a credit or still open. Without any payment, the ERP could
+        // know one that no booking confirms, so this must not become "unpaid".
+        if paid.sign() != Ordering::Greater {
+            return Err(Doubt::NoAmounts);
+        }
+        current()?;
+        return match paid.compare(exact(total)?).ok_or(Doubt::Mismatch)? {
+            Ordering::Less => Ok(Status::Partial),
+            Ordering::Equal => Ok(Status::Paid),
+            Ordering::Greater => Ok(Status::Overpaid),
+        };
+    };
     let payable = exact(total)?
         .minus(exact(&settlement.credited)?)
         .ok_or(Doubt::Mismatch)?;
@@ -338,12 +360,7 @@ fn judge(
     if remaining.sign() == Ordering::Greater && pending.sign() == Ordering::Greater {
         verdict.pending = show(pending);
     }
-    if !feeds.iter().all(Feed::imported) {
-        return Err(Doubt::NotImported);
-    }
-    if feeds.iter().any(|feed| feed.stale(now, today)) {
-        return Err(Doubt::Stale);
-    }
+    current()?;
     // The ERP considers more open than the bookings leave, or more was refunded than paid.
     if pending.sign() == Ordering::Less && open.sign() == Ordering::Greater
         || paid.sign() == Ordering::Less

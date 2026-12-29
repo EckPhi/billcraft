@@ -57,7 +57,8 @@ pub(super) struct Hold {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Settled {
     pub total: Money,
-    pub settlement: Settlement,
+    /// Missing if the ERP cannot explain everything that reduced the open amount.
+    pub settlement: Option<Settlement>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -79,7 +80,7 @@ pub(super) struct Link {
     pub kept: bool,
     pub hold: Option<Hold>,
     pub checked_at: Option<i64>,
-    /// The total and the open amount of the posted invoice.
+    /// The total of the posted invoice, and its open amount if the ERP reports it.
     #[serde(default)]
     pub settled: Option<Settled>,
     /// Why the last check gave no answer.
@@ -130,12 +131,12 @@ impl Link {
         self.state = invoice.state.into();
         self.url = invoice.url;
         if self.state == State::Posted {
+            let settlement = invoice.settlement;
             self.settled = invoice
                 .content
                 .total
                 .clone()
-                .zip(invoice.settlement)
-                .map(|(total, settlement)| Settled { total, settlement });
+                .map(|total| Settled { total, settlement });
         }
         // Keep the known draft version otherwise. If the ERP returns the invoice to a draft, it
         // counts as edited, because nobody knows what changed in between.
