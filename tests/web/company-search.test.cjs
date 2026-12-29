@@ -10,7 +10,7 @@ const text = (tree) => walk(tree).flatMap((node) => node.children.filter((child)
 function harness(replies) {
   const calls = [];
   const h = (tag, attrs = {}, ...children) => {
-    const node = { isConnected: true, tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity).filter((child) => child != null), addEventListener() {},
+    const node = { isConnected: true, tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity).filter((child) => child != null), listeners: {}, addEventListener(event, listener) { node.listeners[event] = listener; },
       append(...nodes) { for (const child of nodes) { child.parent = node; node.children.push(child); } },
       replaceChildren(...nodes) { node.children = nodes.flat(Infinity).filter((child) => child != null); },
       querySelectorAll: (tag) => walk(node).filter((entry) => entry.tag === tag),
@@ -107,4 +107,26 @@ test('a failed search leaves the form usable', async () => {
   await button(form, 'Select').attrs.onclick();
   assert.match(text(form), /New GmbH.*enter the vendor by hand/, 'another company can still be selected');
   assert.equal(inputs.name.value, 'x');
+});
+
+test('Enter during a lookup keeps its message, and a changed search ignores its answer', async () => {
+  const full = { status: 'candidates', candidates: [candidate('1', [entry('legal_name', 'New GmbH')])] };
+  let answer;
+  const { context, calls } = harness([found, new Promise((resolve) => { answer = resolve; }), full]);
+  const inputs = { name: { value: 'New' }, postal_address: { value: '' } };
+  const form = context.companySearchForm(provider(), inputs, 'org', new Map());
+  await button(form, 'Search').attrs.onclick();
+  const loading = button(form, 'Select').attrs.onclick();
+  const name = walk(form).find((node) => node['aria-label'] === 'Company name' || node.attrs?.['aria-label'] === 'Company name');
+  name.value = 'Other';
+  name.listeners.keydown({ key: 'Enter', preventDefault() {} });
+  assert.match(text(form), /Loading the company/);
+  assert.equal(calls.length, 2);
+  answer(full);
+  await loading;
+  assert.equal(inputs.name.value, 'New', 'the old selection fills in nothing');
+  assert.match(text(form), /The search changed/);
+  assert.doesNotMatch(text(form), /Loading the company/);
+  await button(form, 'Select').attrs.onclick();
+  assert.equal(inputs.name.value, 'New GmbH', 'the company can be selected again');
 });

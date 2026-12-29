@@ -1368,6 +1368,8 @@ mod failures {
         replies: Arc<Mutex<VecDeque<Reply>>>,
         /// Another address for the guest's second request.
         attach: Option<String>,
+        /// Endpoints whose requests never leave a record.
+        temporary: &'static [&'static str],
     }
 
     impl Service {
@@ -1414,6 +1416,7 @@ mod failures {
                 paths,
                 replies,
                 attach: None,
+                temporary: &[],
             })
         }
 
@@ -1477,6 +1480,7 @@ mod failures {
                 "schemaVersion":1, "contractVersion":1, "wasmAbiVersion":1,
                 "description":"Test", "fields":[],
                 "hostCapability":{"kind":"http","endpoints":{"create":endpoint,"attach":attach}},
+                "temporaryEndpoints":self.temporary,
                 "wasm":test_digest(&module),
             }))?;
             let dest: Destination =
@@ -1695,6 +1699,7 @@ mod failures {
             paths: service.paths,
             replies: service.replies,
             attach: None,
+            temporary: &[],
         };
         for automatic in [true, false] {
             export_job(store.clone(), &["first"], None, automatic).await;
@@ -1773,6 +1778,47 @@ mod failures {
         let failure = service.failure(1, r#"{"error":"no"}"#).await;
         let unsure = expected == PartialDelivery;
         assert_eq!(failure.code == Some(PartialDelivery), unsure, "{status}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_older_code_does_not_hide_a_possible_delivery() -> Result<()> {
+        let mut service = Service::start([]).await?;
+        for (status, code) in [
+            (500, "temporary_failure"),
+            (502, "service_unavailable"),
+            (504, "service_unavailable"),
+        ] {
+            let error = json!({"error":"no","code":code});
+            service.answer([Some((status, "no"))]);
+            let failure = service.failure(1, &error.to_string()).await;
+            assert_eq!(failure.code, Some(PartialDelivery), "{status} {code}");
+
+            service.answer([Some((status, "no"))]);
+            let documents = ["first", "second"].map(|id| json!({"id":id,"error":"no","code":code}));
+            let result = json!({"documents":documents}).to_string();
+            let Report::Documents(reports) = service.guest(1, &result, true).await? else {
+                panic!("Expected a result for each document");
+            };
+            let failure = reports["first"].as_ref().unwrap_err();
+            assert_eq!(failure.code, Some(PartialDelivery), "{status} {code}");
+        }
+        // The exporter read an answer that rules a record out.
+        service.answer([Some((500, "invalid voucher"))]);
+        let rejected = r#"{"error":"no","code":"permanent_failure"}"#;
+        let failure = service.failure(1, rejected).await;
+        assert_eq!(failure.code, Some(PermanentFailure));
+
+        // A temporary upload never becomes a record, but the request after it can.
+        service.temporary = &["create"];
+        let result = r#"{"error":"no","code":"temporary_failure"}"#;
+        service.answer([Some((500, "no"))]);
+        assert_eq!(
+            service.failure(1, result).await.code,
+            Some(TemporaryFailure)
+        );
+        service.answer([CREATED, Some((500, "no"))]);
+        assert_eq!(service.failure(2, result).await.code, Some(PartialDelivery));
         Ok(())
     }
 

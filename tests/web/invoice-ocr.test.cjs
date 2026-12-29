@@ -315,3 +315,110 @@ test('the Inbox vendor picker shows the selected source, detected-name OCR evide
   nodes.find((node) => node.attrs["aria-label"] === 'Source for detected vendor, page 2').attrs.onclick();
   assert.deepEqual(sources, [[invoice, evidence, 'org', null, 'Invoice source']]);
 });
+
+const printed = (value, page = 1) => ({ value, evidence: { page } });
+const item = (description, from, through, page) => ({ description: printed(description, page),
+  ...(from ? { service_start: printed(from, page), service_end: printed(through, page) } : {}) });
+const analysis = (...items) => ({ invoice_details: {}, invoice_detail_suggestions: { details: { fields: {}, items } } });
+function itemEditor() {
+  const { ctx, nodes, requests, receive } = harness();
+  const last = (test) => nodes.findLast(test);
+  const input = (label) => last((n) => n.attrs['aria-label'] === label && n.tag !== 'button');
+  return {
+    receive, input,
+    open: (id) => ctx.docPane({ id, status: 'pending', metadata: {} }, undefined, {}),
+    type: (label, value) => { input(label).value = value; input(label).attrs.oninput(); },
+    remove: (row) => last((n) => n.attrs['aria-label'] === `Remove Line item ${row}`).attrs.onclick(),
+    save: async () => {
+      await last((n) => n.tag === 'button' && n.children.includes('Save')).attrs.onclick();
+      // Objects from the page's own realm have other prototypes.
+      const { invoice_details, invoice_field_sources } = JSON.parse(JSON.stringify(requests.at(-1).body));
+      return { items: invoice_details.items, sources: invoice_field_sources };
+    },
+  };
+}
+const dates = (items) => items.map((row) => [row.description, row.service_start, row.service_end]);
+
+test('untouched line items follow a later analysis in an open editor', async () => {
+  const { receive, open, save } = itemEditor();
+  open('rows');
+  receive(analysis(item('Power', '2026-01-01', '2026-01-31'), item('Water', '2026-01-01', '2026-01-31')));
+  receive(analysis(item('Power', '2026-02-01', '2026-02-28', 2), item('Water')));
+  let saved = await save();
+  assert.deepEqual(dates(saved.items), [['Power', '2026-02-01', '2026-02-28'], ['Water', null, null]]);
+  assert.equal(saved.sources['items.0.service_start'].page, 2);
+  assert.equal(saved.sources['items.1.service_start'], null);
+
+  receive(analysis(item('Power'), item('Water'), item('Gas')));
+  saved = await save();
+  assert.deepEqual(dates(saved.items), [['Power', null, null], ['Water', null, null], ['Gas', null, null]]);
+  receive(analysis());
+  saved = await save();
+  assert.equal(saved.items, undefined, 'withdrawn rows are not saved as an empty list');
+});
+
+test('a later analysis keeps edited and removed line items, and refreshes the others', async () => {
+  const { receive, open, type, remove, save } = itemEditor();
+  open('mixed');
+  receive(analysis(item('Rent', '2026-01-01', '2026-01-31'), item('Rent', '2026-02-01', '2026-02-28'), item('Rent', '2026-03-01', '2026-03-31'), item('Heating', '2026-01-01', '2026-01-31')));
+  type('Service from 1', '2026-01-15');
+  type('Service through 4', '');
+  remove(2);
+  receive(analysis(item('Rent', '2026-01-02', '2026-01-30'), item('Rent', '2026-02-02', '2026-02-27'), item('Rent', '2026-03-02', '2026-03-30'), item('Heating')));
+  const { items, sources } = await save();
+  assert.deepEqual(dates(items), [['Rent', '2026-01-15', '2026-01-31'], ['Rent', '2026-03-02', '2026-03-30'], ['Heating', '2026-01-01', null]]);
+  assert.equal(sources['items.0.service_end'].kind, 'manual', 'the analysis no longer prints the kept date');
+  assert.equal(sources['items.0.description'].kind, 'pdf_text');
+  assert.equal(sources['items.1.service_start'].kind, 'pdf_text');
+  assert.equal(sources['items.2.service_start'].kind, 'manual');
+  assert.equal(sources['items.2.service_end'].kind, 'manual');
+});
+
+test('a withdrawn line item disappears next to an edited one', async () => {
+  const { receive, open, type, save } = itemEditor();
+  open('withdrawn');
+  receive(analysis(item('Power', '2026-01-01', '2026-01-31'), item('Water', '2026-01-01', '2026-01-31'), item('Gas', '2026-01-01', '2026-01-31')));
+  type('Description 1', 'Electricity');
+  receive(analysis(item('Gas', '2026-03-01', '2026-03-31')));
+  assert.deepEqual(dates((await save()).items), [['Electricity', '2026-01-01', '2026-01-31'], ['Gas', '2026-03-01', '2026-03-31']]);
+});
+
+test('a reopened draft refreshes untouched line items and keeps the edited ones', async () => {
+  const { receive, input, open, type, save } = itemEditor();
+  open('draft');
+  receive(analysis(item('Power', '2026-01-01', '2026-01-31')));
+  type('Purchase order number', 'PO-1');
+  open('draft');
+  receive(analysis(item('Power', '2026-02-01', '2026-02-28')));
+  assert.equal(input('Purchase order number').value, 'PO-1');
+  assert.deepEqual(dates((await save()).items), [['Power', '2026-02-01', '2026-02-28']]);
+
+  open('edited');
+  receive(analysis(item('Power', '2026-01-01', '2026-01-31'), item('Water', '2026-01-01', '2026-01-31')));
+  type('Service from 1', '');
+  open('edited');
+  receive(analysis(item('Power', '2026-02-01', '2026-02-28'), item('Water')));
+  const { items, sources } = await save();
+  assert.deepEqual(dates(items), [['Power', null, '2026-01-31'], ['Water', null, null]]);
+  assert.equal(sources['items.0.service_end'].kind, 'manual');
+});
+
+test('saved line items stay when the analysis changes', async () => {
+  const { receive, open, input, save } = itemEditor();
+  open('stored');
+  const stored = { invoice_details: { items: [{ description: 'Power', service_start: '2026-01-01', service_end: '2026-01-31' }] } };
+  receive({ ...analysis(item('Power', '2026-01-01', '2026-01-31')), ...stored });
+  receive({ ...analysis(item('Power', '2026-02-01', '2026-02-28')), ...stored });
+  assert.equal(input('Service from 1').value, '2026-01-01');
+  assert.equal((await save()).items, undefined);
+});
+
+test('line items stay while a new analysis is running', async () => {
+  const { receive, open, type, save } = itemEditor();
+  open('running');
+  receive(analysis(item('Power', '2026-01-01', '2026-01-31'), item('Water', '2026-01-01', '2026-01-31')));
+  type('Description 1', 'Electricity');
+  receive({ invoice_details: {}, status: 'processing' });
+  receive(analysis(item('Power', '2026-01-01', '2026-01-31'), item('Water', '2026-02-01', '2026-02-28')));
+  assert.deepEqual(dates((await save()).items), [['Electricity', '2026-01-01', '2026-01-31'], ['Water', '2026-02-01', '2026-02-28']]);
+});

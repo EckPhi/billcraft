@@ -55,6 +55,10 @@ pub struct Manifest {
     pub fields: Vec<Field>,
     pub host_capability: Access,
     pub batch_field: Option<String>,
+    /// Endpoints whose requests never leave a record, such as an upload that a later request uses.
+    /// Earlier versions of BillCraft ignore this field, so it is not part of the endpoint.
+    #[serde(default)]
+    pub temporary_endpoints: BTreeSet<String>,
     pub wasm: Artifact,
 }
 
@@ -293,6 +297,13 @@ impl Manifest {
                 }
             }
         }
+        ensure!(
+            m.temporary_endpoints.iter().all(
+                |name| matches!(&m.host_capability, Access::Http { endpoints }
+                    if endpoints.get(name).is_some_and(|e| e.method == Method::Post))
+            ),
+            "Temporary exporter endpoints must be POST endpoints of the package"
+        );
         Ok(m)
     }
 

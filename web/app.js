@@ -1182,19 +1182,23 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     let count = 0;
     let loaded = false;
     let changed = false;
-    let prefilled = false;
     let saved = false;
     const valueOf = (candidate) => candidate?.value ?? "";
-    const add = (values = {}, origins = {}) => {
+    // `suggested` is the place of an untouched row in the analysis that suggested it.
+    const add = (values = {}, origins = {}, suggested = null) => {
       const key = ++count;
       const inputs = {};
-
+      const slots = {};
+      const paint = () => {
+        for (const [fieldName, label] of columns) slots[fieldName].replaceChildren(review ? fieldSource(d, origins[fieldName], label, sourceOrg) : null);
+      };
       const controls = Object.fromEntries(columns.map(([fieldName, label, kind]) => {
-          const evidence = h("div", { class: "invoice-source" }, review ? fieldSource(d, origins[fieldName], label, sourceOrg) : null);
+          const evidence = slots[fieldName] = h("div", { class: "invoice-source" });
           const input = makeInput(`${label} ${key}`, kind, values[fieldName] ?? "", () => {
             changed = true;
+            row.suggested = null;
             origins[fieldName] = { kind: "manual" };
-            evidence.replaceChildren(review ? fieldSource(d, origins[fieldName], label, sourceOrg) : null);
+            paint();
             rememberDraft();
           });
           inputs[fieldName] = input;
@@ -1203,17 +1207,71 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       const grid = h("div", { class: "grid2" }, ...visible().map(([fieldName]) => controls[fieldName]));
       const card = h("fieldset", { class: "invoice-detail-row" }, h("legend", {}, `${rowLabel} ${key}`), grid,
         h("button", { type: "button", class: "btn sm", "aria-label": `Remove ${rowLabel} ${key}`, onclick: () => {
-          card.remove?.();
-          rows.delete(key);
+          row.drop();
           changed = true;
           rememberDraft();
         } }, "Remove"));
-      rows.set(key, { inputs, origins, controls, grid });
+      const row = { inputs, origins, controls, grid, suggested, paint, drop() { card.remove?.(); rows.delete(key); } };
+      paint();
+      rows.set(key, row);
       rowList.append(card);
     };
-    const addCandidate = (row) => add(Object.fromEntries(
+    const addCandidate = (row, suggested) => add(Object.fromEntries(
       Object.entries(row).map(([fieldName, candidate]) => [fieldName, valueOf(candidate)])),
-      Object.fromEntries(Object.entries(row).map(([fieldName, candidate]) => [fieldName, invoiceCandidateSource(candidate)])));
+      Object.fromEntries(Object.entries(row).map(([fieldName, candidate]) => [fieldName, invoiceCandidateSource(candidate)])), suggested);
+    const showCandidate = (row, candidate, suggested) => {
+      row.suggested = suggested;
+      for (const [fieldName] of columns) {
+        const value = valueOf(candidate[fieldName]);
+        if (row.inputs[fieldName].value !== value) row.inputs[fieldName].value = value;
+        if (candidate[fieldName]) row.origins[fieldName] = invoiceCandidateSource(candidate[fieldName]);
+        else delete row.origins[fieldName];
+      }
+      row.paint();
+    };
+    // The candidate that an untouched row stands for in a new analysis, next to rows that a person changed.
+    const successor = (row, candidates, taken) => {
+      const { index, of } = row.suggested;
+      const same = (candidate) => candidate && !taken.has(candidate) && columns.every(([fieldName]) =>
+        ["service_start", "service_end"].includes(fieldName) || valueOf(candidate[fieldName]) === row.inputs[fieldName].value);
+      if (same(candidates[index])) return candidates[index];
+      const matches = candidates.filter(same);
+      if (matches.length === 1) return matches[0];
+      return candidates.length === of && !taken.has(candidates[index]) ? candidates[index] : null;
+    };
+    // An untouched row follows the latest analysis. A person decided about every other row.
+    const refreshRows = (candidates) => {
+      const place = (index) => ({ index, of: candidates.length });
+      const current = [...rows.values()];
+      if (d.status === "pending" && !saved && !changed) {
+        candidates.forEach((candidate, index) => current[index]
+          ? showCandidate(current[index], candidate, place(index)) : addCandidate(candidate, place(index)));
+        for (const row of current.slice(candidates.length)) row.drop();
+        return;
+      }
+      const taken = new Set();
+      for (const row of current) {
+        if (row.suggested) {
+          const candidate = successor(row, candidates, taken);
+          if (!candidate) {
+            row.drop();
+            continue;
+          }
+          taken.add(candidate);
+          showCandidate(row, candidate, place(candidates.indexOf(candidate)));
+          continue;
+        }
+        // The person kept these values, but their evidence can be out of date. Saved sources have none.
+        for (const [fieldName, source] of Object.entries(row.origins)) {
+          if (!source?.evidence) continue;
+          const printed = candidates.map((candidate) => candidate[fieldName])
+            .filter((candidate) => candidate && valueOf(candidate) === row.inputs[fieldName].value);
+          const match = printed.find((candidate) => candidate.evidence?.page === source.evidence.page) ?? printed[0];
+          row.origins[fieldName] = match ? invoiceCandidateSource(match) : { kind: "manual" };
+        }
+        row.paint();
+      }
+    };
     const addButton = h("button", { type: "button", class: "btn sm", disabled: true, onclick: () => {
       changed = true;
       add();
@@ -1229,27 +1287,25 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
           grid.replaceChildren(...columns.map(([key]) => controls[key]));
         }
       },
-      receive(stored, candidates = []) {
+      receive(stored, candidates = [], analyzing = false) {
         const allColumns = columns;
         const visibleColumns = visible();
         candidates = candidates.map((row) => Object.fromEntries(visibleColumns
           .filter(([key]) => row[key]).map(([key]) => [key, row[key]]))).filter((row) => Object.keys(row).length);
-        const addStored = (row, index, sources) => add(row, Object.fromEntries(allColumns.map(([key]) =>
-          [key, sources[`${name}.${index}.${key}`]])));
+        const addStored = (row, index, sources, suggested) => add(row, Object.fromEntries(allColumns.map(([key]) =>
+          [key, sources[`${name}.${index}.${key}`]])), suggested);
         if (!loaded) {
           loaded = true;
           addButton.disabled = false;
           saved = Array.isArray(stored);
           if (Object.hasOwn(draft || {}, name)) {
             changed = true;
-            draft[name].forEach((row, index) => addStored(row, index, draftSources));
+            draft[name].forEach((row, index) => addStored(row, index, draftSources, draft.suggested?.[name]?.[index]));
           } else if (saved) stored.forEach((row, index) => addStored(row, index, savedSources));
         }
         if (!review) return;
-        if (d.status === "pending" && !saved && !changed && !prefilled && candidates.length) {
-          prefilled = true;
-          candidates.forEach(addCandidate);
-        }
+        // Until a running analysis has a result, the rows stay as they are.
+        if (!analyzing) refreshRows(candidates);
         const signature = (read) => JSON.stringify(visibleColumns.map(([fieldName]) => read(fieldName)));
         const printed = new Map();
         for (const row of candidates) {
@@ -1278,7 +1334,10 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
           suggestions.append(h("div", { class: "invoice-source" }, button, fieldSource(d, { evidence: first.evidence }, firstLabel, sourceOrg)));
         });
       },
-      hasChanges: () => changed || prefilled,
+      hasChanges: () => changed || (!saved && rows.size > 0),
+      // An untouched group is not part of a draft, because a later analysis can change it.
+      edited: () => changed,
+      suggested: () => [...rows.values()].map((row) => row.suggested),
       sources: () => [...rows.values()].flatMap(({ inputs, origins }, index) =>
         Object.keys(inputs).map((field) => [`${name}.${index}.${field}`, origins[field] ?? null])),
       values: () => [...rows.values()].map(({ inputs }) => Object.fromEntries(
@@ -1386,12 +1445,13 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       if (review && data.invoice_detail_suggestions?.several_periods) {
         scalarSources.service_start.suggestions.replaceChildren("The invoice prints several service periods. Check which one applies, or enter them in the line items.");
       }
-      for (const group of groups) group.receive(saved[group.name], candidates[group.name]);
+      const analyzing = !data.invoice_detail_suggestions && ["queued", "processing"].includes(data.status);
+      for (const group of groups) group.receive(saved[group.name], candidates[group.name], analyzing);
     },
     hasChanges: () => fields().length > 0 || groups.some((group) => group.hasChanges()),
     sourcePatch(forSave = true) {
       const entries = [...Object.entries(selected),
-        ...groups.filter((group) => group.hasChanges()).flatMap((group) => group.sources())];
+        ...groups.filter((group) => forSave ? group.hasChanges() : group.edited()).flatMap((group) => group.sources())];
       return Object.fromEntries(entries.map(([path, source]) => [path, forSave ? invoiceSourcePatch(source) : source]));
     },
     // A draft leaves out suggestions that nobody touched, because a later analysis can change them.
@@ -1400,7 +1460,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       const edited = fields().filter(([name, input]) => forSave || changedFields.has(name) || input.value !== (prefilled[name] ?? ""));
       if (edited.length) patch.fields = Object.fromEntries(edited.map(([name, input]) => [name, input.value.trim() || null]));
       for (const group of groups) {
-        if (group.hasChanges()) patch[group.name] = group.values();
+        if (forSave ? group.hasChanges() : group.edited()) patch[group.name] = group.values();
+        if (!forSave) (patch.suggested ??= {})[group.name] = group.suggested();
       }
       return patch;
     },
@@ -5043,17 +5104,27 @@ function companySearchForm(provider, inputs, org, filledIn) {
       filled.length ? `Filled in the ${filled.join(" and ")}. Review the form before you save it.` : "The source gave no details that can be saved. Enter them by hand.",
       h("br"), `Source: ${record.source} · ${record.namespace} ${record.id}`));
   };
+  const query = () => JSON.stringify([country.value, name.value, locality.value]);
   const select = (candidate) => {
     const { jurisdiction, namespace, id } = candidate.record;
+    const selectedFor = query();
     // A search result can be short or old, so read the current record where the source has one.
     const item = caps.identifiers.find((entry) => entry.namespace === namespace);
     if (!item) return fill(candidate);
     return ask({ jurisdiction, identifier: { namespace, value: id }, lookup_holder: item.requires_holder ? currentField(candidate, "legal_name") : null },
-      "Loading the company…", (reply) => reply.candidates.length === 1
-        && ["jurisdiction", "namespace", "id"].every((key) => reply.candidates[0].record[key] === candidate.record[key])
-        ? fill(reply.candidates[0]) : result.append(h("p", { role: "alert" }, "The source returned another company. Search again.")));
+      "Loading the company…", (reply) => {
+        const same = reply.candidates.length === 1
+          && ["jurisdiction", "namespace", "id"].every((key) => reply.candidates[0].record[key] === candidate.record[key]);
+        // The person has moved on to another search, so the selection no longer counts.
+        const problem = query() !== selectedFor ? "The search changed, so nothing was filled in. Search again, or select a company from the list."
+          : same ? null : "The source returned another company. Search again.";
+        if (problem) result.append(h("p", { role: "alert" }, problem));
+        else fill(reply.candidates[0]);
+      });
   };
   const search = () => {
+    // Enter works while the button is off. The message of the running request must stay.
+    if (busy) return;
     result.replaceChildren();
     return ask({ legal_name: name.value, locality: locality.value }, "Searching…", (reply) => result.replaceChildren(
       reply.more ? h("p", {}, "The source found more companies. Enter a longer name or a locality to see others.") : null,
