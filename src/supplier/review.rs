@@ -26,6 +26,8 @@ pub struct Review {
     /// The result comes from an earlier lookup. `vat.checked_at` has its time.
     pub reused: bool,
     pub retry_after_seconds: Option<u64>,
+    /// The source found more companies than it returned.
+    pub more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name_fallback: Option<String>,
 }
@@ -88,6 +90,7 @@ pub fn assess(
     };
     Review {
         status: result.status,
+        more: result.more,
         candidates: result
             .candidates
             .into_iter()

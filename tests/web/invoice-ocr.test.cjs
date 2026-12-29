@@ -146,6 +146,98 @@ test('a Mistral template hides excluded controls and retains saved values in edi
   assert.equal(details.fields.due_date, undefined);
 });
 
+test('service dates stay visible with a custom Mistral template and are saved with the rows', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  ctx.docPane({ id: 'period', status: 'pending', metadata: {} }, undefined, {});
+  const printed = (value) => ({ value, evidence: { page: 1 } });
+  receive({
+    mistral_template: ['invoice_details.po_number'],
+    invoice_details: { items: [{ description: 'Power', service_start: '2026-11-01', service_end: '2026-11-30' }] },
+    invoice_detail_suggestions: { details: { fields: {
+      service_start: printed('2026-11-01'), service_end: printed('2026-11-30') } } },
+  });
+  const input = (label) => nodes.findLast((n) => n.attrs['aria-label'] === label && n.tag === 'input');
+  assert.equal(input('Service from').value, '2026-11-01');
+  assert.equal(input('Service through').value, '2026-11-30');
+  const end = input('Service through 1');
+  end.value = '2026-10-31';
+  end.attrs.oninput();
+  await nodes.find((n) => n.children.includes('Save')).attrs.onclick();
+  const { fields, items } = requests.at(-1).body.invoice_details;
+  assert.equal(fields.service_start, '2026-11-01');
+  assert.equal(fields.service_end, '2026-11-30');
+  assert.equal(items[0].service_start, '2026-11-01');
+  assert.equal(items[0].service_end, '2026-10-31');
+});
+
+test('a printed period is adopted as a pair and disappears when a later analysis withdraws it', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const printed = (value) => ({ value, evidence: { page: 1 } });
+  const suggest = (from, through) => ({ details: { fields: { service_start: printed(from), service_end: printed(through) } } });
+  const input = (label) => nodes.findLast((n) => n.attrs['aria-label'] === label && n.tag === 'input');
+  ctx.docPane({ id: 'saved', status: 'accepted', metadata: {} }, undefined, {});
+  receive({ invoice_details: { fields: { service_start: '2026-02-01', service_end: '2026-02-28' } },
+    invoice_detail_suggestions: suggest('2026-01-01', '2026-01-31') });
+  nodes.find((n) => n.tag === 'button' && n.children.includes('Use printed value · 2026-01-01')).attrs.onclick();
+  assert.equal(input('Service through').value, '2026-01-31');
+  await nodes.find((n) => n.children.includes('Save')).attrs.onclick();
+  assert.deepEqual({ ...requests.at(-1).body.invoice_details.fields }, { service_start: '2026-01-01', service_end: '2026-01-31' });
+
+  ctx.docPane({ id: 'pending', status: 'pending', metadata: {} }, undefined, {});
+  receive({ invoice_details: {}, invoice_detail_suggestions: suggest('2026-01-01', '2026-01-31') });
+  assert.equal(input('Service from').value, '2026-01-01');
+  receive({ invoice_details: {}, invoice_detail_suggestions: { details: { fields: {} }, several_periods: true } });
+  assert.equal(input('Service from').value, '');
+  await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  assert.equal(requests.at(-1).body.invoice_details?.fields?.service_start, undefined);
+  assert.equal(requests.at(-1).body.invoice_field_sources?.['fields.service_start'], undefined);
+});
+
+test('a later analysis never replaces one date of a period, or fills a reopened draft with old dates', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const printed = (value) => ({ value, evidence: { page: 1 } });
+  const suggest = (from, through) => ({ invoice_details: {}, invoice_detail_suggestions: { details: { fields: { service_start: printed(from), service_end: printed(through) } } } });
+  const input = (label) => nodes.findLast((n) => n.attrs['aria-label'] === label && n.tag === 'input');
+  const type = (label, value) => { input(label).value = value; input(label).attrs.oninput(); };
+  ctx.docPane({ id: 'edited', status: 'pending', metadata: {} }, undefined, {});
+  receive(suggest('2026-01-01', '2026-01-31'));
+  type('Service from', '2026-01-02');
+  receive(suggest('2026-02-01', '2026-02-28'));
+  await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  const { invoice_details, invoice_field_sources } = requests.at(-1).body;
+  assert.deepEqual([invoice_details.fields.service_start, invoice_details.fields.service_end], ['2026-01-02', '2026-01-31']);
+  assert.equal(invoice_field_sources['fields.service_end'].kind, 'manual');
+
+  ctx.docPane({ id: 'reopened', status: 'pending', metadata: {} }, undefined, {});
+  receive(suggest('2026-01-01', '2026-01-31'));
+  type('Purchase order number', 'PO-1');
+  ctx.docPane({ id: 'reopened', status: 'pending', metadata: {} }, undefined, {});
+  receive({ invoice_details: {}, invoice_detail_suggestions: { details: { fields: {} } } });
+  assert.equal(input('Purchase order number').value, 'PO-1');
+  assert.equal(input('Service from').value, '');
+});
+
+test('editing one saved date keeps the other with its source', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const input = (label) => nodes.findLast((n) => n.attrs['aria-label'] === label && n.tag === 'input');
+  const saved = { invoice_details: { fields: { service_start: '2026-01-01', service_end: '2026-01-31' } }, invoice_field_sources: { 'fields.service_end': { kind: 'printed' } } };
+  const open = () => ctx.docPane({ id: 'saved', status: 'pending', metadata: {} }, undefined, {});
+  open();
+  // The person is faster than the saved details.
+  input('Service from').value = '2026-01-02';
+  input('Service from').attrs.oninput();
+  receive(saved);
+  assert.equal(input('Service through').value, '2026-01-31');
+  input('Service from').attrs.oninput();
+  open();
+  receive(saved);
+  await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  const { invoice_details, invoice_field_sources } = requests.at(-1).body;
+  assert.equal(invoice_details.fields.service_start, '2026-01-02');
+  assert.notEqual(invoice_details.fields.service_end, null);
+  assert.equal(Object.hasOwn(invoice_field_sources, 'fields.service_end'), false);
+});
+
 test('Mistral orders issue and due dates together in the invoice details section', () => {
   const { ctx, inputs, receive } = harness();
   const pane = ctx.docPane({id:'i',status:'pending'}, undefined, {});

@@ -23,6 +23,7 @@ pub fn capabilities() -> Capabilities {
             format: IdentifierFormat::Vat,
         }],
         name_and_locality: false,
+        company_search: None,
         match_fields: vec![
             matched(MatchField::LegalName),
             matched(MatchField::Street),

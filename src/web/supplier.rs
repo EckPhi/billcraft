@@ -55,13 +55,32 @@ pub(super) async fn lookup(
     Path(id): Path<String>,
     Json(input): Json<LookupInput>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
+    run(web, headers, Some(id), input).await
+}
+
+/// Searches companies for a new vendor. It saves nothing.
+pub(super) async fn search(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<LookupInput>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    run(web, headers, None, input).await
+}
+
+async fn run(
+    web: Arc<Web>,
+    headers: HeaderMap,
+    doc: Option<String>,
+    input: LookupInput,
+) -> Result<Response, (StatusCode, Json<Value>)> {
     let org = org_for_write(&web, &headers)?;
     // Finish accounting even when the browser disconnects during a possible charge.
-    let result =
-        tokio::spawn(async move { service::lookup(&web.app.store, &org.id, &id, input).await })
-            .await
-            .map_err(|error| access_error(AccessError::Storage(error.into())))?
-            .map_err(access_error)?;
+    let result = tokio::spawn(async move {
+        service::lookup(&web.app.store, &org.id, doc.as_deref(), input).await
+    })
+    .await
+    .map_err(|error| access_error(AccessError::Storage(error.into())))?
+    .map_err(access_error)?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(json!(result))).into_response())
 }
 
@@ -77,6 +96,8 @@ pub(super) async fn reconcile(
     Ok(Json(json!({ "settled": settled })))
 }
 
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -383,8 +383,9 @@ impl Invocation {
             Ok(response) => response,
             Err(error) => return Ok(self.failed(error)),
         };
-        // A gateway that timed out had passed the request on.
-        self.uncertain |= matches!(status, 504 | 524) && endpoint.method == Method::Post;
+        // A service can fail after it saved the document, and a gateway can lose its answer.
+        self.uncertain |=
+            matches!(status, 500 | 502 | 504 | 524) && endpoint.method == Method::Post;
         if (200..300).contains(&status) && endpoint.method == Method::Post {
             self.delivered = true;
             if let Ok(value) = serde_json::from_str::<Value>(&text) {
