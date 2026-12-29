@@ -1,6 +1,6 @@
 //! Bank accounts that a person selected, and what the ERP reported about them. The reported facts
-//! are a copy that can be read again. Reviews and confirmations come from people.
-use super::{Coverage, Reason};
+//! are a copy that can be read again. Confirmations come from people.
+use super::Coverage;
 use crate::financial::contract::{
     Allocation, BankStatus, BankTransaction, DateRange, RecordVersion, Scope,
 };
@@ -10,6 +10,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub const SCHEMA: &str = "
+    -- Builds before 2.11.0 stored reasons for bookings without an invoice.
+    DROP TABLE IF EXISTS erp_bank_reviews;
     CREATE TABLE IF NOT EXISTS erp_bank_accounts (
         org TEXT NOT NULL, connection TEXT NOT NULL, company TEXT NOT NULL,
         account TEXT NOT NULL, label TEXT NOT NULL, detail TEXT,
@@ -57,12 +59,6 @@ pub const SCHEMA: &str = "
         ON erp_bank_allocations(org, connection, company, invoice);
     CREATE INDEX IF NOT EXISTS erp_bank_allocation_transaction
         ON erp_bank_allocations(org, connection, company, account, transaction_id);
-    -- Why a booking needs no invoice.
-    CREATE TABLE IF NOT EXISTS erp_bank_reviews (
-        org TEXT NOT NULL, connection TEXT NOT NULL, company TEXT NOT NULL,
-        account TEXT NOT NULL, transaction_id TEXT NOT NULL, data TEXT NOT NULL,
-        PRIMARY KEY (org, connection, company, account, transaction_id)
-    );
     -- Periods that a person declared complete, because the ERP cannot tell.
     CREATE TABLE IF NOT EXISTS erp_bank_confirmations (
         id TEXT PRIMARY KEY NOT NULL,
@@ -71,12 +67,11 @@ pub const SCHEMA: &str = "
     );
 ";
 
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 5] = [
     "erp_bank_accounts",
     "erp_bank_windows",
     "erp_bank_transactions",
     "erp_bank_allocations",
-    "erp_bank_reviews",
     "erp_bank_confirmations",
 ];
 
@@ -111,17 +106,6 @@ pub(in crate::financial) struct Account {
     pub label: String,
     pub detail: Option<String>,
     pub start: NaiveDate,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(in crate::financial) struct Review {
-    pub account: String,
-    pub transaction: String,
-    /// The booking that the person saw. The review ends if its date or amount changes.
-    pub stamp: String,
-    pub reason: Reason,
-    pub note: String,
-    pub reviewed_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -669,13 +653,6 @@ fn merge<T: Fact>(
     Ok(changed)
 }
 
-pub(in crate::financial) fn reviews(
-    db: &Connection,
-    scope: &Scope,
-) -> rusqlite::Result<Vec<Review>> {
-    rows(db, scope, "erp_bank_reviews")
-}
-
 pub(in crate::financial) fn confirmations(
     db: &Connection,
     scope: &Scope,
@@ -696,46 +673,6 @@ fn rows<T: DeserializeOwned>(
         |row| decode(row, 0),
     )?
     .collect()
-}
-
-pub(in crate::financial) fn save_review(
-    db: &Connection,
-    scope: &Scope,
-    review: &Review,
-) -> rusqlite::Result<()> {
-    db.execute(
-        "INSERT OR REPLACE INTO erp_bank_reviews(org, connection, company, account, transaction_id, data)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            scope.organization,
-            scope.connection,
-            scope.company,
-            review.account,
-            review.transaction,
-            encode(review)?
-        ],
-    )?;
-    Ok(())
-}
-
-pub(in crate::financial) fn remove_review(
-    db: &Connection,
-    scope: &Scope,
-    account: &str,
-    transaction: &str,
-) -> rusqlite::Result<()> {
-    db.execute(
-        "DELETE FROM erp_bank_reviews
-         WHERE org=?1 AND connection=?2 AND company=?3 AND account=?4 AND transaction_id=?5",
-        params![
-            scope.organization,
-            scope.connection,
-            scope.company,
-            account,
-            transaction
-        ],
-    )?;
-    Ok(())
 }
 
 pub(in crate::financial) fn save_confirmation(

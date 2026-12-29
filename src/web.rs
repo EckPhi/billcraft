@@ -325,7 +325,6 @@ fn router_with_credentials(
             post(financial::confirm_bank_period).delete(financial::withdraw_bank_period),
         )
         .route("/api/erp-bank/entries", get(financial::bank_entries))
-        .route("/api/erp-bank/reviews", put(financial::review_bank_entry))
         .route("/api/erp-payments/{id}", get(financial::invoice_payment))
         .route("/api/vendors", get(vendors::list).post(vendors::create))
         .route(

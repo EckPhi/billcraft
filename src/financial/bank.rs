@@ -6,7 +6,7 @@ pub(crate) mod storage;
 
 use self::amount::Exact;
 use self::status::{booking_standing, Doubt, Feed, Standing, Status};
-use self::storage::{Account, Batch, Confirmation, Filter, Known, Review, Window};
+use self::storage::{Account, Batch, Confirmation, Filter, Known, Window};
 use super::contract::{
     Allocation, BankQuery, BankTransaction, CoverageState, Data, DateRange, Money, Operation,
     RecordKind, Request, Scope,
@@ -44,16 +44,6 @@ pub(super) struct Coverage {
     pub intervals: Vec<DateRange>,
     pub source: Option<String>,
     pub last_successful_at: Option<DateTime<Utc>>,
-}
-
-/// Why a booking needs no invoice. Only a person can say so.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Reason {
-    Fee,
-    Transfer,
-    Tax,
-    NoDocument,
 }
 
 /// Whether the adapter can read bookings and their payments.
@@ -483,8 +473,6 @@ enum Matching {
     Matched,
     Partial,
     Unmatched,
-    /// A person said that it needs no invoice.
-    Reviewed,
     Reversed,
     Retracted,
     NoLongerReported,
@@ -495,8 +483,6 @@ enum Matching {
 pub struct Entry {
     account: String,
     transaction: String,
-    /// Names what the person sees, so a review never applies to another amount.
-    stamp: String,
     booking_date: NaiveDate,
     value_date: Option<NaiveDate>,
     amount: Money,
@@ -510,7 +496,6 @@ pub struct Entry {
     matching: Matching,
     allocated: Option<Money>,
     invoices: Vec<InvoiceRef>,
-    review: Option<Review>,
 }
 
 /// An ERP invoice that the booking pays.
@@ -523,19 +508,10 @@ struct InvoiceRef {
     invoice_number: Option<String>,
 }
 
-fn stamp(item: &BankTransaction) -> String {
-    let amount = &item.amount;
-    format!(
-        "{} {} {}",
-        item.booking_date, amount.amount, amount.currency
-    )
-}
-
-/// Whether a booking still needs an invoice, and how much of it the ERP assigned.
+/// How much of a booking the ERP assigned to invoices.
 fn matching(
     booking: &Known<BankTransaction>,
     allocations: &[Known<Allocation>],
-    reviewed: bool,
 ) -> (Matching, Option<Exact>) {
     match booking_standing(booking) {
         Standing::Reversed => return (Matching::Reversed, None),
@@ -550,7 +526,6 @@ fn matching(
     };
     let matching = match (compared, sum.sign()) {
         (Ordering::Equal, _) => Matching::Matched,
-        _ if reviewed => Matching::Reviewed,
         (_, Ordering::Equal) => Matching::Unmatched,
         _ => Matching::Partial,
     };
@@ -560,10 +535,11 @@ fn matching(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntriesQuery {
-    /// Any day of a month. Without one, only outgoing bookings that need a decision are listed.
-    pub month: Option<NaiveDate>,
+    /// Any day of the month.
+    pub month: NaiveDate,
 }
 
+/// The bookings of a month, to explain a payment. Matching them is up to the ERP.
 pub fn entries(store: &Store, org: &str, query: EntriesQuery) -> Result<Vec<Entry>, Error> {
     with_org(store, org, |state, db| {
         let Some(record) = super::storage::connection(db, org)? else {
@@ -577,9 +553,9 @@ fn entries_in(
     state: &State,
     db: &rusqlite::Connection,
     scope: &Scope,
-    month: Option<NaiveDate>,
+    month: NaiveDate,
 ) -> Result<Vec<Entry>, Error> {
-    let filter = month.map_or(Filter::All, |month| Filter::Dates(storage::month_of(month)));
+    let filter = Filter::Dates(storage::month_of(month));
     let mut allocations: HashMap<(String, String), Vec<Known<Allocation>>> = HashMap::new();
     // An allocation can have another date than its booking, which must not hide the contradiction.
     for known in storage::facts::<Allocation>(db, scope, Filter::All)? {
@@ -590,10 +566,6 @@ fn entries_in(
         );
         allocations.entry(key).or_default().push(known);
     }
-    let mut reviews: HashMap<_, _> = storage::reviews(db, scope)?
-        .into_iter()
-        .map(|review| ((review.account.clone(), review.transaction.clone()), review))
-        .collect();
     let links: HashMap<_, _> = link::storage::all(db, scope, false)?
         .into_iter()
         .map(|link| (link.record, link.document))
@@ -612,22 +584,9 @@ fn entries_in(
             record.account.clone().unwrap_or_default(),
             record.id.clone(),
         );
-        let stamp = stamp(item);
-        // A review belongs to the amount and date that the person saw.
-        let review = reviews.remove(&key).filter(|review| review.stamp == stamp);
         let parts = allocations.remove(&key).unwrap_or_default();
-        let (matching, sum) = matching(&booking, &parts, review.is_some());
+        let (matching, sum) = matching(&booking, &parts);
         let incoming = !item.amount.amount.starts_with('-');
-        let decided = !matches!(
-            matching,
-            Matching::Unmatched
-                | Matching::Partial
-                | Matching::Mismatch
-                | Matching::NoLongerReported
-        );
-        if month.is_none() && (incoming || decided) {
-            continue;
-        }
         let mut invoices: Vec<InvoiceRef> = Vec::new();
         for part in &parts {
             let id = &part.item.invoice.id;
@@ -649,7 +608,6 @@ fn entries_in(
         entries.push(Entry {
             account: key.0,
             transaction: key.1,
-            stamp,
             booking_date: item.booking_date,
             value_date: item.value_date,
             incoming,
@@ -663,64 +621,9 @@ fn entries_in(
             observed_at: item.provenance.observed_at,
             matching,
             invoices,
-            review,
         });
     }
     Ok(entries)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReviewInput {
-    pub revision: String,
-    pub account: String,
-    pub transaction: String,
-    pub stamp: String,
-    /// `null` withdraws the review.
-    #[serde(deserialize_with = "Option::deserialize")]
-    reason: Option<Reason>,
-    #[serde(default)]
-    pub note: String,
-}
-
-/// Records why an outgoing booking needs no invoice.
-pub fn review(store: &Store, org: &str, input: ReviewInput) -> Result<Overview, Error> {
-    let note = note(&input.note)?;
-    if input.reason == Some(Reason::NoDocument) && note.is_empty() {
-        return Err(Error::Invalid("Explain why there is no document"));
-    }
-    change(store, org, &input.revision, |_, db, scope| {
-        known_account(db, scope, &input.account)?;
-        let Some(reason) = input.reason else {
-            storage::remove_review(db, scope, &input.account, &input.transaction)?;
-            return Ok(());
-        };
-        let filter = Filter::Record(&input.account, &input.transaction);
-        let booking = storage::facts::<BankTransaction>(db, scope, filter)?
-            .pop()
-            .ok_or(Error::NotFound("Unknown booking"))?;
-        if stamp(&booking.item) != input.stamp {
-            return Err(Error::Changed("The booking changed. Check it again."));
-        }
-        let filter = Filter::Transaction(&input.account, &input.transaction);
-        let (matching, _) = matching(&booking, &storage::facts(db, scope, filter)?, false);
-        if !booking.item.amount.amount.starts_with('-')
-            || !matches!(matching, Matching::Unmatched | Matching::Partial)
-        {
-            return Err(Error::Invalid(
-                "Only an outgoing booking without a complete match needs a reason",
-            ));
-        }
-        let review = Review {
-            account: input.account.clone(),
-            transaction: input.transaction.clone(),
-            stamp: input.stamp.clone(),
-            reason,
-            note,
-            reviewed_at: Utc::now(),
-        };
-        Ok(storage::save_review(db, scope, &review)?)
-    })
 }
 
 /// The payment of an invoice according to the bank. Its due date, payment details and QR code are
@@ -837,14 +740,12 @@ fn payment_in(
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Saved {
     accounts: Vec<Account>,
-    reviews: Vec<Review>,
     confirmations: Vec<Confirmation>,
 }
 
 pub(super) fn save(db: &rusqlite::Connection, scope: &Scope) -> rusqlite::Result<Saved> {
     Ok(Saved {
         accounts: storage::accounts(db, scope)?,
-        reviews: storage::reviews(db, scope)?,
         confirmations: storage::confirmations(db, scope)?,
     })
 }
@@ -861,11 +762,36 @@ pub(super) fn restore(
         );
         storage::save_account(db, scope, account)?;
     }
-    for review in &saved.reviews {
-        storage::save_review(db, scope, review)?;
-    }
     for confirmation in &saved.confirmations {
         storage::save_confirmation(db, scope, confirmation)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Versions before 2.11.0 that were built from `main` stored reasons for bookings.
+    #[test]
+    fn reasons_from_an_earlier_build_are_ignored_and_removed() {
+        let saved: Saved = serde_json::from_value(serde_json::json!({
+            "accounts": [{"id": "a", "label": "Giro", "detail": null, "start": "2026-11-01"}],
+            "reviews": [{"account": "a", "transaction": "t1", "stamp": "2026-12-02 -4.90 EUR",
+                "reason": "fee", "note": "", "reviewed_at": "2026-12-03T00:00:00Z"}],
+            "confirmations": [],
+        }))
+        .unwrap();
+        assert_eq!(saved.accounts.len(), 1);
+        let again = serde_json::to_value(&saved).unwrap();
+        assert!(again.get("reviews").is_none());
+
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE erp_bank_reviews (org TEXT)")
+            .unwrap();
+        db.execute_batch(storage::SCHEMA).unwrap();
+        let tables = "SELECT count(*) FROM sqlite_master WHERE name='erp_bank_reviews'";
+        let left: i64 = db.query_row(tables, [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
 }

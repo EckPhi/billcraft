@@ -127,13 +127,13 @@ The invoice details show the **payment according to the bank**, separately from 
 
 **Completeness.** For each month, the page shows what the ERP reports about completeness. If the ERP cannot tell, a person can use **Confirm period** with a note on how they checked it. BillCraft saves the note and time, and shows this separately from the ERP's own report. It counts only for months whose data was read after the confirmation. It can make an invoice **Unpaid**, but never paid.
 
-**Bookings.** The page lists outgoing bookings without a complete match. Match them in the ERP, or use **No invoice needed** and choose bank fee, own transfer, tax or no document. BillCraft never chooses a reason itself. If the date or amount of the booking changes, the reason no longer applies. Choose a month to see all its bookings, including incoming ones, which BillCraft does not interpret.
+**Bookings.** The page lists the bookings of a month, including incoming ones, and what the ERP matched them with. The list is only for reading and helps to explain a payment status. Match bookings in the ERP. Bookings without an invoice, such as bank fees or a missing receipt, are also handled there, so BillCraft does not ask for a decision about them.
 
-Removing an account deletes its bookings, reasons and confirmations from BillCraft. Another ERP address or adapter deletes all of them. Another company starts without accounts, and the previous ones return with the previous company.
+Removing an account deletes its bookings and confirmations from BillCraft. Another ERP address or adapter deletes all of them. Another company starts without accounts, and the previous ones return with the previous company.
 
 ### Backups
 
-Backups that include invoices also include the ERP address, adapter, company, mappings, record links, unfinished transfers, selected bank accounts, reasons and confirmed periods, even without settings. Mappings and links of companies that the connection used before are included, because they apply again if it returns to that company. They never contain the credential or the bookings, which BillCraft reads again. After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
+Backups that include invoices also include the ERP address, adapter, company, mappings, record links, unfinished transfers, selected bank accounts and confirmed periods, even without settings. Mappings and links of companies that the connection used before are included, because they apply again if it returns to that company. They never contain the credential or the bookings, which BillCraft reads again. After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
 
 BillCraft then checks every linked record. A draft that changed after the backup counts as edited, so you decide which version to keep. Unfinished transfers first look up their original key. Unattended ones then wait for a person while unattended sync is off. Invoices that were sent after the backup have no link, but the ERP preview finds them by their document ID, and you can link them again. Do not let the original and the restored installation use the same ERP at the same time.
 

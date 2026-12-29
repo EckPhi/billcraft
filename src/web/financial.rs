@@ -317,15 +317,6 @@ pub(super) async fn bank_entries(
     reply(bank::entries(&web.app.store, &org.id, query))
 }
 
-pub(super) async fn review_bank_entry(
-    State(web): S,
-    headers: HeaderMap,
-    Json(input): Json<bank::ReviewInput>,
-) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
-    reply(bank::review(&web.app.store, &org.id, input))
-}
-
 pub(super) async fn invoice_payment(
     State(web): S,
     headers: HeaderMap,
