@@ -391,10 +391,17 @@ fn entries(
         let plan = plan.and_then(Result::ok);
         let facts = plan.as_ref().map(|plan| {
             let content = &plan.content;
+            // Data that only became old does not change what is missing.
+            let gaps = content
+                .gaps
+                .iter()
+                .filter(|gap| gap.gap != super::Gap::Stale);
+            let gaps: Vec<_> = gaps.map(|gap| json!([gap.id, gap.gap])).collect();
             json!([
                 content.items,
                 content.excluded,
                 content.open,
+                gaps,
                 plan.obsolete()
             ])
         });

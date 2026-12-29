@@ -97,6 +97,23 @@ async fn payments_are_sorted_by_what_is_known() {
         && row["count"] == 1
         && row["amount"]["amount"] == "100.00"));
 
+    // The bookings are only known up to a day before the due date, so it can be paid by now.
+    let complete = world.books().complete;
+    world.books().complete = Some(DateRange {
+        from: day(4, 1),
+        through: ago(5),
+    });
+    world.refresh().await;
+    assert!(office.issue("overdue:late").await.is_none());
+    let unknown = office.issue("payment_unknown:late").await.unwrap();
+    assert_eq!(
+        (&unknown["doubt"], &unknown["amount"]),
+        (&json!("coverage"), &Value::Null)
+    );
+    assert_eq!(office.overview().await["payments"]["unknown"], 1);
+    world.books().complete = complete;
+    world.refresh().await;
+
     // An organization can wait some days after the due date.
     let path = format!("/api/orgs/{}", world.fixture.org);
     for (days, code) in [(366, StatusCode::BAD_REQUEST), (3, StatusCode::OK)] {

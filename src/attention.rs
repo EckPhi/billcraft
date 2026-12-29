@@ -218,6 +218,7 @@ impl Builder<'_> {
             };
             let due = doc.invoice_details.fields.get(&Field::DueDate);
             let due = due.and_then(|due| due.as_ref()?.parse::<NaiveDate>().ok());
+            let mut doubt = found.doubt;
             let (kind, detail) = match found.status {
                 Status::Paid | Status::Credited => {
                     counts.settled += 1;
@@ -244,6 +245,9 @@ impl Builder<'_> {
                 Status::Unpaid | Status::Partial => {
                     counts.open += 1;
                     let grace = Duration::days(self.org.overdue_after_days.into());
+                    let late = due.map(|due| due + grace).filter(|last| *last < today);
+                    // It may have been paid on a day whose bookings are not known yet.
+                    let proven = late.is_none_or(|last| found.covered >= Some(last));
                     let partial = found.status == Status::Partial;
                     let note = if partial { "Partly paid" } else { "Unpaid" };
                     match due {
@@ -254,12 +258,18 @@ impl Builder<'_> {
                                 .into(),
                         ),
                         // A gap in the bookings can hide the payment of the rest.
-                        _ if partial && found.incomplete => (
+                        _ if partial && (found.covered.is_none() || !proven) => (
                             Kind::PartlyPaid,
                             "Partly paid. Bookings can be missing, so the rest may be paid as well"
                                 .into(),
                         ),
-                        Some(due) if due + grace < today => (Kind::Overdue, note.into()),
+                        _ if !proven => {
+                            counts.open -= 1;
+                            counts.unknown += 1;
+                            doubt = Some(Doubt::Coverage);
+                            (Kind::PaymentUnknown, "It may be paid by now".into())
+                        }
+                        _ if late.is_some() => (Kind::Overdue, note.into()),
                         _ if partial => (Kind::PartlyPaid, note.into()),
                         Some(_) => (Kind::NotDue, note.into()),
                         None => (Kind::NoDueDate, format!("{note}, without a due date")),
@@ -269,10 +279,10 @@ impl Builder<'_> {
             // The ERP may not say how much of a partly paid invoice is still open.
             let facts = json!([
                 found.status,
-                found.doubt,
+                doubt,
                 found.remaining,
                 found.pending,
-                found.incomplete,
+                kind,
                 due
             ]);
             let issue = self.invoice(kind, doc, "", facts, detail);
@@ -280,7 +290,7 @@ impl Builder<'_> {
                 issue.amount = found.remaining.clone();
             }
             issue.due = due;
-            issue.doubt = found.doubt;
+            issue.doubt = doubt;
             issue.months = found.months.clone();
             issue.url = found.url.clone();
         }
@@ -382,7 +392,11 @@ fn evaluate(
         let unknown = payments.invoices.iter();
         let unknown = unknown.filter(|invoice| invoice.status == Status::Unknown);
         uncertain.extend(unknown.map(|invoice| invoice.document.clone()));
-        build.payments(&docs, &payments, org.date(now))
+        let counts = build.payments(&docs, &payments, org.date(now));
+        let doubtful = build.issues.iter();
+        let doubtful = doubtful.filter(|issue| issue.kind == Kind::PaymentUnknown);
+        uncertain.extend(doubtful.filter_map(|issue| issue.document.clone()));
+        counts
     });
     build.invoices(store, &docs);
     for (id, facts) in

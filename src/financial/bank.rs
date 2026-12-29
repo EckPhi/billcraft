@@ -879,8 +879,8 @@ pub(crate) struct Settling {
     pub remaining: Option<Money>,
     /// The ERP counts a payment that no booking confirms yet.
     pub pending: bool,
-    /// Bookings since the invoice date can be missing.
-    pub incomplete: bool,
+    /// The last day up to which all bookings since the invoice date are known.
+    pub covered: Option<NaiveDate>,
     /// Months with a confirmed payment (YYYY-MM).
     pub months: Vec<String>,
     pub url: Option<String>,
@@ -931,7 +931,7 @@ pub(crate) fn payments(
             doubt: verdict.doubt,
             remaining: verdict.remaining,
             pending: verdict.pending.is_some(),
-            incomplete: verdict.interrupted || verdict.covered_through.is_none(),
+            covered: verdict.covered_through.filter(|_| !verdict.interrupted),
             months,
             url: link.url,
             document: link.document,

@@ -226,7 +226,8 @@ calculated from the current data each time, so a solved issue disappears by itse
 - Payments come from the bookings that the ERP reported. An invoice is only called unpaid while the
   bank data is recent and complete enough. Otherwise its payment is *unknown*, and the page says how
   many invoices that affects. Invoices without an ERP record are counted separately.
-- An unpaid invoice is overdue on the day after its due date. **Settings → General → Days until
+- An unpaid invoice is overdue on the day after its due date, once all bookings through that day are
+  known. **Settings → General → Days until
   overdue** adds days to that.
 - **Acknowledge** says that somebody knows about an issue. **Ignore** needs a reason and also leaves
   the amount out of the totals. Both apply until something about the issue changes, for example the
