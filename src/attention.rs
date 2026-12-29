@@ -253,6 +253,12 @@ impl Builder<'_> {
                             "Partly paid. The ERP has another payment that no booking confirms yet"
                                 .into(),
                         ),
+                        // A gap in the bookings can hide the payment of the rest.
+                        _ if partial && found.incomplete => (
+                            Kind::PartlyPaid,
+                            "Partly paid. Bookings can be missing, so the rest may be paid as well"
+                                .into(),
+                        ),
                         Some(due) if due + grace < today => (Kind::Overdue, note.into()),
                         _ if partial => (Kind::PartlyPaid, note.into()),
                         Some(_) => (Kind::NotDue, note.into()),
@@ -266,6 +272,7 @@ impl Builder<'_> {
                 found.doubt,
                 found.remaining,
                 found.pending,
+                found.incomplete,
                 due
             ]);
             let issue = self.invoice(kind, doc, "", facts, detail);
@@ -393,7 +400,7 @@ fn evaluate(
         let reasons = month.reasons.iter().map(|text| text.trim_end_matches('.'));
         let reasons = reasons.collect::<Vec<_>>().join(". ");
         let detail = format!("{} for {}: {reasons}", month.name, month.month);
-        let facts = json!([month.reasons, month.changed]);
+        let facts = json!([month.reasons, month.changed, month.facts]);
         let issue = build.add(Kind::MonthlyExport, &subject, facts, detail);
         issue.destination = Some(month.destination);
         issue.months = vec![month.month];
@@ -461,6 +468,17 @@ fn decide_all(
     }
     for issue in issues.iter_mut() {
         let mut decisions = known.remove(&issue.id).unwrap_or_default();
+        // It stays over, even if the old facts come back.
+        if decisions
+            .iter()
+            .any(|decision| decision.applies && decision.facts != issue.facts)
+        {
+            db.execute(
+                "UPDATE issue_decisions SET ended=?4
+                 WHERE org=?1 AND issue=?2 AND facts<>?3 AND ended IS NULL",
+                params![org, issue.id, issue.facts, now.to_rfc3339()],
+            )?;
+        }
         let last = decisions.len().saturating_sub(1);
         for (index, decision) in decisions.iter_mut().enumerate() {
             decision.applies &= index == last && decision.facts == issue.facts;
@@ -570,11 +588,13 @@ pub(crate) struct Saved {
     ended: Option<String>,
 }
 
-pub(crate) fn saved(db: &Connection) -> rusqlite::Result<Vec<Saved>> {
-    db.prepare(
+/// The decisions of the organizations that the backup contains.
+pub(crate) fn saved(db: &Connection, state: &State) -> rusqlite::Result<Vec<Saved>> {
+    let known = |org: &str| state.organizations.iter().any(|entry| entry.id == org);
+    let mut query = db.prepare(
         "SELECT org, issue, facts, action, reason, at, ended FROM issue_decisions ORDER BY id",
-    )?
-    .query_map([], |row| {
+    )?;
+    let rows = query.query_map([], |row| {
         Ok(Saved {
             org: row.get(0)?,
             issue: row.get(1)?,
@@ -584,8 +604,9 @@ pub(crate) fn saved(db: &Connection) -> rusqlite::Result<Vec<Saved>> {
             at: row.get(5)?,
             ended: row.get(6)?,
         })
-    })?
-    .collect()
+    })?;
+    rows.filter(|entry| entry.as_ref().map_or(true, |entry| known(&entry.org)))
+        .collect()
 }
 
 pub(crate) fn restore(db: &Connection, state: &State, saved: &[Saved]) -> Result<()> {

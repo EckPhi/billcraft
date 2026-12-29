@@ -492,7 +492,13 @@ pub(crate) fn attention(
     let mut found: Vec<_> = rows("links")
         .iter()
         .map(|row| {
-            let facts = json!([row["status"], row["orphan"], row["changes"], row["edits"]]);
+            let facts = json!([
+                row["status"],
+                row["orphan"],
+                row["changes"],
+                row["edits"],
+                row["problem"]
+            ]);
             (id(row), facts.to_string())
         })
         .collect();

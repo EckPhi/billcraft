@@ -298,7 +298,7 @@ fn write_backup(store: &Store, state: State, dir: &Path) -> Result<tempfile::Nam
         Vec::new()
     } else {
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-        crate::attention::saved(&db)?
+        crate::attention::saved(&db, &state)?
     };
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     let mut zip = ZipWriter::new(tmp.as_file_mut());

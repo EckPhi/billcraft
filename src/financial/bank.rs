@@ -879,6 +879,8 @@ pub(crate) struct Settling {
     pub remaining: Option<Money>,
     /// The ERP counts a payment that no booking confirms yet.
     pub pending: bool,
+    /// Bookings since the invoice date can be missing.
+    pub incomplete: bool,
     /// Months with a confirmed payment (YYYY-MM).
     pub months: Vec<String>,
     pub url: Option<String>,
@@ -929,6 +931,7 @@ pub(crate) fn payments(
             doubt: verdict.doubt,
             remaining: verdict.remaining,
             pending: verdict.pending.is_some(),
+            incomplete: verdict.interrupted || verdict.covered_through.is_none(),
             months,
             url: link.url,
             document: link.document,
@@ -936,8 +939,24 @@ pub(crate) fn payments(
     }
     let accounts = feeds.into_iter().filter_map(|feed| {
         let stale = feed.stale(now, today);
+        // Banks and imports need some days, and nothing before that matters here.
+        let recent = (today - chrono::Duration::days(35)).max(feed.account.start);
+        let late = feed
+            .covered_through(recent)
+            .is_none_or(|day| day < today - chrono::Duration::days(7));
         let problem = feed.reads.iter().rev().find_map(|r| r.problem.clone());
-        let text = problem.or(stale.then(|| "The bank data is not recent.".into()))?;
+        let text = problem.or_else(|| {
+            let text = if !feed.imported() {
+                "The bookings are still being read for the first time."
+            } else if stale {
+                "The bank data is not recent."
+            } else if late {
+                "The ERP does not confirm that all recent bookings are there."
+            } else {
+                return None;
+            };
+            Some(text.into())
+        })?;
         Some((feed.account.id, feed.account.label, text))
     });
     Ok(Some(Payments {

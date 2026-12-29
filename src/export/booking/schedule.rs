@@ -327,7 +327,7 @@ pub fn history(store: &Store, org: &str, id: &str, now: DateTime<Utc>) -> Result
                 "date": close(dates, schedule)}))
         });
         let mut rows = Vec::new();
-        for entry in entries(state, db, store, dest)? {
+        for entry in entries(state, db, store, dest, false)? {
             let revisions: Vec<_> = entry.revisions.iter().rev().map(summary).collect();
             rows.push(
                 json!({"month": entry.month, "job": entry.job, "changed": entry.changed,
@@ -344,6 +344,8 @@ struct Entry {
     revisions: Vec<Run>,
     /// Whether the latest package is out of date. Missing if nobody can tell.
     changed: Option<bool>,
+    /// What an export would contain now.
+    facts: Value,
 }
 
 fn entries(
@@ -351,6 +353,7 @@ fn entries(
     db: &Connection,
     store: &Store,
     dest: &Destination,
+    open: bool,
 ) -> Result<Vec<Entry>, Failure> {
     let (org, id) = (dest.org_id.as_str(), dest.id.as_str());
     let mut months = storage::months(db, org, id)?;
@@ -360,10 +363,16 @@ fn entries(
     }
     months.sort_unstable_by(|a, b| b.cmp(a));
     months.dedup();
-    months.truncate(HISTORY);
     let mut found = Vec::new();
-    for month in months {
+    for (index, month) in months.into_iter().enumerate() {
         let job = job(db, org, id, &month)?;
+        let waits = open
+            && job
+                .as_ref()
+                .is_some_and(|job| matches!(job.status, Status::NeedsReview | Status::Failed));
+        if index >= HISTORY && !waits {
+            continue;
+        }
         let revisions = storage::revisions(db, org, id, &month)?;
         let finished = revisions.last().is_some_and(|run| run.complete)
             || job.as_ref().is_some_and(|job| job.status == Status::Empty);
@@ -372,8 +381,18 @@ fn entries(
             month,
         };
         // Settings that no longer fit do not hide the history.
-        let plan = finished.then(|| plan(state, db, store, org, &input));
-        let changed = plan.and_then(Result::ok).map(|plan| match &plan.previous {
+        let plan = (finished || waits).then(|| plan(state, db, store, org, &input));
+        let plan = plan.and_then(Result::ok);
+        let facts = plan.as_ref().map(|plan| {
+            let content = &plan.content;
+            json!([
+                content.items,
+                content.excluded,
+                content.open,
+                plan.obsolete()
+            ])
+        });
+        let changed = plan.filter(|_| finished).map(|plan| match &plan.previous {
             Some(_) => !plan.unchanged(),
             None => !plan.content.items.is_empty() || !plan.content.reasons().is_empty(),
         });
@@ -382,6 +401,7 @@ fn entries(
             job,
             revisions,
             changed,
+            facts: facts.unwrap_or_default(),
         });
     }
     Ok(found)
@@ -395,6 +415,7 @@ pub(crate) struct Open {
     pub reasons: Vec<String>,
     /// Exported before, and out of date by now.
     pub changed: bool,
+    pub facts: Value,
 }
 
 pub(crate) fn open(
@@ -406,7 +427,7 @@ pub(crate) fn open(
     let mut found = Vec::new();
     let dests = state.destinations.iter();
     for dest in dests.filter(|dest| dest.org_id == org && dest.enabled && dest.booking.is_some()) {
-        for entry in entries(state, db, store, dest)? {
+        for entry in entries(state, db, store, dest, true)? {
             let changed = entry.changed == Some(true);
             let job = entry
                 .job
@@ -422,6 +443,7 @@ pub(crate) fn open(
                 month: entry.month,
                 reasons,
                 changed,
+                facts: entry.facts,
             });
         }
     }

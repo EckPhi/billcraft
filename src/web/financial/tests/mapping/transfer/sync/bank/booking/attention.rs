@@ -157,10 +157,14 @@ async fn decisions_apply_to_the_facts_that_a_person_saw() {
         "ignored"
     );
 
-    // A backup keeps the decision.
+    // A backup keeps the decision. An organization without invoices is not part of it.
+    office.sql(
+        "INSERT INTO issue_decisions(org, issue, facts, action, reason, at)
+         VALUES('other-org', 'collection:x', 'f', 'ignored', 'Other', '')",
+    );
     let contents = crate::archive::Contents {
         documents: true,
-        settings: true,
+        settings: false,
         credentials: false,
     };
     let base = world.fixture.directory.path();
@@ -189,6 +193,15 @@ async fn decisions_apply_to_the_facts_that_a_person_saw() {
     let (code, _) = office.decide(&changed, "acknowledged", "").await;
     assert_eq!(code, StatusCode::OK);
 
+    // The old facts come back, but the old decision stays over.
+    office.due("late", ago(4));
+    assert_eq!(office.issue("overdue:late").await.unwrap()["state"], "open");
+    office.due("late", ago(3));
+    let changed = office.issue("overdue:late").await.unwrap();
+    assert_eq!(changed["state"], "open");
+    let (code, _) = office.decide(&changed, "acknowledged", "").await;
+    assert_eq!(code, StatusCode::OK);
+
     // A decision ends when the issue is solved, even if the same issue comes back.
     office.due("late", ago(0));
     assert!(office.issue("overdue:late").await.is_none());
@@ -198,7 +211,7 @@ async fn decisions_apply_to_the_facts_that_a_person_saw() {
         (&back["state"], &back["facts"]),
         (&json!("open"), &changed["facts"])
     );
-    assert_eq!(back["decisions"].as_array().unwrap().len(), 2);
+    assert_eq!(back["decisions"].as_array().unwrap().len(), 3);
     world.fixture.store.update(|state| {
         let doc = state.documents.iter_mut().find(|doc| doc.id == "late");
         doc.unwrap().deleted_at = Some(Utc::now());

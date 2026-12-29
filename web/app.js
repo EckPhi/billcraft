@@ -2392,7 +2392,7 @@ function issueRow(issue, decide) {
   const link = (label, href) => h("a", { class: "btn sm", href }, label);
   const target = () => {
     if (issue.document) return h("button", { class: "btn sm", onclick: () => {
-      S.ui.selected = issue.document;
+      S.ui.selected = issue.document; S.ui.scope = null;
       goToInvoices({ search: issue.invoice_number, period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
     } }, "Open invoice");
     if (issue.kind === "monthly_export") {
@@ -3191,7 +3191,7 @@ function erpSync() {
   const active = () => org === currentOrg && body.isConnected;
   const name = (row) => [h("b", {}, row.vendor || "Unknown Vendor"), ` ${row.invoice_number || ""} `, row.date ? h("span", { class: "muted" }, fmtDate(row.date)) : null];
   const open = (row) => h("button", { class: "btn sm", onclick: () => {
-    S.ui.selected = row.document;
+    S.ui.selected = row.document; S.ui.scope = null;
     goToInvoices({ search: row.invoice_number, period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
   } }, "Open invoice");
   const run = async (work, done) => {

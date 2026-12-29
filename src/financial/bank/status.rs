@@ -91,6 +91,27 @@ impl Feed {
         if from < self.account.start {
             return None;
         }
+        let mut next = from;
+        for (from, through) in self.complete() {
+            if from <= next && through >= next {
+                next = through.succ_opt()?;
+            }
+        }
+        (next > from).then(|| next.pred_opt()).flatten()
+    }
+
+    /// Whether bookings are missing between `from` and the latest day that is known to be complete.
+    pub fn interrupted(&self, from: NaiveDate) -> bool {
+        self.covered_through(from)
+            < self
+                .complete()
+                .into_iter()
+                .map(|(_, through)| through)
+                .max()
+    }
+
+    /// The periods that are known to be complete, the earliest first.
+    fn complete(&self) -> Vec<(NaiveDate, NaiveDate)> {
         let mut periods = Vec::new();
         for read in &self.reads {
             let (Some(coverage), Some(observed)) = (&read.coverage, read.observed()) else {
@@ -114,13 +135,7 @@ impl Feed {
         }
         periods.retain(|(from, through)| from <= through);
         periods.sort_unstable();
-        let mut next = from;
-        for (from, through) in periods {
-            if from <= next && through >= next {
-                next = through.succ_opt()?;
-            }
-        }
-        (next > from).then(|| next.pred_opt()).flatten()
+        periods
     }
 }
 
@@ -298,6 +313,8 @@ pub(super) struct Verdict {
     /// Paid according to the ERP, but not confirmed by a booking.
     pub pending: Option<Money>,
     pub covered_through: Option<NaiveDate>,
+    /// Later bookings are known, but not all bookings before them.
+    pub interrupted: bool,
 }
 
 pub(super) fn verdict(
@@ -317,6 +334,7 @@ pub(super) fn verdict(
     });
     let mut verdict = Verdict {
         covered_through: covered,
+        interrupted: date.is_none_or(|date| feeds.iter().any(|feed| feed.interrupted(date))),
         ..Default::default()
     };
     verdict.status = match judge(link, payments, feeds, now, today, &mut verdict) {
@@ -406,7 +424,9 @@ fn judge(
         (Ordering::Greater, _) => Status::Partial,
         // "Unpaid" could lead to a second payment.
         _ if pending.sign() == Ordering::Greater => return Err(Doubt::Unconfirmed),
-        _ if verdict.covered_through.is_none() => return Err(Doubt::Coverage),
+        _ if verdict.covered_through.is_none() || verdict.interrupted => {
+            return Err(Doubt::Coverage)
+        }
         _ => Status::Unpaid,
     })
 }
@@ -467,6 +487,9 @@ mod tests {
         );
         assert_eq!(feed.covered_through(day("2026-10-31")), None);
         assert_eq!(feed.covered_through(day("2026-12-02")), None);
+        // Bookings from 1 to 4 December can be missing.
+        assert!(feed.interrupted(day("2026-11-10")));
+        assert!(!feed.interrupted(day("2026-12-05")));
         // The confirmation joins the reported parts, but not beyond what was read.
         feed.confirmations.push(Confirmation {
             id: "c".into(),
