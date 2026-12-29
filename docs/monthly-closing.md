@@ -66,9 +66,11 @@ that. Keep your previous process for one more month and compare again.
 4. **Match.** Import the bank statement in the ERP and match every payment there. Handle payments without
    an invoice there as well, and get the missing invoices. Under **ERP Bank Data**, every outgoing booking
    of the month is matched or has a known reason.
-5. **Check.** Open **Export month**. The month is complete if nothing is listed as incomplete. The manifest
-   and the report name every payment in the package.
-6. **Deliver.** The automatic export writes a complete month on the day that you chose. If the month is
+5. **Check.** Open **Export month**. The package is complete if nothing is listed as incomplete. The
+   manifest and the report name every payment in it. This is about invoices only. BillCraft does not
+   check bookings without an invoice, so a complete package does not mean that step 4 is done.
+6. **Deliver.** The automatic export writes a complete package on the day that you chose, whether step 4
+   is done or not. Finish step 4 before that day, or before you pass the package on. If the package is
    not complete, it waits and then shows **Needs your review**. You can export it as it is. The manifest
    then says what is missing.
 

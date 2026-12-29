@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// Packages are built one after the other, so a repeated click cannot create two revisions.
@@ -197,6 +197,14 @@ impl Obsolete {
     }
 }
 
+/// An export to a folder, finished or not. A ZIP does not change it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Attempt {
+    root: String,
+    /// The schedule started it, not a person.
+    scheduled: bool,
+}
+
 /// One revision of a package.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Run {
@@ -205,9 +213,10 @@ pub(crate) struct Run {
     created_at: DateTime<Utc>,
     /// A recipient may have seen the manifest of this revision.
     published: bool,
-    /// A recipient may have seen its PDFs. Set before the first one is written.
+    /// The latest export to a folder. Set before the first PDF is written, because a recipient may
+    /// see that one.
     #[serde(default)]
-    started: bool,
+    attempt: Option<Attempt>,
     complete: bool,
     /// When it was written to the folder. A ZIP does not count.
     #[serde(default)]
@@ -219,7 +228,7 @@ pub(crate) struct Run {
 impl Run {
     /// A recipient may have seen some of it, so it is only finished or corrected, never replaced.
     fn visible(&self) -> bool {
-        self.published || self.started
+        self.published || self.attempt.is_some()
     }
 
     /// An earlier version did not record whether it wrote a package to the folder.
@@ -1143,7 +1152,7 @@ pub fn export(store: &Store, org: &str, input: ExportInput) -> Result<Delivered,
         };
         Delivery::of(state, db, org, dest, run, new)
     })?;
-    let (run, zip) = delivery.write(store, org, input.output)?;
+    let (run, zip) = delivery.write(store, org, input.output, false)?;
     Ok(Delivered {
         run: summary(&run),
         zip,
@@ -1193,6 +1202,7 @@ impl Delivery {
         store: &Store,
         org: &str,
         output: Output,
+        scheduled: bool,
     ) -> Result<(Run, Option<Vec<u8>>), Failure> {
         let Self {
             mut run,
@@ -1224,7 +1234,11 @@ impl Delivery {
                     save(&run)?;
                 }
                 let root = super::folder_root(&store.dir, &dest, &directory);
-                folder(&mut run, &root, &name, &pdfs, &fixed, &save)?;
+                let attempt = Attempt {
+                    root: root.to_string_lossy().into_owned(),
+                    scheduled,
+                };
+                folder(&mut run, attempt, &name, &pdfs, &fixed, &save)?;
                 None
             }
         };
@@ -1253,7 +1267,7 @@ impl Plan {
             revision,
             created_at: Utc::now(),
             published: false,
-            started: false,
+            attempt: None,
             complete: false,
             folder: None,
             content: self.content,
@@ -1307,15 +1321,16 @@ fn zip(run: &Run, org: &str, pdfs: &Pdfs<'_>) -> Result<Vec<u8>, Failure> {
 /// published revision, so its file cannot get another name.
 fn folder(
     run: &mut Run,
-    root: &Path,
+    attempt: Attempt,
     org: &str,
     pdfs: &Pdfs<'_>,
     fixed: &HashSet<String>,
     save: &dyn Fn(&Run) -> rusqlite::Result<()>,
 ) -> Result<(), Failure> {
+    let root = std::path::PathBuf::from(&attempt.root);
     let full = |path: &str| {
         path.split('/')
-            .fold(root.to_path_buf(), |full, part| full.join(part))
+            .fold(root.clone(), |full, part| full.join(part))
     };
     let taken = |path: &str| {
         invalid(format!(
@@ -1344,9 +1359,9 @@ fn folder(
     };
     // The record comes before the first file. Without it, a failure between two files could leave one
     // that no manifest ever names.
-    let first = !run.visible();
-    if first {
-        run.started = true;
+    let before = run.attempt.replace(attempt);
+    let new = before != run.attempt;
+    if new {
         save(run)?;
     }
     for index in 0..run.content.items.len() {
@@ -1358,8 +1373,8 @@ fn folder(
             Ok(path) => path,
             Err(failure) => {
                 // Nothing was written, for example because the drive is missing.
-                if first && index == 0 {
-                    run.started = false;
+                if new && index == 0 {
+                    run.attempt = before;
                     save(run)?;
                 }
                 return Err(failure);
@@ -1415,7 +1430,7 @@ mod tests {
             revision: 1,
             created_at: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
             published: true,
-            started: true,
+            attempt: None,
             complete: true,
             folder: None,
             content: Content {

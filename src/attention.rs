@@ -383,24 +383,38 @@ impl Builder<'_> {
                 detail = format!("{detail}. {message}");
             }
             // Another reason is another issue, but a new time or request number is not.
-            let words = message.split_whitespace();
-            let stable = words.filter(|word| {
-                !word.contains(|c: char| c.is_ascii_digit()) || http_error(word).is_some()
-            });
-            let facts = json!([status, stable.collect::<Vec<_>>()]);
+            let facts = json!([status, stable(message)]);
             let issue = self.add(Kind::Collection, &entry.id, facts, detail);
             issue.integration = Some(entry.id.clone());
         }
     }
 }
 
-/// The status code in a word such as `503` or `(HTTP/401).`
-fn http_error(word: &str) -> Option<u16> {
-    let word = word.trim_matches(|c: char| c.is_ascii_punctuation());
-    let code = word.rsplit(['/', ':', '=']).next()?;
-    let digits = code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_digit());
-    let code = code.parse().ok().filter(|_| digits)?;
-    (400..600).contains(&code).then_some(code)
+/// The words of a failure without times, request numbers and the like. The status code of an HTTP
+/// error stays, because it tells an expired password from an outage.
+fn stable(message: &str) -> Vec<&str> {
+    let plain = |word: &str| {
+        word.trim_matches(|c: char| c.is_ascii_punctuation())
+            .to_lowercase()
+    };
+    let (mut first, mut second) = (String::new(), String::new());
+    let mut found = Vec::new();
+    for word in message.split_whitespace() {
+        let next = plain(word);
+        let (marker, code) = next.split_once(['/', ':', '=']).unwrap_or(("", &next));
+        let code = code.len() == 3
+            && matches!(code.as_bytes()[0], b'4' | b'5')
+            && code.bytes().all(|byte| byte.is_ascii_digit());
+        let named = matches!(marker, "http" | "status" | "code")
+            || matches!(second.as_str(), "http" | "status" | "code")
+            || second.starts_with("http/")
+            || (first == "status" && second == "of");
+        if (code && named) || !next.contains(|c: char| c.is_ascii_digit()) {
+            found.push(word);
+        }
+        (first, second) = (second, next);
+    }
+    found
 }
 
 fn evaluate(
@@ -728,4 +742,31 @@ pub(crate) fn restore(db: &Connection, state: &State, saved: &[Saved]) -> Result
 pub(crate) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute("DELETE FROM issue_decisions WHERE org=?1", [org])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stable;
+
+    #[test]
+    fn only_the_status_of_an_http_error_counts() {
+        for (one, other) in [
+            ("HTTP 503 (request 501)", "HTTP 503 (request 502)"),
+            ("Timed out after 500 ms", "Timed out after 501 ms"),
+            ("HTTP/1.1 401 at 10:15", "HTTP/1.1 401 at 11:20"),
+        ] {
+            assert_eq!(stable(one), stable(other));
+        }
+        for text in [
+            "Failed (HTTP ?)",
+            "HTTP/1.1 ? Error",
+            "status: ?",
+            "status=?",
+            "a status of ?",
+            "status code ?.",
+        ] {
+            let with = |code: &str| text.replace('?', code);
+            assert_ne!(stable(&with("401")), stable(&with("503")), "{text}");
+        }
+    }
 }

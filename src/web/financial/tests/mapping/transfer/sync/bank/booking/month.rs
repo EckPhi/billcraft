@@ -371,8 +371,24 @@ async fn a_month_goes_from_the_scan_to_the_adviser() {
     crate::archive::restore(backup.path(), &target).unwrap();
     let copy = Arc::new(Store::open(&target).unwrap());
     assert_eq!(rows(&copy), rows(&world.fixture.store));
+    // The copy has no bookings, so it would write nothing in any case. The pause is what counts.
+    let paused = |store: &Store| {
+        store.read(|state| {
+            let mut all = state.destinations.iter();
+            let booking = all.find(|entry| entry.id == dest).unwrap().booking.as_ref();
+            booking.unwrap().schedule.as_ref().unwrap().paused
+        })
+    };
+    assert!(paused(&copy) && !paused(&world.fixture.store));
+    let jobs = |store: &Store| -> u32 {
+        let query = "SELECT count(*) FROM booking_jobs WHERE month=?1";
+        let db = store.db.lock().unwrap();
+        db.query_row(query, [name(day(2, 1))], |row| row.get(0))
+            .unwrap()
+    };
     crate::export::booking::schedule::tick(&copy, Utc::now());
     crate::notifications::tick(&copy, Utc::now()).await;
+    assert_eq!(jobs(&copy), 0);
     assert_eq!(files(&office.folder), corrected);
     assert!(hook.take().is_empty());
     office.tick(10).await;
