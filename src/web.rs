@@ -3026,7 +3026,17 @@ async fn destinations(State(web): S, headers: HeaderMap) -> ApiResult {
         .destinations
         .iter()
         .filter(|d| d.org_id == org.id)
-        .map(|d| mask_destination(s, d))
+        .map(|d| {
+            let mut listed = mask_destination(s, d);
+            listed["failed_exports"] = json!(s
+                .documents
+                .iter()
+                .filter(|doc| doc.org_id == org.id && doc.deleted_at.is_none())
+                .filter_map(|doc| doc.exports.get(&d.id))
+                .filter(|export| export.status == "failed")
+                .count());
+            listed
+        })
         .collect::<Vec<_>>()))))
 }
 
@@ -4727,6 +4737,14 @@ mod tag_tests {
         let (app, mut rx) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, None);
         let export = |body: Value| call(&router, "POST", "/api/documents/export", &org, body);
+
+        let (_, listed) = call(&router, "GET", "/api/destinations", &org, Value::Null).await;
+        assert_eq!(listed[0]["failed_exports"], 1);
+        assert_eq!(listed[1]["failed_exports"], 0);
+        store.update_documents(|s| s.documents[0].deleted_at = Some(Utc::now()))?;
+        let (_, listed) = call(&router, "GET", "/api/destinations", &org, Value::Null).await;
+        assert_eq!(listed[0]["failed_exports"], 0);
+        store.update_documents(|s| s.documents[0].deleted_at = None)?;
 
         let body = json!({"ids":["partial","clean"], "destination_id":"one"});
         let (_, report) = export(body.clone()).await;

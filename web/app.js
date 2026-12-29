@@ -305,6 +305,7 @@ window.addEventListener("hashchange", async () => {
     if (usesFullDocumentList()) await reload("docs");
     applyHash();
     render();
+    if (["settings", "integration"].includes(parts()[0])) await refreshDestinations();
   } catch (error) { fail(error); }
 });
 
@@ -476,6 +477,39 @@ function integrationDot(i) {
   const color = running ? "var(--green)" : st === "failed" ? "var(--red)" : ["needs_sign_in", "needs_choice"].includes(st) ? "var(--amber)" : "transparent";
   return h("span", { class: "status-dot" + (running ? " pulse" : ""), style: `background:${color}` });
 }
+// Export destinations in the settings sidebar, the counterpart of the integrations.
+function destinationNav() {
+  const exporters = exporterDefinitions();
+  const entry = (d) => {
+    const installed = exporters.has(d.exporter_id);
+    const [state, color] = d.exporter_error || !installed ? ["Exporter unavailable", "var(--amber)"]
+      : d.failed_exports ? [`${d.failed_exports} failed ${d.failed_exports === 1 ? "export" : "exports"}`, "var(--red)"]
+        : d.enabled ? ["On", "var(--green)"] : ["Off", "var(--muted-fg)"];
+    const name = d.name || exporters.get(d.exporter_id)?.name || "Unavailable exporter";
+    // Without its exporter a destination has no settings, so the link leads to the Export page.
+    return h("a", { href: "#/settings/export", title: `${name}: ${state}`, onclick: (event) => { if (installed) { event.preventDefault(); editDestination(d); } } },
+      icon("upload"), h("span", { class: "label" }, name), h("span", { class: "status-dot", role: "img", "aria-label": state, style: `background:${color}` }));
+  };
+  return h("div", { class: "side-destinations" },
+    h("div", { class: "side-head" }, h("span", {}, `Your Destinations (${S.destinations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Destination", "aria-label": "Add Destination", onclick: (e) => addDestinationMenu(e.currentTarget) }, icon("plus"))),
+    S.destinations.map(entry));
+}
+function newDestination(definition) {
+  editDestination({ type: definition.id, exporter_id: definition.id, name: definition.name, fields: {} }, true);
+}
+function addDestinationMenu(anchor) {
+  const close = popup(anchor, [
+    [...exporterDefinitions().values()].map((definition) => h("button", { class: "mi", onclick: () => { close(); newDestination(definition); } }, avatar(definition.name), definition.name)),
+    h("hr"),
+    h("button", { class: "mi muted", onclick: () => { close(); location.hash = "#/settings/plugins/exporter"; } }, icon("box"), "Find more exporters"),
+  ]);
+}
+// Exports run in the background, so their results are read again for the sidebar.
+async function refreshDestinations() {
+  await reload("destinations");
+  $(".side-destinations")?.replaceWith(destinationNav());
+}
+
 // Required tag groups come with a shortcut to the invoices still missing their tag, with how
 // many there are. Optional groups stay reachable through "Missing tag in…".
 function missingGroupLinks(a) {
@@ -1402,7 +1436,7 @@ async function runInvoiceExport(request, confirmation = null) {
   const report = await api("POST", "/api/documents/export", body);
   if (report.validation_required || !report.queued) { exportReport(report, request); return; }
   toast("Export started");
-  setTimeout(async () => { await reload("docs"); render(); }, 2500);
+  setTimeout(async () => { await reload("docs", "destinations"); render(); }, 2500);
 }
 
 function exportReport(report, request) {
@@ -2475,7 +2509,8 @@ function settingsShell(page, arg, extra) {
       h("div", { class: "side-head" }, "ERP"),
       link("erp-mappings", "tag", "Mappings"), link("erp-sync", "upload", "Sync"), link("erp-bank", "building", "Bank Data"),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
-      S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i)))),
+      S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
+      destinationNav()),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
   const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-bank": erpBank, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
   const title = page === "plugin" ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, "Plugins"), " / ", installedPlugin(decode(arg || ""))?.name || "Not installed")
@@ -4021,7 +4056,7 @@ function pluginsSettings(type = "", focus = "") {
         if (p.conflict) return [null, null];
         const id = p.definition?.id;
         return [count(S.destinations.filter((d) => d.exporter_id === id).length, "destination", "destinations", "No destination"),
-          pluginButton("Add destination", () => editDestination({ type: id, exporter_id: id, name: p.name, fields: {} }, true))];
+          pluginButton("Add destination", () => newDestination(p.definition))];
       }
       case "provider": if (p.kind !== "supplier-data-provider" || !(p.definition?.adapter || p.definition?.wasmAbiVersion)) return [null, null];
       // falls through
@@ -4836,12 +4871,12 @@ function exportSettings() {
     const mine = S.destinations.filter((d) => d.exporter_id === id);
     box.append(h("div", { class: "rows" },
       h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition?.description)),
-        definition ? h("button", { class: "btn", onclick: () => editDestination({ type: id, exporter_id: id, name: title, fields: {} }, true) }, icon("plus"), "Add destination")
+        definition ? h("button", { class: "btn", onclick: () => newDestination(definition) }, icon("plus"), "Add destination")
           : h("a", { class: "btn", href: "#/settings/plugins/exporter/" + encodeURIComponent(id) }, "Find exporter")),
       mine.map((d) => {
         const sent = S.docs.filter((x) => x.exports?.[d.id]?.status === "completed").length;
-        const failedIds = S.docs.filter((x) => x.exports?.[d.id]?.status === "failed").map((x) => x.id);
-        const tog = h("input", { type: "checkbox", role: "switch", checked: d.enabled, title: "On", "aria-label": `Enable ${d.name || title}`, onchange: async (e) => { await api("PATCH", `/api/destinations/${d.id}`, { enabled: e.target.checked }); await reload("destinations"); } });
+        const failedIds = S.docs.filter((x) => !x.deleted_at && x.exports?.[d.id]?.status === "failed").map((x) => x.id);
+        const tog = h("input", { type: "checkbox", role: "switch", checked: d.enabled, title: "On", "aria-label": `Enable ${d.name || title}`, onchange: async (e) => { await api("PATCH", `/api/destinations/${d.id}`, { enabled: e.target.checked }); await refreshDestinations(); } });
         return h("div", { class: "rowi", style: "background:var(--muted)" }, h("span", { style: "width:18px" }),
           h("div", { class: "t" }, h("div", {}, d.name || title, d.manual_only ? h("span", { class: "pill", style: "margin-left:6px" }, "only when asked") : null),
             h("div", { class: "d" }, `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
@@ -5145,7 +5180,7 @@ async function poll() {
     await reload("state", "run");
     const [a, section] = parts();
     const changed = wasRunning !== S.state.running;
-    if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); toast("Collecting finished"); }
+    if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags", "destinations"); toast("Collecting finished"); }
     else if (S.state.running) await reload("docs", "integrations");
     if (loginVisible) return;
     const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt);

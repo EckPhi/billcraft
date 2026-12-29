@@ -72,6 +72,30 @@ test('export settings offer a catalog link until an exporter is installed', () =
   assert.equal(partial.filter((node) => node.children.includes('Add destination')).length, 1);
 });
 
+test('the sidebar lists destinations with their state', () => {
+  const h = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat(Infinity) });
+  const opened = [];
+  const context = vm.createContext({
+    S: { plugins: [{ kind: 'exporter', definition: { id: 'folder', name: 'Folder' } }], destinations: [
+      { id: '1', exporter_id: 'folder', name: 'Archive', enabled: true, failed_exports: 0 },
+      { id: '2', exporter_id: 'folder', name: 'Broken', enabled: true, failed_exports: 2 },
+      { id: '3', exporter_id: 'folder', name: '', enabled: false, failed_exports: 0 },
+      { id: '4', exporter_id: 'gone', name: 'Old', enabled: true, failed_exports: 0, exporter_error: 'Install it' },
+    ] },
+    h, icon: () => null, isExporter: (plugin) => plugin.kind === 'exporter', editDestination: (d) => opened.push(d.id),
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('function destinationNav('), source.indexOf('function newDestination(')), context);
+  vm.runInContext(source.slice(source.indexOf('function exporterDefinitions('), source.indexOf('function exportSettings(')), context);
+  const [head, ...links] = context.destinationNav().children;
+  assert.equal(head.children[0].children[0], 'Your Destinations (4)');
+  assert.deepEqual(links.map((link) => link.attrs.title), ['Archive: On', 'Broken: 2 failed exports', 'Folder: Off', 'Old: Exporter unavailable']);
+  let prevented = 0;
+  for (const link of links) link.attrs.onclick({ preventDefault: () => { prevented += 1; } });
+  assert.deepEqual(opened, ['1', '2', '3']);
+  assert.equal(prevented, 3);
+});
+
 test('a possible duplicate needs a choice between sending again and the other invoices', async () => {
   const partial = [{id:'p',vendor:'Acme',invoice_id:'INV-42',destination_id:'folder',references:['voucher-42','voucher-43']}];
   const report = {blocked:[],warnings:[],partial,eligible_ids:['p','ok'],eligible_without_partial:['ok'],validation_required:true,validation_token:'current'};
