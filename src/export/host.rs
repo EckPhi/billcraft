@@ -800,8 +800,8 @@ pub(crate) async fn post_json(url: reqwest::Url, id: &str, body: &Value) -> Resu
         200..=299 => return Ok(()),
         401 | 403 => FailureCode::AuthenticationFailed,
         429 => FailureCode::RateLimited,
-        // A gateway can fail after the recipient got the message.
-        502 | 504 => FailureCode::PartialDelivery,
+        // The recipient can fail after it did its work, and a gateway after it passed the message on.
+        500 | 502 | 504 | 524 => FailureCode::PartialDelivery,
         500..=599 => FailureCode::ServiceUnavailable,
         _ => FailureCode::PermanentFailure,
     };

@@ -502,6 +502,7 @@ pub(crate) fn attention(
                 row["orphan"],
                 row["changes"],
                 row["edits"],
+                row["findings"],
                 row["problem"]
             ]);
             (id(row), facts.to_string())

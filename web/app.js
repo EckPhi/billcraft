@@ -3644,7 +3644,7 @@ function notificationForm(data, reload) {
     collection: toggle("Collecting invoices", "An integration failed, or its sign-in expired.", settings.collection),
     other: toggle("Missing data and other failures", "Missing tags, PDFs and due dates, failed exports, ERP records and old bank data.", settings.other),
   };
-  const details = toggle("Name the invoices", "Adds vendors, invoice numbers, amounts and account names. Without this, a message only has numbers.", settings.details);
+  const details = toggle("Name the invoices", "Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers.", settings.details);
   const email = rowItem("Email address", data.mail_server ? null : ["Set up the outgoing mail server first. ", h("a", { href: "#/settings/server" }, "Open server settings")], recipient);
   const hook = rowItem("Webhook address", "Receives JSON by POST. The address can contain a secret, so BillCraft never shows it again.", url);
   const draw = () => { email.hidden = channel.value !== "email"; hook.hidden = channel.value !== "webhook"; };
@@ -5357,7 +5357,7 @@ function bookingHistory(data, actions) {
         h("div", {}, h("b", {}, month), " ", h("span", { class: `pill ${color}` }, label)),
         problems.map((text) => h("div", { class: "small" }, text)),
         waits && job.next_attempt ? h("div", { class: "d" }, `Next check ${fmtTime(job.next_attempt)}`) : null,
-        revisions.map((run) => h("div", { class: "d" }, `Revision ${run.revision} · ${fmtTime(run.created_at)} · ${run.invoices} ${run.invoices === 1 ? "invoice" : "invoices"} · ${run.folder ? "saved to the folder" : run.complete ? "downloaded as ZIP" : "not finished"} · run ${run.id}`))),
+        revisions.map((run) => h("div", { class: "d" }, `Revision ${run.revision} · ${fmtTime(run.created_at)} · ${run.invoices} ${run.invoices === 1 ? "invoice" : "invoices"} · ${run.folder ? "saved to the folder" : run.unknown_channel ? "folder or ZIP not recorded" : run.complete ? "downloaded as ZIP" : "not finished"} · run ${run.id}`))),
       waits ? h("button", { class: "btn sm", onclick: () => actions.retry(month) }, "Try again now") : null,
       h("button", { class: "btn sm", onclick: () => actions.open(month) }, "Open"));
     })) : null,

@@ -15,6 +15,7 @@ pub(crate) const SCHEMA: &str = "
 
 /// Missing data arrives over hours or days, not minutes.
 const RECHECK: Duration = Duration::hours(1);
+/// Finished months in the history.
 const HISTORY: usize = 24;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -165,33 +166,31 @@ fn attempt(store: &Store, org: &str, input: &Input, job: &mut Job) -> Result<Out
         let (dest, ..) = destination(state, org, &input.destination_id)?;
         let unchanged = plan.unchanged();
         let reasons = plan.content.reasons();
+        let revisions = storage::revisions(db, org, &dest.id, &input.month)?;
         let run = match &plan.previous {
             Some(run) if run.complete && run.folder.is_some() => {
                 return Ok(Err(Outcome::Done(run.id.clone())))
             }
             // The current revision was never written to the folder, or not completely.
-            Some(_) if storage::revisions(db, org, &dest.id, &input.month)?
-                .iter()
-                .rev()
-                .enumerate()
-                // An earlier version did not record whether it wrote to the folder.
-                .any(|(age, run)| {
-                    run.folder.is_some()
-                        || age > 0 && run.published && run.content.open.is_none()
-                }) =>
-            {
+            Some(_) if revisions.iter().any(|run| run.folder.is_some()) => {
                 return Ok(Err(Outcome::Review(
                     "The folder has an earlier export of this month. Export the correction to the folder",
                 )))
             }
-            Some(run) if run.published && !plan.withheld.is_empty() => {
+            Some(_) if revisions.iter().any(Run::unknown_channel) => {
+                return Ok(Err(Outcome::Review(
+                    "An earlier version exported this month and did not record where. Check the \
+                     folder, then export the month to the folder once",
+                )))
+            }
+            Some(run) if run.visible() && !plan.withheld.is_empty() => {
                 return Ok(Err(Outcome::Review(
                     "An invoice of the last export is private or deleted by now. Export a correction",
                 )))
             }
             // An interrupted export. Its paths and amounts may be in the folder already, so exactly
             // this revision is finished. Later changes need a correction.
-            Some(run) if run.published && !run.complete => {
+            Some(run) if run.visible() && !run.complete => {
                 if job.run.as_ref() != Some(&run.id) {
                     return Ok(Err(Outcome::Review(
                         "An export that a person started did not finish. Export the month again",
@@ -200,7 +199,7 @@ fn attempt(store: &Store, org: &str, input: &Input, job: &mut Job) -> Result<Out
                 let run = run.clone();
                 return Delivery::of(state, db, org, dest, run, false).map(Ok);
             }
-            Some(run) if run.published && !unchanged => {
+            Some(run) if run.visible() && !unchanged => {
                 return Ok(Err(Outcome::Review(
                     "The month changed since its ZIP was downloaded. Export a correction",
                 )))
@@ -313,7 +312,7 @@ pub fn retry(store: &Store, org: &str, input: &Input, now: DateTime<Utc>) -> Res
     run(store, due, now)
 }
 
-/// The latest months of a destination, with every revision and what happens next.
+/// The latest months of a destination and all that still wait for something, with every revision and what happens next.
 pub fn history(store: &Store, org: &str, id: &str, now: DateTime<Utc>) -> Result<Value, Failure> {
     with_db(store, |state, db| {
         let known = |dest: &&Destination| dest.id == id && dest.org_id == org;
@@ -352,6 +351,9 @@ struct Entry {
     changed: Option<bool>,
     /// What an export would contain now.
     facts: Value,
+    /// Why the exported package is incomplete, if it still is. Data that only became old does not
+    /// count.
+    incomplete: Vec<String>,
 }
 
 fn entries(
@@ -376,7 +378,9 @@ fn entries(
             && job
                 .as_ref()
                 .is_some_and(|job| matches!(job.status, Status::NeedsReview | Status::Failed));
-        if index >= HISTORY && !waits {
+        let unfinished = |job: &Job| !matches!(job.status, Status::Complete | Status::Empty);
+        // The history leaves out old months, but a late reversal in one still needs a person.
+        if !open && index >= HISTORY && !job.as_ref().is_some_and(unfinished) {
             continue;
         }
         let revisions = storage::revisions(db, org, id, &month)?;
@@ -405,6 +409,12 @@ fn entries(
                 plan.obsolete()
             ])
         });
+        let exported = revisions.last().is_some_and(|run| run.complete);
+        let incomplete = plan.as_ref().filter(|_| exported).map(|plan| {
+            let mut content = plan.content.clone();
+            content.gaps.retain(|gap| gap.gap != super::Gap::Stale);
+            content.reasons()
+        });
         let changed = plan.filter(|_| finished).map(|plan| match &plan.previous {
             Some(_) => !plan.unchanged(),
             None => !plan.content.items.is_empty() || !plan.content.reasons().is_empty(),
@@ -415,6 +425,7 @@ fn entries(
             revisions,
             changed,
             facts: facts.unwrap_or_default(),
+            incomplete: incomplete.unwrap_or_default(),
         });
     }
     Ok(found)
@@ -448,6 +459,8 @@ pub(crate) fn open(
             let reasons = match job {
                 Some(job) => job.problems,
                 None if changed => vec!["Something changed since the export".into()],
+                // The files are delivered, but something is still missing in them.
+                None if !entry.incomplete.is_empty() => entry.incomplete,
                 None => continue,
             };
             found.push(Open {

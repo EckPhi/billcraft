@@ -11,6 +11,7 @@ use chrono::{DateTime, Duration, NaiveDate, Timelike, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -22,7 +23,9 @@ pub(crate) const SCHEMA: &str = "
         -- waiting | sending | sent | uncertain | obsolete
         status TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0, next_attempt INTEGER NOT NULL DEFAULT 0,
-        error TEXT, updated_at TEXT NOT NULL
+        error TEXT, updated_at TEXT NOT NULL,
+        -- Of the content. Another content gets another ID.
+        digest TEXT NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS notification_org ON notifications(org, day);
     -- The last hour in which the open issues of an organization were read.
@@ -157,11 +160,26 @@ fn label(kind: Kind) -> &'static str {
     }
 }
 
+/// The name of the organization can be the name of a customer, so it needs the details as well.
+fn subject(what: &str, org: &Organization, details: bool) -> String {
+    match details {
+        true => format!("BillCraft: {what} ({})", org.name),
+        false => format!("BillCraft: {what}"),
+    }
+}
+
 struct Message {
     id: String,
     subject: String,
     text: String,
     body: Value,
+}
+
+impl Message {
+    fn digest(&self) -> String {
+        let content = json!([self.subject, self.text, self.body]).to_string();
+        crate::store::hex(&Sha256::digest(content.as_bytes()))
+    }
 }
 
 fn message(id: &str, org: &Organization, issues: &[&Issue], hold: bool, details: bool) -> Message {
@@ -181,12 +199,13 @@ fn message(id: &str, org: &Organization, issues: &[&Issue], hold: bool, details:
         );
     }
     let mut body = json!({
-        "type": "open_issues", "id": id, "organization": org.name,
+        "type": "open_issues", "id": id,
         "counts": counts.iter().map(|(kind, count)| json!({"kind": kind, "count": count}))
             .collect::<Vec<_>>(),
         "payments_on_hold": hold,
     });
     if details {
+        body["organization"] = json!(org.name);
         let listed = &issues[..issues.len().min(LISTED)];
         lines.push(String::new());
         for issue in listed {
@@ -216,12 +235,12 @@ fn message(id: &str, org: &Organization, issues: &[&Issue], hold: bool, details:
     lines.push(String::new());
     lines.push("Open BillCraft to see everything under Open Issues.".into());
     let what = match issues.len() {
-        1 => "1 open issue".into(),
+        1 => "1 open issue".to_owned(),
         count => format!("{count} open issues"),
     };
     Message {
         id: id.into(),
-        subject: format!("BillCraft: {what} ({})", org.name),
+        subject: subject(&what, org, details),
         text: lines.join("\n"),
         body,
     }
@@ -268,7 +287,11 @@ pub(crate) fn view(store: &Store, org: &str) -> Result<Value> {
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         let mut query = db.prepare(
             "SELECT id, day, status, attempts, error, updated_at FROM notifications
-             WHERE org=?1 ORDER BY rowid DESC LIMIT ?2",
+             WHERE org=?1 AND (rowid IN (SELECT rowid FROM notifications WHERE org=?1
+                     ORDER BY rowid DESC LIMIT ?2)
+                 -- Only a person can send these again, as long as their issues are open.
+                 OR status='uncertain' AND id IN (SELECT notification FROM notified_issues))
+             ORDER BY rowid DESC",
         )?;
         let rows = query.query_map(params![org, HISTORY as i64], |row| {
             Ok(Sent {
@@ -308,11 +331,14 @@ pub(crate) async fn test(store: &Store, org: &Organization) -> Result<()> {
     let (settings, smtp) =
         store.read(|state| (settings(state, &org.id), state.settings.smtp.clone()));
     let id = new_id();
+    let mut body = json!({"type": "test", "id": id, "counts": [], "payments_on_hold": false});
+    if settings.details {
+        body["organization"] = json!(org.name);
+    }
     let message = Message {
-        subject: format!("BillCraft: test notification ({})", org.name),
+        subject: subject("test notification", org, settings.details),
         text: "Notifications from BillCraft arrive here.".into(),
-        body: json!({"type": "test", "id": id, "organization": org.name, "counts": [],
-            "payments_on_hold": false}),
+        body,
         id,
     };
     send(&settings, &smtp, &message).await
@@ -441,7 +467,7 @@ fn choose(
     let today = org.local(now).date();
     let old = overview.bank_data_old;
     let seen = seen(db, &org.id)?;
-    let id = waiting.clone().unwrap_or_else(new_id);
+    let mut id = waiting.clone().unwrap_or_else(new_id);
     let new = |issue: &&Issue| match seen.get(&issue.id) {
         // The receiver may know this message already, so it only gets shorter. Changes and new
         // issues are for the next one.
@@ -469,6 +495,26 @@ fn choose(
         }
         return Ok(None);
     }
+    let hold = old && settings.payments();
+    let mut message = message(&id, org, &issues, hold, settings.details);
+    let mut attempts = 1;
+    if waiting.is_some() {
+        let (digest, before): (String, u32) = db.query_row(
+            "SELECT digest, attempts FROM notifications WHERE id=?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        attempts = before + 1;
+        // The recipient may refuse another content under a known ID, or take it for a repetition.
+        if digest != message.digest() {
+            db.execute(
+                "UPDATE notifications SET status='obsolete', updated_at=?2 WHERE id=?1",
+                [&id, &now.to_rfc3339()],
+            )?;
+            id = new_id();
+            message = self::message(&id, org, &issues, hold, settings.details);
+        }
+    }
     for issue in &issues {
         db.execute(
             "INSERT OR REPLACE INTO notified_issues(org, issue, facts, notification)
@@ -477,14 +523,19 @@ fn choose(
         )?;
     }
     db.execute(
-        "INSERT INTO notifications(id, org, day, status, attempts, updated_at)
-         VALUES(?1, ?2, ?3, 'sending', 1, ?4)
-         ON CONFLICT(id) DO UPDATE SET status='sending', day=?3, attempts=attempts+1,
-             updated_at=?4",
-        params![id, org.id, today.to_string(), now.to_rfc3339()],
+        "INSERT INTO notifications(id, org, day, status, attempts, updated_at, digest)
+         VALUES(?1, ?2, ?3, 'sending', ?5, ?4, ?6)
+         ON CONFLICT(id) DO UPDATE SET status='sending', day=?3, attempts=?5, updated_at=?4",
+        params![
+            id,
+            org.id,
+            today.to_string(),
+            now.to_rfc3339(),
+            attempts,
+            message.digest()
+        ],
     )?;
-    let hold = old && settings.payments();
-    Ok(Some(message(&id, org, &issues, hold, settings.details)))
+    Ok(Some(message))
 }
 
 fn finish(store: &Store, id: &str, result: Result<()>, now: DateTime<Utc>) -> Result<()> {

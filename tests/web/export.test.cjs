@@ -213,7 +213,7 @@ test('the history of booking months says what needs a person', () => {
     { month: '2026-11', job: job('complete'), changed: true, revisions: [run] },
     { month: '2026-10', job: job('complete'), changed: false, revisions: [{ ...run, incomplete: ['Giro: Not recent.'] }] },
     { month: '2026-09', job: job('empty'), changed: false, revisions: [] },
-    { month: '2026-08', job: null, changed: false, revisions: [{ ...run, folder: null }] },
+    { month: '2026-08', job: null, changed: false, revisions: [{ ...run, folder: null }, { ...run, folder: null, unknown_channel: true }] },
   ];
   const flat = (node) => node && typeof node === 'object' ? [node, ...node.children.flatMap(flat)] : [node];
   const nodes = context.bookingHistory({ schedule: { paused: false }, next: { month: '2027-01', date: '2027-02-05' }, months },
@@ -221,7 +221,7 @@ test('the history of booking months says what needs a person', () => {
   const pills = nodes.filter((x) => x?.attrs?.class?.startsWith('pill')).map((x) => x.children[0]);
   assert.deepEqual(Array.from(pills), ['Needs your review', 'Changed since the export', 'Exported, incomplete', 'Nothing was paid', 'Exported']);
   const text = nodes.filter((x) => typeof x === 'string').join(' ');
-  for (const part of ['2027-01 is exported automatically on 2027-02-05', '1 invoice is blocked', 'Giro: Not recent.', 'downloaded as ZIP']) assert.ok(text.includes(part), part);
+  for (const part of ['2027-01 is exported automatically on 2027-02-05', '1 invoice is blocked', 'Giro: Not recent.', 'downloaded as ZIP', 'folder or ZIP not recorded']) assert.ok(text.includes(part), part);
   const retries = nodes.filter((x) => x?.tag === 'button' && x.children.includes('Try again now'));
   assert.equal(retries.length, 1);
   retries[0].attrs.onclick();

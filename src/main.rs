@@ -109,6 +109,7 @@ fn start_workers(
         tokio::spawn(runner::scheduler(app.clone()));
         tokio::spawn(export::booking::schedule::worker(app.store.clone()));
         tokio::spawn(notifications::worker(app.store.clone()));
+        tokio::spawn(attention::worker(app.store.clone()));
     }
 }
 

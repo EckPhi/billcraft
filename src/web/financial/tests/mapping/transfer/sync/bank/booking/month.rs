@@ -60,6 +60,12 @@ impl Office {
         reply["id"].as_str().unwrap().into()
     }
 
+    /// A request that the web page sends.
+    async fn ask(&self, method: &str, path: &str, body: Value) {
+        let (code, reply) = self.world.fixture.call(method, path, body).await;
+        assert_eq!(code, StatusCode::OK, "{path}: {reply}");
+    }
+
     /// The state of the automatic export of last month.
     async fn state(&self, dest: &str) -> String {
         let row = self.month(dest, day(1, 1)).await;
@@ -79,10 +85,16 @@ async fn a_month_goes_from_the_scan_to_the_adviser() {
     // A scan arrives without a tag. A person assigns it and sends it to the ERP.
     let scan = office.scan("S-1", day(2, 20)).await;
     world.map_vendor().await;
-    world.edit(&scan, |doc| {
-        doc.vendor_id = Some(world.vendor.clone());
-        doc.status = crate::model::DocStatus::Accepted;
+    let matched = world.fixture.store.read(|state| {
+        let mut docs = state.documents.iter();
+        docs.find(|doc| doc.id == scan).unwrap().vendor_id.clone()
     });
+    let vendor = json!({"action": "select", "vendor_id": world.vendor,
+        "previous_vendor_id": matched});
+    let path = format!("/api/documents/{scan}/vendor");
+    office.ask("PATCH", &path, vendor).await;
+    let accept = json!({"ids": [scan], "status": "accepted"});
+    office.ask("POST", "/api/documents/status", accept).await;
     enqueue(&world.fixture, &token(world, &scan).await).await;
     world.is(&scan, "in_sync").await;
     world.in_erp(&scan, |row| {
@@ -189,7 +201,12 @@ async fn a_month_goes_from_the_scan_to_the_adviser() {
 
     // A person tags the scan, and the accountant corrects the wrong match in the ERP. The bank data
     // arrives as well, but the folder is not available.
-    world.edit(&scan, |doc| doc.tags.manual = vec![office.house.clone()]);
+    let path = format!("/api/documents/{scan}/tags");
+    office
+        .ask("POST", &path, json!({"tag_id": office.house}))
+        .await;
+    let view = office.preview(&dest, day(1, 1)).await;
+    assert_eq!(view["blocked"], json!([]), "{view}");
     {
         let mut books = world.books();
         let all = books.allocations.iter_mut();
@@ -340,7 +357,9 @@ async fn a_month_goes_from_the_scan_to_the_adviser() {
         .call_as("other-org", "GET", "/api/attention", Value::Null);
     assert_eq!(reply.await.1["issues"], json!([]));
 
-    // A restored copy knows the same revisions and waits for a person.
+    // A restored copy knows the same revisions and waits for a person, although a month is due that
+    // was never exported.
+    office.edit(&dest, |schedule| schedule.since = name(day(2, 1)));
     let contents = crate::archive::Contents {
         documents: true,
         settings: true,
@@ -356,4 +375,8 @@ async fn a_month_goes_from_the_scan_to_the_adviser() {
     crate::notifications::tick(&copy, Utc::now()).await;
     assert_eq!(files(&office.folder), corrected);
     assert!(hook.take().is_empty());
+    office.tick(10).await;
+    let written = files(&office.folder);
+    let early = format!("{}/export_manifest.csv", name(day(2, 1)));
+    assert!(written.contains_key(&early), "the original exports it");
 }
