@@ -23,6 +23,7 @@ mod booking;
 mod financial;
 #[cfg(test)]
 mod mcp_tests;
+mod notifications;
 mod payment;
 #[cfg(test)]
 mod payment_tests;
@@ -400,6 +401,12 @@ fn router_with_credentials(
             "/api/booking-exports",
             get(booking::history).post(booking::export),
         )
+        .route(
+            "/api/notifications",
+            get(notifications::show).put(notifications::save),
+        )
+        .route("/api/notifications/test", post(notifications::test))
+        .route("/api/notifications/again", post(notifications::again))
         .route("/api/attention", get(attention::list))
         .route("/api/attention/decisions", post(attention::decide))
         .route("/api/booking-exports/retry", post(booking::retry))
@@ -1085,6 +1092,7 @@ async fn org_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
             s.tags.retain(|t| t.org_id != id);
             s.tag_groups.retain(|g| g.org_id != id);
             s.tagging_rules.retain(|r| r.org_id != id);
+            s.notifications.remove(&id);
             Ok((files, profiles))
         })
         .map_err(storage_failure)?

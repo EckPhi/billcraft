@@ -5,7 +5,7 @@ use crate::invoice_details::Field;
 const ISSUES: &str = "/api/attention";
 
 impl Office {
-    async fn overview(&self) -> Value {
+    pub(super) async fn overview(&self) -> Value {
         let fixture = &self.world.fixture;
         let (code, reply) = fixture.call("GET", ISSUES, Value::Null).await;
         assert_eq!(code, StatusCode::OK, "{reply}");
@@ -13,20 +13,25 @@ impl Office {
     }
 
     /// The issue with an ID, which has the kind and the subject.
-    async fn issue(&self, id: &str) -> Option<Value> {
+    pub(super) async fn issue(&self, id: &str) -> Option<Value> {
         let overview = self.overview().await;
         let mut issues = overview["issues"].as_array().unwrap().iter();
         issues.find(|issue| issue["id"] == id).cloned()
     }
 
-    async fn decide(&self, issue: &Value, action: &str, reason: &str) -> (StatusCode, Value) {
+    pub(super) async fn decide(
+        &self,
+        issue: &Value,
+        action: &str,
+        reason: &str,
+    ) -> (StatusCode, Value) {
         let body = json!({"issue": issue["id"], "facts": issue["facts"], "action": action,
             "reason": reason});
         let path = format!("{ISSUES}/decisions");
         self.world.fixture.call("POST", &path, body).await
     }
 
-    fn due(&self, id: &str, date: NaiveDate) {
+    pub(super) fn due(&self, id: &str, date: NaiveDate) {
         self.world.edit(id, |doc| {
             let due = Some(date.to_string());
             doc.invoice_details.fields.insert(Field::DueDate, due);
@@ -34,14 +39,14 @@ impl Office {
     }
 
     /// Reads every invoice in the ERP again.
-    async fn check(&self) {
+    pub(super) async fn check(&self) {
         let fixture = &self.world.fixture;
         let body = json!({"revision": fixture.revision().await["revision"]});
         let (code, reply) = fixture.call("POST", "/api/erp-sync/check", body).await;
         assert_eq!(code, StatusCode::OK, "{reply}");
     }
 
-    async fn unpaid(&self, id: &str) -> String {
+    pub(super) async fn unpaid(&self, id: &str) -> String {
         let record = self.world.posted(id, "100.00", "0.00").await;
         self.world.edit(id, |doc| {
             doc.date = day(2, 20).to_string();

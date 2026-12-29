@@ -51,11 +51,18 @@ pub(crate) enum Kind {
     Collection,
 }
 
-impl Kind {
-    /// Whether it depends on the payments of an invoice.
-    fn payment(self) -> bool {
-        self <= Self::PaymentUnknown
-    }
+/// Whether an issue depends on the payments of an invoice.
+pub(crate) fn about_payment(id: &str) -> bool {
+    [
+        Kind::Overdue,
+        Kind::PartlyPaid,
+        Kind::NotDue,
+        Kind::NoDueDate,
+        Kind::Overpaid,
+        Kind::PaymentUnknown,
+    ]
+    .iter()
+    .any(|kind| id.split(':').next() == json!(kind).as_str())
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -79,6 +86,9 @@ pub(crate) struct Issue {
     pub due: Option<NaiveDate>,
     /// Why nobody can say whether the invoice is paid.
     pub doubt: Option<Doubt>,
+    /// The rest may be paid already, so nobody should be asked to pay it.
+    #[serde(skip)]
+    pub maybe_paid: bool,
     /// The record in the ERP.
     pub url: Option<String>,
     pub decisions: Vec<Decision>,
@@ -180,6 +190,7 @@ impl Builder<'_> {
             amount: None,
             due: None,
             doubt: None,
+            maybe_paid: false,
             url: None,
             decisions: Vec::new(),
             state: Action::Open,
@@ -298,6 +309,10 @@ impl Builder<'_> {
             }
             issue.due = due;
             issue.doubt = doubt;
+            let partial = found.status == Status::Partial;
+            // Without an open amount, a credit or a discount may have settled the rest.
+            issue.maybe_paid =
+                found.pending || found.covered.is_none() || (partial && found.remaining.is_none());
             issue.months = found.months.clone();
             issue.url = found.url.clone();
         }
@@ -544,17 +559,8 @@ fn decide_all(
     }
     // Payment issues of an invoice disappear while the bank data is old, without being solved.
     let payment = |id: &str| {
-        let (kind, document) = id.split_once(':').unwrap_or_default();
-        let kinds = [
-            Kind::Overdue,
-            Kind::PartlyPaid,
-            Kind::NotDue,
-            Kind::NoDueDate,
-            Kind::Overpaid,
-            Kind::PaymentUnknown,
-        ];
-        debug_assert!(kinds.iter().all(|kind| kind.payment()));
-        kinds.iter().any(|known| json!(known) == kind) && uncertain.contains(document)
+        let document = id.split_once(':').map(|(_, document)| document);
+        about_payment(id) && document.is_some_and(|document| uncertain.contains(document))
     };
     for (id, decisions) in known {
         if decisions.iter().any(|decision| decision.applies) && !payment(&id) {

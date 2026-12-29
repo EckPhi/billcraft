@@ -126,6 +126,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
         state.plugins.clear();
         state.destinations.clear();
         state.tagging_rules.clear();
+        state.notifications.clear();
         for doc in &mut state.documents {
             // These classifications are detached from their rules in an invoice-only backup.
             doc.tags.awaiting_text = false;
@@ -179,6 +180,9 @@ fn selected_state(mut state: State, contents: Contents) -> State {
     if !contents.credentials {
         state.settings.smtp.username.clear();
         state.settings.smtp.password.clear();
+        for settings in state.notifications.values_mut() {
+            settings.url.clear();
+        }
         // These URLs may contain credentials. Arbitrary plugin scripts and configuration
         // can also contain secrets, so export them only alongside saved credentials.
         state.settings.plugin_sources.clear();
@@ -370,6 +374,9 @@ pub(crate) fn restore(path: &Path, dir: &Path) -> Result<()> {
         if let Some(schedule) = &mut booking.schedule {
             schedule.paused = true;
         }
+    }
+    for settings in manifest.state.notifications.values_mut() {
+        settings.paused = true;
     }
     let stage = tempfile::tempdir_in(parent(dir))?;
     let documents = stage.path().join("documents");

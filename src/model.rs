@@ -704,9 +704,13 @@ pub struct Organization {
 impl Organization {
     /// The date in the time zone of the organization.
     pub fn date(&self, time: DateTime<Utc>) -> chrono::NaiveDate {
+        self.local(time).date()
+    }
+
+    pub fn local(&self, time: DateTime<Utc>) -> chrono::NaiveDateTime {
         match self.timezone.parse::<chrono_tz::Tz>() {
-            Ok(zone) => time.with_timezone(&zone).date_naive(),
-            Err(_) => time.with_timezone(&chrono::Local).date_naive(),
+            Ok(zone) => time.with_timezone(&zone).naive_local(),
+            Err(_) => time.with_timezone(&chrono::Local).naive_local(),
         }
     }
 }
@@ -741,6 +745,10 @@ pub struct State {
     pub runs: Vec<RunRecord>,
     #[serde(default)]
     pub last_scheduled_run: Option<DateTime<Utc>>,
+    /// By organization ID. The webhook address can contain a secret, so this is not part of the
+    /// organization, which the API returns.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notifications: BTreeMap<String, crate::notifications::Settings>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

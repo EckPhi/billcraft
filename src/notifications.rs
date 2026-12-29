@@ -1,0 +1,642 @@
+//! Tells people about open issues once a day, by email or webhook. A message is saved before it is
+//! sent. After a definite failure it is sent again. If nobody knows whether it arrived, only a
+//! person sends it again.
+use crate::attention::{self, Action, Issue, Kind, Overview};
+use crate::export::package::http_url;
+use crate::export::{host, runtime::Failure};
+use crate::model::{new_id, FailureCode, Organization, SmtpSettings};
+use crate::store::Store;
+use anyhow::{ensure, Context, Result};
+use chrono::{DateTime, Duration, NaiveDate, Timelike, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+pub(crate) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY, org TEXT NOT NULL,
+        -- The local date of the last attempt. There is one for each day at most.
+        day TEXT NOT NULL,
+        -- waiting | sending | sent | uncertain | obsolete
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, next_attempt INTEGER NOT NULL DEFAULT 0,
+        error TEXT, updated_at TEXT NOT NULL,
+        -- Of the content. Another content gets another ID.
+        digest TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS notification_org ON notifications(org, day);
+    -- The last hour in which the open issues of an organization were read.
+    CREATE TABLE IF NOT EXISTS notification_checks (org TEXT PRIMARY KEY, hour INTEGER NOT NULL);
+    -- What a notification told about each open issue. A solved issue is removed here.
+    CREATE TABLE IF NOT EXISTS notified_issues (
+        org TEXT NOT NULL, issue TEXT NOT NULL, facts TEXT NOT NULL,
+        notification TEXT NOT NULL, PRIMARY KEY(org, issue)
+    );
+";
+
+/// Longest list of issues in one message.
+const LISTED: usize = 100;
+const HISTORY: usize = 10;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    #[default]
+    Email,
+    Webhook,
+}
+
+/// Everything is off until a person turns it on.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub channel: Channel,
+    #[serde(default)]
+    pub recipient: String,
+    /// Can contain a secret.
+    #[serde(default)]
+    pub url: String,
+    /// The hour of the day in the time zone of the organization.
+    #[serde(default)]
+    pub hour: u8,
+    /// Remind about unpaid invoices this many days before they are due.
+    #[serde(default)]
+    pub before_due: Option<u8>,
+    #[serde(default)]
+    pub overdue: bool,
+    /// A monthly export is incomplete, failed or out of date.
+    #[serde(default)]
+    pub monthly_export: bool,
+    /// Invoices could not be collected, for example because a sign-in expired.
+    #[serde(default)]
+    pub collection: bool,
+    /// Missing tags and PDFs, failed exports, ERP records and bank data.
+    #[serde(default)]
+    pub other: bool,
+    /// Also names vendors, invoices, amounts and accounts, instead of only numbers.
+    #[serde(default)]
+    pub details: bool,
+    /// Set in a restored copy, so that only one installation sends messages.
+    #[serde(default)]
+    pub paused: bool,
+}
+
+impl Settings {
+    fn payments(&self) -> bool {
+        self.before_due.is_some() || self.overdue
+    }
+
+    fn active(&self) -> bool {
+        !self.paused && (self.payments() || self.monthly_export || self.collection || self.other)
+    }
+
+    pub fn check(&self) -> Result<()> {
+        ensure!(self.hour < 24, "Choose an hour from 0 to 23");
+        ensure!(
+            self.before_due.is_none_or(|days| days <= 60),
+            "Remind at most 60 days before the due date"
+        );
+        // Settings can be saved before the channel is ready, as long as nothing is turned on.
+        if !self.active() && self.recipient.is_empty() && self.url.is_empty() {
+            return Ok(());
+        }
+        match self.channel {
+            Channel::Email => ensure!(
+                self.recipient.parse::<lettre::message::Mailbox>().is_ok(),
+                "Enter the email address for notifications"
+            ),
+            Channel::Webhook => {
+                http_url(&self.url)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn wants(&self, issue: &Issue, today: NaiveDate, old: bool) -> bool {
+        // Without recent bank data, the invoice may be paid already.
+        let payment = |on: bool| on && !old;
+        issue.state == Action::Open
+            && match issue.kind {
+                Kind::Overdue => payment(self.overdue && !issue.maybe_paid),
+                Kind::NotDue | Kind::PartlyPaid => {
+                    payment(!issue.maybe_paid)
+                        && self.before_due.zip(issue.due).is_some_and(|(days, due)| {
+                            due >= today && due - Duration::days(days.into()) <= today
+                        })
+                }
+                Kind::MonthlyExport => self.monthly_export,
+                Kind::Collection => self.collection,
+                // It also tells why there are no reminders about payments.
+                Kind::BankData => self.other || self.payments(),
+                Kind::NoDueDate
+                | Kind::MissingTag
+                | Kind::MissingPdf
+                | Kind::ExportFailed
+                | Kind::ErpSync => self.other,
+                Kind::Overpaid | Kind::PaymentUnknown => false,
+            }
+    }
+}
+
+/// How a message calls the issues.
+fn label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Overdue => "Overdue invoices",
+        Kind::PartlyPaid => "Partly paid invoices that are due soon",
+        Kind::NotDue => "Unpaid invoices that are due soon",
+        Kind::NoDueDate => "Unpaid invoices without a due date",
+        Kind::Overpaid => "Overpaid invoices",
+        Kind::PaymentUnknown => "Invoices with an unknown payment",
+        Kind::MissingTag => "Invoices without a needed tag",
+        Kind::MissingPdf => "Invoices without a PDF",
+        Kind::ExportFailed => "Failed exports",
+        Kind::MonthlyExport => "Monthly exports that need a review",
+        Kind::ErpSync => "ERP records that need a decision",
+        Kind::BankData => "Bank accounts without recent data",
+        Kind::Collection => "Integrations that could not collect invoices",
+    }
+}
+
+/// The name of the organization can be the name of a customer, so it needs the details as well.
+fn subject(what: &str, org: &Organization, details: bool) -> String {
+    match details {
+        true => format!("BillCraft: {what} ({})", org.name),
+        false => format!("BillCraft: {what}"),
+    }
+}
+
+struct Message {
+    id: String,
+    subject: String,
+    text: String,
+    body: Value,
+}
+
+impl Message {
+    fn digest(&self) -> String {
+        let content = json!([self.subject, self.text, self.body]).to_string();
+        crate::store::hex(&Sha256::digest(content.as_bytes()))
+    }
+}
+
+fn message(id: &str, org: &Organization, issues: &[&Issue], hold: bool, details: bool) -> Message {
+    let mut counts: BTreeMap<Kind, usize> = BTreeMap::new();
+    for issue in issues {
+        *counts.entry(issue.kind).or_default() += 1;
+    }
+    let mut lines: Vec<_> = counts
+        .iter()
+        .map(|(kind, count)| format!("{}: {count}", label(*kind)))
+        .collect();
+    if hold {
+        lines.push(String::new());
+        lines.push(
+            "Reminders about payments wait, because the bank data is not recent or not complete."
+                .into(),
+        );
+    }
+    let mut body = json!({
+        "type": "open_issues", "id": id,
+        "counts": counts.iter().map(|(kind, count)| json!({"kind": kind, "count": count}))
+            .collect::<Vec<_>>(),
+        "payments_on_hold": hold,
+    });
+    if details {
+        body["organization"] = json!(org.name);
+        let listed = &issues[..issues.len().min(LISTED)];
+        lines.push(String::new());
+        for issue in listed {
+            let mut parts = vec![issue.vendor.clone(), issue.invoice_number.clone()];
+            parts.retain(|part| !part.is_empty());
+            parts.push(issue.detail.clone());
+            if let Some(amount) = &issue.amount {
+                parts.push(format!("{} {}", amount.amount, amount.currency));
+            }
+            if let Some(due) = issue.due {
+                parts.push(format!("due {due}"));
+            }
+            lines.push(format!("- {}", parts.join(", ")));
+        }
+        if listed.len() < issues.len() {
+            lines.push(format!("and {} more", issues.len() - listed.len()));
+        }
+        body["issues"] = listed
+            .iter()
+            .map(|issue| {
+                json!({"kind": issue.kind, "document": issue.document, "vendor": issue.vendor,
+                    "invoice_number": issue.invoice_number, "detail": issue.detail,
+                    "amount": issue.amount, "due": issue.due})
+            })
+            .collect();
+    }
+    lines.push(String::new());
+    lines.push("Open BillCraft to see everything under Open Issues.".into());
+    let what = match issues.len() {
+        1 => "1 open issue".to_owned(),
+        count => format!("{count} open issues"),
+    };
+    Message {
+        id: id.into(),
+        subject: subject(&what, org, details),
+        text: lines.join("\n"),
+        body,
+    }
+}
+
+async fn send(settings: &Settings, smtp: &SmtpSettings, message: &Message) -> Result<()> {
+    match settings.channel {
+        Channel::Email => {
+            host::send_text(smtp, &settings.recipient, &message.subject, &message.text).await
+        }
+        Channel::Webhook => {
+            let url = http_url(&settings.url)
+                .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?;
+            host::post_json(url, &message.id, &message.body).await
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct Sent {
+    id: String,
+    day: String,
+    status: String,
+    attempts: u32,
+    error: Option<String>,
+    updated_at: String,
+}
+
+fn settings(state: &crate::model::State, org: &str) -> Settings {
+    let saved = state.notifications.get(org).cloned();
+    saved.unwrap_or_else(|| Settings {
+        hour: 8,
+        ..Settings::default()
+    })
+}
+
+/// What the settings page shows.
+pub(crate) fn view(store: &Store, org: &str) -> Result<Value> {
+    store.read(|state| {
+        let mut settings = settings(state, org);
+        if !settings.url.is_empty() {
+            settings.url = crate::web::MASK.into();
+        }
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        let mut query = db.prepare(
+            "SELECT id, day, status, attempts, error, updated_at FROM notifications
+             WHERE org=?1 AND (rowid IN (SELECT rowid FROM notifications WHERE org=?1
+                     ORDER BY rowid DESC LIMIT ?2)
+                 -- Only a person can send these again, as long as their issues are open.
+                 OR status='uncertain' AND id IN (SELECT notification FROM notified_issues))
+             ORDER BY rowid DESC",
+        )?;
+        let rows = query.query_map(params![org, HISTORY as i64], |row| {
+            Ok(Sent {
+                id: row.get(0)?,
+                day: row.get(1)?,
+                status: row.get(2)?,
+                attempts: row.get(3)?,
+                error: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
+        })?;
+        let history = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!({"settings": settings, "history": history,
+            "mail_server": !state.settings.smtp.host.is_empty()}))
+    })
+}
+
+pub(crate) fn save(store: &Store, org: &str, mut new: Settings) -> Result<()> {
+    store.try_update(|state| {
+        if new.url == crate::web::MASK {
+            new.url = settings(state, org).url;
+        }
+        new.recipient = new.recipient.trim().into();
+        new.url = new.url.trim().into();
+        new.paused = false;
+        new.check()?;
+        state.notifications.insert(org.into(), new);
+        Ok(())
+    })?;
+    let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+    db.execute("DELETE FROM notification_checks WHERE org=?1", [org])?;
+    Ok(())
+}
+
+/// Sends a message without any issue, to try the saved settings.
+pub(crate) async fn test(store: &Store, org: &Organization) -> Result<()> {
+    let (settings, smtp) =
+        store.read(|state| (settings(state, &org.id), state.settings.smtp.clone()));
+    let id = new_id();
+    let mut body = json!({"type": "test", "id": id, "counts": [], "payments_on_hold": false});
+    if settings.details {
+        body["organization"] = json!(org.name);
+    }
+    let message = Message {
+        subject: subject("test notification", org, settings.details),
+        text: "Notifications from BillCraft arrive here.".into(),
+        body,
+        id,
+    };
+    send(&settings, &smtp, &message).await
+}
+
+/// Allows one more attempt for a message that may not have arrived.
+pub(crate) fn again(store: &Store, org: &str, id: &str) -> Result<bool> {
+    let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+    let changed = db.execute(
+        "UPDATE notifications SET status='waiting', next_attempt=0
+         WHERE org=?1 AND id=?2 AND status IN ('uncertain', 'waiting')",
+        [org, id],
+    )?;
+    Ok(changed > 0)
+}
+
+type Ready = (Settings, SmtpSettings, Message);
+
+/// Decides what to tell now and saves it.
+fn prepare(
+    store: &Store,
+    org: &str,
+    only: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Option<Ready>> {
+    let known = store.read(|state| {
+        let entry = state.organizations.iter().find(|entry| entry.id == org);
+        let smtp = state.settings.smtp.clone();
+        entry.map(|entry| (entry.clone(), settings(state, org), smtp))
+    });
+    let Some((entry, settings, smtp)) = known.filter(|(_, settings, _)| settings.active()) else {
+        return Ok(None);
+    };
+    let local = entry.local(now);
+    let today = local.date();
+    let (waiting, due) = {
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        let waiting = waiting(&db, org, only)?;
+        let due = match &waiting {
+            Some((_, next)) => *next <= now.timestamp(),
+            None if only.is_some() => return Ok(None),
+            None => local.hour() >= settings.hour.into() && !told(&db, org, today)?,
+        };
+        let again = due && waiting.is_some();
+        // Reading every invoice takes time, so most calls end here. Once an hour it also shows
+        // which issues were solved, even if nothing can be sent.
+        let first = db.execute(
+            "INSERT INTO notification_checks(org, hour) VALUES(?1, ?2)
+             ON CONFLICT(org) DO UPDATE SET hour=?2 WHERE hour<>?2",
+            params![org, local.and_utc().timestamp() / 3600],
+        )? > 0;
+        if !first && !again {
+            return Ok(None);
+        }
+        (waiting.map(|(id, _)| id), due)
+    };
+    let overview = attention::overview(store, org, now)?;
+    let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+    let tx = db.transaction()?;
+    forget_solved(&tx, org, &overview)?;
+    let ready = if due {
+        choose(&tx, &entry, &settings, &overview, waiting, now)?
+    } else {
+        None
+    };
+    tx.commit()?;
+    Ok(ready.map(|message| (settings, smtp, message)))
+}
+
+/// The oldest message that waits for another attempt, or a selected one.
+fn waiting(
+    db: &Connection,
+    org: &str,
+    only: Option<&str>,
+) -> rusqlite::Result<Option<(String, i64)>> {
+    db.query_row(
+        "SELECT id, next_attempt FROM notifications WHERE org=?1 AND status='waiting'
+             AND (?2 IS NULL OR id=?2)
+         ORDER BY rowid LIMIT 1",
+        params![org, only],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+}
+
+fn told(db: &Connection, org: &str, day: NaiveDate) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM notifications WHERE org=?1 AND day=?2 AND status<>'obsolete')",
+        params![org, day.to_string()],
+        |row| row.get(0),
+    )
+}
+
+/// An issue that is solved and comes back is told again.
+fn forget_solved(db: &Connection, org: &str, overview: &Overview) -> Result<()> {
+    let ids: HashSet<_> = overview.issues.iter().map(|issue| &issue.id).collect();
+    for issue in seen(db, org)?.keys() {
+        let open = ids.contains(issue);
+        // Old bank data hides these without solving them.
+        if !open && !(overview.bank_data_old && attention::about_payment(issue)) {
+            db.execute(
+                "DELETE FROM notified_issues WHERE org=?1 AND issue=?2",
+                [org, issue],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The facts of each issue that was told, and the notification that did it.
+fn seen(db: &Connection, org: &str) -> rusqlite::Result<BTreeMap<String, (String, String)>> {
+    let mut query =
+        db.prepare("SELECT issue, facts, notification FROM notified_issues WHERE org=?1")?;
+    let rows = query.query_map([org], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+    rows.collect()
+}
+
+fn choose(
+    db: &Connection,
+    org: &Organization,
+    settings: &Settings,
+    overview: &Overview,
+    waiting: Option<String>,
+    now: DateTime<Utc>,
+) -> Result<Option<Message>> {
+    let today = org.local(now).date();
+    let old = overview.bank_data_old;
+    let seen = seen(db, &org.id)?;
+    let mut id = waiting.clone().unwrap_or_else(new_id);
+    let new = |issue: &&Issue| match seen.get(&issue.id) {
+        // The receiver may know this message already, so it only gets shorter. Changes and new
+        // issues are for the next one.
+        Some((facts, message)) if waiting.is_some() => *message == id && *facts == issue.facts,
+        Some((facts, _)) => *facts != issue.facts,
+        None => waiting.is_none(),
+    };
+    let issues: Vec<_> = overview
+        .issues
+        .iter()
+        .filter(|issue| settings.wants(issue, today, old))
+        .filter(new)
+        .collect();
+    // An issue that this message no longer mentions was not told.
+    db.execute(
+        "DELETE FROM notified_issues WHERE org=?1 AND notification=?2",
+        [&org.id, &id],
+    )?;
+    if issues.is_empty() {
+        if waiting.is_some() {
+            db.execute(
+                "UPDATE notifications SET status='obsolete', updated_at=?2 WHERE id=?1",
+                [&id, &now.to_rfc3339()],
+            )?;
+        }
+        return Ok(None);
+    }
+    let hold = old && settings.payments();
+    let mut message = message(&id, org, &issues, hold, settings.details);
+    let mut attempts = 1;
+    if waiting.is_some() {
+        let (digest, before): (String, u32) = db.query_row(
+            "SELECT digest, attempts FROM notifications WHERE id=?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        attempts = before + 1;
+        // The recipient may refuse another content under a known ID, or take it for a repetition.
+        if digest != message.digest() {
+            db.execute(
+                "UPDATE notifications SET status='obsolete', updated_at=?2 WHERE id=?1",
+                [&id, &now.to_rfc3339()],
+            )?;
+            id = new_id();
+            message = self::message(&id, org, &issues, hold, settings.details);
+        }
+    }
+    for issue in &issues {
+        db.execute(
+            "INSERT OR REPLACE INTO notified_issues(org, issue, facts, notification)
+             VALUES(?1, ?2, ?3, ?4)",
+            [&org.id, &issue.id, &issue.facts, &id],
+        )?;
+    }
+    db.execute(
+        "INSERT INTO notifications(id, org, day, status, attempts, updated_at, digest)
+         VALUES(?1, ?2, ?3, 'sending', ?5, ?4, ?6)
+         ON CONFLICT(id) DO UPDATE SET status='sending', day=?3, attempts=?5, updated_at=?4",
+        params![
+            id,
+            org.id,
+            today.to_string(),
+            now.to_rfc3339(),
+            attempts,
+            message.digest()
+        ],
+    )?;
+    Ok(Some(message))
+}
+
+fn finish(store: &Store, id: &str, result: Result<()>, now: DateTime<Utc>) -> Result<()> {
+    let (status, error) = match result {
+        Ok(()) => ("sent", None),
+        Err(error) => {
+            let failure = Failure::from_error(error);
+            match failure.code {
+                Some(FailureCode::PartialDelivery) => ("uncertain", Some(failure.message)),
+                _ => ("waiting", Some(failure.message)),
+            }
+        }
+    };
+    let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+    let attempts: u32 = db
+        .query_row(
+            "SELECT attempts FROM notifications WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    // From 5 minutes to about a day.
+    let pause = Duration::minutes(5) * (1 << attempts.saturating_sub(1).min(8));
+    db.execute(
+        "UPDATE notifications SET status=?2, error=?3, next_attempt=?4, updated_at=?5 WHERE id=?1",
+        params![
+            id,
+            status,
+            error,
+            (now + pause).timestamp(),
+            now.to_rfc3339()
+        ],
+    )?;
+    Ok(())
+}
+
+/// BillCraft stopped while it sent these, so nobody knows whether they arrived.
+pub(crate) fn recover(db: &Connection) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE notifications SET status='uncertain',
+             error='BillCraft stopped while it sent this notification'
+         WHERE status='sending'",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Sends what is due.
+pub(crate) async fn tick(store: &Arc<Store>, now: DateTime<Utc>) {
+    let orgs = store.read(|state| state.notifications.keys().cloned().collect::<Vec<_>>());
+    for org in orgs {
+        deliver(store.clone(), org, None, now).await;
+    }
+}
+
+/// Sends what is due for an organization, or only one message that waits. Only one call runs at a
+/// time.
+pub(crate) async fn deliver(
+    store: Arc<Store>,
+    org: String,
+    only: Option<String>,
+    now: DateTime<Utc>,
+) {
+    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _running = RUNNING.lock().await;
+    let shared = store.clone();
+    // Reading every invoice must not block other tasks.
+    let ready = tokio::task::spawn_blocking(move || prepare(&shared, &org, only.as_deref(), now))
+        .await
+        .context("The notification stopped")
+        .and_then(|ready| ready);
+    let result = match ready {
+        Ok(None) => Ok(()),
+        Ok(Some((settings, smtp, message))) => {
+            let result = send(&settings, &smtp, &message).await;
+            finish(&store, &message.id, result, now)
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        eprintln!("Could not prepare a notification: {error:#}");
+    }
+}
+
+pub(crate) async fn worker(store: Arc<Store>) {
+    {
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        if let Err(error) = recover(&db) {
+            eprintln!("Could not read notifications: {error}");
+        }
+    }
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        tick(&store, Utc::now()).await;
+    }
+}
+
+pub(crate) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM notifications WHERE org=?1", [org])?;
+    db.execute("DELETE FROM notified_issues WHERE org=?1", [org])?;
+    db.execute("DELETE FROM notification_checks WHERE org=?1", [org])?;
+    Ok(())
+}

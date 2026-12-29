@@ -364,6 +364,9 @@ struct Entry {
     changed: Option<bool>,
     /// What an export would contain now.
     facts: Value,
+    /// Why the exported package is incomplete, if it still is. Data that only became old does not
+    /// count.
+    incomplete: Vec<String>,
 }
 
 fn entries(
@@ -404,13 +407,20 @@ fn entries(
         // Settings that no longer fit do not hide the history.
         let plan = (finished || waits).then(|| plan_from(state, db, store, org, &input, books));
         let plan = plan.and_then(Result::ok);
+        // Data that only became old does not change what is missing. If it was old during the export
+        // already, the package may not have everything.
+        let missing = |plan: &Plan| {
+            let mut content = plan.content.clone();
+            let before = plan.previous.as_ref().map(|run| &run.content.covered);
+            content.gaps.retain(|gap| {
+                gap.gap != super::Gap::Stale
+                    || before.is_some_and(|covered| !covered.contains(&gap.id))
+            });
+            content
+        };
         let facts = plan.as_ref().map(|plan| {
-            let content = &plan.content;
-            // Data that only became old does not change what is missing.
-            let gaps = content
-                .gaps
-                .iter()
-                .filter(|gap| gap.gap != super::Gap::Stale);
+            let content = missing(plan);
+            let gaps = content.gaps.iter();
             let gaps: Vec<_> = gaps.map(|gap| json!([gap.id, gap.gap])).collect();
             json!([
                 content.items,
@@ -420,9 +430,14 @@ fn entries(
                 plan.obsolete()
             ])
         });
+        let exported = revisions.last().is_some_and(|run| run.complete);
+        let incomplete = plan
+            .as_ref()
+            .filter(|_| exported)
+            .map(|plan| missing(plan).reasons());
         let changed = plan.filter(|_| finished).map(|plan| match &plan.previous {
             Some(_) => !plan.unchanged(),
-            None => !plan.content.items.is_empty() || !plan.content.reasons().is_empty(),
+            None => !plan.content.items.is_empty() || !missing(&plan).reasons().is_empty(),
         });
         found.push(Entry {
             month: input.month,
@@ -430,6 +445,7 @@ fn entries(
             revisions,
             changed,
             facts: facts.unwrap_or_default(),
+            incomplete: incomplete.unwrap_or_default(),
         });
     }
     Ok(found)
@@ -469,6 +485,8 @@ pub(crate) fn open(
             let reasons = match job {
                 Some(job) => job.problems,
                 None if changed => vec!["Something changed since the export".into()],
+                // The files are delivered, but something is still missing in them.
+                None if !entry.incomplete.is_empty() => entry.incomplete,
                 None => continue,
             };
             found.push(Open {

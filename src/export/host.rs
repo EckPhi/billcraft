@@ -683,7 +683,7 @@ async fn send_email(
     contexts: &HashMap<String, ExportContext>,
 ) -> Result<String> {
     use lettre::message::{header::ContentType, Attachment, MultiPart, SinglePart};
-    use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+    use lettre::Message;
     let to = recipient;
     let mut vars = export_vars(&docs[0]);
     vars["documentCount"] = json!(docs.len());
@@ -729,6 +729,91 @@ async fn send_email(
             .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?)
         .subject(subject)
         .multipart(multipart)?;
+    deliver_mail(smtp, email).await
+}
+
+/// Sends a plain message that is no export.
+pub(crate) async fn send_text(
+    smtp: &SmtpSettings,
+    recipient: &str,
+    subject: &str,
+    text: &str,
+) -> Result<()> {
+    let invalid = |text: String| Failure::new(FailureCode::InvalidConfiguration, text);
+    ensure!(
+        !smtp.host.is_empty(),
+        invalid("Set up the outgoing mail server (SMTP) in Settings → Server first".into())
+    );
+    #[cfg(feature = "package-test")]
+    crate::test_endpoints::ensure_loopback(&smtp.host)
+        .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?;
+    let from = if smtp.from.is_empty() {
+        &smtp.username
+    } else {
+        &smtp.from
+    };
+    let email = lettre::Message::builder()
+        .from(
+            from.parse()
+                .map_err(|error| invalid(format!("Bad sender address: {error}")))?,
+        )
+        .to(recipient
+            .parse()
+            .map_err(|error| invalid(format!("Bad recipient address: {error}")))?)
+        .subject(subject)
+        .header(lettre::message::header::ContentType::TEXT_PLAIN)
+        .body(text.to_owned())?;
+    deliver_mail(smtp, email).await.map(drop)
+}
+
+/// Sends JSON with an ID that lets the recipient notice a repetition.
+pub(crate) async fn post_json(url: reqwest::Url, id: &str, body: &Value) -> Result<()> {
+    #[cfg(feature = "package-test")]
+    let url = crate::test_endpoints::redirect(url)
+        .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?;
+    let response = reqwest::Client::builder()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
+        .build()?
+        .post(url)
+        .header("Idempotency-Key", id)
+        .json(body)
+        .send()
+        .await
+        .map_err(|error| {
+            // The address can contain a secret.
+            let error = error.without_url();
+            let code = if error.is_builder() {
+                FailureCode::InvalidConfiguration
+            } else if error.is_connect() {
+                FailureCode::ServiceUnavailable
+            } else {
+                FailureCode::PartialDelivery
+            };
+            Failure::with_code(code)(error.into())
+        })?;
+    let status = response.status();
+    let code = match status.as_u16() {
+        200..=299 => return Ok(()),
+        401 | 403 => FailureCode::AuthenticationFailed,
+        429 => FailureCode::RateLimited,
+        // The recipient can fail after it did its work, and a gateway after it passed the message on.
+        500 | 502 | 504 | 524 => FailureCode::PartialDelivery,
+        500..=599 => FailureCode::ServiceUnavailable,
+        _ => FailureCode::PermanentFailure,
+    };
+    Err(Failure::new(
+        code,
+        format!("The webhook answered with status {}", status.as_u16()),
+    )
+    .into())
+}
+
+async fn deliver_mail(smtp: &SmtpSettings, email: lettre::Message) -> Result<String> {
+    use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
     let builder = match smtp.security.as_str() {
         "none" => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host),
         "starttls" => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host)?,
