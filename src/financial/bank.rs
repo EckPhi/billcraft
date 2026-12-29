@@ -387,7 +387,7 @@ pub fn refresh(store: &Store, org: &str, input: service::RevisionInput) -> Resul
                 "Approve and enable the ERP connection first",
             ));
         }
-        link::storage::recheck_failed(db, scope)?;
+        link::storage::recheck_failed(db, scope, now())?;
         Ok(storage::request(db, scope, None)?)
     })
 }

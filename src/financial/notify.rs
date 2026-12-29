@@ -195,11 +195,12 @@ mod tests {
         assert_eq!(tell(), 0);
         assert!(pick(late - 1).is_none());
         // A person who asks for new bank data does not wait.
-        link::storage::recheck_failed(&db, &scope).unwrap();
-        let (_, due) = pick(time).unwrap();
+        link::storage::recheck_failed(&db, &scope, time).unwrap();
+        assert!(pick(time).is_none(), "the bookings come first");
+        let (_, due) = pick(time + 2 * SPACING).unwrap();
         link.problem = None;
         link::storage::save_checked(&db, &scope, &link, due, late).unwrap();
-        link::storage::recheck_failed(&db, &scope).unwrap();
+        link::storage::recheck_failed(&db, &scope, time).unwrap();
         assert!(pick(late - 1).is_none(), "only failed checks are repeated");
     }
 

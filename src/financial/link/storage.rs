@@ -208,13 +208,22 @@ pub(in crate::financial) fn recheck_all(db: &Connection, scope: &Scope) -> rusql
 }
 
 /// Ends the wait of invoices whose last answer was unusable, because a person asked for new data.
-/// Otherwise the changed payments of this request would not read them again.
-pub(in crate::financial) fn recheck_failed(db: &Connection, scope: &Scope) -> rusqlite::Result<()> {
+/// The bookings are read first, so that a failing invoice cannot hold them up.
+pub(in crate::financial) fn recheck_failed(
+    db: &Connection,
+    scope: &Scope,
+    now: i64,
+) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE erp_links SET next_check=coalesce(min(next_check, 0), 0)-1
+        "UPDATE erp_links SET next_check=min(coalesce(next_check, ?4), ?4)
          WHERE org=?1 AND connection=?2 AND company=?3
              AND json_extract(data, '$.problem') IS NOT NULL",
-        params![scope.organization, scope.connection, scope.company],
+        params![
+            scope.organization,
+            scope.connection,
+            scope.company,
+            now + 2 * SPACING
+        ],
     )?;
     Ok(())
 }
