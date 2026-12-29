@@ -59,14 +59,19 @@ fn main() {
         }
     }
 
+    /// WebKit offers this only once it knows that the page has focused a text field.
+    fn input_context(webview: &WebView) -> Option<Retained<AnyObject>> {
+        // SAFETY: The selector has this signature.
+        unsafe { msg_send![&*webview.webview(), inputContext] }
+    }
+
     /// Queues a key press for this app only, built like one from the keyboard. macOS turns an
     /// arrow key into a control character only for such an event, not for a plain NSEvent.
-    fn press(webview: &WebView, code: u16) {
+    fn press(context: &AnyObject, code: u16) {
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
         // SAFETY: The selectors have these signatures, and the CGEvent is valid until released.
         unsafe {
-            let context: Option<Retained<AnyObject>> = msg_send![&*webview.webview(), inputContext];
-            let _: () = msg_send![&*context.expect("input context"), activate];
+            let _: () = msg_send![context, activate];
             for down in [true, false] {
                 let key = CGEventCreateKeyboardEvent(std::ptr::null(), code, down);
                 let arrow = matches!(code, LEFT | RIGHT);
@@ -138,11 +143,12 @@ fn main() {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut passed = 0;
     let mut log = Vec::new();
+    let mut placed = false;
     let mut pressed = false;
     let mut settled = None;
     let mut failed = false;
     event_loop.run_return(|event, _, flow| {
-        if let (Event::UserEvent(message), Some(&(start, code, name, expected))) =
+        if let (Event::UserEvent(message), Some(&(start, _, name, expected))) =
             (event, cases.get(passed))
         {
             log.push(message.clone());
@@ -151,7 +157,7 @@ fn main() {
                 content.focus().unwrap();
                 run(format!("caret({start})"));
             } else if message == "placed" {
-                press(&content, code);
+                placed = true;
             } else if message == format!("down {name}") {
                 pressed = true;
             } else if message == format!("up {name}") && pressed {
@@ -167,6 +173,12 @@ fn main() {
                 failed = true;
             }
         }
+        if placed {
+            if let Some(context) = input_context(&content) {
+                placed = false;
+                press(&context, cases[passed].1);
+            }
+        }
         if settled.is_some_and(|at| at <= Instant::now()) {
             settled = None;
             run("state()".into());
@@ -177,6 +189,10 @@ fn main() {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(20))
         };
     });
-    assert_eq!(passed, cases.len(), "the page reported {log:#?}");
+    assert_eq!(
+        passed,
+        cases.len(),
+        "the page reported {log:#?}, waiting for an input context: {placed}"
+    );
     println!("Arrow keys at the edges of a text field insert nothing");
 }
