@@ -32,6 +32,7 @@ mod instances;
 mod invoice_details;
 mod mcp;
 mod model;
+mod notifications;
 mod payment;
 mod pdf_text;
 mod plugin;
@@ -107,6 +108,7 @@ fn start_workers(
     if schedule {
         tokio::spawn(runner::scheduler(app.clone()));
         tokio::spawn(export::booking::schedule::worker(app.store.clone()));
+        tokio::spawn(notifications::worker(app.store.clone()));
     }
 }
 

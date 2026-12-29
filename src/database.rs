@@ -261,6 +261,7 @@ pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> R
         )?;
         crate::export::booking::storage::remove_org(&tx, &org.id)?;
         crate::attention::remove_org(&tx, &org.id)?;
+        crate::notifications::remove_org(&tx, &org.id)?;
         crate::financial::transfer::storage::remove_org(&tx, &org.id)?;
         crate::financial::storage::remove(&tx, &org.id)?;
     }
@@ -520,6 +521,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
     tx.execute_batch(crate::export::booking::storage::SCHEMA)?;
     tx.execute_batch(crate::export::booking::schedule::SCHEMA)?;
     tx.execute_batch(crate::attention::SCHEMA)?;
+    tx.execute_batch(crate::notifications::SCHEMA)?;
     crate::financial::storage::migrate(&tx)?;
     crate::financial::link::storage::migrate(&tx)?;
     let has_operation: bool = tx.query_row(

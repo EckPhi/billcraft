@@ -1,0 +1,292 @@
+//! Notifications about open issues, received by a local webhook.
+use super::*;
+use crate::notifications::{recover, tick};
+use std::sync::atomic::{AtomicU16, Ordering};
+
+const PATH: &str = "/api/notifications";
+
+/// Answers every message with the current status, and never answers status 0.
+struct Hook {
+    url: String,
+    status: Arc<AtomicU16>,
+    messages: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+impl Hook {
+    async fn new() -> Self {
+        let status = Arc::new(AtomicU16::new(200));
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let (code, seen) = (status.clone(), messages.clone());
+        let answer = move |headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
+            let id = headers["idempotency-key"].to_str().unwrap().to_owned();
+            seen.lock().unwrap().push((id, body));
+            StatusCode::from_u16(code.load(Ordering::SeqCst)).unwrap()
+        };
+        let router = axum::Router::new().route("/marker-secret", axum::routing::post(answer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/marker-secret", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Self {
+            url,
+            status,
+            messages,
+        }
+    }
+
+    fn answer(&self, status: u16) {
+        self.status.store(status, Ordering::SeqCst);
+    }
+
+    /// The messages since the last call.
+    fn take(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.messages.lock().unwrap())
+    }
+}
+
+impl Office {
+    async fn notify(&self, hook: &Hook, extra: Value) {
+        let mut body = json!({"channel": "webhook", "url": hook.url, "hour": 0});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (code, reply) = self.world.fixture.call("PUT", PATH, body).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        assert_eq!(reply["settings"]["url"], crate::web::MASK);
+    }
+
+    /// What happens at the same time some days and hours later.
+    async fn later(&self, days: i64, hours: i64) {
+        let time = Utc::now() + chrono::Duration::days(days) + chrono::Duration::hours(hours);
+        tick(&self.world.fixture.store, time).await;
+    }
+
+    async fn sent(&self) -> Vec<String> {
+        let (_, view) = self.world.fixture.call("GET", PATH, Value::Null).await;
+        let rows = view["history"].as_array().unwrap().iter();
+        rows.map(|row| row["status"].as_str().unwrap().into())
+            .collect()
+    }
+
+    /// Integrations that need a person.
+    fn broken(&self, names: &[&str]) {
+        let org = &self.world.fixture.org;
+        self.world.fixture.store.update(|state| {
+            state.integrations = names
+                .iter()
+                .map(|name| {
+                    let entry = json!({"id": name, "org_id": org, "name": name, "kind": "plugin",
+                        "last_run": {"status": "needs_sign_in", "new_documents": 0,
+                            "found_documents": 0, "message": ""},
+                        "created_at": "2026-12-01T00:00:00Z"});
+                    serde_json::from_value(entry).unwrap()
+                })
+                .collect();
+        });
+    }
+}
+
+#[tokio::test]
+async fn an_issue_is_told_once_until_it_changes() {
+    let office = Office::new().await;
+    let hook = Hook::new().await;
+    office.broken(&["Portal"]);
+    // Nothing is sent before a person turns it on.
+    office.later(0, 0).await;
+    office.notify(&hook, json!({})).await;
+    office.later(0, 0).await;
+    assert!(hook.take().is_empty() && office.sent().await.is_empty());
+
+    office.notify(&hook, json!({"collection": true})).await;
+    office.later(0, 0).await;
+    let messages = hook.take();
+    let [(id, body)] = &messages[..] else {
+        panic!("{messages:?}")
+    };
+    assert_eq!(&body["id"], id);
+    assert_eq!(body["counts"], json!([{"kind": "collection", "count": 1}]));
+    assert!(!body.to_string().contains("Portal"), "{body}");
+    for days in 0..3 {
+        office.later(days, 0).await;
+    }
+    assert!(hook.take().is_empty());
+
+    // Another issue comes on another day. The old one is not repeated.
+    office.broken(&["Portal", "Mail"]);
+    office
+        .notify(&hook, json!({"collection": true, "details": true}))
+        .await;
+    office.later(3, 0).await;
+    let body = hook.take()[0].1.clone();
+    assert_eq!(body["counts"][0]["count"], 1);
+    assert_eq!(body["issues"][0]["detail"], "Mail: The sign-in expired");
+
+    // It was solved and comes back.
+    office.broken(&["Portal"]);
+    office.later(4, 0).await;
+    office.broken(&["Portal", "Mail"]);
+    office.later(5, 0).await;
+    assert_eq!(hook.take().len(), 1);
+
+    // Somebody knows about it already.
+    office.broken(&["Portal", "Mail", "Shop"]);
+    let overview = office.overview().await;
+    let mut issues = overview["issues"].as_array().unwrap().iter();
+    let shop = issues.find(|issue| issue["id"] == "collection:Shop");
+    let (code, _) = office.decide(shop.unwrap(), "acknowledged", "").await;
+    assert_eq!(code, StatusCode::OK);
+    office.later(6, 0).await;
+    assert!(hook.take().is_empty());
+}
+
+#[tokio::test]
+async fn failures_are_repeated_but_uncertain_messages_are_not() {
+    let office = Office::new().await;
+    let hook = Hook::new().await;
+    let store = &office.world.fixture.store;
+    office.broken(&["Portal", "Mail"]);
+    office.notify(&hook, json!({"collection": true})).await;
+    hook.answer(500);
+    office.later(0, 0).await;
+    let first = hook.take()[0].0.clone();
+    assert_eq!(office.sent().await, ["waiting"]);
+    office.later(0, 0).await;
+    assert!(hook.take().is_empty(), "the next attempt waits");
+    // One issue is solved before the message arrives.
+    office.broken(&["Mail"]);
+    hook.answer(504);
+    office.later(1, 0).await;
+    let messages = hook.take();
+    assert_eq!(messages[0].0, first);
+    assert_eq!(messages[0].1["counts"][0]["count"], 1);
+    assert_eq!(office.sent().await, ["uncertain"]);
+    hook.answer(200);
+    office.later(3, 0).await;
+    assert!(hook.take().is_empty());
+
+    // Only a person sends it again, with the same ID.
+    let again = format!("{PATH}/again");
+    let body = json!({"id": first});
+    let fixture = &office.world.fixture;
+    let other = fixture.call_as("other-org", "POST", &again, body.clone());
+    assert_eq!(other.await.0, StatusCode::BAD_REQUEST);
+    let (code, reply) = fixture.call("POST", &again, body.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    assert_eq!(hook.take()[0].0, first);
+    assert_eq!(office.sent().await, ["sent"]);
+    let (code, _) = fixture.call("POST", &again, body).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+
+    // BillCraft stops during a delivery.
+    office.sql("UPDATE notifications SET status='sending'");
+    recover(&store.db.lock().unwrap()).unwrap();
+    office.later(4, 0).await;
+    assert_eq!(office.sent().await, ["uncertain"]);
+
+    // Everything is solved before the next attempt.
+    office.broken(&["Mail", "Shop"]);
+    hook.answer(500);
+    office.later(5, 0).await;
+    hook.take();
+    office.broken(&[]);
+    office.later(7, 0).await;
+    assert!(hook.take().is_empty());
+    assert_eq!(office.sent().await, ["obsolete", "uncertain"]);
+}
+
+#[tokio::test]
+async fn payment_reminders_need_recent_bank_data() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let hook = Hook::new().await;
+    for id in ["late", "soon", "far"] {
+        office.unpaid(id).await;
+    }
+    let today = ago(0);
+    office.due("late", ago(3));
+    office.due("soon", today + chrono::Duration::days(3));
+    office.due("far", today + chrono::Duration::days(4));
+    world.refresh().await;
+    office.check().await;
+    for id in ["late", "soon", "far"] {
+        world.paid(id, "unpaid").await;
+    }
+    let on = json!({"overdue": true, "before_due": 3});
+    office.sql("UPDATE erp_bank_windows SET refreshed=refreshed-2592000, due=9e15");
+    office.notify(&hook, on.clone()).await;
+    office.later(0, 0).await;
+    let body = hook.take()[0].1.clone();
+    assert_eq!(body["counts"], json!([{"kind": "bank_data", "count": 1}]));
+    assert_eq!(body["payments_on_hold"], true);
+
+    world.refresh().await;
+    world.paid("late", "unpaid").await;
+    office.sql("DELETE FROM notifications");
+    office.later(0, 0).await;
+    let body = hook.take()[0].1.clone();
+    assert_eq!(
+        body["counts"],
+        json!([{"kind": "overdue", "count": 1}, {"kind": "not_due", "count": 1}])
+    );
+    assert_eq!(body["payments_on_hold"], false);
+    assert!(!body.to_string().contains("Acme"));
+}
+
+#[tokio::test]
+async fn settings_stay_private_and_a_restored_copy_is_silent() {
+    let office = Office::new().await;
+    let hook = Hook::new().await;
+    let fixture = &office.world.fixture;
+    for body in [
+        json!({"channel": "email", "recipient": "nobody", "overdue": true}),
+        json!({"channel": "webhook", "url": "ftp://example.com", "overdue": true}),
+        json!({"channel": "webhook", "url": hook.url, "hour": 24}),
+        json!({"channel": "webhook", "url": hook.url, "before_due": 61}),
+    ] {
+        let (code, _) = fixture.call("PUT", PATH, body).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+    }
+    office.broken(&["Portal"]);
+    office.notify(&hook, json!({"collection": true})).await;
+    // `call` also checks that no reply contains the address.
+    fixture.call("GET", "/api/orgs", Value::Null).await;
+    fixture.call("GET", "/api/state", Value::Null).await;
+    let (_, other) = fixture.call_as("other-org", "GET", PATH, Value::Null).await;
+    assert_eq!(other["settings"]["url"], "");
+    // The masked address keeps the saved one.
+    let masked = json!({"channel": "webhook", "url": crate::web::MASK, "collection": true});
+    assert_eq!(fixture.call("PUT", PATH, masked).await.0, StatusCode::OK);
+    let test = format!("{PATH}/test");
+    assert_eq!(
+        fixture.call("POST", &test, Value::Null).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(hook.take()[0].1["type"], "test");
+    hook.answer(401);
+    let (code, reply) = fixture.call("POST", &test, Value::Null).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert_eq!(reply["error"], "The webhook answered with status 401");
+    hook.take();
+    hook.answer(200);
+
+    let base = fixture.directory.path();
+    for credentials in [true, false] {
+        let contents = crate::archive::Contents {
+            documents: false,
+            settings: true,
+            credentials,
+        };
+        let backup = crate::archive::backup_file(&fixture.store, base, contents).unwrap();
+        let target = base.join(format!("restored-{credentials}"));
+        crate::archive::restore(backup.path(), &target).unwrap();
+        let copy = Arc::new(Store::open(&target).unwrap());
+        copy.read(|state| {
+            let settings = &state.notifications[&fixture.org];
+            assert_eq!(
+                (settings.paused, settings.url.is_empty()),
+                (true, !credentials)
+            );
+        });
+        tick(&copy, Utc::now()).await;
+        assert!(hook.take().is_empty());
+    }
+}

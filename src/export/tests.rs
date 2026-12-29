@@ -2004,3 +2004,27 @@ mod failures {
         Ok(())
     }
 }
+
+#[tokio::test]
+async fn notifications_are_plain_messages() -> Result<()> {
+    let (port, received, server) = smtp_sink().await?;
+    let to = "receiver@example.test";
+    super::host::send_text(
+        &sink_settings(port),
+        to,
+        "BillCraft: 1 open issue",
+        "Für dich",
+    )
+    .await?;
+    let message = tokio::time::timeout(std::time::Duration::from_secs(3), received).await??;
+    let parsed = mail_parser::MessageParser::default()
+        .parse(&message)
+        .context("Invalid test email")?;
+    assert_eq!(parsed.subject(), Some("BillCraft: 1 open issue"));
+    assert_eq!(parsed.body_text(0).unwrap().trim(), "Für dich");
+    server.abort();
+    let error = super::host::send_text(&SmtpSettings::default(), to, "", "").await;
+    let failure = super::runtime::Failure::from_error(error.unwrap_err());
+    assert_eq!(failure.code, Some(FailureCode::InvalidConfiguration));
+    Ok(())
+}

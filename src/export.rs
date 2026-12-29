@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::Write;
 
 pub mod booking;
-mod host;
+pub(crate) mod host;
 pub mod package;
 pub mod runtime;
 #[cfg(test)]
