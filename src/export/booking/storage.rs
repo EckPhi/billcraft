@@ -1,6 +1,6 @@
 //! The packages that were exported, with everything needed to repeat or correct them.
 use super::Run;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const SCHEMA: &str = "
@@ -30,20 +30,21 @@ fn decode(text: &str) -> rusqlite::Result<Run> {
     })
 }
 
-/// The newest package of the month.
-pub(super) fn latest(
+/// All packages of the month, the newest last.
+pub(super) fn revisions(
     db: &Connection,
     org: &str,
     destination: &str,
     month: &str,
-) -> rusqlite::Result<Option<Run>> {
-    db.query_row(
+) -> rusqlite::Result<Vec<Run>> {
+    db.prepare(
         "SELECT data FROM booking_exports WHERE org=?1 AND destination=?2 AND month=?3
-         ORDER BY revision DESC LIMIT 1",
-        [org, destination, month],
-        |row| decode(row.get_ref(0)?.as_str()?),
-    )
-    .optional()
+         ORDER BY revision",
+    )?
+    .query_map([org, destination, month], |row| {
+        decode(row.get_ref(0)?.as_str()?)
+    })?
+    .collect()
 }
 
 pub(super) fn save(

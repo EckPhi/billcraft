@@ -4998,11 +4998,11 @@ function bookingReport(report, note, deliver) {
     reasons("Blocked: not in the package until you fix them", report.blocked, true),
     reasons("Skipped", report.skipped, false),
     reasons("Left out by tag, and not mentioned in the package", report.left_out, true),
-    correction && report.obsolete.length ? h("details", {}, h("summary", {}, `Earlier files that no longer count (${report.obsolete.length})`), h("ul", {}, report.obsolete.map((x) => h("li", { class: "small mono" }, x.path)))) : null,
+    correction && report.obsolete.length ? h("details", {}, h("summary", {}, `Earlier files that no longer count (${report.obsolete.length})`), h("ul", {}, report.obsolete.map((x) => h("li", { class: "small mono" }, x.path, x.withheld ? h("span", { class: "muted" }, " · not named in the package") : null)))) : null,
     report.unknown_invoices ? h("p", { class: "small muted" }, `The ERP has ${report.unknown_invoices} more paid ${report.unknown_invoices === 1 ? "invoice" : "invoices"} in this month without an invoice in BillCraft.`) : null,
     h("div", { class: "row", style: "margin-top:12px" },
-      report.exportable ? [button(`${verb} to folder`, "folder", false, true), button(`${verb} as ZIP`, "zip", false)] : h("span", { class: "muted" }, "There is nothing to export for this month."),
-      correction ? button(`Repeat revision ${previous.revision} as ZIP`, "zip", true) : null,
+      report.exportable ? [button(`${verb} to folder`, "folder", null, true), button(`${verb} as ZIP`, "zip", null)] : h("span", { class: "muted" }, "There is nothing to export for this month."),
+      correction ? button(`Repeat revision ${previous.revision} as ZIP`, "zip", previous.id) : null,
       attention.length ? h("button", { class: "btn", onclick: () => {
         document.querySelectorAll(".modal-back").forEach((m) => m.remove());
         showExportScope(attention.map((x) => ({ id: x.document, group_ids: x.groups.map((g) => g.id), groups: x.groups.map((g) => g.name) })));

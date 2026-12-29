@@ -161,10 +161,14 @@ fn blocks(run: &Run, org: &str) -> Vec<Block> {
         blocks.push(Block::Heading(
             "Files of earlier exports that no longer count".into(),
         ));
-        let rows = run
-            .obsolete
-            .iter()
-            .map(|file| vec![file.status(content).into(), file.path.clone()]);
+        let rows = run.obsolete.iter().map(|file| {
+            let path = if file.withheld {
+                "Not named here. Ask the sender which file it is.".into()
+            } else {
+                file.path.clone()
+            };
+            vec![file.status(content).into(), path]
+        });
         blocks.push(Block::Table(OBSOLETE, rows.collect()));
     }
     blocks

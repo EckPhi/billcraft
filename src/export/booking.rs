@@ -82,6 +82,8 @@ struct Excluded {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Uncovered {
+    id: String,
+    /// The label of the account.
     account: String,
     gap: Gap,
 }
@@ -106,6 +108,8 @@ struct Content {
     /// Without invoices that the destination leaves out by tag, which it must not mention.
     excluded: Vec<Excluded>,
     gaps: Vec<Uncovered>,
+    /// IDs of the bank accounts without a gap.
+    covered: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -134,20 +138,24 @@ impl Content {
             .collect()
     }
 
-    /// Whether a new export would tell the recipient the same. Later payments in other months do
-    /// not change this month, and data that only became old does not make a package wrong.
+    /// Whether a new export would tell the recipient the same. Data of an account that was complete
+    /// and only became old does not make a package wrong.
     fn same(&self, new: &Self) -> bool {
         let items = |content: &Self| -> Vec<Item> {
             let plain = |item: &Item| Item {
-                other_months: Vec::new(),
                 path: String::new(),
                 ..item.clone()
             };
             content.items.iter().map(plain).collect()
         };
+        let only_old =
+            |entry: &&Uncovered| entry.gap == Gap::Stale && self.covered.contains(&entry.id);
         self.group == new.group
             && self.excluded == new.excluded
-            && (self.gaps == new.gaps || new.gaps.iter().any(|entry| entry.gap == Gap::Stale))
+            && self
+                .gaps
+                .iter()
+                .eq(new.gaps.iter().filter(|entry| !only_old(entry)))
             && items(self) == items(new)
     }
 }
@@ -159,6 +167,8 @@ struct Obsolete {
     vendor: String,
     invoice_number: String,
     path: String,
+    /// The destination leaves the invoice out by now, so the package must not name it.
+    withheld: bool,
 }
 
 impl Obsolete {
@@ -346,6 +356,8 @@ struct Plan {
     /// Paid ERP invoices that BillCraft does not have.
     unknown: usize,
     previous: Option<Run>,
+    /// Exported invoices that the destination leaves out by now.
+    withheld: HashSet<String>,
 }
 
 struct Selector<'a> {
@@ -358,6 +370,58 @@ struct Selector<'a> {
 }
 
 impl Selector<'_> {
+    /// Why the package must not even mention the invoice.
+    fn hidden(
+        &self,
+        doc: &Document,
+        classification: &Classification,
+    ) -> Option<(&'static str, String)> {
+        let catalog = Catalog::of(self.state);
+        let has = |id: &String| {
+            let ambiguous = || {
+                catalog.groups.iter().any(|group| {
+                    catalog
+                        .candidates(&doc.org_id, &doc.tags, &group.id)
+                        .iter()
+                        .any(|tag| tag.id == *id)
+                })
+            };
+            classification.tags.iter().any(|tag| tag.id == *id) || ambiguous()
+        };
+        if let Some(tag) = self.booking.excluded_tags.iter().find(|id| has(id)) {
+            let name = catalog.tag(&doc.org_id, tag).map_or("", |tag| &tag.name);
+            return Some((
+                "excluded_tag",
+                format!("Left out because of the tag {name}"),
+            ));
+        }
+        // Such a rule could still make the invoice private.
+        doc.tags.awaiting_text.then(|| {
+            (
+                "awaiting_text",
+                "The tagging rules still wait for the text of the PDF".into(),
+            )
+        })
+    }
+
+    /// The invoices of earlier files that a correction must not name. The tags of an invoice that
+    /// no longer exists are unknown, so it counts as well.
+    fn withheld(&self, run: &Run) -> HashSet<String> {
+        let items = run.content.items.iter().map(|item| &item.document);
+        items
+            .chain(run.obsolete.iter().map(|file| &file.document))
+            .filter(|id| {
+                let mut docs = self.state.documents.iter();
+                docs.find(|doc| doc.id == **id && doc.org_id == self.dest.org_id)
+                    .is_none_or(|doc| {
+                        let classification = Classification::of(Catalog::of(self.state), doc);
+                        self.hidden(doc, &classification).is_some()
+                    })
+            })
+            .cloned()
+            .collect()
+    }
+
     fn choose(&self, invoice: &BookedInvoice, doc: &Document) -> anyhow::Result<Choice> {
         let catalog = Catalog::of(self.state);
         let refused = |code: &str, reason: String| Excluded {
@@ -370,30 +434,9 @@ impl Selector<'_> {
             groups: Vec::new(),
         };
         let classification = Classification::of(catalog, doc);
-        let hidden = |id: &String| {
-            let ambiguous = || {
-                catalog.groups.iter().any(|group| {
-                    catalog
-                        .candidates(&doc.org_id, &doc.tags, &group.id)
-                        .iter()
-                        .any(|tag| tag.id == *id)
-                })
-            };
-            classification.tags.iter().any(|tag| tag.id == *id) || ambiguous()
-        };
-        if let Some(tag) = self.booking.excluded_tags.iter().find(|id| hidden(id)) {
-            let name = catalog.tag(&doc.org_id, tag).map_or("", |tag| &tag.name);
-            return Ok(Choice::Hide(refused(
-                "excluded_tag",
-                format!("Left out because of the tag {name}"),
-            )));
-        }
-        // Before any other reason, because such a rule could still make the invoice private.
-        if doc.tags.awaiting_text {
-            return Ok(Choice::Hide(refused(
-                "awaiting_text",
-                "The tagging rules still wait for the text of the PDF".into(),
-            )));
+        // Before any other reason, because the others are part of the package.
+        if let Some((code, reason)) = self.hidden(doc, &classification) {
+            return Ok(Choice::Hide(refused(code, reason)));
         }
         let types = &self.dest.document_types;
         if !types.is_empty() && !types.contains(&doc.doc_type)
@@ -671,9 +714,16 @@ fn plan(
     let (dest, booking, _) = destination(state, org, &input.destination_id)?;
     let catalog = Catalog::of(state);
     check(catalog, dest, booking).map_err(invalid)?;
-    let Booked { gaps, invoices } = bank::booked(state, db, org, dates)?.ok_or_else(|| {
+    let Booked { accounts, invoices } = bank::booked(state, db, org, dates)?.ok_or_else(|| {
         invalid("Connect an ERP and select its bank accounts under Settings → ERP Bank Data first")
     })?;
+    let (mut gaps, mut covered) = (Vec::new(), Vec::new());
+    for (id, account, gap) in accounts {
+        match gap {
+            Some(gap) => gaps.push(Uncovered { id, account, gap }),
+            None => covered.push(id),
+        }
+    }
     let selector = Selector {
         state,
         store,
@@ -708,7 +758,11 @@ fn plan(
         let key = |item: &Item| (item.payments[0].booking_date, item.document.clone());
         key(a).cmp(&key(b))
     });
-    let previous = storage::latest(db, org, &dest.id, &input.month)?;
+    let previous = storage::revisions(db, org, &dest.id, &input.month)?.pop();
+    let withheld = previous
+        .as_ref()
+        .map(|run| selector.withheld(run))
+        .unwrap_or_default();
     assign_paths(&mut items, previous.as_ref());
     let count = blocked.len();
     blocked.extend(skipped);
@@ -721,15 +775,14 @@ fn plan(
                 .unwrap_or_default(),
             items,
             excluded: blocked,
-            gaps: gaps
-                .into_iter()
-                .map(|(account, gap)| Uncovered { account, gap })
-                .collect(),
+            gaps,
+            covered,
         },
         blocked: count,
         hidden,
         unknown,
         previous,
+        withheld,
     })
 }
 
@@ -737,7 +790,7 @@ impl Plan {
     fn unchanged(&self) -> bool {
         self.previous
             .as_ref()
-            .is_some_and(|run| run.content.same(&self.content))
+            .is_some_and(|run| run.content.same(&self.content) && run.obsolete == self.obsolete())
     }
 
     /// Files of the previous revision that the new one does not have.
@@ -750,6 +803,7 @@ impl Plan {
             vendor: item.vendor.clone(),
             invoice_number: item.invoice_number.clone(),
             path: item.path.clone(),
+            withheld: false,
         });
         let current: HashSet<_> = self.content.items.iter().map(|item| &item.path).collect();
         let mut seen = HashSet::new();
@@ -758,6 +812,10 @@ impl Plan {
             .cloned()
             .chain(items)
             .filter(|file| !current.contains(&file.path) && seen.insert(file.path.clone()))
+            .map(|file| Obsolete {
+                withheld: self.withheld.contains(&file.document),
+                ..file
+            })
             .collect()
     }
 
@@ -783,11 +841,7 @@ impl Plan {
                     _ if self.previous.is_none() => "new",
                     None => "added",
                     Some(old) => {
-                        let same = Item {
-                            other_months: item.other_months.clone(),
-                            ..old.clone()
-                        } == *item;
-                        if same {
+                        if old == item {
                             "same"
                         } else {
                             "changed"
@@ -845,9 +899,9 @@ pub struct ExportInput {
     /// The token of the preview that the person saw.
     #[serde(default)]
     pub confirmation: String,
-    /// Delivers the last revision again as it was, even if something changed since.
+    /// The ID of a revision to deliver again as it was, even if something changed since.
     #[serde(default)]
-    pub repeat: bool,
+    pub repeat: Option<String>,
 }
 
 pub struct Delivered {
@@ -880,14 +934,21 @@ pub fn export(store: &Store, org: &str, input: ExportInput) -> Result<Delivered,
         destination_id: input.destination_id,
         month: input.month,
     };
-    let (mut run, dest, directory, name, replaces) = with_db(store, |state, db| {
+    let (mut run, dest, directory, name, replaces, fixed) = with_db(store, |state, db| {
         let (dest, _, directory) = destination(state, org, &query.destination_id)?;
         let name = state.organizations.iter().find(|entry| entry.id == org);
         let name = name.map(|org| org.name.clone()).unwrap_or_default();
-        if input.repeat {
-            let run = storage::latest(db, org, &dest.id, &query.month)?
-                .ok_or(Failure::NotFound("This month was not exported yet"))?;
-            return Ok((run, dest.clone(), directory, name, false));
+        let revisions = storage::revisions(db, org, &dest.id, &query.month)?;
+        let published = revisions.iter().filter(|run| run.published);
+        let fixed: HashSet<_> = published
+            .flat_map(|run| run.content.items.iter().map(|item| item.path.clone()))
+            .collect();
+        if let Some(id) = &input.repeat {
+            let run = revisions
+                .into_iter()
+                .find(|run| run.id == *id)
+                .ok_or(Failure::NotFound("This revision does not exist any more"))?;
+            return Ok((run, dest.clone(), directory, name, false, fixed));
         }
         let plan = plan(state, db, store, org, &query)?;
         let report = plan.report(dest);
@@ -903,7 +964,7 @@ pub fn export(store: &Store, org: &str, input: ExportInput) -> Result<Delivered,
         } else {
             plan.previous.expect("unchanged since a revision")
         };
-        Ok((run, dest.clone(), directory, name, new))
+        Ok((run, dest.clone(), directory, name, new, fixed))
     })?;
     // Nothing is written if one of the files is damaged.
     let pdfs = Pdfs { store };
@@ -927,7 +988,7 @@ pub fn export(store: &Store, org: &str, input: ExportInput) -> Result<Delivered,
                 save(&run)?;
             }
             let root = super::folder_root(&store.dir, &dest, &directory);
-            folder(&mut run, &root, &name, &pdfs, &save)?;
+            folder(&mut run, &root, &name, &pdfs, &fixed, &save)?;
             None
         }
     };
@@ -1006,19 +1067,37 @@ fn zip(run: &Run, org: &str, pdfs: &Pdfs<'_>) -> Result<Vec<u8>, Failure> {
     Ok(buffer.into_inner())
 }
 
-/// Writes the manifest last, so a folder with one has all its files.
+/// Writes the manifest last, so a folder with one has all its files. A path in `fixed` is part of a
+/// published revision, so its file cannot get another name.
 fn folder(
     run: &mut Run,
     root: &Path,
     org: &str,
     pdfs: &Pdfs<'_>,
+    fixed: &HashSet<String>,
     save: &dyn Fn(&Run) -> rusqlite::Result<()>,
 ) -> Result<(), Failure> {
+    let full = |path: &str| {
+        path.split('/')
+            .fold(root.to_path_buf(), |full, part| full.join(part))
+    };
+    let taken = |path: &str| {
+        invalid(format!(
+            "A different file has the name {path}, which an earlier export already uses. Move that \
+             file away, or download the ZIP"
+        ))
+    };
+    for item in &run.content.items {
+        let file = full(&item.path);
+        if fixed.contains(&item.path)
+            && file.symlink_metadata().is_ok()
+            && !super::same_pdf(&file, &pdfs.read(item)?)
+        {
+            return Err(taken(&item.path));
+        }
+    }
     let write = |path: &str, id: &str, bytes: &[u8]| -> Result<String, Failure> {
-        let full = path
-            .split('/')
-            .fold(root.to_path_buf(), |full, part| full.join(part));
-        let written = super::write_folder_file(&full, id, bytes)
+        let written = super::write_folder_file(&full(path), id, bytes)
             .map_err(|error| invalid(format!("The folder could not be written: {error:#}")))?;
         // Another file can have the name already. The manifest must name the real one.
         let name = written.file_name().unwrap_or_default().to_string_lossy();
@@ -1029,7 +1108,11 @@ fn folder(
     };
     let before = run.content.clone();
     for item in &mut run.content.items {
-        item.path = write(&item.path, &item.document, &pdfs.read(item)?)?;
+        let path = write(&item.path, &item.document, &pdfs.read(item)?)?;
+        if path != item.path && fixed.contains(&item.path) {
+            return Err(taken(&item.path));
+        }
+        item.path = path;
     }
     if !run.published || run.content != before {
         run.published = true;
@@ -1079,6 +1162,7 @@ mod tests {
                 items,
                 excluded: vec![],
                 gaps: vec![],
+                covered: vec!["giro".into()],
             },
             obsolete: vec![],
         }
@@ -1117,16 +1201,27 @@ mod tests {
     fn only_facts_of_the_month_need_a_correction() {
         let old = run(vec![item("a", "2026-12/H/x.pdf")]).content;
         let mut new = old.clone();
-        new.items[0].other_months.push("2027-01".into());
-        let gap = |gap| Uncovered {
+        let gap = |id: &str, gap| Uncovered {
+            id: id.into(),
             account: "Giro".into(),
             gap,
         };
-        new.gaps = vec![gap(Gap::Stale)];
+        // The account was complete and only became old.
+        new.gaps = vec![gap("giro", Gap::Stale)];
         assert!(old.same(&new));
-        new.gaps = vec![gap(Gap::Incomplete)];
+        new.gaps = vec![gap("giro", Gap::Incomplete)];
         assert!(!old.same(&new));
+        // A new account with the same label was never complete, and the old one does not hide it.
+        for other in [Gap::Stale, Gap::NotImported, Gap::Incomplete] {
+            new.gaps = vec![gap("giro", Gap::Stale), gap("new", other)];
+            assert!(!old.same(&new));
+        }
         new.gaps.clear();
+        // The manifest names the other months of an invoice.
+        new.items[0].other_months.push("2027-01".into());
+        assert!(!old.same(&new));
+        new.items[0].other_months.clear();
+        assert!(old.same(&new));
         new.items[0].tag.name = "Other".into();
         assert!(!old.same(&new));
     }
@@ -1143,6 +1238,29 @@ mod tests {
         if let Ok(path) = std::env::var("BC_REPORT_SAMPLE") {
             std::fs::write(path, first).unwrap();
         }
+    }
+
+    #[test]
+    fn a_withheld_file_is_not_named() {
+        let of = |name: &str| {
+            let mut run = run(vec![item("a", "2026-12/H/x.pdf")]);
+            run.obsolete = vec![Obsolete {
+                document: name.into(),
+                vendor: name.into(),
+                invoice_number: name.into(),
+                path: format!("2026-12/H/{name}.pdf"),
+                withheld: true,
+            }];
+            run
+        };
+        let (one, two) = (of("secret"), of("other"));
+        let manifest = String::from_utf8(manifest::render(&one)).unwrap();
+        assert!(manifest.contains(",withdrawn,") && !manifest.contains("secret"));
+        // The text of a PDF is compressed, but nothing of the invoice can be in equal files.
+        assert_eq!(
+            report::render(&one, "Org").unwrap(),
+            report::render(&two, "Org").unwrap()
+        );
     }
 
     #[test]

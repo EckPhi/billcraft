@@ -741,8 +741,8 @@ fn payment_in(
 
 /// What the bank data says about one month, for the export by booking month.
 pub(crate) struct Booked {
-    /// Accounts whose bookings may be incomplete, by label.
-    pub gaps: Vec<(String, Gap)>,
+    /// The ID and label of each account, and why its bookings may be incomplete.
+    pub accounts: Vec<(String, String, Option<Gap>)>,
     pub invoices: Vec<BookedInvoice>,
 }
 
@@ -848,9 +848,12 @@ pub(crate) fn booked(
     }
     let (now, today) = (now(), today());
     Ok(Some(Booked {
-        gaps: feeds
+        accounts: feeds
             .iter()
-            .filter_map(|feed| Some((feed.account.label.clone(), feed.gap(month, now, today)?)))
+            .map(|feed| {
+                let gap = feed.gap(month, now, today);
+                (feed.account.id.clone(), feed.account.label.clone(), gap)
+            })
             .collect(),
         invoices,
     }))

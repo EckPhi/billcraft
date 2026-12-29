@@ -179,8 +179,8 @@ test('a booking month shows every exclusion and exports exactly the preview', as
   const row = (document, reason) => ({ document, vendor: document, invoice_number: '1', reason, groups: [] });
   const report = {
     month: '2026-12', change: 'correction', exportable: true, validation_token: 'seen', unknown_invoices: 2,
-    previous: { revision: 1, created_at: '2027-01-02', complete: true }, totals: [{ tag: 'House', amount: '70.00', currency: 'EUR' }],
-    gaps: [{ account: 'Giro', text: 'Not recent.' }], obsolete: [{ path: '2026-12/Old/a.pdf' }],
+    previous: { id: 'run-1', revision: 1, created_at: '2027-01-02', complete: true }, totals: [{ tag: 'House', amount: '70.00', currency: 'EUR' }],
+    gaps: [{ account: 'Giro', text: 'Not recent.' }], obsolete: [{ path: '2026-12/Old/a.pdf', withheld: true }],
     items: [{ vendor: 'Acme', invoice_number: '7', paid: money('70.00'), total: money('100.00'), path: '2026-12/House/a.pdf', change: 'changed',
       payments: [{ booking_date: '2026-12-03' }, { booking_date: '2026-12-03' }], other_months: ['2026-11'], missing_groups: [], notes: ['Not confirmed'] }],
     blocked: [row('Blocked', 'Missing tag: House')], skipped: [row('Skipped', 'Reversed')], left_out: [row('Private', 'Tag Private')],
@@ -190,11 +190,11 @@ test('a booking month shows every exclusion and exports exactly the preview', as
   const render = (value) => context.bookingReport(value, null, (...args) => calls.push(args)).filter(Boolean).flatMap(flat);
   const nodes = render(report);
   const text = nodes.filter((x) => typeof x === 'string').join(' ');
-  for (const part of ['Giro: Not recent.', '70.00 EUR', '100.00 EUR', '2026-11', 'Not confirmed', 'Missing tag: House', 'Reversed', 'Tag Private', '2026-12/Old/a.pdf', '2 more paid']) assert.ok(text.includes(part), part);
+  for (const part of ['Giro: Not recent.', '70.00 EUR', '100.00 EUR', '2026-11', 'Not confirmed', 'Missing tag: House', 'Reversed', 'Tag Private', '2026-12/Old/a.pdf', 'not named in the package', '2 more paid']) assert.ok(text.includes(part), part);
   const press = (all, label) => all.find((x) => x?.tag === 'button' && x.children.includes(label)).attrs.onclick();
   press(nodes, 'Export correction to folder');
   press(nodes, 'Repeat revision 1 as ZIP');
-  assert.deepEqual(calls.map(([, output, repeat]) => [output, repeat]), [['folder', false], ['zip', true]]);
+  assert.deepEqual(calls.map(([, output, repeat]) => [output, repeat]), [['folder', null], ['zip', 'run-1']]);
   assert.equal(calls[0][0].validation_token, 'seen');
   const empty = render({ ...report, change: 'new', previous: null, exportable: false, items: [], blocked: [] });
   assert.ok(!empty.some((x) => x?.tag === 'button'));

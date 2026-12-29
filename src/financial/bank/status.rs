@@ -76,13 +76,13 @@ impl Feed {
         let Some(read) = read else {
             return Some(Gap::NotImported);
         };
-        if stale(read, now, today) {
-            return Some(Gap::Stale);
-        }
         let complete = self
             .covered_through(month.from)
             .is_some_and(|day| day >= month.through);
-        (!complete).then_some(Gap::Incomplete)
+        if !complete {
+            return Some(Gap::Incomplete);
+        }
+        stale(read, now, today).then_some(Gap::Stale)
     }
 
     /// The last day up to which the account is known to be complete, without a gap since `from`.
@@ -130,9 +130,10 @@ impl Feed {
 pub(crate) enum Gap {
     /// The month was never read, or the account starts later.
     NotImported,
-    Stale,
     /// The ERP does not confirm that all bookings of the month are there.
     Incomplete,
+    /// All bookings were there, but the last check is too long ago.
+    Stale,
 }
 
 /// Whether an allocation proves a payment.

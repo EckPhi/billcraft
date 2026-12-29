@@ -203,7 +203,7 @@ async fn a_package_follows_booking_dates_and_keeps_its_history() {
     assert_eq!(first["items"][0]["paid"]["amount"], "30.00");
     assert_eq!(first["gaps"], json!([]));
     let run = office.saved(&dest, day(2, 1)).await;
-    office.saved(&dest, day(1, 1)).await;
+    let later = office.saved(&dest, day(1, 1)).await;
     let out = files(&office.folder);
     let mut expected = [
         format!("{before}/House 1/{}_Acme_30.00.pdf", day(2, 25)),
@@ -229,7 +229,8 @@ async fn a_package_follows_booking_dates_and_keeps_its_history() {
     assert_eq!(office.preview(&dest, day(2, 1)).await["change"], "none");
     assert_eq!(office.saved(&dest, day(2, 1)).await, run);
     assert_eq!(files(&office.folder), out);
-    let query = json!({"destination_id": dest, "month": after, "output": "zip", "repeat": true});
+    let query = json!({"destination_id": dest, "month": after, "output": "zip",
+        "repeat": later["id"]});
     let zip = office.zip(&query).await;
     let of_month = out.iter().filter(|(path, _)| path.starts_with(&after));
     assert!(zip.iter().eq(of_month));
@@ -276,6 +277,92 @@ async fn a_package_follows_booking_dates_and_keeps_its_history() {
     let restored = rows(&Store::open(&target).unwrap());
     assert_eq!(restored, rows(&world.fixture.store));
     assert_eq!(restored.len(), 3);
+}
+
+#[tokio::test]
+async fn corrections_respect_what_recipients_already_have() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let split = office.invoice("split").await;
+    let secret = office.invoice("secret").await;
+    world.edit("secret", |doc| doc.vendor = "Hidden".into());
+    office.pay("p1", day(2, 25), &split, "-30.00");
+    office.pay("p2", day(2, 26), &secret, "-100.00");
+    world.refresh().await;
+    world.paid("secret", "paid").await;
+    let private = world.tag("Private", None);
+    let (code, dest) = office.destination(&office.folder, json!([private])).await;
+    assert_eq!(code, StatusCode::OK, "{dest}");
+    let dest = dest["id"].as_str().unwrap().to_owned();
+    let month = name(day(2, 1));
+
+    let token = office.preview(&dest, day(2, 1)).await["validation_token"].clone();
+    let first = office
+        .zip(
+            &json!({"destination_id": dest, "month": month, "output": "zip",
+            "confirmation": token}),
+        )
+        .await;
+    let view = office.preview(&dest, day(2, 1)).await;
+    let id = view["previous"]["id"].clone();
+    let again = json!({"destination_id": dest, "month": month, "output": "zip", "repeat": id});
+
+    // The ZIP already named the path, so the folder cannot use another one.
+    let path = format!("{month}/House 1/{}_Acme_30.00.pdf", day(2, 25));
+    let file = office.folder.join(&path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"mine").unwrap();
+    let token = &view["validation_token"];
+    let (code, reply) = office.save(&dest, day(2, 1), token).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains(&path), "{reply}");
+    assert_eq!(files(&office.folder).len(), 1);
+    assert_eq!(office.zip(&again).await, first);
+    std::fs::remove_file(&file).unwrap();
+    office.saved(&dest, day(2, 1)).await;
+    assert_eq!(files(&office.folder), first);
+
+    // A later payment changes what the manifest says about the other months.
+    office.pay("p3", day(1, 5), &split, "-70.00");
+    world.refresh().await;
+    world.paid("split", "paid").await;
+    let view = office.preview(&dest, day(2, 1)).await;
+    assert_eq!(view["change"], "correction");
+    assert_eq!(view["items"][0]["change"], "changed");
+    assert_eq!(office.saved(&dest, day(2, 1)).await["revision"], 2);
+    let out = files(&office.folder);
+    let manifest = lines(&out[&format!("{month}/export_manifest_r2.csv")]);
+    let other = format!(",{},", name(day(1, 1)));
+    assert!(manifest[0].contains(&other), "{manifest:?}");
+    assert_eq!(manifest.len(), 2);
+
+    // An exported invoice becomes private. The person sees which one, the recipient does not.
+    world.edit("secret", |doc| doc.tags.manual.push(private));
+    let view = office.preview(&dest, day(2, 1)).await;
+    assert_eq!(view["obsolete"][0]["document"], "secret");
+    assert_eq!(view["obsolete"][0]["withheld"], true);
+    assert_eq!(office.saved(&dest, day(2, 1)).await["revision"], 3);
+    let out = files(&office.folder);
+    let manifest = lines(&out[&format!("{month}/export_manifest_r3.csv")]);
+    assert_eq!(manifest.len(), 2, "{manifest:?}");
+    assert!(manifest[1].contains(",withdrawn,"));
+    let text = manifest.join("").to_lowercase();
+    for word in ["secret", "hidden", "private"] {
+        assert!(!text.contains(word), "{text}");
+    }
+    // Even if the invoice is deleted for good.
+    world
+        .fixture
+        .store
+        .update(|state| state.documents.retain(|doc| doc.id != "secret"));
+    let view = office.preview(&dest, day(2, 1)).await;
+    assert_eq!(view["change"], "none", "{view}");
+
+    // The first revision can still be repeated, and is not mistaken for the newest one.
+    assert_eq!(office.zip(&again).await, first);
+    let body = json!({"destination_id": dest, "month": month, "output": "zip", "repeat": "gone"});
+    let (code, _) = world.fixture.call("POST", EXPORT, body).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

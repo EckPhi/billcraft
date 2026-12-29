@@ -84,10 +84,12 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
         fields[1] = revision.clone();
         fields[2] = file.status(content).into();
         fields[3] = content.month.clone();
-        fields[4] = text(&file.document);
-        fields[9] = text(&file.vendor);
-        fields[10] = text(&file.invoice_number);
-        fields[21] = text(&file.path);
+        if !file.withheld {
+            fields[4] = text(&file.document);
+            fields[9] = text(&file.vendor);
+            fields[10] = text(&file.invoice_number);
+            fields[21] = text(&file.path);
+        }
         line(fields);
     }
     out.into_bytes()

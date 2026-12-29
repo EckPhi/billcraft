@@ -164,7 +164,7 @@ the preview, and save to the folder or download a ZIP with the same files:
 
 The manifest has one line for each payment. Add up `allocated_amount`, and not `invoice_total`,
 which repeats on each line. `other_months` names the other months with a confirmed payment of the
-same invoice at the time of the export. The manifest is written last, so a month folder without one
+same invoice at the time of the export, so a later payment in another month leads to a correction. The manifest is written last, so a month folder without one
 is not finished. Export it again to complete it.
 
 Exporting an unchanged month again gives the same run ID and files. If an invoice, tag or payment of
@@ -173,12 +173,20 @@ the month changed, the preview offers a **correction**. It adds the new files wi
 lists the ones that no longer count as `replaced` or `withdrawn`. The newest manifest always
 describes the whole month. You can still download the previous revision as it was.
 
+If you tag an exported invoice so that the destination leaves it out, the correction only has a
+`withdrawn` line without its name, number or path. The preview shows which file it is. The recipient
+still has the earlier files, so tell them yourself what to delete. A repeated revision also contains
+the invoice, because it is delivered as it was.
+
+A path that was exported once stays with its invoice. If a different file has that name in the
+folder, nothing is exported until you move it away.
+
 The pattern can be customized with `{{bookingDate}}`, `{{bookingPeriod}}` (such as `2026-12`),
 `{{bookingYear}}`, `{{bookingMonth}}`, `{{bookingDay}}` and `{{paidAmount}}`. The folder of the month
 always comes first. Patterns by invoice date do not accept these variables.
 
 `POST /api/booking-exports/preview` takes `{destination_id, month}`. `POST /api/booking-exports` also
-takes `output` (`folder` or `zip`) and the `validation_token` of the preview as `confirmation`. It
+takes `output` (`folder` or `zip`) and the `validation_token` of the preview as `confirmation`, or the ID of a revision as `repeat` to deliver exactly that one. It
 returns HTTP 409 with a new preview if something changed. API credentials have no access, because
 the reply contains bank data.
 
