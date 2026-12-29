@@ -52,6 +52,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         ("erp_transfers", "priority"),
         ("erp_bank_windows", "changes"),
         ("erp_links", "changes"),
+        ("erp_links", "seen"),
     ] {
         let exists: bool = db.query_row(
             "SELECT count(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2",

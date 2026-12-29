@@ -149,19 +149,69 @@ mod tests {
         assert!(pick(start + 40).is_none());
     }
     #[test]
+    fn a_transfer_does_not_hide_a_change_of_the_invoice() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(transfer::storage::SCHEMA).unwrap();
+        link::storage::migrate(&db).unwrap();
+        let scope = Scope {
+            organization: "org".into(),
+            connection: "erp".into(),
+            company: "Company".into(),
+        };
+        let mut link: link::Link = serde_json::from_value(serde_json::json!({
+            "document": "doc", "record": "R", "number": "1", "url": null, "state": "draft",
+            "revision": "1", "baseline": null, "basis": null, "edit": null, "kept": false,
+            "hold": null, "checked_at": null, "problem": null, "dismissed": null,
+        }))
+        .unwrap();
+        let time = transfer::now();
+        let late = time + 3600;
+        let save = |link: &link::Link| {
+            link::storage::save(&db, &scope, link, Some(late)).unwrap();
+        };
+        let pick = |time| link::storage::due_check(&db, &scope, time).unwrap();
+        let tell = || link::storage::changed(&db, &scope, "R", time).unwrap();
+        save(&link);
+        assert!(pick(late - 1).is_none());
+        // The transfer read the invoice before the notification, and saves afterwards.
+        assert_eq!(tell(), 1);
+        save(&link);
+        let (_, due) = pick(time + SPACING + 5).unwrap();
+        // The same happens while a check runs, whose own answer is older as well.
+        tell();
+        save(&link);
+        link::storage::save_checked(&db, &scope, &link, due, late).unwrap();
+        let (_, due) = pick(time + SPACING + 5).unwrap();
+        link::storage::save_checked(&db, &scope, &link, due, late).unwrap();
+        save(&link);
+        assert!(pick(late - 1).is_none(), "every change was read");
+
+        // An unusable answer needs its pause.
+        tell();
+        let (_, due) = pick(time + SPACING + 5).unwrap();
+        tell();
+        link.problem = Some("Unusable".into());
+        link::storage::save_checked(&db, &scope, &link, due, late).unwrap();
+        assert_eq!(tell(), 0);
+        assert!(pick(late - 1).is_none());
+    }
+
+    #[test]
     fn older_databases_get_the_counters() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(storage::SCHEMA).unwrap();
         db.execute_batch(transfer::storage::SCHEMA).unwrap();
         db.execute_batch(months::SCHEMA).unwrap();
         link::storage::migrate(&db).unwrap();
-        for table in ["erp_bank_windows", "erp_links"] {
-            db.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN changes"))
-                .unwrap();
-        }
+        db.execute_batch(
+            "ALTER TABLE erp_bank_windows DROP COLUMN changes;
+             ALTER TABLE erp_links DROP COLUMN changes;
+             ALTER TABLE erp_links DROP COLUMN seen;",
+        )
+        .unwrap();
         for _ in 0..2 {
             storage::migrate(&db).unwrap();
-            db.prepare("SELECT w.changes, l.changes FROM erp_bank_windows w, erp_links l")
+            db.prepare("SELECT w.changes, l.changes, l.seen FROM erp_bank_windows w, erp_links l")
                 .unwrap();
         }
     }

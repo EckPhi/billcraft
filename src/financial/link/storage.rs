@@ -15,8 +15,9 @@ const SCHEMA: &str = "
         -- An untouched draft, which an unattended sync may update.
         open INTEGER NOT NULL,
         next_check INTEGER,
-        -- Counts the ERP's notifications while the check was due.
+        -- Counts the ERP's notifications, and which of them a check has answered.
         changes INTEGER NOT NULL DEFAULT 0,
+        seen INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (org, document, connection, company)
     );
     CREATE INDEX IF NOT EXISTS erp_link_record ON erp_links(connection, company, record);
@@ -124,6 +125,8 @@ pub(in crate::financial) fn all(
     .collect()
 }
 
+/// Saves the link and when to check it next. A notification that no check has answered yet makes
+/// that sooner, because what a transfer read can be older.
 pub(in crate::financial) fn save(
     db: &Connection,
     scope: &Scope,
@@ -134,7 +137,10 @@ pub(in crate::financial) fn save(
         "INSERT INTO erp_links(org, document, connection, company, record, data, open, next_check)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT DO UPDATE SET record=excluded.record, data=excluded.data,
-             open=excluded.open, next_check=coalesce(excluded.next_check, next_check)",
+             open=excluded.open,
+             next_check=CASE WHEN excluded.next_check IS NULL THEN next_check
+                 WHEN changes<>seen THEN min(excluded.next_check, ?9)
+                 ELSE excluded.next_check END",
         params![
             scope.organization,
             link.document,
@@ -143,7 +149,8 @@ pub(in crate::financial) fn save(
             link.record,
             encode(link)?,
             link.state == State::Draft && !link.kept && link.edit.is_none(),
-            next_check
+            next_check,
+            now() + SPACING
         ],
     )?;
     Ok(())
@@ -189,23 +196,19 @@ pub(in crate::financial) fn request_checks(
     Ok(())
 }
 
-/// Reads an invoice again because its payments changed, or all linked invoices. Unlike a person's request, this does not
+/// Reads all linked invoices again. Unlike a person's request, this does not
 /// release anything that was held.
-pub(in crate::financial) fn recheck_record(
-    db: &Connection,
-    scope: &Scope,
-    record: Option<&str>,
-) -> rusqlite::Result<()> {
+pub(in crate::financial) fn recheck_all(db: &Connection, scope: &Scope) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE erp_links SET next_check=coalesce(min(next_check, 0), 0)-1
-         WHERE org=?1 AND connection=?2 AND company=?3 AND (?4 IS NULL OR record=?4)",
-        params![scope.organization, scope.connection, scope.company, record],
+         WHERE org=?1 AND connection=?2 AND company=?3",
+        params![scope.organization, scope.connection, scope.company],
     )?;
     Ok(())
 }
 
-/// The ERP said that this record changed. Like `recheck_record`, but repeated notifications share
-/// one read. Returns how many invoices are due.
+/// The ERP said that this record changed, or its payments did. Like `recheck_all`, but several
+/// changes share one read, and a check that waits after an unusable answer keeps waiting. Returns how many invoices are due.
 pub(in crate::financial) fn changed(
     db: &Connection,
     scope: &Scope,
@@ -215,7 +218,7 @@ pub(in crate::financial) fn changed(
     db.execute(
         // A check that is due may already run. The counter causes another one.
         "UPDATE erp_links
-         SET changes=changes+coalesce(next_check<=?5, 0),
+         SET changes=changes+1,
              next_check=CASE WHEN next_check<=?5 THEN next_check
              ELSE min(coalesce(next_check, ?5+?6),
                       max(?5, coalesce(json_extract(data, '$.checked_at'), 0)+?6)) END
@@ -280,13 +283,27 @@ pub(in crate::financial) fn save_checked(
         ],
         due,
     )?;
-    let next = if current.changes != before.changes && link.problem.is_none() {
-        now() + SPACING
-    } else {
-        // An unusable answer needs its pause, whatever the ERP says.
-        next_check
+    // An unusable answer needs its pause, whatever the ERP says.
+    let seen = match link.problem {
+        Some(_) => current.changes,
+        None => before.changes,
     };
-    save(db, scope, link, (current.at == before.at).then_some(next))
+    db.execute(
+        "UPDATE erp_links SET seen=?5 WHERE org=?1 AND document=?2 AND connection=?3 AND company=?4",
+        params![
+            scope.organization,
+            link.document,
+            scope.connection,
+            scope.company,
+            seen
+        ],
+    )?;
+    save(
+        db,
+        scope,
+        link,
+        (current.at == before.at).then_some(next_check),
+    )
 }
 
 /// Queues a newly accepted invoice if the organization syncs unattended.
