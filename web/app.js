@@ -1184,8 +1184,9 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     let changed = false;
     let saved = false;
     const valueOf = (candidate) => candidate?.value ?? "";
-    // `suggested` is the place of an untouched row in the analysis that suggested it.
-    const add = (values = {}, origins = {}, suggested = null) => {
+    // Places of suggested rows that a person removed.
+    let removed = [];
+    const add = (values = {}, origins = {}, place = null, untouched = false) => {
       const key = ++count;
       const inputs = {};
       const slots = {};
@@ -1196,7 +1197,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
           const evidence = slots[fieldName] = h("div", { class: "invoice-source" });
           const input = makeInput(`${label} ${key}`, kind, values[fieldName] ?? "", () => {
             changed = true;
-            row.suggested = null;
+            row.untouched = false;
             origins[fieldName] = { kind: "manual" };
             paint();
             rememberDraft();
@@ -1208,19 +1209,20 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       const card = h("fieldset", { class: "invoice-detail-row" }, h("legend", {}, `${rowLabel} ${key}`), grid,
         h("button", { type: "button", class: "btn sm", "aria-label": `Remove ${rowLabel} ${key}`, onclick: () => {
           row.drop();
+          if (row.place) removed.push({ place: row.place });
           changed = true;
           rememberDraft();
         } }, "Remove"));
-      const row = { inputs, origins, controls, grid, suggested, paint, drop() { card.remove?.(); rows.delete(key); } };
+      const row = { inputs, origins, controls, grid, place, untouched, paint, drop() { card.remove?.(); rows.delete(key); } };
       paint();
       rows.set(key, row);
       rowList.append(card);
     };
-    const addCandidate = (row, suggested) => add(Object.fromEntries(
+    const addCandidate = (row, place, untouched) => add(Object.fromEntries(
       Object.entries(row).map(([fieldName, candidate]) => [fieldName, valueOf(candidate)])),
-      Object.fromEntries(Object.entries(row).map(([fieldName, candidate]) => [fieldName, invoiceCandidateSource(candidate)])), suggested);
-    const showCandidate = (row, candidate, suggested) => {
-      row.suggested = suggested;
+      Object.fromEntries(Object.entries(row).map(([fieldName, candidate]) => [fieldName, invoiceCandidateSource(candidate)])), place, untouched);
+    const showCandidate = (row, candidate, place) => {
+      row.place = place;
       for (const [fieldName] of columns) {
         const value = valueOf(candidate[fieldName]);
         if (row.inputs[fieldName].value !== value) row.inputs[fieldName].value = value;
@@ -1229,45 +1231,53 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       }
       row.paint();
     };
-    // The candidate that an untouched row stands for in a new analysis, next to rows that a person changed.
-    const successor = (row, candidates, taken) => {
-      const { index, of } = row.suggested;
-      const same = (candidate) => candidate && !taken.has(candidate) && columns.every(([fieldName]) =>
-        ["service_start", "service_end"].includes(fieldName) || valueOf(candidate[fieldName]) === row.inputs[fieldName].value);
-      if (same(candidates[index])) return candidates[index];
-      const matches = candidates.filter(same);
-      if (matches.length === 1) return matches[0];
-      return candidates.length === of && !taken.has(candidates[index]) ? candidates[index] : null;
+    // Where the analysis printed a row and what it printed there, with and without the service dates.
+    const placeOf = (candidate, index) => {
+      const printed = (names) => JSON.stringify(names.map(([fieldName]) => valueOf(candidate[fieldName])));
+      return { index, exact: printed(columns), key: printed(columns.filter(([fieldName]) => !["service_start", "service_end"].includes(fieldName))) };
     };
     // An untouched row follows the latest analysis. A person decided about every other row.
     const refreshRows = (candidates) => {
-      const place = (index) => ({ index, of: candidates.length });
+      const places = candidates.map(placeOf);
       const current = [...rows.values()];
       if (d.status === "pending" && !saved && !changed) {
         candidates.forEach((candidate, index) => current[index]
-          ? showCandidate(current[index], candidate, place(index)) : addCandidate(candidate, place(index)));
+          ? showCandidate(current[index], candidate, places[index]) : addCandidate(candidate, places[index], true));
         for (const row of current.slice(candidates.length)) row.drop();
         return;
       }
-      const taken = new Set();
+      // Edited and removed rows claim their candidates too, so that no other row turns into them.
+      const entries = [...current.filter((row) => row.place), ...removed];
+      const free = new Set(places);
+      const found = new Map();
+      const claim = (entry, place) => {
+        free.delete(place);
+        found.set(entry, place);
+      };
+      for (const entry of entries) {
+        const place = [...free].find((place) => place.exact === entry.place.exact);
+        if (place) claim(entry, place);
+      }
+      // Rows that differ only in their dates keep their order. Another number of them has no clear match.
+      const open = entries.filter((entry) => !found.has(entry)).sort((a, b) => a.place.index - b.place.index);
+      for (const key of new Set(open.map((entry) => entry.place.key))) {
+        const waiting = open.filter((entry) => entry.place.key === key);
+        const matches = [...free].filter((place) => place.key === key);
+        if (waiting.length === matches.length) waiting.forEach((entry, index) => claim(entry, matches[index]));
+      }
+      for (const entry of entries) entry.place = found.get(entry) ?? entry.place;
       for (const row of current) {
-        if (row.suggested) {
-          const candidate = successor(row, candidates, taken);
-          if (!candidate) {
-            row.drop();
-            continue;
-          }
-          taken.add(candidate);
-          showCandidate(row, candidate, place(candidates.indexOf(candidate)));
+        const candidate = found.has(row) ? candidates[row.place.index] : null;
+        if (row.untouched && candidate) {
+          showCandidate(row, candidate, row.place);
           continue;
         }
-        // The person kept these values, but their evidence can be out of date. Saved sources have none.
+        // The values stay, but their evidence can be out of date. Saved sources have none. A row without
+        // a clear match is not dropped, because nobody would notice. The new rows are offered below.
         for (const [fieldName, source] of Object.entries(row.origins)) {
           if (!source?.evidence) continue;
-          const printed = candidates.map((candidate) => candidate[fieldName])
-            .filter((candidate) => candidate && valueOf(candidate) === row.inputs[fieldName].value);
-          const match = printed.find((candidate) => candidate.evidence?.page === source.evidence.page) ?? printed[0];
-          row.origins[fieldName] = match ? invoiceCandidateSource(match) : { kind: "manual" };
+          const printed = candidate?.[fieldName];
+          row.origins[fieldName] = printed && printed.value === row.inputs[fieldName].value ? invoiceCandidateSource(printed) : { kind: "manual" };
         }
         row.paint();
       }
@@ -1292,20 +1302,21 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         const visibleColumns = visible();
         candidates = candidates.map((row) => Object.fromEntries(visibleColumns
           .filter(([key]) => row[key]).map(([key]) => [key, row[key]]))).filter((row) => Object.keys(row).length);
-        const addStored = (row, index, sources, suggested) => add(row, Object.fromEntries(allColumns.map(([key]) =>
-          [key, sources[`${name}.${index}.${key}`]])), suggested);
+        const addStored = (row, index, sources, { place, untouched } = {}) => add(row, Object.fromEntries(allColumns.map(([key]) =>
+          [key, sources[`${name}.${index}.${key}`]])), place, untouched);
         if (!loaded) {
           loaded = true;
           addButton.disabled = false;
           saved = Array.isArray(stored);
           if (Object.hasOwn(draft || {}, name)) {
             changed = true;
-            draft[name].forEach((row, index) => addStored(row, index, draftSources, draft.suggested?.[name]?.[index]));
+            draft[name].forEach((row, index) => addStored(row, index, draftSources, draft.suggested[name].rows[index]));
+            removed = draft.suggested[name].removed.map((entry) => ({ ...entry }));
           } else if (saved) stored.forEach((row, index) => addStored(row, index, savedSources));
         }
         if (!review) return;
-        // Until a running analysis has a result, the rows stay as they are.
-        if (!analyzing) refreshRows(candidates);
+        // Until a running analysis has a result, the rows that are already there stay as they are.
+        if (!analyzing || !rows.size) refreshRows(candidates);
         const signature = (read) => JSON.stringify(visibleColumns.map(([fieldName]) => read(fieldName)));
         const printed = new Map();
         for (const row of candidates) {
@@ -1318,7 +1329,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
           if (match) represented.add(match);
         }
         suggestions.replaceChildren();
-        candidates.forEach((row) => {
+        candidates.forEach((row, index) => {
           if (represented.has(row)) return;
           const entries = visibleColumns.filter(([fieldName]) => row[fieldName]?.value);
           if (!entries.length) return;
@@ -1326,7 +1337,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
           const [, firstLabel] = entries[0];
           const first = row[entries[0][0]];
           const button = h("button", { type: "button", class: "btn sm", onclick: () => {
-            addCandidate(row);
+            addCandidate(row, placeOf(row, index));
             changed = true;
             button.disabled = true;
             rememberDraft();
@@ -1337,7 +1348,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       hasChanges: () => changed || (!saved && rows.size > 0),
       // An untouched group is not part of a draft, because a later analysis can change it.
       edited: () => changed,
-      suggested: () => [...rows.values()].map((row) => row.suggested),
+      suggested: () => ({ rows: [...rows.values()].map(({ place, untouched }) => ({ place, untouched })), removed: removed.map((entry) => ({ ...entry })) }),
       sources: () => [...rows.values()].flatMap(({ inputs, origins }, index) =>
         Object.keys(inputs).map((field) => [`${name}.${index}.${field}`, origins[field] ?? null])),
       values: () => [...rows.values()].map(({ inputs }) => Object.fromEntries(
@@ -1445,7 +1456,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       if (review && data.invoice_detail_suggestions?.several_periods) {
         scalarSources.service_start.suggestions.replaceChildren("The invoice prints several service periods. Check which one applies, or enter them in the line items.");
       }
-      const analyzing = !data.invoice_detail_suggestions && ["queued", "processing"].includes(data.status);
+      // Meanwhile, the suggestions can come from the PDF text alone.
+      const analyzing = data.invoice_text_pending || ["queued", "processing"].includes(data.status);
       for (const group of groups) group.receive(saved[group.name], candidates[group.name], analyzing);
     },
     hasChanges: () => fields().length > 0 || groups.some((group) => group.hasChanges()),

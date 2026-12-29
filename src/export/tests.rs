@@ -1818,7 +1818,12 @@ mod failures {
             Some(TemporaryFailure)
         );
         service.answer([CREATED, Some((500, "no"))]);
-        assert_eq!(service.failure(2, result).await.code, Some(PartialDelivery));
+        let failure = service.failure(2, result).await;
+        assert_eq!(failure.code, Some(PartialDelivery));
+        assert_eq!(
+            failure.reference, None,
+            "the upload's ID is not an existing record"
+        );
         Ok(())
     }
 

@@ -374,13 +374,20 @@ test('a later analysis keeps edited and removed line items, and refreshes the ot
   assert.equal(sources['items.2.service_end'].kind, 'manual');
 });
 
-test('a withdrawn line item disappears next to an edited one', async () => {
+test('a line item without a successor stays next to an edited one, without outdated evidence', async () => {
   const { receive, open, type, save } = itemEditor();
   open('withdrawn');
   receive(analysis(item('Power', '2026-01-01', '2026-01-31'), item('Water', '2026-01-01', '2026-01-31'), item('Gas', '2026-01-01', '2026-01-31')));
   type('Description 1', 'Electricity');
   receive(analysis(item('Gas', '2026-03-01', '2026-03-31')));
-  assert.deepEqual(dates((await save()).items), [['Electricity', '2026-01-01', '2026-01-31'], ['Gas', '2026-03-01', '2026-03-31']]);
+  let { items, sources } = await save();
+  assert.deepEqual(dates(items), [['Electricity', '2026-01-01', '2026-01-31'], ['Water', '2026-01-01', '2026-01-31'], ['Gas', '2026-03-01', '2026-03-31']]);
+  assert.equal(sources['items.1.description'].kind, 'manual');
+  assert.equal(sources['items.2.description'].kind, 'pdf_text');
+  receive(analysis(item('Water', '2026-04-01', '2026-04-30'), item('Gas', '2026-03-01', '2026-03-31')));
+  ({ items, sources } = await save());
+  assert.deepEqual(dates(items)[1], ['Water', '2026-04-01', '2026-04-30'], 'it still follows the analysis');
+  assert.equal(sources['items.1.description'].kind, 'pdf_text');
 });
 
 test('a reopened draft refreshes untouched line items and keeps the edited ones', async () => {
@@ -418,7 +425,45 @@ test('line items stay while a new analysis is running', async () => {
   open('running');
   receive(analysis(item('Power', '2026-01-01', '2026-01-31'), item('Water', '2026-01-01', '2026-01-31')));
   type('Description 1', 'Electricity');
+  // The PDF text already gives some details.
+  for (const status of ['queued', 'processing']) receive({ ...analysis(), status });
   receive({ invoice_details: {}, status: 'processing' });
+  const { sources } = await save();
+  assert.equal(sources['items.1.service_start'].kind, 'pdf_text');
   receive(analysis(item('Power', '2026-01-01', '2026-01-31'), item('Water', '2026-02-01', '2026-02-28')));
   assert.deepEqual(dates((await save()).items), [['Electricity', '2026-01-01', '2026-01-31'], ['Water', '2026-02-01', '2026-02-28']]);
+});
+
+test('a reordered analysis neither repeats an edited or removed line item nor borrows evidence from another one', async () => {
+  const { receive, open, type, remove, save } = itemEditor();
+  const first = () => analysis(item('Water', '2026-01-01', '2026-01-31'), item('Power', '2026-01-01', '2026-01-31'));
+  open('reordered');
+  receive(first());
+  type('Service from 2', '2026-01-05');
+  open('reordered');
+  receive(analysis(item('Power', '2026-01-01', '2026-02-15'), item('Gas', '2026-01-01', '2026-01-31')));
+  const { items, sources } = await save();
+  assert.deepEqual(dates(items), [['Water', '2026-01-01', '2026-01-31'], ['Power', '2026-01-05', '2026-01-31']]);
+  assert.equal(sources['items.1.service_end'].kind, 'manual', 'only the gas line still prints this date');
+  assert.equal(sources['items.1.description'].kind, 'pdf_text');
+
+  open('removed');
+  receive(first());
+  remove(2);
+  open('removed');
+  receive(analysis(item('Power', '2026-01-01', '2026-01-31'), item('Water', '2026-02-01', '2026-02-28')));
+  assert.deepEqual(dates((await save()).items), [['Water', '2026-02-01', '2026-02-28']]);
+});
+
+test('a removed line item does not come back in place of one with other dates', async () => {
+  const { receive, open, remove, save } = itemEditor();
+  const [january, february] = [['Rent', '2026-01-01', '2026-01-31'], ['Rent', '2026-02-01', '2026-02-28']];
+  open('rent');
+  receive(analysis(item(...january), item(...february)));
+  remove(1);
+  receive(analysis(item('Setup'), item(...january), item(...february)));
+  assert.deepEqual(dates((await save()).items), [february]);
+  // The dates were read differently, so only the order tells the rows apart.
+  receive(analysis(item('Setup'), item('Rent', '2026-01-02', '2026-01-30'), item('Rent', '2026-02-02', '2026-02-27')));
+  assert.deepEqual(dates((await save()).items), [['Rent', '2026-02-02', '2026-02-27']]);
 });

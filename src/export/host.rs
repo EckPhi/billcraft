@@ -405,7 +405,9 @@ impl Invocation {
             if let Ok(value) = serde_json::from_str::<Value>(&text) {
                 if let Some(id) = value["id"].as_str().filter(|id| valid_segment(id)) {
                     self.response_ids.insert(name.to_owned(), id.to_owned());
-                    self.created_id.get_or_insert_with(|| id.to_owned());
+                    if !temporary {
+                        self.created_id.get_or_insert_with(|| id.to_owned());
+                    }
                 }
             }
         }

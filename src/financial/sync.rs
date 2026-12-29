@@ -146,12 +146,15 @@ pub(super) fn tasks(store: &Store, busy: &HashSet<String>, checked: &HashSet<Str
                 true => storage::next_ready(&db, &org)?,
                 false => None,
             };
-            let check = storage::due_check(&db, &scope, time)?;
-            let bookings = if check.is_none() || checked.contains(&record.id) {
-                bank::due(&db, &scope, entry, time)?
-            } else {
-                None
-            };
+            // Bookings are looked up only if it is their turn, because that can take a while.
+            let mut check = None;
+            let mut bookings = None;
+            if send.is_none() {
+                check = storage::due_check(&db, &scope, time)?;
+                if check.is_none() || checked.contains(&record.id) {
+                    bookings = bank::due(&db, &scope, entry, time)?;
+                }
+            }
             let work = if let Some(document) = send {
                 Work::Send(document)
             } else if let Some(window) = bookings {
