@@ -93,6 +93,20 @@ impl World {
         panic!("{id} never got the doubt {doubt}: {last}");
     }
 
+    /// Waits until the ERP's answer without an open amount is stored. The doubt can be older.
+    async fn doubt_without_credit(&self, id: &str, doubt: &str) {
+        let mut last = Value::Null;
+        for _ in 0..500 {
+            last = self.payment(id).await;
+            if last["credited"].is_null() && last["doubt"] == doubt {
+                assert_eq!(last["status"], "unknown");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        panic!("{id} never got the doubt {doubt} without a credit: {last}");
+    }
+
     /// The bookings in the month of a day.
     async fn entries(&self, day: NaiveDate) -> Vec<Value> {
         let path = format!("{BANK}/entries?month={day}");
@@ -414,15 +428,65 @@ async fn credits_overpayments_currencies_and_contradictions_are_told_apart() {
     let small = rows.iter().find(|row| row["transaction"] == "t5").unwrap();
     assert_eq!(small["matching"], "mismatch");
 
-    // Without the ERP's amounts, or before it is posted, nothing is claimed.
-    world.in_erp("reduced", |row| row.settlement = None);
-    world.recheck("reduced").await;
-    world.doubt("reduced", "no_amounts").await;
+    // Without the open amount, only confirmed payments count. The credit of 30 is not known then.
+    for id in ["credited", "reduced", "over", "foreign", "contradicting"] {
+        world.in_erp(id, |row| row.settlement = None);
+        world.recheck(id).await;
+    }
+    world.doubt("credited", "no_amounts").await;
+    world.paid("reduced", "partial").await;
+    world.paid("over", "overpaid").await;
+    world.paid("foreign", "paid").await;
+    world
+        .doubt_without_credit("contradicting", "mismatch")
+        .await;
+    // Before it is posted, nothing is claimed.
     world.in_erp("over", |row| row.state = InvoiceState::Draft);
     world.recheck("over").await;
     world.doubt("over", "not_posted").await;
     world.invoice("local", &[]);
     world.doubt("local", "not_linked").await;
+}
+
+#[tokio::test]
+async fn a_discounted_invoice_is_partly_paid_if_the_erp_does_not_explain_the_rest() {
+    let (world, _worker, ledger) = bank_world().await;
+    let invoice = world.posted("discounted", "0.00", "0.00").await;
+    world.in_erp("discounted", |row| row.settlement = None);
+    world.refresh().await;
+    world.recheck("discounted").await;
+    // It could be paid already, so this is never "unpaid".
+    let view = world.doubt("discounted", "no_amounts").await;
+    assert_eq!(view["total"]["amount"], "100.00");
+
+    let first = ledger.booking("t1", 40, "-40.00");
+    let second = ledger.booking("t2", 5, "-58.00");
+    let allocations = [
+        ledger.allocation("a1", &first, &invoice, "-40.00"),
+        ledger.allocation("a2", &second, &invoice, "-58.00"),
+    ];
+    world.books().bookings = vec![first, second];
+    for (count, paid) in [(1, "40.00"), (2, "98.00")] {
+        world.books().allocations = allocations[..count].to_vec();
+        world.refresh().await;
+        world.recheck("discounted").await;
+        let view = world.paid("discounted", "partial").await;
+        assert_eq!(view["paid"]["amount"], paid);
+        assert_eq!(view["total"]["amount"], "100.00");
+        // Nobody knows whether the rest is still open.
+        for unknown in ["remaining", "pending", "credited", "doubt"] {
+            assert_eq!(view[unknown], Value::Null, "{unknown}");
+        }
+        let mut dates: Vec<_> = view["payments"].as_array().unwrap().iter().collect();
+        dates.sort_by_key(|row| row["booking_date"].to_string());
+        let dates: Vec<_> = dates.iter().map(|row| &row["booking_date"]).collect();
+        assert_eq!(dates, [&json!(ago(40)), &json!(ago(5))][..count]);
+    }
+
+    // A payment that disappears without an explanation still makes everything uncertain.
+    world.books().allocations.pop();
+    world.refresh().await;
+    world.doubt("discounted", "no_longer_reported").await;
 }
 
 #[tokio::test]
@@ -469,7 +533,11 @@ async fn successful_reads_of_an_outdated_source_do_not_look_current() {
         assert!(account["refreshed_at"].as_i64().unwrap() > observed.timestamp() + 200_000);
         let view = world.doubt("cached", "stale").await;
         assert_eq!(view["observed_at"], observed.timestamp());
+        // The next round shows the same without the open amount.
+        world.in_erp("cached", |row| row.settlement = None);
+        world.recheck("cached").await;
     }
+    world.doubt_without_credit("cached", "stale").await;
     world.books().observed = None;
     world.refresh().await;
     world.paid("cached", "paid").await;

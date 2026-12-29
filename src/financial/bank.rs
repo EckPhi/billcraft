@@ -732,7 +732,9 @@ fn payment_in(
         observed_at: feeds.iter().filter_map(Feed::observed).min(),
         payments: rows.collect(),
         total: settled.as_ref().map(|settled| settled.total.clone()),
-        credited: settled.map(|settled| settled.settlement.credited),
+        credited: settled
+            .and_then(|settled| settled.settlement)
+            .map(|settlement| settlement.credited),
     }))
 }
 

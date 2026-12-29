@@ -56,13 +56,25 @@ test('a payment shows bookings, and keeps unconfirmed payments apart', () => {
   const app = harness();
   const text = (view) => app.text(app.context.erpPaymentContent(view));
   const partial = text(payment({ status: 'partial', paid: eur('60.00'), pending: eur('40.00'), payments: [row()] }));
-  assert.match(partial, /Partly paid.*60\.00 EUR of 100\.00 EUR confirmed by the bank.*40\.00 EUR is paid according to the ERP, but no booking confirms it.*Confirmed.*Booked 2026-12-02 · -60\.00 EUR · Giro/);
+  assert.match(partial, /Partly paid.*60\.00 EUR of 100\.00 EUR confirmed by the bank.*The ERP counts 40\.00 EUR as settled, but no booking confirms a payment.*Confirmed.*Booked 2026-12-02 · -60\.00 EUR · Giro/);
   assert.doesNotMatch(partial, /value date/);
   assert.match(text(payment()), /Unpaid.*No payment up to 2026-12-20/);
   const unconfirmed = text(payment({ status: 'unknown', doubt: 'unconfirmed', pending: eur('100.00') }));
-  assert.match(unconfirmed, /Unknown.*Check it before you pay.*100\.00 EUR is paid according to the ERP, but no booking confirms it/);
+  assert.match(unconfirmed, /Unknown.*Check it before you pay.*The ERP counts 100\.00 EUR as settled, but no booking confirms a payment/);
   assert.doesNotMatch(unconfirmed, /Unpaid|No payment up to/);
   assert.match(text(payment({ status: 'unknown', doubt: 'not_linked', total: null, credited: null, paid: null })), /Unknown.*no ERP record/);
+});
+
+test('a payment status without the open amount says what is not known', () => {
+  const app = harness();
+  const text = (extra) => app.text(app.context.erpPaymentContent(payment({ credited: null, remaining: null, payments: [row()], ...extra })));
+  assert.match(text({ status: 'partial', paid: eur('98.00') }), /Partly paid.*98\.00 EUR of 100\.00 EUR confirmed by the bank.*did not report the open amount.*discount.*or still open/);
+  assert.match(text({ status: 'paid', paid: eur('100.00') }), /Paid.*did not report the open amount.*credit note/);
+  assert.doesNotMatch(text({ status: 'unknown', doubt: 'no_amounts' }), /credit note|discount/);
+  const contradiction = text({ status: 'unknown', doubt: 'mismatch', paid: null });
+  assert.match(contradiction, /contradict each other/);
+  assert.doesNotMatch(contradiction, /open amount/);
+  assert.doesNotMatch(app.text(app.context.erpPaymentContent(payment({ status: 'paid', paid: eur('100.00') }))), /did not report/);
 });
 
 test('the bookings of the current month are shown without asking for a decision', async () => {
