@@ -120,6 +120,10 @@ keep `billcraft-cosign` alongside `billcraft` so the app can verify the official
 The version appears in `billcraft --version` and the web interface. Local builds use the version in
 `Cargo.toml` unless `BILLCRAFT_RELEASE_TAG` is set.
 
+After a release is published, CI sets the next minor version in `Cargo.toml` and `Cargo.lock` on
+`main`. For example, `v2.25.0` changes the version to `2.26.0`. Prereleases do not change it, and CI
+never lowers a version that is already higher.
+
 ## Local storage, backup and restore
 
 BillCraft stores invoice records and settings in `billcraft.sqlite3` and keeps the original
