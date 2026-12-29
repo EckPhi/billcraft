@@ -121,25 +121,48 @@ mod tests {
             months::apply(&db, &scope, window, batch, time, time + 3600).unwrap();
         };
         let start = 1_000_000;
-        finish(&pick(start).unwrap(), start);
+        // Also during the first read of a month, which is due since time 0.
+        let window = pick(start).unwrap();
+        assert_eq!(tell(start), 1);
+        finish(&window, start);
+        assert!(pick(start).is_none(), "the next read waits a moment");
+        finish(&pick(start + SPACING).unwrap(), start + SPACING);
         assert!(pick(start + 3000).is_none());
 
-        assert_eq!(tell(start + 10), 1);
-        let window = pick(start + 10).unwrap();
         // Without another change, the month rests until its scheduled read.
-        finish(&window, start + 10);
+        assert_eq!(tell(start + 10), 1);
+        finish(&pick(start + 10).unwrap(), start + 10);
         assert!(pick(start + 3000).is_none());
 
-        tell(start + 20);
+        // A person does not wait, even if the ERP reports something at the same time.
+        months::request(&db, &scope, None).unwrap();
         let window = pick(start + 20).unwrap();
         tell(start + 20);
+        months::request(&db, &scope, None).unwrap();
         finish(&window, start + 20);
-        assert!(pick(start + 20).is_none(), "the next read waits a moment");
-        let window = pick(start + 20 + SPACING).unwrap();
+        let window = pick(start + 20).unwrap();
 
         // An unusable answer needs its pause, whatever the ERP says.
+        tell(start + 20);
         months::failed(&db, &scope, &window, "Unusable", Some(start + 9000)).unwrap();
         assert_eq!(tell(start + 40), 0);
         assert!(pick(start + 40).is_none());
+    }
+    #[test]
+    fn older_databases_get_the_counters() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(storage::SCHEMA).unwrap();
+        db.execute_batch(transfer::storage::SCHEMA).unwrap();
+        db.execute_batch(months::SCHEMA).unwrap();
+        link::storage::migrate(&db).unwrap();
+        for table in ["erp_bank_windows", "erp_links"] {
+            db.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN changes"))
+                .unwrap();
+        }
+        for _ in 0..2 {
+            storage::migrate(&db).unwrap();
+            db.prepare("SELECT w.changes, l.changes FROM erp_bank_windows w, erp_links l")
+                .unwrap();
+        }
     }
 }

@@ -25,6 +25,8 @@ pub const SCHEMA: &str = "
         org TEXT NOT NULL, connection TEXT NOT NULL, company TEXT NOT NULL,
         account TEXT NOT NULL, month TEXT NOT NULL,
         due INTEGER NOT NULL,
+        -- Counts the ERP's notifications while the month was due.
+        changes INTEGER NOT NULL DEFAULT 0,
         -- The last complete read, and what it covered.
         refreshed INTEGER, coverage TEXT,
         problem TEXT,
@@ -253,6 +255,8 @@ pub(in crate::financial) struct Window {
     pub dates: DateRange,
     /// Tells this read apart from one that a person requests in the meantime.
     pub due: i64,
+    /// Tells whether the ERP reported a change in the meantime.
+    changes: i64,
 }
 
 fn dates(account: &Account, month: NaiveDate, today: NaiveDate) -> DateRange {
@@ -288,7 +292,7 @@ pub(in crate::financial) fn due_window(
     }
     let found = db
         .query_row(
-            "SELECT account, month, due FROM erp_bank_windows
+            "SELECT account, month, due, changes FROM erp_bank_windows
              WHERE org=?1 AND connection=?2 AND company=?3 AND due<=?4 AND month<=?5
              ORDER BY month DESC, due, account LIMIT 1",
             params![
@@ -298,16 +302,24 @@ pub(in crate::financial) fn due_window(
                 now,
                 today.to_string()
             ],
-            |row| Ok((row.get::<_, String>(0)?, date(row, 1)?, row.get(2)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    date(row, 1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                ))
+            },
         )
         .optional()?;
-    Ok(found.and_then(|(id, month, due)| {
+    Ok(found.and_then(|(id, month, due, changes)| {
         let account = accounts.iter().find(|account| account.id == id)?;
         Some(Window {
             dates: dates(account, month, today),
             account: id,
             month,
             due,
+            changes,
         })
     }))
 }
@@ -382,9 +394,10 @@ pub(in crate::financial) fn changed(
     now: i64,
 ) -> rusqlite::Result<usize> {
     db.execute(
-        // A month that is due may already be read right now. Its new value causes another read.
+        // A month that is due may already be read right now. The counter causes another read.
         "UPDATE erp_bank_windows
-         SET due=CASE WHEN due<=?7 THEN due-1
+         SET changes=changes+(due<=?7),
+             due=CASE WHEN due<=?7 THEN due
                       ELSE min(due, max(?7, coalesce(refreshed, 0)+?8)) END
          WHERE org=?1 AND connection=?2 AND company=?3 AND account=?4
              AND month BETWEEN ?5 AND ?6 AND (due<=?7 OR problem IS NULL)",
@@ -573,8 +586,8 @@ pub(in crate::financial) fn apply(
     let changed = merge(db, scope, window, batch.allocations, now)?;
     db.execute(
         "UPDATE erp_bank_windows SET refreshed=?6, coverage=?7, problem=NULL,
-             -- A person's request is negative and goes first. A notification can wait a little.
-             due=CASE WHEN due=?8 THEN ?9 WHEN due>0 THEN ?6+?10 ELSE due END
+             -- A person's request changed the value and goes first. A notification can wait a little.
+             due=CASE WHEN due<>?8 THEN due WHEN changes<>?11 THEN ?6+?10 ELSE ?9 END
          WHERE org=?1 AND connection=?2 AND company=?3 AND account=?4 AND month=?5",
         params![
             scope.organization,
@@ -586,7 +599,8 @@ pub(in crate::financial) fn apply(
             encode(&batch.coverage)?,
             window.due,
             next,
-            SPACING
+            SPACING,
+            window.changes
         ],
     )?;
     Ok(changed)
