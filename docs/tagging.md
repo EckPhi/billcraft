@@ -224,15 +224,18 @@ that need a decision, bank data that is not recent, and integrations that could 
 calculated from the current data each time, so a solved issue disappears by itself.
 
 - Payments come from the bookings that the ERP reported. An invoice is only called unpaid while the
-  bank data is recent and complete enough. Otherwise its payment is *unknown*, and the page says how
+  bank data is recent and its bookings are known until at most seven days ago. Otherwise its payment is *unknown*, and the page says how
   many invoices that affects. Invoices without an ERP record are counted separately.
 - An unpaid invoice is overdue on the day after its due date, once all bookings through that day are
   known. **Settings → General → Days until
   overdue** adds days to that.
 - **Acknowledge** says that somebody knows about an issue. **Ignore** needs a reason and also leaves
   the amount out of the totals. Both apply until something about the issue changes, for example the
-  open amount or the reason of a failure. A decision also ends when the issue is solved.
-- Every decision stays in the database and in backups that contain documents.
+  open amount or the reason of a failure. A decision also ends when the issue is solved. BillCraft
+  notices that when somebody opens the page, and checks once an hour. An issue that is solved and
+  comes back unchanged between two checks keeps its decision.
+- Every decision stays in the database and in backups that contain documents and settings. A backup
+  with only one of them keeps the decisions about what it contains.
 
 `GET /api/attention` returns the issues, and `POST /api/attention/decisions` takes `issue`, `facts`,
 `action` (`acknowledged`, `ignored` or `open`) and `reason`. It answers 409 if `facts` is out of date.

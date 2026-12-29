@@ -332,7 +332,8 @@ pub fn history(store: &Store, org: &str, id: &str, now: DateTime<Utc>) -> Result
                 "date": close(dates, schedule)}))
         });
         let mut rows = Vec::new();
-        for entry in entries(state, db, store, dest, false)? {
+        let books = bank::books(db, org)?;
+        for entry in entries(state, db, store, dest, books.as_ref(), false)? {
             let revisions: Vec<_> = entry.revisions.iter().rev().map(summary).collect();
             rows.push(
                 json!({"month": entry.month, "job": entry.job, "changed": entry.changed,
@@ -358,6 +359,7 @@ fn entries(
     db: &Connection,
     store: &Store,
     dest: &Destination,
+    books: Option<&bank::Books>,
     open: bool,
 ) -> Result<Vec<Entry>, Failure> {
     let (org, id) = (dest.org_id.as_str(), dest.id.as_str());
@@ -388,7 +390,7 @@ fn entries(
             month,
         };
         // Settings that no longer fit do not hide the history.
-        let plan = (finished || waits).then(|| plan(state, db, store, org, &input));
+        let plan = (finished || waits).then(|| plan_from(state, db, store, org, &input, books));
         let plan = plan.and_then(Result::ok);
         let facts = plan.as_ref().map(|plan| {
             let content = &plan.content;
@@ -440,8 +442,14 @@ pub(crate) fn open(
 ) -> Result<Vec<Open>, Failure> {
     let mut found = Vec::new();
     let dests = state.destinations.iter();
-    for dest in dests.filter(|dest| dest.org_id == org && dest.enabled && dest.booking.is_some()) {
-        for entry in entries(state, db, store, dest, true)? {
+    let dests = dests.filter(|dest| dest.org_id == org && dest.enabled && dest.booking.is_some());
+    let mut dests = dests.peekable();
+    if dests.peek().is_none() {
+        return Ok(found);
+    }
+    let books = bank::books(db, org)?;
+    for dest in dests {
+        for entry in entries(state, db, store, dest, books.as_ref(), true)? {
             let changed = entry.changed == Some(true);
             let job = entry
                 .job

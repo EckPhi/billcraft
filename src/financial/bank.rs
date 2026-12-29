@@ -772,13 +772,16 @@ pub(crate) struct BookedPayment {
     pub standing: Standing,
 }
 
+/// What all months of an organization have in common. Read it once for several months.
+pub(crate) struct Books {
+    scope: Scope,
+    feeds: Vec<Feed>,
+    /// By the ID of the ERP record.
+    links: HashMap<String, link::Link>,
+}
+
 /// `None` as long as nobody selected a bank account.
-pub(crate) fn booked(
-    state: &State,
-    db: &rusqlite::Connection,
-    org: &str,
-    month: DateRange,
-) -> rusqlite::Result<Option<Booked>> {
+pub(crate) fn books(db: &rusqlite::Connection, org: &str) -> rusqlite::Result<Option<Books>> {
     let Some(record) = super::storage::connection(db, org)? else {
         return Ok(None);
     };
@@ -787,11 +790,30 @@ pub(crate) fn booked(
     if feeds.is_empty() {
         return Ok(None);
     }
-    let mut links: HashMap<_, _> = link::storage::all(db, &scope, false)?
+    let links = link::storage::all(db, &scope, false)?
         .into_iter()
         .map(|link| (link.record.clone(), link))
         .collect();
-    let mut records: Vec<String> = storage::facts::<Allocation>(db, &scope, Filter::Dates(month))?
+    Ok(Some(Books {
+        scope,
+        feeds,
+        links,
+    }))
+}
+
+pub(crate) fn booked(
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+    books: &Books,
+    month: DateRange,
+) -> rusqlite::Result<Booked> {
+    let Books {
+        scope,
+        feeds,
+        links,
+    } = books;
+    let mut records: Vec<String> = storage::facts::<Allocation>(db, scope, Filter::Dates(month))?
         .into_iter()
         .map(|known| known.item.invoice.id)
         .collect();
@@ -799,15 +821,14 @@ pub(crate) fn booked(
     records.dedup();
     let mut invoices = Vec::new();
     for record in records {
-        let link = links.remove(&record);
-        let doc = link.as_ref().and_then(|link| {
+        let link = links.get(&record);
+        let doc = link.and_then(|link| {
             state
                 .documents
                 .iter()
                 .find(|doc| doc.id == link.document && doc.org_id == org)
         });
         let total = link
-            .as_ref()
             .and_then(|link| link.settled.as_ref())
             .map(|settled| settled.total.clone());
         let currency = total
@@ -816,7 +837,7 @@ pub(crate) fn booked(
             .or_else(|| doc?.currency.clone())
             .unwrap_or_default();
         let scale = total.as_ref().map_or(0, |total| total.scale);
-        let payments = status::payments(db, &scope, &record)?
+        let payments = status::payments(db, scope, &record)?
             .into_iter()
             .map(|payment| {
                 let scale = scale.max(payment.allocation.bank_amount.scale);
@@ -851,7 +872,7 @@ pub(crate) fn booked(
         });
     }
     let (now, today) = (now(), today());
-    Ok(Some(Booked {
+    Ok(Booked {
         accounts: feeds
             .iter()
             .map(|feed| {
@@ -860,7 +881,7 @@ pub(crate) fn booked(
             })
             .collect(),
         invoices,
-    }))
+    })
 }
 
 /// What is known about the payments of an organization, for the overview of open issues.

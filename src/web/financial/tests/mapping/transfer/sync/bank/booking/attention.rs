@@ -111,6 +111,23 @@ async fn payments_are_sorted_by_what_is_known() {
         (&json!("coverage"), &Value::Null)
     );
     assert_eq!(office.overview().await["payments"]["unknown"], 1);
+    // Bookings of the last week can be missing for the others as well, with or without a due date.
+    world.books().complete = Some(DateRange {
+        from: day(4, 1),
+        through: ago(8),
+    });
+    world.refresh().await;
+    for id in ["today", "undated"] {
+        let unknown = office.issue(&format!("payment_unknown:{id}")).await;
+        let unknown = unknown.unwrap();
+        assert_eq!(
+            (&unknown["doubt"], &unknown["amount"]),
+            (&json!("coverage"), &Value::Null)
+        );
+    }
+    let overview = office.overview().await;
+    assert_eq!(overview["payments"]["unknown"], 3, "{overview}");
+    assert_eq!(overview["totals"], json!([]));
     // It is overdue since the day after the due date, so the bookings of that day count as well.
     for (through, kind) in [(3, "payment_unknown:late"), (2, "overdue:late")] {
         world.books().complete = Some(DateRange {
@@ -351,7 +368,27 @@ async fn another_reason_reopens_a_failed_collection() {
     let issue = office.issue("collection:portal").await.unwrap();
     assert_eq!(issue["state"], "acknowledged");
 
-    // A backup keeps the decision, even if no invoice was ever collected.
+    // An expired password is not an outage of the provider.
+    fail("The provider answered HTTP 401 (request 8a91)");
+    let issue = office.issue("collection:portal").await.unwrap();
+    let (code, _) = office.decide(&issue, "acknowledged", "").await;
+    assert_eq!(code, StatusCode::OK);
+    fail("The provider answered HTTP 401 (request 7f22)");
+    let issue = office.issue("collection:portal").await.unwrap();
+    assert_eq!(issue["state"], "acknowledged");
+    fail("The provider answered HTTP 503 (request 7f22)");
+    let issue = office.issue("collection:portal").await.unwrap();
+    assert_eq!(issue["state"], "open");
+    let (code, _) = office.decide(&issue, "acknowledged", "").await;
+    assert_eq!(code, StatusCode::OK);
+
+    // A full backup keeps the decisions, even if no invoice was ever collected, and also those
+    // about what was deleted.
+    office.sql(&format!(
+        "INSERT INTO issue_decisions(org, issue, facts, action, reason, at, ended)
+         VALUES('{}', 'overdue:deleted', 'f', 'ignored', 'Old', '', '2026-12-01T00:00:00Z')",
+        world.fixture.org
+    ));
     assert!(store.read(|state| state.documents.is_empty()));
     let contents = crate::archive::Contents {
         documents: true,
@@ -369,6 +406,12 @@ async fn another_reason_reopens_a_failed_collection() {
         |row| row.get::<_, String>(0),
     );
     assert_eq!(kept.unwrap(), "collection:portal");
+    let ended = copy.db.lock().unwrap().query_row(
+        "SELECT COUNT(*) FROM issue_decisions WHERE issue='overdue:deleted'",
+        [],
+        |row| row.get::<_, u32>(0),
+    );
+    assert_eq!(ended.unwrap(), 1);
 
     fail("The layout of the page changed");
     let issue = office.issue("collection:portal").await.unwrap();
