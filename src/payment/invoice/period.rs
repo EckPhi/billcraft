@@ -48,6 +48,8 @@ static POINT: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+static ISO_NEXT: LazyLock<Regex> = LazyLock::new(|| regex(r"^[-–—]\d{4}-\d{1,2}-\d{1,2}\b"));
+
 /// A day, month or year. The first of two points often leaves out the year.
 #[derive(Clone, Copy)]
 struct Point {
@@ -61,7 +63,10 @@ impl Point {
         let found = POINT.captures(text)?;
         let rest = &text[found.get(0)?.end()..];
         // A longer number or word is something else.
-        if rest.starts_with(|next: char| next.is_alphanumeric())
+        let ranged = found.name("iy").is_some() && ISO_NEXT.is_match(rest);
+        if ranged {
+            // "2026-11-01-2026-11-30"
+        } else if rest.starts_with(|next: char| next.is_alphanumeric())
             || rest.starts_with(['/', '%'])
             || rest.starts_with(['.', ',', '-'])
                 && rest[1..].starts_with(|next: char| next.is_ascii_digit())
@@ -119,10 +124,12 @@ fn named(name: &str) -> Option<u32> {
 /// The period that a text starts with.
 pub(super) fn parse(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     let text = text.trim();
-    let text = FROM.find(text).map_or(text, |word| &text[word.end()..]);
+    let word = FROM.find(text);
+    let text = word.map_or(text, |word| &text[word.end()..]);
     let (mut first, rest) = Point::read(text)?;
     let Some(to) = TO.find(rest) else {
-        return first.dates();
+        // "from 1 November 2026" has no end.
+        return first.dates().filter(|_| word.is_none());
     };
     let (last, _) = Point::read(&rest[to.end()..])?;
     let (_, through) = last.dates()?;
@@ -138,9 +145,17 @@ pub(super) fn parse(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     (from <= through).then_some((from, through))
 }
 
-/// The period after a label anywhere in the line.
-pub(super) fn labelled(line: &str) -> Option<(NaiveDate, NaiveDate)> {
-    parse(&line[LABEL.find(line)?.end()..])
+/// The periods after each label in the line, and whether the line starts with a label.
+pub(super) fn labelled(line: &str) -> (Vec<(NaiveDate, NaiveDate)>, bool) {
+    let mut leads = false;
+    let mut found = Vec::new();
+    for label in LABEL.find_iter(line) {
+        let before = &line[..label.start()];
+        leads |= !before.contains(char::is_alphanumeric);
+        found.extend(parse(&line[label.end()..]));
+    }
+    found.dedup();
+    (found, leads)
 }
 
 pub(super) fn is_label(text: &str) -> bool {
@@ -154,6 +169,11 @@ mod tests {
     #[test]
     fn printed_periods() {
         for (line, from, through) in [
+            (
+                "Service period: 2026-11-01-2026-11-30",
+                "2026-11-01",
+                "2026-11-30",
+            ),
             (
                 "Leistungszeitraum: 01.11.2026 - 30.11.2026",
                 "2026-11-01",
@@ -217,7 +237,7 @@ mod tests {
         ] {
             let expected =
                 (!from.is_empty()).then(|| (from.parse().unwrap(), through.parse().unwrap()));
-            assert_eq!(labelled(line), expected, "{line}");
+            assert_eq!(labelled(line).0, Vec::from_iter(expected), "{line}");
         }
     }
 
@@ -236,8 +256,11 @@ mod tests {
             "Leistungszeitraum: 2025,50 EUR",
             "Abrechnungszeitraum: 12 Monate",
             "Service period: 03/04/2026",
+            "Service period: From 1 November 2026",
+            "Leistungszeitraum: ab 01.11.2026",
+            "Service period: 2026-11-01-20",
         ] {
-            assert_eq!(labelled(line), None, "{line}");
+            assert_eq!(labelled(line).0, [], "{line}");
         }
     }
 }

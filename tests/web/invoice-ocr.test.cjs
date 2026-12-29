@@ -151,7 +151,7 @@ test('service dates stay visible with a custom Mistral template and are saved wi
   ctx.docPane({ id: 'period', status: 'pending', metadata: {} }, undefined, {});
   const printed = (value) => ({ value, evidence: { page: 1 } });
   receive({
-    mistral_template: ['items.description', 'invoice_details.po_number'],
+    mistral_template: ['invoice_details.po_number'],
     invoice_details: { items: [{ description: 'Power', service_start: '2026-11-01', service_end: '2026-11-30' }] },
     invoice_detail_suggestions: { details: { fields: {
       service_start: printed('2026-11-01'), service_end: printed('2026-11-30') } } },
@@ -168,6 +168,29 @@ test('service dates stay visible with a custom Mistral template and are saved wi
   assert.equal(fields.service_end, '2026-11-30');
   assert.equal(items[0].service_start, '2026-11-01');
   assert.equal(items[0].service_end, '2026-10-31');
+});
+
+test('a printed period is adopted as a pair and disappears when a later analysis withdraws it', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const printed = (value) => ({ value, evidence: { page: 1 } });
+  const suggest = (from, through) => ({ details: { fields: { service_start: printed(from), service_end: printed(through) } } });
+  const input = (label) => nodes.findLast((n) => n.attrs['aria-label'] === label && n.tag === 'input');
+  ctx.docPane({ id: 'saved', status: 'accepted', metadata: {} }, undefined, {});
+  receive({ invoice_details: { fields: { service_start: '2026-02-01', service_end: '2026-02-28' } },
+    invoice_detail_suggestions: suggest('2026-01-01', '2026-01-31') });
+  nodes.find((n) => n.tag === 'button' && n.children.includes('Use printed value · 2026-01-01')).attrs.onclick();
+  assert.equal(input('Service through').value, '2026-01-31');
+  await nodes.find((n) => n.children.includes('Save')).attrs.onclick();
+  assert.deepEqual({ ...requests.at(-1).body.invoice_details.fields }, { service_start: '2026-01-01', service_end: '2026-01-31' });
+
+  ctx.docPane({ id: 'pending', status: 'pending', metadata: {} }, undefined, {});
+  receive({ invoice_details: {}, invoice_detail_suggestions: suggest('2026-01-01', '2026-01-31') });
+  assert.equal(input('Service from').value, '2026-01-01');
+  receive({ invoice_details: {}, invoice_detail_suggestions: { details: { fields: {} }, several_periods: true } });
+  assert.equal(input('Service from').value, '');
+  await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  assert.equal(requests.at(-1).body.invoice_details?.fields?.service_start, undefined);
+  assert.equal(requests.at(-1).body.invoice_field_sources?.['fields.service_start'], undefined);
 });
 
 test('Mistral orders issue and due dates together in the invoice details section', () => {

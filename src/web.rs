@@ -1169,11 +1169,18 @@ async fn invoice_list(
 /// provider fields. Callers add `effective_tags` / `missing_groups` with `Catalog::annotate`.
 fn safe_document(doc: &Document) -> Value {
     let period = doc.invoice_details.service_period().ok().flatten();
-    let period = period.map(|(from, through)| json!({"from": from, "through": through}));
+    let dates = |(from, through)| json!({"from": from, "through": through});
+    let period = period.map(dates);
+    let items: Vec<_> = doc
+        .invoice_details
+        .item_periods()
+        .into_iter()
+        .map(dates)
+        .collect();
     json!({"id": doc.id, "org_id": doc.org_id, "type": doc.doc_type, "date": doc.date,
         "vendor": doc.vendor, "vendor_id": doc.vendor_id, "invoice_id": doc.invoice_id,
         "amount": doc.amount, "currency": doc.currency, "note": doc.note,
-        "service_period": period, "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
+        "service_period": period, "item_service_periods": items, "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
         "deleted_at": doc.deleted_at, "exported_at": doc.exported_at, "run_id": doc.run_id,
         "tags": doc.tags})
 }
@@ -1615,6 +1622,14 @@ async fn doc_patch(
                 .cloned()
         })
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Not found"))?;
+    // Before anything else is saved, such as a new vendor.
+    if let Some(details) = &invoice_details {
+        let mut merged = current.invoice_details.clone();
+        merged.apply(details.clone());
+        if details.changes_period() {
+            merged.service_period().map_err(bad)?;
+        }
+    }
     let evidence = if current.status == DocStatus::Pending
         && field_sources
             .values()
@@ -1692,10 +1707,7 @@ async fn doc_patch(
                 });
             }
             if let Some(details) = invoice_details {
-                let dated = |fields: &crate::invoice_details::Fields<Field, String>| {
-                    fields.contains_key(&Field::ServiceStart) || fields.contains_key(&Field::ServiceEnd)
-                };
-                let changed = dated(&details.fields);
+                let changed = details.changes_period();
                 d.invoice_details.apply(details);
                 if changed {
                     d.invoice_details.service_period().map_err(bad)?;

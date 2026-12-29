@@ -1618,7 +1618,8 @@ async fn invoice_field_sources_follow_saved_values_and_require_ocr_evidence() ->
 async fn a_service_period_is_saved_as_a_pair_and_listed_for_clients() -> anyhow::Result<()> {
     let (_dir, store, router, org) = setup().await?;
     let patch = |details: Value| {
-        let payload = json!({"note": "changed", "invoice_details": details});
+        let payload =
+            json!({"note": "changed", "vendor": "New vendor", "invoice_details": details});
         router
             .clone()
             .oneshot(req("PATCH", "/api/documents/mine", &org, payload))
@@ -1628,6 +1629,12 @@ async fn a_service_period_is_saved_as_a_pair_and_listed_for_clients() -> anyhow:
             let doc = state.documents.iter().find(|doc| doc.id == "mine").unwrap();
             let listed = super::safe_document(doc);
             assert!(listed.get("invoice_details").is_none());
+            let items = json!([{"from": "2026-11-01", "through": "2026-11-01"}]);
+            let rows = doc.invoice_details.items.is_some();
+            assert_eq!(
+                listed["item_service_periods"],
+                if rows { items } else { json!([]) }
+            );
             (listed["service_period"].clone(), doc.note.clone())
         })
     };
@@ -1648,6 +1655,8 @@ async fn a_service_period_is_saved_as_a_pair_and_listed_for_clients() -> anyhow:
         assert_eq!(known().0, Value::Null);
         assert_ne!(known().1, "changed");
     }
+
+    store.read(|state| assert!(state.vendors.iter().all(|v| v.name != "New vendor")));
 
     let days = json!({"service_start": "2025-12-15", "service_end": "2026-12-14"});
     let row =

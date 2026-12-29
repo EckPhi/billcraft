@@ -23,9 +23,9 @@ Invoice **Save** records the details, including fields you clear and sections yo
 The **service period** says when the goods or services were provided. BillCraft suggests it only from a
 printed label such as "Leistungszeitraum", "Leistungsdatum" or "Service period", and never from the
 invoice date. A printed month or year becomes its first and last day. Enter the same date twice for
-a single day. If an invoice prints several periods, BillCraft suggests none for the whole invoice;
-line items can have their own. The period is sent to the ERP with the invoice draft and is part of
-the invoice list for API clients. It does not affect the due date or the month of an export. For
+a single day. If an invoice prints several periods, BillCraft says so and suggests none for the whole invoice;
+line items can have their own. The period of the whole invoice is sent to the ERP with the draft.
+The invoice list for API clients has the periods of the invoice and its line items. It does not affect the due date or the month of an export. For
 invoices analyzed by an earlier version, choose **Analyze** to get a suggestion. These fields stay
 visible with a custom Mistral template, because BillCraft reads them itself.
 

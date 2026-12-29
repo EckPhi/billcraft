@@ -1125,7 +1125,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     service_start: "invoice_details.service_start", service_end: "invoice_details.service_end",
   };
   // BillCraft reads these itself, so a Mistral template neither has nor hides them.
-  const ownPaths = [scalarPaths.service_start, scalarPaths.service_end];
+  const PERIOD = { service_start: true, service_end: true };
+  const ownPaths = Object.keys(PERIOD).map((name) => scalarPaths[name]);
   let layout = null;
   let layoutKey;
   const scalarInputs = {};
@@ -1133,6 +1134,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   const scalarControls = {};
   const changedFields = new Set();
   const savedFields = {};
+  const prefilled = {};
   const selected = {};
   let savedSources = {};
   let sourceOrg;
@@ -1331,8 +1333,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     receive(data, org) {
       sourceOrg = org;
       savedSources = data.invoice_field_sources || {};
-      layout = data.mistral_template ? [...data.mistral_template, ...ownPaths] : null;
-      if (layout?.some((path) => path.startsWith("items."))) layout.push("items.service_start", "items.service_end");
+      layout = data.mistral_template ? [...data.mistral_template, ...ownPaths, "items.service_start", "items.service_end"] : null;
       const key = JSON.stringify(layout);
       if (layoutKey !== key) {
         layoutKey = key;
@@ -1347,23 +1348,32 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
           if (Object.hasOwn(saved.fields || {}, name)) {
             savedFields[name] = saved.fields[name];
             input.value = savedFields[name] ?? "";
-          } else if (d.status === "pending" && !input.value && candidate) {
-            input.value = candidate.value;
-            selected[`fields.${name}`] = invoiceCandidateSource(candidate);
+          } else if (d.status === "pending" && input.value === (prefilled[name] ?? "")) {
+            // A later analysis can change or withdraw a suggestion that nobody confirmed.
+            input.value = prefilled[name] = candidate?.value ?? "";
+            if (candidate) selected[`fields.${name}`] = invoiceCandidateSource(candidate);
+            else delete selected[`fields.${name}`];
           }
         }
         paint();
         suggestions.replaceChildren();
         if (candidate) {
           suggestions.append(h("button", { type: "button", class: "btn sm", onclick: () => {
-            input.value = candidate.value;
-            changedFields.add(name);
-            selected[`fields.${name}`] = invoiceCandidateSource(candidate);
-            paint();
+            // The dates of a period belong together.
+            const names = Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name];
+            for (const key of names.filter((key) => candidates.fields[key])) {
+              scalarInputs[key].value = candidates.fields[key].value;
+              changedFields.add(key);
+              selected[`fields.${key}`] = invoiceCandidateSource(candidates.fields[key]);
+              scalarSources[key].paint();
+            }
             rememberDraft();
           } }, `Use ${candidate.ocr ? "OCR" : "printed"} value · ${candidate.value}`),
           fieldSource(d, { evidence: candidate.evidence }, label, org));
         }
+      }
+      if (review && data.invoice_detail_suggestions?.several_periods) {
+        scalarSources.service_start.suggestions.replaceChildren("The invoice prints several service periods. Check which one applies, or enter them in the line items.");
       }
       for (const group of groups) group.receive(saved[group.name], candidates[group.name]);
     },

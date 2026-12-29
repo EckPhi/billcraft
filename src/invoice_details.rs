@@ -141,6 +141,24 @@ impl Details<String> {
     pub fn service_period(&self) -> Result<Option<(NaiveDate, NaiveDate)>> {
         period(&self.fields, Field::ServiceStart, Field::ServiceEnd)
     }
+
+    pub fn changes_period(&self) -> bool {
+        [Field::ServiceStart, Field::ServiceEnd]
+            .iter()
+            .any(|key| self.fields.contains_key(key))
+    }
+
+    /// The different service periods of the line items, the earliest first.
+    pub fn item_periods(&self) -> std::collections::BTreeSet<(NaiveDate, NaiveDate)> {
+        self.items
+            .iter()
+            .flatten()
+            .filter_map(|row| {
+                let found = period(row, ItemField::ServiceStart, ItemField::ServiceEnd);
+                found.ok().flatten()
+            })
+            .collect()
+    }
 }
 
 fn date(raw: &str, name: &str) -> Result<String> {
