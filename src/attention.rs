@@ -263,9 +263,8 @@ impl Builder<'_> {
                     // It may have been paid on a day whose bookings are not known yet, or later. Banks
                     // and imports need some days.
                     let recent = today - Duration::days(7);
-                    let proven = late.is_none_or(|last| {
-                        found.covered >= Some((last + Duration::days(1)).max(recent))
-                    });
+                    let needed = late.map_or(recent, |last| recent.max(last + Duration::days(1)));
+                    let proven = found.covered >= Some(needed);
                     let partial = found.status == Status::Partial;
                     let note = if partial { "Partly paid" } else { "Unpaid" };
                     certain = !found.pending && proven && !(partial && found.covered.is_none());
@@ -385,12 +384,23 @@ impl Builder<'_> {
             }
             // Another reason is another issue, but a new time or request number is not.
             let words = message.split_whitespace();
-            let stable = words.filter(|word| !word.contains(|c: char| c.is_ascii_digit()));
+            let stable = words.filter(|word| {
+                !word.contains(|c: char| c.is_ascii_digit()) || http_error(word).is_some()
+            });
             let facts = json!([status, stable.collect::<Vec<_>>()]);
             let issue = self.add(Kind::Collection, &entry.id, facts, detail);
             issue.integration = Some(entry.id.clone());
         }
     }
+}
+
+/// The status code in a word such as `503` or `(HTTP/401).`
+fn http_error(word: &str) -> Option<u16> {
+    let word = word.trim_matches(|c: char| c.is_ascii_punctuation());
+    let code = word.rsplit(['/', ':', '=']).next()?;
+    let digits = code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_digit());
+    let code = code.parse().ok().filter(|_| digits)?;
+    (400..600).contains(&code).then_some(code)
 }
 
 fn evaluate(
@@ -652,23 +662,27 @@ pub(crate) struct Saved {
     ended: Option<String>,
 }
 
-/// The decisions about what the backup contains.
-pub(crate) fn saved(db: &Connection, state: &State) -> rusqlite::Result<Vec<Saved>> {
+/// All decisions of the organizations in a full backup, also about what was deleted since.
+/// Otherwise only those about what the backup contains.
+pub(crate) fn saved(db: &Connection, state: &State, full: bool) -> rusqlite::Result<Vec<Saved>> {
     let known = |saved: &Saved| {
         let (kind, subject) = saved.issue.split_once(':').unwrap_or_default();
         let id = subject.split(':').next().unwrap_or_default();
         // A backup without invoices has no exported months and no ERP connection.
         let invoices = !state.documents.is_empty();
         state.organizations.iter().any(|org| org.id == saved.org)
-            && match kind {
-                "collection" => state
-                    .integrations
-                    .iter()
-                    .any(|entry| entry.id == id && !entry.last_run.status.is_empty()),
-                "monthly_export" => invoices && state.destinations.iter().any(|dest| dest.id == id),
-                "bank_data" => invoices,
-                _ => state.documents.iter().any(|doc| doc.id == id),
-            }
+            && (full
+                || match kind {
+                    "collection" => state
+                        .integrations
+                        .iter()
+                        .any(|entry| entry.id == id && !entry.last_run.status.is_empty()),
+                    "monthly_export" => {
+                        invoices && state.destinations.iter().any(|dest| dest.id == id)
+                    }
+                    "bank_data" => invoices,
+                    _ => state.documents.iter().any(|doc| doc.id == id),
+                })
     };
     let mut query = db.prepare(
         "SELECT org, issue, facts, action, reason, at, ended FROM issue_decisions ORDER BY id",
