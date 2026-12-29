@@ -53,7 +53,7 @@ class ReleaseStepTest(unittest.TestCase):
             gh.write_text(FAKE_GH)
             gh.chmod(0o755)
             (root / "linux-build").mkdir()
-            for name in ("billcraft", "billcraft-cosign", "Cosign-LICENSE.txt"):
+            for name in ("billcraft", "billcraft-cosign", "Cosign-LICENSE.txt", "Noto-Sans-LICENSE.txt"):
                 (root / "linux-build" / name).write_text("x")
             (root / "release-assets").mkdir()
             (root / "release-assets" / ASSETS[0]).write_text("x")
