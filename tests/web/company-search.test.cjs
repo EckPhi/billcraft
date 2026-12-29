@@ -10,7 +10,7 @@ const text = (tree) => walk(tree).flatMap((node) => node.children.filter((child)
 function harness(replies) {
   const calls = [];
   const h = (tag, attrs = {}, ...children) => {
-    const node = { tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity).filter((child) => child != null), addEventListener() {},
+    const node = { isConnected: true, tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity).filter((child) => child != null), addEventListener() {},
       append(...nodes) { for (const child of nodes) { child.parent = node; node.children.push(child); } },
       replaceChildren(...nodes) { node.children = nodes.flat(Infinity).filter((child) => child != null); },
       querySelectorAll: (tag) => walk(node).filter((entry) => entry.tag === tag),
@@ -28,7 +28,7 @@ function harness(replies) {
 }
 
 const entry = (field, value, extra) => ({ field, value, origin: 'returned', effective_from: null, effective_to: null, ...extra });
-const candidate = (id, fields) => ({ record: { source: 'Register', namespace: 'register', id }, fields });
+const candidate = (id, fields) => ({ record: { source: 'Register', jurisdiction: 'AT', namespace: 'register', id }, fields });
 const provider = (extra) => ({ id: 'p', capabilities: { jurisdictions: ['AT'], identifiers: [{ namespace: 'register', requires_holder: false }], company_search: { save: ['legal_name', 'registered_office'] }, policy: { charge: null }, ...extra } });
 const button = (tree, label) => walk(tree).find((node) => node.tag === 'button' && node.children.includes(label));
 const found = { status: 'ambiguous', more: true, candidates: [candidate('1', [entry('legal_name', 'Old GmbH', { effective_to: '2020-01-01' }), entry('legal_name', 'New GmbH'), entry('registered_office', 'Linz')]), candidate('2', [entry('legal_name', 'Other GmbH')])] };
@@ -57,6 +57,35 @@ test('only details that the source lets us save are filled in', async () => {
   await button(form, 'Search').attrs.onclick();
   await button(form, 'Select').attrs.onclick();
   assert.deepEqual(inputs, { name: { value: 'New GmbH' }, postal_address: { value: 'typed' } });
+});
+
+test('another selection leaves nothing of the first one, but keeps what a person typed', async () => {
+  const first = candidate('1', [entry('legal_name', 'New GmbH'), entry('registered_office', 'Linz')]);
+  const second = candidate('2', [entry('legal_name', 'Other GmbH'), entry('registered_office', '---')]);
+  const { context } = harness([{ status: 'ambiguous', candidates: [first, second] }, { status: 'candidates', candidates: [second] }]);
+  const inputs = { name: { value: 'x' }, postal_address: { value: '' } };
+  const form = context.companySearchForm(provider({ identifiers: [] }), inputs, 'org');
+  await button(form, 'Search').attrs.onclick();
+  await button(form, 'Select').attrs.onclick();
+  assert.equal(inputs.postal_address.value, 'Linz');
+  await button(form, 'Search').attrs.onclick();
+  await button(form, 'Select').attrs.onclick();
+  assert.deepEqual(inputs, { name: { value: 'Other GmbH' }, postal_address: { value: '' } });
+});
+
+test('only the selected record counts, and a replaced form changes nothing', async () => {
+  const foreign = candidate('1', [entry('legal_name', 'Foreign GmbH')]);
+  foreign.record.jurisdiction = 'DE';
+  const { context } = harness([found, { status: 'candidates', candidates: [foreign] }, { status: 'candidates', candidates: [candidate('1', [entry('legal_name', 'New GmbH')])] }]);
+  const inputs = { name: { value: 'x' }, postal_address: { value: '' } };
+  const form = context.companySearchForm(provider(), inputs, 'org');
+  await button(form, 'Search').attrs.onclick();
+  const select = button(form, 'Select');
+  await select.attrs.onclick();
+  assert.match(text(form), /another company/);
+  form.isConnected = false;
+  await select.attrs.onclick();
+  assert.equal(inputs.name.value, 'x');
 });
 
 test('a failed search leaves the form usable', async () => {

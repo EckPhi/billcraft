@@ -4750,6 +4750,8 @@ const COMPANY_SEARCH_STATUS = {
 function currentField(candidate, name) {
   const today = new Date().toISOString().slice(0, 10);
   return candidate.fields.find((entry) => entry.field === name && entry.origin === "returned"
+    // Sources return placeholders such as "---" for details they withhold.
+    && /[\p{L}\p{N}]/u.test(entry.value)
     && (!entry.effective_from || entry.effective_from <= today) && (!entry.effective_to || entry.effective_to >= today))?.value.trim() || "";
 }
 
@@ -4787,6 +4789,8 @@ function companySearchForm(provider, inputs, org) {
   const locality = inp("", { maxlength: 300, "aria-label": "Company locality" });
   const result = h("div", { class: "small", "aria-live": "polite" });
   let busy = false;
+  // What the last selection filled in, so that another one does not leave parts of it.
+  const filledIn = new Map();
   // Asks once for each click, because a request can count towards a quota or cost money.
   const ask = async (seller, waiting, show) => {
     if (busy || org !== currentOrg) return;
@@ -4798,7 +4802,8 @@ function companySearchForm(provider, inputs, org) {
     try {
       const request_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
       const reply = await api("POST", "/api/company-search", { provider_id: provider.id, request_id, fallback_after: null, seller: { jurisdiction: country.value, ...seller } });
-      if (org !== currentOrg) return;
+      // Another register was chosen, or the form is gone.
+      if (org !== currentOrg || !form.isConnected) return;
       status.remove();
       if (reply.candidates?.length) return show(reply);
       result.append(h("p", { role: "alert" }, COMPANY_SEARCH_STATUS[reply.reason || reply.status] || "The search failed."));
@@ -4812,9 +4817,14 @@ function companySearchForm(provider, inputs, org) {
   };
   const fill = (candidate) => {
     const { record } = candidate;
+    for (const [target, value] of filledIn) if (inputs[target].value === value) inputs[target].value = "";
+    filledIn.clear();
     const filled = [["legal_name", "name", "name"], ["registered_office", "postal_address", "address"]].filter(([source, target]) => {
       const value = caps.company_search.save.includes(source) ? currentField(candidate, source) : "";
-      if (value) inputs[target].value = value;
+      if (value) {
+        inputs[target].value = value;
+        filledIn.set(target, value);
+      }
       return value;
     }).map(([, , label]) => label);
     result.replaceChildren(h("p", { class: "notice" },
@@ -4822,12 +4832,13 @@ function companySearchForm(provider, inputs, org) {
       h("br"), `Source: ${record.source} · ${record.namespace} ${record.id}`));
   };
   const select = (candidate) => {
-    const { namespace, id } = candidate.record;
+    const { jurisdiction, namespace, id } = candidate.record;
     // A search result can be short or old, so read the current record where the source has one.
     const item = caps.identifiers.find((entry) => entry.namespace === namespace);
     if (!item) return fill(candidate);
-    return ask({ identifier: { namespace, value: id }, lookup_holder: item.requires_holder ? currentField(candidate, "legal_name") : null },
-      "Loading the company…", (reply) => reply.candidates.length === 1 && reply.candidates[0].record.id === id
+    return ask({ jurisdiction, identifier: { namespace, value: id }, lookup_holder: item.requires_holder ? currentField(candidate, "legal_name") : null },
+      "Loading the company…", (reply) => reply.candidates.length === 1
+        && ["jurisdiction", "namespace", "id"].every((key) => reply.candidates[0].record[key] === candidate.record[key])
         ? fill(reply.candidates[0]) : result.append(h("p", { role: "alert" }, "The source returned another company. Search again.")));
   };
   const search = () => {
@@ -4848,10 +4859,11 @@ function companySearchForm(provider, inputs, org) {
     if (event.key === "Enter") { event.preventDefault(); search(); }
   });
   const charge = caps.policy.charge;
-  return h("div", {},
+  const form = h("div", {},
     h("div", { class: "grid2" }, field("Company name", name), field("Locality (optional)", locality), caps.jurisdictions.length > 1 ? field("Country", country) : null),
     h("p", { class: "muted small" }, "Only these details are sent to the register.", charge ? ` Each search and each selection can cost up to ${charge.maximum_minor} ${charge.currency} minor units.` : null),
     button, result);
+  return form;
 }
 
 const SUPPLIER_MATCH = { valid: "confirmed by the source", invalid: "rejected by the source", not_processed: "not compared by the source" };
