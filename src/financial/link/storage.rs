@@ -145,7 +145,7 @@ pub(in crate::financial) fn save(
     Ok(())
 }
 
-/// Every company with links or mappings that the connection knows.
+/// Every company with links, mappings or bank accounts that the connection knows.
 pub(in crate::financial) fn companies(
     db: &Connection,
     org: &str,
@@ -153,7 +153,8 @@ pub(in crate::financial) fn companies(
 ) -> rusqlite::Result<Vec<String>> {
     db.prepare(
         "SELECT company FROM erp_links WHERE org=?1 AND connection=?2
-         UNION SELECT company FROM erp_mappings WHERE connection_id=?2",
+         UNION SELECT company FROM erp_mappings WHERE connection_id=?2
+         UNION SELECT company FROM erp_bank_accounts WHERE org=?1 AND connection=?2",
     )?
     .query_map([org, connection], |row| row.get(0))?
     .collect()
@@ -180,6 +181,21 @@ pub(in crate::financial) fn request_checks(
         "UPDATE erp_queue SET hold_stamp=NULL, hold=NULL
          WHERE org=?1 AND (?2 IS NULL OR document=?2)",
         params![scope.organization, document],
+    )?;
+    Ok(())
+}
+
+/// Reads an invoice again because its payments changed, or all linked invoices. Unlike a person's request, this does not
+/// release anything that was held.
+pub(in crate::financial) fn recheck_record(
+    db: &Connection,
+    scope: &Scope,
+    record: Option<&str>,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE erp_links SET next_check=coalesce(min(next_check, 0), 0)-1
+         WHERE org=?1 AND connection=?2 AND company=?3 AND (?4 IS NULL OR record=?4)",
+        params![scope.organization, scope.connection, scope.company, record],
     )?;
     Ok(())
 }

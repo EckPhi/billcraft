@@ -1,6 +1,8 @@
 //! Linked ERP records, unattended sync, backfill and restored backups, against the mock ERP.
 use super::*;
 
+mod bank;
+
 const SYNC: &str = "/api/erp-sync";
 const BACKFILL: &str = "/api/erp-backfill";
 

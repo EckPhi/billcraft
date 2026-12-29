@@ -1,8 +1,9 @@
 //! Versioned financial provider boundary. [`service`] owns the connection settings and
 //! credentials, [`mapping`] the ERP records of vendors and tags, and [`preview`] what a sync would
 //! do. [`transfer`] writes drafts, [`link`] remembers their ERP records, and [`sync`] checks and
-//! updates them. The booking import will use this host as well.
+//! updates them. [`bank`] reads booked transactions and confirmed payments.
 pub(crate) mod backup;
+pub mod bank;
 pub mod contract;
 pub mod link;
 pub mod mapping;
@@ -351,8 +352,10 @@ impl Connection {
                 HostError::OutOfScope,
             )?,
             Request::SearchRecords { kind, text } => require(
-                matches!(kind, RecordKind::Vendor | RecordKind::TagTarget)
-                    && text.len() <= 200
+                matches!(
+                    kind,
+                    RecordKind::Vendor | RecordKind::TagTarget | RecordKind::BankAccount
+                ) && text.len() <= 200
                     && !text.chars().any(char::is_control),
                 HostError::InvalidRequest,
             )?,
@@ -457,6 +460,16 @@ impl Connection {
                 .chain(&content.subtotal)
                 .all(Money::is_valid)
             && content.taxes.iter().all(TaxLine::is_valid)
+            && invoice.settlement.as_ref().is_none_or(|settlement| {
+                settlement.open.is_valid()
+                    && settlement.credited.is_valid()
+                    && !settlement.credited.amount.starts_with('-')
+                    && settlement.open.currency == settlement.credited.currency
+                    && content
+                        .total
+                        .as_ref()
+                        .is_none_or(|total| total.currency == settlement.open.currency)
+            })
     }
 
     fn record(&self, record: &RecordId, kind: RecordKind, account: Option<&str>) -> bool {
@@ -623,7 +636,14 @@ impl Connection {
                             reverses: item.reverses.as_ref(),
                             provenance: &item.provenance,
                         },
-                    )
+                    ) && [
+                        &item.counterparty,
+                        &item.counterparty_iban,
+                        &item.description,
+                    ]
+                    .into_iter()
+                    .all(|text| text.as_deref().is_none_or(valid_id))
+                        && self.link(&item.url)
                 }) && unique(page.items.iter().map(|item| &item.version.record.id))
             }
             (Request::ConfirmedAllocations(query), Data::ConfirmedAllocations(page)) => {
@@ -640,8 +660,11 @@ impl Connection {
                             reverses: item.reverses.as_ref(),
                             provenance: &item.provenance,
                         },
-                    ) && item.invoice_amount.as_ref().is_none_or(Money::is_valid)
-                        && self.record(&item.invoice, RecordKind::Invoice, None)
+                    ) && item.invoice_amount.as_ref().is_none_or(|money| {
+                        money.is_valid()
+                            && money.amount.starts_with('-')
+                                == item.bank_amount.amount.starts_with('-')
+                    }) && self.record(&item.invoice, RecordKind::Invoice, None)
                         && self.record(
                             &item.transaction,
                             RecordKind::BankTransaction,

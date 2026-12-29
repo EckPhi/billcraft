@@ -103,7 +103,7 @@ impl From<RecordSummary> for Shown {
 
 #[derive(Serialize)]
 pub struct Found {
-    items: Vec<Shown>,
+    pub(super) items: Vec<Shown>,
     /// The ERP has more matches than are listed.
     more: bool,
 }
@@ -265,18 +265,30 @@ pub fn exclude(store: &Store, org: &str, input: ExclusionInput) -> Result<Listin
 }
 
 pub async fn search(store: &Arc<Store>, org: &str, input: SearchInput) -> Result<Found, Error> {
-    let text = input.text.trim();
+    let kind = match input.subject {
+        Subject::Vendor => RecordKind::Vendor,
+        Subject::Tag => RecordKind::TagTarget,
+    };
+    find(store, org, &input.revision, kind, &input.text).await
+}
+
+/// Searches the ERP for records that a person can choose.
+pub(super) async fn find(
+    store: &Arc<Store>,
+    org: &str,
+    revision: &str,
+    kind: RecordKind,
+    text: &str,
+) -> Result<Found, Error> {
+    let text = text.trim();
     if text.len() > 200 || text.chars().any(char::is_control) {
         return Err(Error::Invalid("Enter a shorter search text"));
     }
     let request = Request::SearchRecords {
-        kind: match input.subject {
-            Subject::Vendor => RecordKind::Vendor,
-            Subject::Tag => RecordKind::TagTarget,
-        },
+        kind,
         text: text.to_owned(),
     };
-    let session = Session::open(store, org, &input.revision).await?;
+    let session = Session::open(store, org, revision).await?;
     let mut items: Vec<Shown> = Vec::new();
     let mut cursor = None;
     for _ in 0..SEARCH_PAGES {

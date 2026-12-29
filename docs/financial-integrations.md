@@ -106,9 +106,34 @@ These rules decide who may change what:
 
 If the ERP already has the invoice, select **Link to** next to the record in this list or in the ERP preview. Linking writes nothing to the ERP and does not upload the PDF. The record then counts as a kept ERP version, so only **Overwrite** changes it. An ERP record can belong to only one invoice.
 
+### Bank data and payments
+
+**Settings → ERP Bank Data** selects the ERP bank accounts whose bookings BillCraft reads, each from a start date. The adapter must support `booked_transactions` and `confirmed_allocations`. The ERP matches payments. BillCraft only reads the result, and never writes to the bank data.
+
+BillCraft reads each month of an account as a whole and repeats this, because old bookings can change: hourly until about six weeks after the month ends, then daily for about five months, then weekly. **Check now** reads all months at once. A month is saved only after all its pages have arrived, so an interrupted read changes nothing. If the ERP says that its bank data is older than the read, that time decides whether the data is recent.
+
+The invoice details show the **payment according to the bank**, separately from the due date and payment details, which are only requests to pay. The invoice needs a posted ERP record.
+
+| Status | Meaning |
+| --- | --- |
+| Paid, Partly paid, Overpaid | Confirmed allocations compared with the total minus credits |
+| Settled by credit | Credit notes or write-offs cover the whole total |
+| Unpaid | No payment in the bank data or the ERP, and the bookings of all accounts are complete from the invoice date to the day shown |
+| Unknown | Everything else, with the reason. Examples are bank data that is not recent, a missing amount in the invoice's currency, and amounts that contradict each other |
+
+- Only a confirmed allocation of a confirmed booking counts as paid. If the ERP considers more paid than the bookings confirm, the rest is shown as not confirmed. If the bank confirms nothing yet, the invoice is **Unknown** and not **Unpaid**, so that nobody pays it twice.
+- If the ERP stops reporting an allocation or booking without a reversal or retraction, it no longer counts and the invoice becomes **Unknown**.
+- BillCraft shows the booking date that the ERP reports. It never derives one from another date. The value date stays empty if the ERP has none.
+
+**Completeness.** For each month, the page shows what the ERP reports about completeness. If the ERP cannot tell, a person can use **Confirm period** with a note on how they checked it. BillCraft saves the note and time, and shows this separately from the ERP's own report. It counts only for months whose data was read after the confirmation. It can make an invoice **Unpaid**, but never paid.
+
+**Bookings.** The page lists outgoing bookings without a complete match. Match them in the ERP, or use **No invoice needed** and choose bank fee, own transfer, tax or no document. BillCraft never chooses a reason itself. If the date or amount of the booking changes, the reason no longer applies. Choose a month to see all its bookings, including incoming ones, which BillCraft does not interpret.
+
+Removing an account deletes its bookings, reasons and confirmations from BillCraft. Another ERP address or adapter deletes all of them. Another company starts without accounts, and the previous ones return with the previous company.
+
 ### Backups
 
-Backups that include invoices also include the ERP address, adapter, company, mappings, record links and unfinished transfers, even without settings. Mappings and links of companies that the connection used before are included, because they apply again if it returns to that company. They never contain the credential. After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
+Backups that include invoices also include the ERP address, adapter, company, mappings, record links, unfinished transfers, selected bank accounts, reasons and confirmed periods, even without settings. Mappings and links of companies that the connection used before are included, because they apply again if it returns to that company. They never contain the credential or the bookings, which BillCraft reads again. After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
 
 BillCraft then checks every linked record. A draft that changed after the backup counts as edited, so you decide which version to keep. Unfinished transfers first look up their original key. Unattended ones then wait for a person while unattended sync is off. Invoices that were sent after the backup have no link, but the ERP preview finds them by their document ID, and you can link them again. Do not let the original and the restored installation use the same ERP at the same time.
 
@@ -146,11 +171,12 @@ BillCraft owns the reviewed values and the ERP owns the accounting record. `read
 - `version.revision` must change whenever a value in `content` or the state changes. It must not change for anything else, such as a comment or an attached file. Otherwise BillCraft would mistake its own upload for an edit.
 - The draft endpoint must compare `expected` with the current revision in the same transaction as the update, and refuse to update an invoice that is no longer a draft. Report both as `conflict`.
 - `content` holds the ERP's current values. Leave out what the ERP does not store. To find edits, compare two reads, not a read with the sent draft, because an ERP can normalize or drop values.
+- `settlement` holds the `open` amount of a posted invoice and the amount `credited` by credit notes, write-offs and discounts, both in the currency of the total. A payment changes it without a new `revision`. An adapter that supports `confirmed_allocations` must report it, or the payment status stays unknown. It never counts as a bank payment.
 - `url` opens the record. The host accepts only HTTPS links on the connection's own origin.
 
 `find_invoices` looks for invoices that may already represent a document. The basis `document` means that the ERP record stores the BillCraft document ID. BillCraft searches without a vendor if the vendor has no confirmed record, and then uses only `document` matches. `invoice_number` means the same number, from the requested vendor if one was given, and is only a hint for a person to review. The returned `content` must show that number, and the vendor if requested. The host ignores only case and surrounding spaces, and rejects the whole reply if a match lacks this evidence. Return at most 50 matches, each invoice once. An empty list means that the ERP was searched and has none.
 
-`search_records` returns vendors or tag targets that a person can choose for a mapping, with a label and an optional detail to tell similar records apart. Empty text lists all of them. Labels are for display only, and mappings store the record ID. BillCraft reads up to four pages of a search, so return the best matches first.
+`search_records` returns vendors, tag targets or bank accounts (`bank_account`) that a person can choose, with a label and an optional detail to tell similar records apart. Empty text lists all of them. Labels are for display only, and mappings store the record ID. BillCraft reads up to four pages of a search, so return the best matches first.
 
 ## Financial data
 
@@ -173,9 +199,9 @@ The wire structs are in [contract.rs](../src/financial/contract.rs). An example 
 - `upsert_invoice` takes the accepted BillCraft document ID and original PDF hash, reviewed invoice number and amounts, external vendor, effective tag mappings, invoice date, optional ERP posting and due dates, optional service period, and optional subtotal, tax summary and payment details. Amounts in a draft share the currency and scale of the total. Payment details are the reviewed payee, IBAN, BIC and references as evidence, and never instruct the ERP to pay. For updates it accepts the expected record ID and provider revision. Its result gives the provider invoice ID and revision. The original file follows in a separate [`attach_original`](#original-files) request. Durable transfer state belongs to the invoice transfer workflow.
 - `read_invoice`, `find_invoices` and `search_records` are described in [Reading invoices back](#reading-invoices-back).
 - `resolve_vendor` and `resolve_tags` resolve explicit local IDs and can verify candidate ERP mappings supplied by the caller. A configured candidate must match a returned mapping. Both return the record with its current label, like `search_records`. Tags may map to ERP dimensions without giving a local tag group special meaning. A successful vendor lookup may return null. A tag lookup returns exactly one result per requested tag, described in [Tag mapping](#tag-mapping).
-- `booked_transactions` returns scoped transactions with a substantiated bank booking date, optional bank value date, exact amount, and source status provenance. A booking window uses inclusive dates. ERP posting date and bank value date cannot substitute for bank booking date.
-- `confirmed_allocations` returns one independently identified link for each invoice/transaction allocation, with the bank amount and the invoice-side amount when known. Multiple rows can link one invoice to several transactions or one transaction to several invoices. Emit only sourced confirmed, reversed, or retracted facts. Carry reversal links when known, and never infer retraction from an omitted record.
-- `coverage` reports bank account coverage for a window, using complete, partial or unknown. Complete coverage supplies the queried interval, a source and the last successful observation. Partial coverage reports known intervals within the query. A successful empty page cannot establish coverage.
+- `booked_transactions` returns scoped transactions with a substantiated bank booking date, optional bank value date, exact amount, and source status provenance. The optional counterparty, its IBAN, a description and a link are only shown to people. Text must not contain line breaks or other control characters. A booking window uses inclusive dates. ERP posting date and bank value date cannot substitute for bank booking date.
+- `confirmed_allocations` returns one independently identified link for each invoice/transaction allocation, with the bank amount and the invoice-side amount when known. Both have the same sign, which must be that of the transaction. If a credit note reduced a payment, report only what the bank moved for the invoice, and the rest as `credited` in its `settlement`. The booking date must be that of the transaction. Report the invoice-side amount if the currencies differ. Multiple rows can link one invoice to several transactions or one transaction to several invoices. Emit only sourced confirmed, reversed, or retracted facts. Carry reversal links when known, and never infer retraction from an omitted record. ERPNext and Odoo delete a match when a person undoes it, so the ERP module must log this for the adapter to report it as `retracted`. Otherwise the invoice's payment status stays unknown.
+- `coverage` reports bank account coverage for a window, using complete, partial or unknown. Complete coverage supplies the queried interval, a source and the last successful observation. `last_successful_at` is when the source last confirmed the data in this reply, including matches. It is not when a statement was imported. An ERP that answers from its own current records gives the time of the request, and one that answers from a cache gives the time of the cached data. BillCraft treats a payment status as unknown once this time is too old. Partial coverage reports known intervals within the query. A successful empty page cannot establish coverage.
 
 All records carry provider IDs scoped to the organization, connection, company and record kind. Transactions and allocations also carry the bank account. IDs persist across retrievals, while revisions are opaque and may change. Bank and search pages supply an optional opaque continuation cursor. The host binds it to the originating scope, adapter package release and request, including the account and window. After an adapter upgrade, restart the window from a safe checkpoint. Each page contains at most one row per provider ID. Reuse an ID with a new revision for an updated fact.
 
@@ -220,6 +246,10 @@ A successful empty page and unsupported operations are distinct:
 ```json
 {"status":"unsupported"}
 ```
+
+### Compatibility
+
+The bank details of a transaction, `settlement` and the record kind `bank_account` were added to contract version 1 after BillCraft 2.10.0. They are optional, so earlier adapters still work. Earlier BillCraft versions reject replies that contain them, so an adapter that sends them must set `minBillCraftVersion` to the first release that supports them.
 
 ## Adapter conformance
 

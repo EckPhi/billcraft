@@ -1061,6 +1061,7 @@ function docPane(d, extra, review, sourceLabel) {
       detailEditor.form,
       field("Note", h("div", {}, f.note, selectedSlots.note)),
       field("Tags", tagEditor(d)),
+      erpPaymentLine(d.id),
       erpLinkLine(d.id),
       erpTransferLine(d.id),
       exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null,
@@ -2461,18 +2462,18 @@ function settingsShell(page, arg) {
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
       h("div", { class: "side-head" }, "General"),
-      link("general", "sliders", "Settings"), link("plugins", "box", "Invoice Collectors"), link("provider-plugins", "box", "Provider Plugins"), link("exporter-plugins", "box", "Exporter Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("erp", "building", "ERP Connection"), link("erp-mappings", "tag", "ERP Mappings"), link("erp-sync", "upload", "ERP Sync"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
+      link("general", "sliders", "Settings"), link("plugins", "box", "Invoice Collectors"), link("provider-plugins", "box", "Provider Plugins"), link("exporter-plugins", "box", "Exporter Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("erp", "building", "ERP Connection"), link("erp-mappings", "tag", "ERP Mappings"), link("erp-sync", "upload", "ERP Sync"), link("erp-bank", "building", "ERP Bank Data"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i)))),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), "exporter-plugins": () => pluginsSettings("exporter", arg), tags: tagsSettings, export: exportSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
-  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, page === "plugins" ? "Invoice Collectors" : page === "provider-plugins" ? "Provider Plugins" : page === "exporter-plugins" ? "Exporter Plugins" : page === "erp" ? "ERP Connection" : page === "erp-mappings" ? "ERP Mappings" : page === "erp-sync" ? "ERP Sync" : "Settings")), (pages[page] || generalSettings)()));
+  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), "exporter-plugins": () => pluginsSettings("exporter", arg), tags: tagsSettings, export: exportSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-bank": erpBank, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, page === "plugins" ? "Invoice Collectors" : page === "provider-plugins" ? "Provider Plugins" : page === "exporter-plugins" ? "Exporter Plugins" : page === "erp" ? "ERP Connection" : page === "erp-mappings" ? "ERP Mappings" : page === "erp-sync" ? "ERP Sync" : page === "erp-bank" ? "ERP Bank Data" : "Settings")), (pages[page] || generalSettings)()));
 }
 
 const ERP_OPERATIONS = {
   capabilities: "List supported operations", health: "Check the connection", upsert_invoice: "Create and update drafts",
   lookup_invoice_write: "Confirm sent drafts", attach_original: "Upload original PDFs", find_invoices: "Find duplicates",
-  read_invoice: "Read invoice status", search_records: "Search vendors and tag targets", resolve_vendor: "Check vendor mappings",
+  read_invoice: "Read invoice status", search_records: "Search vendors, tag targets and bank accounts", resolve_vendor: "Check vendor mappings",
   resolve_tags: "Check tag mappings", booked_transactions: "Read booked transactions", confirmed_allocations: "Read confirmed payments",
   coverage: "Report bank data coverage",
 };
@@ -3127,6 +3128,191 @@ function erpSync() {
   queueMicrotask(refresh);
   return h("div", { class: "content", style: "max-width:900px" },
     h("p", { class: "muted" }, "BillCraft owns the reviewed invoice and the ERP owns its accounting record. BillCraft never changes a posted invoice or overwrites an edit without asking."), status, body);
+}
+
+// ---------- bank data from the ERP ----------
+const ERP_PAYMENT_STATUS = {
+  unpaid: ["Unpaid", "amber"], partial: ["Partly paid", "amber"], paid: ["Paid", "green"], overpaid: ["Overpaid", "red"],
+  credited: ["Settled by credit", "green"], unknown: ["Unknown", ""],
+};
+const ERP_PAYMENT_DOUBT = {
+  not_linked: "The invoice has no ERP record.",
+  not_posted: "The invoice is not posted in the ERP.",
+  not_imported: "The bookings are still being read for the first time.",
+  stale: "The bank data is not recent. Check the ERP connection, and the bank import in the ERP.",
+  no_amounts: "The ERP did not report the invoice's total and open amount.",
+  no_longer_reported: "The ERP stopped reporting a payment without saying why. Check the match in the ERP.",
+  mismatch: "The payments, the booking and the open amount in the ERP contradict each other. Check them in the ERP.",
+  currency: "A payment has another currency, and the ERP did not report its amount in the invoice's currency.",
+  unconfirmed: "The ERP has a payment that no booking confirms yet. Check it before you pay.",
+  coverage: "No payment was found, but the bookings since the invoice date may be incomplete.",
+};
+const ERP_PAYMENT_STANDING = {
+  confirmed: ["Confirmed", "green"], reversed: ["Reversed", ""], retracted: ["Undone in the ERP", ""],
+  missing: ["No longer reported", "amber"], unverified: ["Booking not reported", "amber"], mismatched: ["Contradicts its booking", "red"],
+};
+const ERP_BOOKING_STATUS = {
+  matched: ["Matched", "green"], partial: ["Partly matched", "amber"], unmatched: ["Not matched", "amber"], reviewed: ["No invoice needed", ""],
+  reversed: ["Reversed", ""], retracted: ["Removed in the ERP", ""], no_longer_reported: ["No longer reported", "amber"], mismatch: ["Contradictory amounts", "red"],
+};
+const ERP_BOOKING_REASONS = { fee: "Bank fee", transfer: "Transfer between own accounts", tax: "Tax payment", no_document: "No document available" };
+const ERP_COVERAGE = { complete: "complete", partial: "partly complete", unknown: "completeness unknown" };
+// The exact decimal text, because a number could lose digits.
+const erpMoney = (value) => `${value.amount} ${value.currency}`;
+
+// Evidence from the bank only. The invoice date, due date and payment details are shown elsewhere.
+function erpPaymentContent(view) {
+  const [label, color] = ERP_PAYMENT_STATUS[view.status];
+  return [
+    h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
+      view.paid ? h("span", {}, `${erpMoney(view.paid)} of ${erpMoney(view.total)} confirmed by the bank`) : null,
+      view.observed_at ? h("span", { class: "muted" }, `Bank data from ${new Date(view.observed_at * 1000).toLocaleString()}`) : null),
+    view.doubt ? h("div", {}, ERP_PAYMENT_DOUBT[view.doubt]) : null,
+    view.credited && Number(view.credited.amount) ? h("div", {}, `Credited: ${erpMoney(view.credited)}`) : null,
+    view.pending ? h("div", {}, `${erpMoney(view.pending)} is paid according to the ERP, but no booking confirms it.`) : null,
+    view.status === "unpaid" ? h("div", { class: "muted" }, `No payment up to ${fmtDate(view.covered_through)}.`) : null,
+    view.payments.map((row) => h("div", { class: "row" },
+      h("span", { class: `badge ${ERP_PAYMENT_STANDING[row.standing][1]}` }, ERP_PAYMENT_STANDING[row.standing][0]),
+      h("span", {}, `Booked ${fmtDate(row.booking_date)}${row.value_date ? `, value date ${fmtDate(row.value_date)}` : ""} · ${erpMoney(row.bank_amount)}${row.invoice_amount && row.invoice_amount.currency !== row.bank_amount.currency ? ` (${erpMoney(row.invoice_amount)})` : ""} · ${row.account}`),
+      row.url ? h("a", { href: row.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null)),
+  ];
+}
+
+function erpPaymentLine(id) {
+  const org = currentOrg;
+  const panel = h("div", { class: "erp-payment small", hidden: true, role: "status" });
+  queueMicrotask(async () => {
+    const view = await api("GET", `/api/erp-payments/${encodeURIComponent(id)}`).catch(() => null);
+    if (!view || org !== currentOrg || !panel.isConnected) return;
+    panel.hidden = false;
+    panel.replaceChildren(field("Payment according to the bank", h("div", {}, erpPaymentContent(view))));
+  });
+  return panel;
+}
+
+function erpBank() {
+  const org = currentOrg;
+  const status = h("p", { class: "small", role: "status" }, "");
+  const body = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  const list = h("div", {});
+  const month = h("input", { type: "month", "aria-label": "Booking month", onchange: () => loadEntries() });
+  let last, shown, timer, request = 0;
+  const active = () => org === currentOrg && body.isConnected;
+  const failed = (error) => { if (org === currentOrg) status.textContent = erpFailure(error); };
+  const change = async (method, path, input, done) => {
+    try {
+      const overview = await api(method, "/api/erp-bank" + path, { revision: last.revision, ...input });
+      if (!active()) return;
+      status.textContent = done || "";
+      show(overview);
+      await loadEntries();
+    } catch (error) { throw new Error(erpFailure(error)); }
+  };
+  const act = (...args) => () => change(...args).catch(failed);
+  const explain = (entry) => {
+    const reason = sel("fee", Object.entries(ERP_BOOKING_REASONS), { "aria-label": "Reason" });
+    const note = inp("", { "aria-label": "Note", placeholder: "Required if there is no document" });
+    modal("No invoice needed", [h("p", {}, `${fmtDate(entry.booking_date)} · ${erpMoney(entry.amount)} · ${entry.counterparty || "Unknown recipient"}`), field("Reason", reason), field("Note", note)], [
+      { label: "Save", class: "primary", onclick: () => change("PUT", "/reviews", { account: entry.account, transaction: entry.transaction, stamp: entry.stamp, reason: reason.value, note: note.value }, "Saved") }]);
+  };
+  const entryRow = (entry) => {
+    const [label, color] = ERP_BOOKING_STATUS[entry.matching];
+    const account = last.accounts.find((known) => known.id === entry.account);
+    return h("div", { class: "rowi" }, h("div", { class: "t" },
+      h("div", {}, h("b", {}, entry.counterparty || (entry.incoming ? "Unknown payer" : "Unknown recipient")), ` ${erpMoney(entry.amount)}`),
+      h("div", { class: "d" }, `Booked ${fmtDate(entry.booking_date)}${entry.value_date ? `, value date ${fmtDate(entry.value_date)}` : ""} · ${account?.label || entry.account}${entry.incoming ? " · Incoming" : ""}`),
+      entry.description ? h("div", { class: "d" }, entry.description) : null,
+      entry.matching === "partial" && entry.allocated ? h("div", { class: "d" }, `${erpMoney(entry.allocated)} is matched`) : null,
+      entry.invoices.map((invoice) => h("div", { class: "d" }, invoice.document ? `Invoice: ${invoice.vendor || "Unknown Vendor"} ${invoice.invoice_number || ""}` : `ERP invoice ${invoice.record}, which is not in BillCraft`)),
+      entry.review ? h("div", { class: "d" }, `${ERP_BOOKING_REASONS[entry.review.reason]}${entry.review.note ? `: ${entry.review.note}` : ""}`) : null),
+      entry.url ? h("a", { href: entry.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
+      h("span", { class: `badge ${color}` }, label),
+      entry.review ? h("button", { class: "btn sm", onclick: act("PUT", "/reviews", { account: entry.account, transaction: entry.transaction, stamp: entry.stamp, reason: null }, "Reason removed") }, "Remove reason")
+        : !entry.incoming && ["unmatched", "partial"].includes(entry.matching) ? h("button", { class: "btn sm", onclick: () => explain(entry) }, "No invoice needed") : null);
+  };
+  const loadEntries = async () => {
+    const sequence = ++request;
+    try {
+      const entries = await api("GET", "/api/erp-bank/entries" + (month.value ? `?month=${month.value}-01` : ""));
+      if (!active() || sequence !== request) return;
+      list.replaceChildren(entries.length ? h("div", { class: "rows" }, entries.map(entryRow))
+        : h("p", { class: "muted" }, month.value ? "No bookings in this month." : "Every outgoing booking that was read has an invoice or a reason."));
+    } catch (error) { if (active() && sequence === request) failed(error); }
+  };
+  const addAccount = () => {
+    const text = inp("", { "aria-label": "Search bank accounts", placeholder: "Leave empty to list all" });
+    const start = h("input", { type: "date", "aria-label": "Read bookings from" });
+    const results = h("div", { class: "rows" }), note = h("p", { class: "small", role: "status" }, "");
+    let close;
+    const search = async () => {
+      note.textContent = "Searching…";
+      try {
+        const found = await api("POST", "/api/erp-bank/accounts/search", { revision: last.revision, text: text.value });
+        note.textContent = found.items.length ? found.more ? "There are more accounts. Enter a longer search text." : "" : "No bank account found.";
+        const used = text.value;
+        results.replaceChildren(...found.items.map((item) => h("div", { class: "rowi" }, h("div", { class: "t" }, erpRecord(item)), h("button", { class: "btn sm", onclick: async () => {
+          if (!start.value) { note.textContent = "Choose the first booking date to read."; return; }
+          try { await change("PUT", "/accounts", { account: item.id, text: used, start: start.value }, "Reading the bookings…"); close(); }
+          catch (error) { note.textContent = error.message; }
+        } }, "Add"))));
+      } catch (error) { note.textContent = erpFailure(error); }
+    };
+    close = modal("Add bank account", [field("Read bookings from", start, "Choose a date before your oldest unpaid invoice."), field("Search ERP bank accounts", h("div", { class: "row", style: "flex-wrap:nowrap" }, text, h("button", { class: "btn", onclick: search }, "Search"))), note, results], []);
+    search();
+  };
+  const confirmPeriod = (account) => {
+    const from = h("input", { type: "date", value: account.start, "aria-label": "Complete from" }), through = h("input", { type: "date", "aria-label": "Complete through" });
+    const note = inp("", { "aria-label": "How you checked it", placeholder: "For example: compared with statement 11/2026" });
+    modal(`Confirm bookings of ${account.label}`, [h("p", {}, "Confirm only if the ERP has every booking of this period. BillCraft then shows invoices without a payment as unpaid. This never marks an invoice as paid."), field("Complete from", from), field("Complete through", through), field("How you checked it", note)], [
+      { label: "Confirm", class: "primary", onclick: () => change("POST", "/confirmations", { account: account.id, from: from.value, through: through.value, note: note.value }, "Confirmed. BillCraft reads the bookings again.") }]);
+  };
+  const accountRow = (account) => h("div", { class: "rowi rowi-stacked" },
+    h("div", { class: "row" }, h("b", {}, account.label), account.detail ? h("span", { class: "muted" }, account.detail) : null, h("span", { class: "spacer" }),
+      account.stale ? h("span", { class: "badge red" }, "Not up to date") : account.pending ? h("span", { class: "badge amber" }, `${account.pending} months left to read`) : h("span", { class: "badge green" }, "Up to date"),
+      h("button", { class: "btn sm", onclick: () => confirmPeriod(account) }, "Confirm period"),
+      h("button", { class: "btn sm", onclick: () => confirmBox("Remove bank account", `Remove ${account.label} and its bookings, reasons and confirmations from BillCraft? Nothing changes in the ERP.`, "Remove", () => change("PUT", "/accounts", { account: account.id, start: null }, "Removed")) }, "Remove")),
+    h("div", { class: "small muted" }, `From ${fmtDate(account.start)} · ${account.refreshed_at ? `All months read since ${new Date(account.refreshed_at * 1000).toLocaleString()}` : "Not read yet"}${account.stale && account.observed_at ? ` · Bank data from ${new Date(account.observed_at * 1000).toLocaleString()}` : ""} · ${account.covered_through ? `Complete through ${fmtDate(account.covered_through)}` : "Completeness not proven"}`),
+    account.problem ? h("div", { class: "small" }, `The last attempt failed: ${account.problem}`) : null,
+    account.confirmations.map((entry) => h("div", { class: "row small" }, h("span", {}, `Confirmed by a person on ${new Date(entry.confirmed_at).toLocaleDateString()}: ${fmtDate(entry.period.from)} – ${fmtDate(entry.period.through)} · ${entry.note}`),
+      h("button", { class: "btn sm", onclick: act("DELETE", "/confirmations", { confirmation: entry.id }, "Confirmation withdrawn") }, "Withdraw"))),
+    h("details", { class: "small" }, h("summary", {}, "What the ERP reports for each month"), h("ul", {}, account.months.map((entry) => h("li", {},
+      `${entry.month.slice(0, 7)}: ${entry.coverage ? ERP_COVERAGE[entry.coverage.state] : "not read yet"}${entry.coverage?.intervals.length ? ` (${entry.coverage.intervals.map((part) => `${fmtDate(part.from)} – ${fmtDate(part.through)}`).join(", ")})` : ""}${entry.coverage?.source ? ` · ${entry.coverage.source}` : ""}${entry.refreshed_at ? ` · read ${new Date(entry.refreshed_at * 1000).toLocaleString()}` : ""}`)))));
+  const show = (overview) => {
+    last = overview;
+    const state = JSON.stringify(overview);
+    if (state === shown) return;
+    shown = state;
+    if (!overview.revision) {
+      body.replaceChildren(h("p", { class: "notice" }, "This organization has no ERP connection. ", h("a", { href: "#/settings/erp" }, "Connect an ERP"), " to read bookings."));
+      return;
+    }
+    body.replaceChildren(...[
+      overview.enabled ? null : h("p", { class: "notice" }, "The ERP connection is disabled, so no bookings are read. ", h("a", { href: "#/settings/erp" }, "Open ERP Connection")),
+      overview.supported ? null : h("p", { class: "notice" }, "The installed ERP adapter cannot read bookings."),
+      h("div", { class: "row" }, h("h2", {}, "Bank accounts"), h("span", { class: "spacer" }),
+        overview.enabled && overview.supported ? [
+          overview.accounts.length ? h("button", { class: "btn", onclick: act("POST", "/refresh", {}, "Reading the bookings…") }, "Check now") : null,
+          h("button", { class: "btn primary", onclick: addAccount }, "Add bank account")] : null),
+      overview.accounts.length ? h("div", { class: "rows" }, overview.accounts.map(accountRow)) : h("p", { class: "muted" }, "No bank account selected."),
+      overview.accounts.length ? [h("div", { class: "row" }, h("h2", {}, "Bookings"), h("span", { class: "spacer" }), h("label", {}, "Month ", month), h("button", { class: "btn sm", onclick: () => { month.value = ""; loadEntries(); } }, "Needs a decision")),
+        h("p", { class: "muted small" }, "Without a month, this lists outgoing bookings that have no complete match in the ERP. Match them in the ERP, or give a reason why they need no invoice."), list] : null,
+    ].flat(Infinity).filter(Boolean));
+  };
+  const refresh = async () => {
+    clearTimeout(timer);
+    if (!active()) return;
+    try {
+      const overview = await api("GET", "/api/erp-bank");
+      if (!active()) return;
+      const changed = JSON.stringify(overview) !== shown;
+      show(overview);
+      if (changed && overview.accounts.length) await loadEntries();
+    } catch (error) { failed(error); }
+    timer = setTimeout(refresh, last?.accounts.some((account) => account.pending) ? 3000 : 15000);
+  };
+  queueMicrotask(refresh);
+  return h("div", { class: "content", style: "max-width:900px" },
+    h("p", { class: "muted" }, "The ERP matches payments, and BillCraft only reads the result. An invoice counts as paid only if a booked bank transaction confirms it."), status, body);
 }
 
 const ERP_TRANSFER_PHASES = {

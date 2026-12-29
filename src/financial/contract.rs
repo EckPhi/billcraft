@@ -20,6 +20,7 @@ pub enum RecordKind {
     BankTransaction,
     Allocation,
     Attachment,
+    BankAccount,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -226,6 +227,17 @@ pub struct InvoiceContent {
     pub payment: Option<PaymentDetails>,
 }
 
+/// The ERP's own view of a posted invoice. It never proves a bank payment, because a credit note or
+/// a payment without a bank booking lowers the open amount as well.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settlement {
+    /// Still open after all payments and credits. Negative if too much was paid.
+    pub open: Money,
+    /// Settled by credit notes, write-offs and discounts instead of payments. Never negative.
+    pub credited: Money,
+}
+
 /// An original file that the ERP has stored with an invoice.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -243,6 +255,8 @@ pub struct InvoiceSnapshot {
     pub document: Option<String>,
     pub content: InvoiceContent,
     pub attachments: Vec<Attachment>,
+    /// What is left to pay. It changes without a new revision, because a payment is not an edit.
+    pub settlement: Option<Settlement>,
     /// Opens the record in the ERP. Must be on the connection's own origin.
     pub url: Option<String>,
 }
@@ -263,7 +277,7 @@ pub struct InvoiceMatch {
     pub invoice: InvoiceSnapshot,
 }
 
-/// A vendor or tag target that a person can choose for a mapping, or that is already mapped.
+/// A vendor, tag target or bank account that a person can choose, or that is already mapped.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordSummary {
@@ -339,7 +353,7 @@ pub enum Request {
     ReadInvoice {
         invoice: RecordId,
     },
-    /// Vendors or tag targets for a mapping. Empty text lists all of them.
+    /// Vendors, tag targets or bank accounts to choose from. Empty text lists all of them.
     SearchRecords {
         kind: RecordKind,
         text: String,
@@ -462,6 +476,12 @@ pub struct BankTransaction {
     pub status: BankStatus,
     pub reverses: Option<RecordId>,
     pub provenance: Provenance,
+    /// Shown to the person, as the bank reported them. Never used to match an invoice.
+    pub counterparty: Option<String>,
+    pub counterparty_iban: Option<String>,
+    pub description: Option<String>,
+    /// Opens the record in the ERP. Must be on the connection's own origin.
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -471,7 +491,9 @@ pub struct Allocation {
     pub invoice: RecordId,
     pub transaction: RecordId,
     pub booking_date: NaiveDate,
+    /// In the account's currency, with the direction of the transaction.
     pub bank_amount: Money,
+    /// In the invoice's currency, with the same sign as `bank_amount`.
     pub invoice_amount: Option<Money>,
     pub status: BankStatus,
     pub reverses: Option<RecordId>,

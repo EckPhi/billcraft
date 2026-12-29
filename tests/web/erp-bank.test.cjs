@@ -1,0 +1,119 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const walk = (node) => Array.isArray(node) ? node.flatMap(walk) : node && typeof node === 'object' ? [node, ...node.children.flatMap(walk)] : [];
+const copy = (value) => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+const settle = async () => { for (let round = 0; round < 6; round++) await new Promise(setImmediate); };
+const source = fs.readFileSync('web/app.js', 'utf8');
+
+function harness(answer = () => null) {
+  const calls = [], confirms = [], modals = [];
+  const h = (tag, attrs = {}, ...children) => ({
+    tag, attrs: attrs || {}, value: attrs?.value ?? '', isConnected: true, children: children.flat(Infinity),
+    replaceChildren(...nodes) { this.children = nodes.flat(Infinity); }, addEventListener() {},
+    get textContent() { return this.children.join(''); }, set textContent(value) { this.children = [value]; },
+  });
+  const context = vm.createContext({
+    h, S: { ui: {} }, currentOrg: 'org', location: {}, document: { querySelectorAll: () => [] }, TYPE_LABELS: {}, fmtDate: (value) => value,
+    inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }), field: (label, input) => h('div', {}, label, input),
+    queueMicrotask, setTimeout: () => 0, clearTimeout() {}, fail(error) { throw error; },
+    confirmBox: (title, text, label, action) => confirms.push({ title, text, action }),
+    modal: (title, body, actions) => { modals.push({ title, body, actions }); return () => {}; },
+    api: async (method, path, body) => { calls.push({ method, path, body: copy(body) }); return copy(answer(method, path, body)); },
+  });
+  vm.runInContext(source.slice(source.indexOf('const ERP_OPERATIONS ='), source.indexOf('function backupSettings()')), context);
+  const text = (tree) => walk(tree).flatMap((node) => node.children.filter((child) => typeof child === 'string')).join(' ');
+  const button = (tree, label) => walk(tree).find((node) => node.tag === 'button' && node.children.includes(label));
+  const labelled = (tree, label) => walk(tree).find((node) => node.attrs['aria-label'] === label);
+  return { context, calls, confirms, modals, text, button, labelled };
+}
+
+const eur = (amount) => ({ amount, currency: 'EUR', scale: 2 });
+const payment = (extra) => ({ status: 'unpaid', doubt: null, total: eur('100.00'), credited: eur('0.00'), paid: eur('0.00'), remaining: eur('100.00'), pending: null,
+  covered_through: '2026-12-20', observed_at: 1, payments: [], ...extra });
+const row = (extra) => ({ account: 'Giro', transaction: 't1', allocation: 'a1', booking_date: '2026-12-02', value_date: null, bank_amount: eur('-60.00'), invoice_amount: null,
+  standing: 'confirmed', provider_status: 'Reconciled', url: null, ...extra });
+const account = (extra) => ({ id: 'a', label: 'Giro', detail: null, start: '2026-11-01', months: [], refreshed_at: 1, observed_at: 1, pending: 0, stale: false, problem: null, covered_through: null, confirmations: [], ...extra });
+const overview = (extra) => ({ revision: 'r1', enabled: true, supported: true, accounts: [account()], ...extra });
+const entry = (extra) => ({ account: 'a', transaction: 't1', stamp: 's1', booking_date: '2026-12-02', value_date: null, amount: eur('-4.90'), incoming: false, counterparty: 'Bank',
+  description: null, url: null, matching: 'unmatched', allocated: eur('0.00'), invoices: [], review: null, ...extra });
+
+test('every state that the server can report has a label', () => {
+  const app = harness();
+  const rust = ['src/financial/bank.rs', 'src/financial/bank/status.rs'].map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+  const snake = (name) => name.replace(/(?!^)([A-Z])/g, '_$1').toLowerCase();
+  const variants = (name) => [...rust.slice(rust.indexOf(`enum ${name} {`)).split('\n}')[0].matchAll(/^    ([A-Z]\w+),/gm)].map((match) => snake(match[1]));
+  const keys = (name) => copy(vm.runInContext(`Object.keys(${name})`, app.context)).sort();
+  for (const [type, labels, count] of [['Status', 'ERP_PAYMENT_STATUS', 6], ['Doubt', 'ERP_PAYMENT_DOUBT', 10], ['Standing', 'ERP_PAYMENT_STANDING', 6], ['Matching', 'ERP_BOOKING_STATUS', 8], ['Reason', 'ERP_BOOKING_REASONS', 4]]) {
+    assert.equal(variants(type).length, count, type);
+    assert.deepEqual(variants(type).sort(), keys(labels), type);
+  }
+});
+
+test('a payment shows bookings, and keeps unconfirmed payments apart', () => {
+  const app = harness();
+  const text = (view) => app.text(app.context.erpPaymentContent(view));
+  const partial = text(payment({ status: 'partial', paid: eur('60.00'), pending: eur('40.00'), payments: [row()] }));
+  assert.match(partial, /Partly paid.*60\.00 EUR of 100\.00 EUR confirmed by the bank.*40\.00 EUR is paid according to the ERP, but no booking confirms it.*Confirmed.*Booked 2026-12-02 · -60\.00 EUR · Giro/);
+  assert.doesNotMatch(partial, /value date/);
+  assert.match(text(payment()), /Unpaid.*No payment up to 2026-12-20/);
+  const unconfirmed = text(payment({ status: 'unknown', doubt: 'unconfirmed', pending: eur('100.00') }));
+  assert.match(unconfirmed, /Unknown.*Check it before you pay.*100\.00 EUR is paid according to the ERP, but no booking confirms it/);
+  assert.doesNotMatch(unconfirmed, /Unpaid|No payment up to/);
+  assert.match(text(payment({ status: 'unknown', doubt: 'not_linked', total: null, credited: null, paid: null })), /Unknown.*no ERP record/);
+});
+
+test('only an open outgoing booking can get a reason, for the amount on screen', async () => {
+  const entries = [entry(), entry({ transaction: 't2', counterparty: 'Tenant', incoming: true, amount: eur('850.00') }), entry({ transaction: 't3', matching: 'reviewed', review: { reason: 'tax', note: 'Q4' } })];
+  const app = harness((method, path) => path.includes('/entries') ? entries : overview());
+  const page = app.context.erpBank();
+  await settle();
+  assert.match(app.text(page), /Giro.*Up to date.*Completeness not proven.*Tenant.*Incoming.*Tax payment: Q4/);
+  const buttons = walk(page).filter((node) => node.tag === 'button' && node.children.includes('No invoice needed'));
+  assert.equal(buttons.length, 1);
+  buttons[0].attrs.onclick();
+  const dialog = app.modals[0];
+  app.labelled(dialog.body, 'Note').value = 'Monthly fee';
+  await dialog.actions[0].onclick();
+  const sent = app.calls.find((call) => call.method === 'PUT');
+  assert.deepEqual(sent, { method: 'PUT', path: '/api/erp-bank/reviews', body: { revision: 'r1', account: 'a', transaction: 't1', stamp: 's1', reason: 'fee', note: 'Monthly fee' } });
+});
+
+test('a period is confirmed with a note, and accounts are removed only after a confirmation', async () => {
+  const app = harness((method, path) => path.includes('/entries') ? [] : overview());
+  const page = app.context.erpBank();
+  await settle();
+  app.button(page, 'Confirm period').attrs.onclick();
+  const { body, actions } = app.modals[0];
+  assert.match(app.text(body), /never marks an invoice as paid/);
+  app.labelled(body, 'Complete through').value = '2026-11-30';
+  app.labelled(body, 'How you checked it').value = 'Statement 11';
+  await actions[0].onclick();
+  assert.deepEqual(app.calls.find((call) => call.method === 'POST'), { method: 'POST', path: '/api/erp-bank/confirmations',
+    body: { revision: 'r1', account: 'a', from: '2026-11-01', through: '2026-11-30', note: 'Statement 11' } });
+  app.button(page, 'Remove').attrs.onclick();
+  assert.equal(app.calls.some((call) => call.path.endsWith('/accounts')), false);
+  await app.confirms[0].action();
+  assert.deepEqual(app.calls.find((call) => call.path.endsWith('/accounts')).body, { revision: 'r1', account: 'a', start: null });
+});
+
+test('an account with outdated bank data shows how old the data is', async () => {
+  const load = async (extra) => {
+    const app = harness((method, path) => path.includes('/entries') ? [] : overview({ accounts: [account(extra)] }));
+    const page = app.context.erpBank();
+    await settle();
+    return app.text(page);
+  };
+  assert.match(await load({ stale: true }), /Not up to date.*All months read since.*Bank data from/);
+  assert.doesNotMatch(await load(), /Bank data from/);
+});
+
+test('an adapter without bank operations offers no accounts', async () => {
+  const app = harness(() => overview({ supported: false, accounts: [] }));
+  const page = app.context.erpBank();
+  await settle();
+  assert.match(app.text(page), /adapter cannot read bookings/);
+  assert.equal(app.button(page, 'Add bank account'), undefined);
+});

@@ -4,7 +4,7 @@ pub(crate) mod storage;
 
 use super::contract::{
     Data, InvoiceContent, InvoiceDraft, InvoiceSnapshot, InvoiceState, Money, RecordId, RecordKind,
-    RecordVersion, Request, Scope,
+    RecordVersion, Request, Scope, Settlement,
 };
 use super::mapping::Choices;
 use super::preview::{Finding, Local, Locals, Status as Eligibility};
@@ -53,6 +53,13 @@ pub(super) struct Hold {
     pub message: String,
 }
 
+/// The amounts of a posted ERP invoice, for its payment state.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct Settled {
+    pub total: Money,
+    pub settlement: Settlement,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Link {
     pub document: String,
@@ -72,6 +79,9 @@ pub(super) struct Link {
     pub kept: bool,
     pub hold: Option<Hold>,
     pub checked_at: Option<i64>,
+    /// The total and the open amount of the posted invoice.
+    #[serde(default)]
+    pub settled: Option<Settled>,
     /// Why the last check gave no answer.
     pub problem: Option<String>,
     /// The situation that a person has dismissed.
@@ -98,6 +108,7 @@ impl Link {
             kept: false,
             hold: None,
             checked_at: None,
+            settled: None,
             problem: None,
             dismissed: None,
         })
@@ -111,12 +122,21 @@ impl Link {
     pub fn observe(&mut self, invoice: Option<InvoiceSnapshot>, time: i64) {
         self.checked_at = Some(time);
         self.problem = None;
+        self.settled = None;
         let Some(invoice) = invoice else {
             self.state = State::Deleted;
             return;
         };
         self.state = invoice.state.into();
         self.url = invoice.url;
+        if self.state == State::Posted {
+            self.settled = invoice
+                .content
+                .total
+                .clone()
+                .zip(invoice.settlement)
+                .map(|(total, settlement)| Settled { total, settlement });
+        }
         // Keep the known draft version otherwise. If the ERP returns the invoice to a draft, it
         // counts as edited, because nobody knows what changed in between.
         if self.state != State::Draft {
@@ -149,6 +169,7 @@ impl Link {
         self.basis = None;
         self.edit = None;
         self.hold = None;
+        self.settled = None;
     }
 
     /// The ERP version that an overwrite replaces.
@@ -810,6 +831,7 @@ pub async fn attach(store: &Arc<Store>, org: &str, input: AttachInput) -> Result
             kept: true,
             hold: None,
             checked_at: None,
+            settled: None,
             problem: None,
             dismissed: None,
         };
@@ -849,6 +871,7 @@ mod tests {
                 ..Default::default()
             },
             attachments: vec![],
+            settlement: None,
             url: None,
         }
     }
@@ -867,6 +890,7 @@ mod tests {
             kept: false,
             hold: None,
             checked_at: None,
+            settled: None,
             problem: None,
             dismissed: None,
         }

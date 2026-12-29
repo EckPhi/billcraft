@@ -1,4 +1,5 @@
 use super::*;
+use crate::financial::bank;
 use crate::financial::link;
 use crate::financial::mapping::{self, CheckInput, ExclusionInput, MappingInput, SearchInput};
 use crate::financial::preview::{self, PreviewInput};
@@ -255,6 +256,83 @@ pub(super) async fn close_backfill(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     reply(sync::close_backfill(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn bank_overview(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(bank::overview(&web.app.store, &org.id))
+}
+
+pub(super) async fn search_bank_accounts(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<bank::SearchInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(bank::search(&web.app.store, &org.id, input).await)
+}
+
+pub(super) async fn save_bank_account(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<bank::AccountInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(bank::save_account(&web.app.store, &org.id, input).await)
+}
+
+pub(super) async fn refresh_bank(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<RevisionInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(bank::refresh(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn confirm_bank_period(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<bank::ConfirmInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(bank::confirm(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn withdraw_bank_period(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<bank::WithdrawInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(bank::withdraw(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn bank_entries(
+    State(web): S,
+    headers: HeaderMap,
+    Query(query): Query<bank::EntriesQuery>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(bank::entries(&web.app.store, &org.id, query))
+}
+
+pub(super) async fn review_bank_entry(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<bank::ReviewInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(bank::review(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn invoice_payment(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(bank::payment(&web.app.store, &org.id, &id))
 }
 
 #[cfg(test)]
