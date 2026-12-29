@@ -94,7 +94,12 @@ fn blocks(run: &Run, org: &str) -> Vec<Block> {
         ));
     } else {
         blocks.push(Block::Text(
-            "INCOMPLETE: invoices or payments of this month could be missing.".into(),
+            match content.open {
+                Some(_) => "INCOMPLETE: invoices or payments of this month could be missing.",
+                // The words of earlier versions, so that a repetition gives the same file.
+                None => "INCOMPLETE: payments of this month could be missing.",
+            }
+            .into(),
         ));
         blocks.extend(reasons.into_iter().map(Block::Text));
     }

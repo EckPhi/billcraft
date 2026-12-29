@@ -5104,7 +5104,7 @@ function bookingHistory(data, actions) {
   return [
     h("h3", {}, "History"),
     next ? h("p", { class: "small muted" }, `${next.month} is exported automatically on ${fmtDate(next.date)}.`) : null,
-    schedule?.paused ? h("p", { class: "notice" }, "The automatic export is paused, because this installation was restored from a backup. Save the destination settings to turn it on again.") : null,
+    schedule?.paused ? h("p", { class: "notice" }, "The automatic export is paused, because this installation was restored from a backup. Turn it on again in the settings of the destination.") : null,
     months.length ? h("div", { class: "rows" }, months.map(({ month, job, changed, revisions }) => {
       const latest = revisions[0];
       const waits = job && !["complete", "empty"].includes(job.status);
@@ -5263,7 +5263,8 @@ function editDestination(d, isNew) {
       if (!byBooking()) return d.booking ? null : undefined;
       if (!group.value) throw new Error("Choose a tag group for the folders.");
       return { group: group.value, excluded_tags: left.filter((t) => t.input.checked).map((t) => t.key),
-        schedule: automatic.input.checked ? { day: Number(day.value), grace_days: Number(grace.value) } : null };
+        // Without a choice, a paused schedule stays as it is.
+        schedule: automatic.input.checked ? { day: Number(day.value), grace_days: Number(grace.value) } : plan?.paused ? undefined : null };
     };
     bookingEls = [field("Organize by", basis), settings];
     custom.hidden = mode.value !== "custom";
