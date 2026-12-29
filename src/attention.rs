@@ -85,6 +85,9 @@ pub(crate) struct Issue {
     pub due: Option<NaiveDate>,
     /// Why nobody can say whether the invoice is paid.
     pub doubt: Option<Doubt>,
+    /// The rest may be paid already, so nobody should be asked to pay it.
+    #[serde(skip)]
+    pub maybe_paid: bool,
     /// The record in the ERP.
     pub url: Option<String>,
     pub decisions: Vec<Decision>,
@@ -186,6 +189,7 @@ impl Builder<'_> {
             amount: None,
             due: None,
             doubt: None,
+            maybe_paid: false,
             url: None,
             decisions: Vec::new(),
             state: Action::Open,
@@ -298,6 +302,7 @@ impl Builder<'_> {
             }
             issue.due = due;
             issue.doubt = doubt;
+            issue.maybe_paid = found.pending || found.covered.is_none();
             issue.months = found.months.clone();
             issue.url = found.url.clone();
         }

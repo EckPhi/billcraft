@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS notifications (
         id TEXT PRIMARY KEY, org TEXT NOT NULL,
-        -- The local date it was made for. There is one for each day at most.
+        -- The local date of the last attempt. There is one for each day at most.
         day TEXT NOT NULL,
         -- waiting | sending | sent | uncertain | obsolete
         status TEXT NOT NULL,
@@ -25,6 +25,8 @@ pub(crate) const SCHEMA: &str = "
         error TEXT, updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS notification_org ON notifications(org, day);
+    -- The last hour in which the open issues of an organization were read.
+    CREATE TABLE IF NOT EXISTS notification_checks (org TEXT PRIMARY KEY, hour INTEGER NOT NULL);
     -- What a notification told about each open issue. A solved issue is removed here.
     CREATE TABLE IF NOT EXISTS notified_issues (
         org TEXT NOT NULL, issue TEXT NOT NULL, facts TEXT NOT NULL,
@@ -117,9 +119,10 @@ impl Settings {
             && match issue.kind {
                 Kind::Overdue => payment(self.overdue),
                 Kind::NotDue | Kind::PartlyPaid => {
-                    payment(self.before_due.zip(issue.due).is_some_and(|(days, due)| {
-                        due >= today && due - Duration::days(days.into()) <= today
-                    }))
+                    payment(!issue.maybe_paid)
+                        && self.before_due.zip(issue.due).is_some_and(|(days, due)| {
+                            due >= today && due - Duration::days(days.into()) <= today
+                        })
                 }
                 Kind::MonthlyExport => self.monthly_export,
                 Kind::Collection => self.collection,
@@ -284,7 +287,7 @@ pub(crate) fn view(store: &Store, org: &str) -> Result<Value> {
 }
 
 pub(crate) fn save(store: &Store, org: &str, mut new: Settings) -> Result<()> {
-    store.update(|state| {
+    store.try_update(|state| {
         if new.url == crate::web::MASK {
             new.url = settings(state, org).url;
         }
@@ -294,7 +297,10 @@ pub(crate) fn save(store: &Store, org: &str, mut new: Settings) -> Result<()> {
         new.check()?;
         state.notifications.insert(org.into(), new);
         Ok(())
-    })
+    })?;
+    let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+    db.execute("DELETE FROM notification_checks WHERE org=?1", [org])?;
+    Ok(())
 }
 
 /// Sends a message without any issue, to try the saved settings.
@@ -336,22 +342,35 @@ fn prepare(store: &Store, org: &str, now: DateTime<Utc>) -> Result<Option<Ready>
     };
     let local = entry.local(now);
     let today = local.date();
-    {
-        // Most calls end here, without looking at every invoice.
+    let due = {
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         let waiting = waiting(&db, org)?;
         let due = match &waiting {
             Some((_, next)) => *next <= now.timestamp(),
             None => local.hour() >= settings.hour.into() && !told(&db, org, today)?,
         };
-        if !due {
+        let again = due && waiting.is_some();
+        // Reading every invoice takes time, so most calls end here. Once an hour it also shows
+        // which issues were solved, even if nothing can be sent.
+        let first = db.execute(
+            "INSERT INTO notification_checks(org, hour) VALUES(?1, ?2)
+             ON CONFLICT(org) DO UPDATE SET hour=?2 WHERE hour<>?2",
+            params![org, local.and_utc().timestamp() / 3600],
+        )? > 0;
+        if !first && !again {
             return Ok(None);
         }
-    }
+        due
+    };
     let overview = attention::overview(store, org, now)?;
     let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
     let tx = db.transaction()?;
-    let ready = choose(&tx, &entry, &settings, &overview, today, now)?;
+    forget_solved(&tx, org, &overview)?;
+    let ready = if due {
+        choose(&tx, &entry, &settings, &overview, today, now)?
+    } else {
+        None
+    };
     tx.commit()?;
     Ok(ready.map(|message| (settings, smtp, message)))
 }
@@ -368,10 +387,33 @@ fn waiting(db: &Connection, org: &str) -> rusqlite::Result<Option<(String, i64)>
 
 fn told(db: &Connection, org: &str, day: NaiveDate) -> rusqlite::Result<bool> {
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM notifications WHERE org=?1 AND day=?2)",
+        "SELECT EXISTS(SELECT 1 FROM notifications WHERE org=?1 AND day=?2 AND status<>'obsolete')",
         params![org, day.to_string()],
         |row| row.get(0),
     )
+}
+
+/// An issue that is solved and comes back is told again.
+fn forget_solved(db: &Connection, org: &str, overview: &Overview) -> Result<()> {
+    for issue in seen(db, org)?.keys() {
+        let open = overview.issues.iter().any(|entry| entry.id == *issue);
+        // Old bank data hides these without solving them.
+        if !open && !(overview.bank_data_old && attention::about_payment(issue)) {
+            db.execute(
+                "DELETE FROM notified_issues WHERE org=?1 AND issue=?2",
+                [org, issue],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The facts of each issue that was told, and the notification that did it.
+fn seen(db: &Connection, org: &str) -> rusqlite::Result<BTreeMap<String, (String, String)>> {
+    let mut query =
+        db.prepare("SELECT issue, facts, notification FROM notified_issues WHERE org=?1")?;
+    let rows = query.query_map([org], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+    rows.collect()
 }
 
 fn choose(
@@ -382,32 +424,16 @@ fn choose(
     today: NaiveDate,
     now: DateTime<Utc>,
 ) -> Result<Option<Message>> {
-    let mut seen: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let mut query =
-        db.prepare("SELECT issue, facts, notification FROM notified_issues WHERE org=?1")?;
-    for row in query.query_map([&org.id], |row| {
-        Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
-    })? {
-        let (issue, told) = row?;
-        seen.insert(issue, told);
-    }
     let old = overview.bank_data_old;
-    for issue in seen.keys() {
-        let open = overview.issues.iter().any(|entry| entry.id == *issue);
-        // Old bank data hides these without solving them.
-        if !open && !(old && attention::about_payment(issue)) {
-            db.execute(
-                "DELETE FROM notified_issues WHERE org=?1 AND issue=?2",
-                [&org.id, issue],
-            )?;
-        }
-    }
+    let seen = seen(db, &org.id)?;
     let waiting = waiting(db, &org.id)?.map(|(id, _)| id);
     let id = waiting.clone().unwrap_or_else(new_id);
     let new = |issue: &&Issue| match seen.get(&issue.id) {
-        // A message that did not arrive yet told nothing.
-        Some((facts, message)) => *facts != issue.facts || *message == id,
-        None => true,
+        // The receiver may know this message already, so it only gets shorter. Changes and new
+        // issues are for the next one.
+        Some((facts, message)) if waiting.is_some() => *message == id && *facts == issue.facts,
+        Some((facts, _)) => *facts != issue.facts,
+        None => waiting.is_none(),
     };
     let issues: Vec<_> = overview
         .issues
@@ -415,6 +441,11 @@ fn choose(
         .filter(|issue| settings.wants(issue, today, old))
         .filter(new)
         .collect();
+    // An issue that this message no longer mentions was not told.
+    db.execute(
+        "DELETE FROM notified_issues WHERE org=?1 AND notification=?2",
+        [&org.id, &id],
+    )?;
     if issues.is_empty() {
         if waiting.is_some() {
             db.execute(
@@ -424,11 +455,6 @@ fn choose(
         }
         return Ok(None);
     }
-    // An issue that this message no longer mentions was not told.
-    db.execute(
-        "DELETE FROM notified_issues WHERE org=?1 AND notification=?2",
-        [&org.id, &id],
-    )?;
     for issue in &issues {
         db.execute(
             "INSERT OR REPLACE INTO notified_issues(org, issue, facts, notification)
@@ -439,7 +465,8 @@ fn choose(
     db.execute(
         "INSERT INTO notifications(id, org, day, status, attempts, updated_at)
          VALUES(?1, ?2, ?3, 'sending', 1, ?4)
-         ON CONFLICT(id) DO UPDATE SET status='sending', attempts=attempts+1, updated_at=?4",
+         ON CONFLICT(id) DO UPDATE SET status='sending', day=?3, attempts=attempts+1,
+             updated_at=?4",
         params![id, org.id, today.to_string(), now.to_rfc3339()],
     )?;
     let hold = old && settings.payments();
@@ -535,5 +562,6 @@ pub(crate) async fn worker(store: Arc<Store>) {
 pub(crate) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute("DELETE FROM notifications WHERE org=?1", [org])?;
     db.execute("DELETE FROM notified_issues WHERE org=?1", [org])?;
+    db.execute("DELETE FROM notification_checks WHERE org=?1", [org])?;
     Ok(())
 }

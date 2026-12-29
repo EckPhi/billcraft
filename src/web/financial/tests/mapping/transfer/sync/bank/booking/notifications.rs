@@ -127,6 +127,15 @@ async fn an_issue_is_told_once_until_it_changes() {
     office.later(5, 0).await;
     assert_eq!(hook.take().len(), 1);
 
+    // The same happens on a day whose message was sent already.
+    office.broken(&["Portal"]);
+    office.later(5, 1).await;
+    office.broken(&["Portal", "Mail"]);
+    office.later(5, 2).await;
+    assert!(hook.take().is_empty());
+    office.later(6, 0).await;
+    assert_eq!(hook.take().len(), 1);
+
     // Somebody knows about it already.
     office.broken(&["Portal", "Mail", "Shop"]);
     let overview = office.overview().await;
@@ -134,8 +143,26 @@ async fn an_issue_is_told_once_until_it_changes() {
     let shop = issues.find(|issue| issue["id"] == "collection:Shop");
     let (code, _) = office.decide(shop.unwrap(), "acknowledged", "").await;
     assert_eq!(code, StatusCode::OK);
-    office.later(6, 0).await;
+    office.later(7, 0).await;
     assert!(hook.take().is_empty());
+
+    // A message that never arrived told nothing, even if its issue was set aside meanwhile.
+    office.broken(&["Bank"]);
+    hook.answer(500);
+    office.later(8, 0).await;
+    let overview = office.overview().await;
+    let mut issues = overview["issues"].as_array().unwrap().iter();
+    let issue = issues
+        .find(|issue| issue["id"] == "collection:Bank")
+        .unwrap()
+        .clone();
+    office.decide(&issue, "ignored", "Later").await;
+    office.later(9, 0).await;
+    office.decide(&issue, "open", "").await;
+    hook.take();
+    hook.answer(200);
+    office.later(10, 0).await;
+    assert_eq!(hook.take().len(), 1);
 }
 
 #[tokio::test]
@@ -151,8 +178,9 @@ async fn failures_are_repeated_but_uncertain_messages_are_not() {
     assert_eq!(office.sent().await, ["waiting"]);
     office.later(0, 0).await;
     assert!(hook.take().is_empty(), "the next attempt waits");
-    // One issue is solved before the message arrives.
-    office.broken(&["Mail"]);
+    // One issue is solved before the message arrives. A new one waits for the next message,
+    // because the receiver may know this one already.
+    office.broken(&["Mail", "Shop"]);
     hook.answer(504);
     office.later(1, 0).await;
     let messages = hook.take();
@@ -160,7 +188,7 @@ async fn failures_are_repeated_but_uncertain_messages_are_not() {
     assert_eq!(messages[0].1["counts"][0]["count"], 1);
     assert_eq!(office.sent().await, ["uncertain"]);
     hook.answer(200);
-    office.later(3, 0).await;
+    office.later(1, 1).await;
     assert!(hook.take().is_empty());
 
     // Only a person sends it again, with the same ID.
@@ -176,6 +204,13 @@ async fn failures_are_repeated_but_uncertain_messages_are_not() {
     let (code, _) = fixture.call("POST", &again, body).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
 
+    // The new issue follows, but not on the day of the last attempt.
+    office.later(0, 1).await;
+    assert!(hook.take().is_empty());
+    office.later(3, 0).await;
+    assert_eq!(hook.take()[0].1["counts"][0]["count"], 1);
+    office.sql("DELETE FROM notifications WHERE id=(SELECT id FROM notifications ORDER BY rowid DESC LIMIT 1)");
+
     // BillCraft stops during a delivery.
     office.sql("UPDATE notifications SET status='sending'");
     recover(&store.db.lock().unwrap()).unwrap();
@@ -183,7 +218,7 @@ async fn failures_are_repeated_but_uncertain_messages_are_not() {
     assert_eq!(office.sent().await, ["uncertain"]);
 
     // Everything is solved before the next attempt.
-    office.broken(&["Mail", "Shop"]);
+    office.broken(&["Mail", "Bank"]);
     hook.answer(500);
     office.later(5, 0).await;
     hook.take();
@@ -220,7 +255,7 @@ async fn payment_reminders_need_recent_bank_data() {
 
     world.refresh().await;
     world.paid("late", "unpaid").await;
-    office.sql("DELETE FROM notifications");
+    office.sql("DELETE FROM notifications; DELETE FROM notification_checks");
     office.later(0, 0).await;
     let body = hook.take()[0].1.clone();
     assert_eq!(
