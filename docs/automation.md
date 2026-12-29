@@ -42,8 +42,9 @@ To provision a credential, set `BC_PASSWORD`, sign in to the web interface, and 
 | `read` | Invoice/document lists (with tag assignments), the tag catalogue for resolving tag names, PDFs and ZIPs, safe integration summaries, and sanitized collection status/history for that organization |
 | `upload` | PDF import/scan upload, including the existing authenticated `auto_export=true` scan behavior |
 | `collect` | Start collection for that organization, stop its current collection, or follow its sanitized collection status/history (`billcraft status`) |
+| `notify` | Tell BillCraft that something changed in the ERP (`POST /api/erp-changes`). It returns no data. See [Notifications from the ERP](financial-integrations.md#notifications-from-the-erp) |
 
-Scopes are independent: upload and collect do not imply read. Credentials cannot manage settings,
+Scopes are independent: upload, collect and notify do not imply read. Credentials cannot manage settings,
 other credentials, plugins, integration secrets, live browsers, backups, or document mutations.
 Collection submission returns a run ID immediately; it does not wait for completion. `ready` is
 the CLI default, and bearer-driven runs never wait for interactive browser sign-in. Collection is
@@ -152,10 +153,11 @@ billcraft profile add production --url https://billcraft.example.com --org YOUR_
 billcraft --profile production invoices upload invoice.pdf --credential-file /secure/billcraft-token.txt --json
 ```
 
-The HTTP response includes `id`, `status`, `duplicate`, `export_queued`, and `export`
+The HTTP response includes `id`, `status`, `duplicate`, `deleted`, `export_queued`, and `export`
 (`not_requested`, `queued`, `held_for_tag`, `held_for_text`, or `not_eligible`); the CLI reports them as described
 in [Output and exit codes](#output-and-exit-codes). Re-uploading the same
 PDF within an organization returns the existing document ID and leaves its status unchanged.
+`deleted` is `true` if that document is in the trash. It stays there until someone restores it.
 Scans enter the **Inbox** for review. When available, Poppler and Tesseract read the first page
 and fill missing fields from recognized labels. OCR uses German and English (`deu+eng`, the
 installed ones of these); set `BC_OCR_LANGUAGES` to change that. A scan remains reviewable when

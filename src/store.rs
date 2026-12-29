@@ -7,7 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 pub enum IntakeError {
-    Duplicate { id: String, status: DocStatus },
+    Duplicate {
+        id: String,
+        status: DocStatus,
+        /// The existing document is in the trash.
+        deleted: bool,
+    },
     Storage(std::io::Error),
 }
 
@@ -228,6 +233,7 @@ impl Store {
                 return Err(IntakeError::Duplicate {
                     id: prior.id,
                     status: prior.status,
+                    deleted: prior.deleted_at.is_some(),
                 });
             }
             // Resolve against the same vendor snapshot used to save and tag the invoice.

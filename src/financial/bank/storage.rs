@@ -4,6 +4,7 @@ use super::Coverage;
 use crate::financial::contract::{
     Allocation, BankStatus, BankTransaction, DateRange, RecordVersion, Scope,
 };
+use crate::financial::notify::SPACING;
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -371,6 +372,35 @@ pub(in crate::financial) fn request(
     Ok(())
 }
 
+/// The ERP said that bookings or matches of these days changed. Returns how many months are due.
+/// A month that waits after an unusable answer keeps waiting.
+pub(in crate::financial) fn changed(
+    db: &Connection,
+    scope: &Scope,
+    account: &str,
+    dates: DateRange,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    db.execute(
+        // A month that is due may already be read right now. Its new value causes another read.
+        "UPDATE erp_bank_windows
+         SET due=CASE WHEN due<=?7 THEN due-1
+                      ELSE min(due, max(?7, coalesce(refreshed, 0)+?8)) END
+         WHERE org=?1 AND connection=?2 AND company=?3 AND account=?4
+             AND month BETWEEN ?5 AND ?6 AND (due<=?7 OR problem IS NULL)",
+        params![
+            scope.organization,
+            scope.connection,
+            scope.company,
+            account,
+            first_day(dates.from).to_string(),
+            dates.through.to_string(),
+            now,
+            SPACING
+        ],
+    )
+}
+
 /// Records why a month could not be read. The earlier facts stay.
 pub(in crate::financial) fn failed(
     db: &Connection,
@@ -543,7 +573,8 @@ pub(in crate::financial) fn apply(
     let changed = merge(db, scope, window, batch.allocations, now)?;
     db.execute(
         "UPDATE erp_bank_windows SET refreshed=?6, coverage=?7, problem=NULL,
-             due=CASE WHEN due=?8 THEN ?9 ELSE due END
+             -- A person's request is negative and goes first. A notification can wait a little.
+             due=CASE WHEN due=?8 THEN ?9 WHEN due>0 THEN ?6+?10 ELSE due END
          WHERE org=?1 AND connection=?2 AND company=?3 AND account=?4 AND month=?5",
         params![
             scope.organization,
@@ -554,7 +585,8 @@ pub(in crate::financial) fn apply(
             now,
             encode(&batch.coverage)?,
             window.due,
-            next
+            next,
+            SPACING
         ],
     )?;
     Ok(changed)

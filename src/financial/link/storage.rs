@@ -2,6 +2,8 @@
 //! review of a backfill. A link outlives its invoice, so the ERP record stays known.
 use super::{Link, State};
 use crate::financial::contract::Scope;
+use crate::financial::notify::SPACING;
+use crate::financial::transfer::now;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
 
@@ -200,6 +202,33 @@ pub(in crate::financial) fn recheck_record(
     Ok(())
 }
 
+/// The ERP said that this record changed. Like `recheck_record`, but repeated notifications share
+/// one read. Returns how many invoices are due.
+pub(in crate::financial) fn changed(
+    db: &Connection,
+    scope: &Scope,
+    record: &str,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    db.execute(
+        // A check that is due may already run. Its new value causes another one.
+        "UPDATE erp_links
+         SET next_check=CASE WHEN next_check<=?5 THEN next_check-1
+             ELSE min(coalesce(next_check, ?5+?6),
+                      max(?5, coalesce(json_extract(data, '$.checked_at'), 0)+?6)) END
+         WHERE org=?1 AND connection=?2 AND company=?3 AND record=?4
+             AND (next_check<=?5 OR json_extract(data, '$.problem') IS NULL)",
+        params![
+            scope.organization,
+            scope.connection,
+            scope.company,
+            record,
+            now,
+            SPACING
+        ],
+    )
+}
+
 pub(in crate::financial) fn due_check(
     db: &Connection,
     scope: &Scope,
@@ -234,12 +263,13 @@ pub(in crate::financial) fn save_checked(
         ],
         |row| row.get(0),
     )?;
-    save(
-        db,
-        scope,
-        link,
-        (current == Some(due)).then_some(next_check),
-    )
+    let next = match current {
+        Some(value) if value == due => Some(next_check),
+        // A person's request is negative and goes first. A notification can wait a little.
+        Some(value) if value > 0 => Some(now() + SPACING),
+        _ => None,
+    };
+    save(db, scope, link, next)
 }
 
 /// Queues a newly accepted invoice if the organization syncs unattended.

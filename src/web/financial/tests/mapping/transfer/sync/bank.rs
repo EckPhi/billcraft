@@ -712,3 +712,5 @@ async fn a_backup_keeps_decisions_and_the_bookings_are_read_again() {
     wait_for(|| (count(&world, "erp_bank_transactions") == 1).then_some(())).await;
     assert_eq!(world.entries(ago(10)).await[0]["transaction"], "fee");
 }
+
+mod notify;

@@ -1,0 +1,145 @@
+//! The ERP's hint that something changed. It carries no accounting data: BillCraft marks what it
+//! already follows as due and reads it through the adapter, so checks and scoping stay in one place.
+use super::contract::DateRange;
+use super::service::{scope, with_org, Error};
+use super::{bank, link, storage, transfer, valid_id};
+use crate::store::Store;
+use chrono::NaiveDate;
+use serde::Deserialize;
+
+const MAX_ITEMS: usize = 100;
+/// The shortest time between two reads that notifications cause for the same month or record, so
+/// that a bulk reconciliation does not cause one read per match.
+pub(super) const SPACING: i64 = if cfg!(test) { 1 } else { 30 };
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Changes {
+    /// The ERP's own ID of the company.
+    company: String,
+    bank_periods: Vec<Period>,
+    /// The ERP's own IDs of invoices.
+    invoices: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Period {
+    bank_account: String,
+    from: NaiveDate,
+    through: NaiveDate,
+}
+
+impl Changes {
+    fn valid(&self) -> bool {
+        valid_id(&self.company)
+            && self.bank_periods.len() <= MAX_ITEMS
+            && self.invoices.len() <= MAX_ITEMS
+            && self.invoices.iter().all(|id| valid_id(id))
+            && self
+                .bank_periods
+                .iter()
+                .all(|period| valid_id(&period.bank_account) && period.from <= period.through)
+    }
+}
+
+/// Marks what changed as due. What the organization does not follow is ignored without saying so.
+pub fn receive(store: &Store, org: &str, changes: &Changes) -> Result<(), Error> {
+    if !changes.valid() {
+        return Err(Error::Invalid(
+            "Send a company, at most 100 bank periods and at most 100 invoices",
+        ));
+    }
+    let marked = with_org(store, org, |_, db| {
+        let Some(record) =
+            storage::connection(db, org)?.filter(|record| record.company == changes.company)
+        else {
+            return Ok(false);
+        };
+        let scope = scope(org, &record);
+        let time = transfer::now();
+        let tx = db.transaction()?;
+        let mut marked = 0;
+        for period in &changes.bank_periods {
+            let dates = DateRange {
+                from: period.from,
+                through: period.through,
+            };
+            marked += bank::storage::changed(&tx, &scope, &period.bank_account, dates, time)?;
+        }
+        for invoice in &changes.invoices {
+            marked += link::storage::changed(&tx, &scope, invoice, time)?;
+        }
+        tx.commit()?;
+        Ok(marked > 0)
+    })?;
+    if marked {
+        store.erp_wanted.notify_one();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::financial::bank::storage::{self as months, Account, Batch, Window};
+    use crate::financial::contract::Scope;
+
+    #[test]
+    fn a_change_during_a_read_causes_another_one() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(months::SCHEMA).unwrap();
+        let scope = Scope {
+            organization: "org".into(),
+            connection: "erp".into(),
+            company: "Company".into(),
+        };
+        let today: NaiveDate = "2026-12-20".parse().unwrap();
+        let dates = DateRange {
+            from: today,
+            through: today,
+        };
+        let account = Account {
+            id: "giro".into(),
+            label: "Giro".into(),
+            detail: None,
+            start: "2026-12-01".parse().unwrap(),
+        };
+        months::save_account(&db, &scope, &account).unwrap();
+        let pick = |time| months::due_window(&db, &scope, time, today).unwrap();
+        let tell = |time| months::changed(&db, &scope, "giro", dates, time).unwrap();
+        let finish = |window: &Window, time| {
+            let batch = Batch {
+                transactions: vec![],
+                allocations: vec![],
+                coverage: serde_json::from_value(serde_json::json!({
+                    "dates": window.dates, "state": "unknown", "intervals": [],
+                    "source": null, "last_successful_at": null,
+                }))
+                .unwrap(),
+            };
+            months::apply(&db, &scope, window, batch, time, time + 3600).unwrap();
+        };
+        let start = 1_000_000;
+        finish(&pick(start).unwrap(), start);
+        assert!(pick(start + 3000).is_none());
+
+        assert_eq!(tell(start + 10), 1);
+        let window = pick(start + 10).unwrap();
+        // Without another change, the month rests until its scheduled read.
+        finish(&window, start + 10);
+        assert!(pick(start + 3000).is_none());
+
+        tell(start + 20);
+        let window = pick(start + 20).unwrap();
+        tell(start + 20);
+        finish(&window, start + 20);
+        assert!(pick(start + 20).is_none(), "the next read waits a moment");
+        let window = pick(start + 20 + SPACING).unwrap();
+
+        // An unusable answer needs its pause, whatever the ERP says.
+        months::failed(&db, &scope, &window, "Unusable", Some(start + 9000)).unwrap();
+        assert_eq!(tell(start + 40), 0);
+        assert!(pick(start + 40).is_none());
+    }
+}

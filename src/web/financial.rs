@@ -2,6 +2,7 @@ use super::*;
 use crate::financial::bank;
 use crate::financial::link;
 use crate::financial::mapping::{self, CheckInput, ExclusionInput, MappingInput, SearchInput};
+use crate::financial::notify::{self, Changes};
 use crate::financial::preview::{self, PreviewInput};
 use crate::financial::service::{
     self, CredentialInput, EnabledInput, Error, RevisionInput, SettingsInput,
@@ -324,6 +325,56 @@ pub(super) async fn invoice_payment(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     reply(bank::payment(&web.app.store, &org.id, &id))
+}
+
+/// Requests of one credential within a minute. The ERP modules combine changes before they send.
+const NOTIFICATIONS: usize = 60;
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// How long a credential has to wait, if it sent too many notifications.
+fn throttle(web: &Web, credential: &str) -> Option<Duration> {
+    let now = Instant::now();
+    let mut all = web.notified.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|_, sent| {
+        while sent.front().is_some_and(|at| now - *at >= MINUTE) {
+            sent.pop_front();
+        }
+        !sent.is_empty()
+    });
+    let sent = all.entry(credential.to_owned()).or_default();
+    if sent.len() >= NOTIFICATIONS {
+        return sent.front().map(|at| MINUTE - (now - *at));
+    }
+    sent.push_back(now);
+    None
+}
+
+/// The ERP says that something changed. Every valid request gets the same reply, so it does not
+/// reveal which companies, accounts and invoices BillCraft follows.
+pub(super) async fn changes(
+    State(web): S,
+    credential: Option<Extension<Credential>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(Extension(credential)) = credential else {
+        return err(StatusCode::UNAUTHORIZED, "Send a credential").into_response();
+    };
+    if let Some(wait) = throttle(&web, &credential.id) {
+        let wait = (wait.as_secs() + 1).to_string();
+        let error = err(StatusCode::TOO_MANY_REQUESTS, "Too many notifications");
+        return ([(header::RETRY_AFTER, wait)], error).into_response();
+    }
+    let Ok(changes) = serde_json::from_slice::<Changes>(&body) else {
+        return bad("Send company, bank_periods and invoices, and nothing else").into_response();
+    };
+    match reply(notify::receive(
+        &web.app.store,
+        &credential.org_id,
+        &changes,
+    )) {
+        Ok(_) => (StatusCode::ACCEPTED, Json(json!({"accepted": true}))).into_response(),
+        Err(error) => error.into_response(),
+    }
 }
 
 #[cfg(test)]
