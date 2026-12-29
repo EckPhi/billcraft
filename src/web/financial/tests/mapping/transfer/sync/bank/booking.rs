@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 
 mod attention;
+mod month;
 mod notifications;
 
 const PREVIEW: &str = "/api/booking-exports/preview";
@@ -80,10 +81,12 @@ impl Office {
     /// The bank returns the money of a payment.
     fn undo(&self, payment: &Allocation, date: NaiveDate) {
         let amount = payment.bank_amount.amount.trim_start_matches('-');
-        let mut booking = self.ledger.booking("back", 0, amount);
+        let id = &payment.version.record.id;
+        let mut booking = self.ledger.booking(&format!("back-{id}"), 0, amount);
         booking.booking_date = date;
         let invoice = &payment.invoice.id;
-        let mut reversal = self.ledger.allocation("undo", &booking, invoice, amount);
+        let undo = format!("undo-{id}");
+        let mut reversal = self.ledger.allocation(&undo, &booking, invoice, amount);
         reversal.status = BankStatus::Reversed;
         reversal.reverses = Some(payment.version.record.clone());
         let mut books = self.world.books();

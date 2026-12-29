@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicU16, Ordering};
 const PATH: &str = "/api/notifications";
 
 /// Answers every message with the current status, and never answers status 0.
-struct Hook {
+pub(super) struct Hook {
     url: String,
     status: Arc<AtomicU16>,
     messages: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
 impl Hook {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let status = Arc::new(AtomicU16::new(200));
         let messages = Arc::new(Mutex::new(Vec::new()));
         let (code, seen) = (status.clone(), messages.clone());
@@ -38,13 +38,13 @@ impl Hook {
     }
 
     /// The messages since the last call.
-    fn take(&self) -> Vec<(String, Value)> {
+    pub(super) fn take(&self) -> Vec<(String, Value)> {
         std::mem::take(&mut self.messages.lock().unwrap())
     }
 }
 
 impl Office {
-    async fn notify(&self, hook: &Hook, extra: Value) {
+    pub(super) async fn notify(&self, hook: &Hook, extra: Value) {
         let mut body = json!({"channel": "webhook", "url": hook.url, "hour": 0});
         body.as_object_mut()
             .unwrap()
@@ -55,7 +55,7 @@ impl Office {
     }
 
     /// What happens at the same time some days and hours later.
-    async fn later(&self, days: i64, hours: i64) {
+    pub(super) async fn later(&self, days: i64, hours: i64) {
         let noon = Utc::now().date_naive().and_hms_opt(12, 0, 0).unwrap();
         let time = noon.and_utc() + chrono::Duration::days(days) + chrono::Duration::hours(hours);
         tick(&self.world.fixture.store, time).await;
