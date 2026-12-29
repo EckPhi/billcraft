@@ -259,9 +259,16 @@ async fn a_month_goes_from_the_scan_to_the_adviser() {
         preview["skipped"].to_string().contains("INV-returned"),
         "{preview}"
     );
-    for file in out.values() {
-        let text = String::from_utf8_lossy(file);
-        assert!(!text.contains("Hidden") && !text.contains("secret"));
+    let report = &out[&format!("{month}/reconciliation_report.pdf")];
+    let tools = crate::pdf_text::Tools::from_env();
+    let report = crate::pdf_text::extract(report, &tools, &Default::default()).await;
+    let lines = &out[&format!("{month}/export_manifest.csv")];
+    for text in [report.text.as_str(), std::str::from_utf8(lines).unwrap()] {
+        assert!(text.contains("INV-first"), "{text}");
+        assert!(
+            !text.contains("Hidden") && !text.contains("secret"),
+            "{text}"
+        );
     }
     let overview = office.overview().await;
     let issues = overview["issues"].as_array().unwrap().iter();
@@ -271,16 +278,33 @@ async fn a_month_goes_from_the_scan_to_the_adviser() {
 
     // The ERP cannot be reached. Nothing that was known disappears, and nothing is written.
     world.books().status = Some(503);
-    office.sql("UPDATE erp_bank_windows SET refreshed=refreshed-2592000");
+    office.sql("UPDATE erp_bank_windows SET refreshed=refreshed-2592000, due=0");
+    let (code, _) = world.bank("POST", "/refresh", json!({})).await;
+    assert_eq!(code, StatusCode::OK);
+    wait_for(|| {
+        let db = world.fixture.store.db.lock().unwrap();
+        let failed = "SELECT count(*) > 0 FROM erp_bank_windows WHERE problem IS NOT NULL";
+        let failed: bool = db.query_row(failed, [], |row| row.get(0)).unwrap();
+        failed.then_some(())
+    })
+    .await;
     office.tick(6).await;
     assert_eq!(files(&office.folder), out);
     assert_eq!(office.overview().await["bank_data_old"], true);
     hook.take();
     office.later(1, 0).await;
-    for (_, message) in hook.take() {
-        assert!(!message["counts"].to_string().contains("overdue"));
-    }
+    let messages = hook.take();
+    let [(_, message)] = &messages[..] else {
+        panic!("{messages:?}")
+    };
+    assert_eq!(message["payments_on_hold"], true);
+    assert!(!message["counts"].to_string().contains("overdue"));
+    assert_eq!(
+        world.payment(&scan).await["payments"][0]["standing"],
+        "confirmed"
+    );
     world.books().status = None;
+    clear_cooldown(world);
     world.refresh().await;
 
     // A payment of the month is taken back later. Only a person sends the correction.
@@ -292,6 +316,14 @@ async fn a_month_goes_from_the_scan_to_the_adviser() {
     assert_eq!(office.saved(&dest, day(1, 1)).await["revision"], 2);
     let corrected = files(&office.folder);
     assert!(out.iter().all(|(path, file)| corrected[path] == *file));
+    let lines = manifest(&corrected[&format!("{month}/export_manifest_r2.csv")]);
+    let of = |status: &str| -> BTreeSet<&str> {
+        let lines = lines.iter().filter(|line| line["status"] == status);
+        lines.map(|line| line["invoice_number"].as_str()).collect()
+    };
+    let kept = ["INV-first", "INV-foreign", "INV-second", "INV-split"];
+    assert_eq!(of("exported"), kept.into());
+    assert_eq!(of("withdrawn"), ["S-1"].into());
 
     // Another organization sees none of it.
     for path in [

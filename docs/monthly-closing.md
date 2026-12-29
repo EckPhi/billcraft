@@ -45,7 +45,7 @@ test out of public issues.
    | --- | --- |
    | Invoices in both packages | All of them, with the same tag |
    | Invoices only in one package | Each one has a known reason |
-   | Sum of `allocated_amount` for each tag | The same as before |
+   | Sum of `allocated_amount` for each tag and currency | The same as before |
    | Outgoing bookings under **ERP Bank Data** | Each one is matched, or has a known reason such as a bank fee |
    | Invoices with an unknown payment | None |
    | Private invoices | Not in the package, the manifest or the report |
@@ -64,7 +64,8 @@ that. Keep your previous process for one more month and compare again.
 3. **ERP.** Resolve possible duplicates and changed records under **Settings → ERP Sync**. Post the drafts
    in the ERP.
 4. **Match.** Import the bank statement in the ERP and match every payment there. Handle payments without
-   an invoice there as well, and get the missing invoices.
+   an invoice there as well, and get the missing invoices. Under **ERP Bank Data**, every outgoing booking
+   of the month is matched or has a known reason.
 5. **Check.** Open **Export month**. The month is complete if nothing is listed as incomplete. The manifest
    and the report name every payment in the package.
 6. **Deliver.** The automatic export writes a complete month on the day that you chose. If the month is
@@ -80,13 +81,16 @@ the history shows **Changed since the export**, and **Open Issues** lists the mo
 2. Export it. It adds new files with `_r2` in the names of the manifest and the report. Earlier files stay.
 3. Tell the recipient that the newest manifest counts. Its `replaced` and `withdrawn` lines name the files
    that no longer count.
+4. If you made an invoice private, its `withdrawn` line has no name, number or path. The preview of the
+   correction shows which file it is. Tell the recipient privately which file to delete.
 
 Never edit or delete files in the package folder by hand.
 
 ## Monitoring
 
-- **Open Issues** shows everything that needs a person. An empty page and recent bank data mean that
-  the month is in order.
+- **Open Issues** shows what needs a person in BillCraft. An empty page is not enough to close a month.
+  Payments that nobody matched are only visible in the ERP and under **ERP Bank Data**, so check the
+  outgoing bookings there, and the preview under **Export month**.
 - **Settings → Notifications** sends new issues by email or to a webhook, once a day at most. A quiet day
   sends nothing, so also check that BillCraft runs, for example with a monitor that opens its address.
 - **Settings → ERP Bank Data** shows when each account was read last. If the data is old, BillCraft does
@@ -107,7 +111,10 @@ Never edit or delete files in the package folder by hand.
 To restore, follow [Local storage, backup and restore](setup.md#local-storage-backup-and-restore) and stop
 the old installation first. Then enter the ERP credential, enable the connection, check the bank data, and
 turn on the automatic export and the notifications again. They stay off after a restore, so that two
-installations never work at the same time. The history of the packages is in the backup.
+installations never work at the same time.
+
+The history of the packages is in the backup, but the automatic export starts again with the current
+month. Compare the history with what you delivered, and export missing earlier months yourself.
 
 ## Credentials
 
