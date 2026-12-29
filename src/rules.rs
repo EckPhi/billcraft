@@ -231,6 +231,26 @@ pub struct Evaluation {
     pub retry_text: Option<String>,
 }
 
+/// Tags that the invoice would have if undecided rules matched the unread part of the PDF. A
+/// person's choice wins over rules, so it can settle this.
+pub fn possible_tags(s: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Vec<String> {
+    if doc.tags.retry_text.is_none() {
+        return Vec::new();
+    }
+    let catalog = Catalog::of(s);
+    let effective = |tags: &crate::model::TagAssignments, id: &str| {
+        let tags = catalog.effective(&doc.org_id, tags);
+        tags.iter().any(|tag| tag.id == id)
+    };
+    let mut found = evaluate(&s.tagging_rules, catalog, doc, text).possible;
+    found.retain(|id| {
+        let mut tags = doc.tags.clone();
+        tags.automatic.push(id.clone());
+        effective(&tags, id) && !effective(&doc.tags, id)
+    });
+    found
+}
+
 fn text_fingerprint(text: &PdfText) -> String {
     use sha2::{Digest, Sha256};
     match text {

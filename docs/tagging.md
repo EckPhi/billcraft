@@ -137,7 +137,7 @@ never overwrite a different PDF at the same path: a filename collision adds the 
 A folder destination can receive whole months instead of single invoices, for example for a tax
 adviser. It needs the [bank data of an ERP](financial-integrations.md#bank-data-and-payments).
 Set **Organize by** to **Bank booking month** in the destination settings, and choose the tag group
-for folders and totals. Such a destination never exports automatically. Use **Export month**, check
+for folders and totals. Such a destination never exports single invoices. Use **Export month**, check
 the preview, and save to the folder or download a ZIP with the same files:
 
 ```
@@ -159,10 +159,13 @@ the preview, and save to the folder or download a ZIP with the same files:
   folder for your archive.
 - Invoices that are not in the ERP have no booking, so no package contains them. This includes
   private invoices that are never sent to the ERP.
-- If the bank data of the month is not complete or not recent, the preview and the report say so.
+- A month is **incomplete** if its bank data is not complete or not recent, an invoice is blocked, a
+  payment is not confirmed, the ERP has a paid invoice that BillCraft does not have, or a tagging
+  rule could not be checked. You can export it anyway. The preview, the report and `incomplete`
+  lines in the manifest give the reasons.
 - If a PDF is damaged or disappears, nothing is exported.
 
-The manifest has one line for each payment. Add up `allocated_amount`, and not `invoice_total`,
+The manifest has one `exported` line for each payment. Add up `allocated_amount`, and not `invoice_total`,
 which repeats on each line. `other_months` names the other months with a confirmed payment of the
 same invoice at the time of the export, so a later payment in another month leads to a correction. The manifest is written last, so a month folder without one
 is not finished. Export it again to complete it.
@@ -178,6 +181,26 @@ If you tag an exported invoice so that the destination leaves it out, the correc
 still has the earlier files, so tell them yourself what to delete. A repeated revision also contains
 the invoice, because it is delivered as it was.
 
+#### Automatic export
+
+**Export every month automatically** writes each month to the folder on a day of the next month. It
+starts with the current month, so turning it on never exports old months. The day begins at midnight
+in the time zone of the organization, which you set under **Settings → General**.
+
+- BillCraft exports only a complete month. Otherwise it checks again every hour. After the days that
+  you allow for missing data, the history shows **Needs your review**. Complete the data, or export
+  the incomplete month yourself.
+- If the export fails, for example because the folder is not available, BillCraft tries again, first
+  after 5 minutes and then less often. An interrupted export continues with the same revision.
+- It never exports a correction. If something changes after the export, the history shows **Changed
+  since the export**, and you decide.
+- If BillCraft was not running on the day, it catches up on every missed month.
+- A month without payments is closed without files.
+- After a restore, the automatic export is paused, because the original installation may still write
+  to the same folder. Save the destination settings to start again with the current month.
+
+**Export month** also shows the history with every revision, run ID and open problem.
+
 A path that was exported once stays with its invoice. If a different file has that name in the
 folder, nothing is exported until you move it away.
 
@@ -187,7 +210,9 @@ always comes first. Patterns by invoice date do not accept these variables.
 
 `POST /api/booking-exports/preview` takes `{destination_id, month}`. `POST /api/booking-exports` also
 takes `output` (`folder` or `zip`) and the `validation_token` of the preview as `confirmation`, or the ID of a revision as `repeat` to deliver exactly that one. It
-returns HTTP 409 with a new preview if something changed. API credentials have no access, because
+returns HTTP 409 with a new preview if something changed. `GET /api/booking-exports?destination_id=…`
+returns the schedule and the history, and `POST /api/booking-exports/retry` tries a waiting month at
+once. API credentials have no access, because
 the reply contains bank data.
 
 ### Webhook payload and API

@@ -1,7 +1,8 @@
-//! `export_manifest.csv`: one line per payment, and one per file that no longer counts.
+//! `export_manifest.csv`: one line per payment, one per file that no longer counts, and one
+//! per reason why the month is incomplete.
 use super::Run;
 
-const COLUMNS: [&str; 22] = [
+const COLUMNS: [&str; 23] = [
     "run_id",
     "revision",
     "status",
@@ -24,6 +25,7 @@ const COLUMNS: [&str; 22] = [
     "group_tag",
     "missing_groups",
     "path",
+    "note",
 ];
 
 /// Quotes a value, and keeps spreadsheets from running text of an invoice as a formula.
@@ -41,7 +43,7 @@ fn text(value: &str) -> String {
 pub(super) fn render(run: &Run) -> Vec<u8> {
     // The mark tells Excel that the file is UTF-8.
     let mut out = String::from("\u{feff}");
-    let mut line = |fields: [String; 22]| {
+    let mut line = |fields: [String; 23]| {
         out.push_str(&fields.join(","));
         out.push_str("\r\n");
     };
@@ -75,11 +77,12 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
                 text(&item.tag.name),
                 text(&item.missing_groups.join("; ")),
                 text(&item.path),
+                String::new(),
             ]);
         }
     }
     for file in &run.obsolete {
-        let mut fields = [const { String::new() }; 22];
+        let mut fields = [const { String::new() }; 23];
         fields[0] = text(&run.id);
         fields[1] = revision.clone();
         fields[2] = file.status(content).into();
@@ -90,6 +93,15 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
             fields[10] = text(&file.invoice_number);
             fields[21] = text(&file.path);
         }
+        line(fields);
+    }
+    for reason in content.reasons() {
+        let mut fields = [const { String::new() }; 23];
+        fields[0] = text(&run.id);
+        fields[1] = revision.clone();
+        fields[2] = "incomplete".into();
+        fields[3] = content.month.clone();
+        fields[22] = text(&reason);
         line(fields);
     }
     out.into_bytes()

@@ -47,6 +47,20 @@ pub(super) fn revisions(
     .collect()
 }
 
+/// The months with a package, the newest first.
+pub(super) fn months(
+    db: &Connection,
+    org: &str,
+    destination: &str,
+) -> rusqlite::Result<Vec<String>> {
+    db.prepare(
+        "SELECT DISTINCT month FROM booking_exports WHERE org=?1 AND destination=?2
+         ORDER BY month DESC",
+    )?
+    .query_map([org, destination], |row| row.get(0))?
+    .collect()
+}
+
 pub(super) fn save(
     db: &Connection,
     org: &str,
@@ -69,6 +83,7 @@ pub(super) fn save(
 
 pub(crate) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute("DELETE FROM booking_exports WHERE org=?1", [org])?;
+    db.execute("DELETE FROM booking_jobs WHERE org=?1", [org])?;
     Ok(())
 }
 
@@ -77,10 +92,12 @@ pub(crate) fn remove_destination(
     org: &str,
     destination: &str,
 ) -> rusqlite::Result<()> {
-    db.execute(
-        "DELETE FROM booking_exports WHERE org=?1 AND destination=?2",
-        [org, destination],
-    )?;
+    for table in ["booking_exports", "booking_jobs"] {
+        db.execute(
+            &format!("DELETE FROM {table} WHERE org=?1 AND destination=?2"),
+            [org, destination],
+        )?;
+    }
     Ok(())
 }
 

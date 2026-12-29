@@ -180,7 +180,7 @@ test('a booking month shows every exclusion and exports exactly the preview', as
   const report = {
     month: '2026-12', change: 'correction', exportable: true, validation_token: 'seen', unknown_invoices: 2,
     previous: { id: 'run-1', revision: 1, created_at: '2027-01-02', complete: true }, totals: [{ tag: 'House', amount: '70.00', currency: 'EUR' }],
-    gaps: [{ account: 'Giro', text: 'Not recent.' }], obsolete: [{ path: '2026-12/Old/a.pdf', withheld: true }],
+    gaps: [], incomplete: ['Giro: Not recent.'], obsolete: [{ path: '2026-12/Old/a.pdf', withheld: true }],
     items: [{ vendor: 'Acme', invoice_number: '7', paid: money('70.00'), total: money('100.00'), path: '2026-12/House/a.pdf', change: 'changed',
       payments: [{ booking_date: '2026-12-03' }, { booking_date: '2026-12-03' }], other_months: ['2026-11'], missing_groups: [], notes: ['Not confirmed'] }],
     blocked: [row('Blocked', 'Missing tag: House')], skipped: [row('Skipped', 'Reversed')], left_out: [row('Private', 'Tag Private')],
@@ -198,6 +198,35 @@ test('a booking month shows every exclusion and exports exactly the preview', as
   assert.equal(calls[0][0].validation_token, 'seen');
   const empty = render({ ...report, change: 'new', previous: null, exportable: false, items: [], blocked: [] });
   assert.ok(!empty.some((x) => x?.tag === 'button'));
+});
+
+test('the history of booking months says what needs a person', () => {
+  const h = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat(Infinity).filter((x) => x != null && x !== false) });
+  const context = vm.createContext({ h, fmtDate: (x) => x, fmtTime: (x) => x });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('const BOOKING_JOB'), source.indexOf('function bookingReport')), context);
+  const run = { id: 'run-1', revision: 1, created_at: 'then', invoices: 1, complete: true, folder: 'then', incomplete: [] };
+  const job = (status, problems = []) => ({ status, problems, next_attempt: 'later' });
+  const pressed = [];
+  const months = [
+    { month: '2026-12', job: job('needs_review', ['1 invoice is blocked']), changed: null, revisions: [] },
+    { month: '2026-11', job: job('complete'), changed: true, revisions: [run] },
+    { month: '2026-10', job: job('complete'), changed: false, revisions: [{ ...run, incomplete: ['Giro: Not recent.'] }] },
+    { month: '2026-09', job: job('empty'), changed: false, revisions: [] },
+    { month: '2026-08', job: null, changed: false, revisions: [{ ...run, folder: null }] },
+  ];
+  const flat = (node) => node && typeof node === 'object' ? [node, ...node.children.flatMap(flat)] : [node];
+  const nodes = context.bookingHistory({ schedule: { paused: false }, next: { month: '2027-01', date: '2027-02-05' }, months },
+    { retry: (month) => pressed.push(month), open: () => {} }).filter(Boolean).flatMap(flat);
+  const pills = nodes.filter((x) => x?.attrs?.class?.startsWith('pill')).map((x) => x.children[0]);
+  assert.deepEqual(Array.from(pills), ['Needs your review', 'Changed since the export', 'Exported, incomplete', 'Nothing was paid', 'Exported']);
+  const text = nodes.filter((x) => typeof x === 'string').join(' ');
+  for (const part of ['2027-01 is exported automatically on 2027-02-05', '1 invoice is blocked', 'Giro: Not recent.', 'downloaded as ZIP']) assert.ok(text.includes(part), part);
+  const retries = nodes.filter((x) => x?.tag === 'button' && x.children.includes('Try again now'));
+  assert.equal(retries.length, 1);
+  retries[0].attrs.onclick();
+  assert.deepEqual(pressed, ['2026-12']);
+  assert.equal(context.bookingHistory({ schedule: null, next: null, months: [] }, {}).length, 0);
 });
 
 test('single invoices are not sent to a destination by booking month', () => {

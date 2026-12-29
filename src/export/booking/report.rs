@@ -87,20 +87,16 @@ fn blocks(run: &Run, org: &str) -> Vec<Block> {
                 .into(),
         ),
     ];
-    if content.gaps.is_empty() {
+    let reasons = content.reasons();
+    if reasons.is_empty() {
         blocks.push(Block::Text(
             "The bank data of this month is complete.".into(),
         ));
     } else {
         blocks.push(Block::Text(
-            "INCOMPLETE: payments of this month could be missing.".into(),
+            "INCOMPLETE: invoices or payments of this month could be missing.".into(),
         ));
-        blocks.extend(
-            content
-                .gaps
-                .iter()
-                .map(|gap| Block::Text(format!("{}: {}", gap.account, gap.text()))),
-        );
+        blocks.extend(reasons.into_iter().map(Block::Text));
     }
     blocks.push(Block::Heading(format!("Totals by {}", content.group)));
     blocks.push(Block::Table(

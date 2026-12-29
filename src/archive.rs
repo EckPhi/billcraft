@@ -331,7 +331,7 @@ pub(crate) fn restore(path: &Path, dir: &Path) -> Result<()> {
         "Restore requires a new data folder. Move the existing folder aside or choose a new path."
     );
     let mut zip = ZipArchive::new(File::open(path)?)?;
-    let manifest: Manifest = {
+    let mut manifest: Manifest = {
         let mut entry = zip.by_name(MANIFEST)?;
         ensure!(entry.size() <= MAX_MANIFEST, "Backup metadata is too large");
         let mut data = Vec::new();
@@ -350,6 +350,13 @@ pub(crate) fn restore(path: &Path, dir: &Path) -> Result<()> {
         "Unsupported backup version {}",
         manifest.version
     );
+    // The original installation may still run and write to the same folder.
+    let bookings = manifest.state.destinations.iter_mut();
+    for booking in bookings.filter_map(|dest| dest.booking.as_mut()) {
+        if let Some(schedule) = &mut booking.schedule {
+            schedule.paused = true;
+        }
+    }
     let stage = tempfile::tempdir_in(parent(dir))?;
     let documents = stage.path().join("documents");
     fs::create_dir(&documents)?;
