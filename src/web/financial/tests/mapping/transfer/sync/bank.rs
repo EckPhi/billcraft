@@ -93,6 +93,20 @@ impl World {
         panic!("{id} never got the doubt {doubt}: {last}");
     }
 
+    /// Waits until the ERP's answer without an open amount is stored. The doubt can be older.
+    async fn doubt_without_credit(&self, id: &str, doubt: &str) {
+        let mut last = Value::Null;
+        for _ in 0..500 {
+            last = self.payment(id).await;
+            if last["credited"].is_null() && last["doubt"] == doubt {
+                assert_eq!(last["status"], "unknown");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        panic!("{id} never got the doubt {doubt} without a credit: {last}");
+    }
+
     /// The bookings in the month of a day.
     async fn entries(&self, day: NaiveDate) -> Vec<Value> {
         let path = format!("{BANK}/entries?month={day}");
@@ -423,8 +437,9 @@ async fn credits_overpayments_currencies_and_contradictions_are_told_apart() {
     world.paid("reduced", "partial").await;
     world.paid("over", "overpaid").await;
     world.paid("foreign", "paid").await;
-    let view = world.doubt("contradicting", "mismatch").await;
-    assert_eq!(view["credited"], Value::Null);
+    world
+        .doubt_without_credit("contradicting", "mismatch")
+        .await;
     // Before it is posted, nothing is claimed.
     world.in_erp("over", |row| row.state = InvoiceState::Draft);
     world.recheck("over").await;
@@ -522,10 +537,7 @@ async fn successful_reads_of_an_outdated_source_do_not_look_current() {
         world.in_erp("cached", |row| row.settlement = None);
         world.recheck("cached").await;
     }
-    assert_eq!(
-        world.doubt("cached", "stale").await["credited"],
-        Value::Null
-    );
+    world.doubt_without_credit("cached", "stale").await;
     world.books().observed = None;
     world.refresh().await;
     world.paid("cached", "paid").await;
