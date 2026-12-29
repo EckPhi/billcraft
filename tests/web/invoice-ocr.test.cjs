@@ -217,6 +217,27 @@ test('a later analysis never replaces one date of a period, or fills a reopened 
   assert.equal(input('Service from').value, '');
 });
 
+test('editing one saved date keeps the other with its source', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const input = (label) => nodes.findLast((n) => n.attrs['aria-label'] === label && n.tag === 'input');
+  const saved = { invoice_details: { fields: { service_start: '2026-01-01', service_end: '2026-01-31' } }, invoice_field_sources: { 'fields.service_end': { kind: 'printed' } } };
+  const open = () => ctx.docPane({ id: 'saved', status: 'pending', metadata: {} }, undefined, {});
+  open();
+  // The person is faster than the saved details.
+  input('Service from').value = '2026-01-02';
+  input('Service from').attrs.oninput();
+  receive(saved);
+  assert.equal(input('Service through').value, '2026-01-31');
+  input('Service from').attrs.oninput();
+  open();
+  receive(saved);
+  await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  const { invoice_details, invoice_field_sources } = requests.at(-1).body;
+  assert.equal(invoice_details.fields.service_start, '2026-01-02');
+  assert.notEqual(invoice_details.fields.service_end, null);
+  assert.equal(Object.hasOwn(invoice_field_sources, 'fields.service_end'), false);
+});
+
 test('Mistral orders issue and due dates together in the invoice details section', () => {
   const { ctx, inputs, receive } = harness();
   const pane = ctx.docPane({id:'i',status:'pending'}, undefined, {});

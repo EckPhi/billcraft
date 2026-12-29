@@ -339,7 +339,7 @@ impl Table {
             .then_some(Self::Tax(tax))
     }
 
-    /// Whether the cells are a line item with a quantity or an amount.
+    /// Whether the cells are a line item: with a number, or with a period in the description.
     fn item(&self, cells: &[&str]) -> bool {
         let Self::Items(columns) = self else {
             return false;
@@ -351,7 +351,12 @@ impl Table {
             }
             Some(key) => decimal(raw, *key == ItemField::TaxRate).is_some(),
         };
-        cells.len() == columns.len() && columns.iter().zip(cells).any(number)
+        let described = |(key, raw): (&Option<ItemField>, &&str)| {
+            let (periods, leads) = period::labelled(raw);
+            *key == Some(ItemField::Description) && !periods.is_empty() && !leads
+        };
+        let mut pairs = columns.iter().zip(cells);
+        cells.len() == columns.len() && pairs.any(|pair| number(pair) || described(pair))
     }
 
     fn push_row(
@@ -763,6 +768,13 @@ mod tests {
 
         // The label can come first in the row.
         let row = "Service period: November 2026 (Electricity) | 100.00";
+        let found =
+            details_from_layout(&[page(&["Invoice number: A", "Description | Amount", row])]);
+        assert!(!found.details.fields.contains_key(&Field::ServiceStart));
+        assert!(found.details.items.unwrap()[0].contains_key(&ItemField::ServiceStart));
+
+        // The period stays with the item, even if its amount cannot be read.
+        let row = "Electricity (Service period: November 2026) | N/A";
         let found =
             details_from_layout(&[page(&["Invoice number: A", "Description | Amount", row])]);
         assert!(!found.details.fields.contains_key(&Field::ServiceStart));

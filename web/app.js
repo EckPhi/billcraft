@@ -1152,14 +1152,16 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       Object.hasOwn(selected, path) ? selected[path] : savedSources[path], label, sourceOrg) : null);
     const input = makeInput(label, kind, draft?.fields?.[name] ?? "", () => {
       // The dates of a period belong together, so a later suggestion must not replace only one.
-      for (const key of Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name]) changedFields.add(key);
+      // Before the saved details arrive, the other date is still empty.
+      for (const key of Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name]) if (key === name || scalarInputs[key].value) changedFields.add(key);
       selected[path] = { kind: "manual" };
       paint();
       rememberDraft();
     });
     if (Object.hasOwn(draft?.fields || {}, name)) {
       changedFields.add(name);
-      selected[path] = draftSources[path] ?? null;
+      // The other date of an edited period keeps its saved source.
+      if (!Object.hasOwn(PERIOD, name) || Object.hasOwn(draftSources, path)) selected[path] = draftSources[path] ?? null;
       paint();
     }
     scalarInputs[name] = input;
@@ -1349,7 +1351,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
           if (Object.hasOwn(saved.fields || {}, name)) {
             savedFields[name] = saved.fields[name];
             input.value = savedFields[name] ?? "";
-          } else if (d.status === "pending" && input.value === (prefilled[name] ?? "")) {
+          } else if (d.status === "pending" && !(Object.hasOwn(PERIOD, name) && Object.keys(PERIOD).some((key) => changedFields.has(key))) && input.value === (prefilled[name] ?? "")) {
             // A later analysis can change or withdraw a suggestion that nobody confirmed.
             input.value = prefilled[name] = candidate?.value ?? "";
             if (candidate) selected[`fields.${name}`] = invoiceCandidateSource(candidate);
