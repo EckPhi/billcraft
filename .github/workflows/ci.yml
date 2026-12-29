@@ -52,6 +52,9 @@ jobs:
       - name: Run tests
         # Use the stable Cargo package version for fixtures with a stable minimum.
         # Share dependencies with the release build and skip optimizing the test harness.
+        env:
+          # Fail instead of skipping the macOS window test if the runner has no display.
+          BC_TEST_REQUIRE_DISPLAY: '1'
         run: cargo test --release --config 'profile.release.package.billcraft.opt-level=0'
 
       - name: Test headless CLI and API

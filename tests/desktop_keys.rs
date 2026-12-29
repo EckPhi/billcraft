@@ -13,7 +13,7 @@ fn main() {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
     use objc2::{class, msg_send, sel, MainThreadMarker};
-    use objc2_app_kit::{NSApplication, NSEvent};
+    use objc2_app_kit::{NSApplication, NSEvent, NSScreen};
     use std::ffi::c_void;
     use std::time::{Duration, Instant};
     use tao::dpi::{LogicalPosition, LogicalSize};
@@ -80,6 +80,16 @@ fn main() {
         }
     }
 
+    // The window library needs a screen, which a session without a display does not have.
+    if NSScreen::mainScreen(MainThreadMarker::new().unwrap()).is_none() {
+        assert!(
+            std::env::var_os("BC_TEST_REQUIRE_DISPLAY").is_none(),
+            "BC_TEST_REQUIRE_DISPLAY is set, but this session has no display"
+        );
+        eprintln!("Skipped: this session has no display");
+        return;
+    }
+
     let bounds = |y: f64, height: f64| Rect {
         position: LogicalPosition::new(0.0, y).into(),
         size: LogicalSize::new(400.0, height).into(),
@@ -96,7 +106,16 @@ fn main() {
         .build_as_child(&window)
         .unwrap();
     let content = WebViewBuilder::new()
-        .with_html("<input value=abc><script>onload = () => ipc.postMessage('ready')</script>")
+        .with_html(
+            "<input value=abc><script>
+                const input = document.querySelector('input'), send = (text) => ipc.postMessage(text);
+                addEventListener('keydown', (e) => { if (e.isTrusted) send('down ' + e.key); });
+                addEventListener('keyup', (e) => { if (e.isTrusted) send('up ' + e.key); });
+                const caret = (at) => { input.focus(); input.setSelectionRange(at, at); send('placed'); };
+                const state = () => send('state ' + JSON.stringify([input.value, input.selectionStart]));
+                onload = () => send('ready');
+            </script>",
+        )
         .with_bounds(bounds(48.0, 152.0))
         .with_ipc_handler(move |request| {
             let _ = proxy.send_event(request.body().clone());
@@ -106,57 +125,58 @@ fn main() {
     // Set this to see the test fail as it did before the fix.
     let _stops = std::env::var_os("BC_TEST_WITHOUT_KEY_STOP")
         .is_none()
-        .then(|| [&toolbar, &content].map(desktop_keys::stop_unhandled_keys));
+        .then(|| [&toolbar, &content].map(desktop_keys::KeyStop::new));
 
-    let caret = |position: u32| {
-        content
-            .evaluate_script(&format!(
-                "document.querySelector('input').focus(); document.querySelector('input').setSelectionRange({position}, {position})"
-            ))
-            .unwrap();
-    };
+    // Where the caret starts, the key, its name in the page, and the field and caret afterwards.
+    let cases = [
+        (3, RIGHT, "ArrowRight", r#"["abc",3]"#),
+        (0, LEFT, "ArrowLeft", r#"["abc",0]"#),
+        (0, D, "d", r#"["dabc",1]"#),
+    ];
+    // The page reports every step, so a key that does not arrive ends in the timeout.
+    let run = |script: String| content.evaluate_script(&script).unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut next = None;
-    let mut step = 0;
-    let mut value = None;
+    let mut passed = 0;
+    let mut log = Vec::new();
+    let mut pressed = false;
+    let mut settled = None;
+    let mut failed = false;
     event_loop.run_return(|event, _, flow| {
-        match event {
-            Event::UserEvent(message) if message == "ready" => next = Some(Instant::now()),
-            Event::UserEvent(message) => value = Some(message),
-            _ => {}
-        }
-        if next.is_some_and(|at| at <= Instant::now()) {
-            match step {
-                0 => {
-                    pretend_key(&content);
-                    content.focus().unwrap();
-                    caret(3);
+        if let (Event::UserEvent(message), Some(&(start, code, name, expected))) =
+            (event, cases.get(passed))
+        {
+            log.push(message.clone());
+            if message == "ready" {
+                pretend_key(&content);
+                content.focus().unwrap();
+                run(format!("caret({start})"));
+            } else if message == "placed" {
+                press(&content, code);
+            } else if message == format!("down {name}") {
+                pressed = true;
+            } else if message == format!("up {name}") && pressed {
+                // Nothing announces that no text follows, so allow a moment for it.
+                settled = Some(Instant::now() + Duration::from_millis(150));
+            } else if message == format!("state {expected}") {
+                passed += 1;
+                pressed = false;
+                if let Some((start, ..)) = cases.get(passed) {
+                    run(format!("caret({start})"));
                 }
-                1 | 2 => press(&content, RIGHT),
-                3 => caret(0),
-                4 | 5 => press(&content, LEFT),
-                // Proves that the keys reach the field and that the caret is still at the start.
-                6 => press(&content, D),
-                7 => content
-                    .evaluate_script(
-                        "ipc.postMessage('value:' + document.querySelector('input').value)",
-                    )
-                    .unwrap(),
-                _ => {}
+            } else {
+                failed = true;
             }
-            step += 1;
-            next = Some(Instant::now() + Duration::from_millis(300));
         }
-        *flow = if value.is_some() || Instant::now() > deadline {
+        if settled.is_some_and(|at| at <= Instant::now()) {
+            settled = None;
+            run("state()".into());
+        }
+        *flow = if failed || passed == cases.len() || Instant::now() > deadline {
             ControlFlow::Exit
         } else {
-            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(50))
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(20))
         };
     });
-    assert_eq!(
-        value.as_deref(),
-        Some("value:dabc"),
-        "stopped at step {step}"
-    );
+    assert_eq!(passed, cases.len(), "the page reported {log:#?}");
     println!("Arrow keys at the edges of a text field insert nothing");
 }
