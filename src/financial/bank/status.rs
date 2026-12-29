@@ -126,6 +126,7 @@ pub(super) fn allocated(
     booking: &BankTransaction,
     allocations: &[Known<Allocation>],
 ) -> Option<Exact> {
+    let total = Exact::of(&booking.amount)?;
     let mut sum = Exact::ZERO;
     for known in allocations {
         let item = &known.item;
@@ -137,12 +138,14 @@ pub(super) fn allocated(
         {
             return None;
         }
-        sum = sum.plus(Exact::of(&item.bank_amount)?)?;
+        let part = Exact::of(&item.bank_amount)?;
+        // An opposite part would hide that the others exceed the booking.
+        if part.sign() != Ordering::Equal && part.sign() != total.sign() {
+            return None;
+        }
+        sum = sum.plus(part)?;
     }
-    let total = Exact::of(&booking.amount)?;
-    let consistent = sum.sign() == Ordering::Equal
-        || sum.sign() == total.sign() && sum.abs().compare(total.abs())? != Ordering::Greater;
-    consistent.then_some(sum)
+    (sum.abs().compare(total.abs())? != Ordering::Greater).then_some(sum)
 }
 
 fn standing(

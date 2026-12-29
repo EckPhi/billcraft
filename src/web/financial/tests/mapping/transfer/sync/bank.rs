@@ -423,6 +423,30 @@ async fn credits_overpayments_currencies_and_contradictions_are_told_apart() {
 }
 
 #[tokio::test]
+async fn an_allocation_against_the_direction_of_its_booking_proves_nothing() {
+    let (world, _worker, ledger) = bank_world().await;
+    let more = world.posted("more", "0.00", "50.00").await;
+    let back = world.posted("back", "0.00", "0.00").await;
+    // Together they equal the booking, but it never contained 150.
+    let booking = ledger.booking("t1", 10, "-100.00");
+    world.in_erp("more", |row| {
+        row.content.total = Some(money("200.00", "EUR"));
+    });
+    world.books().allocations = vec![
+        ledger.allocation("a1", &booking, &more, "-150.00"),
+        ledger.allocation("a2", &booking, &back, "50.00"),
+    ];
+    world.books().bookings = vec![booking];
+    world.refresh().await;
+    for id in ["more", "back"] {
+        world.recheck(id).await;
+        let view = world.doubt(id, "mismatch").await;
+        assert_eq!(view["payments"][0]["standing"], "mismatched");
+    }
+    assert_eq!(world.entries(None).await[0]["matching"], "mismatch");
+}
+
+#[tokio::test]
 async fn an_interrupted_or_stale_import_keeps_the_facts_but_claims_nothing_new() {
     let (world, _worker, ledger) = bank_world().await;
     let invoice = world.posted("stale", "0.00", "0.00").await;
