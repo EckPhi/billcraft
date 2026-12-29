@@ -12,7 +12,7 @@ use super::transfer::{self, Candidate};
 use crate::classification::{Classification, EffectiveTag};
 use crate::export::{hold, Hold};
 use crate::invoice_details::{AccountField, Field, TaxField};
-use crate::model::{Document, Requirement, State, TagAssignments};
+use crate::model::{Document, Requirement, State};
 use crate::payment::{Analysis, Settings};
 use crate::pdf_text::PdfText;
 use crate::store::Store;
@@ -211,24 +211,12 @@ impl Judged {
     }
 }
 
-/// What tagging rules would still change if the unread part of the PDF matched them. A person's
-/// choice wins over rules, so it can settle this.
+/// What tagging rules would still change if the unread part of the PDF matched them.
 fn undecided(state: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Option<Finding> {
-    doc.tags.retry_text.as_ref()?;
     let catalog = Catalog::of(state);
-    let effective = |tags: &TagAssignments, id: &str| {
-        let tags = catalog.effective(&doc.org_id, tags);
-        tags.iter().any(|tag| tag.id == id)
-    };
-    let found = crate::rules::evaluate(&state.tagging_rules, catalog, doc, text);
-    let added: Vec<_> = found
-        .possible
+    let possible = crate::rules::possible_tags(state, doc, text);
+    let added: Vec<_> = possible
         .iter()
-        .filter(|id| {
-            let mut tags = doc.tags.clone();
-            tags.automatic.push(id.to_string());
-            effective(&tags, id) && !effective(&doc.tags, id)
-        })
         .filter_map(|id| catalog.tag(&doc.org_id, id))
         .collect();
     if added.is_empty() {

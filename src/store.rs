@@ -402,6 +402,7 @@ pub(crate) fn migrate(s: &mut State) {
             name: s.settings.organization_name.clone(),
             vat_number: s.settings.vat_number.clone(),
             skip_before: s.settings.skip_before.clone(),
+            timezone: String::new(),
             export_pattern: s.settings.export_pattern.clone(),
             created_at: Utc::now(),
         });

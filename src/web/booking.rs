@@ -1,6 +1,6 @@
 //! The export by bank booking month. API credentials have no access, because it shows bank data.
 use super::*;
-use crate::export::booking::{self, ExportInput, Failure, Input};
+use crate::export::booking::{self, schedule, ExportInput, Failure, Input};
 
 fn failure(error: Failure) -> (StatusCode, Json<Value>) {
     match error {
@@ -70,4 +70,36 @@ pub(super) async fn export(
                 .into_response(),
         },
     }
+}
+
+#[derive(Deserialize)]
+pub(super) struct HistoryQuery {
+    destination_id: String,
+}
+
+pub(super) async fn history(
+    State(web): S,
+    headers: HeaderMap,
+    Query(query): Query<HistoryQuery>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    blocking(move || schedule::history(&web.app.store, &org.id, &query.destination_id, Utc::now()))
+        .await
+        .map(Json)
+}
+
+/// Tries a scheduled month again now.
+pub(super) async fn retry(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<Input>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    blocking(move || {
+        let store = &web.app.store;
+        schedule::retry(store, &org.id, &input, Utc::now())?;
+        schedule::history(store, &org.id, &input.destination_id, Utc::now())
+    })
+    .await
+    .map(Json)
 }

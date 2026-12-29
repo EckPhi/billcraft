@@ -105,6 +105,7 @@ fn start_workers(
     tokio::spawn(rules::worker(app.clone()));
     if schedule {
         tokio::spawn(runner::scheduler(app.clone()));
+        tokio::spawn(export::booking::schedule::worker(app.store.clone()));
     }
 }
 

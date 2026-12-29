@@ -3572,6 +3572,7 @@ function backupSettings() {
 function generalSettings() {
   const org = S.orgs.find((o) => o.id === currentOrg) || {};
   const name = inp(org.name), vat = inp(org.vat_number, { placeholder: "Enter your VAT number (optional)" }), skip = h("input", { type: "date", value: org.skip_before || "" });
+  const zone = inp(org.timezone, { placeholder: "Time zone of the server", list: "time-zones" });
   const theme = sel(S.settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { onchange: async (e) => { await api("PUT", "/api/settings", { ...S.settings, theme: e.target.value }); await reload("settings"); } });
   const vendorFilters = h("input", { type: "checkbox", role: "switch", checked: S.settings.show_vendor_filters !== false, "aria-label": "Show vendor invoice filters",
     onchange: async (e) => {
@@ -3581,11 +3582,12 @@ function generalSettings() {
       } catch (e) { fail(e); }
     } });
   // Keep the inputs mounted: native date controls can fire change for each year digit.
-  const saveOrg = async () => { try { await api("PATCH", `/api/orgs/${org.id}`, { name: name.value, vat_number: vat.value, skip_before: skip.value }); toast("Saved"); await reload("orgs", "state"); } catch (e) { fail(e); } };
-  [name, vat, skip].forEach((el) => el.addEventListener("change", saveOrg));
+  const saveOrg = async () => { try { await api("PATCH", `/api/orgs/${org.id}`, { name: name.value, vat_number: vat.value, skip_before: skip.value, timezone: zone.value }); toast("Saved"); await reload("orgs", "state"); } catch (e) { fail(e); } };
+  [name, vat, skip, zone].forEach((el) => el.addEventListener("change", saveOrg));
   return h("div", { class: "content", style: "max-width:820px" },
     h("div", { class: "section-title" }, icon("building"), "Organization"),
-    h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("VAT Number", "It is used to detect if an invoice includes your VAT number.", vat)),
+    h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("VAT Number", "It is used to detect if an invoice includes your VAT number.", vat),
+      rowItem("Time zone", "It decides when a scheduled month ends. For example Europe/Vienna.", h("div", {}, zone, h("datalist", { id: "time-zones" }, (Intl.supportedValuesOf?.("timeZone") || []).map((value) => h("option", { value })))))),
     h("div", { class: "section-title" }, icon("download"), "Download Settings"),
     h("div", { class: "rows" }, rowItem("Skip documents before this date", "Documents older than this date will not be downloaded", skip)),
     h("div", { class: "section-title" }, icon("sparkle"), "Appearance"),
@@ -5061,7 +5063,7 @@ function exportSettings() {
         const tog = h("input", { type: "checkbox", role: "switch", checked: d.enabled, title: "On", "aria-label": `Enable ${d.name || title}`, onchange: async (e) => { await api("PATCH", `/api/destinations/${d.id}`, { enabled: e.target.checked }); await refreshDestinations(); } });
         return h("div", { class: "rowi", style: "background:var(--muted)" }, h("span", { style: "width:18px" }),
           h("div", { class: "t" }, h("div", {}, d.name || title, d.booking ? h("span", { class: "pill", style: "margin-left:6px" }, "by booking month") : d.manual_only ? h("span", { class: "pill", style: "margin-left:6px" }, "only when asked") : null),
-            h("div", { class: "d" }, d.booking ? "Monthly packages" : `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
+            h("div", { class: "d" }, d.booking ? d.booking.schedule && !d.booking.schedule.paused ? "Automatic monthly packages" : "Monthly packages" : `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
             d.exporter_error ? h("div", { class: "plugin-incompatible" }, d.exporter_error) : null),
           h("label", { class: "row small" }, tog, "On"),
           definition ? h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(r.message); } catch (e) { fail(e); } } }, "Test") : null,
@@ -5096,6 +5098,18 @@ function bookingDialog(d) {
   const now = new Date(), last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const month = h("input", { type: "month", value: `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}`, placeholder: "YYYY-MM", "aria-label": "Booking month" });
   const box = h("div", { "aria-live": "polite" });
+  const past = h("div");
+  const history = async (reply) => {
+    try {
+      const data = reply || await api("GET", `/api/booking-exports?destination_id=${encodeURIComponent(d.id)}`);
+      past.replaceChildren(...bookingHistory(data, {
+        open: (value) => { month.value = value; load(); },
+        retry: async (value) => {
+          try { history(await api("POST", "/api/booking-exports/retry", { destination_id: d.id, month: value })); } catch (error) { fail(error); }
+        },
+      }).filter(Boolean));
+    } catch (error) { past.replaceChildren(h("p", { class: "notice" }, error.message)); }
+  };
   let request = 0;
   const load = async () => {
     const current = ++request;
@@ -5125,13 +5139,45 @@ function bookingDialog(d) {
         h("a", { href: url, download: `${report.month}.zip` }).click();
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
       } else toast(`${report.month} was saved to the folder`);
-      await load();
+      await Promise.all([load(), history()]);
     } catch (error) { fail(error); }
     finally { buttons.forEach((button) => { button.disabled = false; }); }
   };
   month.addEventListener("change", load);
-  modal(`Export month · ${d.name || "Folder"}`, [field("Booking month", month), box], [], true);
+  modal(`Export month · ${d.name || "Folder"}`, [field("Booking month", month), box, past], [], true);
   load();
+  history();
+}
+
+const BOOKING_JOB = {
+  waiting: ["Waiting for data", "warn"], running: ["Running", "warn"], failed: ["Failed", "warn"],
+  needs_review: ["Needs your review", "warn"], complete: ["Exported", "on"], empty: ["Nothing was paid", "on"],
+};
+
+// What was exported, what still waits, and what a person has to decide.
+function bookingHistory(data, actions) {
+  const { schedule, next, months } = data;
+  if (!schedule && !months.length) return [];
+  return [
+    h("h3", {}, "History"),
+    next ? h("p", { class: "small muted" }, `${next.month} is exported automatically on ${fmtDate(next.date)}.`) : null,
+    schedule?.paused ? h("p", { class: "notice" }, "The automatic export is paused, because this installation was restored from a backup. Turn it on again in the settings of the destination.") : null,
+    months.length ? h("div", { class: "rows" }, months.map(({ month, job, changed, revisions }) => {
+      const latest = revisions[0];
+      const waits = job && !["complete", "empty"].includes(job.status);
+      const [label, color] = changed ? ["Changed since the export", "warn"]
+        : job && (waits || !latest) ? BOOKING_JOB[job.status]
+        : latest?.complete ? latest.incomplete.length ? ["Exported, incomplete", "warn"] : ["Exported", "on"] : ["Not finished", "warn"];
+      const problems = waits ? job.problems : latest?.incomplete || [];
+      return h("div", { class: "rowi" }, h("div", { class: "t" },
+        h("div", {}, h("b", {}, month), " ", h("span", { class: `pill ${color}` }, label)),
+        problems.map((text) => h("div", { class: "small" }, text)),
+        waits && job.next_attempt ? h("div", { class: "d" }, `Next check ${fmtTime(job.next_attempt)}`) : null,
+        revisions.map((run) => h("div", { class: "d" }, `Revision ${run.revision} · ${fmtTime(run.created_at)} · ${run.invoices} ${run.invoices === 1 ? "invoice" : "invoices"} · ${run.folder ? "saved to the folder" : run.unknown_channel ? "folder or ZIP not recorded" : run.complete ? "downloaded as ZIP" : "not finished"} · run ${run.id}`))),
+      waits ? h("button", { class: "btn sm", onclick: () => actions.retry(month) }, "Try again now") : null,
+      h("button", { class: "btn sm", onclick: () => actions.open(month) }, "Open"));
+    })) : null,
+  ];
 }
 
 function bookingReport(report, note, deliver) {
@@ -5143,12 +5189,13 @@ function bookingReport(report, note, deliver) {
   const previous = report.previous;
   const correction = report.change === "correction";
   const button = (label, output, repeat, main) => h("button", { class: "btn" + (main ? " primary" : ""), onclick: () => deliver(report, output, repeat) }, label);
-  const verb = correction ? "Export correction" : report.change === "none" ? "Repeat" : "Export";
+  const partial = report.incomplete.length ? " incomplete month" : "";
+  const verb = correction ? "Export correction" : report.change === "none" ? "Repeat" : `Export${partial}`;
   return [
     note ? h("p", { class: "notice", role: "alert" }, note) : null,
     previous ? h("p", { class: "small muted" }, `Revision ${previous.revision} from ${fmtTime(previous.created_at)}${previous.complete ? "" : " was not finished"}. `,
       correction ? "Something changed since. A correction adds new files with a new manifest. The earlier files stay." : report.change === "none" ? "Nothing changed since." : "") : null,
-    report.gaps.length ? h("div", { class: "notice" }, h("b", {}, "The bank data of this month may be incomplete. "), "Payments could be missing.", h("ul", {}, report.gaps.map((x) => h("li", {}, `${x.account}: ${x.text}`)))) : null,
+    report.incomplete.length ? h("div", { class: "notice" }, h("b", {}, "This month is incomplete. "), "If you export it now, the manifest and the report say so.", h("ul", {}, report.incomplete.map((text) => h("li", {}, text)))) : null,
     h("p", {}, `${report.items.length} ${report.items.length === 1 ? "invoice" : "invoices"} selected`, report.totals.map((t) => h("span", { class: "pill", style: "margin-left:6px" }, `${t.tag}: ${t.amount} ${t.currency}`))),
     report.items.length ? h("div", { class: "rows", style: "padding:0;overflow:auto" }, h("table", {},
       h("thead", {}, h("tr", {}, h("th", {}, "Booked"), h("th", {}, "Invoice"), h("th", { style: "text-align:right" }, "Paid this month"), h("th", { style: "text-align:right" }, "Invoice total"), h("th", {}, "File"))),
@@ -5248,10 +5295,18 @@ function editDestination(d, isNew) {
     const group = sel(d.booking?.group || "", [["", "Choose a tag group…"], ...S.tags.groups.map((g) => [g.id, g.name])]);
     // Tags that stay out of the ERP are private, so a new export leaves them out until a person decides.
     const left = S.tags.tags.map((t) => { const c = checkbox(t.name, d.booking ? (d.booking.excluded_tags || []).includes(t.id) : !!t.exclude_from_erp); c.key = t.id; return c; });
+    const plan = d.booking?.schedule;
+    const automatic = checkbox("Export every month automatically", !!plan && !plan.paused, "Starts with the current month. BillCraft writes to the folder only if the month is complete, and never sends a correction by itself.", true);
+    const day = inp(String(plan?.day ?? 5), { type: "number", min: 1, max: 28 }), grace = inp(String(plan?.grace_days ?? 10), { type: "number", min: 0, max: 60 });
+    const timing = h("div", { class: "grid2" }, field("Day of the next month", day, "From 1 to 28."), field("Days to wait for missing data", grace, "After that, the month needs your review."));
+    const drawTiming = () => { timing.hidden = !automatic.input.checked; };
+    automatic.input.addEventListener("change", drawTiming);
+    drawTiming();
     const settings = h("div", {},
       h("p", { class: "small muted" }, "You export whole months with Export month. Each month folder has the invoices that the bank paid in it, a manifest and a report. The dates come from the ERP bank data."),
       field("Folders and totals by", group, "Every invoice needs exactly one tag of this group."),
-      left.length ? field("Leave out invoices tagged", h("div", { class: "grid2" }, left), "For example private invoices in the package for your tax adviser. The manifest and the report do not mention them.") : null);
+      left.length ? field("Leave out invoices tagged", h("div", { class: "grid2" }, left), "For example private invoices in the package for your tax adviser. The manifest and the report do not mention them.") : null,
+      automatic, timing);
     const custom = h("div", {}, patternEditor(sp, fp, byBooking));
     const draw = () => {
       settings.hidden = !byBooking(); invoiceOnly.hidden = byBooking();
@@ -5264,7 +5319,9 @@ function editDestination(d, isNew) {
     booking = () => {
       if (!byBooking()) return d.booking ? null : undefined;
       if (!group.value) throw new Error("Choose a tag group for the folders.");
-      return { group: group.value, excluded_tags: left.filter((t) => t.input.checked).map((t) => t.key) };
+      return { group: group.value, excluded_tags: left.filter((t) => t.input.checked).map((t) => t.key),
+        // Without a choice, a paused schedule stays as it is.
+        schedule: automatic.input.checked ? { day: Number(day.value), grace_days: Number(grace.value) } : plan?.paused ? undefined : null };
     };
     bookingEls = [field("Organize by", basis), settings];
     custom.hidden = mode.value !== "custom";

@@ -71,6 +71,7 @@ fn setup(definition: Value, bytes: Vec<u8>) -> (tempfile::TempDir, Store) {
             created_at: Utc::now(),
             vat_number: String::new(),
             skip_before: String::new(),
+            timezone: String::new(),
             export_pattern: Default::default(),
             payment_ocr: Default::default(),
             ocr_page_usage: Default::default(),

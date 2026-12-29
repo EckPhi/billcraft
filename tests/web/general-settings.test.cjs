@@ -50,7 +50,7 @@ test('saving another organization field does not interrupt the next field', asyn
   const app = harness();
   await app.inputs[0].change('Renamed');
   await app.inputs[1].change('AT456');
-  assert.deepEqual(app.calls.at(-1).body, { name: 'Renamed', vat_number: 'AT456', skip_before: '' });
+  assert.deepEqual(app.calls.at(-1).body, { name: 'Renamed', vat_number: 'AT456', skip_before: '', timezone: '' });
   assert.equal(app.renders, 0);
   assert.deepEqual(app.errors, []);
 });

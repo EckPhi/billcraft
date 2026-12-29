@@ -395,7 +395,11 @@ fn router_with_credentials(
         )
         .route("/api/destinations/{id}/test", post(destination_test))
         .route("/api/export/preview", post(export_preview))
-        .route("/api/booking-exports", post(booking::export))
+        .route(
+            "/api/booking-exports",
+            get(booking::history).post(booking::export),
+        )
+        .route("/api/booking-exports/retry", post(booking::retry))
         .route("/api/booking-exports/preview", post(booking::preview))
         .route("/api/run", get(run_get).post(run_start))
         .route("/api/run/stop", post(run_stop))
@@ -958,6 +962,13 @@ fn apply_org(o: &mut Organization, v: &Value) -> Result<(), String> {
         }
         o.skip_before = x.into();
     }
+    if let Some(zone) = v.get("timezone").and_then(Value::as_str) {
+        let zone = zone.trim();
+        if !zone.is_empty() && zone.parse::<chrono_tz::Tz>().is_err() {
+            return Err("Enter a time zone such as Europe/Vienna".into());
+        }
+        o.timezone = zone.into();
+    }
     if let Some(p) = v.get("export_pattern") {
         o.export_pattern = serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
     }
@@ -972,6 +983,7 @@ async fn org_create(State(web): S, Json(v): Json<Value>) -> ApiResult {
         name: String::new(),
         vat_number: String::new(),
         skip_before: String::new(),
+        timezone: String::new(),
         export_pattern: ExportPattern::default(),
         created_at: Utc::now(),
     };
@@ -3210,10 +3222,10 @@ fn configure_booking(
     v: &Value,
 ) -> anyhow::Result<()> {
     if let Some(booking) = v.get("booking") {
-        store.read(|s| crate::export::booking::configure(s, dest, booking))?;
+        store.read(|s| crate::export::booking::configure(s, dest, booking, Utc::now()))?;
     }
     if dest.booking.is_some() {
-        // Only a person starts such an export.
+        // It receives whole months, not single invoices.
         dest.manual_only = true;
     }
     Ok(())

@@ -752,6 +752,8 @@ pub(crate) struct BookedInvoice {
     pub record: String,
     /// The linked BillCraft invoice.
     pub document: Option<String>,
+    /// A person deleted the BillCraft invoice for good.
+    pub deleted: bool,
     /// The ERP cancelled or deleted the invoice.
     pub void: bool,
     pub total: Option<Money>,
@@ -838,6 +840,7 @@ pub(crate) fn booked(
             })
             .collect();
         invoices.push(BookedInvoice {
+            deleted: link.is_some() && doc.is_none(),
             document: doc.map(|doc| doc.id.clone()),
             void: link.is_some_and(|link| {
                 matches!(link.state, link::State::Cancelled | link::State::Deleted)

@@ -516,6 +516,24 @@ pub struct BookingExport {
     /// Invoices with one of these tags are left out.
     #[serde(default)]
     pub excluded_tags: Vec<String>,
+    /// Exports each month by itself. Without it, only a person starts an export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<BookingSchedule>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BookingSchedule {
+    /// The day of the next month on which a month is exported, from 1 to 28.
+    pub day: u8,
+    /// How many days BillCraft waits for missing data before a person has to look.
+    #[serde(default)]
+    pub grace_days: u8,
+    /// The first month to export (YYYY-MM), so that turning it on never exports old months.
+    #[serde(default)]
+    pub since: String,
+    /// A restored backup keeps the settings, but must not write to the same folder by itself.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -672,9 +690,22 @@ pub struct Organization {
     /// Skip documents before this date (YYYY-MM-DD).
     #[serde(default)]
     pub skip_before: String,
+    /// An IANA name such as `Europe/Vienna`. Empty: the time zone of the server.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub timezone: String,
     #[serde(default)]
     pub export_pattern: ExportPattern,
     pub created_at: DateTime<Utc>,
+}
+
+impl Organization {
+    /// The date in the time zone of the organization.
+    pub fn date(&self, time: DateTime<Utc>) -> chrono::NaiveDate {
+        match self.timezone.parse::<chrono_tz::Tz>() {
+            Ok(zone) => time.with_timezone(&zone).date_naive(),
+            Err(_) => time.with_timezone(&chrono::Local).date_naive(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

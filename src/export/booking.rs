@@ -2,6 +2,7 @@
 //! manifest and a report. The ERP proves each payment, and nothing falls back to the invoice date.
 mod manifest;
 mod report;
+pub(crate) mod schedule;
 pub(crate) mod storage;
 
 use super::package::{self, Access};
@@ -9,6 +10,7 @@ use crate::classification::Classification;
 use crate::financial::bank::{self, Booked, BookedInvoice, Gap, Standing};
 use crate::financial::contract::{DateRange, Money};
 use crate::model::*;
+use crate::pdf_text::PdfText;
 use crate::store::{hex, validate_pdf_name, Store};
 use crate::tags::Catalog;
 use anyhow::{ensure, Context};
@@ -18,7 +20,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// Packages are built one after the other, so a repeated click cannot create two revisions.
@@ -110,6 +112,11 @@ struct Content {
     gaps: Vec<Uncovered>,
     /// IDs of the bank accounts without a gap.
     covered: Vec<String>,
+    /// Why the package may not have everything, besides the gaps. Nothing here identifies an
+    /// invoice, because it can be one that the package must not mention. Missing in packages of
+    /// earlier versions.
+    #[serde(default)]
+    open: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -138,6 +145,14 @@ impl Content {
             .collect()
     }
 
+    /// Why the package is incomplete, if it is.
+    fn reasons(&self) -> Vec<String> {
+        let gaps = self.gaps.iter();
+        gaps.map(|gap| format!("{}: {}", gap.account, gap.text()))
+            .chain(self.open.iter().flatten().cloned())
+            .collect()
+    }
+
     /// Whether a new export would tell the recipient the same. Data of an account that was complete
     /// and only became old does not make a package wrong.
     fn same(&self, new: &Self) -> bool {
@@ -152,6 +167,7 @@ impl Content {
             |entry: &&Uncovered| entry.gap == Gap::Stale && self.covered.contains(&entry.id);
         self.group == new.group
             && self.excluded == new.excluded
+            && (self.open.is_none() || self.open == new.open)
             && self
                 .gaps
                 .iter()
@@ -181,6 +197,14 @@ impl Obsolete {
     }
 }
 
+/// An export to a folder, finished or not. A ZIP does not change it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Attempt {
+    root: String,
+    /// The schedule started it, not a person.
+    scheduled: bool,
+}
+
 /// One revision of a package.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Run {
@@ -189,12 +213,29 @@ pub(crate) struct Run {
     created_at: DateTime<Utc>,
     /// A recipient may have seen the manifest of this revision.
     published: bool,
+    /// The latest export to a folder. Set before the first PDF is written, because a recipient may
+    /// see that one.
+    #[serde(default)]
+    attempt: Option<Attempt>,
     complete: bool,
+    /// When it was written to the folder. A ZIP does not count.
+    #[serde(default)]
+    folder: Option<DateTime<Utc>>,
     content: Content,
     obsolete: Vec<Obsolete>,
 }
 
 impl Run {
+    /// A recipient may have seen some of it, so it is only finished or corrected, never replaced.
+    fn visible(&self) -> bool {
+        self.published || self.attempt.is_some()
+    }
+
+    /// An earlier version did not record whether it wrote a package to the folder.
+    fn unknown_channel(&self) -> bool {
+        self.published && self.folder.is_none() && self.content.open.is_none()
+    }
+
     fn file(&self, stem: &str, extension: &str) -> String {
         let month = &self.content.month;
         match self.revision {
@@ -272,7 +313,12 @@ pub fn pattern(dest: &Destination, booking: &BookingExport) -> ExportPattern {
 }
 
 /// Applies the settings of a request. Without a choice, tags that stay out of the ERP are left out.
-pub fn configure(state: &State, dest: &mut Destination, value: &Value) -> anyhow::Result<()> {
+pub fn configure(
+    state: &State,
+    dest: &mut Destination,
+    value: &Value,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
     if value.is_null() {
         dest.booking = None;
         return Ok(());
@@ -286,6 +332,20 @@ pub fn configure(state: &State, dest: &mut Destination, value: &Value) -> anyhow
             .filter(|tag| tag.org_id == dest.org_id && tag.exclude_from_erp)
             .map(|tag| tag.id.clone())
             .collect();
+    }
+    let before = dest.booking.take().and_then(|old| old.schedule);
+    if value.get("schedule").is_none() {
+        booking.schedule = before;
+    } else if let Some(schedule) = &mut booking.schedule {
+        schedule.since = match before {
+            Some(old) if !old.paused => old.since,
+            _ => {
+                let org = state.organizations.iter().find(|org| org.id == dest.org_id);
+                let today = org.context("Unknown organization")?.date(now);
+                today.format("%Y-%m").to_string()
+            }
+        };
+        schedule.paused = false;
     }
     dest.booking = Some(booking);
     // An older BillCraft version ignores the setting, and must not fill the folder by itself.
@@ -302,6 +362,13 @@ pub fn validate(state: &State, dest: &Destination, access: &Access) -> anyhow::R
         anyhow::bail!("Only a folder can receive an export by bank booking month");
     };
     check(Catalog::of(state), dest, booking)?;
+    if let Some(schedule) = &booking.schedule {
+        ensure!(
+            (1..=28).contains(&schedule.day),
+            "Choose an export day from 1 to 28"
+        );
+        ensure!(schedule.grace_days <= 60, "Wait at most 60 days");
+    }
     let folder = |dest: &Destination| -> PathBuf {
         PathBuf::from(super::f(dest, directory))
             .components()
@@ -340,6 +407,9 @@ fn check(catalog: Catalog<'_>, dest: &Destination, booking: &BookingExport) -> a
     crate::template::validate_group_ids(&pattern(dest, booking), &groups)
 }
 
+/// Nobody knows yet whether the destination leaves the invoice out.
+const UNDECIDED: &str = "awaiting_text";
+
 enum Choice {
     Take(Box<Item>),
     /// Something that a person can correct.
@@ -367,6 +437,7 @@ struct Selector<'a> {
     booking: &'a BookingExport,
     pattern: ExportPattern,
     dates: DateRange,
+    text: &'a dyn Fn(&Document) -> PdfText,
 }
 
 impl Selector<'_> {
@@ -396,12 +467,56 @@ impl Selector<'_> {
             ));
         }
         // Such a rule could still make the invoice private.
-        doc.tags.awaiting_text.then(|| {
-            (
-                "awaiting_text",
-                "The tagging rules still wait for the text of the PDF".into(),
-            )
+        if doc.tags.awaiting_text || self.outdated(doc) {
+            let reason = "The tagging rules still wait for the text of the PDF";
+            return Some((UNDECIDED, reason.into()));
+        }
+        let possible = crate::rules::possible_tags(self.state, doc, &|| (self.text)(doc));
+        let private = |id: &&String| self.booking.excluded_tags.contains(id);
+        possible.iter().find(private).map(|id| {
+            let name = catalog.tag(&doc.org_id, id).map_or("", |tag| &tag.name);
+            let reason = format!(
+                "A part of the PDF could not be read, so a rule could still add the tag {name}. \
+                 Add the tag or clear its group in the invoice"
+            );
+            (UNDECIDED, reason)
         })
+    }
+
+    /// The rules have not seen the current text of the PDF.
+    fn outdated(&self, doc: &Document) -> bool {
+        crate::rules::outdated(doc, &|| (self.text)(doc))
+    }
+
+    /// Whether a rule that waits for an unread page could change the folder or the totals.
+    fn undecided(&self, doc: &Document) -> bool {
+        let catalog = Catalog::of(self.state);
+        let mut needed = crate::template::pattern_group_ids(&self.pattern);
+        needed.push(self.booking.group.clone());
+        crate::rules::possible_tags(self.state, doc, &|| (self.text)(doc))
+            .iter()
+            .filter_map(|id| catalog.group_of(catalog.tag(&doc.org_id, id)?))
+            .any(|group| needed.contains(&group.id))
+    }
+
+    /// Whether such a rule could replace every tag that leaves the invoice out.
+    fn could_return(&self, doc: &Document) -> bool {
+        if self.outdated(doc) {
+            return true;
+        }
+        let catalog = Catalog::of(self.state);
+        let possible = crate::rules::possible_tags(self.state, doc, &|| (self.text)(doc));
+        let group = |id: &str| catalog.group_of(catalog.tag(&doc.org_id, id)?);
+        let mut tags = Classification::of(catalog, doc).tags;
+        tags.retain(|tag| self.booking.excluded_tags.contains(&tag.id));
+        !tags.is_empty()
+            && tags.iter().all(|tag| {
+                group(&tag.id).is_some_and(|own| {
+                    let other = |id: &&String| !self.booking.excluded_tags.contains(id);
+                    let mut others = possible.iter().filter(other);
+                    others.any(|id| group(id).is_some_and(|group| group.id == own.id))
+                })
+            })
     }
 
     /// The invoices of earlier files that a correction must not name. The tags of an invoice that
@@ -731,10 +846,17 @@ fn plan(
         booking,
         pattern: pattern(dest, booking),
         dates,
+        text: &|doc| {
+            crate::database::pdf_text(db, &doc.org_id, &doc.pdf_sha256).unwrap_or_else(|error| {
+                eprintln!("Could not read PDF text for a monthly export: {error:#}");
+                PdfText::Pending
+            })
+        },
     };
     let mut items = Vec::new();
     let (mut blocked, mut skipped, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
-    let mut unknown = 0;
+    let (mut unknown, mut foreign, mut unconfirmed) = (0, 0, 0);
+    let mut undecided = false;
     for invoice in &invoices {
         let doc = invoice
             .document
@@ -744,14 +866,32 @@ fn plan(
             let paid = |payment: &bank::BookedPayment| {
                 payment.standing == Standing::Confirmed && dates.contains(payment.booking_date)
             };
-            unknown += usize::from(invoice.payments.iter().any(paid));
+            let paid = usize::from(invoice.payments.iter().any(paid));
+            unknown += paid;
+            // A person deleted the others for good, so they are not missing.
+            foreign += paid * usize::from(!invoice.deleted);
+            let open = |payment: &&bank::BookedPayment| {
+                !matches!(
+                    payment.standing,
+                    Standing::Confirmed | Standing::Reversed | Standing::Retracted
+                ) && dates.contains(payment.booking_date)
+            };
+            if !invoice.deleted {
+                unconfirmed += invoice.payments.iter().filter(open).count();
+            }
             continue;
         };
         match selector.choose(invoice, doc)? {
-            Choice::Take(item) => items.push(*item),
+            Choice::Take(item) => {
+                undecided |= selector.undecided(doc);
+                items.push(*item);
+            }
             Choice::Block(entry) => blocked.push(entry),
             Choice::Skip(entry) => skipped.push(entry),
-            Choice::Hide(entry) => hidden.push(entry),
+            Choice::Hide(entry) => {
+                undecided |= selector.could_return(doc);
+                hidden.push(entry);
+            }
         }
     }
     items.sort_by(|a, b| {
@@ -765,6 +905,12 @@ fn plan(
         .unwrap_or_default();
     assign_paths(&mut items, previous.as_ref());
     let count = blocked.len();
+    let open = open_reasons(
+        count,
+        unconfirmed + items.iter().map(|item| item.notes.len()).sum::<usize>(),
+        foreign,
+        undecided || hidden.iter().any(|entry| entry.code == UNDECIDED),
+    );
     blocked.extend(skipped);
     Ok(Plan {
         content: Content {
@@ -777,6 +923,7 @@ fn plan(
             excluded: blocked,
             gaps,
             covered,
+            open: Some(open),
         },
         blocked: count,
         hidden,
@@ -784,6 +931,37 @@ fn plan(
         previous,
         withheld,
     })
+}
+
+/// What keeps a month from being complete, besides gaps in the bank data.
+fn open_reasons(
+    blocked: usize,
+    unconfirmed: usize,
+    unknown: usize,
+    undecided: bool,
+) -> Vec<String> {
+    let count = |n: usize, one: &str, many: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {many}")),
+    };
+    [
+        count(blocked, "invoice is blocked", "invoices are blocked"),
+        count(
+            unconfirmed,
+            "payment is not confirmed",
+            "payments are not confirmed",
+        ),
+        count(
+            unknown,
+            "paid invoice of the ERP is not in BillCraft",
+            "paid invoices of the ERP are not in BillCraft",
+        ),
+        undecided.then(|| "BillCraft has not finished checking every invoice".into()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 impl Plan {
@@ -858,7 +1036,7 @@ impl Plan {
             "items": items, "blocked": blocked, "skipped": skipped, "left_out": self.hidden,
             "gaps": content.gaps.iter().map(|gap| json!({"account": gap.account, "gap": gap.gap, "text": gap.text()})).collect::<Vec<_>>(),
             "totals": content.totals(), "unknown_invoices": self.unknown,
-            "change": change, "obsolete": if unchanged { Vec::new() } else { self.obsolete() },
+            "incomplete": content.reasons(), "change": change, "obsolete": if unchanged { Vec::new() } else { self.obsolete() },
             "previous": self.previous.as_ref().map(summary),
             // A correction can also withdraw everything.
             "exportable": !content.items.is_empty() || self.previous.is_some(),
@@ -872,7 +1050,9 @@ impl Plan {
 
 fn summary(run: &Run) -> Value {
     json!({"id": run.id, "revision": run.revision, "created_at": run.created_at,
-        "complete": run.complete, "invoices": run.content.items.len()})
+        "complete": run.complete, "invoices": run.content.items.len(),
+        "incomplete": run.content.reasons(), "folder": run.folder,
+        "unknown_channel": run.unknown_channel()})
 }
 
 #[derive(Clone, Deserialize)]
@@ -934,21 +1114,15 @@ pub fn export(store: &Store, org: &str, input: ExportInput) -> Result<Delivered,
         destination_id: input.destination_id,
         month: input.month,
     };
-    let (mut run, dest, directory, name, replaces, fixed) = with_db(store, |state, db| {
-        let (dest, _, directory) = destination(state, org, &query.destination_id)?;
-        let name = state.organizations.iter().find(|entry| entry.id == org);
-        let name = name.map(|org| org.name.clone()).unwrap_or_default();
+    let delivery = with_db(store, |state, db| {
+        let (dest, ..) = destination(state, org, &query.destination_id)?;
         let revisions = storage::revisions(db, org, &dest.id, &query.month)?;
-        let published = revisions.iter().filter(|run| run.published);
-        let fixed: HashSet<_> = published
-            .flat_map(|run| run.content.items.iter().map(|item| item.path.clone()))
-            .collect();
         if let Some(id) = &input.repeat {
             let run = revisions
                 .into_iter()
                 .find(|run| run.id == *id)
                 .ok_or(Failure::NotFound("This revision does not exist any more"))?;
-            return Ok((run, dest.clone(), directory, name, false, fixed));
+            return Delivery::of(state, db, org, dest, run, false);
         }
         let plan = plan(state, db, store, org, &query)?;
         let report = plan.report(dest);
@@ -964,48 +1138,110 @@ pub fn export(store: &Store, org: &str, input: ExportInput) -> Result<Delivered,
         } else {
             plan.previous.expect("unchanged since a revision")
         };
-        Ok((run, dest.clone(), directory, name, new, fixed))
+        Delivery::of(state, db, org, dest, run, new)
     })?;
-    // Nothing is written if one of the files is damaged.
-    let pdfs = Pdfs { store };
-    for item in &run.content.items {
-        pdfs.read(item)?;
-    }
-    let save = |run: &Run| {
-        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-        storage::save(&db, org, &dest.id, run)
-    };
-    let zip = match input.output {
-        Output::Zip => {
-            let bytes = zip(&run, &name, &pdfs)?;
-            (run.published, run.complete) = (true, true);
-            save(&run)?;
-            Some(bytes)
-        }
-        Output::Folder => {
-            // After a crash, this record leads back to the same revision.
-            if replaces {
-                save(&run)?;
-            }
-            let root = super::folder_root(&store.dir, &dest, &directory);
-            folder(&mut run, &root, &name, &pdfs, &fixed, &save)?;
-            None
-        }
-    };
+    let (run, zip) = delivery.write(store, org, input.output, false)?;
     Ok(Delivered {
         run: summary(&run),
         zip,
     })
 }
 
+/// A revision on its way to the folder or into a ZIP. The caller holds `RUNNING`.
+struct Delivery {
+    run: Run,
+    dest: Destination,
+    directory: String,
+    /// The name of the organization.
+    name: String,
+    /// The revision is not stored yet.
+    new: bool,
+    /// Paths of published revisions.
+    fixed: HashSet<String>,
+}
+
+impl Delivery {
+    fn of(
+        state: &State,
+        db: &rusqlite::Connection,
+        org: &str,
+        dest: &Destination,
+        run: Run,
+        new: bool,
+    ) -> Result<Self, Failure> {
+        let (_, _, directory) = destination(state, org, &dest.id)?;
+        let name = state.organizations.iter().find(|entry| entry.id == org);
+        let revisions = storage::revisions(db, org, &dest.id, &run.content.month)?;
+        let published = revisions.iter().filter(|run| run.published);
+        Ok(Self {
+            fixed: published
+                .flat_map(|run| run.content.items.iter().map(|item| item.path.clone()))
+                .collect(),
+            name: name.map(|org| org.name.clone()).unwrap_or_default(),
+            dest: dest.clone(),
+            directory,
+            run,
+            new,
+        })
+    }
+
+    fn write(
+        self,
+        store: &Store,
+        org: &str,
+        output: Output,
+        scheduled: bool,
+    ) -> Result<(Run, Option<Vec<u8>>), Failure> {
+        let Self {
+            mut run,
+            dest,
+            directory,
+            name,
+            new,
+            fixed,
+        } = self;
+        // Nothing is written if one of the files is damaged.
+        let pdfs = Pdfs { store };
+        for item in &run.content.items {
+            pdfs.read(item)?;
+        }
+        let save = |run: &Run| {
+            let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+            storage::save(&db, org, &dest.id, run)
+        };
+        let zip = match output {
+            Output::Zip => {
+                let bytes = zip(&run, &name, &pdfs)?;
+                (run.published, run.complete) = (true, true);
+                save(&run)?;
+                Some(bytes)
+            }
+            Output::Folder => {
+                // After a crash, this record leads back to the same revision.
+                if new {
+                    save(&run)?;
+                }
+                let root = super::folder_root(&store.dir, &dest, &directory);
+                let attempt = Attempt {
+                    root: root.to_string_lossy().into_owned(),
+                    scheduled,
+                };
+                folder(&mut run, attempt, &name, &pdfs, &fixed, &save)?;
+                None
+            }
+        };
+        Ok((run, zip))
+    }
+}
+
 impl Plan {
-    /// The next revision. One whose manifest was never written is replaced.
+    /// The next revision. One of which nothing was written is replaced.
     fn next(self, org: &str, destination: &str) -> Run {
         let obsolete = self.obsolete();
         let revision = self
             .previous
             .as_ref()
-            .map_or(1, |run| run.revision + u32::from(run.published));
+            .map_or(1, |run| run.revision + u32::from(run.visible()));
         let basis = json!([
             org,
             destination,
@@ -1019,7 +1255,9 @@ impl Plan {
             revision,
             created_at: Utc::now(),
             published: false,
+            attempt: None,
             complete: false,
+            folder: None,
             content: self.content,
             obsolete,
         }
@@ -1071,15 +1309,16 @@ fn zip(run: &Run, org: &str, pdfs: &Pdfs<'_>) -> Result<Vec<u8>, Failure> {
 /// published revision, so its file cannot get another name.
 fn folder(
     run: &mut Run,
-    root: &Path,
+    attempt: Attempt,
     org: &str,
     pdfs: &Pdfs<'_>,
     fixed: &HashSet<String>,
     save: &dyn Fn(&Run) -> rusqlite::Result<()>,
 ) -> Result<(), Failure> {
+    let root = std::path::PathBuf::from(&attempt.root);
     let full = |path: &str| {
         path.split('/')
-            .fold(root.to_path_buf(), |full, part| full.join(part))
+            .fold(root.clone(), |full, part| full.join(part))
     };
     let taken = |path: &str| {
         invalid(format!(
@@ -1106,15 +1345,38 @@ fn folder(
             None => name.into_owned(),
         })
     };
-    let before = run.content.clone();
-    for item in &mut run.content.items {
-        let path = write(&item.path, &item.document, &pdfs.read(item)?)?;
-        if path != item.path && fixed.contains(&item.path) {
-            return Err(taken(&item.path));
-        }
-        item.path = path;
+    // The record comes before the first file. Without it, a failure between two files could leave one
+    // that no manifest ever names.
+    let before = run.attempt.replace(attempt);
+    let new = before != run.attempt;
+    if new {
+        save(run)?;
     }
-    if !run.published || run.content != before {
+    for index in 0..run.content.items.len() {
+        let item = &run.content.items[index];
+        let path = match pdfs
+            .read(item)
+            .and_then(|pdf| write(&item.path, &item.document, &pdf))
+        {
+            Ok(path) => path,
+            Err(failure) => {
+                // Nothing was written, for example because the drive is missing.
+                if new && index == 0 {
+                    run.attempt = before;
+                    save(run)?;
+                }
+                return Err(failure);
+            }
+        };
+        if path != item.path {
+            if fixed.contains(&item.path) {
+                return Err(taken(&item.path));
+            }
+            run.content.items[index].path = path;
+            save(run)?;
+        }
+    }
+    if !run.published {
         run.published = true;
         save(run)?;
     }
@@ -1125,8 +1387,9 @@ fn folder(
         &run.id,
         &manifest::render(run),
     )?;
-    if !run.complete {
+    if !run.complete || run.folder.is_none() {
         run.complete = true;
+        run.folder = Some(Utc::now());
         save(run)?;
     }
     Ok(())
@@ -1155,7 +1418,9 @@ mod tests {
             revision: 1,
             created_at: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
             published: true,
+            attempt: None,
             complete: true,
+            folder: None,
             content: Content {
                 month: "2026-12".into(),
                 group: "Cost center".into(),
@@ -1163,6 +1428,7 @@ mod tests {
                 excluded: vec![],
                 gaps: vec![],
                 covered: vec!["giro".into()],
+                open: Some(vec![]),
             },
             obsolete: vec![],
         }
@@ -1222,8 +1488,36 @@ mod tests {
         assert!(!old.same(&new));
         new.items[0].other_months.clear();
         assert!(old.same(&new));
+        new.open = Some(vec!["1 invoice is blocked".into()]);
+        assert!(!old.same(&new));
+        // A package of an earlier version did not say, which is no reason for a correction.
+        let mut earlier = old.clone();
+        earlier.open = None;
+        assert!(earlier.same(&new));
+        new.open = old.open.clone();
         new.items[0].tag.name = "Other".into();
         assert!(!old.same(&new));
+    }
+
+    #[test]
+    fn a_package_of_an_earlier_version_is_repeated_as_it_was() {
+        let mut run = run(vec![item("a", "a.pdf")]);
+        let gap = Uncovered {
+            id: "giro".into(),
+            account: "Giro".into(),
+            gap: Gap::Incomplete,
+        };
+        run.content.gaps.push(gap);
+        let lines = |run: &Run| {
+            let text = String::from_utf8(manifest::render(run)).unwrap();
+            text.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        let new = lines(&run);
+        assert!(new[0].ends_with(",path,note") && new.len() == 3, "{new:?}");
+        run.content.open = None;
+        let old = lines(&run);
+        assert!(old[0].ends_with(",path") && old.len() == 2, "{old:?}");
+        assert_eq!(format!("{},", old[1]), new[1]);
     }
 
     #[test]

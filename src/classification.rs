@@ -106,6 +106,7 @@ impl ExportContext {
                     name: String::new(),
                     vat_number: String::new(),
                     skip_before: String::new(),
+                    timezone: String::new(),
                     export_pattern: ExportPattern::default(),
                     created_at: chrono::Utc::now(),
                 }),

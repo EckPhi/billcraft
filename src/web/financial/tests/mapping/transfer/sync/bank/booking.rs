@@ -548,3 +548,643 @@ async fn a_booking_destination_never_exports_by_invoice_date() {
     fixture.call("DELETE", &settings, Value::Null).await;
     assert_eq!(count(world, "booking_exports"), 0);
 }
+
+impl Office {
+    /// Turns the schedule on as if it had been on since the month of `since`.
+    async fn schedule(&self, dest: &str, since: NaiveDate, grace: u8) {
+        let mut booking = self.world.fixture.store.read(|state| {
+            let dest = state.destinations.iter().find(|entry| entry.id == dest);
+            json!(dest.unwrap().booking)
+        });
+        booking["schedule"] = json!({"day": 1, "grace_days": grace});
+        let settings = format!("/api/destinations/{dest}");
+        let body = json!({"booking": booking});
+        let (code, reply) = self.world.fixture.call("PATCH", &settings, body).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        // Turning it on never exports old months, whatever the request says.
+        let today = chrono::Local::now().date_naive();
+        assert_eq!(reply["booking"]["schedule"]["since"], name(today));
+        self.tick(0).await;
+        assert_eq!(self.history(dest).await["months"], json!([]));
+        self.edit(dest, |schedule| schedule.since = name(since));
+    }
+
+    fn edit(&self, dest: &str, change: impl FnOnce(&mut crate::model::BookingSchedule)) {
+        self.world.fixture.store.update(|state| {
+            let mut all = state.destinations.iter_mut();
+            let dest = all.find(|entry| entry.id == dest).unwrap();
+            change(dest.booking.as_mut().unwrap().schedule.as_mut().unwrap());
+        });
+    }
+
+    async fn tick(&self, hours: i64) {
+        let store = self.world.fixture.store.clone();
+        let time = Utc::now() + chrono::Duration::hours(hours);
+        tokio::task::spawn_blocking(move || crate::export::booking::schedule::tick(&store, time))
+            .await
+            .unwrap();
+    }
+
+    async fn history(&self, dest: &str) -> Value {
+        let path = format!("{EXPORT}?destination_id={dest}");
+        let (code, reply) = self.world.fixture.call("GET", &path, Value::Null).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        reply
+    }
+
+    async fn month(&self, dest: &str, date: NaiveDate) -> Value {
+        let history = self.history(dest).await;
+        let mut rows = history["months"].as_array().unwrap().iter();
+        rows.find(|row| row["month"] == name(date)).unwrap().clone()
+    }
+
+    fn sql(&self, query: &str) {
+        let db = self.world.fixture.store.db.lock().unwrap();
+        db.execute_batch(query).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_schedule_exports_complete_months_once() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let first = office.invoice("first").await;
+    let second = office.invoice("second").await;
+    office.pay("p1", day(2, 25), &first, "-100.00");
+    let last = office.pay("p2", day(1, 3), &second, "-100.00");
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    world.paid("second", "paid").await;
+    let dest = office.adviser().await;
+    office.schedule(&dest, day(3, 1), 0).await;
+
+    // Several timers at the same time, after a pause over three months. One had no payment.
+    tokio::join!(office.tick(0), office.tick(0), office.tick(0));
+    let status = |row: &Value| row["job"]["status"].as_str().unwrap().to_owned();
+    assert_eq!(status(&office.month(&dest, day(3, 1)).await), "empty");
+    for months in [2, 1] {
+        let row = office.month(&dest, day(months, 1)).await;
+        assert_eq!(status(&row), "complete", "{row}");
+        assert_eq!(row["revisions"].as_array().unwrap().len(), 1);
+        assert_eq!(row["revisions"][0]["incomplete"], json!([]));
+        assert_eq!(row["changed"], false);
+    }
+    let out = files(&office.folder);
+    assert_eq!(out.len(), 6, "{:?}", out.keys());
+
+    // A late reversal waits for a person, who exports the correction.
+    office.undo(&last, day(1, 20));
+    world.refresh().await;
+    office.tick(100).await;
+    assert_eq!(files(&office.folder), out);
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(
+        (&row["changed"], &row["job"]["status"]),
+        (&json!(true), &json!("complete"))
+    );
+    assert_eq!(office.saved(&dest, day(1, 1)).await["revision"], 2);
+    assert_eq!(office.month(&dest, day(1, 1)).await["changed"], false);
+    assert!(out
+        .iter()
+        .all(|(path, file)| files(&office.folder)[path] == *file));
+
+    // A restored copy keeps the history but does not write to the same folder by itself.
+    let contents = crate::archive::Contents {
+        documents: false,
+        settings: true,
+        credentials: true,
+    };
+    let base = world.fixture.directory.path();
+    let backup = crate::archive::backup_file(&world.fixture.store, base, contents).unwrap();
+    let target = base.join("restored");
+    crate::archive::restore(backup.path(), &target).unwrap();
+    let copy = Arc::new(Store::open(&target).unwrap());
+    let before = files(&office.folder);
+    crate::export::booking::schedule::tick(&copy, Utc::now());
+    assert_eq!(files(&office.folder), before);
+    let history =
+        crate::export::booking::schedule::history(&copy, &world.fixture.org, &dest, Utc::now());
+    let Ok(history) = history else {
+        panic!("the history is readable")
+    };
+    assert_eq!(
+        (&history["schedule"]["paused"], &history["next"]),
+        (&json!(true), &Value::Null)
+    );
+
+    let (code, _) = world
+        .fixture
+        .call_as(
+            "other-org",
+            "GET",
+            &format!("{EXPORT}?destination_id={dest}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let settings = format!("/api/destinations/{dest}");
+    for schedule in [
+        json!({"day": 0}),
+        json!({"day": 29}),
+        json!({"day": 5, "grace_days": 61}),
+    ] {
+        let body = json!({"booking": {"group": office.group, "schedule": schedule}});
+        assert_eq!(
+            world.fixture.call("PATCH", &settings, body).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    world.fixture.call("DELETE", &settings, Value::Null).await;
+    assert_eq!(count(world, "booking_jobs"), 0);
+}
+
+#[tokio::test]
+async fn an_incomplete_month_waits_for_a_person() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let good = office.invoice("good").await;
+    let untagged = office.invoice("untagged").await;
+    office.pay("p1", day(1, 3), &good, "-100.00");
+    office.pay("p2", day(1, 4), &untagged, "-100.00");
+    office.pay("p3", day(1, 5), "foreign", "-5.00");
+    world.edit("untagged", |doc| doc.tags.manual.clear());
+    world.books().complete = Some(DateRange {
+        from: day(3, 1),
+        through: day(1, 10),
+    });
+    world.refresh().await;
+    world.paid("good", "paid").await;
+    let dest = office.adviser().await;
+    office.schedule(&dest, day(1, 1), 60).await;
+    office.tick(0).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "waiting", "{row}");
+    let problems = row["job"]["problems"].to_string();
+    for part in [
+        "Giro: The ERP does not confirm",
+        "1 invoice is blocked",
+        "1 paid invoice of the ERP",
+    ] {
+        assert!(problems.contains(part), "{problems}");
+    }
+    assert!(files(&office.folder).is_empty());
+
+    // Nothing more can arrive after the grace period, so a person is asked.
+    office.edit(&dest, |schedule| schedule.grace_days = 0);
+    office.tick(2).await;
+    assert_eq!(
+        office.month(&dest, day(1, 1)).await["job"]["status"],
+        "needs_review"
+    );
+    assert!(files(&office.folder).is_empty());
+
+    // The person delivers it as it is. Everybody can see that it is incomplete.
+    let run = office.saved(&dest, day(1, 1)).await;
+    assert_eq!(run["incomplete"].as_array().unwrap().len(), 3);
+    let month = name(day(1, 1));
+    let manifest = lines(&files(&office.folder)[&format!("{month}/export_manifest.csv")]);
+    let open = manifest.iter().filter(|line| line.contains(",incomplete,"));
+    assert_eq!(open.count(), 3, "{manifest:?}");
+    office.tick(4).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(
+        (&row["job"]["status"], &row["changed"]),
+        (&json!("complete"), &json!(false))
+    );
+
+    // What was missing arrives later. The first package stays, and a person sends a correction.
+    world.edit("untagged", |doc| {
+        doc.tags.manual = vec![office.house.clone()]
+    });
+    let before = files(&office.folder);
+    office.tick(6).await;
+    assert_eq!(files(&office.folder), before);
+    assert_eq!(office.month(&dest, day(1, 1)).await["changed"], true);
+}
+
+#[tokio::test]
+async fn an_interrupted_or_failed_export_continues_with_the_same_revision() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let first = office.invoice("first").await;
+    office.pay("p1", day(1, 3), &first, "-100.00");
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    let dest = office.adviser().await;
+    office.schedule(&dest, day(1, 1), 0).await;
+
+    // The folder is not available. The next attempt waits, unless a person asks for it.
+    std::fs::write(&office.folder, b"not a folder").unwrap();
+    office.tick(0).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(
+        (&row["job"]["status"], &row["job"]["attempts"]),
+        (&json!("failed"), &json!(1))
+    );
+    std::fs::remove_file(&office.folder).unwrap();
+    office.tick(0).await;
+    assert!(files(&office.folder).is_empty());
+    let retry = "/api/booking-exports/retry";
+    let body = json!({"destination_id": dest, "month": name(day(1, 1))});
+    let (code, reply) = world.fixture.call("POST", retry, body.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    assert_eq!(reply["months"][0]["job"]["status"], "complete", "{reply}");
+    let (code, _) = world.fixture.call("POST", retry, body).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let out = files(&office.folder);
+    assert_eq!(out.len(), 3);
+
+    // BillCraft stops after the PDFs, before the manifest. A tag changes before it starts again.
+    let month = name(day(1, 1));
+    let interrupt = || {
+        let _ = std::fs::remove_file(office.folder.join(format!("{month}/export_manifest.csv")));
+        office.sql(
+            "UPDATE booking_exports SET data=json_set(data, '$.complete', json('false'), '$.folder', NULL);
+             UPDATE booking_jobs SET data=json_set(data, '$.status', 'running');",
+        );
+    };
+    interrupt();
+    let garden = world.tag("Garden", Some(&office.group));
+    world.edit("first", |doc| doc.tags.manual = vec![garden]);
+    office.tick(0).await;
+    assert_eq!(files(&office.folder), out);
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["revisions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&row["job"]["status"], &row["changed"]),
+        (&json!("complete"), &json!(true))
+    );
+
+    // A person started the export that did not finish, so a person continues.
+    interrupt();
+    office.sql(
+        "UPDATE booking_exports SET data=json_set(data, '$.attempt.scheduled', json('false'))",
+    );
+    office.tick(0).await;
+    assert_eq!(files(&office.folder).len(), 2);
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+
+    // The invoice became private in the meantime, so nobody but a person continues.
+    interrupt();
+    let private = world.tag("Private", None);
+    office.world.fixture.store.update(|state| {
+        let dest = state
+            .destinations
+            .iter_mut()
+            .find(|entry| entry.id == dest)
+            .unwrap();
+        dest.booking.as_mut().unwrap().excluded_tags = vec![private.clone()];
+    });
+    world.edit("first", |doc| doc.tags.manual.push(private));
+    office.tick(0).await;
+    assert_eq!(files(&office.folder).len(), 2);
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+}
+
+#[tokio::test]
+async fn a_correction_that_was_only_downloaded_waits_for_a_person() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let first = office.invoice("first").await;
+    office.pay("p1", day(1, 3), &first, "-100.00");
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    let dest = office.adviser().await;
+    office.schedule(&dest, day(1, 1), 0).await;
+    office.saved(&dest, day(1, 1)).await;
+    let garden = world.tag("Garden", Some(&office.group));
+    world.edit("first", |doc| doc.tags.manual = vec![garden]);
+    let token = office.preview(&dest, day(1, 1)).await["validation_token"].clone();
+    let body = json!({"destination_id": dest, "month": name(day(1, 1)), "output": "zip",
+        "confirmation": token});
+    office.zip(&body).await;
+    let before = files(&office.folder);
+    office.tick(0).await;
+    assert_eq!(files(&office.folder), before);
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+    // The person finishes it, and the schedule notices.
+    assert_eq!(office.saved(&dest, day(1, 1)).await["revision"], 2);
+    office.tick(2).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "complete", "{row}");
+}
+
+#[tokio::test]
+async fn an_unread_page_that_could_make_an_invoice_private_keeps_it_out() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let first = office.invoice("first").await;
+    office.pay("p1", day(1, 3), &first, "-100.00");
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    let private = world.tag("Private", None);
+    let (_, dest) = office.destination(&office.folder, json!([private])).await;
+    let dest = dest["id"].as_str().unwrap().to_owned();
+    let rule = json!({"name": "Private", "tags": [private.clone()],
+        "conditions": [{"field": "pdf_contains", "text": "Privat"}]});
+    let (code, reply) = world.fixture.call("POST", "/api/tagging-rules", rule).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    let store = &world.fixture.store;
+    // The read is over, so nothing waits any more, but the rule is still open.
+    leave_a_rule_undecided(store, &world.fixture.org, "first");
+    let view = office.preview(&dest, day(1, 1)).await;
+    assert_eq!(view["items"], json!([]), "{view}");
+    assert_eq!(view["left_out"][0]["code"], "awaiting_text");
+    office.schedule(&dest, day(1, 1), 0).await;
+    office.tick(0).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review");
+    assert!(!row.to_string().contains("first"), "{row}");
+    assert!(files(&office.folder).is_empty());
+
+    // The same page could also put the invoice into another folder.
+    let garden = world.tag("Garden", Some(&office.group));
+    let house = office.house.clone();
+    store.update(|state| {
+        state.tagging_rules[0].tags = vec![garden];
+        let doc = state.documents.iter_mut().find(|doc| doc.id == "first");
+        let tags = &mut doc.unwrap().tags;
+        (tags.manual, tags.automatic) = (vec![], vec![house.clone()]);
+    });
+    office.tick(2).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+    assert!(files(&office.folder).is_empty());
+    // The invoice is left out now, but the page could change that as well.
+    let set = |excluded: Vec<String>| {
+        office.world.fixture.store.update(|state| {
+            let mut all = state.destinations.iter_mut();
+            let dest = all.find(|entry| entry.id == dest).unwrap();
+            dest.booking.as_mut().unwrap().excluded_tags = excluded;
+        });
+    };
+    set(vec![house.clone()]);
+    office.tick(3).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+    set(vec![private]);
+    // A person decides about the folder.
+    world.edit("first", |doc| doc.tags.manual = vec![house]);
+    office.tick(4).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "complete", "{row}");
+}
+
+#[tokio::test]
+async fn a_new_text_counts_before_the_rules_run_again() {
+    use crate::pdf_text::{Extraction, TextStatus};
+    let office = Office::new().await;
+    let world = &office.world;
+    let first = office.invoice("first").await;
+    office.pay("p1", day(1, 3), &first, "-100.00");
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    let private = world.tag("Private", None);
+    let (_, dest) = office.destination(&office.folder, json!([private])).await;
+    let dest = dest["id"].as_str().unwrap().to_owned();
+    let rule = json!({"name": "Private", "tags": [private],
+        "conditions": [{"field": "pdf_contains", "text": "Privat"}]});
+    let (code, reply) = world.fixture.call("POST", "/api/tagging-rules", rule).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    let (store, org) = (&world.fixture.store, &world.fixture.org);
+    leave_a_rule_undecided(store, org, "first");
+    office.schedule(&dest, day(1, 1), 0).await;
+
+    // The page can be read now and has the word, but the invoice does not have the tag yet.
+    let find = |state: &crate::model::State| {
+        let mut docs = state.documents.iter();
+        docs.find(|doc| doc.id == "first").unwrap().clone()
+    };
+    let text = Extraction {
+        status: TextStatus::Extracted,
+        text: "Privat".into(),
+        pages: 1,
+        ocr_pages: 1,
+        ocr_text_pages: vec![],
+        unread_pages: 0,
+        missing_tool: false,
+        error: None,
+    };
+    let hash = store.read(find).pdf_sha256;
+    store.save_text(org, &hash, &text).unwrap();
+    assert!(store.read(find).tags.automatic.is_empty());
+    let view = office.preview(&dest, day(1, 1)).await;
+    assert_eq!(view["items"], json!([]), "{view}");
+    assert_eq!(view["left_out"][0]["code"], "awaiting_text");
+    office.tick(0).await;
+    assert!(files(&office.folder).is_empty());
+    let possible = store.read(|state| {
+        crate::rules::possible_tags(state, &find(state), &|| {
+            store.pdf_text(&find(state)).unwrap()
+        })
+    });
+    assert_eq!(possible.len(), 1);
+
+    store.update(|state| crate::rules::settle(state, &|doc| store.pdf_text(doc).unwrap()));
+    let view = office.preview(&dest, day(1, 1)).await;
+    assert_eq!(view["left_out"][0]["code"], "excluded_tag", "{view}");
+}
+
+#[tokio::test]
+async fn a_failure_between_two_files_leaves_none_without_a_manifest() {
+    for by_person in [false, true] {
+        let office = Office::new().await;
+        let world = &office.world;
+        for (id, date) in [("first", day(1, 3)), ("second", day(1, 4))] {
+            let record = office.invoice(id).await;
+            office.pay(id, date, &record, "-100.00");
+        }
+        world.refresh().await;
+        world.paid("first", "paid").await;
+        world.paid("second", "paid").await;
+        let garden = world.tag("Garden", Some(&office.group));
+        let cellar = world.tag("Cellar", Some(&office.group));
+        world.edit("second", |doc| doc.tags.manual = vec![garden]);
+        let dest = office.adviser().await;
+        office.schedule(&dest, day(1, 1), 0).await;
+
+        // The folder of the second invoice cannot be created.
+        let month = name(day(1, 1));
+        let obstacle = office.folder.join(&month).join("Garden");
+        std::fs::create_dir_all(obstacle.parent().unwrap()).unwrap();
+        std::fs::write(&obstacle, b"not a folder").unwrap();
+        if by_person {
+            let token = office.preview(&dest, day(1, 1)).await["validation_token"].clone();
+            let (code, _) = office.save(&dest, day(1, 1), &token).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST);
+        } else {
+            office.tick(0).await;
+        }
+        std::fs::remove_file(&obstacle).unwrap();
+        let before = files(&office.folder);
+        assert_eq!(before.len(), 1, "{:?}", before.keys());
+        let written = before.keys().next().unwrap();
+
+        // The invoice that is already there gets another folder before the next attempt.
+        world.edit("first", |doc| doc.tags.manual = vec![cellar]);
+        office.tick(2).await;
+        let row = office.month(&dest, day(1, 1)).await;
+        let manifest = if by_person {
+            assert_eq!(row["job"]["status"], "needs_review", "{row}");
+            assert_eq!(files(&office.folder), before);
+            assert_eq!(office.saved(&dest, day(1, 1)).await["revision"], 2);
+            "export_manifest_r2.csv"
+        } else {
+            assert_eq!(row["job"]["status"], "complete", "{row}");
+            assert_eq!(row["revisions"].as_array().unwrap().len(), 1);
+            assert_eq!(row["changed"], true);
+            "export_manifest.csv"
+        };
+        let after = files(&office.folder);
+        let manifest = lines(&after[&format!("{month}/{manifest}")]);
+        let line = manifest.iter().find(|line| line.contains(written.as_str()));
+        let status = if by_person { "replaced" } else { "exported" };
+        assert!(line.unwrap().contains(status), "{manifest:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_package_of_an_earlier_version_is_not_written_again_by_itself() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let first = office.invoice("first").await;
+    office.pay("p1", day(1, 3), &first, "-100.00");
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    let dest = office.adviser().await;
+    office.schedule(&dest, day(1, 1), 0).await;
+    office.saved(&dest, day(1, 1)).await;
+    office.sql(
+        "UPDATE booking_exports SET data=json_remove(data, '$.folder', '$.attempt', '$.content.open')",
+    );
+    // The recipient moved the files away.
+    std::fs::remove_dir_all(&office.folder).unwrap();
+    office.tick(0).await;
+    assert!(files(&office.folder).is_empty());
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+    assert_eq!(row["revisions"][0]["unknown_channel"], true);
+    assert_eq!(office.saved(&dest, day(1, 1)).await["revision"], 1);
+    office.tick(2).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "complete", "{row}");
+    assert_eq!(row["revisions"][0]["unknown_channel"], false);
+}
+
+#[tokio::test]
+async fn an_old_month_stays_in_the_history_while_it_waits() {
+    let office = Office::new().await;
+    let dest = office.adviser().await;
+    let org = &office.world.fixture.org;
+    for index in 0..30 {
+        let month = format!("{}-{:02}", 2001 + index / 12, index % 12 + 1);
+        let status = if index == 0 {
+            "needs_review"
+        } else {
+            "complete"
+        };
+        let job = json!({"status": status, "attempts": 0, "updated_at": Utc::now(),
+            "next_attempt": null, "problems": [], "run": null});
+        office.sql(&format!(
+            "INSERT INTO booking_jobs VALUES('{org}', '{dest}', '{month}', '{job}')"
+        ));
+    }
+    let history = office.history(&dest).await;
+    let months = history["months"].as_array().unwrap();
+    assert_eq!(months.len(), 25);
+    assert_eq!(months[24]["month"], "2001-01");
+}
+
+/// Two paid invoices, and a file in the way of the second one.
+async fn half_a_month() -> (Office, String, std::path::PathBuf) {
+    let office = Office::new().await;
+    let world = &office.world;
+    for (id, date) in [("first", day(1, 3)), ("second", day(1, 4))] {
+        let record = office.invoice(id).await;
+        office.pay(id, date, &record, "-100.00");
+    }
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    world.paid("second", "paid").await;
+    let garden = world.tag("Garden", Some(&office.group));
+    world.edit("second", |doc| doc.tags.manual = vec![garden]);
+    let dest = office.adviser().await;
+    office.schedule(&dest, day(1, 1), 0).await;
+    let obstacle = office.folder.join(name(day(1, 1))).join("Garden");
+    std::fs::create_dir_all(obstacle.parent().unwrap()).unwrap();
+    std::fs::write(&obstacle, b"not a folder").unwrap();
+    (office, dest, obstacle)
+}
+
+#[tokio::test]
+async fn a_zip_does_not_finish_an_export_to_the_folder() {
+    for (zip_first, corrected) in [(false, false), (true, false), (false, true)] {
+        let (office, dest, obstacle) = half_a_month().await;
+        let download = || async {
+            let token = office.preview(&dest, day(1, 1)).await["validation_token"].clone();
+            let body = json!({"destination_id": dest, "month": name(day(1, 1)), "output": "zip",
+                "confirmation": token});
+            office.zip(&body).await;
+        };
+        if zip_first {
+            download().await;
+        }
+        let token = office.preview(&dest, day(1, 1)).await["validation_token"].clone();
+        let (code, _) = office.save(&dest, day(1, 1), &token).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        if corrected {
+            let cellar = office.world.tag("Cellar", Some(&office.group));
+            office
+                .world
+                .edit("first", |doc| doc.tags.manual = vec![cellar]);
+        }
+        if !zip_first {
+            download().await;
+        }
+        std::fs::remove_file(&obstacle).unwrap();
+        let before = files(&office.folder);
+        assert_eq!(before.len(), 1);
+        office.tick(0).await;
+        let row = office.month(&dest, day(1, 1)).await;
+        assert_eq!(row["job"]["status"], "needs_review", "{row}");
+        assert_eq!(files(&office.folder), before);
+        // The person finishes it.
+        office.saved(&dest, day(1, 1)).await;
+        office.tick(2).await;
+        let row = office.month(&dest, day(1, 1)).await;
+        assert_eq!(row["job"]["status"], "complete", "{row}");
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_export_does_not_continue_in_another_folder() {
+    let (office, dest, obstacle) = half_a_month().await;
+    office.tick(0).await;
+    std::fs::remove_file(&obstacle).unwrap();
+    let before = files(&office.folder);
+    assert_eq!(before.len(), 1);
+    let other = office.world.fixture.directory.path().join("other");
+    let set = |folder: std::path::PathBuf| {
+        let fixture = &office.world.fixture;
+        let path = format!("/api/destinations/{dest}");
+        async move {
+            let body = json!({"fields": {"directoryPath": folder}});
+            let (code, reply) = fixture.call("PATCH", &path, body).await;
+            assert_eq!(code, StatusCode::OK, "{reply}");
+        }
+    };
+    set(other.clone()).await;
+    office.tick(2).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+    assert!(files(&other).is_empty());
+    // With the first folder, the schedule finishes its own export.
+    set(office.folder.clone()).await;
+    office.tick(4).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "complete", "{row}");
+    assert_eq!(files(&office.folder).len(), 4);
+}
