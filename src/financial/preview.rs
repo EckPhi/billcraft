@@ -1,7 +1,7 @@
 //! What a sync would do with invoices, without sending any. It uses the same eligibility and
 //! classification rules as exports, and asks the ERP only what those rules leave open.
 use super::contract::{
-    Data, InvoiceDraft, InvoiceMatch, InvoiceSnapshot, InvoiceState, MatchBasis, Money,
+    Data, DateRange, InvoiceDraft, InvoiceMatch, InvoiceSnapshot, InvoiceState, MatchBasis, Money,
     PaymentDetails, RecordKind, Request, Scope, TagMapping, TaxLine,
 };
 use super::link;
@@ -828,7 +828,12 @@ impl Lookups {
                 .get(&Field::DueDate)
                 .and_then(Option::as_ref)
                 .and_then(|value| value.parse().ok()),
-            service_period: None,
+            service_period: doc
+                .invoice_details
+                .service_period()
+                .ok()
+                .flatten()
+                .map(|(from, through)| DateRange { from, through }),
             total,
             subtotal,
             taxes,

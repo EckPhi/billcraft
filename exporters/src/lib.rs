@@ -173,15 +173,16 @@ fn status(response: &Value) -> u64 {
 }
 
 /// The failure code for an HTTP status. Redirects and missing pages mean a wrong address. A
-/// gateway that timed out had passed the request on, so the document may have arrived.
+/// service can answer 500 after it saved the document, and a gateway can lose the answer (502,
+/// 504, 524), so the document may have arrived. With 503 it usually did not start.
 fn status_code(status: u64) -> &'static str {
     match status {
         401 | 403 | 407 => "authentication_failed",
         300..=399 | 404 | 405 | 410 => "invalid_configuration",
         429 => "rate_limited",
-        504 | 524 => "partial_delivery",
-        502 | 503 => "service_unavailable",
-        408 | 425 | 500..=599 => "temporary_failure",
+        500 | 502 | 504 | 524 => "partial_delivery",
+        503 => "service_unavailable",
+        408 | 425 | 501..=599 => "temporary_failure",
         _ => "permanent_failure",
     }
 }

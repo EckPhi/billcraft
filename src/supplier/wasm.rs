@@ -202,9 +202,23 @@ impl Package {
         ensure!(
             jurisdictions(&caps.jurisdictions)
                 && caps.identifiers.len() <= 16
-                && (!caps.identifiers.is_empty() || caps.name_and_locality),
+                && (!caps.identifiers.is_empty()
+                    || caps.name_and_locality
+                    || caps.company_search.is_some()),
             "Invalid supplier query capabilities"
         );
+        if let Some(search) = &caps.company_search {
+            ensure!(
+                !search.save.is_empty()
+                    && search.save.iter().enumerate().all(|(index, field)| {
+                        matches!(
+                            field,
+                            contract::Field::LegalName | contract::Field::RegisteredOffice
+                        ) && !search.save[..index].contains(field)
+                    }),
+                "A company search can save the legal name and the registered office"
+            );
+        }
         for (index, item) in caps.identifiers.iter().enumerate() {
             ensure!(
                 label(&item.namespace)
@@ -726,7 +740,8 @@ pub fn evidence(
                 LookupStatus::Ambiguous => count > 1 && result.vat.is_none(),
                 LookupStatus::Checked => count == 0 && result.vat.is_some(),
                 _ => count == 0 && result.vat.is_none(),
-            },
+            }
+            && (!result.more || result.status == LookupStatus::Ambiguous),
         "Inconsistent supplier result"
     );
     for candidate in &mut result.candidates {

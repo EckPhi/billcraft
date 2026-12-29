@@ -1,4 +1,4 @@
-use super::{layout, normalize, Evidence, Suggestion};
+use super::{layout, normalize, period, Evidence, Suggestion};
 use crate::invoice_details::{
     balance_label, printed_decimal, total_label, AccountField, Details, Field, Fields, ItemField,
     TaxField,
@@ -11,6 +11,9 @@ use std::collections::BTreeSet;
 pub(crate) struct DetailedSuggestions {
     pub details: Details<Suggestion>,
     pub collection_notices: Vec<Evidence>,
+    /// The invoice prints different service periods, so a person has to decide.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub several_periods: bool,
 }
 
 impl DetailedSuggestions {
@@ -38,10 +41,37 @@ impl DetailedSuggestions {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.details.is_empty() && self.collection_notices.is_empty()
+        self.details.is_empty() && self.collection_notices.is_empty() && !self.several_periods
     }
 
-    pub fn with_local(mut self, local: Self) -> Self {
+    /// Takes the service period of `other`, unless the two contradict each other. The dates belong
+    /// together, so they are never compared or taken one by one.
+    fn merge_period(&mut self, other: &mut Self) {
+        let take = |fields: &mut Fields<Field, Suggestion>| {
+            [Field::ServiceStart, Field::ServiceEnd].map(|key| fields.remove(&key).flatten())
+        };
+        let known = take(&mut self.details.fields);
+        let new = take(&mut other.details.fields);
+        let values = |pair: &[Option<Suggestion>; 2]| {
+            pair.each_ref()
+                .map(|date| date.as_ref().map(|date| date.value.clone()))
+        };
+        let given = |pair: &[Option<Suggestion>; 2]| pair.iter().all(Option::is_some);
+        self.several_periods |=
+            other.several_periods || given(&known) && given(&new) && values(&known) != values(&new);
+        if self.several_periods {
+            return;
+        }
+        let [start, end] = if given(&known) { known } else { new };
+        if let (Some(start), Some(end)) = (start, end) {
+            let fields = &mut self.details.fields;
+            fields.insert(Field::ServiceStart, Some(start));
+            fields.insert(Field::ServiceEnd, Some(end));
+        }
+    }
+
+    pub fn with_local(mut self, mut local: Self) -> Self {
+        self.merge_period(&mut local);
         for (field, candidate) in local.details.fields {
             self.details.fields.entry(field).or_insert(candidate);
         }
@@ -219,7 +249,7 @@ pub(in crate::payment) fn scalar_from_quote(field: Field, quote: &str) -> Option
 
 pub(crate) fn is_detail_label(text: &str) -> bool {
     let key = text.trim().trim_end_matches(':').to_lowercase();
-    scalar(&key).is_some() || account_field(&key).is_some()
+    scalar(&key).is_some() || account_field(&key).is_some() || period::is_label(&key)
 }
 
 pub(crate) fn is_table_header(cells: &[&str]) -> bool {
@@ -264,6 +294,8 @@ fn item_header(text: &str) -> Option<ItemField> {
         "tax amount" | "vat amount" | "steuerbetrag" | "mwst-betrag" | "ust-betrag" => {
             ItemField::TaxAmount
         }
+        "zeitraum" | "period" => ItemField::ServiceStart,
+        label if period::is_label(label) => ItemField::ServiceStart,
         _ => return None,
     })
 }
@@ -307,6 +339,26 @@ impl Table {
             .then_some(Self::Tax(tax))
     }
 
+    /// Whether the cells are a line item: with a number, or with a period in the description.
+    fn item(&self, cells: &[&str]) -> bool {
+        let Self::Items(columns) = self else {
+            return false;
+        };
+        let number = |(key, raw): (&Option<ItemField>, &&str)| match key {
+            None
+            | Some(ItemField::Description | ItemField::ServiceStart | ItemField::ServiceEnd) => {
+                false
+            }
+            Some(key) => decimal(raw, *key == ItemField::TaxRate).is_some(),
+        };
+        let described = |(key, raw): (&Option<ItemField>, &&str)| {
+            let (periods, leads) = period::labelled(raw);
+            *key == Some(ItemField::Description) && !periods.is_empty() && !leads
+        };
+        let mut pairs = columns.iter().zip(cells);
+        cells.len() == columns.len() && pairs.any(|pair| number(pair) || described(pair))
+    }
+
     fn push_row(
         &self,
         out: &mut Details<Suggestion>,
@@ -316,18 +368,35 @@ impl Table {
     ) {
         match self {
             Self::Items(columns) if cells.len() == columns.len() => {
-                let row: Fields<_, _> = columns
+                let mut row: Fields<_, _> = columns
                     .iter()
                     .zip(cells)
                     .filter_map(|(&key, raw)| {
                         let key = key?;
                         let value = match key {
                             ItemField::Description => safe_text(raw),
+                            // One column has both dates, which are added below.
+                            ItemField::ServiceStart | ItemField::ServiceEnd => None,
                             _ => decimal(raw, key == ItemField::TaxRate),
                         }?;
                         Some((key, Some(suggestion(value, line, page))))
                     })
                     .collect();
+                let column = columns
+                    .iter()
+                    .position(|key| *key == Some(ItemField::ServiceStart));
+                let printed = match column {
+                    Some(index) => period::parse(cells[index]),
+                    None => match period::labelled(&line.text).0[..] {
+                        [only] if self.item(cells) => Some(only),
+                        _ => None,
+                    },
+                };
+                if let Some((from, through)) = printed {
+                    let value = |date: chrono::NaiveDate| suggestion(date.to_string(), line, page);
+                    row.insert(ItemField::ServiceStart, Some(value(from)));
+                    row.insert(ItemField::ServiceEnd, Some(value(through)));
+                }
                 if row.contains_key(&ItemField::Description) && row.len() > 1 {
                     push(&mut out.items, row, 1000);
                 }
@@ -440,6 +509,29 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
             invoice_seen |= layout::invoice(text);
             if collection_notice(text) && result.collection_notices.len() < 100 {
                 result.collection_notices.push(evidence(line, page.number));
+            }
+            let (periods, leads) = period::labelled(text);
+            let row = cells(text);
+            // A period within a table row belongs to that line item. Other text, such as a summary
+            // below the table, can look like a row but has no amount.
+            let whole = match &table {
+                Some(table @ Table::Items(columns)) => {
+                    !table.item(&row) && (leads || row.len() == 1 || row.len() == columns.len())
+                }
+                Some(Table::Tax(_)) => leads || row.len() == 1,
+                None => true,
+            };
+            if whole {
+                for (from, through) in periods {
+                    let found = |date: chrono::NaiveDate| {
+                        Some(suggestion(date.to_string(), line, page.number))
+                    };
+                    let mut own = DetailedSuggestions::default();
+                    let fields = &mut own.details.fields;
+                    fields.insert(Field::ServiceStart, found(from));
+                    fields.insert(Field::ServiceEnd, found(through));
+                    result.merge_period(&mut own);
+                }
             }
             if let Some((label, raw)) = label_value(text) {
                 if let Some(key) = scalar(&label) {
@@ -583,6 +675,136 @@ mod tests {
             "DE89370400440532013000"
         );
         assert!(!accounts[1].contains_key(&AccountField::Reference));
+    }
+
+    #[test]
+    fn a_service_period_comes_only_from_its_label() {
+        let dates = |lines: &[&str]| {
+            let fields = details_from_layout(&[page(lines)]).details.fields;
+            [Field::ServiceStart, Field::ServiceEnd].map(|key| {
+                let found = fields.get(&key).and_then(Option::as_ref)?;
+                assert_eq!(found.evidence.page, 1);
+                Some(found.value.clone())
+            })
+        };
+        let none = [None, None];
+        assert_eq!(
+            dates(&["Invoice number: A", "Invoice date: 2026-12-05"]),
+            none
+        );
+        let november = "Leistungszeitraum: November 2026";
+        let found = dates(&[
+            "Rechnungsnummer: A",
+            "Rechnungsdatum: 05.12.2026",
+            november,
+            november,
+        ]);
+        assert_eq!(
+            found,
+            [Some("2026-11-01".into()), Some("2026-11-30".into())]
+        );
+        let two = "Service period: November 2026; Service period: December 2026";
+        assert_eq!(dates(&["Invoice number: A", two]), none);
+        // Two periods, also with the same end, belong to different line items.
+        for other in [
+            "Leistungszeitraum: Oktober 2026",
+            "Leistungszeitraum: Oktober - November 2026",
+        ] {
+            assert_eq!(
+                dates(&["Rechnungsnummer: A", november, other, november]),
+                none
+            );
+        }
+    }
+
+    #[test]
+    fn sources_that_disagree_give_no_period() {
+        let read = |lines: &[&str]| details_from_layout(&[page(lines)]);
+        let november = || read(&["Rechnungsnummer: A", "Leistungsmonat: 11/2026"]);
+        let december = || read(&["Rechnungsnummer: A", "Leistungsmonat: 12/2026"]);
+        let nothing = || read(&["Rechnungsnummer: A"]);
+        let both = || {
+            read(&[
+                "Rechnungsnummer: A",
+                "Leistungsmonat: 11/2026",
+                "Leistungsmonat: 12/2026",
+            ])
+        };
+        assert!(both().several_periods);
+        for (remote, local, found) in [
+            (november(), november(), true),
+            (nothing(), november(), true),
+            (november(), nothing(), true),
+            (november(), december(), false),
+            (both(), november(), false),
+            (november(), both(), false),
+        ] {
+            let merged = remote.with_local(local);
+            assert_eq!(
+                merged.details.fields.contains_key(&Field::ServiceStart),
+                found
+            );
+            assert_eq!(
+                merged.details.fields.contains_key(&Field::ServiceEnd),
+                found
+            );
+            assert_eq!(merged.several_periods, !found);
+        }
+    }
+
+    #[test]
+    fn a_period_in_a_row_belongs_to_the_line_item() {
+        let found = details_from_layout(&[page(&[
+            "Invoice number: A",
+            "Description | Amount",
+            "Electricity (Service period: November 2026) | 100.00",
+            "Network (Service period: December 2026) | 50.00",
+        ])]);
+        assert!(!found.several_periods);
+        assert!(!found.details.fields.contains_key(&Field::ServiceStart));
+        let items = found.details.items.unwrap();
+        let start = |row: usize| items[row][&ItemField::ServiceStart].clone().unwrap().value;
+        assert_eq!([start(0), start(1)], ["2026-11-01", "2026-12-01"]);
+
+        // The label can come first in the row.
+        let row = "Service period: November 2026 (Electricity) | 100.00";
+        let found =
+            details_from_layout(&[page(&["Invoice number: A", "Description | Amount", row])]);
+        assert!(!found.details.fields.contains_key(&Field::ServiceStart));
+        assert!(found.details.items.unwrap()[0].contains_key(&ItemField::ServiceStart));
+
+        // The period stays with the item, even if its amount cannot be read.
+        let row = "Electricity (Service period: November 2026) | N/A";
+        let found =
+            details_from_layout(&[page(&["Invoice number: A", "Description | Amount", row])]);
+        assert!(!found.details.fields.contains_key(&Field::ServiceStart));
+        assert!(found.details.items.unwrap()[0].contains_key(&ItemField::ServiceStart));
+
+        // A summary below the table is about the whole invoice.
+        let found = details_from_layout(&[page(&[
+            "Invoice number: A",
+            "Description | Amount",
+            "Electricity | 100.00",
+            "Contract 123 | Service period: November 2026",
+        ])]);
+        assert!(found.details.fields.contains_key(&Field::ServiceStart));
+        assert_eq!(found.details.items.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn line_items_have_their_own_periods() {
+        let details = details_from_layout(&[page(&[
+            "Rechnungsnummer: A",
+            "Bezeichnung | Leistungszeitraum | Betrag",
+            "Strom | 01.01.2025 - 31.12.2025 | 100,00",
+            "Netz | laufend | 50,00",
+        ])]);
+        let items = details.details.items.unwrap();
+        let value = |row: usize, key| Some(items[row].get(&key)?.as_ref()?.value.clone());
+        assert_eq!(value(0, ItemField::ServiceStart).unwrap(), "2025-01-01");
+        assert_eq!(value(0, ItemField::ServiceEnd).unwrap(), "2025-12-31");
+        assert_eq!(value(0, ItemField::Amount).unwrap(), "100");
+        assert_eq!(value(1, ItemField::ServiceStart), None);
     }
 
     #[test]

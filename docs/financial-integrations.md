@@ -132,6 +132,35 @@ The invoice details show the **payment according to the bank**, separately from 
 
 Removing an account deletes its bookings and confirmations from BillCraft. Another ERP address or adapter deletes all of them. Another company starts without accounts, and the previous ones return with the previous company.
 
+### Notifications from the ERP
+
+The BillCraft module in the ERP can say that something changed, so BillCraft does not have to wait for its next scheduled read. Scheduled reads continue, because a notification can get lost and the ERP cannot always reach BillCraft, for example the desktop app.
+
+To set it up, create a credential with the scope `notify` for the organization under **Settings → Server → Automation credentials** and enter it in the ERP. Add `upload` if the ERP also sends invoices to BillCraft. To replace the credential, create a new one, enter it in the ERP, and then revoke the old one. A revoked credential stops working at once. Backups do not contain API credentials, so a restored server needs a new one.
+
+```http
+POST /api/erp-changes
+Authorization: Bearer <credential>
+Content-Type: application/json
+
+{
+  "company": "<company ID in the ERP>",
+  "bank_periods": [{"bank_account": "<account ID in the ERP>", "from": "2026-11-01", "through": "2026-11-30"}],
+  "invoices": ["<invoice ID in the ERP>"]
+}
+```
+
+Both lists are required, can be empty and take up to 100 entries. Dates are inclusive. The IDs are the ones that the adapter reports. Other fields are rejected, because amounts, states and matches only come from the adapter.
+
+| Reply | Meaning |
+| --- | --- |
+| 202 `{"accepted": true}` | The request is valid. The reply is the same if BillCraft does not follow the company, account or invoice, or if the connection is off. With two empty lists, the request only tests the credential. |
+| 400 | The request is not valid |
+| 401, 403 | The credential is unknown or revoked, or lacks the scope |
+| 429 | More than 60 requests in a minute. `Retry-After` says how long to wait. |
+
+BillCraft reads only the months and records that were named. Repeated notifications share one read, at most every 30 seconds for the same month or record. A change that arrives during a read causes another one. A notification does not turn on a connection, and does not shorten its waiting time after an error.
+
 ### Backups
 
 Backups that include invoices also include the ERP address, adapter, company, mappings, record links, unfinished transfers, selected bank accounts and confirmed periods, even without settings. Mappings and links of companies that the connection used before are included, because they apply again if it returns to that company. They never contain the credential or the bookings, which BillCraft reads again. After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
