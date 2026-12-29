@@ -236,7 +236,7 @@ jobs:
         # Offline only: the daily "Upstream schema" workflow runs the live comparison.
         run: python3 -m unittest discover -s tests/upstream_schema -p 'test_*.py'
 
-      - name: Test the version bump
+      - name: Test the release and version bump
         run: python3 -m unittest discover -s tests/bump_version -p 'test_*.py'
 
       - name: Check the reviewed upstream schema surface
@@ -311,6 +311,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      published-stable: ${{ steps.publish.outputs.published-stable }}
     steps:
       - name: Download macOS app
         uses: actions/download-artifact@v8
@@ -325,6 +327,7 @@ jobs:
           path: linux-build
 
       - name: Publish release assets
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -351,9 +354,14 @@ jobs:
             gh release create "$tag" "${flags[@]}" "${assets[@]}"
           fi
 
+          # An existing release can still be a draft or be marked as a prerelease.
+          stable="$(gh release view "$tag" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')"
+          echo "published-stable=$stable" >> "$GITHUB_OUTPUT"
+
   bump-version:
     name: Set the next version on main
     needs: release
+    if: needs.release.outputs.published-stable == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
