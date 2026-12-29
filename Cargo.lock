@@ -282,6 +282,8 @@ dependencies = [
  "libc",
  "mail-parser",
  "muda",
+ "objc2",
+ "objc2-app-kit",
  "percent-encoding",
  "regex",
  "reqwest",

@@ -16,6 +16,8 @@ mod cli_profiles;
 mod database;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+mod desktop_keys;
 #[cfg(any(feature = "desktop", test))]
 mod desktop_shell;
 mod email;

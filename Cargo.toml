@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:wry", "dep:tao", "dep:rfd", "dep:muda", "dep:gtk"]
+desktop = ["dep:wry", "dep:tao", "dep:rfd", "dep:muda", "dep:objc2", "dep:objc2-app-kit", "dep:gtk"]
 # Sends exporter, supplier and ERP requests to local test services. Never enable it in a release.
 package-test = []
 
@@ -61,6 +61,8 @@ libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22", optional = true, default-features = false }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSScreen", "NSView"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.19", optional = true }
@@ -68,6 +70,11 @@ gtk = { version = "0.19", optional = true }
 [dev-dependencies]
 wat = "1"
 tower = { version = "0.5", features = ["util"] }
+
+[[test]]
+name = "desktop_keys"
+path = "tests/desktop_keys.rs"
+harness = false
 
 [profile.release]
 opt-level = 3

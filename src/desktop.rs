@@ -287,6 +287,8 @@ pub fn run(
             .build_as_child(&window)?;
         (toolbar, content)
     };
+    #[cfg(target_os = "macos")]
+    let key_stops = [&toolbar, &content].map(crate::desktop_keys::KeyStop::new);
     #[cfg(target_os = "linux")]
     let (toolbar, content, toolbar_box) = {
         use gtk::prelude::*;
@@ -400,6 +402,8 @@ pub fn run(
             eprintln!("Desktop: {error:#}");
         }
     });
+    #[cfg(target_os = "macos")]
+    drop(key_stops);
     drop(content);
     drop(toolbar);
     Ok(())
