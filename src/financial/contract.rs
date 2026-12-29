@@ -182,9 +182,41 @@ impl PaymentDetails {
     }
 }
 
+/// What a supplier's document is. Adapters that only know invoices never see a credit note.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvoiceKind {
+    #[default]
+    Invoice,
+    CreditNote,
+}
+
+impl InvoiceKind {
+    /// The kind of an accepted document, or `None` if it never goes to an ERP.
+    pub(super) fn of(document_type: &str) -> Option<Self> {
+        match document_type {
+            "invoice" => Some(Self::Invoice),
+            "refund" => Some(Self::CreditNote),
+            _ => None,
+        }
+    }
+
+    /// Invoices leave the field out, as adapters without credit notes refuse unknown fields.
+    pub(super) fn is_invoice(&self) -> bool {
+        *self == Self::Invoice
+    }
+}
+
+/// The amounts of a credit note are what the supplier credits, so they are positive like those of
+/// an invoice. Only a part in the opposite direction is negative.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvoiceDraft {
+    #[serde(default, skip_serializing_if = "InvoiceKind::is_invoice")]
+    pub kind: InvoiceKind,
+    /// The number of the invoice that a credit note names. Never guessed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credited_invoice: Option<String>,
     pub document: String,
     pub document_sha256: String,
     pub idempotency_key: String,
@@ -214,6 +246,10 @@ pub enum InvoiceState {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvoiceContent {
+    #[serde(default, skip_serializing_if = "InvoiceKind::is_invoice")]
+    pub kind: InvoiceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credited_invoice: Option<String>,
     pub vendor: Option<RecordId>,
     pub tags: Vec<RecordId>,
     pub invoice_number: Option<String>,
@@ -302,6 +338,9 @@ pub enum Operation {
     Capabilities,
     Health,
     UpsertInvoice,
+    /// Separate from invoices, so that an adapter or ERP module that only knows invoices refuses a
+    /// credit note instead of storing it as an invoice.
+    UpsertCreditNote,
     LookupInvoiceWrite,
     AttachOriginal,
     FindInvoices,
@@ -317,7 +356,10 @@ pub enum Operation {
 impl Operation {
     /// Writes get a single attempt, and their outcome can be uncertain.
     pub(super) fn is_write(self) -> bool {
-        matches!(self, Self::UpsertInvoice | Self::AttachOriginal)
+        matches!(
+            self,
+            Self::UpsertInvoice | Self::UpsertCreditNote | Self::AttachOriginal
+        )
     }
 }
 
@@ -332,6 +374,7 @@ pub enum Request {
     Capabilities,
     Health,
     UpsertInvoice(Box<InvoiceDraft>),
+    UpsertCreditNote(Box<InvoiceDraft>),
     LookupInvoiceWrite {
         document: String,
         idempotency_key: String,
@@ -373,11 +416,20 @@ pub enum Request {
 }
 
 impl Request {
+    /// The write for a draft of either kind.
+    pub(super) fn upsert(draft: InvoiceDraft) -> Self {
+        match draft.kind {
+            InvoiceKind::Invoice => Self::UpsertInvoice(Box::new(draft)),
+            InvoiceKind::CreditNote => Self::UpsertCreditNote(Box::new(draft)),
+        }
+    }
+
     pub fn operation(&self) -> Operation {
         match self {
             Self::Capabilities => Operation::Capabilities,
             Self::Health => Operation::Health,
             Self::UpsertInvoice(_) => Operation::UpsertInvoice,
+            Self::UpsertCreditNote(_) => Operation::UpsertCreditNote,
             Self::LookupInvoiceWrite { .. } => Operation::LookupInvoiceWrite,
             Self::AttachOriginal { .. } => Operation::AttachOriginal,
             Self::FindInvoices { .. } => Operation::FindInvoices,
@@ -393,7 +445,9 @@ impl Request {
 
     pub(super) fn write_identity(&self) -> Option<(&str, &str)> {
         match self {
-            Self::UpsertInvoice(draft) => Some((&draft.document, &draft.idempotency_key)),
+            Self::UpsertInvoice(draft) | Self::UpsertCreditNote(draft) => {
+                Some((&draft.document, &draft.idempotency_key))
+            }
             Self::LookupInvoiceWrite {
                 document,
                 idempotency_key,
@@ -538,6 +592,7 @@ pub enum Data {
     Capabilities(Vec<Operation>),
     Health(Health),
     UpsertInvoice(RecordVersion),
+    UpsertCreditNote(RecordVersion),
     /// The original write result, if retained by the provider for this key.
     LookupInvoiceWrite(Option<RecordVersion>),
     AttachOriginal(Attachment),

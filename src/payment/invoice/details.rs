@@ -1,4 +1,4 @@
-use super::{layout, normalize, period, Evidence, Suggestion};
+use super::{credit, layout, normalize, period, Evidence, Suggestion};
 use crate::invoice_details::{
     balance_label, printed_decimal, total_label, AccountField, Details, Field, Fields, ItemField,
     TaxField,
@@ -14,6 +14,9 @@ pub(crate) struct DetailedSuggestions {
     /// The invoice prints different service periods, so a person has to decide.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub several_periods: bool,
+    /// The heading of a credit note. It can mean something else, so a person has to decide.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit_note: Option<Evidence>,
 }
 
 impl DetailedSuggestions {
@@ -41,7 +44,10 @@ impl DetailedSuggestions {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.details.is_empty() && self.collection_notices.is_empty() && !self.several_periods
+        self.details.is_empty()
+            && self.collection_notices.is_empty()
+            && !self.several_periods
+            && self.credit_note.is_none()
     }
 
     /// Takes the service period of `other`, unless the two contradict each other. The dates belong
@@ -72,6 +78,18 @@ impl DetailedSuggestions {
 
     pub fn with_local(mut self, mut local: Self) -> Self {
         self.merge_period(&mut local);
+        self.credit_note = self.credit_note.or(local.credit_note.take());
+        // Two readings with different numbers prove neither.
+        let numbers = [&self, &local].map(|found| {
+            let number = found.details.fields.get(&Field::CreditedInvoice)?;
+            number.as_ref().map(|number| number.value.clone())
+        });
+        if let [Some(first), Some(second)] = numbers {
+            if first != second {
+                self.details.fields.remove(&Field::CreditedInvoice);
+                local.details.fields.remove(&Field::CreditedInvoice);
+            }
+        }
         for (field, candidate) in local.details.fields {
             self.details.fields.entry(field).or_insert(candidate);
         }
@@ -230,6 +248,9 @@ fn normalize_scalar(field: Field, raw: &str) -> Option<String> {
 
 pub(in crate::payment) fn scalar_from_quote(field: Field, quote: &str) -> Option<String> {
     let quote = quote.trim().trim_start_matches(['#', '*', '_']).trim();
+    if field == Field::CreditedInvoice {
+        return credit::credited_invoice(quote);
+    }
     if let Some((label, raw)) = label_value(quote) {
         if scalar(&label) == Some(field) {
             return normalize_scalar(field, raw);
@@ -249,7 +270,10 @@ pub(in crate::payment) fn scalar_from_quote(field: Field, quote: &str) -> Option
 
 pub(crate) fn is_detail_label(text: &str) -> bool {
     let key = text.trim().trim_end_matches(':').to_lowercase();
-    scalar(&key).is_some() || account_field(&key).is_some() || period::is_label(&key)
+    scalar(&key).is_some()
+        || account_field(&key).is_some()
+        || period::is_label(&key)
+        || credit::is_label(&key)
 }
 
 pub(crate) fn is_table_header(cells: &[&str]) -> bool {
@@ -484,6 +508,23 @@ pub(super) fn collection_notice(text: &str) -> bool {
     .any(|pattern| text.contains(pattern))
 }
 
+/// Values that contradict each other leave the field empty.
+fn add_scalar(
+    fields: &mut Fields<Field, Suggestion>,
+    conflicts: &mut BTreeSet<Field>,
+    key: Field,
+    found: Suggestion,
+) {
+    if let Some(known) = fields.get(&key).and_then(Option::as_ref) {
+        if known.value != found.value {
+            fields.remove(&key);
+            conflicts.insert(key);
+        }
+    } else if !conflicts.contains(&key) {
+        fields.insert(key, Some(found));
+    }
+}
+
 pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions {
     let mut result = DetailedSuggestions::default();
     let mut table = None;
@@ -492,6 +533,7 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
     let mut invoice_seen = false;
     let mut pages: Vec<_> = pages.iter().collect();
     pages.sort_by_key(|page| page.number);
+    let first = pages.first().map(|page| page.number);
     for page in pages {
         if prior.is_some_and(|number| page.number != number + 1) {
             table = None;
@@ -507,6 +549,18 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
                 continue;
             }
             invoice_seen |= layout::invoice(text);
+            // Later pages can list credit notes, for example in a statement.
+            if result.credit_note.is_none() && first == Some(page.number) && credit::heading(text) {
+                result.credit_note = Some(evidence(line, page.number));
+            }
+            if let Some(number) = credit::credited_invoice(text) {
+                add_scalar(
+                    &mut result.details.fields,
+                    &mut conflicts,
+                    Field::CreditedInvoice,
+                    suggestion(number, line, page.number),
+                );
+            }
             if collection_notice(text) && result.collection_notices.len() < 100 {
                 result.collection_notices.push(evidence(line, page.number));
             }
@@ -542,15 +596,12 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
                         table = None;
                     }
                     if let Some(value) = normalize_scalar(key, raw) {
-                        let fields = &mut result.details.fields;
-                        if let Some(known) = fields.get(&key).and_then(Option::as_ref) {
-                            if known.value != value {
-                                fields.remove(&key);
-                                conflicts.insert(key);
-                            }
-                        } else if !conflicts.contains(&key) {
-                            fields.insert(key, Some(suggestion(value, line, page.number)));
-                        }
+                        add_scalar(
+                            &mut result.details.fields,
+                            &mut conflicts,
+                            key,
+                            suggestion(value, line, page.number),
+                        );
                     }
                     continue;
                 }
@@ -805,6 +856,44 @@ mod tests {
         assert_eq!(value(0, ItemField::ServiceEnd).unwrap(), "2025-12-31");
         assert_eq!(value(0, ItemField::Amount).unwrap(), "100");
         assert_eq!(value(1, ItemField::ServiceStart), None);
+    }
+
+    #[test]
+    fn credit_notes_are_a_question_and_name_one_invoice() {
+        let found = details_from_layout(&[page(&[
+            "Gutschrift Nr. GS-7",
+            "Gutschrift zu Rechnung RE-1",
+            "Bezug Rechnung: RE-1",
+        ])]);
+        assert_eq!(found.credit_note.unwrap().quote, "Gutschrift Nr. GS-7");
+        let number = found.details.fields[&Field::CreditedInvoice].clone();
+        assert_eq!(number.unwrap().value, "RE-1");
+
+        // Several credited invoices are not one of them.
+        let found = details_from_layout(&[page(&[
+            "Rechnungsnummer: A",
+            "Zu Rechnung: RE-1",
+            "Zu Rechnung: RE-2",
+            "Zu Rechnung: RE-1",
+        ])]);
+        assert!(found.credit_note.is_none());
+        assert!(!found.details.fields.contains_key(&Field::CreditedInvoice));
+
+        // Neither are two readings with different numbers.
+        let read = |number: &str| {
+            let line = format!("Zu Rechnung: {number}");
+            details_from_layout(&[page(&["Rechnungsnummer: A", &line])])
+        };
+        let merged = |number| read("RE-1").with_local(read(number)).details.fields;
+        assert!(merged("RE-1").contains_key(&Field::CreditedInvoice));
+        assert!(!merged("RE-7").contains_key(&Field::CreditedInvoice));
+
+        let later = layout::Page {
+            number: 2,
+            ..page(&["Gutschrift"])
+        };
+        let found = details_from_layout(&[page(&["Rechnungsnummer: A"]), later]);
+        assert!(found.credit_note.is_none());
     }
 
     #[test]

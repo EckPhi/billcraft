@@ -224,6 +224,10 @@ impl Builder<'_> {
             .collect();
         let mut counts = Counts::default();
         for doc in docs {
+            // Nobody pays a credit note. It lowers the open amount of an invoice instead.
+            if doc.doc_type == "refund" {
+                continue;
+            }
             let Some(found) = known.get(doc.id.as_str()) else {
                 counts.not_in_erp += 1;
                 continue;

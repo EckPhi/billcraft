@@ -84,7 +84,7 @@ test('the preview groups invoices, names reasons and stops at a failure', async 
   assert.match(shown, /Blocked \(1\).*Ready \(1\).*Excluded \(1\)/);
   assert.match(shown, /2 ERP records match\. Choose one \(House · A, House · B\)/);
   assert.match(shown, /Tag Hosting: Not mapped to an ERP record\. The invoice is sent without this tag\./);
-  assert.match(shown, /Refund is not supported yet/);
+  assert.match(shown, /Refund is not supported/);
   assert.match(shown, /The preview stopped: The ERP was reached but reported an error\. Check its logs\. \(HTTP 503\) 9 invoices were not checked/);
   assert.deepEqual(app.calls.slice(1).map((call) => call.body.ids.length), [10, 2]);
 });

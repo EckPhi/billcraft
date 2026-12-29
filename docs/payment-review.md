@@ -29,6 +29,13 @@ The invoice list for API clients has the periods of the invoice and its line ite
 invoices analyzed by an earlier version, choose **Analyze** to get a suggestion. These fields stay
 visible with a custom Mistral template, because BillCraft reads them itself.
 
+BillCraft asks whether a document is a **credit note** if its heading says so, for example "Gutschrift",
+"Rechnungskorrektur" or "Credit note", or if its total is negative. It never changes the type itself,
+because in Austria and Germany a "Gutschrift" can also be an invoice that the customer writes for the
+supplier. For a credit note, BillCraft suggests the **credited invoice number** only from printed words
+such as "Gutschrift zu Rechnung Nr." or "Original invoice". If a document names several invoices, the
+field stays empty.
+
 Enter decimal values with a dot and without grouping separators. BillCraft preserves
 their precision in review. The invoice total retains its existing numeric export
 representation.

@@ -3,7 +3,7 @@
 use super::amount::Exact;
 use super::storage::{self, Account, Confirmation, Filter, Known, Read};
 use crate::financial::contract::{
-    Allocation, BankStatus, BankTransaction, DateRange, Money, Scope,
+    Allocation, BankStatus, BankTransaction, DateRange, InvoiceKind, Money, Scope,
 };
 use crate::financial::link::{Link, State};
 use chrono::NaiveDate;
@@ -289,6 +289,8 @@ pub(crate) enum Status {
 pub(crate) enum Doubt {
     NotLinked,
     NotPosted,
+    /// A credit note is not paid. The ERP reports it with the invoice that it credits.
+    CreditNote,
     /// The first import is not complete.
     NotImported,
     Stale,
@@ -360,6 +362,9 @@ fn judge(
         return Err(Doubt::NotPosted);
     }
     let settled = link.settled.as_ref().ok_or(Doubt::NoAmounts)?;
+    if settled.kind == InvoiceKind::CreditNote {
+        return Err(Doubt::CreditNote);
+    }
     let total = &settled.total;
     let exact = |money| Exact::of(money).ok_or(Doubt::Mismatch);
     let mut paid = Exact::ZERO;

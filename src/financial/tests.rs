@@ -437,6 +437,8 @@ fn allocation(id: &str, invoice: &str, transaction: &str) -> Allocation {
 
 fn draft(store: &Store) -> Request {
     let draft = InvoiceDraft {
+        kind: InvoiceKind::Invoice,
+        credited_invoice: None,
         document: "billcraft-doc".into(),
         document_sha256: "a".repeat(64),
         idempotency_key: "draft:key-001".into(),
@@ -640,6 +642,7 @@ async fn upsert_capability_requires_write_lookup() {
             vec![Operation::UpsertInvoice, Operation::LookupInvoiceWrite],
             true,
         ),
+        (vec![Operation::UpsertCreditNote], false),
         (vec![Operation::BookedTransactions], true),
         (vec![], true),
     ] {
@@ -1114,6 +1117,8 @@ async fn transcripts_send_their_own_update_and_vendor_lookup() {
         revision: revision.into(),
     };
     let update = Request::UpsertInvoice(Box::new(InvoiceDraft {
+        kind: InvoiceKind::Invoice,
+        credited_invoice: None,
         document: "transcript-doc".into(),
         document_sha256: "b".repeat(64),
         idempotency_key: "update:key-002".into(),
@@ -1558,6 +1563,53 @@ async fn drafts_reject_mixed_currencies_and_unreviewed_payment_values() {
 }
 
 #[tokio::test]
+async fn the_kind_of_a_draft_must_match_its_document_and_operation() {
+    let (_dir, store) = mock(&Reply::Unsupported, true, false);
+    let Request::UpsertInvoice(invoice) = draft(&store) else {
+        unreachable!()
+    };
+    // Adapters that only know invoices refuse unknown fields.
+    let sent = json!(invoice);
+    assert!(sent.get("kind").is_none() && sent.get("credited_invoice").is_none());
+
+    let credit = |change: fn(&mut InvoiceDraft)| {
+        let mut credit = invoice.clone();
+        credit.kind = InvoiceKind::CreditNote;
+        change(&mut credit);
+        credit
+    };
+    let valid = credit(|_| {});
+    let linked = credit(|draft| draft.credited_invoice = Some("INV-000".into()));
+    let mut invoice_with_reference = invoice.clone();
+    invoice_with_reference.credited_invoice = Some("INV-000".into());
+    let negative = credit(|draft| {
+        draft.total.amount = "-10.00".into();
+    });
+    let script = Arc::new(Script::default());
+    let host = open(&store, script.clone());
+    for (document_type, request, accepted) in [
+        ("invoice", Request::UpsertInvoice(invoice.clone()), true),
+        ("refund", Request::UpsertInvoice(invoice.clone()), false),
+        ("refund", Request::UpsertCreditNote(valid.clone()), true),
+        ("refund", Request::UpsertCreditNote(linked), true),
+        ("invoice", Request::UpsertCreditNote(valid.clone()), false),
+        ("refund", Request::UpsertInvoice(valid), false),
+        ("invoice", Request::UpsertCreditNote(invoice), false),
+        (
+            "invoice",
+            Request::UpsertInvoice(invoice_with_reference),
+            false,
+        ),
+        ("refund", Request::UpsertCreditNote(negative), false),
+    ] {
+        store.update(|state| state.documents[0].doc_type = document_type.into());
+        let refused = host.invoke(&store, request.clone(), None).await.err();
+        let refused = refused == Some(HostError::InvalidRequest);
+        assert_eq!(refused, !accepted, "{document_type} {request:?}");
+    }
+}
+
+#[tokio::test]
 async fn changed_endpoints_invalidate_an_open_connection() {
     let (_dir, store) = mock(&Reply::Unsupported, false, false);
     let host = open(&store, Arc::default());
@@ -1716,6 +1768,13 @@ async fn run_scenario(
     let host = open(store, script.clone());
     match &scenario.request {
         Request::UpsertInvoice(draft) => seed_document(store, draft),
+        Request::UpsertCreditNote(draft) => {
+            seed_document(store, draft);
+            store.update(|state| {
+                let doc = state.documents.last_mut().unwrap();
+                doc.doc_type = "refund".into();
+            });
+        }
         Request::LookupInvoiceWrite { document, .. } => {
             seed_invoice(store, document, &"a".repeat(64), date(1), &[]);
         }

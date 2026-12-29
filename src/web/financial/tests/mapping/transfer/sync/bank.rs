@@ -714,3 +714,28 @@ async fn a_backup_keeps_decisions_and_the_bookings_are_read_again() {
 }
 
 mod notify;
+
+#[tokio::test]
+async fn a_credit_note_is_never_an_unpaid_invoice() {
+    let (world, _worker, _) = bank_world().await;
+    world.posted("invoice", "60.00", "40.00").await;
+    world.posted("credit", "0.00", "0.00").await;
+    world.edit("credit", |doc| doc.doc_type = "refund".into());
+    world.in_erp("credit", |row| row.content.kind = InvoiceKind::CreditNote);
+    world.recheck("credit").await;
+    world.recheck("invoice").await;
+    world.doubt("credit", "credit_note").await;
+    // The invoice shows what the accountant assigned to it.
+    let invoice = world.paid("invoice", "unpaid").await;
+    assert_eq!(invoice["credited"]["amount"], "40.00");
+    assert_eq!(invoice["remaining"]["amount"], "60.00");
+    let issues = world
+        .fixture
+        .call("GET", "/api/attention", Value::Null)
+        .await
+        .1;
+    let mut issues = issues["issues"].as_array().unwrap().iter();
+    // Only the changed type needs a decision.
+    let payment = |issue: &Value| issue["document"] == "credit" && issue["kind"] != "erp_sync";
+    assert!(!issues.any(payment));
+}

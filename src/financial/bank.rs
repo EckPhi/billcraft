@@ -1,6 +1,6 @@
 //! Booked bank transactions and confirmed payments, read from the ERP. The ERP owns both. BillCraft
 //! keeps a copy, never matches a payment itself, and never takes a missing answer as a fact.
-mod amount;
+pub(super) mod amount;
 mod status;
 pub(crate) mod storage;
 

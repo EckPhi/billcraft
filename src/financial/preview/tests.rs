@@ -86,14 +86,14 @@ fn signed_tax_rates_are_normalized_and_unrepresentable_amounts_block_the_invoice
             "tax_breakdown": [{"rate": "+19", "taxable_amount": "+100.00", "tax_amount": "+19.00"}]
         },
     }));
-    let (_, subtotal, taxes) = draft_amounts(&doc, "119.00", "EUR").unwrap();
+    let (_, subtotal, taxes) = draft_amounts(&doc, InvoiceKind::Invoice, "119.00", "EUR").unwrap();
     assert_eq!(subtotal.unwrap().amount, "100.00");
     assert_eq!(taxes[0].rate.as_deref(), Some("19"));
     assert_eq!(taxes[0].amount.as_ref().unwrap().amount, "19.00");
     let mut invalid = doc;
     invalid.invoice_details.tax_breakdown.as_mut().unwrap()[0]
         .insert(TaxField::TaxAmount, Some("0.0000000000000000001".into()));
-    let judged = judge(&State::default(), &invalid, &|| PdfText::Pending);
+    let judged = judge(&State::default(), &invalid, true, &|| PdfText::Pending);
     assert!(judged
         .findings
         .contains(&block(Reason::InvalidTaxOrSubtotal)));
@@ -124,4 +124,49 @@ fn payment_details_stay_with_the_selected_iban_and_keep_explicit_field_choices()
         reviewed_payment(&doc).unwrap().payee.as_deref(),
         Some("Reviewed payee")
     );
+}
+
+#[test]
+fn credit_notes_have_positive_amounts_however_they_are_printed() {
+    let amounts = |total: &str, subtotal: &str, taxes: [(&str, &str); 2]| {
+        let rows = taxes.map(
+            |(taxable, tax)| json!({"rate": "20", "taxable_amount": taxable, "tax_amount": tax}),
+        );
+        let doc = invoice(json!({
+            "type": "refund", "currency": "EUR",
+            "invoice_details": {"fields": {"subtotal": subtotal}, "tax_breakdown": rows},
+        }));
+        let (total, subtotal, taxes) =
+            draft_amounts(&doc, InvoiceKind::CreditNote, total, "EUR").unwrap();
+        let taxes = taxes.into_iter().map(|line| {
+            let part = |money: Option<Money>| money.unwrap().amount;
+            (part(line.taxable), part(line.amount))
+        });
+        (
+            total.amount,
+            subtotal.unwrap().amount,
+            taxes.collect::<Vec<_>>(),
+        )
+    };
+    let row = |taxable: &str, tax: &str| (taxable.to_owned(), tax.to_owned());
+    let expected = (
+        "108.00".to_owned(),
+        "90.00".to_owned(),
+        // The second line corrects the first one, so it keeps the opposite sign.
+        vec![row("100.00", "20.00"), row("-10.00", "-2.00")],
+    );
+    let positive = [("100.00", "20.00"), ("-10.00", "-2.00")];
+    let negative = [("-100.00", "-20.00"), ("10.00", "2.00")];
+    assert_eq!(amounts("108.00", "90.00", positive), expected);
+    assert_eq!(amounts("-108.00", "-90.00", negative), expected);
+    assert_eq!(amounts("-108.00", "90.00", positive), expected);
+    assert_eq!(amounts("108", "-90", negative), expected);
+}
+
+#[test]
+fn an_invoice_keeps_its_signs() {
+    let doc = invoice(json!({"currency": "EUR", "invoice_details": {
+        "tax_breakdown": [{"rate": "20", "taxable_amount": "-5.00", "tax_amount": "-1.00"}]}}));
+    let (_, _, taxes) = draft_amounts(&doc, InvoiceKind::Invoice, "10.00", "EUR").unwrap();
+    assert_eq!(taxes[0].amount.as_ref().unwrap().amount, "-1.00");
 }

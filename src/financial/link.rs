@@ -3,8 +3,8 @@
 pub(crate) mod storage;
 
 use super::contract::{
-    Data, InvoiceContent, InvoiceDraft, InvoiceSnapshot, InvoiceState, Money, RecordId, RecordKind,
-    RecordVersion, Request, Scope, Settlement,
+    Data, InvoiceContent, InvoiceDraft, InvoiceKind, InvoiceSnapshot, InvoiceState, Money,
+    RecordId, RecordKind, RecordVersion, Request, Scope, Settlement,
 };
 use super::mapping::Choices;
 use super::preview::{Finding, Local, Locals, Status as Eligibility};
@@ -56,6 +56,8 @@ pub(super) struct Hold {
 /// The amounts of a posted ERP invoice, for its payment state.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Settled {
+    #[serde(default, skip_serializing_if = "InvoiceKind::is_invoice")]
+    pub kind: InvoiceKind,
     pub total: Money,
     /// Missing if the ERP cannot explain everything that reduced the open amount.
     pub settlement: Option<Settlement>,
@@ -132,11 +134,12 @@ impl Link {
         self.url = invoice.url;
         if self.state == State::Posted {
             let settlement = invoice.settlement;
-            self.settled = invoice
-                .content
-                .total
-                .clone()
-                .map(|total| Settled { total, settlement });
+            let kind = invoice.content.kind;
+            self.settled = invoice.content.total.clone().map(|total| Settled {
+                kind,
+                total,
+                settlement,
+            });
         }
         // Keep the known draft version otherwise. If the ERP returns the invoice to a draft, it
         // counts as edited, because nobody knows what changed in between.
@@ -185,6 +188,15 @@ impl Link {
             .as_ref()
             .map(|edit| &edit.content)
             .or(self.baseline.as_ref())
+    }
+
+    /// The type was changed after the transfer. No ERP can turn an invoice into a credit note.
+    pub fn other_kind(&self, draft: &InvoiceDraft) -> bool {
+        let known = self
+            .latest_content()
+            .map(|content| content.kind)
+            .or(self.basis.as_ref().map(|basis| basis.kind));
+        known.is_some_and(|kind| kind != draft.kind)
     }
 
     /// Whether the ERP should receive other values than it got.
@@ -250,6 +262,8 @@ pub(super) fn after_step(
 /// A draft in the form in which the ERP reports it.
 fn content(draft: &InvoiceDraft) -> InvoiceContent {
     InvoiceContent {
+        kind: draft.kind,
+        credited_invoice: draft.credited_invoice.clone(),
         vendor: Some(draft.vendor.clone()),
         tags: draft.tags.iter().map(|tag| tag.target.clone()).collect(),
         invoice_number: Some(draft.invoice_number.clone()),
@@ -264,7 +278,9 @@ fn content(draft: &InvoiceDraft) -> InvoiceContent {
     }
 }
 
-const FIELDS: [&str; 15] = [
+const FIELDS: [&str; 17] = [
+    "kind",
+    "credited_invoice",
     "vendor",
     "tags",
     "invoice_number",
@@ -302,7 +318,13 @@ fn values(content: &InvoiceContent) -> BTreeMap<&'static str, String> {
         parts.collect::<Vec<_>>().join(" / ")
     });
     let payment = content.payment.clone().unwrap_or_default();
+    let kind = match content.kind {
+        InvoiceKind::Invoice => "invoice",
+        InvoiceKind::CreditNote => "credit_note",
+    };
     let entries = [
+        Some(kind.to_owned()),
+        content.credited_invoice.clone(),
         content.vendor.as_ref().map(|vendor| vendor.id.clone()),
         list(tags.into_iter().map(str::to_owned).collect()),
         content.invoice_number.clone(),
@@ -397,6 +419,8 @@ enum Status {
     /// A person keeps the ERP's version, and BillCraft has nothing new.
     Kept,
     ChangesNotSent,
+    /// The draft is an invoice and the document a credit note, or the other way round.
+    OtherKind,
     /// The invoice can no longer be sent, so its draft cannot be updated.
     Blocked,
     Edited,
@@ -522,7 +546,9 @@ impl<'a> Desk<'a> {
             }
             _ => Vec::new(),
         };
-        let ours_to_change = link.state == State::Draft && (link.kept || link.edit.is_some());
+        let other_kind = draft.is_some_and(|draft| link.other_kind(draft));
+        let ours_to_change =
+            link.state == State::Draft && !other_kind && (link.kept || link.edit.is_some());
         let overwrite = match (&sent, link.latest_content()) {
             (Some(sent), Some(latest)) if ours_to_change => {
                 differences(latest, sent, &self.names, Some(latest))
@@ -535,6 +561,7 @@ impl<'a> Desk<'a> {
             State::Posted if changes.is_empty() => Status::Posted,
             State::Posted => Status::CorrectInErp,
             State::Draft if busy => Status::Updating,
+            State::Draft if other_kind => Status::OtherKind,
             State::Draft if link.edit.is_some() => Status::Edited,
             State::Draft if orphan.is_none() && draft.is_none() => Status::Blocked,
             State::Draft if !changes.is_empty() => Status::ChangesNotSent,
@@ -556,6 +583,7 @@ impl<'a> Desk<'a> {
         let writable = self.can_update()
             && link.state == State::Draft
             && draft.is_some()
+            && !other_kind
             && orphan.is_none()
             && !busy;
         Ok(View {
@@ -581,7 +609,7 @@ impl<'a> Desk<'a> {
                 .is_some_and(|context| context.can_read),
             can_send: writable && !link.kept && link.edit.is_none() && !changes.is_empty(),
             can_overwrite: writable && ours_to_change,
-            can_keep: link.state == State::Draft && link.edit.is_some() && !busy,
+            can_keep: link.state == State::Draft && link.edit.is_some() && !other_kind && !busy,
             changes,
             edits,
             edits_from_sent: link.edit.is_some() && link.baseline.is_none(),
@@ -630,6 +658,11 @@ impl<'a> Desk<'a> {
         let (Some(mut draft), Some(stamp)) = (local.draft, local.stamp) else {
             return Err(Error::Changed("This invoice cannot be sent any more."));
         };
+        if link.other_kind(&draft) {
+            return Err(Error::Changed(
+                "The ERP draft has another document type. Delete it in the ERP first.",
+            ));
+        }
         draft.expected = Some(RecordVersion {
             record: link.record_id(&self.scope),
             revision: link.latest().to_owned(),
@@ -817,6 +850,13 @@ pub async fn attach(store: &Arc<Store>, org: &str, input: AttachInput) -> Result
             .locals
             .get(&input.document)
             .ok_or(Error::NotFound("Unknown invoice"))?;
+        let kind = InvoiceKind::of(&local.doc.doc_type).unwrap_or_default();
+        if kind != invoice.content.kind {
+            return Err(Error::Invalid(match kind {
+                InvoiceKind::Invoice => "The ERP record is a credit note, not an invoice.",
+                InvoiceKind::CreditNote => "The ERP record is an invoice, not a credit note.",
+            }));
+        }
         let time = now();
         let mut link = Link {
             document: input.document.clone(),

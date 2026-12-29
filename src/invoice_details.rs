@@ -26,6 +26,8 @@ field_keys!(Field {
     /// The first and last day of the service, both or neither.
     ServiceStart,
     ServiceEnd,
+    /// The number of the invoice that a credit note names.
+    CreditedInvoice,
 });
 field_keys!(ItemField {
     Description,
