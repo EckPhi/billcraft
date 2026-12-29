@@ -54,8 +54,8 @@ impl Store {
             !scopes.is_empty()
                 && scopes
                     .iter()
-                    .all(|s| matches!(s.as_str(), "read" | "upload" | "collect")),
-            "Choose read, upload, or collect scopes"
+                    .all(|s| matches!(s.as_str(), "read" | "upload" | "collect" | "notify")),
+            "Choose read, upload, collect, or notify scopes"
         );
         // Hold state while persisting, matching Store's state -> database lock order.
         self.read(|state| {

@@ -115,7 +115,7 @@ fn scan(state: &State, db: &mut rusqlite::Connection, org: &str) -> Result<(), E
 enum Work {
     Send(String),
     /// The time at which the check was due tells it apart from a later request.
-    Check(String, i64),
+    Check(String, storage::Due),
     Bookings(bank::storage::Window),
     Review(Vec<String>),
 }
@@ -263,7 +263,12 @@ impl Task {
         Ok(0)
     }
 
-    async fn check(&self, store: &Arc<Store>, document: &str, due: i64) -> Result<(), StepFailure> {
+    async fn check(
+        &self,
+        store: &Arc<Store>,
+        document: &str,
+        due: storage::Due,
+    ) -> Result<(), StepFailure> {
         let load = || {
             with_org(store, &self.org, |_, db| {
                 Ok(storage::get(db, &self.scope, document)?)

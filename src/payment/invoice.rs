@@ -1,6 +1,7 @@
 //! Invoice suggestions with source evidence, separate from printed slip values.
 use super::{layout, Evidence};
 mod details;
+mod period;
 pub(super) use details::scalar_from_quote;
 pub(crate) use details::{
     details_from_layout, is_detail_label, is_table_header, DetailedSuggestions,

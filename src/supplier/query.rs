@@ -110,6 +110,35 @@ pub fn select_name(
     Err("supported_identifier_or_targeted_name_required")
 }
 
+/// A search for a new vendor: by name, or the current record of a company that was found.
+pub fn select_company(
+    seller: &SellerEvidence,
+    caps: &Capabilities,
+    approval: &Approval,
+    requester: &str,
+) -> Result<SupplierQuery, &'static str> {
+    if caps.company_search.is_none() {
+        return Err("company_search_unsupported");
+    }
+    if let Some(record) = &seller.identifier {
+        let mut namespaces = caps.identifiers.iter().map(|item| &item.namespace);
+        return if namespaces.any(|namespace| *namespace == record.namespace) {
+            select(seller, caps, approval, requester)
+        } else {
+            Err("supported_identifier_or_targeted_name_required")
+        };
+    }
+    let locality = seller.locality.trim();
+    if !valid_text(&seller.legal_name) || !(locality.is_empty() || valid_text(locality)) {
+        return Err("company_name_required");
+    }
+    Ok(SupplierQuery::NameLocation {
+        jurisdiction: jurisdiction(seller, caps)?,
+        name: seller.legal_name.trim().to_owned(),
+        locality: locality.to_owned(),
+    })
+}
+
 /// The organization's VAT number in the form a provider receives.
 pub fn requester_vat(printed: &str) -> Result<String, &'static str> {
     vat_number(printed, None).map_err(|_| "requester_vat_required")

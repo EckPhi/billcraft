@@ -143,7 +143,7 @@ pub(super) async fn import(
         let next = time + status::interval(window.month, today());
         for invoice in storage::apply(&tx, scope, window, batch, time, next)? {
             // The open amount in the ERP changed as well.
-            link::storage::recheck_record(&tx, scope, Some(&invoice))?;
+            link::storage::changed(&tx, scope, &invoice, time)?;
         }
         tx.commit()?;
         Ok(())
@@ -352,7 +352,7 @@ pub async fn save_account(
             Some(account) => {
                 storage::save_account(tx, scope, account)?;
                 // Records that were read before may lack their open amounts.
-                link::storage::recheck_record(tx, scope, None)?;
+                link::storage::recheck_all(tx, scope)?;
             }
             None => storage::remove_account(tx, scope, &input.account)?,
         }
@@ -387,6 +387,7 @@ pub fn refresh(store: &Store, org: &str, input: service::RevisionInput) -> Resul
                 "Approve and enable the ERP connection first",
             ));
         }
+        link::storage::recheck_failed(db, scope, now())?;
         Ok(storage::request(db, scope, None)?)
     })
 }
