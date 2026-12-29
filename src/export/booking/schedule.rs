@@ -40,7 +40,7 @@ struct Job {
     updated_at: DateTime<Utc>,
     next_attempt: Option<DateTime<Utc>>,
     problems: Vec<String>,
-    /// The ID of the revision that this job started. Only that one is finished by itself.
+    /// The ID of the latest revision that this job wrote.
     run: Option<String>,
 }
 
@@ -163,7 +163,8 @@ enum Outcome {
 fn attempt(store: &Store, org: &str, input: &Input, job: &mut Job) -> Result<Outcome, Failure> {
     let found = with_db(store, |state, db| {
         let plan = plan(state, db, store, org, input)?;
-        let (dest, ..) = destination(state, org, &input.destination_id)?;
+        let (dest, _, directory) = destination(state, org, &input.destination_id)?;
+        let root = crate::export::folder_root(&store.dir, dest, &directory);
         let unchanged = plan.unchanged();
         let reasons = plan.content.reasons();
         let revisions = storage::revisions(db, org, &dest.id, &input.month)?;
@@ -172,7 +173,11 @@ fn attempt(store: &Store, org: &str, input: &Input, job: &mut Job) -> Result<Out
                 return Ok(Err(Outcome::Done(run.id.clone())))
             }
             // The current revision was never written to the folder, or not completely.
-            Some(_) if revisions.iter().any(|run| run.folder.is_some()) => {
+            Some(last)
+                if revisions.iter().any(|run| {
+                    run.folder.is_some() || (run.attempt.is_some() && run.id != last.id)
+                }) =>
+            {
                 return Ok(Err(Outcome::Review(
                     "The folder has an earlier export of this month. Export the correction to the folder",
                 )))
@@ -190,10 +195,17 @@ fn attempt(store: &Store, org: &str, input: &Input, job: &mut Job) -> Result<Out
             }
             // An interrupted export. Its paths and amounts may be in the folder already, so exactly
             // this revision is finished. Later changes need a correction.
-            Some(run) if run.visible() && !run.complete => {
-                if job.run.as_ref() != Some(&run.id) {
+            // A ZIP of it says nothing about the folder.
+            Some(run) if run.attempt.is_some() || (run.published && !run.complete) => {
+                let Some(attempt) = run.attempt.as_ref().filter(|attempt| attempt.scheduled) else {
                     return Ok(Err(Outcome::Review(
                         "An export that a person started did not finish. Export the month again",
+                    )));
+                };
+                if attempt.root != root.to_string_lossy() {
+                    return Ok(Err(Outcome::Review(
+                        "An export to another folder did not finish. Check the files there, then \
+                         export the month to the folder again",
                     )));
                 }
                 let run = run.clone();
@@ -216,7 +228,7 @@ fn attempt(store: &Store, org: &str, input: &Input, job: &mut Job) -> Result<Out
         Ok(delivery) => {
             job.run = Some(delivery.run.id.clone());
             save(store, org, input, job)?;
-            let (run, _) = delivery.write(store, org, Output::Folder)?;
+            let (run, _) = delivery.write(store, org, Output::Folder, true)?;
             Ok(Outcome::Done(run.id))
         }
     }
