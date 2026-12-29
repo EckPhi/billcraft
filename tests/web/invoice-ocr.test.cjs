@@ -467,3 +467,17 @@ test('a removed line item does not come back in place of one with other dates', 
   receive(analysis(item('Setup'), item('Rent', '2026-01-02', '2026-01-30'), item('Rent', '2026-02-02', '2026-02-27')));
   assert.deepEqual(dates((await save()).items), [['Rent', '2026-02-02', '2026-02-27']]);
 });
+
+test('line items saved from an open editor no longer follow the analysis', async () => {
+  for (const edit of [false, true]) {
+    const { receive, open, type, save } = itemEditor();
+    open('saved-open');
+    receive(analysis(item('Power', '2026-01-01', '2026-01-31'), item('Water', '2026-01-01', '2026-01-31')));
+    const { items } = await save();
+    if (edit) type('Description 1', 'Electricity');
+    receive({ ...analysis(item('Power', '2026-02-01', '2026-02-28'), item('Water', '2026-02-01', '2026-02-28')), invoice_details: { items } });
+    const saved = (await save()).items;
+    if (edit) assert.deepEqual(dates(saved), [['Electricity', '2026-01-01', '2026-01-31'], ['Water', '2026-01-01', '2026-01-31']]);
+    else assert.equal(saved, undefined, 'nothing is left to save');
+  }
+});

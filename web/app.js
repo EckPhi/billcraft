@@ -1307,12 +1307,20 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         if (!loaded) {
           loaded = true;
           addButton.disabled = false;
-          saved = Array.isArray(stored);
           if (Object.hasOwn(draft || {}, name)) {
             changed = true;
             draft[name].forEach((row, index) => addStored(row, index, draftSources, draft.suggested[name].rows[index]));
             removed = draft.suggested[name].removed.map((entry) => ({ ...entry }));
-          } else if (saved) stored.forEach((row, index) => addStored(row, index, savedSources));
+          }
+        }
+        if (Array.isArray(stored) && !saved) {
+          // Also after a save from this editor. Saved rows no longer follow the analysis.
+          saved = true;
+          if (changed) for (const row of rows.values()) row.untouched = false;
+          else {
+            for (const row of [...rows.values()]) row.drop();
+            stored.forEach((row, index) => addStored(row, index, savedSources));
+          }
         }
         if (!review) return;
         // Until a running analysis has a result, the rows that are already there stay as they are.
