@@ -23,12 +23,12 @@ Website integrations need Chrome or Chromium on local desktop installs.
 
 ## Collect your first invoice
 
-1. Open **Settings → Invoice Collectors** and choose **Official** to install website plugins from Invoice Radar,
+1. Open **Settings → Plugins → Collectors** to install website plugins from Invoice Radar (**Official**),
    or set up email collection there.
 2. Use **+** in the sidebar to add an integration. Save its login for unattended collection, or
    click **Start**, sign in through the live browser in **Collect**, and choose **I'm signed in**.
-3. Add a destination under **Settings → Export**. Set the collection schedule under
-   **Settings → Server**. The default is every 24 hours.
+3. Add a destination with **+** next to **Your Destinations** in the settings. Set the
+   collection schedule under **Settings → Server**. The default is every 24 hours.
 
 ## Documentation
 

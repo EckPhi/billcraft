@@ -317,10 +317,12 @@ field the runner happens to tolerate.
 
 ## Plugin stores
 
-Open **Settings → Invoice Collectors** for website integrations or **Settings → Provider Plugins**
-for supplier data packages. Both views share source settings and the installation and update workflow.
+Open **Settings → Plugins** for every kind of plugin: collectors, data providers, ERP plugins and
+exporters. Choose a kind at the top. Each installed plugin shows its status for the selected
+organization, and its menu has the update, edit and delete actions. Data providers and ERP plugins
+have a setup page, which you open with **Set up** or **Settings**.
 
-- **All** shows packages of the current view across all sources.
+- **All sources** shows the available packages of every source.
 - **Official** browses the public Invoice Radar collection.
 - **Manage sources** in the web interface or **Add source** in the desktop app adds a named store.
   A local source is an absolute folder on the machine running BillCraft, with JSON files directly
@@ -527,7 +529,7 @@ guest's buffer and returns its length. Discovery has no host calls. BillCraft ca
 charge status directly when the guest exits before reaching the status capability.
 BillCraft selects the destination and request body and makes a POST to the approved endpoint
 with the selected supplier query. Redirects, proxies, and restricted network addresses
-are denied. **Organization settings** shows the endpoints before disclosure is authorized.
+are denied. The setup page shows the endpoints before disclosure is authorized.
 
 Providers using free HTTPS endpoints can instead declare named requests:
 
@@ -560,8 +562,8 @@ must declare exactly one POST endpoint. BillCraft sends its key as `X-API-KEY` t
 URL. Use the existing HTTPS capability for bearer authentication or paid JSON requests.
 
 BillCraft shows an **API key** or **Access token** field for every provider with
-`requires_credential: true`. Open **Organization settings** on the installed provider in
-**Settings → Provider Plugins** and save the credential before you activate the provider. Each
+`requires_credential: true`. Open the provider's setup page from
+**Settings → Plugins** and save the credential before you turn on the provider. Each
 organization has its own credential. BillCraft stores it unencrypted in the instance database, never
 shows it again, and deletes it with the plugin or the organization. If a package update changes the
 endpoints, BillCraft stops using the credential until you enter it again.
@@ -652,7 +654,7 @@ The design follows a sample of VIES, the EU service for VAT numbers:
 To try the fictional providers, copy
 [`synthetic-trade.json`](tests/fixtures/plugins/synthetic-trade.json) and
 [`synthetic-company.json`](tests/fixtures/plugins/synthetic-company.json) into a server-local
-plugin source. Install them in **Settings → Provider Plugins**, then open **Organization settings** on each
+plugin source. Install them in **Settings → Plugins**, then open **Set up** on each
 installed provider for the selected organization. The company provider issues a synthetic
 credential grant scoped to that organization and adapter. Set a monthly cap of at least two EUR
 minor units for the simulated billing. A changed package requires approval again.
@@ -785,7 +787,7 @@ have public addresses. Release builds do not contain the feature and ignore the 
 Email, Folder, and Webhook are part of BillCraft. They run from the packages in its binary, with
 the same validation, sandbox, and permission checks as other exporters, and work without a network
 connection. Install Paperless-ngx, sevdesk, and Lexware Office
-individually under **Settings → Exporter Plugins**. The official catalog comes from
+individually under **Settings → Plugins → Exporters**. The official catalog comes from
 [BillCraft Plugins](https://github.com/EckPhi/billcraft-plugins).
 
 Use **Settings → Export** to configure destinations for the selected organization. An upgraded

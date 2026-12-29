@@ -520,14 +520,10 @@ async fn supplier_vat_review_works_in_browser() -> anyhow::Result<()> {
     let browser =
         crate::cdp::Browser::launch(&f._directory.path().join("browser"), true, None, None).await?;
     browser
-        .navigate(&format!("{url}/#/settings/provider-plugins"))
+        .navigate(&format!("{url}/#/settings/plugin/{}", f.plugin))
         .await?;
-    let row = "document.querySelector('.plugin-row')";
-    wait_for(&browser, &format!("!!{row}?.querySelector('summary')")).await?;
-    browser
-        .eval(&format!("{row}.querySelector('summary').click()"))
-        .await?;
-    wait_for(&browser, &format!("!!{row}.querySelector('fieldset')")).await?;
+    let row = "document.querySelector('.plugin-setup')";
+    wait_for(&browser, &format!("!!{row}?.querySelector('fieldset')")).await?;
     // Nothing optional is approved in advance.
     assert_eq!(
         browser
@@ -540,12 +536,12 @@ async fn supplier_vat_review_works_in_browser() -> anyhow::Result<()> {
     browser
         .eval(&format!(
             "[...{row}.querySelectorAll('input[type=checkbox]')].forEach(box => box.click());
-             [...{row}.querySelectorAll('button')].find(b => b.textContent === 'Activate').click()"
+             [...{row}.querySelectorAll('button')].find(b => b.textContent === 'Turn on').click()"
         ))
         .await?;
     wait_for(
         &browser,
-        &format!("{row}.textContent.includes('Active for this organization')"),
+        &format!("{row}.textContent.includes('The provider is on')"),
     )
     .await?;
 

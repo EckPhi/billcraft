@@ -561,30 +561,29 @@ async fn supplier_review_shows_both_synthetic_providers_in_browser() -> anyhow::
     let browser =
         crate::cdp::Browser::launch(&f._directory.path().join("browser"), true, None, None).await?;
     browser
-        .navigate(&format!("{url}/#/settings/provider-plugins"))
+        .navigate(&format!("{url}/#/settings/plugins"))
         .await?;
-    let trade_settings = r#"[...document.querySelectorAll('.plugin-row')].find(row => row.textContent.includes('Synthetic trade register'))"#;
-    wait_for(&browser, &format!("!!({trade_settings})")).await?;
-    browser
-        .eval(&format!(
-            "({trade_settings}).querySelector('summary').click()"
-        ))
-        .await?;
+    let trade_row = r#"[...document.querySelectorAll('.plugin-row')].find(row => row.textContent.includes('Synthetic trade register'))"#;
+    let set_up =
+        format!("[...({trade_row})?.querySelectorAll('a') ?? []].find(link => link.textContent === 'Set up')");
+    wait_for(&browser, &format!("!!({set_up})")).await?;
+    browser.eval(&format!("({set_up}).click()")).await?;
+    let trade_settings = "document.querySelector('.plugin-setup')";
     wait_for(
         &browser,
-        &format!("!!({trade_settings}).querySelector('input[type=checkbox]')"),
+        &format!("!!({trade_settings})?.querySelector('input[type=checkbox]')"),
     )
     .await?;
     browser.eval(&format!(r#"
         (() => {{
             const row = {trade_settings};
             row.querySelector('input[type=checkbox]').click();
-            [...row.querySelectorAll('button')].find(button => button.textContent === 'Activate').click();
+            [...row.querySelectorAll('button')].find(button => button.textContent === 'Turn on').click();
         }})()
     "#)).await?;
     wait_for(
         &browser,
-        &format!("({trade_settings}).textContent.includes('Active for this organization')"),
+        &format!("({trade_settings}).textContent.includes('The provider is on')"),
     )
     .await?;
     assert_eq!(f.activate(&f.company, Some(6)).await, StatusCode::OK);
@@ -1393,22 +1392,15 @@ async fn supplier_terms_dialog_works_with_the_keyboard() -> anyhow::Result<()> {
     let browser =
         crate::cdp::Browser::launch(&f._directory.path().join("browser"), true, None, None).await?;
     browser
-        .navigate(&format!("{url}/#/settings/provider-plugins"))
+        .navigate(&format!("{url}/#/settings/plugin/{}", f.company))
         .await?;
     let name = f.provider(&f.org).await["name"]
         .as_str()
         .unwrap()
         .to_owned();
-    let row = format!(
-        "[...document.querySelectorAll('.plugin-row')].find(row => row.textContent.includes({}))",
-        json!(name)
-    );
-    wait_for(&browser, &format!("!!({row})")).await?;
-    browser
-        .eval(&format!("({row}).querySelector('summary').click()"))
-        .await?;
+    let row = "document.querySelector('.plugin-setup')";
     let activate = format!(
-        "[...({row}).querySelectorAll('button')].find(button => button.textContent === 'Activate')"
+        "[...({row})?.querySelectorAll('button') ?? []].find(button => button.textContent === 'Turn on')"
     );
     wait_for(&browser, &format!("!!({activate})")).await?;
     browser
@@ -1422,7 +1414,9 @@ async fn supplier_terms_dialog_works_with_the_keyboard() -> anyhow::Result<()> {
     browser.press_key("Enter").await?;
     wait_for(
         &browser,
-        &format!("({row}).querySelector('[role=status]').textContent.includes('evidence first')"),
+        &format!(
+            "({row}).querySelector('[role=status]').textContent.includes('in invoice review')"
+        ),
     )
     .await?;
     assert_eq!(
@@ -1460,7 +1454,7 @@ async fn supplier_terms_dialog_works_with_the_keyboard() -> anyhow::Result<()> {
     }
     browser.press_key("Escape").await?;
     wait_for(&browser, "!document.querySelector('dialog')").await?;
-    assert_eq!(focused(&browser).await?, "Activate");
+    assert_eq!(focused(&browser).await?, "Turn on");
     assert!(f.acceptances().is_empty());
 
     browser.press_key("Enter").await?;
@@ -1476,7 +1470,7 @@ async fn supplier_terms_dialog_works_with_the_keyboard() -> anyhow::Result<()> {
     }
     browser.press_key("Tab").await?;
     browser.press_key("Tab").await?;
-    assert_eq!(focused(&browser).await?, "Accept and activate");
+    assert_eq!(focused(&browser).await?, "Accept and turn on");
 
     // Ticking the box again cannot submit twice while the first request is pending.
     browser
@@ -1504,7 +1498,7 @@ async fn supplier_terms_dialog_works_with_the_keyboard() -> anyhow::Result<()> {
         .await?;
     browser.press_key("Enter").await?;
     wait_for(&browser, "!document.querySelector('dialog')").await?;
-    assert_eq!(focused(&browser).await?, "Active for this organization");
+    assert_eq!(focused(&browser).await?, "The provider is on");
     assert_eq!(f.acceptances().len(), 1);
     Ok(())
 }

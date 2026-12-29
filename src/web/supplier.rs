@@ -6,7 +6,7 @@ fn access_error(error: AccessError) -> (StatusCode, Json<Value>) {
         AccessError::Missing => err(StatusCode::NOT_FOUND, "Invoice or organization unavailable"),
         AccessError::PackageChanged => err(
             StatusCode::CONFLICT,
-            "The provider package changed. Reopen Organization settings to review the current revision.",
+            "The provider package changed. Reopen the plugin settings to review the current revision.",
         ),
         AccessError::Ineligible(reason) => bad(reason),
         AccessError::Storage(error) => {

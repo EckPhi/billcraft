@@ -59,7 +59,7 @@ test('export settings offer a catalog link until an exporter is installed', () =
   const nodes = (node) => node && typeof node === 'object'
     ? [node, ...node.children.flatMap(nodes)] : [];
   const first = nodes(context.exportSettings());
-  assert.ok(first.some((node) => node.attrs.href === '#/settings/exporter-plugins'));
+  assert.ok(first.some((node) => node.attrs.href === '#/settings/plugins/exporter'));
   assert.ok(first.every((node) => !node.children.includes('Add destination')));
 
   context.S.destinations.push({ id: 'legacy', exporter_id: 'billcraft-webhook', name: 'Saved webhook' });
@@ -67,9 +67,55 @@ test('export settings offer a catalog link until an exporter is installed', () =
   // A package that conflicts with an included exporter does not run, so it adds no destinations.
   context.S.plugins.push({ kind: 'exporter', conflict: 'Reserved', definition: { id: 'billcraft-webhook', name: 'Copy' } });
   const partial = nodes(context.exportSettings());
-  assert.ok(partial.some((node) => node.attrs.href === '#/settings/exporter-plugins/billcraft-webhook'));
+  assert.ok(partial.some((node) => node.attrs.href === '#/settings/plugins/exporter/billcraft-webhook'));
   assert.ok(partial.some((node) => node.children.includes('Saved webhook')));
   assert.equal(partial.filter((node) => node.children.includes('Add destination')).length, 1);
+});
+
+test('the sidebar lists destinations with their state', () => {
+  const h = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat(Infinity) });
+  const opened = [];
+  const context = vm.createContext({
+    S: { plugins: [{ kind: 'exporter', definition: { id: 'folder', name: 'Folder' } }], destinations: [
+      { id: '1', exporter_id: 'folder', name: 'Archive', enabled: true, failed_exports: 0 },
+      { id: '2', exporter_id: 'folder', name: 'Broken', enabled: true, failed_exports: 2 },
+      { id: '3', exporter_id: 'folder', name: '', enabled: false, failed_exports: 0 },
+      { id: '4', exporter_id: 'gone', name: 'Old', enabled: true, failed_exports: 0, exporter_error: 'Install it' },
+      { id: '5', exporter_id: 'folder', name: 'Changed', enabled: true, failed_exports: 1, exporter_error: 'Review and save the destination settings' },
+    ] },
+    h, icon: () => null, isExporter: (plugin) => plugin.kind === 'exporter', editDestination: (d) => opened.push(d.id),
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('function destinationNav('), source.indexOf('function newDestination(')), context);
+  vm.runInContext(source.slice(source.indexOf('function exporterDefinitions('), source.indexOf('function exportSettings(')), context);
+  const [head, ...links] = context.destinationNav().children;
+  assert.equal(head.children[0].children[0], 'Your Destinations (5)');
+  assert.deepEqual(links.map((link) => link.attrs.title), ['Archive: On', 'Broken: 2 failed exports', 'Folder: Off', 'Old: Exporter unavailable', 'Changed: Review and save the destination settings']);
+  let prevented = 0;
+  for (const link of links) link.attrs.onclick({ preventDefault: () => { prevented += 1; } });
+  assert.deepEqual(opened, ['1', '2', '3', '5']);
+  assert.equal(prevented, 4);
+});
+
+test('the sidebar shows an export that fails later without redrawing the page', async () => {
+  let failed = 0, replaced = 0, redrawn = 0;
+  const section = () => ({ outerHTML: `failed ${failed}`, querySelectorAll: () => [], replaceWith(next) { replaced += 1; shown = next; } });
+  let shown = section();
+  const context = vm.createContext({
+    S: { state: { running: false } }, loginVisible: false, pollTimer: null, clearTimeout: () => {}, setTimeout: () => {}, window: {},
+    parts: () => ['settings', 'plugin'], reload: async () => {}, destinationNav: section, render: () => { redrawn += 1; },
+    document: { querySelectorAll: () => [], activeElement: null }, $: (selector) => selector === '.side-destinations' ? shown : null,
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('async function refreshDestinations('), source.indexOf('// Required tag groups come with a shortcut')), context);
+  vm.runInContext(source.slice(source.indexOf('async function poll('), source.indexOf('async function start(')), context);
+  await context.poll();
+  assert.equal(replaced, 0);
+  failed = 1;
+  await context.poll();
+  assert.equal(replaced, 1);
+  assert.equal(shown.outerHTML, 'failed 1');
+  assert.equal(redrawn, 0);
 });
 
 test('a possible duplicate needs a choice between sending again and the other invoices', async () => {
@@ -111,7 +157,7 @@ test('failed exports offer the next step that fits the failure', () => {
   assert.match(text('billcraft-email','authentication_failed'), /#\/settings\/server/);
   assert.ok(!text('billcraft-email','authentication_failed').includes('Open destination settings'));
   assert.match(text('billcraft-email','invalid_configuration'), /Open destination settings.*Open mail server settings/);
-  assert.match(text('billcraft-sevdesk','invalid_configuration'), /exporter-plugins\/billcraft-sevdesk/);
+  assert.match(text('billcraft-sevdesk','invalid_configuration'), /plugins\/exporter\/billcraft-sevdesk/);
   assert.match(text('billcraft-lexware','partial_delivery',{existing:['voucher-42']}), /Check the recipient.*voucher-42/);
   // A later failure keeps its own next step next to the records that exist.
   const later = {existing:['voucher-42','voucher-43']};

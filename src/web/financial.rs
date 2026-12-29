@@ -33,7 +33,7 @@ fn erp_failure(outcome: service::Outcome, http_status: Option<u16>) -> (StatusCo
     (
         StatusCode::BAD_GATEWAY,
         Json(json!({
-            "error": "The ERP did not give a usable answer. Test the connection under Settings → ERP Connection.",
+            "error": "The ERP did not give a usable answer. Test the connection under Settings → Plugins.",
             "outcome": outcome, "http_status": http_status,
         })),
     )
