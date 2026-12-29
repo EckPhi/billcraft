@@ -1017,7 +1017,7 @@ function docPane(d, extra, review, sourceLabel) {
   const retainDraft = () => {
     const fields = changedFields();
     if (fields.length || detailEditor.hasChanges()) {
-      S.ui.inboxInvoiceDrafts.set(draftKey, { edited: [...edited], details: detailEditor.patch(), detailSources: detailEditor.sourcePatch(false),
+      S.ui.inboxInvoiceDrafts.set(draftKey, { edited: [...edited], details: detailEditor.patch(false), detailSources: detailEditor.sourcePatch(false),
         sources: { ...selectedSources }, values: Object.fromEntries(fields.map(([name, input]) => [name, input.value])) });
     } else {
       S.ui.inboxInvoiceDrafts.delete(draftKey);
@@ -1125,7 +1125,11 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     po_number: "invoice_details.po_number", project: "invoice_details.project",
     recipient_name: "recipient.name", attention: "recipient.attention", billing_address: "recipient.address",
     subtotal: "totals.subtotal", outstanding_balance: "totals.total_due",
+    service_start: "invoice_details.service_start", service_end: "invoice_details.service_end",
   };
+  // BillCraft reads these itself, so a Mistral template neither has nor hides them.
+  const PERIOD = { service_start: true, service_end: true };
+  const ownPaths = Object.keys(PERIOD).map((name) => scalarPaths[name]);
   let layout = null;
   let layoutKey;
   const scalarInputs = {};
@@ -1133,6 +1137,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   const scalarControls = {};
   const changedFields = new Set();
   const savedFields = {};
+  const prefilled = {};
   const selected = {};
   let savedSources = {};
   let sourceOrg;
@@ -1149,14 +1154,17 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     const paint = () => indicator.replaceChildren(review ? fieldSource(d,
       Object.hasOwn(selected, path) ? selected[path] : savedSources[path], label, sourceOrg) : null);
     const input = makeInput(label, kind, draft?.fields?.[name] ?? "", () => {
-      changedFields.add(name);
+      // The dates of a period belong together, so a later suggestion must not replace only one.
+      // Before the saved details arrive, the other date is still empty.
+      for (const key of Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name]) if (key === name || scalarInputs[key].value) changedFields.add(key);
       selected[path] = { kind: "manual" };
       paint();
       rememberDraft();
     });
     if (Object.hasOwn(draft?.fields || {}, name)) {
       changedFields.add(name);
-      selected[path] = draftSources[path] ?? null;
+      // The other date of an edited period keeps its saved source.
+      if (!Object.hasOwn(PERIOD, name) || Object.hasOwn(draftSources, path)) selected[path] = draftSources[path] ?? null;
       paint();
     }
     scalarInputs[name] = input;
@@ -1281,6 +1289,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     ["description", "Description", "multiline"], ["quantity", "Quantity", "decimal"],
     ["unit_price", "Unit price", "decimal"], ["amount", "Line amount", "decimal"],
     ["tax_rate", "Tax rate (%)", "decimal"], ["tax_amount", "Tax amount", "decimal"],
+    ["service_start", "Service from", "date"], ["service_end", "Service through", "date"],
   ]);
   const tax = group("tax_breakdown", "Tax breakdown", "Tax rate", [
     ["rate", "Rate (%)", "decimal"], ["taxable_amount", "Taxable base", "decimal"], ["tax_amount", "Tax amount", "decimal"],
@@ -1293,6 +1302,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   const scalarGroups = [
     ["invoice_details", "Invoice details", [
       scalar("due_date", "Due date", "date"), scalar("payment_terms", "Payment terms"),
+      scalar("service_start", "Service from", "date"), scalar("service_end", "Service through", "date"),
       scalar("po_number", "Purchase order number"), scalar("project", "Project")]],
     ["recipient", "Bill to", [
       scalar("recipient_name", "Recipient name"), scalar("attention", "Attention"),
@@ -1329,7 +1339,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     receive(data, org) {
       sourceOrg = org;
       savedSources = data.invoice_field_sources || {};
-      layout = data.mistral_template ?? null;
+      layout = data.mistral_template ? [...data.mistral_template, ...ownPaths, "items.service_start", "items.service_end"] : null;
       const key = JSON.stringify(layout);
       if (layoutKey !== key) {
         layoutKey = key;
@@ -1344,23 +1354,37 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
           if (Object.hasOwn(saved.fields || {}, name)) {
             savedFields[name] = saved.fields[name];
             input.value = savedFields[name] ?? "";
-          } else if (d.status === "pending" && !input.value && candidate) {
-            input.value = candidate.value;
-            selected[`fields.${name}`] = invoiceCandidateSource(candidate);
+          } else if (d.status === "pending" && !(Object.hasOwn(PERIOD, name) && Object.keys(PERIOD).some((key) => changedFields.has(key))) && input.value === (prefilled[name] ?? "")) {
+            // A later analysis can change or withdraw a suggestion that nobody confirmed.
+            input.value = prefilled[name] = candidate?.value ?? "";
+            if (candidate) selected[`fields.${name}`] = invoiceCandidateSource(candidate);
+            else delete selected[`fields.${name}`];
           }
+        }
+        const source = selected[`fields.${name}`];
+        if (Object.hasOwn(PERIOD, name) && changedFields.has(name) && source && source.kind !== "manual") {
+          // Its evidence can be out of date after a new analysis, but the person kept the date.
+          selected[`fields.${name}`] = candidate?.value === input.value ? invoiceCandidateSource(candidate) : { kind: "manual" };
         }
         paint();
         suggestions.replaceChildren();
         if (candidate) {
           suggestions.append(h("button", { type: "button", class: "btn sm", onclick: () => {
-            input.value = candidate.value;
-            changedFields.add(name);
-            selected[`fields.${name}`] = invoiceCandidateSource(candidate);
-            paint();
+            // The dates of a period belong together.
+            const names = Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name];
+            for (const key of names.filter((key) => candidates.fields[key])) {
+              scalarInputs[key].value = candidates.fields[key].value;
+              changedFields.add(key);
+              selected[`fields.${key}`] = invoiceCandidateSource(candidates.fields[key]);
+              scalarSources[key].paint();
+            }
             rememberDraft();
           } }, `Use ${candidate.ocr ? "OCR" : "printed"} value · ${candidate.value}`),
           fieldSource(d, { evidence: candidate.evidence }, label, org));
         }
+      }
+      if (review && data.invoice_detail_suggestions?.several_periods) {
+        scalarSources.service_start.suggestions.replaceChildren("The invoice prints several service periods. Check which one applies, or enter them in the line items.");
       }
       for (const group of groups) group.receive(saved[group.name], candidates[group.name]);
     },
@@ -1370,9 +1394,10 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         ...groups.filter((group) => group.hasChanges()).flatMap((group) => group.sources())];
       return Object.fromEntries(entries.map(([path, source]) => [path, forSave ? invoiceSourcePatch(source) : source]));
     },
-    patch() {
+    // A draft leaves out suggestions that nobody touched, because a later analysis can change them.
+    patch(forSave = true) {
       const patch = {};
-      const edited = fields();
+      const edited = fields().filter(([name, input]) => forSave || changedFields.has(name) || input.value !== (prefilled[name] ?? ""));
       if (edited.length) patch.fields = Object.fromEntries(edited.map(([name, input]) => [name, input.value.trim() || null]));
       for (const group of groups) {
         if (group.hasChanges()) patch[group.name] = group.values();
@@ -3869,7 +3894,7 @@ function apiCredentialsSettings() {
   }
   const name = inp("", { placeholder: "Credential name", "aria-label": "Credential name", maxlength: 100 });
   const org = sel(currentOrg, S.orgs.map((o) => [o.id, o.name]), { "aria-label": "Credential organization" });
-  const scopes = ["read", "upload", "collect"].map((scope) => [scope, checkbox(scope, false)]);
+  const scopes = ["read", "upload", "collect", "notify"].map((scope) => [scope, checkbox(scope, false)]);
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
     const credentials = await api("GET", "/api/credentials");
@@ -4539,8 +4564,8 @@ function supplierSetup(plugin) {
     const simulated = !capability || capability.kind === "synthetic_receipt";
     const limit = charge ? inp(entered.limit ?? provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
     const caps = provider.capabilities;
-    const approve = checkbox("Show results in invoice review", entered.approved ?? provider.active,
-      caps.policy.reuse_seconds ? `BillCraft keeps VAT results in memory for up to ${Math.ceil(caps.policy.reuse_seconds / 3600)} h, only for this organization.` : "BillCraft uses the results during the review and does not store them.");
+    const approve = checkbox(!caps.company_search ? "Show results in invoice review" : caps.identifiers.length || caps.name_and_locality ? "Show results in invoice review and when adding vendors" : "Show results when adding vendors", entered.approved ?? provider.active,
+      caps.policy.reuse_seconds ? `BillCraft keeps VAT results in memory for up to ${Math.ceil(caps.policy.reuse_seconds / 3600)} h, only for this organization.` : caps.company_search ? "BillCraft stores only the vendor details that you save." : "BillCraft uses the results during the review and does not store them.");
     const approvedFields = entered.fields ?? provider.approved_fields;
     const matchFields = (caps.match_fields || []).map((item) => ({ field: item.field,
       box: checkbox(`Send the ${SUPPLIER_FIELDS[item.field]} for comparison`, approvedFields?.match_fields.includes(item.field) ?? false,
@@ -4698,7 +4723,7 @@ function supplierReview(doc) {
       const providers = await api("GET", "/api/supplier-providers");
       if (!panel.open || org !== currentOrg) return;
       content.dataset.loaded = "true";
-      draw(providers.filter((provider) => provider.active));
+      draw(providers.filter(({ active, capabilities: caps }) => active && (caps.identifiers.length || caps.name_and_locality)));
     } catch (error) { content.textContent = error.message; }
   });
   function draw(providers) {
@@ -4803,18 +4828,7 @@ function supplierReview(doc) {
             result.append(h("button", { class: "btn sm", onclick: () => lookup(reply.name_fallback) }, "Search by legal name and locality"));
           }
           if (reply.reason === "charge_pending") {
-            const message = h("p", {});
-            const reconcile = h("button", { class: "btn sm", onclick: async () => {
-              if (org !== currentOrg) return;
-              reconcile.disabled = true;
-              try {
-                const outcome = await api("POST", `/api/supplier-providers/${encodeURIComponent(provider.id)}/reconcile`);
-                message.textContent = outcome.settled ? "The charge was reconciled. You can retry the lookup." : "A definitive charge outcome is unavailable. Continue with invoice evidence.";
-                if (outcome.settled) reconcile.remove();
-              } catch (error) { message.textContent = error.message; }
-              finally { reconcile.disabled = false; }
-            } }, "Reconcile pending charge");
-            result.append(reconcile, message);
+            result.append(...reconcileCharge(provider, org, "Continue with invoice evidence."));
           }
         } catch (error) { result.textContent = error.message; }
         finally { busy = false; }
@@ -4837,6 +4851,153 @@ function supplierReview(doc) {
     drawForm();
   }
   return panel;
+}
+
+function reconcileCharge(provider, org, otherwise) {
+  const message = h("p", {});
+  const reconcile = h("button", { class: "btn sm", onclick: async () => {
+    if (org !== currentOrg) return;
+    reconcile.disabled = true;
+    try {
+      const outcome = await api("POST", `/api/supplier-providers/${encodeURIComponent(provider.id)}/reconcile`);
+      message.textContent = outcome.settled ? "The charge was reconciled. You can retry the lookup." : `A definitive charge outcome is unavailable. ${otherwise}`;
+      if (outcome.settled) reconcile.remove();
+    } catch (error) { message.textContent = error.message; }
+    finally { reconcile.disabled = false; }
+  } }, "Reconcile pending charge");
+  return [reconcile, message];
+}
+
+const COMPANY_SEARCH_STATUS = {
+  ...SUPPLIER_STATUS,
+  no_result: "No company found. Check the name, or enter the vendor by hand.",
+  inactive: "The company is no longer registered. You can enter the vendor by hand.",
+  unavailable: "The company register is unavailable. You can enter the vendor by hand.",
+  service_error: "The company register could not complete the search. You can enter the vendor by hand.",
+  company_name_required: "Enter a company name.",
+  duplicate_request: "This search was already sent. Search again.",
+  company_search_unsupported: "This provider cannot search companies.",
+};
+
+// The value that a source returned for a field and that still applies.
+function currentField(candidate, name) {
+  const today = new Date().toISOString().slice(0, 10);
+  return candidate.fields.find((entry) => entry.field === name && entry.origin === "returned"
+    && ["jurisdiction", "namespace", "id"].every((key) => entry.provenance[key] === candidate.record[key])
+    // Sources return placeholders such as "---" for details they withhold.
+    && /[\p{L}\p{N}]/u.test(entry.value)
+    && (!entry.effective_from || entry.effective_from <= today) && (!entry.effective_to || entry.effective_to >= today))?.value.trim() || "";
+}
+
+// Fills in the vendor form from a company that the user selects. Nothing is saved here.
+function companySearch(inputs) {
+  const org = currentOrg;
+  const content = h("div", {});
+  // What the last selection filled in, so that another one, from any register, leaves no parts of it.
+  const filledIn = new Map();
+  const panel = h("details", { class: "vendor-lookup" }, h("summary", {}, "Search company register"), content);
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || content.dataset.loaded || org !== currentOrg) return;
+    content.textContent = "Loading…";
+    try {
+      const providers = (await api("GET", "/api/supplier-providers")).filter((provider) => provider.active && provider.capabilities.company_search);
+      if (org !== currentOrg) return;
+      content.dataset.loaded = "true";
+      if (!providers.length) {
+        content.replaceChildren(h("p", { class: "small muted" }, "Turn on a data provider that can search companies under Settings → Plugins. You can always enter the vendor by hand."));
+        return;
+      }
+      const choice = sel(providers[0].id, providers.map((provider) => [provider.id, provider.name]), { "aria-label": "Company register" });
+      const form = h("div", {});
+      const draw = () => form.replaceChildren(companySearchForm(providers.find((provider) => provider.id === choice.value), inputs, org, filledIn));
+      choice.addEventListener("change", draw);
+      draw();
+      content.replaceChildren(field("Company register", choice), form);
+    } catch (error) { content.textContent = error.message; }
+  });
+  return panel;
+}
+
+function companySearchForm(provider, inputs, org, filledIn) {
+  const caps = provider.capabilities;
+  const country = sel(caps.jurisdictions[0], caps.jurisdictions.map((code) => [code, `${supplierCountry(code)} (${code})`]), { "aria-label": "Company country" });
+  const name = inp(inputs.name.value, { maxlength: 300, "aria-label": "Company name" });
+  const locality = inp("", { maxlength: 300, "aria-label": "Company locality" });
+  const result = h("div", { class: "small", "aria-live": "polite" });
+  let busy = false;
+  // Asks once for each click, because a request can count towards a quota or cost money.
+  const ask = async (seller, waiting, show) => {
+    if (busy || org !== currentOrg) return;
+    busy = true;
+    const buttons = [button, ...result.querySelectorAll("button")];
+    for (const entry of buttons) entry.disabled = true;
+    const status = h("p", {}, waiting);
+    result.append(status);
+    try {
+      const request_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      const reply = await api("POST", "/api/company-search", { provider_id: provider.id, request_id, fallback_after: null, seller: { jurisdiction: country.value, ...seller } });
+      // Another register was chosen, or the form is gone.
+      if (org !== currentOrg || !form.isConnected) return;
+      status.remove();
+      if (reply.candidates?.length) return show(reply);
+      result.append(h("p", { role: "alert" }, COMPANY_SEARCH_STATUS[reply.reason || reply.status] || "The search failed."));
+      if (reply.retry_after_seconds) result.append(h("p", {}, `Try again in ${reply.retry_after_seconds} seconds.`));
+      if (reply.reason === "charge_pending") result.append(...reconcileCharge(provider, org, "You can enter the vendor by hand."));
+    } catch (error) { status.textContent = error.message; }
+    finally {
+      busy = false;
+      for (const entry of buttons) entry.disabled = false;
+    }
+  };
+  const fill = (candidate) => {
+    const { record } = candidate;
+    for (const [target, value] of filledIn) if (inputs[target].value === value) inputs[target].value = "";
+    filledIn.clear();
+    const filled = [["legal_name", "name", "name"], ["registered_office", "postal_address", "address"]].filter(([source, target]) => {
+      const value = caps.company_search.save.includes(source) ? currentField(candidate, source) : "";
+      if (value) {
+        inputs[target].value = value;
+        filledIn.set(target, value);
+      }
+      return value;
+    }).map(([, , label]) => label);
+    result.replaceChildren(h("p", { class: "notice" },
+      filled.length ? `Filled in the ${filled.join(" and ")}. Review the form before you save it.` : "The source gave no details that can be saved. Enter them by hand.",
+      h("br"), `Source: ${record.source} · ${record.namespace} ${record.id}`));
+  };
+  const select = (candidate) => {
+    const { jurisdiction, namespace, id } = candidate.record;
+    // A search result can be short or old, so read the current record where the source has one.
+    const item = caps.identifiers.find((entry) => entry.namespace === namespace);
+    if (!item) return fill(candidate);
+    return ask({ jurisdiction, identifier: { namespace, value: id }, lookup_holder: item.requires_holder ? currentField(candidate, "legal_name") : null },
+      "Loading the company…", (reply) => reply.candidates.length === 1
+        && ["jurisdiction", "namespace", "id"].every((key) => reply.candidates[0].record[key] === candidate.record[key])
+        ? fill(reply.candidates[0]) : result.append(h("p", { role: "alert" }, "The source returned another company. Search again.")));
+  };
+  const search = () => {
+    result.replaceChildren();
+    return ask({ legal_name: name.value, locality: locality.value }, "Searching…", (reply) => result.replaceChildren(
+      reply.more ? h("p", {}, "The source found more companies. Enter a longer name or a locality to see others.") : null,
+      ...reply.candidates.map((candidate) => {
+        const { record } = candidate;
+        const title = currentField(candidate, "legal_name") || candidate.fields.find((entry) => entry.field === "legal_name")?.value || record.id;
+        return h("div", { class: "vendor-lookup-result row" }, h("div", { class: "grow" }, h("strong", {}, title),
+          ["registered_office", "branch", "trade_location"].map((key) => currentField(candidate, key)).filter(Boolean).slice(0, 1).map((place) => h("div", {}, place)),
+          h("div", { class: "muted" }, `${record.source} · ${record.namespace} ${record.id}`)),
+        h("button", { class: "btn sm", "aria-label": `Select ${title}, ${record.id}`, onclick: () => select(candidate) }, "Select"));
+      })));
+  };
+  const button = h("button", { class: "btn sm", onclick: search }, "Search");
+  for (const input of [name, locality]) input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); search(); }
+  });
+  const charge = caps.policy.charge;
+  const form = h("div", {},
+    h("div", { class: "grid2" }, field("Company name", name), field("Locality (optional)", locality), caps.jurisdictions.length > 1 ? field("Country", country) : null),
+    h("p", { class: "muted small" }, "Only these details are sent to the register.", charge ? ` Each search and each selection can cost up to ${charge.maximum_minor} ${charge.currency} minor units.` : null),
+    button, result);
+  return form;
 }
 
 const SUPPLIER_MATCH = { valid: "confirmed by the source", invalid: "rejected by the source", not_processed: "not compared by the source" };
@@ -4890,6 +5051,8 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
   const body = [
     detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice before creating the vendor.") : null,
+    // Beside invoice details, a register could mix the data of two companies.
+    vendor || detected ? null : companySearch(inputs),
     inputField("name"),
     h("div", { class: "grid2" }, inputField("contact_email"), inputField("website")),
     inputField("postal_address"),

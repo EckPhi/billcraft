@@ -1742,8 +1742,21 @@ mod failures {
     }
 
     #[tokio::test]
-    async fn a_gateway_timeout_is_no_answer() -> Result<()> {
-        let service = Service::start([Some((504, "timeout"))]).await?;
+    async fn a_server_error_can_hide_a_delivery() -> Result<()> {
+        for (status, expected) in [
+            (500, PartialDelivery),
+            (502, PartialDelivery),
+            (504, PartialDelivery),
+            (503, ServiceUnavailable),
+            (408, TemporaryFailure),
+        ] {
+            server_error(status, expected).await?;
+        }
+        Ok(())
+    }
+
+    async fn server_error(status: u16, expected: crate::model::FailureCode) -> Result<()> {
+        let service = Service::start([Some((status, "no"))]).await?;
         let org = service.store.org("").id;
         service.store.update(|s| {
             let fields = json!({"url":service.origin});
@@ -1753,11 +1766,13 @@ mod failures {
         let code = service
             .store
             .read(|s| s.documents[0].exports["destination-webhook"].code);
-        assert_eq!(code, Some(PartialDelivery));
+        assert_eq!(code, Some(expected), "{status}");
 
-        service.answer([Some((504, "timeout"))]);
+        // An exporter without codes relies on what BillCraft saw.
+        service.answer([Some((status, "no"))]);
         let failure = service.failure(1, r#"{"error":"no"}"#).await;
-        assert_eq!(failure.code, Some(PartialDelivery));
+        let unsure = expected == PartialDelivery;
+        assert_eq!(failure.code == Some(PartialDelivery), unsure, "{status}");
         Ok(())
     }
 

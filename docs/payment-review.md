@@ -19,6 +19,16 @@ order and project, bill-to details, line items, subtotal, outstanding balance an
 multi-rate tax breakdown. Add or remove rows as needed. Review suggested values
 against the source page, especially when an invoice continues onto another page.
 Invoice **Save** records the details, including fields you clear and sections you empty.
+
+The **service period** says when the goods or services were provided. BillCraft suggests it only from a
+printed label such as "Leistungszeitraum", "Leistungsdatum" or "Service period", and never from the
+invoice date. A printed month or year becomes its first and last day. Enter the same date twice for
+a single day. If an invoice prints several periods, BillCraft says so and suggests none for the whole invoice;
+line items can have their own. The period of the whole invoice is sent to the ERP with the draft.
+The invoice list for API clients has the periods of the invoice and its line items. It does not affect the due date or the month of an export. For
+invoices analyzed by an earlier version, choose **Analyze** to get a suggestion. These fields stay
+visible with a custom Mistral template, because BillCraft reads them itself.
+
 Enter decimal values with a dot and without grouping separators. BillCraft preserves
 their precision in review. The invoice total retains its existing numeric export
 representation.

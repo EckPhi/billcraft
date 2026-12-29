@@ -492,7 +492,14 @@ fn approved(
     Ok(activation)
 }
 
-fn invoice_date(state: &State, org: &str, doc: &str) -> Result<Option<NaiveDate>, AccessError> {
+fn invoice_date(
+    state: &State,
+    org: &str,
+    doc: Option<&str>,
+) -> Result<Option<NaiveDate>, AccessError> {
+    let Some(doc) = doc else {
+        return Ok(None);
+    };
     let invoice = state
         .documents
         .iter()
@@ -511,10 +518,11 @@ struct Ready {
     recent: Option<ProviderResult>,
 }
 
+/// Checks the seller of an invoice. Without an invoice, searches companies for a new vendor.
 pub async fn lookup(
     store: &Arc<Store>,
     org: &str,
-    doc: &str,
+    doc: Option<&str>,
     input: LookupInput,
 ) -> Result<LookupReply, AccessError> {
     let ready = store.read(|state| {
@@ -533,7 +541,11 @@ pub async fn lookup(
             return Err(AccessError::Ineligible(reason));
         }
         let activation = approved(&db, org, entry, &runtime)?;
-        let exact_or_name = query::select(
+        let select = match doc {
+            Some(_) => query::select,
+            None => query::select_company,
+        };
+        let exact_or_name = select(
             &input.seller,
             &caps,
             &activation.approval,
@@ -541,6 +553,7 @@ pub async fn lookup(
         )
         .map_err(AccessError::Ineligible)?;
         let query = if let Some(proof) = &input.fallback_after {
+            let doc = doc.ok_or(AccessError::Ineligible("identifier_lookup_required"))?;
             if !matches!(exact_or_name, SupplierQuery::Identifier { .. })
                 || !store.supplier_fallbacks.verify(
                     proof,
@@ -797,10 +810,13 @@ pub async fn lookup(
                 submitted: true,
             });
         }
-        let name_fallback = (result.status == LookupStatus::NoResult
-            && matches!(query, SupplierQuery::Identifier { .. })
-            && caps.name_and_locality)
-            .then(|| {
+        let name_fallback = doc
+            .filter(|_| {
+                result.status == LookupStatus::NoResult
+                    && matches!(query, SupplierQuery::Identifier { .. })
+                    && caps.name_and_locality
+            })
+            .map(|doc| {
                 store
                     .supplier_fallbacks
                     .issue(Utc::now(), [org, doc, &entry.id, &revision], &query)

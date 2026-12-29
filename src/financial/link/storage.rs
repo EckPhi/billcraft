@@ -2,6 +2,8 @@
 //! review of a backfill. A link outlives its invoice, so the ERP record stays known.
 use super::{Link, State};
 use crate::financial::contract::Scope;
+use crate::financial::notify::SPACING;
+use crate::financial::transfer::now;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
 
@@ -13,6 +15,9 @@ const SCHEMA: &str = "
         -- An untouched draft, which an unattended sync may update.
         open INTEGER NOT NULL,
         next_check INTEGER,
+        -- Counts the ERP's notifications, and which of them a check has answered.
+        changes INTEGER NOT NULL DEFAULT 0,
+        seen INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (org, document, connection, company)
     );
     CREATE INDEX IF NOT EXISTS erp_link_record ON erp_links(connection, company, record);
@@ -120,6 +125,8 @@ pub(in crate::financial) fn all(
     .collect()
 }
 
+/// Saves the link and when to check it next. A notification that no check has answered yet makes
+/// that sooner, because what a transfer read can be older.
 pub(in crate::financial) fn save(
     db: &Connection,
     scope: &Scope,
@@ -130,7 +137,10 @@ pub(in crate::financial) fn save(
         "INSERT INTO erp_links(org, document, connection, company, record, data, open, next_check)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT DO UPDATE SET record=excluded.record, data=excluded.data,
-             open=excluded.open, next_check=coalesce(excluded.next_check, next_check)",
+             open=excluded.open,
+             next_check=CASE WHEN excluded.next_check IS NULL THEN next_check
+                 WHEN changes<>seen THEN min(excluded.next_check, ?9)
+                 ELSE excluded.next_check END",
         params![
             scope.organization,
             link.document,
@@ -139,7 +149,8 @@ pub(in crate::financial) fn save(
             link.record,
             encode(link)?,
             link.state == State::Draft && !link.kept && link.edit.is_none(),
-            next_check
+            next_check,
+            now() + SPACING
         ],
     )?;
     Ok(())
@@ -185,60 +196,134 @@ pub(in crate::financial) fn request_checks(
     Ok(())
 }
 
-/// Reads an invoice again because its payments changed, or all linked invoices. Unlike a person's request, this does not
+/// Reads all linked invoices again. Unlike a person's request, this does not
 /// release anything that was held.
-pub(in crate::financial) fn recheck_record(
-    db: &Connection,
-    scope: &Scope,
-    record: Option<&str>,
-) -> rusqlite::Result<()> {
+pub(in crate::financial) fn recheck_all(db: &Connection, scope: &Scope) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE erp_links SET next_check=coalesce(min(next_check, 0), 0)-1
-         WHERE org=?1 AND connection=?2 AND company=?3 AND (?4 IS NULL OR record=?4)",
-        params![scope.organization, scope.connection, scope.company, record],
+         WHERE org=?1 AND connection=?2 AND company=?3",
+        params![scope.organization, scope.connection, scope.company],
     )?;
     Ok(())
+}
+
+/// Ends the wait of invoices whose last answer was unusable, because a person asked for new data.
+/// The bookings are read first, so that a failing invoice cannot hold them up.
+pub(in crate::financial) fn recheck_failed(
+    db: &Connection,
+    scope: &Scope,
+    now: i64,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE erp_links SET next_check=min(coalesce(next_check, ?4), ?4)
+         WHERE org=?1 AND connection=?2 AND company=?3
+             AND json_extract(data, '$.problem') IS NOT NULL",
+        params![
+            scope.organization,
+            scope.connection,
+            scope.company,
+            now + 2 * SPACING
+        ],
+    )?;
+    Ok(())
+}
+
+/// The ERP said that this record changed, or its payments did. Like `recheck_all`, but several
+/// changes share one read, and a check that waits after an unusable answer keeps waiting. Returns how many invoices are due.
+pub(in crate::financial) fn changed(
+    db: &Connection,
+    scope: &Scope,
+    record: &str,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    db.execute(
+        // A check that is due may already run. The counter causes another one.
+        "UPDATE erp_links
+         SET changes=changes+1,
+             next_check=CASE WHEN next_check<=?5 THEN next_check
+             ELSE min(coalesce(next_check, ?5+?6),
+                      max(?5, coalesce(json_extract(data, '$.checked_at'), 0)+?6)) END
+         WHERE org=?1 AND connection=?2 AND company=?3 AND record=?4
+             AND (next_check<=?5 OR json_extract(data, '$.problem') IS NULL)",
+        params![
+            scope.organization,
+            scope.connection,
+            scope.company,
+            record,
+            now,
+            SPACING
+        ],
+    )
+}
+
+/// Tells a check apart from what was requested or reported while it ran.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::financial) struct Due {
+    at: i64,
+    changes: i64,
+}
+
+fn due(row: &Row<'_>) -> rusqlite::Result<Due> {
+    Ok(Due {
+        at: row.get("next_check")?,
+        changes: row.get("changes")?,
+    })
 }
 
 pub(in crate::financial) fn due_check(
     db: &Connection,
     scope: &Scope,
     now: i64,
-) -> rusqlite::Result<Option<(String, i64)>> {
+) -> rusqlite::Result<Option<(String, Due)>> {
     db.query_row(
-        "SELECT document, next_check FROM erp_links
+        "SELECT document, next_check, changes FROM erp_links
          WHERE org=?1 AND connection=?2 AND company=?3 AND next_check<=?4
          ORDER BY next_check LIMIT 1",
         params![scope.organization, scope.connection, scope.company, now],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, due(row)?)),
     )
     .optional()
 }
 
-/// Saves the result of the check that was due at `due`. If a person asked for another one in the
+/// Saves the result of the check that was `due`. If a person asked for another one in the
 /// meantime, it stays due, because this answer may be older than the request.
 pub(in crate::financial) fn save_checked(
     db: &Connection,
     scope: &Scope,
     link: &Link,
-    due: i64,
+    before: Due,
     next_check: i64,
 ) -> rusqlite::Result<()> {
-    let current: Option<i64> = db.query_row(
-        "SELECT next_check FROM erp_links WHERE org=?1 AND document=?2 AND connection=?3 AND company=?4",
+    let current: Due = db.query_row(
+        "SELECT coalesce(next_check, 0) AS next_check, changes FROM erp_links WHERE org=?1 AND document=?2 AND connection=?3 AND company=?4",
         params![
             scope.organization,
             link.document,
             scope.connection,
             scope.company
         ],
-        |row| row.get(0),
+        due,
+    )?;
+    // An unusable answer needs its pause, whatever the ERP says.
+    let seen = match link.problem {
+        Some(_) => current.changes,
+        None => before.changes,
+    };
+    db.execute(
+        "UPDATE erp_links SET seen=?5 WHERE org=?1 AND document=?2 AND connection=?3 AND company=?4",
+        params![
+            scope.organization,
+            link.document,
+            scope.connection,
+            scope.company,
+            seen
+        ],
     )?;
     save(
         db,
         scope,
         link,
-        (current == Some(due)).then_some(next_check),
+        (current.at == before.at).then_some(next_check),
     )
 }
 
