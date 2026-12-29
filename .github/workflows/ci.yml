@@ -296,7 +296,7 @@ jobs:
         # ptrace intercepting them before Wasmtime can handle them.
         # Tarpaulin applies this limit to the whole test binary. Allow time for
         # the instrumented mock ERP calls and restart tests on the Linux runner.
-        run: cargo tarpaulin --engine llvm --out Xml --timeout 240
+        run: cargo tarpaulin --engine llvm --out Xml --timeout 480
 
       - name: Upload to codecov
         uses: codecov/codecov-action@v6

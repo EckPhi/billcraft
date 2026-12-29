@@ -817,7 +817,9 @@ async fn an_interrupted_or_failed_export_continues_with_the_same_revision() {
 
     // A person started the export that did not finish, so a person continues.
     interrupt();
-    office.sql("UPDATE booking_jobs SET data=json_set(data, '$.run', NULL)");
+    office.sql(
+        "UPDATE booking_exports SET data=json_set(data, '$.attempt.scheduled', json('false'))",
+    );
     office.tick(0).await;
     assert_eq!(files(&office.folder).len(), 2);
     let row = office.month(&dest, day(1, 1)).await;
@@ -1056,7 +1058,7 @@ async fn a_package_of_an_earlier_version_is_not_written_again_by_itself() {
     office.schedule(&dest, day(1, 1), 0).await;
     office.saved(&dest, day(1, 1)).await;
     office.sql(
-        "UPDATE booking_exports SET data=json_remove(data, '$.folder', '$.started', '$.content.open')",
+        "UPDATE booking_exports SET data=json_remove(data, '$.folder', '$.attempt', '$.content.open')",
     );
     // The recipient moved the files away.
     std::fs::remove_dir_all(&office.folder).unwrap();
@@ -1094,4 +1096,95 @@ async fn an_old_month_stays_in_the_history_while_it_waits() {
     let months = history["months"].as_array().unwrap();
     assert_eq!(months.len(), 25);
     assert_eq!(months[24]["month"], "2001-01");
+}
+
+/// Two paid invoices, and a file in the way of the second one.
+async fn half_a_month() -> (Office, String, std::path::PathBuf) {
+    let office = Office::new().await;
+    let world = &office.world;
+    for (id, date) in [("first", day(1, 3)), ("second", day(1, 4))] {
+        let record = office.invoice(id).await;
+        office.pay(id, date, &record, "-100.00");
+    }
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    world.paid("second", "paid").await;
+    let garden = world.tag("Garden", Some(&office.group));
+    world.edit("second", |doc| doc.tags.manual = vec![garden]);
+    let dest = office.adviser().await;
+    office.schedule(&dest, day(1, 1), 0).await;
+    let obstacle = office.folder.join(name(day(1, 1))).join("Garden");
+    std::fs::create_dir_all(obstacle.parent().unwrap()).unwrap();
+    std::fs::write(&obstacle, b"not a folder").unwrap();
+    (office, dest, obstacle)
+}
+
+#[tokio::test]
+async fn a_zip_does_not_finish_an_export_to_the_folder() {
+    for (zip_first, corrected) in [(false, false), (true, false), (false, true)] {
+        let (office, dest, obstacle) = half_a_month().await;
+        let download = || async {
+            let token = office.preview(&dest, day(1, 1)).await["validation_token"].clone();
+            let body = json!({"destination_id": dest, "month": name(day(1, 1)), "output": "zip",
+                "confirmation": token});
+            office.zip(&body).await;
+        };
+        if zip_first {
+            download().await;
+        }
+        let token = office.preview(&dest, day(1, 1)).await["validation_token"].clone();
+        let (code, _) = office.save(&dest, day(1, 1), &token).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        if corrected {
+            let cellar = office.world.tag("Cellar", Some(&office.group));
+            office
+                .world
+                .edit("first", |doc| doc.tags.manual = vec![cellar]);
+        }
+        if !zip_first {
+            download().await;
+        }
+        std::fs::remove_file(&obstacle).unwrap();
+        let before = files(&office.folder);
+        assert_eq!(before.len(), 1);
+        office.tick(0).await;
+        let row = office.month(&dest, day(1, 1)).await;
+        assert_eq!(row["job"]["status"], "needs_review", "{row}");
+        assert_eq!(files(&office.folder), before);
+        // The person finishes it.
+        office.saved(&dest, day(1, 1)).await;
+        office.tick(2).await;
+        let row = office.month(&dest, day(1, 1)).await;
+        assert_eq!(row["job"]["status"], "complete", "{row}");
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_export_does_not_continue_in_another_folder() {
+    let (office, dest, obstacle) = half_a_month().await;
+    office.tick(0).await;
+    std::fs::remove_file(&obstacle).unwrap();
+    let before = files(&office.folder);
+    assert_eq!(before.len(), 1);
+    let other = office.world.fixture.directory.path().join("other");
+    let set = |folder: std::path::PathBuf| {
+        let fixture = &office.world.fixture;
+        let path = format!("/api/destinations/{dest}");
+        async move {
+            let body = json!({"fields": {"directoryPath": folder}});
+            let (code, reply) = fixture.call("PATCH", &path, body).await;
+            assert_eq!(code, StatusCode::OK, "{reply}");
+        }
+    };
+    set(other.clone()).await;
+    office.tick(2).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+    assert!(files(&other).is_empty());
+    // With the first folder, the schedule finishes its own export.
+    set(office.folder.clone()).await;
+    office.tick(4).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "complete", "{row}");
+    assert_eq!(files(&office.folder).len(), 4);
 }
