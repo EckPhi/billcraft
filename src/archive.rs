@@ -294,9 +294,7 @@ fn write_backup(store: &Store, state: State, dir: &Path) -> Result<tempfile::Nam
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         crate::export::booking::storage::all(&db)?
     };
-    let decisions = if state.documents.is_empty() {
-        Vec::new()
-    } else {
+    let decisions = {
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         crate::attention::saved(&db, &state)?
     };

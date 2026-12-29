@@ -5279,7 +5279,7 @@ function bookingHistory(data, actions) {
         h("div", {}, h("b", {}, month), " ", h("span", { class: `pill ${color}` }, label)),
         problems.map((text) => h("div", { class: "small" }, text)),
         waits && job.next_attempt ? h("div", { class: "d" }, `Next check ${fmtTime(job.next_attempt)}`) : null,
-        revisions.map((run) => h("div", { class: "d" }, `Revision ${run.revision} · ${fmtTime(run.created_at)} · ${run.invoices} ${run.invoices === 1 ? "invoice" : "invoices"} · ${run.folder ? "saved to the folder" : run.complete ? "downloaded as ZIP" : "not finished"} · run ${run.id}`))),
+        revisions.map((run) => h("div", { class: "d" }, `Revision ${run.revision} · ${fmtTime(run.created_at)} · ${run.invoices} ${run.invoices === 1 ? "invoice" : "invoices"} · ${run.folder ? "saved to the folder" : run.unknown_channel ? "folder or ZIP not recorded" : run.complete ? "downloaded as ZIP" : "not finished"} · run ${run.id}`))),
       waits ? h("button", { class: "btn sm", onclick: () => actions.retry(month) }, "Try again now") : null,
       h("button", { class: "btn sm", onclick: () => actions.open(month) }, "Open"));
     })) : null,

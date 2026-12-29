@@ -111,8 +111,40 @@ async fn payments_are_sorted_by_what_is_known() {
         (&json!("coverage"), &Value::Null)
     );
     assert_eq!(office.overview().await["payments"]["unknown"], 1);
+    // It is overdue since the day after the due date, so the bookings of that day count as well.
+    for (through, kind) in [(3, "payment_unknown:late"), (2, "overdue:late")] {
+        world.books().complete = Some(DateRange {
+            from: day(4, 1),
+            through: ago(through),
+        });
+        world.refresh().await;
+        assert!(office.issue(kind).await.is_some(), "{kind}");
+    }
     world.books().complete = complete;
     world.refresh().await;
+
+    // The ERP already counts a payment that the bank did not book yet, so nothing may be open.
+    world.settle_in_erp("part", "0.00", "0.00");
+    office.check().await;
+    let pending = |issue: &Value| {
+        issue["detail"]
+            .as_str()
+            .unwrap()
+            .contains("another payment")
+    };
+    let mut partly = Value::Null;
+    for _ in 0..500 {
+        partly = office.issue("partly_paid:part").await.unwrap();
+        if pending(&partly) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert!(pending(&partly), "{partly}");
+    assert_eq!(partly["amount"], Value::Null);
+    let overview = office.overview().await;
+    let mut totals = overview["totals"].as_array().unwrap().iter();
+    assert!(totals.all(|row| row["kind"] != "partly_paid"), "{overview}");
 
     // An organization can wait some days after the due date.
     let path = format!("/api/orgs/{}", world.fixture.org);
@@ -229,6 +261,13 @@ async fn decisions_apply_to_the_facts_that_a_person_saw() {
         (&json!("open"), &changed["facts"])
     );
     assert_eq!(back["decisions"].as_array().unwrap().len(), 3);
+    // The same without anybody who looks at the overview in between.
+    let (code, _) = office.decide(&back, "acknowledged", "").await;
+    assert_eq!(code, StatusCode::OK);
+    office.due("late", ago(0));
+    crate::attention::refresh(&world.fixture.store, Utc::now()).unwrap();
+    office.due("late", ago(3));
+    assert_eq!(office.issue("overdue:late").await.unwrap()["state"], "open");
     world.fixture.store.update(|state| {
         let doc = state.documents.iter_mut().find(|doc| doc.id == "late");
         doc.unwrap().deleted_at = Some(Utc::now());
@@ -287,4 +326,77 @@ async fn missing_data_and_failures_are_listed() {
         let overview = office.overview().await;
         assert!(office.issue(&id).await.is_some(), "{id}: {overview}");
     }
+}
+
+#[tokio::test]
+async fn another_reason_reopens_a_failed_collection() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let store = &world.fixture.store;
+    let fail = |message: &str| {
+        store.update(|state| {
+            let integration = json!({"id": "portal", "org_id": world.fixture.org, "name": "Portal",
+                "kind": "plugin", "last_run": {"status": "failed", "new_documents": 0,
+                    "found_documents": 0, "message": message},
+                "created_at": "2026-12-01T00:00:00Z"});
+            state.integrations = vec![serde_json::from_value(integration).unwrap()];
+        });
+    };
+    fail("Timed out after 30s");
+    let issue = office.issue("collection:portal").await.unwrap();
+    assert!(issue["detail"].as_str().unwrap().contains("Timed out"));
+    let (code, _) = office.decide(&issue, "acknowledged", "").await;
+    assert_eq!(code, StatusCode::OK);
+    fail("Timed out after 31s");
+    let issue = office.issue("collection:portal").await.unwrap();
+    assert_eq!(issue["state"], "acknowledged");
+
+    // A backup keeps the decision, even if no invoice was ever collected.
+    assert!(store.read(|state| state.documents.is_empty()));
+    let contents = crate::archive::Contents {
+        documents: true,
+        settings: true,
+        credentials: false,
+    };
+    let base = world.fixture.directory.path();
+    let backup = crate::archive::backup_file(store, base, contents).unwrap();
+    let target = base.join("restored");
+    crate::archive::restore(backup.path(), &target).unwrap();
+    let copy = Store::open(&target).unwrap();
+    let kept = copy.db.lock().unwrap().query_row(
+        "SELECT issue FROM issue_decisions WHERE ended IS NULL",
+        [],
+        |row| row.get::<_, String>(0),
+    );
+    assert_eq!(kept.unwrap(), "collection:portal");
+
+    fail("The layout of the page changed");
+    let issue = office.issue("collection:portal").await.unwrap();
+    assert_eq!(issue["state"], "open");
+}
+
+#[tokio::test]
+async fn a_late_change_of_an_old_month_is_listed() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let first = office.invoice("first").await;
+    office.pay("p1", day(1, 3), &first, "-100.00");
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    let dest = office.adviser().await;
+    office.saved(&dest, day(1, 1)).await;
+    let org = &world.fixture.org;
+    for index in 0..30 {
+        let month = format!("{}-{:02}", 2090 + index / 12, index % 12 + 1);
+        let job = json!({"status": "complete", "attempts": 0, "updated_at": Utc::now(),
+            "next_attempt": null, "problems": [], "run": null});
+        office.sql(&format!(
+            "INSERT INTO booking_jobs VALUES('{org}', '{dest}', '{month}', '{job}')"
+        ));
+    }
+    let id = format!("monthly_export:{dest}:{}", name(day(1, 1)));
+    assert!(office.issue(&id).await.is_none());
+    let garden = world.tag("Garden", Some(&office.group));
+    world.edit("first", |doc| doc.tags.manual = vec![garden]);
+    assert!(office.issue(&id).await.is_some());
 }
