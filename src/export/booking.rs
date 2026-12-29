@@ -461,6 +461,17 @@ impl Selector<'_> {
         })
     }
 
+    /// Whether a rule that waits for an unread page could change the folder or the totals.
+    fn undecided(&self, doc: &Document) -> bool {
+        let catalog = Catalog::of(self.state);
+        let mut needed = crate::template::pattern_group_ids(&self.pattern);
+        needed.push(self.booking.group.clone());
+        crate::rules::possible_tags(self.state, doc, &|| (self.text)(doc))
+            .iter()
+            .filter_map(|id| catalog.group_of(catalog.tag(&doc.org_id, id)?))
+            .any(|group| needed.contains(&group.id))
+    }
+
     /// The invoices of earlier files that a correction must not name. The tags of an invoice that
     /// no longer exists are unknown, so it counts as well.
     fn withheld(&self, run: &Run) -> HashSet<String> {
@@ -797,7 +808,8 @@ fn plan(
     };
     let mut items = Vec::new();
     let (mut blocked, mut skipped, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut unknown, mut foreign) = (0, 0);
+    let (mut unknown, mut foreign, mut unconfirmed) = (0, 0, 0);
+    let mut undecided = false;
     for invoice in &invoices {
         let doc = invoice
             .document
@@ -811,10 +823,22 @@ fn plan(
             unknown += paid;
             // A person deleted the others for good, so they are not missing.
             foreign += paid * usize::from(!invoice.deleted);
+            let open = |payment: &&bank::BookedPayment| {
+                !matches!(
+                    payment.standing,
+                    Standing::Confirmed | Standing::Reversed | Standing::Retracted
+                ) && dates.contains(payment.booking_date)
+            };
+            if !invoice.deleted {
+                unconfirmed += invoice.payments.iter().filter(open).count();
+            }
             continue;
         };
         match selector.choose(invoice, doc)? {
-            Choice::Take(item) => items.push(*item),
+            Choice::Take(item) => {
+                undecided |= selector.undecided(doc);
+                items.push(*item);
+            }
             Choice::Block(entry) => blocked.push(entry),
             Choice::Skip(entry) => skipped.push(entry),
             Choice::Hide(entry) => hidden.push(entry),
@@ -831,7 +855,12 @@ fn plan(
         .unwrap_or_default();
     assign_paths(&mut items, previous.as_ref());
     let count = blocked.len();
-    let open = open_reasons(&items, count, foreign, &hidden);
+    let open = open_reasons(
+        count,
+        unconfirmed + items.iter().map(|item| item.notes.len()).sum::<usize>(),
+        foreign,
+        undecided || hidden.iter().any(|entry| entry.code == UNDECIDED),
+    );
     blocked.extend(skipped);
     Ok(Plan {
         content: Content {
@@ -856,13 +885,11 @@ fn plan(
 
 /// What keeps a month from being complete, besides gaps in the bank data.
 fn open_reasons(
-    items: &[Item],
     blocked: usize,
+    unconfirmed: usize,
     unknown: usize,
-    hidden: &[Excluded],
+    undecided: bool,
 ) -> Vec<String> {
-    let unconfirmed: usize = items.iter().map(|item| item.notes.len()).sum();
-    let undecided = hidden.iter().any(|entry| entry.code == UNDECIDED);
     let count = |n: usize, one: &str, many: &str| match n {
         0 => None,
         1 => Some(format!("1 {one}")),
@@ -1388,6 +1415,27 @@ mod tests {
         new.open = old.open.clone();
         new.items[0].tag.name = "Other".into();
         assert!(!old.same(&new));
+    }
+
+    #[test]
+    fn a_package_of_an_earlier_version_is_repeated_as_it_was() {
+        let mut run = run(vec![item("a", "a.pdf")]);
+        let gap = Uncovered {
+            id: "giro".into(),
+            account: "Giro".into(),
+            gap: Gap::Incomplete,
+        };
+        run.content.gaps.push(gap);
+        let lines = |run: &Run| {
+            let text = String::from_utf8(manifest::render(run)).unwrap();
+            text.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        let new = lines(&run);
+        assert!(new[0].ends_with(",path,note") && new.len() == 3, "{new:?}");
+        run.content.open = None;
+        let old = lines(&run);
+        assert!(old[0].ends_with(",path") && old.len() == 2, "{old:?}");
+        assert_eq!(format!("{},", old[1]), new[1]);
     }
 
     #[test]

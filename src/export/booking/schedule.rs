@@ -39,7 +39,7 @@ struct Job {
     updated_at: DateTime<Utc>,
     next_attempt: Option<DateTime<Utc>>,
     problems: Vec<String>,
-    /// The ID of the revision.
+    /// The ID of the revision that this job started. Only that one is finished by itself.
     run: Option<String>,
 }
 
@@ -159,7 +159,7 @@ enum Outcome {
 }
 
 /// Exports the month if nobody has to decide anything.
-fn attempt(store: &Store, org: &str, input: &Input) -> Result<Outcome, Failure> {
+fn attempt(store: &Store, org: &str, input: &Input, job: &mut Job) -> Result<Outcome, Failure> {
     let found = with_db(store, |state, db| {
         let plan = plan(state, db, store, org, input)?;
         let (dest, ..) = destination(state, org, &input.destination_id)?;
@@ -169,6 +169,15 @@ fn attempt(store: &Store, org: &str, input: &Input) -> Result<Outcome, Failure> 
             Some(run) if run.complete && run.folder.is_some() => {
                 return Ok(Err(Outcome::Done(run.id.clone())))
             }
+            // The current revision was never written to the folder, or not completely.
+            Some(_) if storage::revisions(db, org, &dest.id, &input.month)?
+                .iter()
+                .any(|run| run.folder.is_some()) =>
+            {
+                return Ok(Err(Outcome::Review(
+                    "The folder has an earlier export of this month. Export the correction to the folder",
+                )))
+            }
             Some(run) if run.published && !plan.withheld.is_empty() => {
                 return Ok(Err(Outcome::Review(
                     "An invoice of the last export is private or deleted by now. Export a correction",
@@ -177,6 +186,11 @@ fn attempt(store: &Store, org: &str, input: &Input) -> Result<Outcome, Failure> 
             // An interrupted export. Its paths and amounts may be in the folder already, so exactly
             // this revision is finished. Later changes need a correction.
             Some(run) if run.published && !run.complete => {
+                if job.run.as_ref() != Some(&run.id) {
+                    return Ok(Err(Outcome::Review(
+                        "An export that a person started did not finish. Export the month again",
+                    )));
+                }
                 let run = run.clone();
                 return Delivery::of(state, db, org, dest, run, false).map(Ok);
             }
@@ -195,6 +209,8 @@ fn attempt(store: &Store, org: &str, input: &Input) -> Result<Outcome, Failure> 
     match found {
         Err(outcome) => Ok(outcome),
         Ok(delivery) => {
+            job.run = Some(delivery.run.id.clone());
+            save(store, org, input, job)?;
             let (run, _) = delivery.write(store, org, Output::Folder)?;
             Ok(Outcome::Done(run.id))
         }
@@ -212,14 +228,14 @@ fn run(store: &Store, due: &Due, now: DateTime<Utc>) -> Result<(), Failure> {
     let Some(before) = before else { return Ok(()) };
     let mut job = Job {
         status: Status::Running,
-        attempts: before.map_or(0, |job| job.attempts),
+        attempts: before.as_ref().map_or(0, |job| job.attempts),
         updated_at: now,
         next_attempt: None,
         problems: Vec::new(),
-        run: None,
+        run: before.and_then(|job| job.run),
     };
     save(store, &due.org, &due.input, &job)?;
-    let result = attempt(store, &due.org, &due.input);
+    let result = attempt(store, &due.org, &due.input, &mut job);
     let failed = result.is_err();
     job.next_attempt = Some(now + RECHECK);
     match result {

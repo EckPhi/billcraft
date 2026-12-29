@@ -197,7 +197,8 @@ in the time zone of the organization, which you set under **Settings → General
 - If BillCraft was not running on the day, it catches up on every missed month.
 - A month without payments is closed without files.
 - After a restore, the automatic export is paused, because the original installation may still write
-  to the same folder. Save the destination settings to start again with the current month.
+  to the same folder. Turn the automatic export on again in the destination settings. It starts
+  with the current month and keeps its day and grace period.
 
 **Export month** also shows the history with every revision, run ID and open problem.
 

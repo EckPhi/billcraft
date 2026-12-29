@@ -797,7 +797,7 @@ async fn an_interrupted_or_failed_export_continues_with_the_same_revision() {
     // BillCraft stops after the PDFs, before the manifest. A tag changes before it starts again.
     let month = name(day(1, 1));
     let interrupt = || {
-        std::fs::remove_file(office.folder.join(format!("{month}/export_manifest.csv"))).unwrap();
+        let _ = std::fs::remove_file(office.folder.join(format!("{month}/export_manifest.csv")));
         office.sql(
             "UPDATE booking_exports SET data=json_set(data, '$.complete', json('false'), '$.folder', NULL);
              UPDATE booking_jobs SET data=json_set(data, '$.status', 'running');",
@@ -815,6 +815,14 @@ async fn an_interrupted_or_failed_export_continues_with_the_same_revision() {
         (&json!("complete"), &json!(true))
     );
 
+    // A person started the export that did not finish, so a person continues.
+    interrupt();
+    office.sql("UPDATE booking_jobs SET data=json_set(data, '$.run', NULL)");
+    office.tick(0).await;
+    assert_eq!(files(&office.folder).len(), 2);
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+
     // The invoice became private in the meantime, so nobody but a person continues.
     interrupt();
     let private = world.tag("Private", None);
@@ -831,6 +839,35 @@ async fn an_interrupted_or_failed_export_continues_with_the_same_revision() {
     assert_eq!(files(&office.folder).len(), 2);
     let row = office.month(&dest, day(1, 1)).await;
     assert_eq!(row["job"]["status"], "needs_review", "{row}");
+}
+
+#[tokio::test]
+async fn a_correction_that_was_only_downloaded_waits_for_a_person() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let first = office.invoice("first").await;
+    office.pay("p1", day(1, 3), &first, "-100.00");
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    let dest = office.adviser().await;
+    office.schedule(&dest, day(1, 1), 0).await;
+    office.saved(&dest, day(1, 1)).await;
+    let garden = world.tag("Garden", Some(&office.group));
+    world.edit("first", |doc| doc.tags.manual = vec![garden]);
+    let token = office.preview(&dest, day(1, 1)).await["validation_token"].clone();
+    let body = json!({"destination_id": dest, "month": name(day(1, 1)), "output": "zip",
+        "confirmation": token});
+    office.zip(&body).await;
+    let before = files(&office.folder);
+    office.tick(0).await;
+    assert_eq!(files(&office.folder), before);
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+    // The person finishes it, and the schedule notices.
+    assert_eq!(office.saved(&dest, day(1, 1)).await["revision"], 2);
+    office.tick(2).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "complete", "{row}");
 }
 
 #[tokio::test]
@@ -883,4 +920,23 @@ async fn an_unread_page_that_could_make_an_invoice_private_keeps_it_out() {
     assert_eq!(row["job"]["status"], "needs_review");
     assert!(!row.to_string().contains("first"), "{row}");
     assert!(files(&office.folder).is_empty());
+
+    // The same page could also put the invoice into another folder.
+    let garden = world.tag("Garden", Some(&office.group));
+    let house = office.house.clone();
+    store.update(|state| {
+        state.tagging_rules[0].tags = vec![garden];
+        let doc = state.documents.iter_mut().find(|doc| doc.id == "first");
+        let tags = &mut doc.unwrap().tags;
+        (tags.manual, tags.automatic) = (vec![], vec![house.clone()]);
+    });
+    office.tick(2).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "needs_review", "{row}");
+    assert!(files(&office.folder).is_empty());
+    // A person decides about the folder.
+    world.edit("first", |doc| doc.tags.manual = vec![house]);
+    office.tick(4).await;
+    let row = office.month(&dest, day(1, 1)).await;
+    assert_eq!(row["job"]["status"], "complete", "{row}");
 }

@@ -43,8 +43,10 @@ fn text(value: &str) -> String {
 pub(super) fn render(run: &Run) -> Vec<u8> {
     // The mark tells Excel that the file is UTF-8.
     let mut out = String::from("\u{feff}");
+    // Packages of earlier versions had no notes. A repetition gives exactly the same file.
+    let columns = COLUMNS.len() - usize::from(run.content.open.is_none());
     let mut line = |fields: [String; 23]| {
-        out.push_str(&fields.join(","));
+        out.push_str(&fields[..columns].join(","));
         out.push_str("\r\n");
     };
     line(COLUMNS.map(String::from));
@@ -95,7 +97,8 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
         }
         line(fields);
     }
-    for reason in content.reasons() {
+    let reasons = content.open.is_some().then(|| content.reasons());
+    for reason in reasons.into_iter().flatten() {
         let mut fields = [const { String::new() }; 23];
         fields[0] = text(&run.id);
         fields[1] = revision.clone();
