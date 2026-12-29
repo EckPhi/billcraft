@@ -13,9 +13,10 @@ use axum::{Extension, Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 mod booking;
 mod financial;
@@ -55,6 +56,8 @@ pub struct Web {
     sessions: Mutex<HashSet<String>>,
     password: Option<String>,
     upload_token: Option<String>,
+    /// When each credential sent its notifications of the last minute.
+    notified: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
 type S = State<Arc<Web>>;
@@ -175,6 +178,7 @@ fn router_with_credentials(
         sessions: Mutex::new(HashSet::new()),
         password,
         upload_token,
+        notified: Default::default(),
     });
     let api = Router::new()
         .route(
@@ -327,6 +331,10 @@ fn router_with_credentials(
         )
         .route("/api/erp-bank/entries", get(financial::bank_entries))
         .route("/api/erp-payments/{id}", get(financial::invoice_payment))
+        .route(
+            "/api/erp-changes",
+            post(financial::changes).layer(DefaultBodyLimit::max(1 << 20)),
+        )
         .route("/api/vendors", get(vendors::list).post(vendors::create))
         .route(
             "/api/vendors/{id}",
@@ -499,6 +507,7 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
         (&Method::GET, ["", "api", "documents", _, "pdf" | "text" | "payment"]) => &["read"],
         (&Method::GET, ["", "api", "documents", _, "payment", "pages", _]) => &["read"],
         (&Method::POST, ["", "api", "documents", "upload"]) => &["upload"],
+        (&Method::POST, ["", "api", "erp-changes"]) => &["notify"],
         (&Method::POST, ["", "api", "run"]) => &["collect"],
         (&Method::POST, ["", "api", "run", "stop"]) => &["collect"],
         (&Method::POST, ["", "api", "integrations", _, "run"]) => &["collect"],
@@ -2388,7 +2397,7 @@ async fn upload_scan(
         run_id: None,
         tags: Default::default(),
     };
-    let (id, status, duplicate, export_queued, awaiting_text) =
+    let (id, status, duplicate, deleted, export_queued, awaiting_text) =
         match web.app.store.store_document(doc, &pdf) {
             Ok(saved) => {
                 // A scan held back by a required tag group waits for its tag (status
@@ -2405,11 +2414,16 @@ async fn upload_scan(
                     saved.id,
                     saved.status,
                     false,
+                    false,
                     accepted && !held && !awaiting,
                     awaiting,
                 )
             }
-            Err(IntakeError::Duplicate { id, status }) => (id, status, true, false, false),
+            Err(IntakeError::Duplicate {
+                id,
+                status,
+                deleted,
+            }) => (id, status, true, deleted, false, false),
             Err(IntakeError::Storage(error)) => {
                 eprintln!("Could not store scan: {error}");
                 return Err(err(
@@ -2432,7 +2446,7 @@ async fn upload_scan(
     };
     Ok(Json(json!({
         "added": usize::from(!duplicate), "skipped": usize::from(duplicate),
-        "id": id, "status": status, "duplicate": duplicate, "export_queued": export_queued,
+        "id": id, "status": status, "duplicate": duplicate, "deleted": deleted, "export_queued": export_queued,
         "export": export,
     })))
 }
@@ -4240,6 +4254,55 @@ mod tag_tests {
             assert!(state.documents[0].vendor_id.is_none());
             assert_eq!(state.documents[0].metadata["vendor_match_ambiguous"], true);
         });
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_known_scan_tells_where_the_invoice_is() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let org = store.org("").id;
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, Some("scanner".into()));
+        let send = || async {
+            let body = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n%PDF-1.7\nknown\r\n--b--\r\n";
+            let request = Request::post("/api/documents/upload?mode=scan")
+                .header(header::AUTHORIZATION, "Bearer scanner")
+                .header("x-org", &org)
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+                .body(Body::from(body))
+                .unwrap();
+            let reply = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(reply.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20).await;
+            serde_json::from_slice::<Value>(&bytes.unwrap()).unwrap()
+        };
+        let first = send().await;
+        assert_eq!(
+            (&first["duplicate"], &first["deleted"]),
+            (&json!(false), &json!(false))
+        );
+        for (status, deleted) in [
+            (DocStatus::Pending, false),
+            (DocStatus::Accepted, false),
+            (DocStatus::Ignored, false),
+            (DocStatus::Accepted, true),
+            (DocStatus::Ignored, true),
+        ] {
+            store.update_documents(|state| {
+                state.documents[0].status = status.clone();
+                state.documents[0].deleted_at = deleted.then(Utc::now);
+            })?;
+            let again = send().await;
+            assert_eq!(again["id"], first["id"]);
+            assert_eq!(again["duplicate"], true);
+            assert_eq!(again["status"], json!(status));
+            assert_eq!(again["deleted"], deleted);
+            store.read(|state| {
+                assert_eq!(state.documents.len(), 1);
+                assert_eq!(state.documents[0].deleted_at.is_some(), deleted);
+            });
+        }
         Ok(())
     }
 

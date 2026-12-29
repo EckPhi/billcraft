@@ -7,6 +7,7 @@ pub mod bank;
 pub mod contract;
 pub mod link;
 pub mod mapping;
+pub mod notify;
 pub mod preview;
 pub mod service;
 pub mod storage;
