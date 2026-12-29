@@ -8,6 +8,8 @@ const MIN_VERSION: &str = "minBillCraftVersion";
 /// supplier contract. Older ones ignore the terms. Asking before installation came in 2.10.0, but
 /// published packages with this minimum stay installable.
 const SUPPLIER_V2_VERSION: semver::Version = semver::Version::new(2, 9, 0);
+/// The first release with a company search.
+const COMPANY_SEARCH_VERSION: semver::Version = semver::Version::new(2, 11, 0);
 
 pub use crate::export::package::KIND as EXPORTER;
 
@@ -272,16 +274,18 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
         }
         if wasm {
             let package = crate::supplier::wasm::Package::from_definition(def)?;
-            let required = if package.terms.is_some() {
-                Some("Packages with terms")
+            let required = if package.capabilities.company_search.is_some() {
+                Some(("company_search", COMPANY_SEARCH_VERSION))
+            } else if package.terms.is_some() {
+                Some(("terms", SUPPLIER_V2_VERSION))
             } else if package.contract_version > crate::supplier::contract::CONTRACT_VERSION {
-                Some("Packages with contractVersion 2")
+                Some(("contractVersion 2", SUPPLIER_V2_VERSION))
             } else {
                 None
             };
-            if let Some(packages) = required {
-                if minimum.is_none_or(|minimum| minimum < SUPPLIER_V2_VERSION) {
-                    bail!("{packages} must set {MIN_VERSION} to {SUPPLIER_V2_VERSION} or later");
+            if let Some((feature, first)) = required {
+                if minimum.is_none_or(|minimum| minimum < first) {
+                    bail!("Packages with {feature} must set {MIN_VERSION} to {first} or later");
                 }
             }
         } else {

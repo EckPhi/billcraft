@@ -1,6 +1,8 @@
 //! Version 2 of the supplier contract: several jurisdictions, VAT numbers, matching of submitted
 //! details and limits for shared services. BillCraft converts version 1 packages to these types.
-use super::contract::{self as v1, Candidate, Charge, Observation, Record, Retention, VatValidity};
+use super::contract::{
+    self as v1, Candidate, Charge, Field, Observation, Record, Retention, VatValidity,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -44,12 +46,22 @@ pub struct MatchCapability {
     pub jurisdictions: Vec<String>,
 }
 
+/// The provider finds companies by name, without an invoice. The locality can be empty.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompanySearch {
+    /// The returned fields that the terms of the source allow a user to save in a vendor.
+    pub save: Vec<Field>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capabilities {
     pub jurisdictions: Vec<String>,
     pub identifiers: Vec<IdentifierCapability>,
     pub name_and_locality: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_search: Option<CompanySearch>,
     #[serde(default)]
     pub match_fields: Vec<MatchCapability>,
     /// The provider can send the organization's own VAT number to get a request reference.
@@ -114,6 +126,7 @@ impl From<v1::Capabilities> for Capabilities {
                 })
                 .collect(),
             name_and_locality: caps.name_and_locality,
+            company_search: None,
             match_fields: Vec::new(),
             requester_vat: false,
             policy: caps.policy.into(),
@@ -260,6 +273,9 @@ pub struct ProviderResult {
     pub retry_after_seconds: Option<u64>,
     #[serde(default)]
     pub retry_scope: RetryScope,
+    /// The source found more companies than it returned.
+    #[serde(default)]
+    pub more: bool,
 }
 
 impl ProviderResult {
@@ -270,6 +286,7 @@ impl ProviderResult {
             vat: None,
             retry_after_seconds: None,
             retry_scope: RetryScope::default(),
+            more: false,
         }
     }
 }
@@ -290,6 +307,7 @@ impl From<v1::ProviderResult> for ProviderResult {
             }),
             retry_after_seconds: result.retry_after_seconds,
             retry_scope: RetryScope::default(),
+            more: false,
         }
     }
 }

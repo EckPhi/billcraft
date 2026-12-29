@@ -7,7 +7,7 @@ const COMPANY_WASM: &[u8] =
 use axum::http::Request;
 use tower::ServiceExt;
 
-async fn call(
+pub(super) async fn call(
     router: &Router,
     org: &str,
     method: &str,
@@ -37,24 +37,24 @@ async fn call(
     )
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _directory: tempfile::TempDir,
-    store: Arc<crate::store::Store>,
-    router: Router,
-    org: String,
-    trade: String,
-    company: String,
+    pub(super) store: Arc<crate::store::Store>,
+    pub(super) router: Router,
+    pub(super) org: String,
+    pub(super) trade: String,
+    pub(super) company: String,
 }
 
 impl Fixture {
-    async fn new() -> anyhow::Result<Self> {
+    pub(super) async fn new() -> anyhow::Result<Self> {
         let definition = serde_json::from_str(include_str!(
             "../../../tests/fixtures/plugins/synthetic-company.json"
         ))?;
         Self::with_company(&definition, COMPANY_WASM).await
     }
 
-    async fn with_company(company: &Value, bytes: &[u8]) -> anyhow::Result<Self> {
+    pub(super) async fn with_company(company: &Value, bytes: &[u8]) -> anyhow::Result<Self> {
         let directory = tempfile::tempdir()?;
         let source_folder = directory.path().join("packages");
         std::fs::create_dir(&source_folder)?;
@@ -146,7 +146,7 @@ impl Fixture {
             .clone()
     }
 
-    async fn activate(&self, plugin: &str, limit: Option<i64>) -> StatusCode {
+    pub(super) async fn activate(&self, plugin: &str, limit: Option<i64>) -> StatusCode {
         self.activate_revision(plugin, limit, self.revision(plugin).await)
             .await
     }
