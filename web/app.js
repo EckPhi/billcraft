@@ -170,7 +170,8 @@ function popup(anchor, content) {
   document.body.append(m);
   const off = (e) => { if (!m.contains(e.target) && e.target !== anchor) { m.remove(); document.removeEventListener("mousedown", off); } };
   setTimeout(() => document.addEventListener("mousedown", off), 0);
-  const first = m.querySelector("input"); if (first) first.focus();
+  m.addEventListener("keydown", (e) => { if (e.key === "Escape") { m.remove(); document.removeEventListener("mousedown", off); anchor.focus(); } });
+  const first = m.querySelector("input, button"); if (first) first.focus();
   return () => m.remove();
 }
 
@@ -425,7 +426,7 @@ function goToInvoices(filters) {
 
 function render() {
   if (loginVisible) return;
-  const [a, b, c] = parts();
+  const [a, b, c, d] = parts();
   const inboxList = $(".inbox-list");
   if (inboxList?.clientHeight && inboxList.dataset.org === inboxView.org) {
     inboxView.listTop = inboxList.scrollTop;
@@ -438,7 +439,7 @@ function render() {
   try {
     if (a === "orgs") view = orgsPage();
     else if (a === "vendors" || (a === "settings" && b === "vendors")) view = mainShell(vendorsPage());
-    else if (a === "settings") view = settingsShell(b || "general", c);
+    else if (a === "settings") view = settingsShell(...settingsRoute(b, c, d));
     else if (a === "inbox") view = mainShell(inboxPage(), "inbox-shell");
     else if (a === "collect") view = mainShell(collectPage());
     else if (a === "deleted") view = mainShell(deletedPage());
@@ -567,7 +568,7 @@ function addIntegrationMenu(anchor) {
       ...rows,
       ...plugins.map((p) => h("div", { class: "mi", onclick: () => { close(); newPluginIntegration(p); } }, avatar(p.name, undefined, p.homepage), h("div", {}, p.name, h("div", { class: "muted small" }, p.file_path)))),
       h("hr"),
-      h("div", { class: "mi muted", onclick: () => { close(); location.hash = "#/settings/plugins"; S.ui.pluginTab = "official"; } }, icon("box"), "Find more plugins"),
+      h("div", { class: "mi muted", onclick: () => { close(); S.ui.pluginTab = "official"; location.hash = "#/settings/plugins/collector"; } }, icon("box"), "Find more plugins"),
     );
   };
   search.addEventListener("input", draw);
@@ -1359,7 +1360,7 @@ function exportNextStep(dest, e) {
     const definition = exporterDefinitions().get(dest.exporter_id);
     const settings = () => h("button", { class: "btn sm", onclick: () => editDestination(dest) }, "Open destination settings");
     const server = () => h("a", { class: "btn sm", href: "#/settings/server" }, "Open mail server settings");
-    if (!definition) action = h("a", { class: "btn sm", href: "#/settings/exporter-plugins/" + encodeURIComponent(dest.exporter_id) }, "Find exporter");
+    if (!definition) action = h("a", { class: "btn sm", href: "#/settings/plugins/exporter/" + encodeURIComponent(dest.exporter_id) }, "Find exporter");
     // Email signs in with the server's SMTP account, but the recipient is a destination setting.
     else if (definition.hostCapability?.kind === "mail") action = e.code === "authentication_failed" ? server() : [settings(), server()];
     else action = settings();
@@ -2456,18 +2457,30 @@ function newOrgDialog() {
 }
 
 // ---------- settings area ----------
-function settingsShell(page, arg) {
-  const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p);
+// Links to the former plugin pages keep working.
+function settingsRoute(page = "general", arg, extra) {
+  if (page === "provider-plugins") return ["plugins", "provider"];
+  if (page === "exporter-plugins") return ["plugins", "exporter", arg];
+  return [page, arg, extra];
+}
+const SETTINGS_TITLES = { plugins: "Plugins", erp: "ERP", "erp-mappings": "ERP Mappings", "erp-sync": "ERP Sync", "erp-bank": "ERP Bank Data" };
+
+function settingsShell(page, arg, extra) {
+  const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p || (p === "plugins" && ["plugin", "erp"].includes(page)));
   const side = h("aside", { class: "side" },
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
       h("div", { class: "side-head" }, "General"),
-      link("general", "sliders", "Settings"), link("plugins", "box", "Invoice Collectors"), link("provider-plugins", "box", "Provider Plugins"), link("exporter-plugins", "box", "Exporter Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("erp", "building", "ERP Connection"), link("erp-mappings", "tag", "ERP Mappings"), link("erp-sync", "upload", "ERP Sync"), link("erp-bank", "building", "ERP Bank Data"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
+      link("general", "sliders", "Settings"), link("plugins", "box", "Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
+      h("div", { class: "side-head" }, "ERP"),
+      link("erp-mappings", "tag", "Mappings"), link("erp-sync", "upload", "Sync"), link("erp-bank", "building", "Bank Data"),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i)))),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: pluginsSettings, "provider-plugins": () => pluginsSettings(true), "exporter-plugins": () => pluginsSettings("exporter", arg), tags: tagsSettings, export: exportSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-bank": erpBank, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
-  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, page === "plugins" ? "Invoice Collectors" : page === "provider-plugins" ? "Provider Plugins" : page === "exporter-plugins" ? "Exporter Plugins" : page === "erp" ? "ERP Connection" : page === "erp-mappings" ? "ERP Mappings" : page === "erp-sync" ? "ERP Sync" : page === "erp-bank" ? "ERP Bank Data" : "Settings")), (pages[page] || generalSettings)()));
+  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-bank": erpBank, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  const title = page === "plugin" ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, "Plugins"), " / ", installedPlugin(decode(arg || ""))?.name || "Not installed")
+    : h("h1", {}, SETTINGS_TITLES[page] || "Settings");
+  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, title, page === "plugins" ? pluginActions() : null), (pages[page] || generalSettings)()));
 }
 
 const ERP_OPERATIONS = {
@@ -2478,8 +2491,8 @@ const ERP_OPERATIONS = {
   coverage: "Report bank data coverage",
 };
 const ERP_STATUS = {
-  enabled: "Enabled", disabled: "Disabled", approval_required: "The adapter changed. Review its requests and approve them again. Until then, BillCraft does not use the connection.",
-  adapter_missing: "The adapter is not installed. Install it again to use the connection.",
+  approval_required: "The plugin changed. Review its requests and approve them again. Until then, BillCraft does not use the connection.",
+  adapter_missing: "The plugin is not installed. Install it again to use the connection.",
 };
 const ERP_OUTCOMES = {
   connected: "Connected.",
@@ -2507,110 +2520,125 @@ function erpTestResult(test) {
     h("p", { class: "small muted" }, `Last tested ${fmtTime(test.tested_at)}`),
     test.health ? h("p", {}, `Health: ${ERP_HEALTH[test.health.state]} · ${test.health.provider_version}`)
       : test.operations && !test.operations.includes("health") ? h("p", {}, "Health: not supported by this adapter") : null,
-    test.operations ? [h("p", {}, h("b", {}, "Supported: "), list(supported)), h("p", {}, h("b", {}, "Not supported: "), list(missing))] : null,
+    test.operations ? h("details", {}, h("summary", {}, "Supported features"), h("p", {}, h("b", {}, "Supported: "), list(supported)), h("p", {}, h("b", {}, "Not supported: "), list(missing))) : null,
   ];
 }
 
+// Opens the setup page of the organization's ERP plugin, or the ERP plugins if none is connected.
 function erpSettings() {
   const org = currentOrg;
-  const wrap = h("div", { class: "content", style: "max-width:900px" }, h("p", { class: "muted" }, "Loading…"));
+  const wrap = h("div", { class: "content" }, h("p", { class: "muted" }, "Loading…"));
+  api("GET", "/api/erp-connection").then(({ connection }) => {
+    if (org !== currentOrg || !wrap.isConnected) return;
+    location.replace(connection ? pluginSetupPath(connection.package) : "#/settings/plugins/erp");
+  }, (error) => wrap.replaceChildren(h("p", { class: "notice" }, error.message)));
+  return wrap;
+}
+
+// The setup page of an ERP plugin. An organization has one ERP connection, so it can belong to another plugin.
+function erpSetup(packageId, plugin) {
+  const org = currentOrg;
+  const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, "Loading…"));
   // What the person entered in the form on screen but has not saved.
   let unsaved = () => ({});
-  const draw = ({ connection, adapters }, message, kept = {}) => {
+  const draw = ({ connection: saved, adapters }, message, kept = {}) => {
     if (org !== currentOrg) return;
-    const adapter = adapters.find((a) => a.id === connection?.package);
-    const status = h("p", { class: "small", role: "status" }, message || "");
+    const adapter = adapters.find((a) => a.id === packageId);
+    const connection = saved?.package === packageId ? saved : null;
+    const other = connection ? null : saved;
+    if (!adapter && !connection) { wrap.replaceChildren(...pluginMissing()); return; }
+    const enabled = connection?.status === "enabled";
+    const review = connection?.status === "approval_required";
+    const status = setupStatus(message);
     // Every change returns the current settings, so the page never shows an outdated revision.
     const send = (method, path, body, done) => async (event) => {
       const target = event?.currentTarget;
       if (target) target.disabled = true;
-      const sent = typeof body === "function" ? body() : body;
       try {
-        const overview = await api(method, "/api/erp-connection" + path, sent);
+        const overview = await api(method, "/api/erp-connection" + path, body);
         // Redrawing must not discard other input, including any entered during the request.
-        const kept = method === "DELETE" ? {} : unsaved();
-        if (path === "") kept.settings = null;
-        if (sent?.credential) kept.credential = "";
-        draw(overview, done, kept);
-      }
-      catch (error) { if (org === currentOrg) status.textContent = error.message; }
-      finally { if (target) target.disabled = false; }
+        draw(overview, done, method === "DELETE" ? {} : unsaved());
+      } catch (error) {
+        if (org === currentOrg) status.textContent = error.message;
+        if (target?.type === "checkbox") target.checked = !target.checked;
+      } finally { if (target) target.disabled = false; }
     };
-    const options = adapters.map((a) => [a.id, `${a.name} ${a.version}`]);
-    if (connection && !adapter) options.unshift([connection.package, `${connection.package} (not installed)`]);
-    const chosen = sel(kept.settings?.package ?? connection?.package ?? adapters[0]?.id, options, { "aria-label": "Adapter" });
     const origin = inp(kept.settings?.origin ?? connection?.origin.replace(/\/$/, ""), { "aria-label": "ERP address", placeholder: "https://erp.example.com" });
     const company = inp(kept.settings?.company ?? connection?.company, { "aria-label": "Company" });
-    const settings = () => ({ revision: connection?.revision ?? null, package: chosen.value, origin: origin.value, company: company.value });
-    const edited = () => connection && (chosen.value !== connection.package || company.value.trim() !== connection.company || movedAddress());
+    const keyLabel = adapter?.authorization === "token" ? "API key and secret" : "API key";
+    const credential = h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel, value: kept.credential, placeholder: connection?.credential_saved ? "Saved. Enter a new one to replace it." : "" });
     const movedAddress = () => origin.value.trim().replace(/\/$/, "") !== connection.origin.replace(/\/$/, "");
+    const edited = () => !connection || company.value.trim() !== connection.company || movedAddress();
+    unsaved = () => ({ settings: edited() ? { origin: origin.value, company: company.value } : null, credential: credential.value });
+    const store = async (target) => {
+      const sent = { origin: origin.value, company: company.value, credential: credential.value };
+      const rest = (credentialSaved) => ({
+        settings: origin.value !== sent.origin || company.value !== sent.company ? { origin: origin.value, company: company.value } : null,
+        credential: credentialSaved && credential.value === sent.credential ? "" : credential.value,
+      });
+      let overview;
+      if (target) target.disabled = true;
+      try {
+        if (edited()) overview = await api("PUT", "/api/erp-connection", { revision: saved?.revision ?? null, package: packageId, origin: sent.origin, company: sent.company });
+        if (sent.credential.trim()) overview = await api("PUT", "/api/erp-connection/credential", { revision: (overview?.connection ?? connection).revision, credential: sent.credential });
+        draw(overview, enabled && overview.connection.status !== "enabled" ? "Saved. Turn the connection on again to use it." : "Saved", rest(true));
+      } catch (error) {
+        // The settings can be saved even if the credential was refused.
+        if (overview) draw(overview, `The settings were saved, but not the ${keyLabel}: ${error.message}`, rest(false));
+        else if (org === currentOrg) status.textContent = error.message;
+      } finally { if (target) target.disabled = false; }
+    };
+    const save = (event) => {
+      if (!edited() && !credential.value.trim()) { status.textContent = "Nothing has changed."; return; }
+      if (!other && !(connection && movedAddress())) return store(event.currentTarget);
+      confirmBox("Connect another ERP", "BillCraft treats another address or plugin as a new ERP. It deletes the saved key and mappings, and turns the connection off.", "Continue", () => store());
+    };
     // Later steps use the saved settings, so they must match what the person sees.
     const afterSaving = (action) => (event) => {
-      if (edited()) { status.textContent = "Save the changed settings first."; return; }
+      if (edited() || credential.value.trim()) { status.textContent = "Save the connection first."; return; }
       return action(event);
     };
-    const saveSettings = (event) => {
-      const save = send("PUT", "", settings, "Settings saved");
-      const other = connection && (chosen.value !== connection.package || movedAddress());
-      if (!other) return save(event);
-      confirmBox("Connect another ERP", "BillCraft treats another address or adapter as a new ERP. It deletes the saved credential and mappings, and disables the connection.", "Continue", () => save());
-    };
-    const credential = h("input", { type: "password", autocomplete: "new-password", "aria-label": "Credential", value: kept.credential, placeholder: connection?.credential_saved ? "Saved" : "" });
-    unsaved = () => ({ settings: edited() ? { package: chosen.value, origin: origin.value, company: company.value } : null, credential: credential.value });
-    const saveCredential = (event) => {
-      if (!credential.value.trim()) { status.textContent = "Enter the credential."; return; }
-      return send("PUT", "/credential", { revision: connection.revision, credential: credential.value }, "Credential saved")(event);
-    };
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
-    const enabled = connection?.status === "enabled";
-    wrap.replaceChildren(...[
-      h("p", { class: "muted" }, "Connect this organization to its ERPNext or Odoo system. You can then ", h("a", { href: "#/settings/erp-mappings" }, "map vendors and tags"), " and send selected accepted invoices as drafts after previewing them."),
+    const address = connection?.origin.replace(/\/$/, "") ?? "";
+    const request = (endpoint) => [ERP_OPERATIONS[endpoint.operation], `${endpoint.method} ${address}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`];
+    const requests = (adapter?.endpoints ?? []).map(request);
+    // Before the approval, every request must be visible.
+    const folded = enabled && requests.length > 4 ? requests.splice(3) : [];
+    const unattended = adapter && connection ? checkbox("Send accepted invoices automatically", connection.unattended,
+      connection.unattended || connection.can_sync_unattended ? "Unattended sync sends invoices accepted from now on as drafts, and updates drafts that nobody edited in the ERP. Possible duplicates wait for your review."
+        : enabled ? "This plugin cannot update drafts and read them back, so you send drafts yourself." : "Available after you turn the connection on.", true) : null;
+    if (unattended) {
+      unattended.input.disabled = !connection.unattended && !(enabled && connection.can_sync_unattended);
+      unattended.input.onchange = (event) => send("PUT", "/unattended", { revision: connection.revision, unattended: !connection.unattended },
+        connection.unattended ? "Unattended sync is off" : "Unattended sync is on")(event);
+    }
+    wrap.replaceChildren(...setupLayout({
+      name: adapter?.name || packageId, website: plugin?.homepage, description: plugin?.definition?.description,
+      meta: ["ERP", adapter ? `Version ${displayVersion(adapter.version)}` : null],
+      state: enabled ? ["On", "on"] : review ? ["Needs approval", "warn"] : connection ? ["Off", ""] : ["Not set up", ""],
+      action: enabled || review ? button("Turn off", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "The connection is off")) : null,
       status,
-      !options.length ? h("div", { class: "rows" }, rowItem("Install an ERP adapter", "An adapter plugin connects BillCraft to your ERP.",
-        h("a", { class: "btn primary", href: "#/settings/provider-plugins" }, "Browse provider plugins"))) : [
-        field("Adapter", chosen),
-        field("ERP address", origin, "The address where you open the ERP, starting with https://."),
-        field("Company", company, "The company's ID or name, as the ERP identifies it."),
-        h("div", { class: "row" }, button(connection ? "Save settings" : "Continue", saveSettings, enabled ? "" : "primary")),
-      ],
-      !connection ? null : [
-        adapter ? [
-          h("h2", {}, "Credential"),
-          field("Credential", credential, adapter.authorization === "token" ? "Enter the API key and secret as key:secret, without “token”. Use an ERP account with access to this company only."
-            : "Enter the API key without “Bearer”. Use an ERP account with access to this company only."),
-        ] : null,
-        h("div", { class: "row" }, adapter ? button("Save credential", afterSaving(saveCredential)) : null,
-          connection.credential_saved ? button("Remove credential", send("PUT", "/credential", { revision: connection.revision, credential: null }, "Credential removed and connection disabled")) : null),
-        adapter ? [
-          h("h2", {}, "Requests to the ERP"),
-          h("p", { class: "small muted" }, `${adapter.name} ${adapter.version} can only make these requests. BillCraft adds the credential, and the adapter never sees it.`),
-          h("ul", {}, adapter.endpoints.map((endpoint) => h("li", {}, `${ERP_OPERATIONS[endpoint.operation]} · ${endpoint.method} ${connection.origin.replace(/\/$/, "")}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`))),
-          adapter.endpoints.length ? null : h("p", {}, "None"),
-        ] : null,
-        h("h2", {}, "Status"),
-        h("p", { class: connection.status === "approval_required" || connection.status === "adapter_missing" ? "notice small" : null }, ERP_STATUS[connection.status]),
-        h("div", { class: "row" },
-          adapter && !enabled ? button("Approve and enable", afterSaving((event) => {
-            if (credential.value.trim()) { status.textContent = "Save the credential first."; return; }
-            return send("PUT", "/enabled", { enabled: true, revision: connection.revision, package_revision: adapter.package_revision }, "Connection enabled")(event);
-          }), "primary") : null,
-          enabled ? button("Test connection", afterSaving((event) => { status.textContent = "Testing the connection…"; return send("POST", "/test", { revision: connection.revision }, "Test finished")(event); }), "primary") : null,
-          enabled || connection.status === "approval_required" ? button("Disable", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "Connection disabled")) : null,
-          button("Remove connection", () => confirmBox("Remove ERP connection", "Remove this connection, its credential and its mappings? Records in the ERP stay unchanged.", "Remove",
-            () => send("DELETE", "", { revision: connection.revision }, "Connection removed")()), "danger")),
-        enabled || connection.unattended ? [
-          h("h2", {}, "Unattended sync"),
-          h("p", { class: "small muted" }, connection.unattended ? "BillCraft sends newly accepted invoices as drafts and updates drafts that nobody edited in the ERP. It holds possible duplicates for review."
-            : connection.can_sync_unattended ? "Off. You send drafts and changes yourself. When you turn this on, BillCraft sends invoices accepted from then on and updates existing drafts that nobody edited in the ERP. Use the backfill for older invoices."
-              : "This adapter cannot update drafts and read them back, so you send drafts yourself."),
-          h("div", { class: "row" },
-            connection.unattended ? button("Turn off unattended sync", send("PUT", "/unattended", { revision: connection.revision, unattended: false }, "Unattended sync is off"))
-              : connection.can_sync_unattended ? button("Turn on unattended sync", send("PUT", "/unattended", { revision: connection.revision, unattended: true }, "Unattended sync is on")) : null,
-            h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync")),
-        ] : null,
-        connection.last_test ? [h("h2", {}, "Connection test"), erpTestResult(connection.last_test)] : null,
-      ],
-    ].flat(Infinity).filter(Boolean));
+    },
+    connection && !enabled && ERP_STATUS[connection.status] ? h("p", { class: "notice" }, ERP_STATUS[connection.status]) : null,
+    other ? h("p", { class: "notice" }, `This organization is connected through ${adapters.find((a) => a.id === other.package)?.name || other.package}. Saving a connection here replaces it.`) : null,
+    adapter ? setupSection("connection",
+      field("ERP address", origin, "The address where you open the ERP, starting with https://."),
+      field("Company", company, "The company's ID or name, as the ERP identifies it."),
+      field(keyLabel, credential, `${adapter.authorization === "token" ? "Enter it as key:secret, without “token”." : "Enter it without “Bearer”."} Use an ERP account with access to this company only.`),
+      h("div", { class: "row" }, button("Save", save, "primary"),
+        enabled ? button("Test connection", afterSaving((event) => { status.textContent = "Testing the connection…"; return send("POST", "/test", { revision: connection.revision }, "Test finished")(event); })) : null,
+        connection?.credential_saved ? button(`Remove ${keyLabel}`, send("PUT", "/credential", { revision: connection.revision, credential: null }, `The ${keyLabel} was removed and the connection is off`)) : null),
+      connection?.last_test ? h("div", { class: "setup-test" }, erpTestResult(connection.last_test)) : null) : null,
+    adapter ? setupSection("requests", setupRequests(requests),
+      folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
+    unattended ? setupSection("options", unattended,
+      h("div", { class: "row" }, h("a", { class: "btn", href: "#/settings/erp-mappings" }, "Map vendors and tags"), h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync"), h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
+    adapter && !enabled ? setupSection("enable", h("div", { class: "row" }, button(review ? "Approve and turn on" : "Turn on",
+      afterSaving(send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision }, "The connection is on")), "primary"))) : null,
+    setupSection("remove", h("p", { class: "muted" }, "Records in the ERP stay unchanged."), h("div", { class: "row" },
+      connection ? button("Remove connection", () => confirmBox("Remove ERP connection", "Remove this connection, its key and its mappings? Records in the ERP stay unchanged.", "Remove",
+        () => send("DELETE", "", { revision: connection.revision }, "Connection removed")()), "danger") : null,
+      plugin ? button("Delete plugin", () => deletePlugin(plugin), "danger") : h("a", { class: "btn", href: "#/settings/plugins/erp" }, "Browse ERP plugins")))));
   };
   api("GET", "/api/erp-connection").then((overview) => draw(overview), (error) => {
     if (org === currentOrg) wrap.replaceChildren(h("p", { class: "notice" }, error.message));
@@ -3086,7 +3114,7 @@ function erpSync() {
     count();
     const updates = sync.links.filter((link) => link.can_send);
     body.replaceChildren(...[
-      sync.enabled ? null : h("p", { class: "notice" }, "The ERP connection is disabled, so nothing is checked or sent. ", h("a", { href: "#/settings/erp" }, "Open ERP Connection")),
+      sync.enabled ? null : h("p", { class: "notice" }, "The ERP connection is disabled, so nothing is checked or sent. ", h("a", { href: "#/settings/erp" }, "Open the ERP connection")),
       h("div", { class: "row" },
         h("span", { class: "muted small" }, `Unattended sync is ${sync.unattended ? "on" : "off"} · ${sync.linked} linked · ${sync.active} in progress`), h("span", { class: "spacer" }),
         updates.length > 1 ? h("button", { class: "btn", onclick: () => run(async () => {
@@ -3287,7 +3315,7 @@ function erpBank() {
       return;
     }
     body.replaceChildren(...[
-      overview.enabled ? null : h("p", { class: "notice" }, "The ERP connection is disabled, so no bookings are read. ", h("a", { href: "#/settings/erp" }, "Open ERP Connection")),
+      overview.enabled ? null : h("p", { class: "notice" }, "The ERP connection is disabled, so no bookings are read. ", h("a", { href: "#/settings/erp" }, "Open the ERP connection")),
       overview.supported ? null : h("p", { class: "notice" }, "The installed ERP adapter cannot read bookings."),
       h("div", { class: "row" }, h("h2", {}, "Bank accounts"), h("span", { class: "spacer" }),
         overview.enabled && overview.supported ? [
@@ -3334,7 +3362,7 @@ function erpTransferContent(transfer, act) {
       transfer.url ? h("a", { href: transfer.url, target: "_blank", rel: "noreferrer" }, "Open in ERP")
         : transfer.record ? h("span", { class: "muted" }, `ERP record ${transfer.record}`) : null),
     transfer.error ? h("div", { class: "muted" }, transfer.error) : null,
-    transfer.paused ? h("a", { href: "#/settings/erp" }, "ERP Connection settings")
+    transfer.paused ? h("a", { href: "#/settings/erp" }, "ERP connection settings")
       : retry ? h("div", { class: "muted" }, `Next retry ${retry}`) : null,
     transfer.can_retry ? h("button", { class: "btn sm", onclick: () => act(transfer, "retry") }, "Retry") : null,
     transfer.can_confirm_absent ? h("button", { class: "btn sm", onclick: () => confirmBox(
@@ -3402,7 +3430,7 @@ function erpTransferLine(id) {
 function backupSettings() {
   const documents = checkbox("Documents", true, "Invoice records and original PDFs.");
   const settings = checkbox("Settings", true, "Organizations, integrations, and export settings.");
-  const credentials = checkbox("Saved credentials and custom plugins", false, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Credentials of provider plugins and the ERP connection are not included.");
+  const credentials = checkbox("Saved credentials and custom plugins", false, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Credentials of data providers and the ERP connection are not included.");
   const download = h("a", { class: "btn primary", target: "_blank", rel: "noopener" }, "Download backup");
   const updateDownload = () => {
     credentials.input.disabled = !settings.input.checked;
@@ -3763,11 +3791,18 @@ let drawPluginCatalogs = null;
 const isInvoiceCollector = (p) => p.collector ?? ((p.kind ?? p.definition?.kind ?? "invoice-collector") === "invoice-collector");
 const catalogIsCollector = (p) => (p.kind ?? (p.file.startsWith("plugins-v2/") ? "" : "invoice-collector")) === "invoice-collector";
 const isExporter = (p) => (p.kind ?? p.definition?.kind) === "exporter";
-const inPluginView = (p, view, collector) => view === "exporter" ? isExporter(p) : !isExporter(p) && collector(p) !== view;
+const PLUGIN_TYPES = { collector: "Collectors", provider: "Data providers", erp: "ERP", exporter: "Exporters" };
+function pluginType(p, collector) {
+  if (isExporter(p)) return "exporter";
+  if (collector(p)) return "collector";
+  return (p.kind ?? p.definition?.kind) === "financial-integration" ? "erp" : "provider";
+}
 function pluginKindLabel(kind) {
-  switch (kind) {
-    case "supplier-data-provider": return "Supplier data provider";
-    case "financial-integration": return "Financial integration";
+  switch (kind ?? "invoice-collector") {
+    case "invoice-collector": return "Invoice collector";
+    case "supplier-data-provider": return "Data provider";
+    case "financial-integration": return "ERP";
+    case "exporter": return "Exporter";
     default: return kind;
   }
 }
@@ -3786,21 +3821,20 @@ function exporterAccess(capability, fields) {
   return null;
 }
 
+// Each request as its name and destination.
+function supplierRequests(capability) {
+  if (capability?.kind === "https_endpoints") return capability.endpoints.map((endpoint) => [endpoint.name, `${endpoint.method} ${endpoint.url} · ${endpoint.content_type}`]);
+  if (capability?.kind === "https") return [["Lookup", `POST ${capability.lookup}`], ...(capability.reconcile ? [["Charge status", `POST ${capability.reconcile}`]] : [])];
+  return [];
+}
 function supplierDestinations(capability) {
-  if (capability?.kind === "https_endpoints") {
-    return h("ul", {}, capability.endpoints.map((endpoint) =>
-      h("li", {}, `${endpoint.name} · ${endpoint.method} ${endpoint.url} · ${endpoint.content_type}`)));
-  }
-  if (capability?.kind === "https") {
-    return h("ul", {}, h("li", {}, `Lookup endpoint ${capability.lookup}`),
-      capability.reconcile ? h("li", {}, `Charge status endpoint ${capability.reconcile}`) : null);
-  }
-  return null;
+  const requests = supplierRequests(capability);
+  return requests.length ? h("ul", {}, requests.map(([name, destination]) => h("li", {}, `${name} · ${destination}`))) : null;
 }
 
-async function checkAllPluginUpdates(providers = false) {
+async function checkAllPluginUpdates() {
   if (pluginUpdateCheck?.running) return;
-  const plugins = S.plugins.filter((p) => inPluginView(p, providers, isInvoiceCollector) && pluginCheckable(p));
+  const plugins = S.plugins.filter(pluginCheckable);
   if (!plugins.length) return;
   const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, blocked: [], errors: [] };
   render();
@@ -3867,12 +3901,103 @@ async function installPlugin(path, body, installed, opener) {
   await installed(plugin);
 }
 
-function pluginsSettings(providers = false, focus = "") {
-  const exporter = providers === "exporter";
+const installedPlugin = (id) => S.plugins.find((p) => p.id === id) || S.plugins.find((p) => p.kind === "financial-integration" && p.definition?.id === id);
+const pluginSetupPath = (id) => `#/settings/plugin/${encodeURIComponent(id)}`;
+
+function deletePlugin(p) {
+  confirmBox("Delete plugin", p.kind === "financial-integration" ? `Delete ${p.name}? This also turns off its connection and deletes the key.` : `Delete ${p.name}?`, "Delete", async () => {
+    await api("DELETE", pluginPath(p));
+    if (parts()[1] === "plugin") location.replace("#/settings/plugins");
+    await refreshPlugins("Plugin deleted");
+  });
+}
+
+const pluginMissing = () => [h("p", { class: "notice" }, "This plugin is not installed."), h("a", { class: "btn", href: "#/settings/plugins" }, "Browse plugins")];
+
+function pluginSetup(id) {
+  const plugin = installedPlugin(id);
+  const type = plugin && pluginType(plugin, isInvoiceCollector);
+  if (type === "provider") return supplierSetup(plugin);
+  if (type === "erp") return erpSetup(plugin.definition.id, plugin);
+  // The connection of an ERP plugin stays when the plugin is deleted.
+  if (!plugin) return erpSetup(id);
+  return pluginsSettings(type);
+}
+
+// Every plugin that connects to a service has these sections, in this order.
+const SETUP_SECTIONS = {
+  connection: ["Connection", "Where to connect, and with which account."],
+  requests: ["Data it sends", "BillCraft allows only these requests. It adds the key itself, so the plugin never sees it."],
+  options: ["Options", "How BillCraft uses this plugin."],
+  enable: ["Turn on", "This allows the requests listed above for this organization."],
+  remove: ["Remove", "Deleting the plugin affects every organization."],
+};
+function setupSection(id, ...content) {
+  const [title, hint] = SETUP_SECTIONS[id];
+  return h("section", { class: "setup-section" }, h("div", { class: "setup-about" }, h("h2", {}, title), h("p", { class: "muted" }, hint)), h("div", { class: "setup-body" }, content));
+}
+const setupStatus = (message) => h("p", { class: "setup-status", role: "status", tabindex: -1 }, message || "");
+const setupRequests = (requests) => requests.length ? h("div", { class: "rows" }, requests.map(([title, detail]) => rowItem(title, detail))) : h("p", { class: "muted" }, "None. The plugin works inside BillCraft.");
+function setupLayout({ name, website, meta, description, state: [label, kind], action, status }, ...sections) {
+  return [
+    h("div", { class: "setup-head" }, avatar(name, "avatar", website),
+      h("div", { class: "t" }, h("b", {}, name), h("div", { class: "muted" }, meta.filter(Boolean).join(" · ")), description ? h("div", {}, description) : null),
+      h("span", { class: `pill ${kind}` }, kind === "on" ? `${label} for ${S.state?.organization || "this organization"}` : label), action),
+    status, sections,
+  ].flat(Infinity).filter(Boolean);
+}
+
+const providerState = (provider) => provider.active ? ["On", "on"] : provider.credential_source === "saved" ? ["Off", ""] : ["Not set up", ""];
+// Whether each data provider and ERP plugin is set up for the organization, by plugin ID.
+let pluginStates = { org: null, states: new Map() };
+async function loadPluginStates() {
+  const org = currentOrg;
+  const has = (type) => S.plugins.some((p) => pluginType(p, isInvoiceCollector) === type);
+  const [providers, erp] = await Promise.all([
+    has("provider") ? api("GET", "/api/supplier-providers").catch(() => null) : null,
+    has("erp") ? api("GET", "/api/erp-connection").catch(() => null) : null,
+  ]);
+  const states = new Map();
+  for (const provider of providers ?? []) states.set(provider.id, providerState(provider));
+  if (erp) {
+    for (const p of S.plugins.filter((plugin) => pluginType(plugin, isInvoiceCollector) === "erp")) {
+      const status = erp.connection?.package === p.definition?.id ? erp.connection.status : null;
+      states.set(p.id, status === "enabled" ? ["On", "on"] : status === "approval_required" ? ["Needs approval", "warn"] : status ? ["Off", ""] : ["Not set up", ""]);
+    }
+  }
+  if (org === currentOrg) pluginStates = { org, states };
+}
+
+const pluginButton = (label, action, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: async (event) => {
+  const target = event.currentTarget;
+  target.disabled = true;
+  try { await action(target); } catch (e) { fail(e); } finally { target.disabled = false; }
+} }, label);
+
+function pluginActions() {
+  return h("div", { class: "row" },
+    h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !S.plugins.some(pluginCheckable), onclick: () => checkAllPluginUpdates().catch(fail) },
+      pluginUpdateCheck?.running ? "Checking for updates…" : "Check for updates"),
+    pluginButton("Manage sources", managePluginSources),
+    pluginButton("Add from URL", (opener) => {
+      const url = inp("", { placeholder: "https://…" });
+      modal("Add plugin from URL", field("Plugin JSON or ZIP URL", url), [{ label: "Add", class: "primary", onclick: () => installPlugin("/api/plugins/import", { url: url.value }, async (installed) => {
+        const view = parts()[2];
+        const type = pluginType(installed, isInvoiceCollector);
+        if (view && view !== type) location.hash = `#/settings/plugins/${type}`;
+        await refreshPlugins("Plugin added");
+      }, opener) }]);
+    }),
+    pluginButton("New collector", async () => editPlugin(await api("GET", "/api/plugins/example"))));
+}
+
+function pluginsSettings(type = "", focus = "") {
+  if (!PLUGIN_TYPES[type]) type = "";
+  const org = currentOrg;
   const tab = focus ? "all" : S.ui.pluginTab;
-  const kindPlugins = S.plugins.filter((p) => inPluginView(p, providers, isInvoiceCollector));
+  const inView = (p, collector) => !type || pluginType(p, collector) === type;
   const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
-  const search = inp(focus || S.ui.pluginSearch || "", { placeholder: "Search name or location" });
+  const search = inp(focus || S.ui.pluginSearch || "", { type: "search", "aria-label": "Search plugins", placeholder: "Search plugins" });
   const installed = h("div"), available = h("div");
   const indexedButtons = new Map();
   const indexedUpdate = (plugin) => {
@@ -3886,58 +4011,99 @@ function pluginsSettings(providers = false, focus = "") {
       target.textContent = version ? `Update to ${displayVersion(version)}` : "Update";
     }
   };
-  const button = (label, action, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: async (event) => {
-    const target = event.currentTarget;
-    target.disabled = true;
-    try { await action(target); } catch (e) { fail(e); } finally { target.disabled = false; }
-  } }, label);
   const matches = (...values) => values.join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
+  const count = (n, one, many, none) => n ? [`${n} ${n === 1 ? one : many}`, "on"] : [none, ""];
+  // The status and main action of a plugin; the rest is in its menu.
+  const pluginState = (p) => {
+    switch (pluginType(p, isInvoiceCollector)) {
+      case "collector": return [count(S.integrations.filter((i) => i.plugin_id === p.id).length, "integration", "integrations", "No integration"), pluginButton("Add integration", () => newPluginIntegration(p))];
+      case "exporter": {
+        if (p.conflict) return [null, null];
+        const id = p.definition?.id;
+        return [count(S.destinations.filter((d) => d.exporter_id === id).length, "destination", "destinations", "No destination"),
+          pluginButton("Add destination", () => editDestination({ type: id, exporter_id: id, name: p.name, fields: {} }, true))];
+      }
+      case "provider": if (p.kind !== "supplier-data-provider" || !(p.definition?.adapter || p.definition?.wasmAbiVersion)) return [null, null];
+      // falls through
+      default: {
+        const state = pluginStates.org === org ? pluginStates.states.get(p.id) : null;
+        return [state, h("a", { class: "btn sm", href: pluginSetupPath(p.id) }, state?.[0] === "Not set up" ? "Set up" : "Settings")];
+      }
+    }
+  };
+  const pluginMenu = (p) => {
+    const path = pluginPath(p);
+    const indexed = S.pluginSources.some((source) => source.id === p.source_category && source.source_type === "index");
+    const items = [
+      p.definition?.wasmAbiVersion ? null : ["Edit", () => editPlugin(p.definition, p)],
+      pluginCheckable(p) ? ["Check for update", async () => {
+        const result = await api("POST", path + "/check");
+        if (indexed) pluginCatalogs.delete(p.source_category);
+        const version = result.latest_version && displayVersion(result.latest_version);
+        const blocked = result.blocked_update && blockedUpdate(result.blocked_update);
+        const message = result.catalog_warning
+          ? (version ? `Could not refresh the catalog. Cached update to version ${version} is available.` : "Could not check for updates. Showing the last verified catalog.")
+          : (version ? `Version ${version} available` : blocked ? "" : "Plugin is up to date");
+        await refreshPlugins([message, blocked].filter(Boolean).join(" · "));
+      }] : null,
+      p.is_modified ? ["Reset", () => previewPlugin(p, "reset")] : null,
+      ["Delete", () => deletePlugin(p), "danger"],
+    ].filter(Boolean);
+    return h("button", { class: "icon-btn", title: "More actions", "aria-label": `More actions for ${p.name}`, onclick: (event) => {
+      const close = popup(event.currentTarget, items.map(([label, action, cls = ""]) => h("button", { class: `mi ${cls}`, onclick: async () => {
+        close();
+        try { await action(); } catch (error) { fail(error); }
+      } }, label)));
+    } }, "•••");
+  };
+  const stateControls = new Map();
+  const drawState = (p, target) => {
+    const [state, action] = pluginState(p);
+    target.replaceChildren(...[state ? h("span", { class: `pill ${state[1]}` }, state[0]) : null, action].filter(Boolean));
+  };
   const drawInstalled = () => {
     indexedButtons.clear();
-    const plugins = kindPlugins.filter((p) => (tab === "all" || p.source_category === tab) && matches(p.name, p.file_path, p.description));
+    stateControls.clear();
+    const plugins = S.plugins.filter((p) => inView(p, isInvoiceCollector) && matches(p.name, p.file_path, p.description));
     const rows = plugins.map((p) => {
-      const path = pluginPath(p);
       const checkable = pluginCheckable(p);
       const indexed = checkable && S.pluginSources.some((source) => source.id === p.source_category && source.source_type === "index");
-      const update = checkable && (indexed || p.latest_version) ? button("Update", () => {
+      const update = checkable && (indexed || p.latest_version) ? pluginButton("Update", () => {
         const selected = indexed ? indexedUpdate(p) : null;
         if (!indexed || selected) return previewPlugin(p, "update", selected);
       }) : null;
       if (indexed) indexedButtons.set(p, update);
-      return h("div", { class: "rowi plugin-row" }, avatar(p.name, "avatar", p.homepage),
-        h("div", { class: "t" }, h("b", {}, p.name), h("div", { class: "d" }, p.file_path),
-          h("div", { class: "d" }, [providers && pluginKindLabel(p.kind), displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · ")),
+      const state = h("div", { class: "row" });
+      drawState(p, state);
+      stateControls.set(p, state);
+      return h("div", { class: "rowi plugin-row", title: p.file_path }, avatar(p.name, "avatar", p.homepage),
+        h("div", { class: "t" }, h("b", {}, p.name),
+          h("div", { class: "d" }, [pluginKindLabel(p.kind), p.included ? "Included with BillCraft" : displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · ")),
           p.conflict ? h("div", { class: "plugin-incompatible" }, p.conflict) : null),
-        p.included ? null : h("div", { class: "row plugin-actions" },
-          exporter ? null : providers ? (p.kind === "supplier-data-provider" && (p.definition?.adapter || p.definition?.wasmAbiVersion) ? supplierActivation(p) : p.kind === "financial-integration" ? h("a", { class: "btn sm", href: "#/settings/erp" }, "Set up connection") : null) : button("Add integration", () => newPluginIntegration(p), "primary"),
-          p.definition?.wasmAbiVersion ? null : button("Edit", () => editPlugin(p.definition, p)),
-          checkable ? button("Check for update", async () => {
-            const result = await api("POST", path + "/check");
-            if (indexed) pluginCatalogs.delete(p.source_category);
-            const version = result.latest_version && displayVersion(result.latest_version);
-            const blocked = result.blocked_update && blockedUpdate(result.blocked_update);
-            const message = result.catalog_warning
-              ? (version ? `Could not refresh the catalog. Cached update to version ${version} is available.` : "Could not check for updates. Showing the last verified catalog.")
-              : (version ? `Version ${version} available` : blocked ? "" : "Plugin is up to date");
-            await refreshPlugins([message, blocked].filter(Boolean).join(" · "));
-          }) : null,
-          update,
-          p.is_modified ? button("Reset", () => previewPlugin(p, "reset")) : null,
-          button("Delete", () => confirmBox("Delete plugin", `Delete ${p.name}?`, "Delete", async () => {
-            await api("DELETE", path);
-            await refreshPlugins("Plugin deleted");
-          }), "danger")));
+        h("div", { class: "row plugin-actions" }, update, state, p.included ? null : pluginMenu(p)));
     });
-    installed.replaceChildren(h("h3", {}, "Installed"), rows.length ? h("div", { class: "rows" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
+    if ((!type || type === "collector") && matches("Email", "IMAP inbox")) {
+      const [label, kind] = count(S.integrations.filter((i) => i.kind === "email").length, "integration", "integrations", "No integration");
+      rows.push(h("div", { class: "rowi plugin-row" }, h("span", { class: "avatar" }, icon("mail")),
+        h("div", { class: "t" }, h("b", {}, "Email"), h("div", { class: "d" }, "Invoice collector for an IMAP inbox · Included with BillCraft")),
+        h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), pluginButton("Add integration", newEmailIntegration))));
+    }
+    installed.replaceChildren(h("h2", {}, "Installed"), rows.length ? h("div", { class: "plugin-list" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
   };
+  const stores = sel(tab, [["all", "All sources"], ...S.pluginSources.map((s) => [s.id, s.name])], { "aria-label": "Plugin source", onchange: (e) => {
+    S.ui.pluginTab = e.target.value;
+    if (focus) {
+      S.ui.pluginSearch = search.value;
+      location.hash = `#/settings/plugins/${type}`;
+    } else render();
+  } });
   const drawAvailable = (refresh = false) => {
     updateIndexedButtons();
-    if (!sources.length) return;
-    available.replaceChildren(h("div", { class: "row", style: "margin-top:16px" }, h("h3", {}, "Available"),
-      button("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); drawAvailable(true); })));
+    available.replaceChildren(h("div", { class: "row plugin-available" }, h("h2", {}, "Available"), h("span", { class: "spacer" }), stores,
+      sources.length ? pluginButton("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); drawAvailable(true); }) : null));
     for (const source of sources) {
       const catalog = pluginCatalogs.get(source.id);
-      if (tab === "all") available.append(h("h4", {}, source.name));
+      if (tab === "all") available.append(h("h3", {}, source.name));
       if (!catalog) {
         const request = { loading: true };
         pluginCatalogs.set(source.id, request);
@@ -3960,47 +4126,27 @@ function pluginsSettings(providers = false, focus = "") {
       if (catalog.warning) available.append(h("p", { class: "notice", role: "status" },
         "Showing the last verified catalog", catalog.verified_at ? ` from ${new Date(catalog.verified_at).toLocaleString()}.` : ".", " ", catalog.warning));
       const installedFiles = new Set(S.plugins.filter((p) => p.source_category === source.id).map((p) => p.source_file));
-      const plugins = catalog.plugins.filter((p) => inPluginView(p, providers, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.name, p.file, p.location));
-      available.append(plugins.length ? h("div", { class: "rows" }, plugins.map((p) => rowItem(p.name || p.file, h("div", {}, p.version ? h("div", {}, `Version ${displayVersion(p.version)}`) : null, p.location, providers && p.kind ? h("div", {}, pluginKindLabel(p.kind)) : null, (exporter ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability)), p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null),
-        p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : button("Install", (opener) => installPlugin("/api/plugins/install",
-          { source: source.id, file: p.file, version: p.version, sha256: p.sha256 }, () => refreshPlugins("Plugin installed"), opener), "primary")))) : h("p", { class: "muted" }, "No matching plugins available"));
+      const plugins = catalog.plugins.filter((p) => inView(p, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.name, p.file, p.location));
+      available.append(plugins.length ? h("div", { class: "plugin-grid" }, plugins.map((p) => h("div", { class: "rowi plugin-card" }, avatar(p.name || p.file, "avatar"),
+        h("div", { class: "t" }, h("b", {}, p.name || p.file),
+          h("div", { class: "d" }, [pluginKindLabel(p.kind), p.version ? displayVersion(p.version) : ""].filter(Boolean).join(" · ")),
+          p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null,
+          h("details", { class: "d" }, h("summary", {}, "Details"), h("div", {}, p.location), isExporter(p) ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability))),
+        p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : pluginButton("Install", (opener) => installPlugin("/api/plugins/install",
+          { source: source.id, file: p.file, version: p.version, sha256: p.sha256 }, () => refreshPlugins("Plugin installed"), opener))))) : h("p", { class: "muted" }, "No matching plugins available"));
     }
   };
   search.addEventListener("input", () => {
     S.ui.pluginSearch = search.value;
-    if (focus) history.replaceState(null, "", "#/settings/exporter-plugins");
+    if (focus) history.replaceState(null, "", `#/settings/plugins/${type}`);
     drawInstalled();
     drawAvailable();
   });
-  const stores = [["all", "All"], ...S.pluginSources.map((s) => [s.id, s.name])];
-  const wrap = h("div", { class: "content", style: "max-width:1100px" },
-    providers ? null : h("div", { class: "rows", style: "margin-bottom:16px" },
-      rowItem("Email integration", "Collect invoices from an IMAP inbox.", button("Set up", newEmailIntegration))),
-    h("div", { class: "row plugin-actions", style: "margin-bottom:12px" },
-      field("Store", sel(tab, stores, { onchange: (e) => {
-        S.ui.pluginTab = e.target.value;
-        if (focus) {
-          S.ui.pluginSearch = search.value;
-          location.hash = "#/settings/exporter-plugins";
-        } else render();
-      } })),
-      field("Search", search),
-      h("span", { class: "spacer" }),
-      h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !kindPlugins.some(pluginCheckable), onclick: () => checkAllPluginUpdates(providers).catch(fail) },
-        pluginUpdateCheck?.running ? "Checking for updates…" : "Check all for updates"),
-      button("Manage sources", managePluginSources),
-      button("Import URL", (opener) => {
-        const url = inp("", { placeholder: "https://…" });
-        modal("Import plugin", field("Plugin JSON or ZIP URL", url), [{ label: "Import", class: "primary", onclick: () => installPlugin("/api/plugins/import", { url: url.value }, async (installed) => {
-          S.ui.pluginTab = "all";
-          if (!inPluginView(installed, providers, isInvoiceCollector)) {
-            location.hash = isExporter(installed) ? "#/settings/exporter-plugins"
-              : isInvoiceCollector(installed) ? "#/settings/plugins" : "#/settings/provider-plugins";
-          }
-          await refreshPlugins("Plugin imported");
-        }, opener) }]);
-      }),
-      providers ? null : button("New plugin", async () => editPlugin(await api("GET", "/api/plugins/example")))),
+  const wrap = h("div", { class: "content plugins-page" },
+    h("div", { class: "row plugin-toolbar" },
+      h("nav", { class: "seg", "aria-label": "Plugin type" }, [["", "All"], ...Object.entries(PLUGIN_TYPES)].map(([id, label]) =>
+        h("a", { href: `#/settings/plugins${id && "/" + id}`, class: id === type ? "on" : "", "aria-current": id === type ? "page" : null }, label))),
+      search),
     pluginUpdateCheck ? h("div", { role: "status", "aria-live": "polite", style: "margin-bottom:12px" },
       h("p", { class: "muted" }, pluginUpdateCheck.running
         ? `Checking plugins: ${pluginUpdateCheck.completed} of ${pluginUpdateCheck.total}`
@@ -4018,6 +4164,9 @@ function pluginsSettings(providers = false, focus = "") {
   drawPluginCatalogs = drawAvailable;
   drawInstalled();
   drawAvailable();
+  if (S.plugins.some((p) => ["provider", "erp"].includes(pluginType(p, isInvoiceCollector)))) {
+    loadPluginStates().then(() => { if (org === currentOrg) for (const [p, target] of stateControls) drawState(p, target); });
+  }
   return wrap;
 }
 
@@ -4217,20 +4366,19 @@ function supplierTermsDialog(provider, label, accept, { note, pending, returnFoc
   ], [{ label, pending, class: "primary", confirm: confirmed.input, onclick: accept }], false, null, { nativeDialog: true, returnFocus });
 }
 
-function supplierActivation(plugin) {
+// The setup page of a data provider.
+function supplierSetup(plugin) {
   const org = currentOrg;
-  const body = h("div", { class: "small" });
-  const control = h("details", {}, h("summary", {}, "Organization settings"), body);
+  const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, "Loading…"));
   // `entered` keeps unsaved activation choices when only the API key was saved.
-  const draw = (provider, entered = {}) => {
+  const draw = (provider, message, entered = {}) => {
     const charge = provider.capabilities.policy.charge;
     const capability = provider.host_capability;
     const simulated = !capability || capability.kind === "synthetic_receipt";
-    const destinations = supplierDestinations(capability);
     const limit = charge ? inp(entered.limit ?? provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
     const caps = provider.capabilities;
-    const approve = checkbox("Allow transient supplier evidence in invoice review", entered.approved ?? provider.active,
-      caps.policy.reuse_seconds ? `BillCraft keeps VAT results in memory for up to ${Math.ceil(caps.policy.reuse_seconds / 3600)} h, only for this organization.` : null);
+    const approve = checkbox("Show results in invoice review", entered.approved ?? provider.active,
+      caps.policy.reuse_seconds ? `BillCraft keeps VAT results in memory for up to ${Math.ceil(caps.policy.reuse_seconds / 3600)} h, only for this organization.` : "BillCraft uses the results during the review and does not store them.");
     const approvedFields = entered.fields ?? provider.approved_fields;
     const matchFields = (caps.match_fields || []).map((item) => ({ field: item.field,
       box: checkbox(`Send the ${SUPPLIER_FIELDS[item.field]} for comparison`, approvedFields?.match_fields.includes(item.field) ?? false,
@@ -4239,11 +4387,11 @@ function supplierActivation(plugin) {
       "The provider can then return a reference for the request.") : null;
     const fieldChoice = () => ({ match_fields: matchFields.filter(({ box }) => box.input.checked).map(({ field }) => field),
       requester_vat: !!requester?.input.checked });
-    const status = h("p", { class: "small muted", role: "status", tabindex: -1 }, provider.active ? "Active for this organization" : "Inactive for this organization");
+    const status = setupStatus(message);
     const keyLabel = capability?.kind === "https" ? "Access token" : "API key";
     const keySaved = provider.credential_source === "saved";
     const key = provider.accepts_credential ? h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel,
-      placeholder: keySaved ? "Saved" : provider.credential_source === "server" ? "Provided by the server" : "" }) : null;
+      placeholder: keySaved ? "Saved. Enter a new one to replace it." : provider.credential_source === "server" ? "Provided by the server" : "" }) : null;
     const saveKey = async (credential) => {
       if (org !== currentOrg) return;
       if (credential === "") {
@@ -4254,16 +4402,15 @@ function supplierActivation(plugin) {
         const updated = await api("PUT", `/api/supplier-providers/${encodeURIComponent(plugin.id)}/credential`,
           { package_revision: provider.package_revision, credential });
         if (org !== currentOrg) return;
-        draw(updated, { approved: approve.input.checked, limit: limit?.value, fields: fieldChoice() });
-        toast(credential === null ? `${keyLabel} removed` : `${keyLabel} saved`);
+        draw(updated, credential === null ? `The ${keyLabel} was removed` : `The ${keyLabel} was saved`, { approved: approve.input.checked, limit: limit?.value, fields: fieldChoice() });
       } catch (error) { status.textContent = error.message; }
     };
-    const keyButton = (label, credential) => h("button", { class: "btn sm", onclick: async (event) => {
+    const keyButton = (label, credential, kind = "") => h("button", { class: `btn ${kind}`, onclick: async (event) => {
       const target = event.currentTarget;
       target.disabled = true;
       try { await saveKey(credential()); } finally { target.disabled = false; }
     } }, label);
-    const outdated = !provider.credential_outdated ? null : h("p", { class: "notice small" },
+    const outdated = !provider.credential_outdated ? null : h("p", { class: "notice" },
       key ? `The provider's endpoints changed, so the saved ${keyLabel} is not used. Enter it again or remove it.`
         : "This provider no longer needs the saved credential.");
     const save = async (enabled) => {
@@ -4283,25 +4430,25 @@ function supplierActivation(plugin) {
       });
       if (enabled && provider.terms && !provider.active) {
         // Settle everything else first, so accepting the terms is the last step.
-        const missing = !approve.input.checked ? "Allow transient supplier evidence first."
+        const missing = !approve.input.checked ? "Tick “Show results in invoice review” first."
           : limit && Number(limit.value) < charge.maximum_minor ? `Enter a monthly cap of at least ${charge.maximum_minor} minor units.`
             : key && !provider.credential_source ? `Save the ${keyLabel} first.` : null;
         if (missing) { status.textContent = missing; return; }
-        supplierTermsDialog(provider, "Accept and activate", async (close) => {
-          if (org !== currentOrg) throw new Error("The organization changed. Open Organization settings again.");
+        supplierTermsDialog(provider, "Accept and turn on", async (close) => {
+          if (org !== currentOrg) throw new Error("The organization changed. Open the plugin settings again.");
           const updated = await configure({ accept_terms: true });
-          // Closing returns focus to the Activate button, which drawing then replaces.
+          // Closing returns focus to the button, which drawing then replaces.
           close();
-          if (org === currentOrg) draw(updated).focus();
+          if (org === currentOrg) draw(updated, "The provider is on").focus();
         });
         return;
       }
       try {
         const updated = await configure();
-        if (org === currentOrg) draw(updated);
+        if (org === currentOrg) draw(updated, !enabled ? "The provider is off" : provider.active ? "Saved" : "The provider is on");
       } catch (error) { status.textContent = error.message; }
     };
-    const reconcile = h("button", { class: "btn sm", onclick: async () => {
+    const reconcile = h("button", { class: "btn", onclick: async () => {
       if (org !== currentOrg) return;
       reconcile.disabled = true;
       try {
@@ -4312,36 +4459,34 @@ function supplierActivation(plugin) {
       } catch (error) { status.textContent = SUPPLIER_STATUS[error.message] || error.message; }
       finally { reconcile.disabled = false; }
     } }, "Reconcile pending charge");
-    body.replaceChildren(h("div", {}, status, outdated,
-      provider.terms && provider.terms_accepted_at && provider.active
-        ? h("p", {}, `Terms accepted ${fmtTime(provider.terms_accepted_at)}. `, supplierTermsLink(provider.terms, "Read the terms")) : null,
-      key ? h("div", {}, field(keyLabel, key, "Used only for this organization and the endpoints below."),
-        h("div", { class: "row" },
-          keyButton(`Save ${keyLabel}`, () => key.value.trim()),
-          keySaved || outdated ? keyButton(`Remove ${keyLabel}`, () => null) : null))
-        : outdated ? keyButton("Remove saved credential", () => null) : null,
-      destinations,
-      destinations ? h("p", {}, "Activation allows this provider to send required supplier fields to the listed endpoints.") : null, approve,
+    const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
+    wrap.replaceChildren(...setupLayout({
+      name: provider.name, website: plugin.homepage, description: plugin.definition?.description,
+      meta: ["Data provider", plugin.version ? `Version ${displayVersion(plugin.version)}` : null],
+      state: providerState(provider),
+      action: provider.active ? button("Turn off", () => save(false)) : null, status,
+    },
+    setupSection("connection", outdated,
+      key ? field(keyLabel, key, "Used only for this organization and the requests below.") : h("p", {}, "This provider needs no account."),
+      h("div", { class: "row" }, key ? keyButton("Save", () => key.value.trim(), "primary") : null,
+        keySaved || (key && outdated) ? keyButton(`Remove ${keyLabel}`, () => null) : outdated ? keyButton("Remove saved credential", () => null) : null)),
+    setupSection("requests", setupRequests(supplierRequests(capability)),
+      provider.terms ? h("p", { class: "muted" }, provider.terms_accepted_at && provider.active ? `Terms accepted ${fmtTime(provider.terms_accepted_at)}. ` : "", supplierTermsLink(provider.terms, "Read the terms")) : null),
+    setupSection("options", approve,
       matchFields.length || requester ? h("fieldset", {}, h("legend", {}, "Optional details to send"), matchFields.map(({ box }) => box), requester) : null,
       limit ? field(`Monthly cap (${charge.currency} minor units${simulated ? ", simulated" : ""})`, limit) : null,
-      h("div", { class: "row" },
-        h("button", { class: "btn sm", onclick: () => save(true) }, provider.active ? "Save activation" : "Activate"),
-        provider.active ? h("button", { class: "btn sm", onclick: () => save(false) }, "Deactivate") : null,
-        provider.pending_charge ? reconcile : null)));
+      h("div", { class: "row" }, provider.active ? button("Save options", () => save(true)) : null, provider.pending_charge ? reconcile : null)),
+    provider.active ? null : setupSection("enable", h("div", { class: "row" }, button("Turn on", () => save(true), "primary"))),
+    setupSection("remove", h("div", { class: "row" }, button("Delete plugin", () => deletePlugin(plugin), "danger")))));
     return status;
   };
-  control.addEventListener("toggle", async () => {
-    if (!control.open || org !== currentOrg) return;
-    body.textContent = "Loading provider settings…";
-    try {
-      const providers = await api("GET", "/api/supplier-providers");
-      if (org !== currentOrg || !control.open) return;
-      const provider = providers.find((p) => p.id === plugin.id);
-      if (provider) draw(provider);
-      else body.textContent = "Lookup adapter unavailable.";
-    } catch (error) { body.textContent = error.message; }
-  });
-  return control;
+  api("GET", "/api/supplier-providers").then((providers) => {
+    if (org !== currentOrg) return;
+    const provider = providers.find((p) => p.id === plugin.id);
+    if (provider) draw(provider);
+    else wrap.replaceChildren(h("p", { class: "notice" }, "BillCraft cannot run this provider. Check for an update of the plugin."));
+  }, (error) => { if (org === currentOrg) wrap.replaceChildren(h("p", { class: "notice" }, error.message)); });
+  return wrap;
 }
 
 const SUPPLIER_FIELDS = { legal_name: "legal name", street: "street", postal_code: "postal code", city: "city", company_type: "company type" };
@@ -4365,9 +4510,9 @@ const SUPPLIER_STATUS = {
   repeat_limit: "This organization checked this number several times recently. Try again later.",
   unavailable: "The provider is unavailable. Continue with the invoice evidence.",
   service_error: "The provider could not complete the lookup. Continue with the invoice evidence.",
-  provider_inactive: "Activate this provider for the organization in Provider Plugins.",
+  provider_inactive: "Turn on this provider for the organization under Settings → Plugins.",
   provider_unavailable: "The installed provider is unavailable.",
-  credential_scope_required: "Save the API key or access token for this provider in Provider Plugins.",
+  credential_scope_required: "Save the API key or access token for this provider under Settings → Plugins.",
   identifier_or_holder_required: "Enter the identifier and the required registered holder name.",
   supported_identifier_or_targeted_name_required: "Enter a supported identifier or a legal name and locality.",
   quota_reached: "The provider request limit was reached. Try again later.",
@@ -4396,7 +4541,7 @@ function supplierReview(doc) {
   });
   function draw(providers) {
     if (!providers.length) {
-      content.replaceChildren(h("p", { class: "small muted" }, "Activate a supplier provider in Provider Plugins to run a lookup."));
+      content.replaceChildren(h("p", { class: "small muted" }, "Turn on a data provider under Settings → Plugins to run a lookup."));
       return;
     }
     const providerSelect = h("select", { "aria-label": "Supplier provider" }, providers.map((p) => h("option", { value: p.id }, p.name)));
@@ -4683,7 +4828,7 @@ function exportSettings() {
   const ids = new Set([...definitions.keys(), ...S.destinations.map((d) => d.exporter_id)]);
   if (!ids.size) {
     box.append(h("div", { class: "rows" }, rowItem("Add an exporter", "Install a plugin to set up automatic delivery.",
-      h("a", { class: "btn primary", href: "#/settings/exporter-plugins" }, "Browse exporter plugins"))));
+      h("a", { class: "btn primary", href: "#/settings/plugins/exporter" }, "Browse exporter plugins"))));
   }
   for (const id of ids) {
     const definition = definitions.get(id);
@@ -4692,7 +4837,7 @@ function exportSettings() {
     box.append(h("div", { class: "rows" },
       h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition?.description)),
         definition ? h("button", { class: "btn", onclick: () => editDestination({ type: id, exporter_id: id, name: title, fields: {} }, true) }, icon("plus"), "Add destination")
-          : h("a", { class: "btn", href: "#/settings/exporter-plugins/" + encodeURIComponent(id) }, "Find exporter")),
+          : h("a", { class: "btn", href: "#/settings/plugins/exporter/" + encodeURIComponent(id) }, "Find exporter")),
       mine.map((d) => {
         const sent = S.docs.filter((x) => x.exports?.[d.id]?.status === "completed").length;
         const failedIds = S.docs.filter((x) => x.exports?.[d.id]?.status === "failed").map((x) => x.id);

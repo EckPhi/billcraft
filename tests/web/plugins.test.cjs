@@ -17,9 +17,10 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
     addEventListener(type, handler) { this[type] = handler; },
   });
   const context = vm.createContext({
-    S: { ui: { pluginTab: tab }, pluginSources: sources, plugins: [{ id: 'installed', name: 'Installed plugin', version: '1', source_category: 'official', source_file: 'shared.json', file_path: '/official/shared.json' }] },
+    currentOrg: 'org', parts: () => ['settings', 'plugins'], icon: () => null, newPluginIntegration() {}, editDestination() {},
+    S: { ui: { pluginTab: tab }, integrations: [], destinations: [], state: { organization: 'My Company' }, pluginSources: sources, plugins: [{ id: 'installed', name: 'Installed plugin', version: '1', source_category: 'official', source_file: 'shared.json', file_path: '/official/shared.json' }] },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: () => h('select'),
-    field: (name, input) => h('label', {}, name, input), rowItem: (...children) => h('div', {}, ...children),
+    field: (name, input) => h('label', {}, name, input), confirmBox() {}, rowItem: (...children) => h('div', {}, ...children),
     avatar: () => null, newEmailIntegration() {}, managePluginSources() {}, render() {}, reload: async (...keys) => reloads.push(keys), toast: (message) => messages.push(message),
     fail: (error) => errors.push(error),
     api: async (method, path, body) => {
@@ -34,13 +35,22 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('const pluginCatalogs ='), source.indexOf('async function previewPlugin(')), context);
-  const tree = context.pluginsSettings();
-  return { context, tree, calls, errors, messages, reloads, settle: () => new Promise(setImmediate) };
+  const popups = [];
+  context.popup = (anchor, items) => { popups.push(h('div', {}, items)); return () => {}; };
+  // The page with its header actions, as the settings show it.
+  context.pluginsPage = (...args) => h('main', {}, context.pluginActions(), context.pluginsSettings(...args));
+  const tree = context.pluginsPage();
+  return { context, tree, popups, calls, errors, messages, reloads, settle: () => new Promise(setImmediate) };
 }
 function nodes(tree) {
   return tree && typeof tree === 'object' ? [tree, ...tree.children.flatMap(nodes)] : [];
 }
 const text = (tree) => nodes(tree).flatMap((node) => node.children.filter((child) => typeof child === 'string')).join(' ');
+// Opens the menu of an installed plugin and returns it.
+async function menu(app, tree, name) {
+  await click(nodes(tree).find((node) => node.attrs['aria-label'] === `More actions for ${name}`));
+  return app.popups.at(-1);
+}
 async function click(node) { await node.attrs.onclick({ currentTarget: node }); }
 
 test('All lists installed plugins and available plugins from every source', async () => {
@@ -50,7 +60,7 @@ test('All lists installed plugins and available plugins from every source', asyn
   assert.match(text(app.tree), /new.json/);
   assert.match(text(app.tree), /\/custom\/shared.json/);
   assert.equal(nodes(app.tree).filter((node) => node.tag === 'button' && node.children.includes('Install')).length, 2);
-  const customRow = nodes(app.tree).find((node) => node.children.includes('shared.json'));
+  const customRow = nodes(app.tree).find((node) => node.attrs.class === 'rowi plugin-card' && text(node).includes('/custom/shared.json'));
   await click(nodes(customRow).find((node) => node.tag === 'button'));
   assert.deepEqual(app.calls.at(-1), { method: 'POST', path: '/api/plugins/install', body: { source: 'custom/id', file: 'shared.json' } });
 });
@@ -96,14 +106,14 @@ test('bulk check includes plugins outside the selected source and search, skips 
     { id: 'local', name: 'Local plugin', version: '1' },
     { id: 'demo', name: 'Demo plugin', version: '1', source_url: 'demo' });
   app.context.S.ui.pluginSearch = 'nothing matches';
-  const tree = app.context.pluginsSettings();
-  const button = nodes(tree).find((node) => node.children.includes('Check all for updates'));
+  const tree = app.context.pluginsPage();
+  const button = nodes(tree).find((node) => node.children.includes('Check for updates'));
   assert.ok(button, 'bulk check is available');
   await click(button);
   assert.deepEqual(app.calls.filter((call) => call.method === 'POST').map((call) => call.path),
     ['/api/plugins/installed/check', '/api/plugins/custom%2Fid/check']);
   assert.equal(app.reloads.length, 1);
-  assert.match(text(app.context.pluginsSettings()), /2 updates available/);
+  assert.match(text(app.context.pluginsPage()), /2 updates available/);
 });
 
 test('bulk check continues after failure and reports the affected plugin', async () => {
@@ -112,9 +122,9 @@ test('bulk check continues after failure and reports the affected plugin', async
     return { latest_version: null };
   });
   app.context.S.plugins.push({ id: 'second', name: 'Second', version: '1', source_file: 'second.json' });
-  await click(nodes(app.context.pluginsSettings()).find((node) => node.children.includes('Check all for updates')));
+  await click(nodes(app.context.pluginsPage()).find((node) => node.children.includes('Check for updates')));
   assert.equal(app.calls.filter((call) => call.method === 'POST').length, 2);
-  const result = text(app.context.pluginsSettings());
+  const result = text(app.context.pluginsPage());
   assert.match(result, /1 up to date/);
   assert.match(result, /1 failed/);
   assert.match(result, /Installed plugin: Source unavailable/);
@@ -124,8 +134,8 @@ test('bulk check continues after failure and reports the affected plugin', async
 test('bulk check stays disabled across renders while running and when no plugins can be checked', async () => {
   let finish;
   const app = harness('all', catalogs, () => new Promise((resolve) => { finish = resolve; }));
-  const pending = click(nodes(app.tree).find((node) => node.children.includes('Check all for updates')));
-  const running = app.context.pluginsSettings();
+  const pending = click(nodes(app.tree).find((node) => node.children.includes('Check for updates')));
+  const running = app.context.pluginsPage();
   const button = nodes(running).find((node) => node.tag === 'button' && text(node).includes('Checking'));
   assert.equal(button.attrs.disabled, true);
   assert.match(text(running), /0 of 1/);
@@ -133,9 +143,9 @@ test('bulk check stays disabled across renders while running and when no plugins
   assert.equal(app.calls.filter((call) => call.method === 'POST').length, 1);
   finish({ latest_version: null });
   await pending;
-  assert.equal(nodes(app.context.pluginsSettings()).find((node) => node.children.includes('Check all for updates')).attrs.disabled, false);
+  assert.equal(nodes(app.context.pluginsPage()).find((node) => node.children.includes('Check for updates')).attrs.disabled, false);
   app.context.S.plugins = [];
-  assert.equal(nodes(app.context.pluginsSettings()).find((node) => node.children.includes('Check all for updates')).attrs.disabled, true);
+  assert.equal(nodes(app.context.pluginsPage()).find((node) => node.children.includes('Check for updates')).attrs.disabled, true);
 });
 
 test('the provider view lists provider packages and incompatible future kinds without collector actions', async () => {
@@ -153,12 +163,14 @@ test('the provider view lists provider packages and incompatible future kinds wi
   });
   await app.settle();
   assert.match(text(app.tree), /plugins-v2\/collector\.json/);
-  assert.doesNotMatch(text(app.tree), /supplier\.json|Installed supplier/);
-  const providers = app.context.pluginsSettings(true);
+  const collectors = text(app.context.pluginsPage('collector'));
+  assert.match(collectors, /collector\.json/);
+  assert.doesNotMatch(collectors, /supplier\.json|Installed supplier/);
+  const providers = app.context.pluginsPage('provider');
   assert.match(text(providers), /Installed supplier/);
   assert.match(text(providers), /plugins-v2\/supplier\.json/);
   assert.match(text(providers), /Unsupported plugin kind/);
-  assert.doesNotMatch(text(providers), /Add integration|Email integration|legacy\.json|collector\.json/);
+  assert.doesNotMatch(text(providers), /Add integration|Email|legacy\.json|collector\.json/);
 });
 
 test('a provider view opened during a collector catalog fetch refreshes when the request settles', async () => {
@@ -167,8 +179,8 @@ test('a provider view opened during a collector catalog fetch refreshes when the
   const app = harness('official', { official: pending });
   for (const node of nodes(app.tree)) node.isConnected = false;
   app.context.location = { hash: '#/settings/provider-plugins' };
-  let providerView = app.context.pluginsSettings(true);
-  app.context.render = () => { providerView = app.context.pluginsSettings(true); };
+  let providerView = app.context.pluginsPage('provider');
+  app.context.render = () => { providerView = app.context.pluginsPage('provider'); };
 
   assert.match(text(providerView), /Loading catalog/);
   finishCatalog({ plugins: [{ file: 'supplier.json', kind: 'supplier-data-provider' }] });
@@ -191,7 +203,7 @@ test('exporter view lists only exporter packages and uses the store install acti
   app.context.S.plugins.push({ id: 'existing', name: 'Installed exporter', kind: 'exporter', version: '1',
     source_category: 'official', definition: { id: 'installed-exporter', wasmAbiVersion: 1 } });
   await app.settle();
-  const tree = app.context.pluginsSettings('exporter');
+  const tree = app.context.pluginsPage('exporter');
   assert.match(text(tree), /Installed exporter/);
   assert.match(text(tree), /Unsupported exporter ABI/);
   assert.doesNotMatch(text(tree), /Add integration|Set up|collector\.json|provider\.json/);
@@ -209,8 +221,8 @@ test('a settling catalog leaves the installed plugin rows in place', async () =>
   app.context.S.plugins.push({ id: 'kept', name: 'Kept plugin', kind: 'exporter', version: '1',
     source_category: 'official', definition: { id: 'kept', wasmAbiVersion: 1 } });
   app.context.location = { hash: '#/settings/exporter-plugins' };
-  let view = app.context.pluginsSettings('exporter');
-  app.context.render = () => { view = app.context.pluginsSettings('exporter'); };
+  let view = app.context.pluginsPage('exporter');
+  app.context.render = () => { view = app.context.pluginsPage('exporter'); };
   const row = () => nodes(view).find((node) => node.attrs?.class === 'rowi plugin-row');
   const before = row();
   assert.ok(before);
@@ -235,7 +247,7 @@ test('indexed store displays cached status and binds install and update to the s
   app.context.S.plugins[0].source_category = publisher;
   const previews = [];
   app.context.previewPlugin = (plugin, operation, selected) => previews.push({ id: plugin.id, operation, selected });
-  const tree = app.context.pluginsSettings();
+  const tree = app.context.pluginsPage();
   await app.settle();
   assert.match(text(tree), /Showing the last verified catalog/);
   assert.match(text(tree), /New collector/);
@@ -262,10 +274,10 @@ test('failed official refresh leaves cached offers visible and counts plugins as
   app.context.S.plugins.push({ id: 'second', name: 'Second plugin', version: '1', source_category: publisher, source_file: 'second.json' });
 
   await app.context.checkAllPluginUpdates();
-  const tree = app.context.pluginsSettings();
+  const tree = app.context.pluginsPage();
   assert.match(text(tree), /0 updates available, 0 up to date, 0 failed, 2 unchecked/);
   assert.ok(nodes(tree).some((node) => node.textContent === 'Update to 1.1.0'));
-  await click(nodes(tree).find((node) => node.children.includes('Check for update')));
+  await click(nodes(await menu(app, tree, 'Installed plugin')).find((node) => node.children.includes('Check for update')));
   assert.equal(app.messages.at(-1), 'Could not refresh the catalog. Cached update to version 1.1.0 is available.');
 });
 
@@ -281,12 +293,12 @@ test('updates that need a newer BillCraft are reported separately from failures'
   app.context.S.plugins.push({ id: 'custom', name: 'Custom plugin', version: '1', source_category: 'custom/id', source_file: 'custom.zip' });
 
   await app.context.checkAllPluginUpdates();
-  const result = text(app.context.pluginsSettings());
+  const result = text(app.context.pluginsPage());
   assert.match(result, /0 updates available, 0 up to date, 0 failed/);
   assert.ok(result.includes(`Installed plugin: ${message}`));
   assert.ok(result.includes(`Custom plugin: ${message}`));
 
-  const checkOne = () => click(nodes(app.context.pluginsSettings()).find((node) => node.children.includes('Check for update')));
+  const checkOne = async () => click(nodes(await menu(app, app.context.pluginsPage(), 'Installed plugin')).find((node) => node.children.includes('Check for update')));
   await checkOne();
   assert.equal(app.messages.at(-1), message);
   reply = { latest_version: '1.1.0', blocked_update: blocked };
@@ -295,33 +307,35 @@ test('updates that need a newer BillCraft are reported separately from failures'
   assert.deepEqual(app.errors, []);
 });
 
-test('included exporters have no actions and conflicts are explained', async () => {
+test('included exporters have no plugin menu and conflicts are explained', async () => {
   const app = harness();
   app.context.S.plugins = [
     { id: 'included:billcraft-folder', name: 'Folder', kind: 'exporter', version: '1.0.1', included: true, source_category: 'included',
       source_file: '', file_path: 'Included with BillCraft', definition: { id: 'billcraft-folder', wasmAbiVersion: 1 } },
   ];
-  let tree = app.context.pluginsSettings('exporter');
+  let tree = app.context.pluginsPage('exporter');
   const row = () => nodes(tree).find((node) => node.attrs?.class === 'rowi plugin-row');
   assert.match(text(row()), /Included with BillCraft/);
-  assert.equal(nodes(row()).filter((node) => node.tag === 'button').length, 0);
-  assert.equal(nodes(tree).find((node) => node.children.includes('Check all for updates')).attrs.disabled, true);
-  await app.context.checkAllPluginUpdates('exporter');
+  const labels = (tree) => nodes(tree).filter((node) => node.tag === 'button').flatMap((node) => node.children);
+  assert.deepEqual(labels(row()), ['Add destination']);
+  assert.equal(nodes(tree).find((node) => node.children.includes('Check for updates')).attrs.disabled, true);
+  await app.context.checkAllPluginUpdates();
   assert.ok(app.calls.every((call) => !call.path.endsWith('/check')));
 
   const copy = { id: 'copy', name: 'Folder copy', kind: 'exporter', version: '1', latest_version: '2', source_category: 'custom/id',
     source_file: 'copy.zip', file_path: '/copy.zip', conflict: 'The plugin ID is reserved', definition: { id: 'billcraft-folder', wasmAbiVersion: 1 } };
   app.context.S.plugins = [copy];
-  tree = app.context.pluginsSettings('exporter');
+  tree = app.context.pluginsPage('exporter');
   assert.match(text(row()), /The plugin ID is reserved/);
-  assert.deepEqual(nodes(row()).filter((node) => node.tag === 'button').flatMap((node) => node.children), ['Delete']);
-  await app.context.checkAllPluginUpdates('exporter');
+  assert.deepEqual(labels(row()), ['•••']);
+  assert.deepEqual(labels(await menu(app, tree, 'Folder copy')), ['Delete']);
+  await app.context.checkAllPluginUpdates();
   assert.ok(app.calls.every((call) => !call.path.endsWith('/check')));
 
   // A conflicting collector still runs, so it can still be updated.
   app.context.S.plugins = [{ ...copy, kind: 'invoice-collector', definition: { id: 'billcraft-folder' } }];
-  tree = app.context.pluginsSettings();
-  assert.ok(nodes(row()).some((node) => node.children.includes('Check for update')));
+  tree = app.context.pluginsPage();
+  assert.ok(labels(await menu(app, tree, 'Folder copy')).includes('Check for update'));
 });
 
 test('a provider plugin saves and removes its API key without showing it', async () => {
@@ -339,36 +353,36 @@ test('a provider plugin saves and removes its API key without showing it', async
     },
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
-  vm.runInContext(source.slice(source.indexOf('function supplierActivation('), source.indexOf('const SUPPLIER_STATUS =')), app.context);
-  const control = app.context.supplierActivation({ id: 'register' });
-  control.open = true;
-  await control.toggle();
+  vm.runInContext(source.slice(source.indexOf('// The setup page of a data provider.'), source.indexOf('const SUPPLIER_STATUS =')), app.context);
+  let control;
+  const open = async () => { control = app.context.supplierSetup({ id: 'register', version: '1' }); await app.settle(); };
+  await open();
   const find = (tag, label) => nodes(control).find((node) => node.tag === tag && (node.children.includes(label) || node.attrs['aria-label'] === label));
 
-  await click(find('button', 'Save API key'));
+  await click(find('button', 'Save'));
   assert.equal(calls.length, 0);
   const status = () => nodes(control).find((node) => node.attrs.role === 'status').textContent;
   assert.equal(status(), 'Enter the API key.');
 
   find('input', 'API key').value = ' test-key ';
-  await click(find('button', 'Activate'));
+  await click(find('button', 'Turn on'));
   assert.equal(calls.length, 0);
   assert.equal(status(), 'Save the API key first.');
-  await click(find('button', 'Save API key'));
+  await click(find('button', 'Save'));
   assert.deepEqual(calls.pop(), { method: 'PUT', path: '/api/supplier-providers/register/credential', body: { package_revision: 'r1', credential: 'test-key' } });
   assert.equal(find('input', 'API key').value, '');
-  assert.equal(find('input', 'API key').attrs.placeholder, 'Saved');
+  assert.equal(find('input', 'API key').attrs.placeholder, 'Saved. Enter a new one to replace it.');
 
   await click(find('button', 'Remove API key'));
   assert.equal(calls.pop().body.credential, null);
   assert.equal(find('button', 'Remove API key'), undefined);
 
   Object.assign(provider, { credential_outdated: true });
-  await control.toggle();
+  await open();
   assert.match(text(control), /endpoints changed, so the saved API key is not used/);
   assert.ok(find('button', 'Remove API key'));
   Object.assign(provider, { accepts_credential: false });
-  await control.toggle();
+  await open();
   await click(find('button', 'Remove saved credential'));
   assert.equal(calls.pop().body.credential, null);
 });
@@ -394,19 +408,18 @@ test('a provider with terms activates only through its confirmed dialog', async 
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('const supplierTermsLink ='), source.indexOf('const SUPPLIER_STATUS =')), app.context);
-  const control = app.context.supplierActivation({ id: 'register' });
-  control.open = true;
-  await control.toggle();
+  const control = app.context.supplierSetup({ id: 'register', version: '1' });
+  await app.settle();
   const button = (label) => nodes(control).find((node) => node.tag === 'button' && node.children.includes(label));
   const status = () => nodes(control).find((node) => node.attrs.role === 'status');
 
-  await click(button('Activate'));
-  assert.equal(status().textContent, 'Allow transient supplier evidence first.');
+  await click(button('Turn on'));
+  assert.equal(status().textContent, 'Tick “Show results in invoice review” first.');
   nodes(control).find((node) => node.input).input.checked = true;
-  await click(button('Activate'));
+  await click(button('Turn on'));
   assert.equal(status().textContent, 'Save the API key first.');
   provider.credential_source = 'saved';
-  await click(button('Activate'));
+  await click(button('Turn on'));
   assert.equal(calls.length, 0);
   const [dialog] = dialogs;
   assert.equal(dialog.title, 'Service terms for Register');
@@ -425,7 +438,7 @@ test('a provider with terms activates only through its confirmed dialog', async 
   assert.equal(focused.at(-1), status());
   assert.match(text(control), /Terms accepted 2026-12-27/);
 
-  await click(button('Save activation'));
+  await click(button('Save options'));
   assert.equal(dialogs.length, 1);
   assert.equal('accept_terms' in calls.pop(), false);
 });
@@ -451,10 +464,10 @@ test('installing or importing a package with terms waits for the confirmed dialo
     },
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
-  vm.runInContext(source.slice(source.indexOf('const supplierTermsLink ='), source.indexOf('function supplierActivation(')), app.context);
-  app.context.pluginsSettings(true);
+  vm.runInContext(source.slice(source.indexOf('const supplierTermsLink ='), source.indexOf('// The setup page of a data provider.')), app.context);
+  app.context.pluginsPage('provider');
   await app.settle();
-  const tree = app.context.pluginsSettings(true);
+  const tree = app.context.pluginsPage('provider');
   const button = (label) => nodes(tree).find((node) => node.tag === 'button' && node.children.includes(label));
 
   const selected = { source: 'official', file: 'plugins-v2/register.zip', version: '1.0.0', sha256 };
@@ -477,13 +490,46 @@ test('installing or importing a package with terms waits for the confirmed dialo
   assert.deepEqual(calls.pop().body, { ...selected, accept_terms: true, package_revision: 'reviewed' });
   assert.deepEqual(app.messages, ['Plugin installed']);
 
-  await click(button('Import URL'));
+  await click(button('Add from URL'));
   const importer = dialogs.pop();
   nodes(importer.body).find((node) => node.tag === 'input').value = 'https://packages.example/register.zip';
   await importer.action.onclick();
   await dialogs.pop().action.onclick(() => {});
   assert.deepEqual(calls.pop(), { path: '/api/plugins/import',
     body: { url: 'https://packages.example/register.zip', accept_terms: true, package_revision: 'reviewed' } });
-  assert.deepEqual(app.messages, ['Plugin installed', 'Plugin imported']);
+  assert.deepEqual(app.messages, ['Plugin installed', 'Plugin added']);
   assert.deepEqual(app.errors, []);
+});
+
+test('the list shows whether providers and ERP plugins are set up', async () => {
+  const app = harness();
+  const wasm = { wasmAbiVersion: 1 };
+  app.context.S.plugins = [
+    { id: 'p1', name: 'Active register', kind: 'supplier-data-provider', version: '1', definition: wasm },
+    { id: 'p2', name: 'New register', kind: 'supplier-data-provider', version: '1', definition: wasm },
+    { id: 'e1', name: 'First ERP', kind: 'financial-integration', version: '1', definition: { id: 'first', ...wasm } },
+    { id: 'e2', name: 'Second ERP', kind: 'financial-integration', version: '1', definition: { id: 'second', ...wasm } },
+  ];
+  const { api } = app.context;
+  app.context.api = async (method, path, body) => path === '/api/supplier-providers' ? [{ id: 'p1', active: true }, { id: 'p2', active: false, credential_source: null }]
+    : path === '/api/erp-connection' ? { connection: { package: 'second', status: 'approval_required' }, adapters: [] } : api(method, path, body);
+  const tree = app.context.pluginsPage();
+  await app.settle();
+  const row = (name) => nodes(tree).find((node) => node.attrs.class === 'rowi plugin-row' && text(node).includes(name));
+  const link = (name) => nodes(row(name)).find((node) => node.tag === 'a');
+  assert.match(text(row('Active register')), /On Settings/);
+  assert.match(text(row('New register')), /Not set up Set up/);
+  assert.match(text(row('First ERP')), /Not set up Set up/);
+  assert.match(text(row('Second ERP')), /Needs approval Settings/);
+  assert.equal(link('First ERP').attrs.href, '#/settings/plugin/e1');
+});
+
+test('links to the former plugin pages open the matching filter', () => {
+  const context = vm.createContext({});
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('function settingsRoute('), source.indexOf('const SETTINGS_TITLES =')), context);
+  const route = (...args) => JSON.parse(JSON.stringify(context.settingsRoute(...args)));
+  assert.deepEqual(route('provider-plugins'), ['plugins', 'provider']);
+  assert.deepEqual(route('exporter-plugins', 'billcraft-webhook'), ['plugins', 'exporter', 'billcraft-webhook']);
+  assert.deepEqual(route('plugins', 'erp').slice(0, 2), ['plugins', 'erp']);
 });

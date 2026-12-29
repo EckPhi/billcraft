@@ -790,7 +790,7 @@ async fn supplier_terms_can_be_canceled_or_confirmed_before_installation() -> an
     let browser =
         crate::cdp::Browser::launch(&directory.path().join("browser"), true, None, None).await?;
     browser
-        .navigate(&format!("{url}/#/settings/provider-plugins"))
+        .navigate(&format!("{url}/#/settings/plugins/provider"))
         .await?;
     let install =
         "[...document.querySelectorAll('button')].find(button => button.textContent === 'Install')";

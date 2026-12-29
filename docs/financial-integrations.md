@@ -32,7 +32,7 @@ The optional `authorization` field in the manifest names the scheme in the `Auth
 
 ### Connection settings
 
-Each organization can connect one ERP in **Settings → ERP Connection**: the adapter, ERP address, company and credential. The page lists the requests that the adapter can make. Enabling the connection approves them for this installation of the package. After an update or a new installation, the connection is unusable until someone approves it again.
+Each organization can connect one ERP. Open the ERP plugin from **Settings → Plugins** and enter the ERP address, company and credential. The page lists the requests that the adapter can make. Turning the connection on approves them for this installation of the package. After an update or a new installation, the connection is unusable until someone approves it again.
 
 - Another ERP address or adapter counts as a new ERP. The connection gets a new ID, is disabled, and loses its credential and mappings. Changing only the company keeps the ID and credential, but disables the connection.
 - BillCraft never returns the credential. It is stored without encryption in the instance database, which only the account running BillCraft can read. Browsers can only replace or remove it, and API tokens cannot use the connection.
@@ -75,7 +75,7 @@ If an invoice changed while the draft result was uncertain and the key lookup fi
 
 You can cancel a queued transfer before its first draft write, including while the connection is disabled. If the original PDF needs attention and you have confirmed the ERP record and the outcome of any pending upload, you can close the PDF step from the invoice details. The ERP record remains in the transfer history. To send an invoice again after deleting its previous record in the ERP, start from a new preview. BillCraft checks for duplicates and verifies directly that the previous record is gone.
 
-An HTTP 401 during a transfer or check disables the connection. In **Settings → ERP Connection**, repair the credential and enable the same connection to resume. Rate limits and outages delay the connection's queue with increasing waits.
+An HTTP 401 during a transfer or check disables the connection. Open the ERP plugin from **Settings → Plugins**, repair the credential and turn the same connection on to resume. Rate limits and outages delay the connection's queue with increasing waits.
 
 ### Linked records
 
@@ -93,7 +93,7 @@ These rules decide who may change what:
 
 ### Unattended sync
 
-**Settings → ERP Connection** can turn on unattended sync for an enabled connection. It needs an adapter that can create drafts, update them and read them back. It is off by default and after a change of the ERP or company.
+**Send accepted invoices automatically** on the setup page of the ERP plugin turns on unattended sync for an enabled connection. It needs an adapter that can create drafts, update them and read them back. It is off by default and after a change of the ERP or company.
 
 - BillCraft sends invoices that are accepted from then on. As with automatic exports, they wait until tagging rules have read the PDF text. Older invoices need the backfill.
 - It updates drafts that nobody edited in the ERP. This includes drafts that were sent before.

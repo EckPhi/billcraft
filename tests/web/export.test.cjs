@@ -59,7 +59,7 @@ test('export settings offer a catalog link until an exporter is installed', () =
   const nodes = (node) => node && typeof node === 'object'
     ? [node, ...node.children.flatMap(nodes)] : [];
   const first = nodes(context.exportSettings());
-  assert.ok(first.some((node) => node.attrs.href === '#/settings/exporter-plugins'));
+  assert.ok(first.some((node) => node.attrs.href === '#/settings/plugins/exporter'));
   assert.ok(first.every((node) => !node.children.includes('Add destination')));
 
   context.S.destinations.push({ id: 'legacy', exporter_id: 'billcraft-webhook', name: 'Saved webhook' });
@@ -67,7 +67,7 @@ test('export settings offer a catalog link until an exporter is installed', () =
   // A package that conflicts with an included exporter does not run, so it adds no destinations.
   context.S.plugins.push({ kind: 'exporter', conflict: 'Reserved', definition: { id: 'billcraft-webhook', name: 'Copy' } });
   const partial = nodes(context.exportSettings());
-  assert.ok(partial.some((node) => node.attrs.href === '#/settings/exporter-plugins/billcraft-webhook'));
+  assert.ok(partial.some((node) => node.attrs.href === '#/settings/plugins/exporter/billcraft-webhook'));
   assert.ok(partial.some((node) => node.children.includes('Saved webhook')));
   assert.equal(partial.filter((node) => node.children.includes('Add destination')).length, 1);
 });
@@ -111,7 +111,7 @@ test('failed exports offer the next step that fits the failure', () => {
   assert.match(text('billcraft-email','authentication_failed'), /#\/settings\/server/);
   assert.ok(!text('billcraft-email','authentication_failed').includes('Open destination settings'));
   assert.match(text('billcraft-email','invalid_configuration'), /Open destination settings.*Open mail server settings/);
-  assert.match(text('billcraft-sevdesk','invalid_configuration'), /exporter-plugins\/billcraft-sevdesk/);
+  assert.match(text('billcraft-sevdesk','invalid_configuration'), /plugins\/exporter\/billcraft-sevdesk/);
   assert.match(text('billcraft-lexware','partial_delivery',{existing:['voucher-42']}), /Check the recipient.*voucher-42/);
   // A later failure keeps its own next step next to the records that exist.
   const later = {existing:['voucher-42','voucher-43']};
