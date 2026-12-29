@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 
 mod attention;
+mod month;
 mod notifications;
 
 const PREVIEW: &str = "/api/booking-exports/preview";

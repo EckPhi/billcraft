@@ -36,6 +36,7 @@ Website integrations need Chrome or Chromium on local desktop installs.
 | --- | --- |
 | [Setup and maintenance](docs/setup.md) | Desktop builds, remote instances, browser sign-in, storage, backups, and environment variables |
 | [Invoice tagging and exports](docs/tagging.md) | Tag groups, rules, OCR, folder patterns, and export validation |
+| [Monthly closing](docs/monthly-closing.md) | Set up, test and run the monthly package for the tax adviser, corrections and recovery |
 | [Automation and scanned uploads](docs/automation.md) | CLI profiles, scoped credentials, JSON output, and PDF upload API |
 | [Website plugins](PLUGINS.md) | Plugin authoring, supported actions, and [upstream schema compatibility](PLUGINS.md#upstream-schema-compatibility) |
 | [Plugin development MCP](docs/plugin-mcp.md) | Optional MCP server for editing plugins, reading run logs, and debugging live browsers |
