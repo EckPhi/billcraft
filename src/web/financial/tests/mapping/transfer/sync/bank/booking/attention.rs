@@ -1,0 +1,260 @@
+//! The overview of open issues, made from what the mock ERP and BillCraft know.
+use super::*;
+use crate::invoice_details::Field;
+
+const ISSUES: &str = "/api/attention";
+
+impl Office {
+    async fn overview(&self) -> Value {
+        let fixture = &self.world.fixture;
+        let (code, reply) = fixture.call("GET", ISSUES, Value::Null).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        reply
+    }
+
+    /// The issue with an ID, which has the kind and the subject.
+    async fn issue(&self, id: &str) -> Option<Value> {
+        let overview = self.overview().await;
+        let mut issues = overview["issues"].as_array().unwrap().iter();
+        issues.find(|issue| issue["id"] == id).cloned()
+    }
+
+    async fn decide(&self, issue: &Value, action: &str, reason: &str) -> (StatusCode, Value) {
+        let body = json!({"issue": issue["id"], "facts": issue["facts"], "action": action,
+            "reason": reason});
+        let path = format!("{ISSUES}/decisions");
+        self.world.fixture.call("POST", &path, body).await
+    }
+
+    fn due(&self, id: &str, date: NaiveDate) {
+        self.world.edit(id, |doc| {
+            let due = Some(date.to_string());
+            doc.invoice_details.fields.insert(Field::DueDate, due);
+        });
+    }
+
+    /// Reads every invoice in the ERP again.
+    async fn check(&self) {
+        let fixture = &self.world.fixture;
+        let body = json!({"revision": fixture.revision().await["revision"]});
+        let (code, reply) = fixture.call("POST", "/api/erp-sync/check", body).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+    }
+
+    async fn unpaid(&self, id: &str) -> String {
+        let record = self.world.posted(id, "100.00", "0.00").await;
+        self.world.edit(id, |doc| {
+            doc.date = day(2, 20).to_string();
+            doc.tags.manual = vec![self.house.clone()];
+        });
+        record
+    }
+}
+
+#[tokio::test]
+async fn payments_are_sorted_by_what_is_known() {
+    let office = Office::new().await;
+    let world = &office.world;
+    for id in ["late", "today", "undated"] {
+        office.unpaid(id).await;
+    }
+    let part = office.unpaid("part").await;
+    let done = office.invoice("done").await;
+    world.settle_in_erp("part", "40.00", "0.00");
+    office.pay("p1", day(1, 3), &part, "-60.00");
+    office.pay("p2", day(1, 4), &done, "-100.00");
+    office.due("late", ago(3));
+    office.due("today", ago(0));
+    office.due("part", ago(0));
+    world.invoice("local", &[]);
+    world.refresh().await;
+    office.check().await;
+    for (id, status) in [
+        ("late", "unpaid"),
+        ("today", "unpaid"),
+        ("undated", "unpaid"),
+        ("part", "partial"),
+        ("done", "paid"),
+    ] {
+        world.paid(id, status).await;
+    }
+    let overview = office.overview().await;
+    assert_eq!(
+        overview["payments"],
+        json!({"settled": 1, "open": 4, "unknown": 0, "not_in_erp": 1})
+    );
+    let late = office.issue("overdue:late").await.unwrap();
+    assert_eq!(late["amount"]["amount"], "100.00", "{late}");
+    assert_eq!(late["tags"][0]["name"], "House 1");
+    for id in ["not_due:today", "no_due_date:undated"] {
+        assert!(office.issue(id).await.is_some(), "{id}: {overview}");
+    }
+    let partly = office.issue("partly_paid:part").await.unwrap();
+    assert_eq!(partly["amount"]["amount"], "40.00");
+    assert_eq!(partly["months"], json!([name(day(1, 1))]));
+    let totals = overview["totals"].as_array().unwrap();
+    assert!(totals.iter().any(|row| row["kind"] == "overdue"
+        && row["count"] == 1
+        && row["amount"]["amount"] == "100.00"));
+
+    // An organization can wait some days after the due date.
+    let path = format!("/api/orgs/{}", world.fixture.org);
+    for (days, code) in [(366, StatusCode::BAD_REQUEST), (3, StatusCode::OK)] {
+        let body = json!({"overdue_after_days": days});
+        assert_eq!(world.fixture.call("PATCH", &path, body).await.0, code);
+    }
+    assert!(office.issue("overdue:late").await.is_none());
+    assert!(office.issue("not_due:late").await.is_some());
+
+    // Old bank data never says that something is unpaid.
+    office.sql("UPDATE erp_bank_windows SET refreshed=refreshed-2592000, due=9e15");
+    let overview = office.overview().await;
+    assert_eq!(overview["bank_data_old"], true, "{overview}");
+    assert_eq!(overview["payments"]["unknown"], 5);
+    assert_eq!(overview["totals"], json!([]));
+    let issues = overview["issues"].as_array().unwrap();
+    assert!(issues.iter().any(|issue| issue["kind"] == "bank_data"));
+    assert!(issues.iter().all(|issue| issue["amount"].is_null()));
+
+    // Another organization sees nothing of this.
+    let other = world
+        .fixture
+        .call_as("other-org", "GET", ISSUES, Value::Null);
+    assert_eq!(other.await.1["issues"], json!([]));
+}
+
+#[tokio::test]
+async fn decisions_apply_to_the_facts_that_a_person_saw() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let late = office.unpaid("late").await;
+    office.due("late", ago(3));
+    world.refresh().await;
+    office.check().await;
+    world.paid("late", "unpaid").await;
+    let issue = office.issue("overdue:late").await.unwrap();
+    assert_eq!(issue["state"], "open");
+    let (code, _) = office.decide(&issue, "ignored", " ").await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let body = json!({"issue": issue["id"], "facts": issue["facts"], "action": "acknowledged"});
+    let path = format!("{ISSUES}/decisions");
+    let other = world.fixture.call_as("other-org", "POST", &path, body);
+    assert_eq!(other.await.0, StatusCode::CONFLICT);
+    let (code, reply) = office.decide(&issue, "ignored", "Disputed").await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    assert_eq!(reply["totals"], json!([]));
+    let ignored = office.issue("overdue:late").await.unwrap();
+    assert_eq!(ignored["state"], "ignored");
+    assert_eq!(ignored["decisions"][0]["reason"], "Disputed");
+
+    // Old bank data hides the issue without solving it.
+    office.sql("UPDATE erp_bank_windows SET refreshed=refreshed-2592000, due=9e15");
+    assert!(office.issue("overdue:late").await.is_none());
+    world.refresh().await;
+    world.paid("late", "unpaid").await;
+    assert_eq!(
+        office.issue("overdue:late").await.unwrap()["state"],
+        "ignored"
+    );
+
+    // A backup keeps the decision.
+    let contents = crate::archive::Contents {
+        documents: true,
+        settings: true,
+        credentials: false,
+    };
+    let base = world.fixture.directory.path();
+    let backup = crate::archive::backup_file(&world.fixture.store, base, contents).unwrap();
+    let target = base.join("restored");
+    crate::archive::restore(backup.path(), &target).unwrap();
+    let copy = Store::open(&target).unwrap();
+    let kept: String = copy
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT reason FROM issue_decisions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, "Disputed");
+
+    // A payment changes the facts, so the old decision no longer applies.
+    world.settle_in_erp("late", "40.00", "0.00");
+    office.pay("p1", day(1, 3), &late, "-60.00");
+    world.refresh().await;
+    world.paid("late", "partial").await;
+    let changed = office.issue("overdue:late").await.unwrap();
+    assert_eq!(changed["state"], "open");
+    assert_eq!(changed["decisions"][0]["applies"], false);
+    let (code, _) = office.decide(&issue, "acknowledged", "").await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    let (code, _) = office.decide(&changed, "acknowledged", "").await;
+    assert_eq!(code, StatusCode::OK);
+
+    // A decision ends when the issue is solved, even if the same issue comes back.
+    office.due("late", ago(0));
+    assert!(office.issue("overdue:late").await.is_none());
+    office.due("late", ago(3));
+    let back = office.issue("overdue:late").await.unwrap();
+    assert_eq!(
+        (&back["state"], &back["facts"]),
+        (&json!("open"), &changed["facts"])
+    );
+    assert_eq!(back["decisions"].as_array().unwrap().len(), 2);
+    world.fixture.store.update(|state| {
+        let doc = state.documents.iter_mut().find(|doc| doc.id == "late");
+        doc.unwrap().deleted_at = Some(Utc::now());
+    });
+    assert!(office.issue("overdue:late").await.is_none());
+}
+
+#[tokio::test]
+async fn missing_data_and_failures_are_listed() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let first = office.invoice("first").await;
+    office.pay("p1", day(1, 3), &first, "-100.00");
+    world.refresh().await;
+    world.paid("first", "paid").await;
+    // Its values in the ERP differ, so it needs a decision there.
+    let overview = office.overview().await;
+    let issues = overview["issues"].as_array().unwrap();
+    let ids: Vec<_> = issues.iter().map(|issue| &issue["id"]).collect();
+    assert_eq!(ids, ["erp_sync:first"], "{overview}");
+
+    let dest = office.adviser().await;
+    office.schedule(&dest, day(1, 1), 0).await;
+    world.edit("first", |doc| doc.tags.manual.clear());
+    office.tick(0).await;
+    let group = office.group.clone();
+    world.fixture.store.update(|state| {
+        let mut groups = state.tag_groups.iter_mut();
+        let group = groups.find(|entry| entry.id == group).unwrap();
+        group.requirement = crate::model::Requirement::Error;
+        let doc = state.documents.iter_mut().find(|doc| doc.id == "first");
+        let failed = json!({"status": "failed", "timestamp": "2026-12-01T00:00:00Z"});
+        let failed = serde_json::from_value(failed).unwrap();
+        doc.unwrap().exports.insert(dest.clone(), failed);
+        let integration = json!({"id": "portal", "org_id": world.fixture.org, "name": "Portal",
+            "kind": "plugin", "last_run": {"status": "needs_sign_in", "new_documents": 0,
+                "found_documents": 0, "message": ""},
+            "created_at": "2026-12-01T00:00:00Z"});
+        let integration = serde_json::from_value(integration).unwrap();
+        state.integrations.push(integration);
+    });
+    let store = &world.fixture.store;
+    let pdf = store.read(|state| {
+        let doc = state.documents.iter().find(|doc| doc.id == "first");
+        store.pdf_path(&doc.unwrap().pdf_file)
+    });
+    std::fs::remove_file(pdf).unwrap();
+    let month = name(day(1, 1));
+    for id in [
+        "missing_tag:first".to_owned(),
+        "missing_pdf:first".into(),
+        format!("export_failed:first:{dest}"),
+        format!("monthly_export:{dest}:{month}"),
+        "collection:portal".into(),
+    ] {
+        let overview = office.overview().await;
+        assert!(office.issue(&id).await.is_some(), "{id}: {overview}");
+    }
+}

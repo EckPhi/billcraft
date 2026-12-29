@@ -215,6 +215,26 @@ returns the schedule and the history, and `POST /api/booking-exports/retry` trie
 once. API credentials have no access, because
 the reply contains bank data.
 
+#### Open issues
+
+**Open Issues** in the main menu lists everything that needs a person: unpaid, partly paid and
+overpaid invoices, missing tags and PDFs, failed exports, months that wait for a review, ERP records
+that need a decision, bank data that is not recent, and integrations that could not collect. It is
+calculated from the current data each time, so a solved issue disappears by itself.
+
+- Payments come from the bookings that the ERP reported. An invoice is only called unpaid while the
+  bank data is recent and complete enough. Otherwise its payment is *unknown*, and the page says how
+  many invoices that affects. Invoices without an ERP record are counted separately.
+- An unpaid invoice is overdue on the day after its due date. **Settings → General → Days until
+  overdue** adds days to that.
+- **Acknowledge** says that somebody knows about an issue. **Ignore** needs a reason and also leaves
+  the amount out of the totals. Both apply until something about the issue changes, for example the
+  open amount or the reason of a failure. A decision also ends when the issue is solved.
+- Every decision stays in the database and in backups that contain documents.
+
+`GET /api/attention` returns the issues, and `POST /api/attention/decisions` takes `issue`, `facts`,
+`action` (`acknowledged`, `ignored` or `open`) and `reason`. It answers 409 if `facts` is out of date.
+
 ### Webhook payload and API
 
 Webhook exports add a `classification` object while retaining the existing invoice fields and

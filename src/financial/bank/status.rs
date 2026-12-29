@@ -258,7 +258,7 @@ pub(super) fn payments(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Status {
+pub(crate) enum Status {
     Unpaid,
     Partial,
     Paid,
@@ -271,7 +271,7 @@ pub(super) enum Status {
 /// Why the status is unknown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Doubt {
+pub(crate) enum Doubt {
     NotLinked,
     NotPosted,
     /// The first import is not complete.

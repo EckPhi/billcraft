@@ -5,8 +5,8 @@ mod status;
 pub(crate) mod storage;
 
 use self::amount::Exact;
-use self::status::{booking_standing, Doubt, Feed, Status};
-pub(crate) use self::status::{Gap, Standing};
+use self::status::{booking_standing, Feed};
+pub(crate) use self::status::{Doubt, Gap, Standing, Status};
 use self::storage::{Account, Batch, Confirmation, Filter, Known, Window};
 use super::contract::{
     Allocation, BankQuery, BankTransaction, CoverageState, Data, DateRange, Money, Operation,
@@ -17,7 +17,7 @@ use super::mapping::{self, Found};
 use super::service::{self, scope, with_org, Error, Session};
 use super::storage::Record;
 use super::transfer::{now, StepFailure};
-use crate::model::{new_id, PluginEntry, State};
+use crate::model::{new_id, DocStatus, PluginEntry, State};
 use crate::store::Store;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -858,6 +858,91 @@ pub(crate) fn booked(
                 (feed.account.id.clone(), feed.account.label.clone(), gap)
             })
             .collect(),
+        invoices,
+    }))
+}
+
+/// What is known about the payments of an organization, for the overview of open issues.
+pub(crate) struct Payments {
+    /// The connection can read new bookings.
+    pub enabled: bool,
+    /// The ID and label of each bank account that has no recent or complete data, and why.
+    pub accounts: Vec<(String, String, String)>,
+    /// Invoices with an ERP record.
+    pub invoices: Vec<Settling>,
+}
+
+pub(crate) struct Settling {
+    pub document: String,
+    pub status: Status,
+    pub doubt: Option<Doubt>,
+    pub remaining: Option<Money>,
+    /// The ERP counts a payment that no booking confirms yet.
+    pub pending: bool,
+    /// Months with a confirmed payment (YYYY-MM).
+    pub months: Vec<String>,
+    pub url: Option<String>,
+}
+
+/// `None` as long as nobody selected a bank account.
+pub(crate) fn payments(
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+) -> Result<Option<Payments>, Error> {
+    let Some(record) = super::storage::connection(db, org)? else {
+        return Ok(None);
+    };
+    let scope = scope(org, &record);
+    let feeds = Feed::all(db, &scope)?;
+    if feeds.is_empty() {
+        return Ok(None);
+    }
+    let (now, today) = (now(), today());
+    let mut invoices = Vec::new();
+    let docs = state.documents.iter().filter(|doc| {
+        doc.org_id == org && doc.deleted_at.is_none() && doc.status == DocStatus::Accepted
+    });
+    let dates: HashMap<_, _> = docs.map(|doc| (doc.id.as_str(), &doc.date)).collect();
+    for link in link::storage::all(db, &scope, false)? {
+        let Some(date) = dates.get(link.document.as_str()) else {
+            continue;
+        };
+        let payments = status::payments(db, &scope, &link.record)?;
+        let verdict = status::verdict(
+            Some(&link),
+            date.parse().ok(),
+            &payments,
+            &feeds,
+            now,
+            today,
+        );
+        let mut months: Vec<_> = payments
+            .iter()
+            .filter(|payment| payment.standing == Standing::Confirmed)
+            .map(|payment| payment.allocation.booking_date.format("%Y-%m").to_string())
+            .collect();
+        months.sort_unstable();
+        months.dedup();
+        invoices.push(Settling {
+            status: verdict.status.unwrap_or(Status::Unknown),
+            doubt: verdict.doubt,
+            remaining: verdict.remaining,
+            pending: verdict.pending.is_some(),
+            months,
+            url: link.url,
+            document: link.document,
+        });
+    }
+    let accounts = feeds.into_iter().filter_map(|feed| {
+        let stale = feed.stale(now, today);
+        let problem = feed.reads.iter().rev().find_map(|r| r.problem.clone());
+        let text = problem.or(stale.then(|| "The bank data is not recent.".into()))?;
+        Some((feed.account.id, feed.account.label, text))
+    });
+    Ok(Some(Payments {
+        enabled: service::usable(state, db, org)?.is_some(),
+        accounts: accounts.collect(),
         invoices,
     }))
 }

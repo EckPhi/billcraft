@@ -1,0 +1,77 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const source = fs.readFileSync('web/app.js', 'utf8');
+const walk = (node) => Array.isArray(node) ? node.flatMap(walk) : node && typeof node === 'object' ? [node, ...node.children.flatMap(walk)] : [];
+const text = (tree) => walk(tree).flatMap((node) => node.children.filter((child) => typeof child === 'string')).join(' ');
+const button = (tree, label) => walk(tree).find((node) => node.children.includes(label));
+
+function harness() {
+  const opened = [], modals = [];
+  const h = (tag, attrs = {}, ...children) => ({ tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity).map((child) => typeof child === 'number' ? String(child) : child) });
+  const context = vm.createContext({
+    h, S: { ui: {}, destinations: [{ id: 'adviser' }] }, icon: () => null, inp: (value, attrs) => h('input', { value, ...attrs }), field: (label, input) => h('div', {}, label, input),
+    sel: (value, options, attrs) => h('select', { value, options, ...attrs }), fmtDate: (value) => value, fmtTime: (value) => value,
+    exactMoney: (m) => `${m.amount} ${m.currency}`, goToInvoices: (filters) => opened.push(filters), bookingDialog: (dest, month) => opened.push([dest.id, month]),
+    ERP_PAYMENT_DOUBT: { not_posted: 'The invoice is not posted in the ERP.' }, modal: (title, body, actions) => modals.push({ title, body, actions }),
+  });
+  vm.runInContext(source.slice(source.indexOf('const ISSUE_KINDS ='), source.indexOf('function collectPage()')), context);
+  return { context, opened, modals };
+}
+
+const eur = (amount) => ({ amount, currency: 'EUR', scale: 2 });
+const issue = (extra) => ({ id: 'overdue:a', kind: 'overdue', facts: 'f1', detail: 'Unpaid', document: 'a', vendor: 'Acme', invoice_number: 'A-1', invoice_date: '2026-11-01', destination: null,
+  integration: null, tags: [{ id: 't1', name: 'House 1' }], months: [], amount: eur('100.00'), due: '2026-12-01', doubt: null, url: null, decisions: [], state: 'open', ...extra });
+const data = (issues, extra) => ({ issues, totals: [], payments: { settled: 1, open: 1, unknown: 2, not_in_erp: 3 }, overdue_after_days: 0, bank_data_old: false, ...extra });
+const view = (extra) => ({ kind: '', tag: '', month: '', show: 'open', ...extra });
+const actions = { redraw() {}, decide() {} };
+
+test('every kind that the server can report has a label', () => {
+  const app = harness();
+  const rust = fs.readFileSync('src/attention.rs', 'utf8');
+  const names = [...rust.slice(rust.indexOf('enum Kind {')).split('\n}')[0].matchAll(/^    ([A-Z]\w+),/gm)].map((match) => match[1].replace(/(?!^)([A-Z])/g, '_$1').toLowerCase());
+  assert.deepEqual(names.sort(), Array.from(vm.runInContext('Object.keys(ISSUE_KINDS)', app.context)).sort());
+});
+
+test('unknown payments are never shown as paid or unpaid', () => {
+  const { context } = harness();
+  const doubt = issue({ id: 'payment_unknown:a', kind: 'payment_unknown', detail: 'x', amount: null, doubt: 'not_posted' });
+  const page = text(context.issueList(data([doubt], { bank_data_old: true }), view(), actions));
+  assert.match(page, /1 invoice is paid, 1 open, and 2 unknown/);
+  assert.match(page, /3 invoices have no ERP record, so nothing is known/);
+  assert.match(page, /The bank data is not recent/);
+  assert.match(page, /The invoice is not posted in the ERP/);
+  assert.match(text(context.issueList(data([], { payments: null }), view(), actions)), /Payments are unknown.*Nothing needs your attention/);
+});
+
+test('filters combine, and a value that no longer exists is dropped', () => {
+  const { context } = harness();
+  const issues = [issue(), issue({ id: 'b', kind: 'partly_paid', vendor: 'Beta', months: ['2026-11'], tags: [] }), issue({ id: 'c', vendor: 'Gamma', state: 'ignored' })];
+  const shown = (extra) => ['Acme', 'Beta', 'Gamma'].filter((name) => text(context.issueList(data(issues), view(extra), actions)).includes(name));
+  assert.deepEqual(shown({}), ['Acme', 'Beta']);
+  assert.deepEqual(shown({ show: '' }), ['Acme', 'Beta', 'Gamma']);
+  assert.deepEqual(shown({ kind: 'overdue' }), ['Acme']);
+  assert.deepEqual(shown({ month: '2026-11' }), ['Beta']);
+  assert.deepEqual(shown({ tag: 't1', month: '2026-11' }), []);
+  assert.deepEqual(shown({ tag: 'gone' }), ['Acme', 'Beta']);
+});
+
+test('ignoring needs a reason, and links lead to the cause', async () => {
+  const { context, modals, opened } = harness();
+  const decided = [];
+  const decide = (...args) => decided.push(args.slice(1));
+  const row = context.issueRow(issue(), decide);
+  button(row, 'Open invoice').attrs.onclick();
+  assert.equal(opened[0].search, 'A-1');
+  button(row, 'Ignore…').attrs.onclick();
+  await assert.rejects(modals[0].actions[0].onclick(), /Say why/);
+  walk(modals[0].body).find((node) => node.tag === 'input').value = ' Paid in cash ';
+  await modals[0].actions[0].onclick();
+  assert.deepEqual(decided, [['ignored', 'Paid in cash']]);
+  button(context.issueRow(issue({ kind: 'monthly_export', document: null, destination: 'adviser', months: ['2026-11'] }), decide), 'Open month').attrs.onclick();
+  assert.deepEqual(Array.from(opened[1]), ['adviser', '2026-11']);
+  const changed = context.issueRow(issue({ decisions: [{ action: 'ignored', reason: 'x', at: 'Monday', applies: false }] }), decide);
+  assert.match(text(changed), /Open again, because something changed since Monday/);
+});

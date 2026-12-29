@@ -107,6 +107,7 @@ impl ExportContext {
                     vat_number: String::new(),
                     skip_before: String::new(),
                     timezone: String::new(),
+                    overdue_after_days: 0,
                     export_pattern: ExportPattern::default(),
                     created_at: chrono::Utc::now(),
                 }),

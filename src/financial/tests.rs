@@ -72,6 +72,7 @@ fn setup(definition: Value, bytes: Vec<u8>) -> (tempfile::TempDir, Store) {
             vat_number: String::new(),
             skip_before: String::new(),
             timezone: String::new(),
+            overdue_after_days: 0,
             export_pattern: Default::default(),
             payment_ocr: Default::default(),
             ocr_page_usage: Default::default(),

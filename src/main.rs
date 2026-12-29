@@ -6,6 +6,7 @@
 mod api_auth;
 mod api_client;
 mod archive;
+mod attention;
 mod cdp;
 mod classification;
 mod cli;

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+mod attention;
 mod booking;
 mod financial;
 #[cfg(test)]
@@ -387,6 +388,8 @@ fn router_with_credentials(
             "/api/booking-exports",
             get(booking::history).post(booking::export),
         )
+        .route("/api/attention", get(attention::list))
+        .route("/api/attention/decisions", post(attention::decide))
         .route("/api/booking-exports/retry", post(booking::retry))
         .route("/api/booking-exports/preview", post(booking::preview))
         .route("/api/run", get(run_get).post(run_start))
@@ -956,6 +959,13 @@ fn apply_org(o: &mut Organization, v: &Value) -> Result<(), String> {
         }
         o.timezone = zone.into();
     }
+    if let Some(days) = v.get("overdue_after_days") {
+        o.overdue_after_days = days
+            .as_u64()
+            .and_then(|days| u16::try_from(days).ok())
+            .filter(|days| *days <= 365)
+            .ok_or("Enter a number of days from 0 to 365")?;
+    }
     if let Some(p) = v.get("export_pattern") {
         o.export_pattern = serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
     }
@@ -971,6 +981,7 @@ async fn org_create(State(web): S, Json(v): Json<Value>) -> ApiResult {
         vat_number: String::new(),
         skip_before: String::new(),
         timezone: String::new(),
+        overdue_after_days: 0,
         export_pattern: ExportPattern::default(),
         created_at: Utc::now(),
     };
