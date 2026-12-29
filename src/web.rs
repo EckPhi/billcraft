@@ -3022,22 +3022,27 @@ fn mask_destination(state: &crate::model::State, d: &Destination) -> Value {
 
 async fn destinations(State(web): S, headers: HeaderMap) -> ApiResult {
     let org = org_of(&web, &headers)?;
-    Ok(Json(json!(web.app.store.read(|s| s
-        .destinations
-        .iter()
-        .filter(|d| d.org_id == org.id)
-        .map(|d| {
-            let mut listed = mask_destination(s, d);
-            listed["failed_exports"] = json!(s
-                .documents
-                .iter()
-                .filter(|doc| doc.org_id == org.id && doc.deleted_at.is_none())
-                .filter_map(|doc| doc.exports.get(&d.id))
-                .filter(|export| export.status == "failed")
-                .count());
-            listed
-        })
-        .collect::<Vec<_>>()))))
+    Ok(Json(json!(web.app.store.read(|s| {
+        let mut failed = std::collections::HashMap::<&str, usize>::new();
+        for doc in &s.documents {
+            if doc.org_id == org.id && doc.deleted_at.is_none() {
+                for (id, export) in &doc.exports {
+                    if export.status == "failed" {
+                        *failed.entry(id).or_default() += 1;
+                    }
+                }
+            }
+        }
+        s.destinations
+            .iter()
+            .filter(|d| d.org_id == org.id)
+            .map(|d| {
+                let mut listed = mask_destination(s, d);
+                listed["failed_exports"] = json!(failed.get(d.id.as_str()).unwrap_or(&0));
+                listed
+            })
+            .collect::<Vec<_>>()
+    }))))
 }
 
 fn apply_destination(d: &mut Destination, v: &Value) -> anyhow::Result<()> {

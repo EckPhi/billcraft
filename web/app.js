@@ -482,12 +482,13 @@ function destinationNav() {
   const exporters = exporterDefinitions();
   const entry = (d) => {
     const installed = exporters.has(d.exporter_id);
-    const [state, color] = d.exporter_error || !installed ? ["Exporter unavailable", "var(--amber)"]
+    const [state, color] = !installed ? ["Exporter unavailable", "var(--amber)"]
+      : d.exporter_error ? [d.exporter_error, "var(--amber)"]
       : d.failed_exports ? [`${d.failed_exports} failed ${d.failed_exports === 1 ? "export" : "exports"}`, "var(--red)"]
         : d.enabled ? ["On", "var(--green)"] : ["Off", "var(--muted-fg)"];
     const name = d.name || exporters.get(d.exporter_id)?.name || "Unavailable exporter";
     // Without its exporter a destination has no settings, so the link leads to the Export page.
-    return h("a", { href: "#/settings/export", title: `${name}: ${state}`, onclick: (event) => { if (installed) { event.preventDefault(); editDestination(d); } } },
+    return h("a", { href: "#/settings/export", title: `${name}: ${state}`, onclick: (event) => { if (installed) { event.preventDefault(); editDestination(S.destinations.find((x) => x.id === d.id) || d); } } },
       icon("upload"), h("span", { class: "label" }, name), h("span", { class: "status-dot", role: "img", "aria-label": state, style: `background:${color}` }));
   };
   return h("div", { class: "side-destinations" },
@@ -504,10 +505,16 @@ function addDestinationMenu(anchor) {
     h("button", { class: "mi muted", onclick: () => { close(); location.hash = "#/settings/plugins/exporter"; } }, icon("box"), "Find more exporters"),
   ]);
 }
-// Exports run in the background, so their results are read again for the sidebar.
+// Exports run in the background, so their results are read again while the sidebar is visible.
+// Only the section itself is replaced, and only when it changed, so forms and focus stay.
 async function refreshDestinations() {
   await reload("destinations");
-  $(".side-destinations")?.replaceWith(destinationNav());
+  const shown = $(".side-destinations"), next = destinationNav();
+  if (!shown || shown.outerHTML === next.outerHTML) return;
+  const focusable = (section) => [...section.querySelectorAll("a, button")];
+  const focused = focusable(shown).indexOf(document.activeElement);
+  shown.replaceWith(next);
+  if (focused >= 0) focusable(next)[focused]?.focus();
 }
 
 // Required tag groups come with a shortcut to the invoices still missing their tag, with how
@@ -2639,8 +2646,10 @@ function erpSetup(packageId, plugin) {
     const requests = (adapter?.endpoints ?? []).map(request);
     // Before the approval, every request must be visible.
     const folded = enabled && requests.length > 4 ? requests.splice(3) : [];
-    const unattended = adapter && connection ? checkbox("Send accepted invoices automatically", connection.unattended,
-      connection.unattended || connection.can_sync_unattended ? "Unattended sync sends invoices accepted from now on as drafts, and updates drafts that nobody edited in the ERP. Possible duplicates wait for your review."
+    // Without the plugin, unattended sync still queues invoices, so it must be possible to turn it off.
+    const unattended = connection && (adapter || connection.unattended) ? checkbox("Send accepted invoices automatically", connection.unattended,
+      !adapter ? "While this is on, accepted invoices wait for the plugin and can be sent once it is installed and approved. You need the plugin to turn this on again."
+        : connection.unattended || connection.can_sync_unattended ? "Unattended sync sends invoices accepted from now on as drafts, and updates drafts that nobody edited in the ERP. Possible duplicates wait for your review."
         : enabled ? "This plugin cannot update drafts and read them back, so you send drafts yourself." : "Available after you turn the connection on.", true) : null;
     if (unattended) {
       unattended.input.disabled = !connection.unattended && !(enabled && connection.can_sync_unattended);
@@ -2667,7 +2676,7 @@ function erpSetup(packageId, plugin) {
     adapter ? setupSection("requests", setupRequests(requests),
       folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
     unattended ? setupSection("options", unattended,
-      h("div", { class: "row" }, h("a", { class: "btn", href: "#/settings/erp-mappings" }, "Map vendors and tags"), h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync"), h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
+      adapter && h("div", { class: "row" }, h("a", { class: "btn", href: "#/settings/erp-mappings" }, "Map vendors and tags"), h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync"), h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
     adapter && !enabled ? setupSection("enable", h("div", { class: "row" }, button(review ? "Approve and turn on" : "Turn on",
       afterSaving(send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision }, "The connection is on")), "primary"))) : null,
     setupSection("remove", h("p", { class: "muted" }, "Records in the ERP stay unchanged."), h("div", { class: "row" },
@@ -5180,8 +5189,9 @@ async function poll() {
     await reload("state", "run");
     const [a, section] = parts();
     const changed = wasRunning !== S.state.running;
-    if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags", "destinations"); toast("Collecting finished"); }
+    if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); toast("Collecting finished"); }
     else if (S.state.running) await reload("docs", "integrations");
+    if ($(".side-destinations")) await refreshDestinations();
     if (loginVisible) return;
     const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt);
     // A question that is over (answered elsewhere, run stopped) closes its dialog.

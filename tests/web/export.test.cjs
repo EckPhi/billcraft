@@ -81,6 +81,7 @@ test('the sidebar lists destinations with their state', () => {
       { id: '2', exporter_id: 'folder', name: 'Broken', enabled: true, failed_exports: 2 },
       { id: '3', exporter_id: 'folder', name: '', enabled: false, failed_exports: 0 },
       { id: '4', exporter_id: 'gone', name: 'Old', enabled: true, failed_exports: 0, exporter_error: 'Install it' },
+      { id: '5', exporter_id: 'folder', name: 'Changed', enabled: true, failed_exports: 1, exporter_error: 'Review and save the destination settings' },
     ] },
     h, icon: () => null, isExporter: (plugin) => plugin.kind === 'exporter', editDestination: (d) => opened.push(d.id),
   });
@@ -88,12 +89,33 @@ test('the sidebar lists destinations with their state', () => {
   vm.runInContext(source.slice(source.indexOf('function destinationNav('), source.indexOf('function newDestination(')), context);
   vm.runInContext(source.slice(source.indexOf('function exporterDefinitions('), source.indexOf('function exportSettings(')), context);
   const [head, ...links] = context.destinationNav().children;
-  assert.equal(head.children[0].children[0], 'Your Destinations (4)');
-  assert.deepEqual(links.map((link) => link.attrs.title), ['Archive: On', 'Broken: 2 failed exports', 'Folder: Off', 'Old: Exporter unavailable']);
+  assert.equal(head.children[0].children[0], 'Your Destinations (5)');
+  assert.deepEqual(links.map((link) => link.attrs.title), ['Archive: On', 'Broken: 2 failed exports', 'Folder: Off', 'Old: Exporter unavailable', 'Changed: Review and save the destination settings']);
   let prevented = 0;
   for (const link of links) link.attrs.onclick({ preventDefault: () => { prevented += 1; } });
-  assert.deepEqual(opened, ['1', '2', '3']);
-  assert.equal(prevented, 3);
+  assert.deepEqual(opened, ['1', '2', '3', '5']);
+  assert.equal(prevented, 4);
+});
+
+test('the sidebar shows an export that fails later without redrawing the page', async () => {
+  let failed = 0, replaced = 0, redrawn = 0;
+  const section = () => ({ outerHTML: `failed ${failed}`, querySelectorAll: () => [], replaceWith(next) { replaced += 1; shown = next; } });
+  let shown = section();
+  const context = vm.createContext({
+    S: { state: { running: false } }, loginVisible: false, pollTimer: null, clearTimeout: () => {}, setTimeout: () => {}, window: {},
+    parts: () => ['settings', 'plugin'], reload: async () => {}, destinationNav: section, render: () => { redrawn += 1; },
+    document: { querySelectorAll: () => [], activeElement: null }, $: (selector) => selector === '.side-destinations' ? shown : null,
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('async function refreshDestinations('), source.indexOf('// Required tag groups come with a shortcut')), context);
+  vm.runInContext(source.slice(source.indexOf('async function poll('), source.indexOf('async function start(')), context);
+  await context.poll();
+  assert.equal(replaced, 0);
+  failed = 1;
+  await context.poll();
+  assert.equal(replaced, 1);
+  assert.equal(shown.outerHTML, 'failed 1');
+  assert.equal(redrawn, 0);
 });
 
 test('a possible duplicate needs a choice between sending again and the other invoices', async () => {

@@ -62,6 +62,18 @@ test('a plugin that is not installed can only be removed', async () => {
   assert.ok(page.button('Remove connection'));
 });
 
+test('unattended sync can be turned off while the plugin is missing', async () => {
+  const missing = { ...connection, status: 'adapter_missing', unattended: true, can_sync_unattended: false };
+  const label = 'Send accepted invoices automatically';
+  const page = await harness({ connection: missing, adapters: [] }, { '/api/erp-connection/unattended': { connection: { ...missing, unattended: false }, adapters: [] } },
+    (context) => context.erpSetup('erp'));
+  assert.equal(page.input(label).disabled, false);
+  await page.input(label).onchange({ currentTarget: page.input(label) });
+  assert.deepEqual(page.calls.at(-1), { method: 'PUT', path: '/api/erp-connection/unattended', body: { revision: 'r1', unattended: false } });
+  assert.match(page.text(), /Unattended sync is off/);
+  assert.equal(page.input(label), undefined);
+});
+
 test('a new connection saves the settings and the key together', async () => {
   const disabled = { connection: { ...connection, credential_saved: false }, adapters: [adapter] };
   const responses = { '/api/erp-connection': { connection: null, adapters: [adapter] }, '/api/erp-connection/credential': { connection, adapters: [adapter] } };
