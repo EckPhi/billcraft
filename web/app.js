@@ -3267,7 +3267,13 @@ function erpBank() {
   const body = h("div", {}, h("p", { class: "muted" }, "Loading…"));
   const list = h("div", {});
   const thisMonth = () => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`; };
-  const month = h("input", { type: "month", "aria-label": "Booking month", onchange: () => loadEntries() });
+  // Some browsers show a text field for a month, so the value can be anything.
+  const month = h("input", { type: "month", value: thisMonth(), placeholder: "YYYY-MM", "aria-label": "Booking month", onchange: () => {
+    month.value = chosen = month.value.trim() || thisMonth();
+    return loadEntries();
+  } });
+  // A refresh uses the last choice, because the field can be half typed.
+  let chosen = month.value, listed;
   let last, shown, timer, request = 0;
   const active = () => org === currentOrg && body.isConnected;
   const failed = (error) => { if (org === currentOrg) status.textContent = erpFailure(error); };
@@ -3294,14 +3300,24 @@ function erpBank() {
       h("span", { class: `badge ${color}` }, label));
   };
   const loadEntries = async () => {
-    const sequence = ++request;
-    month.value ||= thisMonth();
+    const sequence = ++request, wanted = chosen;
+    // The rows of another month must not stay below the field.
+    if (listed !== wanted) { listed = null; list.replaceChildren(); }
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(wanted)) {
+      list.replaceChildren(h("p", { class: "small", role: "alert" }, `Enter the month as YYYY-MM, for example ${thisMonth()}.`));
+      return;
+    }
     try {
-      const entries = await api("GET", `/api/erp-bank/entries?month=${month.value}-01`);
+      const entries = await api("GET", `/api/erp-bank/entries?month=${wanted}-01`);
       if (!active() || sequence !== request) return;
+      listed = wanted;
       list.replaceChildren(entries.length ? h("div", { class: "rows" }, entries.map(entryRow))
         : h("p", { class: "muted" }, "No bookings in this month."));
-    } catch (error) { if (active() && sequence === request) failed(error); }
+    } catch (error) {
+      if (!active() || sequence !== request) return;
+      if (listed) failed(error);
+      else list.replaceChildren(h("p", { class: "small", role: "alert" }, erpFailure(error)));
+    }
   };
   const addAccount = () => {
     const text = inp("", { "aria-label": "Search bank accounts", placeholder: "Leave empty to list all" });

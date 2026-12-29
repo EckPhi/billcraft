@@ -88,6 +88,55 @@ test('the bookings of the current month are shown without asking for a decision'
   assert.doesNotMatch(app.confirms[0].text, /reason/);
 });
 
+test('only bookings of the chosen month are visible', async () => {
+  let reply = () => [entry({ counterparty: 'Current' })];
+  const app = harness((method, path) => path.includes('/entries') ? reply() : overview());
+  const page = app.context.erpBank();
+  await settle();
+  const input = app.labelled(page, 'Booking month');
+  const requests = () => app.calls.filter((call) => call.path.includes('/entries')).length;
+  const choose = (value) => { input.value = value; return input.attrs.onchange(); };
+  assert.equal(input.attrs.placeholder, 'YYYY-MM');
+  // Some browsers show a text field, which accepts anything.
+  for (const value of ['11/2026', '2026-13', '2026-1']) {
+    const before = requests();
+    await choose(value);
+    assert.equal(requests(), before, value);
+    assert.match(app.text(page), /Enter the month as YYYY-MM/);
+    assert.doesNotMatch(app.text(page), /Current/);
+  }
+  await choose('2026-11');
+  assert.match(app.text(page), /Current/);
+  assert.doesNotMatch(app.text(page), /Enter the month/);
+  const loading = choose('2026-10');
+  assert.doesNotMatch(app.text(page), /Current/);
+  await loading;
+  reply = () => { throw new Error('offline'); };
+  await choose('2026-09');
+  assert.doesNotMatch(app.text(page), /Current/);
+  assert.match(app.text(page), /offline/);
+  reply = () => [];
+  await choose('2026-08');
+  assert.match(app.text(page), /No bookings in this month/);
+  assert.doesNotMatch(app.text(page), /offline/);
+});
+
+test('a refresh does not touch a month that is being typed', async () => {
+  let version = 1;
+  const app = harness((method, path) => path.includes('/entries') ? [entry()] : overview({ accounts: [account({ refreshed_at: version })] }));
+  let refresh;
+  app.context.setTimeout = (action) => { refresh = action; return 1; };
+  const page = app.context.erpBank();
+  await settle();
+  const input = app.labelled(page, 'Booking month');
+  await (input.value = '2026-11', input.attrs.onchange());
+  input.value = '';
+  version = 2;
+  await refresh();
+  assert.equal(input.value, '');
+  assert.equal(app.calls.at(-1).path, '/api/erp-bank/entries?month=2026-11-01');
+});
+
 test('a period is confirmed with a note, and accounts are removed only after a confirmation', async () => {
   const app = harness((method, path) => path.includes('/entries') ? [] : overview());
   const page = app.context.erpBank();
