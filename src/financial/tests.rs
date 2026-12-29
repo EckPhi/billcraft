@@ -328,6 +328,7 @@ impl Exchange for Script {
                     != matches!(
                         operation,
                         Operation::UpsertInvoice
+                            | Operation::UpsertCreditNote
                             | Operation::LookupInvoiceWrite
                             | Operation::AttachOriginal
                     ),
