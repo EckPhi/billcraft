@@ -3605,6 +3605,7 @@ function notificationSettings() {
 
 function notificationForm(data, reload) {
   const { settings, history } = data;
+  const org = currentOrg;
   const channel = sel(settings.channel, [["email", "Email"], ["webhook", "Webhook"]], { "aria-label": "Channel" });
   const recipient = inp(settings.recipient, { type: "email", placeholder: "you@example.com", "aria-label": "Email address" });
   const url = inp("", { placeholder: settings.url ? "Saved" : "https://example.com/hook", autocomplete: "off", "aria-label": "Webhook address" });
@@ -3645,7 +3646,11 @@ function notificationForm(data, reload) {
     h("div", { class: "card", style: "margin-top:12px" }, details),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { class: "btn primary", onclick: run(save, "Saved") }, "Save"),
-      h("button", { class: "btn", onclick: run(async () => { await save(); await api("POST", "/api/notifications/test"); }, "Test notification sent") }, "Save and send a test")),
+      h("button", { class: "btn", onclick: run(async () => {
+        await save();
+        if (org !== currentOrg) throw new Error("The organization changed, so no test was sent.");
+        await api("POST", "/api/notifications/test");
+      }, "Test notification sent") }, "Save and send a test")),
     history.length ? h("div", { class: "section-title" }, "Last notifications") : null,
     history.length ? h("div", { class: "rows" }, history.map((entry) => {
       const [label, color] = NOTIFICATION_STATUS[entry.status];

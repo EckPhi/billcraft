@@ -56,7 +56,8 @@ impl Office {
 
     /// What happens at the same time some days and hours later.
     async fn later(&self, days: i64, hours: i64) {
-        let time = Utc::now() + chrono::Duration::days(days) + chrono::Duration::hours(hours);
+        let noon = Utc::now().date_naive().and_hms_opt(12, 0, 0).unwrap();
+        let time = noon.and_utc() + chrono::Duration::days(days) + chrono::Duration::hours(hours);
         tick(&self.world.fixture.store, time).await;
     }
 
@@ -191,7 +192,11 @@ async fn failures_are_repeated_but_uncertain_messages_are_not() {
     office.later(1, 1).await;
     assert!(hook.take().is_empty());
 
-    // Only a person sends it again, with the same ID.
+    // Only a person sends it again, with the same ID. Another message that waits stays as it is.
+    office.sql(
+        "INSERT INTO notifications(rowid, id, org, day, status, next_attempt, updated_at)
+         SELECT 0, 'older', org, '2026-01-01', 'waiting', 9e15, '' FROM notifications",
+    );
     let again = format!("{PATH}/again");
     let body = json!({"id": first});
     let fixture = &office.world.fixture;
@@ -200,7 +205,8 @@ async fn failures_are_repeated_but_uncertain_messages_are_not() {
     let (code, reply) = fixture.call("POST", &again, body.clone()).await;
     assert_eq!(code, StatusCode::OK, "{reply}");
     assert_eq!(hook.take()[0].0, first);
-    assert_eq!(office.sent().await, ["sent"]);
+    assert_eq!(office.sent().await, ["sent", "waiting"]);
+    office.sql("DELETE FROM notifications WHERE id='older'");
     let (code, _) = fixture.call("POST", &again, body).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
 
@@ -240,11 +246,17 @@ async fn payment_reminders_need_recent_bank_data() {
     office.due("late", ago(3));
     office.due("soon", today + chrono::Duration::days(3));
     office.due("far", today + chrono::Duration::days(4));
+    // The ERP does not say how much of this one is open, so the rest can be a discount.
+    let part = office.unpaid("part").await;
+    office.pay("p1", day(1, 3), &part, "-60.00");
+    world.in_erp("part", |row| row.settlement = None);
+    office.due("part", today + chrono::Duration::days(2));
     world.refresh().await;
     office.check().await;
     for id in ["late", "soon", "far"] {
         world.paid(id, "unpaid").await;
     }
+    world.paid("part", "partial").await;
     let on = json!({"overdue": true, "before_due": 3});
     office.sql("UPDATE erp_bank_windows SET refreshed=refreshed-2592000, due=9e15");
     office.notify(&hook, on.clone()).await;

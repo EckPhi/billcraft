@@ -50,6 +50,10 @@ pub(super) async fn again(
     if !notifications::again(store, &org.id, &input.id).map_err(failed)? {
         return Err(bad("This notification does not wait any more"));
     }
-    notifications::tick(store, Utc::now()).await;
+    // The result is saved even if the browser disconnects.
+    let delivery = notifications::deliver(store.clone(), org.id, Some(input.id), Utc::now());
+    tokio::spawn(delivery)
+        .await
+        .map_err(|error| failed(error.into()))?;
     show(State(web), headers).await
 }

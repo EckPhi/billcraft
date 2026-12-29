@@ -12,7 +12,7 @@ function harness() {
   const h = (tag, attrs = {}, ...children) => ({ tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity), addEventListener() {} });
   const checkbox = (label, checked, hint) => Object.assign(h('label', {}, label, hint), { input: { checked } });
   const context = vm.createContext({
-    h, checkbox, inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }),
+    h, currentOrg: 'org', checkbox, inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }),
     field: (label, input) => h('div', {}, label, input), rowItem: (title, hint, control) => h('div', {}, title, hint, control),
     fmtDate: (value) => value, fmtTime: (value) => value, toast() {}, fail(error) { throw error; },
     api: async (method, path, body) => { calls.push([method, path, body && JSON.parse(JSON.stringify(body))]); },
@@ -36,6 +36,10 @@ test('saving keeps a secret address unless a person enters another one', async (
   await button(form, 'Save and send a test').attrs.onclick({ currentTarget: {} });
   assert.equal(calls[1][2].url, 'https://example.com/new');
   assert.equal(calls[2][1], '/api/notifications/test');
+  const saved = context.api;
+  context.api = async (...args) => { context.currentOrg = 'other'; return saved(...args); };
+  await assert.rejects(button(form, 'Save and send a test').attrs.onclick({ currentTarget: {} }), /no test was sent/);
+  assert.equal(calls.length, 4, 'the other organization gets no test');
 });
 
 test('the history explains what may not have arrived', async () => {

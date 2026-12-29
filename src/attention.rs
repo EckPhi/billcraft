@@ -302,7 +302,10 @@ impl Builder<'_> {
             }
             issue.due = due;
             issue.doubt = doubt;
-            issue.maybe_paid = found.pending || found.covered.is_none();
+            let partial = found.status == Status::Partial;
+            // Without an open amount, a credit or a discount may have settled the rest.
+            issue.maybe_paid =
+                found.pending || found.covered.is_none() || (partial && found.remaining.is_none());
             issue.months = found.months.clone();
             issue.url = found.url.clone();
         }

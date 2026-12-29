@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration, NaiveDate, Timelike, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) const SCHEMA: &str = "
@@ -117,7 +117,7 @@ impl Settings {
         let payment = |on: bool| on && !old;
         issue.state == Action::Open
             && match issue.kind {
-                Kind::Overdue => payment(self.overdue),
+                Kind::Overdue => payment(self.overdue && !issue.maybe_paid),
                 Kind::NotDue | Kind::PartlyPaid => {
                     payment(!issue.maybe_paid)
                         && self.before_due.zip(issue.due).is_some_and(|(days, due)| {
@@ -311,7 +311,8 @@ pub(crate) async fn test(store: &Store, org: &Organization) -> Result<()> {
     let message = Message {
         subject: format!("BillCraft: test notification ({})", org.name),
         text: "Notifications from BillCraft arrive here.".into(),
-        body: json!({"type": "test", "id": id, "organization": org.name}),
+        body: json!({"type": "test", "id": id, "organization": org.name, "counts": [],
+            "payments_on_hold": false}),
         id,
     };
     send(&settings, &smtp, &message).await
@@ -331,7 +332,12 @@ pub(crate) fn again(store: &Store, org: &str, id: &str) -> Result<bool> {
 type Ready = (Settings, SmtpSettings, Message);
 
 /// Decides what to tell now and saves it.
-fn prepare(store: &Store, org: &str, now: DateTime<Utc>) -> Result<Option<Ready>> {
+fn prepare(
+    store: &Store,
+    org: &str,
+    only: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Option<Ready>> {
     let known = store.read(|state| {
         let entry = state.organizations.iter().find(|entry| entry.id == org);
         let smtp = state.settings.smtp.clone();
@@ -342,11 +348,12 @@ fn prepare(store: &Store, org: &str, now: DateTime<Utc>) -> Result<Option<Ready>
     };
     let local = entry.local(now);
     let today = local.date();
-    let due = {
+    let (waiting, due) = {
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-        let waiting = waiting(&db, org)?;
+        let waiting = waiting(&db, org, only)?;
         let due = match &waiting {
             Some((_, next)) => *next <= now.timestamp(),
+            None if only.is_some() => return Ok(None),
             None => local.hour() >= settings.hour.into() && !told(&db, org, today)?,
         };
         let again = due && waiting.is_some();
@@ -360,14 +367,14 @@ fn prepare(store: &Store, org: &str, now: DateTime<Utc>) -> Result<Option<Ready>
         if !first && !again {
             return Ok(None);
         }
-        due
+        (waiting.map(|(id, _)| id), due)
     };
     let overview = attention::overview(store, org, now)?;
     let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
     let tx = db.transaction()?;
     forget_solved(&tx, org, &overview)?;
     let ready = if due {
-        choose(&tx, &entry, &settings, &overview, today, now)?
+        choose(&tx, &entry, &settings, &overview, waiting, now)?
     } else {
         None
     };
@@ -375,11 +382,17 @@ fn prepare(store: &Store, org: &str, now: DateTime<Utc>) -> Result<Option<Ready>
     Ok(ready.map(|message| (settings, smtp, message)))
 }
 
-fn waiting(db: &Connection, org: &str) -> rusqlite::Result<Option<(String, i64)>> {
+/// The oldest message that waits for another attempt, or a selected one.
+fn waiting(
+    db: &Connection,
+    org: &str,
+    only: Option<&str>,
+) -> rusqlite::Result<Option<(String, i64)>> {
     db.query_row(
         "SELECT id, next_attempt FROM notifications WHERE org=?1 AND status='waiting'
+             AND (?2 IS NULL OR id=?2)
          ORDER BY rowid LIMIT 1",
-        [org],
+        params![org, only],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()
@@ -395,8 +408,9 @@ fn told(db: &Connection, org: &str, day: NaiveDate) -> rusqlite::Result<bool> {
 
 /// An issue that is solved and comes back is told again.
 fn forget_solved(db: &Connection, org: &str, overview: &Overview) -> Result<()> {
+    let ids: HashSet<_> = overview.issues.iter().map(|issue| &issue.id).collect();
     for issue in seen(db, org)?.keys() {
-        let open = overview.issues.iter().any(|entry| entry.id == *issue);
+        let open = ids.contains(issue);
         // Old bank data hides these without solving them.
         if !open && !(overview.bank_data_old && attention::about_payment(issue)) {
             db.execute(
@@ -421,12 +435,12 @@ fn choose(
     org: &Organization,
     settings: &Settings,
     overview: &Overview,
-    today: NaiveDate,
+    waiting: Option<String>,
     now: DateTime<Utc>,
 ) -> Result<Option<Message>> {
+    let today = org.local(now).date();
     let old = overview.bank_data_old;
     let seen = seen(db, &org.id)?;
-    let waiting = waiting(db, &org.id)?.map(|(id, _)| id);
     let id = waiting.clone().unwrap_or_else(new_id);
     let new = |issue: &&Issue| match seen.get(&issue.id) {
         // The receiver may know this message already, so it only gets shorter. Changes and new
@@ -519,30 +533,40 @@ pub(crate) fn recover(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Sends what is due. Only one call runs at a time.
+/// Sends what is due.
 pub(crate) async fn tick(store: &Arc<Store>, now: DateTime<Utc>) {
-    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _running = RUNNING.lock().await;
     let orgs = store.read(|state| state.notifications.keys().cloned().collect::<Vec<_>>());
     for org in orgs {
-        let shared = store.clone();
-        let id = org.clone();
-        // Reading every invoice must not block other tasks.
-        let ready = tokio::task::spawn_blocking(move || prepare(&shared, &id, now))
-            .await
-            .context("The notification stopped")
-            .and_then(|ready| ready);
-        let result = match ready {
-            Ok(None) => Ok(()),
-            Ok(Some((settings, smtp, message))) => {
-                let result = send(&settings, &smtp, &message).await;
-                finish(store, &message.id, result, now)
-            }
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
-            eprintln!("Could not prepare a notification: {error:#}");
+        deliver(store.clone(), org, None, now).await;
+    }
+}
+
+/// Sends what is due for an organization, or only one message that waits. Only one call runs at a
+/// time.
+pub(crate) async fn deliver(
+    store: Arc<Store>,
+    org: String,
+    only: Option<String>,
+    now: DateTime<Utc>,
+) {
+    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _running = RUNNING.lock().await;
+    let shared = store.clone();
+    // Reading every invoice must not block other tasks.
+    let ready = tokio::task::spawn_blocking(move || prepare(&shared, &org, only.as_deref(), now))
+        .await
+        .context("The notification stopped")
+        .and_then(|ready| ready);
+    let result = match ready {
+        Ok(None) => Ok(()),
+        Ok(Some((settings, smtp, message))) => {
+            let result = send(&settings, &smtp, &message).await;
+            finish(&store, &message.id, result, now)
         }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        eprintln!("Could not prepare a notification: {error:#}");
     }
 }
 
