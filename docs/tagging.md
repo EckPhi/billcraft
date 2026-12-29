@@ -247,16 +247,18 @@ hour of the day.
   issue once. It does so again if the facts change, or if the issue was solved and comes back. An
   acknowledged or ignored issue is left out.
 - There is no reminder for an invoice whose payment may be on its way. Reminders about payments wait while the bank data is not recent, and the message says so.
-- A message only has the number of issues of each kind and the name of the organization. **Name the
-  invoices** adds vendors, invoice numbers, amounts and account names.
+- A message only has the number of issues of each kind. **Name the invoices** adds the name of the
+  organization, vendors, invoice numbers, amounts and account names.
 - Email uses the outgoing mail server under **Settings → Server**.
-- A webhook receives a JSON object by POST with `type` (`open_issues` or `test`), `id`,
-  `organization`, `counts` and `payments_on_hold`, and with details also `issues`. The header
-  `Idempotency-Key` has the same `id`. Redirects are not followed. The address can contain a secret,
-  so it is never shown again, and backups without credentials leave it out.
-- After a definite failure BillCraft sends the same message again by itself, first after 5 minutes and
-  later once a day. Newer issues wait for the next message. A failure can also be an error 500 that a
-  webhook returns after it did its work, so use the `Idempotency-Key` to drop repeated messages. If nobody can tell whether a message arrived, only you can send it again.
+- A webhook receives a JSON object by POST with `type` (`open_issues` or `test`), `id`, `counts` and
+  `payments_on_hold`, and with details also `organization` and `issues`. The header
+  `Idempotency-Key` has the same `id`, which always belongs to the same content. Redirects are not
+  followed. The address can contain a secret, so it is never shown again, and backups without
+  credentials leave it out.
+- After a definite failure BillCraft sends the message again by itself, first after 5 minutes and
+  later once a day. If some of its issues are solved by then, the shorter message gets a new `id`.
+  Newer issues wait for the next message. If nobody can tell whether a message arrived, for example
+  after an error 500 or 502 of a webhook, only you can send it again.
 - A restored installation sends nothing until you save these settings again.
 
 ### Webhook payload and API

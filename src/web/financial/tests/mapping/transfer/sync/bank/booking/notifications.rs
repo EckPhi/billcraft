@@ -106,6 +106,7 @@ async fn an_issue_is_told_once_until_it_changes() {
     assert_eq!(&body["id"], id);
     assert_eq!(body["counts"], json!([{"kind": "collection", "count": 1}]));
     assert!(!body.to_string().contains("Portal"), "{body}");
+    assert_eq!(body.get("organization"), None);
     for days in 0..3 {
         office.later(days, 0).await;
     }
@@ -120,6 +121,7 @@ async fn an_issue_is_told_once_until_it_changes() {
     let body = hook.take()[0].1.clone();
     assert_eq!(body["counts"][0]["count"], 1);
     assert_eq!(body["issues"][0]["detail"], "Mail: The sign-in expired");
+    assert!(body["organization"].is_string());
 
     // It was solved and comes back.
     office.broken(&["Portal"]);
@@ -149,7 +151,7 @@ async fn an_issue_is_told_once_until_it_changes() {
 
     // A message that never arrived told nothing, even if its issue was set aside meanwhile.
     office.broken(&["Bank"]);
-    hook.answer(500);
+    hook.answer(429);
     office.later(8, 0).await;
     let overview = office.overview().await;
     let mut issues = overview["issues"].as_array().unwrap().iter();
@@ -173,21 +175,35 @@ async fn failures_are_repeated_but_uncertain_messages_are_not() {
     let store = &office.world.fixture.store;
     office.broken(&["Portal", "Mail"]);
     office.notify(&hook, json!({"collection": true})).await;
-    hook.answer(500);
+    hook.answer(429);
     office.later(0, 0).await;
     let first = hook.take()[0].0.clone();
     assert_eq!(office.sent().await, ["waiting"]);
     office.later(0, 0).await;
     assert!(hook.take().is_empty(), "the next attempt waits");
-    // One issue is solved before the message arrives. A new one waits for the next message,
-    // because the receiver may know this one already.
+    // The same content keeps its ID.
+    office.later(0, 1).await;
+    assert_eq!(hook.take()[0].0, first);
+    // One issue is solved before the message arrives, so the content and the ID change. A new issue
+    // waits for the next message, because the receiver may know this one already.
     office.broken(&["Mail", "Shop"]);
     hook.answer(504);
     office.later(1, 0).await;
     let messages = hook.take();
-    assert_eq!(messages[0].0, first);
+    assert_ne!(messages[0].0, first);
+    let first = messages[0].0.clone();
     assert_eq!(messages[0].1["counts"][0]["count"], 1);
-    assert_eq!(office.sent().await, ["uncertain"]);
+    assert_eq!(office.sent().await, ["uncertain", "obsolete"]);
+    office.sql("DELETE FROM notifications WHERE status='obsolete'");
+    // Many later messages do not hide the one that a person has to send again.
+    office.sql(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<12)
+         INSERT INTO notifications(id, org, day, status, updated_at)
+         SELECT 'later-'||i, org, '2026-01-01', 'sent', '' FROM n, notifications",
+    );
+    let sent = office.sent().await;
+    assert_eq!((sent.len(), sent[10].as_str()), (11, "uncertain"));
+    office.sql("DELETE FROM notifications WHERE id LIKE 'later-%'");
     hook.answer(200);
     office.later(1, 1).await;
     assert!(hook.take().is_empty());
@@ -225,7 +241,7 @@ async fn failures_are_repeated_but_uncertain_messages_are_not() {
 
     // Everything is solved before the next attempt.
     office.broken(&["Mail", "Bank"]);
-    hook.answer(500);
+    hook.answer(429);
     office.later(5, 0).await;
     hook.take();
     office.broken(&[]);
@@ -336,4 +352,46 @@ async fn settings_stay_private_and_a_restored_copy_is_silent() {
         tick(&copy, Utc::now()).await;
         assert!(hook.take().is_empty());
     }
+}
+
+#[tokio::test]
+async fn a_webhook_that_fails_after_its_work_gets_no_second_message() {
+    let office = Office::new().await;
+    let hook = Hook::new().await;
+    office.broken(&["Portal"]);
+    office.notify(&hook, json!({"collection": true})).await;
+    for status in [500, 502, 504, 524] {
+        hook.answer(status);
+        office.later(0, 0).await;
+        assert_eq!(hook.take().len(), 1, "{status}");
+        assert_eq!(office.sent().await, ["uncertain"], "{status}");
+        office.later(1, 0).await;
+        assert!(hook.take().is_empty(), "{status}");
+        office.sql(
+            "DELETE FROM notifications; DELETE FROM notified_issues;
+             DELETE FROM notification_checks",
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_incomplete_package_stays_an_open_issue() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let good = office.invoice("good").await;
+    office.pay("p1", day(1, 3), &good, "-100.00");
+    office.pay("p2", day(1, 5), "foreign", "-5.00");
+    world.refresh().await;
+    world.paid("good", "paid").await;
+    let dest = office.adviser().await;
+    // A person exports it without a schedule, although something is missing.
+    let run = office.saved(&dest, day(1, 1)).await;
+    assert_eq!(run["incomplete"].as_array().unwrap().len(), 1, "{run}");
+    let id = format!("monthly_export:{dest}:{}", name(day(1, 1)));
+    let issue = office.issue(&id).await.unwrap();
+    let detail = issue["detail"].as_str().unwrap();
+    assert!(detail.contains("1 paid invoice of the ERP"), "{detail}");
+    let (code, _) = office.decide(&issue, "acknowledged", "").await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(office.issue(&id).await.unwrap()["state"], "acknowledged");
 }

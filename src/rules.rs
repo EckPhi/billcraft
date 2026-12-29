@@ -231,8 +231,16 @@ pub struct Evaluation {
     pub retry_text: Option<String>,
 }
 
-/// Tags that the invoice would have if undecided rules matched the unread part of the PDF. A
-/// person's choice wins over rules, so it can settle this.
+/// Whether the text of the PDF changed since the rules last ran, so the tags can be wrong until
+/// they run again.
+pub fn outdated(doc: &Document, text: &dyn Fn() -> PdfText) -> bool {
+    let seen = doc.tags.retry_text.as_deref();
+    seen.is_some_and(|seen| seen != text_fingerprint(&text()))
+}
+
+/// Tags that the invoice would have if undecided rules matched the unread part of the PDF, and
+/// those that a new text of the PDF brings once the rules run again. A person's choice wins over
+/// rules, so it can settle this.
 pub fn possible_tags(s: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Vec<String> {
     if doc.tags.retry_text.is_none() {
         return Vec::new();
@@ -242,12 +250,22 @@ pub fn possible_tags(s: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> V
         let tags = catalog.effective(&doc.org_id, tags);
         tags.iter().any(|tag| tag.id == id)
     };
-    let mut found = evaluate(&s.tagging_rules, catalog, doc, text).possible;
+    let evaluation = evaluate(&s.tagging_rules, catalog, doc, text);
+    let mut found = evaluation.possible;
     found.retain(|id| {
         let mut tags = doc.tags.clone();
         tags.automatic.push(id.clone());
         effective(&tags, id) && !effective(&doc.tags, id)
     });
+    if outdated(doc, text) {
+        let mut next = doc.tags.clone();
+        next.automatic = evaluation.results.into_iter().map(|(tag, _)| tag).collect();
+        let next = catalog.effective(&doc.org_id, &next).into_iter();
+        found.extend(
+            next.map(|tag| tag.id.clone())
+                .filter(|id| !effective(&doc.tags, id)),
+        );
+    }
     found
 }
 

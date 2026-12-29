@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 pub(crate) const SCHEMA: &str = "
     -- Decisions are only added, so they show who decided what and when it stopped to apply.
@@ -230,6 +231,8 @@ impl Builder<'_> {
             let due = doc.invoice_details.fields.get(&Field::DueDate);
             let due = due.and_then(|due| due.as_ref()?.parse::<NaiveDate>().ok());
             let mut doubt = found.doubt;
+            // The amount that is still open is known.
+            let mut certain = true;
             let (kind, detail) = match found.status {
                 Status::Paid | Status::Credited => {
                     counts.settled += 1;
@@ -257,10 +260,15 @@ impl Builder<'_> {
                     counts.open += 1;
                     let grace = Duration::days(self.org.overdue_after_days.into());
                     let late = due.map(|due| due + grace).filter(|last| *last < today);
-                    // It may have been paid on a day whose bookings are not known yet.
-                    let proven = late.is_none_or(|last| found.covered >= Some(last));
+                    // It may have been paid on a day whose bookings are not known yet, or later. Banks
+                    // and imports need some days.
+                    let recent = today - Duration::days(7);
+                    let proven = late.is_none_or(|last| {
+                        found.covered >= Some((last + Duration::days(1)).max(recent))
+                    });
                     let partial = found.status == Status::Partial;
                     let note = if partial { "Partly paid" } else { "Unpaid" };
+                    certain = !found.pending && proven && !(partial && found.covered.is_none());
                     match due {
                         // The rest may be on its way, so nobody should pay it again.
                         _ if found.pending => (
@@ -297,7 +305,7 @@ impl Builder<'_> {
                 due
             ]);
             let issue = self.invoice(kind, doc, "", facts, detail);
-            if kind != Kind::PaymentUnknown {
+            if kind != Kind::PaymentUnknown && certain {
                 issue.amount = found.remaining.clone();
             }
             issue.due = due;
@@ -370,8 +378,16 @@ impl Builder<'_> {
                 "needs_choice" => "A choice is needed before invoices can be collected",
                 _ => continue,
             };
-            let detail = format!("{}: {what}", entry.name);
-            let issue = self.add(Kind::Collection, &entry.id, json!(status), detail);
+            let message = entry.last_run.message.trim();
+            let mut detail = format!("{}: {what}", entry.name);
+            if !message.is_empty() {
+                detail = format!("{detail}. {message}");
+            }
+            // Another reason is another issue, but a new time or request number is not.
+            let words = message.split_whitespace();
+            let stable = words.filter(|word| !word.contains(|c: char| c.is_ascii_digit()));
+            let facts = json!([status, stable.collect::<Vec<_>>()]);
+            let issue = self.add(Kind::Collection, &entry.id, facts, detail);
             issue.integration = Some(entry.id.clone());
         }
     }
@@ -540,6 +556,34 @@ pub(crate) fn overview(store: &Store, org: &str, now: DateTime<Utc>) -> Result<O
     })
 }
 
+/// Ends the decisions about solved issues, even if nobody opens the overview. Otherwise a decision
+/// would also apply to the same issue when it comes back much later.
+pub(crate) fn refresh(store: &Store, now: DateTime<Utc>) -> Result<()> {
+    let orgs: Vec<String> = {
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        let mut query =
+            db.prepare("SELECT DISTINCT org FROM issue_decisions WHERE ended IS NULL")?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for org in orgs {
+        overview(store, &org, now)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn worker(store: Arc<Store>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        let store = store.clone();
+        // Reading every invoice must not block other tasks.
+        let done = tokio::task::spawn_blocking(move || refresh(&store, Utc::now())).await;
+        if let Err(error) = done.context("The check stopped").and_then(|done| done) {
+            eprintln!("Could not check the open issues: {error:#}");
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
@@ -608,9 +652,24 @@ pub(crate) struct Saved {
     ended: Option<String>,
 }
 
-/// The decisions of the organizations that the backup contains.
+/// The decisions about what the backup contains.
 pub(crate) fn saved(db: &Connection, state: &State) -> rusqlite::Result<Vec<Saved>> {
-    let known = |org: &str| state.organizations.iter().any(|entry| entry.id == org);
+    let known = |saved: &Saved| {
+        let (kind, subject) = saved.issue.split_once(':').unwrap_or_default();
+        let id = subject.split(':').next().unwrap_or_default();
+        // A backup without invoices has no exported months and no ERP connection.
+        let invoices = !state.documents.is_empty();
+        state.organizations.iter().any(|org| org.id == saved.org)
+            && match kind {
+                "collection" => state
+                    .integrations
+                    .iter()
+                    .any(|entry| entry.id == id && !entry.last_run.status.is_empty()),
+                "monthly_export" => invoices && state.destinations.iter().any(|dest| dest.id == id),
+                "bank_data" => invoices,
+                _ => state.documents.iter().any(|doc| doc.id == id),
+            }
+    };
     let mut query = db.prepare(
         "SELECT org, issue, facts, action, reason, at, ended FROM issue_decisions ORDER BY id",
     )?;
@@ -625,7 +684,7 @@ pub(crate) fn saved(db: &Connection, state: &State) -> rusqlite::Result<Vec<Save
             ended: row.get(6)?,
         })
     })?;
-    rows.filter(|entry| entry.as_ref().map_or(true, |entry| known(&entry.org)))
+    rows.filter(|entry| entry.as_ref().map_or(true, known))
         .collect()
 }
 
