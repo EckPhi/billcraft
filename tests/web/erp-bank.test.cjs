@@ -37,8 +37,8 @@ const row = (extra) => ({ account: 'Giro', transaction: 't1', allocation: 'a1', 
   standing: 'confirmed', provider_status: 'Reconciled', url: null, ...extra });
 const account = (extra) => ({ id: 'a', label: 'Giro', detail: null, start: '2026-11-01', months: [], refreshed_at: 1, observed_at: 1, pending: 0, stale: false, problem: null, covered_through: null, confirmations: [], ...extra });
 const overview = (extra) => ({ revision: 'r1', enabled: true, supported: true, accounts: [account()], ...extra });
-const entry = (extra) => ({ account: 'a', transaction: 't1', stamp: 's1', booking_date: '2026-12-02', value_date: null, amount: eur('-4.90'), incoming: false, counterparty: 'Bank',
-  description: null, url: null, matching: 'unmatched', allocated: eur('0.00'), invoices: [], review: null, ...extra });
+const entry = (extra) => ({ account: 'a', transaction: 't1', booking_date: '2026-12-02', value_date: null, amount: eur('-4.90'), incoming: false, counterparty: 'Bank',
+  description: null, url: null, matching: 'unmatched', allocated: eur('0.00'), invoices: [], ...extra });
 
 test('every state that the server can report has a label', () => {
   const app = harness();
@@ -46,7 +46,7 @@ test('every state that the server can report has a label', () => {
   const snake = (name) => name.replace(/(?!^)([A-Z])/g, '_$1').toLowerCase();
   const variants = (name) => [...rust.slice(rust.indexOf(`enum ${name} {`)).split('\n}')[0].matchAll(/^    ([A-Z]\w+),/gm)].map((match) => snake(match[1]));
   const keys = (name) => copy(vm.runInContext(`Object.keys(${name})`, app.context)).sort();
-  for (const [type, labels, count] of [['Status', 'ERP_PAYMENT_STATUS', 6], ['Doubt', 'ERP_PAYMENT_DOUBT', 10], ['Standing', 'ERP_PAYMENT_STANDING', 6], ['Matching', 'ERP_BOOKING_STATUS', 8], ['Reason', 'ERP_BOOKING_REASONS', 4]]) {
+  for (const [type, labels, count] of [['Status', 'ERP_PAYMENT_STATUS', 6], ['Doubt', 'ERP_PAYMENT_DOUBT', 10], ['Standing', 'ERP_PAYMENT_STANDING', 6], ['Matching', 'ERP_BOOKING_STATUS', 7]]) {
     assert.equal(variants(type).length, count, type);
     assert.deepEqual(variants(type).sort(), keys(labels), type);
   }
@@ -65,20 +65,27 @@ test('a payment shows bookings, and keeps unconfirmed payments apart', () => {
   assert.match(text(payment({ status: 'unknown', doubt: 'not_linked', total: null, credited: null, paid: null })), /Unknown.*no ERP record/);
 });
 
-test('only an open outgoing booking can get a reason, for the amount on screen', async () => {
-  const entries = [entry(), entry({ transaction: 't2', counterparty: 'Tenant', incoming: true, amount: eur('850.00') }), entry({ transaction: 't3', matching: 'reviewed', review: { reason: 'tax', note: 'Q4' } })];
+test('the bookings of the current month are shown without asking for a decision', async () => {
+  const entries = [entry(), entry({ transaction: 't2', counterparty: 'Tenant', incoming: true, amount: eur('850.00') })];
   const app = harness((method, path) => path.includes('/entries') ? entries : overview());
   const page = app.context.erpBank();
   await settle();
-  assert.match(app.text(page), /Giro.*Up to date.*Completeness not proven.*Tenant.*Incoming.*Tax payment: Q4/);
-  const buttons = walk(page).filter((node) => node.tag === 'button' && node.children.includes('No invoice needed'));
-  assert.equal(buttons.length, 1);
-  buttons[0].attrs.onclick();
-  const dialog = app.modals[0];
-  app.labelled(dialog.body, 'Note').value = 'Monthly fee';
-  await dialog.actions[0].onclick();
-  const sent = app.calls.find((call) => call.method === 'PUT');
-  assert.deepEqual(sent, { method: 'PUT', path: '/api/erp-bank/reviews', body: { revision: 'r1', account: 'a', transaction: 't1', stamp: 's1', reason: 'fee', note: 'Monthly fee' } });
+  assert.match(app.text(page), /Giro.*Up to date.*Completeness not proven.*Bank.*Not matched.*Tenant.*Incoming.*Not matched/);
+  assert.equal(walk(page).filter((node) => node.attrs.class === 'badge ' && node.children.includes('Not matched')).length, 2);
+  for (const label of ['No invoice needed', 'Needs a decision', 'Remove reason']) assert.equal(app.button(page, label), undefined, label);
+  const now = new Date(), month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const requested = () => app.calls.filter((call) => call.path.includes('/entries')).at(-1).path;
+  assert.equal(requested(), `/api/erp-bank/entries?month=${month}-01`);
+  const input = app.labelled(page, 'Booking month');
+  input.value = '2026-11';
+  await input.attrs.onchange();
+  assert.equal(requested(), '/api/erp-bank/entries?month=2026-11-01');
+  // A browser lets people clear the field.
+  input.value = '';
+  await input.attrs.onchange();
+  assert.equal(requested(), `/api/erp-bank/entries?month=${month}-01`);
+  app.button(page, 'Remove').attrs.onclick();
+  assert.doesNotMatch(app.confirms[0].text, /reason/);
 });
 
 test('a period is confirmed with a note, and accounts are removed only after a confirmation', async () => {

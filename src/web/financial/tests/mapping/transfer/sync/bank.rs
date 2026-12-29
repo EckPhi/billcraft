@@ -93,9 +93,9 @@ impl World {
         panic!("{id} never got the doubt {doubt}: {last}");
     }
 
-    async fn entries(&self, month: Option<NaiveDate>) -> Vec<Value> {
-        let query = month.map_or(String::new(), |month| format!("?month={month}"));
-        let path = format!("{BANK}/entries{query}");
+    /// The bookings in the month of a day.
+    async fn entries(&self, day: NaiveDate) -> Vec<Value> {
+        let path = format!("{BANK}/entries?month={day}");
         let (code, reply) = self.fixture.call("GET", &path, Value::Null).await;
         assert_eq!(code, StatusCode::OK, "{reply}");
         reply.as_array().unwrap().clone()
@@ -254,7 +254,10 @@ async fn partial_split_and_consolidated_payments_follow_the_erp() {
     world.refresh().await;
     assert_eq!(count(&world, "erp_bank_transactions"), 2);
     assert_eq!(count(&world, "erp_bank_allocations"), 3);
-    assert!(world.entries(None).await.is_empty());
+    for day in [ago(10), ago(5)] {
+        let rows = world.entries(day).await;
+        assert!(!rows.is_empty() && rows.iter().all(|row| row["matching"] == "matched"));
+    }
 }
 
 impl World {
@@ -281,7 +284,7 @@ async fn an_undone_match_never_counts_and_needs_an_explanation() {
     world.refresh().await;
     let view = world.doubt("undone", "no_longer_reported").await;
     assert_eq!(view["payments"][0]["standing"], "missing");
-    assert_eq!(world.entries(None).await[0]["matching"], "unmatched");
+    assert_eq!(world.entries(ago(10)).await[0]["matching"], "unmatched");
 
     // Its log says that a person undid it.
     let mut retracted = allocation.clone();
@@ -407,9 +410,9 @@ async fn credits_overpayments_currencies_and_contradictions_are_told_apart() {
     world.paid("foreign", "paid").await;
     world.doubt("vague", "currency").await;
     world.doubt("contradicting", "mismatch").await;
-    let open = world.entries(None).await;
-    assert_eq!(open.len(), 1);
-    assert_eq!(open[0]["matching"], "mismatch");
+    let rows = world.entries(ago(7)).await;
+    let small = rows.iter().find(|row| row["transaction"] == "t5").unwrap();
+    assert_eq!(small["matching"], "mismatch");
 
     // Without the ERP's amounts, or before it is posted, nothing is claimed.
     world.in_erp("reduced", |row| row.settlement = None);
@@ -443,7 +446,7 @@ async fn an_allocation_against_the_direction_of_its_booking_proves_nothing() {
         let view = world.doubt(id, "mismatch").await;
         assert_eq!(view["payments"][0]["standing"], "mismatched");
     }
-    assert_eq!(world.entries(None).await[0]["matching"], "mismatch");
+    assert_eq!(world.entries(ago(10)).await[0]["matching"], "mismatch");
 }
 
 #[tokio::test]
@@ -546,52 +549,31 @@ async fn an_interrupted_or_stale_import_keeps_the_facts_but_claims_nothing_new()
 }
 
 #[tokio::test]
-async fn outgoing_bookings_need_an_invoice_or_an_explicit_reason() {
+async fn a_month_lists_its_bookings_without_asking_for_a_decision() {
     let (world, _worker, ledger) = bank_world().await;
-    let mut fee = ledger.booking("fee", 10, "-4.90");
-    let incoming = ledger.booking("rent", 10, "850.00");
-    world.books().bookings = vec![fee.clone(), incoming];
+    world.books().bookings = vec![
+        ledger.booking("fee", 10, "-4.90"),
+        ledger.booking("rent", 10, "850.00"),
+        ledger.booking("earlier", 42, "-1.00"),
+    ];
     world.refresh().await;
-    let open = world.entries(None).await;
-    assert_eq!(open.len(), 1);
-    assert_eq!(open[0]["matching"], "unmatched");
-    assert_eq!(open[0]["description"], "Booking fee");
-    // Incoming bookings stay available, without any interpretation.
-    let all = world.entries(Some(ago(10))).await;
-    let rent = all.iter().find(|row| row["transaction"] == "rent").unwrap();
-    assert_eq!(rent["incoming"], true);
-    assert_eq!(rent["matching"], "unmatched");
-
-    let review = |row: &Value, reason: Value, note: &str| json!({"account": ACCOUNT, "transaction": row["transaction"], "stamp": row["stamp"], "reason": reason, "note": note});
-    let path = "/reviews";
-    for (body, expected) in [
-        (
-            review(&open[0], json!("no_document"), ""),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            review(&open[0], json!("guess"), ""),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (review(rent, json!("fee"), ""), StatusCode::BAD_REQUEST),
-        (
-            review(&open[0], json!("fee"), "Account fee"),
-            StatusCode::OK,
-        ),
-    ] {
-        let (code, reply) = world.bank("PUT", path, body).await;
-        assert_eq!(code, expected, "{reply}");
+    let rows = world.entries(ago(10)).await;
+    let row = |id: &str| rows.iter().find(|row| row["transaction"] == id);
+    for (id, incoming) in [("fee", false), ("rent", true)] {
+        let row = row(id).unwrap();
+        assert_eq!(row["incoming"], incoming);
+        assert_eq!(row["matching"], "unmatched");
+        assert_eq!(row["description"], format!("Booking {id}"));
+        assert!(row.get("review").is_none() && row.get("stamp").is_none());
     }
-    assert!(world.entries(None).await.is_empty());
+    assert!(row("earlier").is_none());
 
-    // The reason was given for another amount.
-    fee.amount = money("-49.00", "EUR");
-    fee.provenance = provenance();
-    world.books().bookings = vec![fee];
-    world.refresh().await;
-    let open = world.entries(None).await;
-    assert_eq!(open[0]["amount"]["amount"], "-49.00");
-    assert_eq!(open[0]["review"], Value::Null);
+    let path = format!("{BANK}/entries");
+    let (code, _) = world.fixture.call("GET", &path, Value::Null).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let body = json!({"account": ACCOUNT, "transaction": "fee", "stamp": "", "reason": "fee"});
+    let (code, _) = world.bank("PUT", "/reviews", body).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -602,7 +584,7 @@ async fn bank_data_stays_within_its_organization_and_selected_accounts() {
     world.books().bookings = vec![ledger.booking("own", 10, "-5.00"), other];
     world.refresh().await;
     assert_eq!(count(&world, "erp_bank_transactions"), 1);
-    for path in [BANK.to_owned(), format!("{BANK}/entries")] {
+    for path in [BANK.to_owned(), format!("{BANK}/entries?month={}", ago(10))] {
         let (code, reply) = world
             .fixture
             .call_as("other-org", "GET", &path, Value::Null)
@@ -640,16 +622,16 @@ async fn a_backup_keeps_decisions_and_the_bookings_are_read_again() {
     world.sent("kept", &[]).await;
     world.books().bookings = vec![ledger.booking("fee", 10, "-4.90")];
     world.refresh().await;
-    let open = world.entries(None).await;
-    let body = json!({"account": ACCOUNT, "transaction": "fee", "stamp": open[0]["stamp"], "reason": "fee"});
-    assert_eq!(world.bank("PUT", "/reviews", body).await.0, StatusCode::OK);
+    let body = json!({"account": ACCOUNT, "from": ago(20), "through": ago(5), "note": "Statement"});
+    let (code, reply) = world.bank("POST", "/confirmations", body).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
     let backup = backup(&world, true, true);
     worker.abort();
     let world = restore(world, &backup);
     let overview = world.fixture.call("GET", BANK, Value::Null).await.1;
     assert_eq!(overview["accounts"][0]["label"], "Giro");
     assert_eq!(count(&world, "erp_bank_transactions"), 0);
-    assert_eq!(count(&world, "erp_bank_reviews"), 1);
+    assert_eq!(count(&world, "erp_bank_confirmations"), 1);
     assert_eq!(
         world.fixture.save_credential(json!(SECRET)).await.0,
         StatusCode::OK
@@ -658,5 +640,5 @@ async fn a_backup_keeps_decisions_and_the_bookings_are_read_again() {
     let _worker = self::worker(&world.fixture);
     world.refresh().await;
     wait_for(|| (count(&world, "erp_bank_transactions") == 1).then_some(())).await;
-    assert!(world.entries(None).await.is_empty());
+    assert_eq!(world.entries(ago(10)).await[0]["transaction"], "fee");
 }
