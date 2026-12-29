@@ -369,14 +369,14 @@ async fn another_reason_reopens_a_failed_collection() {
     assert_eq!(issue["state"], "acknowledged");
 
     // An expired password is not an outage of the provider.
-    fail("The provider answered HTTP 401 (request 8a91)");
+    fail("The provider answered HTTP 401 (request 501)");
     let issue = office.issue("collection:portal").await.unwrap();
     let (code, _) = office.decide(&issue, "acknowledged", "").await;
     assert_eq!(code, StatusCode::OK);
-    fail("The provider answered HTTP 401 (request 7f22)");
+    fail("The provider answered HTTP 401 (request 502)");
     let issue = office.issue("collection:portal").await.unwrap();
     assert_eq!(issue["state"], "acknowledged");
-    fail("The provider answered HTTP 503 (request 7f22)");
+    fail("The provider answered HTTP 503 (request 502)");
     let issue = office.issue("collection:portal").await.unwrap();
     assert_eq!(issue["state"], "open");
     let (code, _) = office.decide(&issue, "acknowledged", "").await;
