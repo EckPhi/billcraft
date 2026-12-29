@@ -10,6 +10,7 @@ fn register(change: impl FnOnce(&mut Value)) -> (Value, Vec<u8>) {
     ))
     .unwrap();
     definition["id"] = json!("synthetic-register");
+    definition["minBillCraftVersion"] = json!("2.11.0");
     definition["capabilities"] = json!({
         "jurisdictions": ["AT"],
         "identifiers": [{"namespace": "register", "requires_holder": false, "format": "text"}],
@@ -160,4 +161,10 @@ fn a_search_declares_what_can_be_saved() {
     ] {
         assert!(!check(save));
     }
+    let (mut definition, _) = register(|_| {});
+    let valid = |definition: &Value| crate::plugin_store::package::validate(definition, true);
+    assert!(valid(&definition).is_ok());
+    definition["minBillCraftVersion"] = json!("2.10.0");
+    let error = valid(&definition).err().unwrap().to_string();
+    assert!(error.contains("2.11.0 or later"), "{error}");
 }

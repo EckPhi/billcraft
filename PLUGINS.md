@@ -640,7 +640,7 @@ BillCraft relies on the match result. A returned name that differs is still mark
 ##### Company search
 
 Declare `"company_search": {"save": ["legal_name", "registered_office"]}` if the source can search
-companies by name. This needs BillCraft 2.12.0. `save` lists the returned fields that the terms of the
+companies by name. Set `minBillCraftVersion` to `2.11.0` or later. `save` lists the returned fields that the terms of the
 source allow users to save in a vendor. BillCraft fills in only those.
 
 1. The user enters a name and optionally a locality. The provider receives a `name_location` query.

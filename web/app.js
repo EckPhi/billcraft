@@ -4750,6 +4750,7 @@ const COMPANY_SEARCH_STATUS = {
 function currentField(candidate, name) {
   const today = new Date().toISOString().slice(0, 10);
   return candidate.fields.find((entry) => entry.field === name && entry.origin === "returned"
+    && ["jurisdiction", "namespace", "id"].every((key) => entry.provenance[key] === candidate.record[key])
     // Sources return placeholders such as "---" for details they withhold.
     && /[\p{L}\p{N}]/u.test(entry.value)
     && (!entry.effective_from || entry.effective_from <= today) && (!entry.effective_to || entry.effective_to >= today))?.value.trim() || "";
@@ -4759,6 +4760,8 @@ function currentField(candidate, name) {
 function companySearch(inputs) {
   const org = currentOrg;
   const content = h("div", {});
+  // What the last selection filled in, so that another one, from any register, leaves no parts of it.
+  const filledIn = new Map();
   const panel = h("details", { class: "vendor-lookup" }, h("summary", {}, "Search company register"), content);
   panel.addEventListener("toggle", async () => {
     if (!panel.open || content.dataset.loaded || org !== currentOrg) return;
@@ -4773,7 +4776,7 @@ function companySearch(inputs) {
       }
       const choice = sel(providers[0].id, providers.map((provider) => [provider.id, provider.name]), { "aria-label": "Company register" });
       const form = h("div", {});
-      const draw = () => form.replaceChildren(companySearchForm(providers.find((provider) => provider.id === choice.value), inputs, org));
+      const draw = () => form.replaceChildren(companySearchForm(providers.find((provider) => provider.id === choice.value), inputs, org, filledIn));
       choice.addEventListener("change", draw);
       draw();
       content.replaceChildren(field("Company register", choice), form);
@@ -4782,15 +4785,13 @@ function companySearch(inputs) {
   return panel;
 }
 
-function companySearchForm(provider, inputs, org) {
+function companySearchForm(provider, inputs, org, filledIn) {
   const caps = provider.capabilities;
   const country = sel(caps.jurisdictions[0], caps.jurisdictions.map((code) => [code, `${supplierCountry(code)} (${code})`]), { "aria-label": "Company country" });
   const name = inp(inputs.name.value, { maxlength: 300, "aria-label": "Company name" });
   const locality = inp("", { maxlength: 300, "aria-label": "Company locality" });
   const result = h("div", { class: "small", "aria-live": "polite" });
   let busy = false;
-  // What the last selection filled in, so that another one does not leave parts of it.
-  const filledIn = new Map();
   // Asks once for each click, because a request can count towards a quota or cost money.
   const ask = async (seller, waiting, show) => {
     if (busy || org !== currentOrg) return;
@@ -4917,7 +4918,8 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
   const body = [
     detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice before creating the vendor.") : null,
-    vendor ? null : companySearch(inputs),
+    // Beside invoice details, a register could mix the data of two companies.
+    vendor || detected ? null : companySearch(inputs),
     inputField("name"),
     h("div", { class: "grid2" }, inputField("contact_email"), inputField("website")),
     inputField("postal_address"),

@@ -28,7 +28,10 @@ function harness(replies) {
 }
 
 const entry = (field, value, extra) => ({ field, value, origin: 'returned', effective_from: null, effective_to: null, ...extra });
-const candidate = (id, fields) => ({ record: { source: 'Register', jurisdiction: 'AT', namespace: 'register', id }, fields });
+const candidate = (id, fields) => {
+  const record = { source: 'Register', jurisdiction: 'AT', namespace: 'register', id };
+  return { record, fields: fields.map((field) => ({ provenance: record, ...field })) };
+};
 const provider = (extra) => ({ id: 'p', capabilities: { jurisdictions: ['AT'], identifiers: [{ namespace: 'register', requires_holder: false }], company_search: { save: ['legal_name', 'registered_office'] }, policy: { charge: null }, ...extra } });
 const button = (tree, label) => walk(tree).find((node) => node.tag === 'button' && node.children.includes(label));
 const found = { status: 'ambiguous', more: true, candidates: [candidate('1', [entry('legal_name', 'Old GmbH', { effective_to: '2020-01-01' }), entry('legal_name', 'New GmbH'), entry('registered_office', 'Linz')]), candidate('2', [entry('legal_name', 'Other GmbH')])] };
@@ -37,7 +40,7 @@ test('a selected company fills in the form from its current record', async () =>
   const full = { status: 'candidates', candidates: [candidate('1', [entry('legal_name', 'New GmbH'), entry('registered_office', 'Hauptplatz 1, 4020 Linz')])] };
   const { context, calls } = harness([found, full]);
   const inputs = { name: { value: 'New' }, postal_address: { value: '' } };
-  const form = context.companySearchForm(provider(), inputs, 'org');
+  const form = context.companySearchForm(provider(), inputs, 'org', new Map());
   await button(form, 'Search').attrs.onclick();
   assert.equal(calls[0][0], '/api/company-search');
   assert.deepEqual(calls[0][1].seller, { jurisdiction: 'AT', legal_name: 'New', locality: '' });
@@ -53,7 +56,7 @@ test('a selected company fills in the form from its current record', async () =>
 test('only details that the source lets us save are filled in', async () => {
   const { context } = harness([found]);
   const inputs = { name: { value: 'x' }, postal_address: { value: 'typed' } };
-  const form = context.companySearchForm(provider({ identifiers: [], company_search: { save: ['legal_name'] } }), inputs, 'org');
+  const form = context.companySearchForm(provider({ identifiers: [], company_search: { save: ['legal_name'] } }), inputs, 'org', new Map());
   await button(form, 'Search').attrs.onclick();
   await button(form, 'Select').attrs.onclick();
   assert.deepEqual(inputs, { name: { value: 'New GmbH' }, postal_address: { value: 'typed' } });
@@ -61,13 +64,16 @@ test('only details that the source lets us save are filled in', async () => {
 
 test('another selection leaves nothing of the first one, but keeps what a person typed', async () => {
   const first = candidate('1', [entry('legal_name', 'New GmbH'), entry('registered_office', 'Linz')]);
-  const second = candidate('2', [entry('legal_name', 'Other GmbH'), entry('registered_office', '---')]);
+  const second = candidate('2', [entry('legal_name', 'Other GmbH'), entry('registered_office', '---'), entry('registered_office', 'Wien', { provenance: { jurisdiction: 'AT', namespace: 'register', id: '3' } })]);
   const { context } = harness([{ status: 'ambiguous', candidates: [first, second] }, { status: 'candidates', candidates: [second] }]);
   const inputs = { name: { value: 'x' }, postal_address: { value: '' } };
-  const form = context.companySearchForm(provider({ identifiers: [] }), inputs, 'org');
+  const filledIn = new Map();
+  let form = context.companySearchForm(provider({ identifiers: [] }), inputs, 'org', filledIn);
   await button(form, 'Search').attrs.onclick();
   await button(form, 'Select').attrs.onclick();
   assert.equal(inputs.postal_address.value, 'Linz');
+  // Another register has its own form.
+  form = context.companySearchForm(provider({ identifiers: [] }), inputs, 'org', filledIn);
   await button(form, 'Search').attrs.onclick();
   await button(form, 'Select').attrs.onclick();
   assert.deepEqual(inputs, { name: { value: 'Other GmbH' }, postal_address: { value: '' } });
@@ -78,7 +84,7 @@ test('only the selected record counts, and a replaced form changes nothing', asy
   foreign.record.jurisdiction = 'DE';
   const { context } = harness([found, { status: 'candidates', candidates: [foreign] }, { status: 'candidates', candidates: [candidate('1', [entry('legal_name', 'New GmbH')])] }]);
   const inputs = { name: { value: 'x' }, postal_address: { value: '' } };
-  const form = context.companySearchForm(provider(), inputs, 'org');
+  const form = context.companySearchForm(provider(), inputs, 'org', new Map());
   await button(form, 'Search').attrs.onclick();
   const select = button(form, 'Select');
   await select.attrs.onclick();
@@ -91,7 +97,7 @@ test('only the selected record counts, and a replaced form changes nothing', asy
 test('a failed search leaves the form usable', async () => {
   const { context } = harness([{ status: 'no_result', candidates: [] }, { status: 'unavailable', reason: 'quota_reached' }, found, { status: 'unavailable', candidates: [] }]);
   const inputs = { name: { value: 'x' }, postal_address: { value: '' } };
-  const form = context.companySearchForm(provider(), inputs, 'org');
+  const form = context.companySearchForm(provider(), inputs, 'org', new Map());
   for (const message of [/No company found/, /Limit reached/]) {
     await button(form, 'Search').attrs.onclick();
     assert.match(text(form), message);
