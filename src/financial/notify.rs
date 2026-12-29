@@ -194,6 +194,13 @@ mod tests {
         link::storage::save_checked(&db, &scope, &link, due, late).unwrap();
         assert_eq!(tell(), 0);
         assert!(pick(late - 1).is_none());
+        // A person who asks for new bank data does not wait.
+        link::storage::recheck_failed(&db, &scope).unwrap();
+        let (_, due) = pick(time).unwrap();
+        link.problem = None;
+        link::storage::save_checked(&db, &scope, &link, due, late).unwrap();
+        link::storage::recheck_failed(&db, &scope).unwrap();
+        assert!(pick(late - 1).is_none(), "only failed checks are repeated");
     }
 
     #[test]

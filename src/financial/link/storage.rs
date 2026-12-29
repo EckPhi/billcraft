@@ -207,6 +207,18 @@ pub(in crate::financial) fn recheck_all(db: &Connection, scope: &Scope) -> rusql
     Ok(())
 }
 
+/// Ends the wait of invoices whose last answer was unusable, because a person asked for new data.
+/// Otherwise the changed payments of this request would not read them again.
+pub(in crate::financial) fn recheck_failed(db: &Connection, scope: &Scope) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE erp_links SET next_check=coalesce(min(next_check, 0), 0)-1
+         WHERE org=?1 AND connection=?2 AND company=?3
+             AND json_extract(data, '$.problem') IS NOT NULL",
+        params![scope.organization, scope.connection, scope.company],
+    )?;
+    Ok(())
+}
+
 /// The ERP said that this record changed, or its payments did. Like `recheck_all`, but several
 /// changes share one read, and a check that waits after an unusable answer keeps waiting. Returns how many invoices are due.
 pub(in crate::financial) fn changed(
