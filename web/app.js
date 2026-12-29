@@ -3144,6 +3144,7 @@ const ERP_PAYMENT_DOUBT = {
   no_longer_reported: "The ERP stopped reporting a payment without saying why. Check the match in the ERP.",
   mismatch: "The payments, the booking and the open amount in the ERP contradict each other. Check them in the ERP.",
   currency: "A payment has another currency, and the ERP did not report its amount in the invoice's currency.",
+  unconfirmed: "The ERP has a payment that no booking confirms yet. Check it before you pay.",
   coverage: "No payment was found, but the bookings since the invoice date may be incomplete.",
 };
 const ERP_PAYMENT_STANDING = {

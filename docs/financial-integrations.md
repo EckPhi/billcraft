@@ -118,10 +118,10 @@ The invoice details show the **payment according to the bank**, separately from 
 | --- | --- |
 | Paid, Partly paid, Overpaid | Confirmed allocations compared with the total minus credits |
 | Settled by credit | Credit notes or write-offs cover the whole total |
-| Unpaid | No payment, and the bookings of all accounts are complete from the invoice date to the day shown |
+| Unpaid | No payment in the bank data or the ERP, and the bookings of all accounts are complete from the invoice date to the day shown |
 | Unknown | Everything else, with the reason. Examples are bank data that is not recent, a missing amount in the invoice's currency, and amounts that contradict each other |
 
-- Only a confirmed allocation of a confirmed booking counts as paid. If the ERP considers more paid than the bookings confirm, the rest is shown as not confirmed.
+- Only a confirmed allocation of a confirmed booking counts as paid. If the ERP considers more paid than the bookings confirm, the rest is shown as not confirmed. If the bank confirms nothing yet, the invoice is **Unknown** and not **Unpaid**, so that nobody pays it twice.
 - If the ERP stops reporting an allocation or booking without a reversal or retraction, it no longer counts and the invoice becomes **Unknown**.
 - BillCraft shows the booking date that the ERP reports. It never derives one from another date. The value date stays empty if the ERP has none.
 

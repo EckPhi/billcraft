@@ -251,6 +251,8 @@ pub(super) enum Doubt {
     NoLongerReported,
     Mismatch,
     Currency,
+    /// Only the ERP knows about a payment. It may still be on its way.
+    Unconfirmed,
     /// No payment was found, but bookings could be missing.
     Coverage,
 }
@@ -354,6 +356,8 @@ fn judge(
         (_, Ordering::Less) if paid.sign() == Ordering::Greater => Status::Overpaid,
         (_, Ordering::Less) => return Err(Doubt::Mismatch),
         (Ordering::Greater, _) => Status::Partial,
+        // "Unpaid" could lead to a second payment.
+        _ if pending.sign() == Ordering::Greater => return Err(Doubt::Unconfirmed),
         _ if verdict.covered_through.is_none() => return Err(Doubt::Coverage),
         _ => Status::Unpaid,
     })

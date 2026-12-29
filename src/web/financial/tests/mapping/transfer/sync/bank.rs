@@ -492,6 +492,20 @@ async fn a_later_start_ends_the_coverage_before_it_at_once() {
 }
 
 #[tokio::test]
+async fn a_payment_that_only_the_erp_knows_is_neither_paid_nor_unpaid() {
+    let (world, _worker, _ledger) = bank_world().await;
+    for (id, open, pending) in [("all", "0.00", "100.00"), ("some", "70.00", "30.00")] {
+        world.posted(id, open, "0.00").await;
+        world.refresh().await;
+        world.recheck(id).await;
+        let view = world.doubt(id, "unconfirmed").await;
+        assert_eq!(view["covered_through"], json!(ago(0)));
+        assert_eq!(view["paid"]["amount"], "0.00");
+        assert_eq!(view["pending"]["amount"], pending);
+    }
+}
+
+#[tokio::test]
 async fn an_interrupted_or_stale_import_keeps_the_facts_but_claims_nothing_new() {
     let (world, _worker, ledger) = bank_world().await;
     let invoice = world.posted("stale", "0.00", "0.00").await;

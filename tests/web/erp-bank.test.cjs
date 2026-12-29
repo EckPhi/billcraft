@@ -46,7 +46,7 @@ test('every state that the server can report has a label', () => {
   const snake = (name) => name.replace(/(?!^)([A-Z])/g, '_$1').toLowerCase();
   const variants = (name) => [...rust.slice(rust.indexOf(`enum ${name} {`)).split('\n}')[0].matchAll(/^    ([A-Z]\w+),/gm)].map((match) => snake(match[1]));
   const keys = (name) => copy(vm.runInContext(`Object.keys(${name})`, app.context)).sort();
-  for (const [type, labels, count] of [['Status', 'ERP_PAYMENT_STATUS', 6], ['Doubt', 'ERP_PAYMENT_DOUBT', 9], ['Standing', 'ERP_PAYMENT_STANDING', 6], ['Matching', 'ERP_BOOKING_STATUS', 8], ['Reason', 'ERP_BOOKING_REASONS', 4]]) {
+  for (const [type, labels, count] of [['Status', 'ERP_PAYMENT_STATUS', 6], ['Doubt', 'ERP_PAYMENT_DOUBT', 10], ['Standing', 'ERP_PAYMENT_STANDING', 6], ['Matching', 'ERP_BOOKING_STATUS', 8], ['Reason', 'ERP_BOOKING_REASONS', 4]]) {
     assert.equal(variants(type).length, count, type);
     assert.deepEqual(variants(type).sort(), keys(labels), type);
   }
@@ -59,6 +59,9 @@ test('a payment shows bookings, and keeps unconfirmed payments apart', () => {
   assert.match(partial, /Partly paid.*60\.00 EUR of 100\.00 EUR confirmed by the bank.*40\.00 EUR is paid according to the ERP, but no booking confirms it.*Confirmed.*Booked 2026-12-02 · -60\.00 EUR · Giro/);
   assert.doesNotMatch(partial, /value date/);
   assert.match(text(payment()), /Unpaid.*No payment up to 2026-12-20/);
+  const unconfirmed = text(payment({ status: 'unknown', doubt: 'unconfirmed', pending: eur('100.00') }));
+  assert.match(unconfirmed, /Unknown.*Check it before you pay.*100\.00 EUR is paid according to the ERP, but no booking confirms it/);
+  assert.doesNotMatch(unconfirmed, /Unpaid|No payment up to/);
   assert.match(text(payment({ status: 'unknown', doubt: 'not_linked', total: null, credited: null, paid: null })), /Unknown.*no ERP record/);
 });
 
