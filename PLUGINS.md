@@ -1036,9 +1036,9 @@ A provider has no imports. It gets neither the PDF nor the key and cannot send a
 #### Module
 
 The module exports `memory`, `alloc(size) -> pointer`, and `invoke(operation, pointer, size) -> i64`,
-which returns the pointer in the upper and the size in the lower 32 bits. Input and output are JSON of
-at most 8 MiB. A call can use 256 MiB of memory and 30 seconds. To report a failure, return
-`{"error": "..."}` without any text from the document.
+which returns the pointer in the upper and the size in the lower 32 bits. The input is
+JSON of up to 8 MiB, the output of up to 32 MiB. A call can use 256 MiB of memory and 30 seconds. To
+report a failure, return `{"error": "..."}` without any text from the document.
 
 **`prepare` (operation 0)** gets:
 
@@ -1058,7 +1058,7 @@ replaces with the PDF as a data URL.
 | Field | Meaning |
 | --- | --- |
 | `model` | The model version from the answer |
-| `pages` | For each page: `page` from 1, `text` as plain text or Markdown, and optional `blocks` with `text` and `region` |
+| `pages` | For each page: `page` from 1, `text` as plain text or Markdown, and optional `blocks` with `text` and `region`. BillCraft uses up to 20,000 blocks and ignores those of further pages. |
 | `fields` | The recognized fields, described below |
 
 A `region` is `[left, top, right, bottom]` from 0 to 1, or `null`.

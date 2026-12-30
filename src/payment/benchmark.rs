@@ -431,7 +431,10 @@ async fn run_corpus() -> Result<()> {
                             ))
                         })
                         .collect();
-                    let mut analysis = provider::parse_response(&response, count).ok();
+                    let reading = super::plugin::mistral()?.read(response.clone()).ok();
+                    let mut analysis = reading
+                        .as_ref()
+                        .and_then(|reading| provider::interpret(reading, count).ok());
                     let assisted_qr = match &mut analysis {
                         Some(analysis) => {
                             Some(attach_assisted_qr(&pdf, case, analysis, codes).await)
@@ -445,7 +448,7 @@ async fn run_corpus() -> Result<()> {
                         hosted["qr_assisted"] = assisted_qr;
                     }
                     if !case.detailed.is_empty() {
-                        let experimental = (template == "detailed").then_some(&response);
+                        let experimental = reading.as_ref().filter(|_| template == "detailed");
                         hosted["detailed"] =
                             detailed::score(&case.detailed, analysis.as_ref(), experimental);
                     }

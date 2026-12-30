@@ -11,9 +11,12 @@ use wasmtime::{Engine, ExternType, Linker, Module, Store, StoreLimitsBuilder, Va
 
 /// The plugin puts this where the request needs the PDF.
 const PDF_DATA_URL: &str = "{{pdfDataUrl}}";
-/// The largest answer of a provider. A plugin can return as much.
-pub(super) const MAX_MESSAGE: usize = 8 << 20;
+/// The largest answer of a provider.
+const MAX_INPUT: usize = 8 << 20;
+/// Positions as shares of the page can be longer than in the answer.
+const MAX_OUTPUT: usize = 32 << 20;
 const MAX_MEMORY: usize = 256 << 20;
+/// More blocks are only left out, because a field does not need a position.
 const MAX_BLOCKS: usize = 20_000;
 const BASE_FUEL: u64 = 50_000_000;
 const FUEL_PER_BYTE: u64 = 2_000;
@@ -185,19 +188,20 @@ impl Plugin {
 
     pub fn read(&self, response: Value) -> Result<Reading> {
         let output = self.run(Operation::Read, &json!({ "response": response }))?;
-        let reading: Reading = serde_json::from_value(output)
+        let mut reading: Reading = serde_json::from_value(output)
             .map_err(|_| anyhow::anyhow!("{} returned an invalid result", self.name()))?;
         ensure!(
-            label(&reading.model)
-                && reading
-                    .pages
-                    .iter()
-                    .map(|page| page.blocks.len())
-                    .sum::<usize>()
-                    <= MAX_BLOCKS,
+            label(&reading.model),
             "{} returned an invalid result",
             self.name()
         );
+        let mut blocks = 0;
+        for page in &mut reading.pages {
+            blocks += page.blocks.len();
+            if blocks > MAX_BLOCKS {
+                page.blocks.clear();
+            }
+        }
         Ok(reading)
     }
 
@@ -220,7 +224,7 @@ impl Plugin {
 
     fn invoke(&self, operation: Operation, input: &[u8]) -> Result<Value> {
         // The answer is inside a small object.
-        ensure!(input.len() <= MAX_MESSAGE + 1024, "Input exceeds limit");
+        ensure!(input.len() <= MAX_INPUT + 1024, "Input exceeds limit");
         let limits = StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY)
             .memories(1)
@@ -241,7 +245,7 @@ impl Plugin {
         memory.write(&mut store, ptr as usize, input)?;
         let output = invoke.call(&mut store, (operation as i32, ptr, input.len() as u32))?;
         let (offset, size) = ((output >> 32) as usize, output as u32 as usize);
-        ensure!(size <= MAX_MESSAGE, "Output exceeds limit");
+        ensure!(size <= MAX_OUTPUT, "Output exceeds limit");
         let bytes = memory
             .data(&store)
             .get(offset..offset.saturating_add(size))
@@ -347,22 +351,26 @@ mod tests {
     }
 
     #[test]
-    fn a_large_answer_fits_the_limits() -> Result<()> {
-        let block = json!({"content": "Invoice line 1,234.50", "top_left_x": 1, "top_left_y": 1,
-            "bottom_right_x": 9, "bottom_right_y": 2});
+    fn a_large_answer_keeps_its_text_and_fields() -> Result<()> {
+        let block = json!({"content": "", "top_left_x": 1, "top_left_y": 1,
+            "bottom_right_x": 2, "bottom_right_y": 2});
         let page = |index| {
-            json!({"index": index, "markdown": "x".repeat(300_000),
-            "dimensions": {"width": 10, "height": 10}, "blocks": vec![block.clone(); 500]})
+            json!({"index": index, "markdown": "Invoice", "dimensions": {"width": 3, "height": 3},
+            "blocks": vec![block.clone(); 4_950]})
         };
         let pages: Vec<_> = (0..20).map(page).collect();
-        let response = json!({"document_annotation": "{}", "pages": pages, "model": "m"});
+        let response = json!({"document_annotation": "{\"classification\":\"uncertain\"}",
+            "pages": pages, "model": "m"});
+        let size = serde_json::to_vec(&response)?.len();
+        assert!((MAX_INPUT - (1 << 20)..MAX_INPUT).contains(&size), "{size}");
         let reading = mistral()?.read(response)?;
         assert_eq!(reading.pages.len(), 20);
         assert_eq!(reading.pages[19].number, 20);
-        assert_eq!(
-            reading.pages[0].blocks[0].region,
-            Some([0.1, 0.1, 0.9, 0.2])
-        );
+        assert_eq!(reading.pages[19].text, "Invoice");
+        assert_eq!(reading.fields["classification"], "uncertain");
+        // Positions are optional, so only those over the limit are missing.
+        assert_eq!(reading.pages[0].blocks.len(), 4_950);
+        assert!(reading.pages[19].blocks.is_empty());
         Ok(())
     }
 
