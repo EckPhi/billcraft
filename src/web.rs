@@ -903,20 +903,21 @@ async fn restore_backup(State(web): S, req: Request) -> ApiResult {
     Ok(Json(json!({"dataDir": path})))
 }
 
+/// The mail server as the browser may see it.
+fn smtp_view(state: &crate::model::State) -> Value {
+    let mut smtp = serde_json::to_value(&state.settings.smtp).unwrap_or_default();
+    let place = crate::secrets::smtp_place();
+    if state.secrets.is_unreadable(&place) || !state.settings.smtp.password.is_empty() {
+        smtp["password"] = json!(MASK);
+    }
+    smtp
+}
+
 async fn get_settings(State(web): S) -> impl IntoResponse {
     let mcp = web.app.mcp.lock().await;
-    let (settings, unreadable) = web.app.store.read(|s| {
-        let place = crate::secrets::smtp_place();
-        (s.settings.clone(), s.secrets.is_unreadable(&place))
-    });
+    let (settings, smtp) = web.app.store.read(|s| (s.settings.clone(), smtp_view(s)));
     let mut s = serde_json::to_value(settings).unwrap_or_default();
-    if unreadable
-        || s["smtp"]["password"]
-            .as_str()
-            .is_some_and(|p| !p.is_empty())
-    {
-        s["smtp"]["password"] = json!(MASK);
-    }
+    s["smtp"] = smtp;
     s["mcp"] = mcp.status();
     ([(header::CACHE_CONTROL, "no-store")], Json(s))
 }

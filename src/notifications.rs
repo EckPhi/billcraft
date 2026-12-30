@@ -1,4 +1,5 @@
-//! Tells people about open issues once a day, by email or webhook. A message is saved before it is
+//! Tells people about open issues once a day, by email, webhook or a service such as
+//! ntfy. A message is saved before it is
 //! sent. After a definite failure it is sent again. If nobody knows whether it arrived, only a
 //! person sends it again.
 use crate::attention::{self, Action, Issue, Kind, Overview};
@@ -14,6 +15,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+
+mod service;
 
 pub(crate) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS notifications (
@@ -47,6 +50,8 @@ pub enum Channel {
     #[default]
     Email,
     Webhook,
+    /// A chat or push service.
+    Service,
 }
 
 /// Everything is off until a person turns it on.
@@ -59,6 +64,9 @@ pub struct Settings {
     /// Can contain a secret.
     #[serde(default)]
     pub url: String,
+    /// The address of a chat or push service. It usually contains a secret.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub service: String,
     /// The hour of the day in the time zone of the organization.
     #[serde(default)]
     pub hour: u8,
@@ -100,7 +108,12 @@ impl Settings {
             "Remind at most 60 days before the due date"
         );
         // Settings can be saved before the channel is ready, as long as nothing is turned on.
-        if !self.active() && self.recipient.is_empty() && self.url.is_empty() {
+        let empty = match self.channel {
+            Channel::Email => &self.recipient,
+            Channel::Webhook => &self.url,
+            Channel::Service => &self.service,
+        };
+        if !self.active() && empty.is_empty() {
             return Ok(());
         }
         match self.channel {
@@ -110,6 +123,9 @@ impl Settings {
             ),
             Channel::Webhook => {
                 http_url(&self.url)?;
+            }
+            Channel::Service => {
+                service::target(&self.service)?;
             }
         }
         Ok(())
@@ -258,6 +274,7 @@ async fn send(settings: &Settings, smtp: &SmtpSettings, message: &Message) -> Re
                 .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?;
             host::post_json(url, &message.id, &message.body).await
         }
+        Channel::Service => service::send(&settings.service, &message.subject, &message.text).await,
     }
 }
 
@@ -283,9 +300,14 @@ fn settings(state: &crate::model::State, org: &str) -> Settings {
 pub(crate) fn view(store: &Store, org: &str) -> Result<Value> {
     store.read(|state| {
         let mut settings = settings(state, org);
-        let place = crate::secrets::notification_place(org);
-        if !settings.url.is_empty() || state.secrets.is_unreadable(&place) {
-            settings.url = crate::web::MASK.into();
+        for (field, value) in [
+            ("url", &mut settings.url),
+            ("service", &mut settings.service),
+        ] {
+            let place = crate::secrets::notification_place(org, field);
+            if !value.is_empty() || state.secrets.is_unreadable(&place) {
+                *value = crate::web::MASK.into();
+            }
         }
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         let mut query = db.prepare(
@@ -308,28 +330,80 @@ pub(crate) fn view(store: &Store, org: &str) -> Result<Value> {
         })?;
         let history = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"settings": settings, "history": history,
-            "mail_server": !state.settings.smtp.host.is_empty()}))
+            "services": service::names()}))
     })
 }
 
-pub(crate) fn save(store: &Store, org: &str, mut new: Settings) -> Result<()> {
-    store.try_update(|state| {
-        if new.url == crate::web::MASK {
-            new.url = settings(state, org).url;
-        } else {
-            let place = crate::secrets::notification_place(org);
-            state.secrets.forget(&place);
+/// The settings of the shared mail server that a person changed.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MailServer {
+    host: Option<String>,
+    port: Option<u16>,
+    username: Option<String>,
+    password: Option<String>,
+    from: Option<String>,
+    security: Option<String>,
+}
+
+impl MailServer {
+    fn apply(self, state: &mut crate::model::State) -> Result<()> {
+        let smtp = &mut state.settings.smtp;
+        // Other organizations use this server, even if this one gets no notifications.
+        let host = self.host.as_deref().unwrap_or_default();
+        if !host.is_empty() && host != smtp.host {
+            host::check_mail_host(host)?;
+        }
+        smtp.port = self.port.unwrap_or(smtp.port);
+        let password = self.password.filter(|value| value != crate::web::MASK);
+        if password.is_some() {
+            state.secrets.forget(&crate::secrets::smtp_place());
+        }
+        for (value, new) in [
+            (&mut smtp.host, self.host),
+            (&mut smtp.username, self.username),
+            (&mut smtp.password, password),
+            (&mut smtp.from, self.from),
+            (&mut smtp.security, self.security),
+        ] {
+            if let Some(new) = new {
+                *value = new;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Saves both or nothing.
+pub(crate) fn save(store: &Store, org: &str, mut new: Settings, smtp: MailServer) -> Result<()> {
+    let change = |state: &mut crate::model::State| {
+        smtp.apply(state)?;
+        let old = settings(state, org);
+        for (field, value, saved) in [
+            ("url", &mut new.url, old.url),
+            ("service", &mut new.service, old.service),
+        ] {
+            if value == crate::web::MASK {
+                *value = saved;
+            } else {
+                let place = crate::secrets::notification_place(org, field);
+                state.secrets.forget(&place);
+                *value = value.trim().into();
+            }
         }
         new.recipient = new.recipient.trim().into();
-        new.url = new.url.trim().into();
         new.paused = false;
         new.check()?;
+        if new.channel == Channel::Email && new.active() {
+            host::mail_sender(&state.settings.smtp)?;
+        }
         state.notifications.insert(org.into(), new);
         Ok(())
-    })?;
-    let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-    db.execute("DELETE FROM notification_checks WHERE org=?1", [org])?;
-    Ok(())
+    };
+    store.try_update_with(change, |db, _| {
+        db.execute("DELETE FROM notification_checks WHERE org=?1", [org])?;
+        Ok(())
+    })
 }
 
 /// Sends a message without any issue, to try the saved settings.

@@ -242,7 +242,7 @@ calculated from the current data each time, so a solved issue disappears by itse
 
 #### Notifications
 
-**Settings → Notifications** sends new open issues by email or to a webhook. Everything is off until
+**Settings → Notifications** sends new open issues by email, to a chat or push service, or to a webhook. Everything is off until
 you turn it on for an organization. You choose the kinds, one channel with its recipient, and the
 hour of the day.
 
@@ -252,7 +252,8 @@ hour of the day.
 - There is no reminder for an invoice whose payment may be on its way. Reminders about payments wait while the bank data is not recent, and the message says so.
 - A message only has the number of issues of each kind. **Name the invoices** adds the name of the
   organization, vendors, invoice numbers, amounts and account names.
-- Email uses the outgoing mail server under **Settings → Server**.
+- Email uses the outgoing mail server. You can enter it on this page or under **Settings → Server**.
+  All organizations use the same one.
 - A webhook receives a JSON object by POST with `type` (`open_issues` or `test`), `id`, `counts` and
   `payments_on_hold`, and with details also `organization` and `issues`. The header
   `Idempotency-Key` has the same `id`, which always belongs to the same content. Redirects are not
@@ -261,8 +262,41 @@ hour of the day.
 - After a definite failure BillCraft sends the message again by itself, first after 5 minutes and
   later once a day. If some of its issues are solved by then, the shorter message gets a new `id`.
   Newer issues wait for the next message. If nobody can tell whether a message arrived, for example
-  after an error 500 or 502 of a webhook, only you can send it again.
+  after an error 500 or 502 of a webhook or service, only you can send it again.
 - A restored installation sends nothing until you save these settings again.
+
+##### Chat and push services
+
+Choose **Chat or push service** and enter one address in the format of
+[Apprise](https://github.com/caronc/apprise) and [Mercurio](https://crates.io/crates/mercurio):
+
+| Service | Address |
+| --- | --- |
+| Discord | `https://discord.com/api/webhooks/ID/TOKEN`, as Discord shows it |
+| Google Chat | The webhook address, as Google Chat shows it |
+| Gotify | `gotifys://HOST/TOKEN` |
+| Home Assistant | `hassios://HOST/ACCESS_TOKEN` |
+| Matrix | `matrixs://USER:PASSWORD@HOST/#ROOM` |
+| Mattermost | `mmosts://HOST/TOKEN` |
+| Microsoft Teams | The address of a Power Automate workflow, as it is shown there |
+| Nextcloud Talk | `nctalks://USER:APP_PASSWORD@HOST/ROOM` |
+| ntfy | `ntfy://TOPIC` for ntfy.sh, `ntfys://USER:PASSWORD@HOST/TOPIC` for your own server |
+| Pushover | `pover://USER_KEY@API_TOKEN` |
+| Rocket.Chat | `rockets://USER:PASSWORD@HOST/#CHANNEL` |
+| Signal | `signals://HOST/FROM_NUMBER/TO_NUMBER`, with your own signal-cli-rest-api server |
+| Slack | `https://hooks.slack.com/services/A/B/C`, as Slack shows it, or `slack://BOT_TOKEN/#CHANNEL` |
+| Telegram | `tgram://BOT_TOKEN/CHAT_ID` |
+
+- For your own server, leave out the last `s` before `://` if it has no HTTPS. `?verify=no` at the
+  end accepts a certificate that nobody signed. Anybody between BillCraft and the server can then
+  read the message.
+- Anybody who knows the name of a topic on ntfy.sh can read its messages. Choose one that nobody can
+  guess, especially with **Name the invoices**.
+- The address contains a token, so BillCraft encrypts it like other credentials, never shows it
+  again, and leaves it out of backups without credentials.
+- A message that is too long for the service is cut at the end. The numbers are at its start.
+- Some services need several requests for one message, for example to sign in. If one of them
+  succeeded and a later one failed, BillCraft does not send the message again by itself.
 
 ### Webhook payload and API
 

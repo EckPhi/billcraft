@@ -184,6 +184,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
         state.settings.smtp.password.clear();
         for settings in state.notifications.values_mut() {
             settings.url.clear();
+            settings.service.clear();
         }
         // These URLs may contain credentials. Arbitrary plugin scripts and configuration
         // can also contain secrets, so export them only alongside saved credentials.

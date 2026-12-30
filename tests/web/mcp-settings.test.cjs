@@ -20,7 +20,7 @@ function harness(settings = {}, href = 'http://localhost:8080/') {
   });
   vm.runInContext(fs.readFileSync('web/paths.js', 'utf8'), context);
   const source = fs.readFileSync('web/app.js', 'utf8');
-  vm.runInContext(source.slice(source.indexOf('function serverSettings()'), source.indexOf('// ---------- plugins ----------')), context);
+  vm.runInContext(source.slice(source.indexOf('function mailServerForm('), source.indexOf('// ---------- plugins ----------')), context);
   context.serverSettings();
   return { nodes, calls, errors, save: () => nodes.find(n => n.tag === 'button' && n.children.includes('Save')).onclick() };
 }

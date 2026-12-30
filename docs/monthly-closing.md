@@ -93,7 +93,7 @@ Never edit or delete files in the package folder by hand.
 - **Open Issues** shows what needs a person in BillCraft. An empty page is not enough to close a month.
   Payments that nobody matched are only visible in the ERP and under **ERP Bank Data**, so check the
   outgoing bookings there, and the preview under **Export month**.
-- **Settings → Notifications** sends new issues by email or to a webhook, once a day at most. A quiet day
+- **Settings → Notifications** sends new issues by email, to a service such as ntfy or Slack, or to a webhook, once a day at most. A quiet day
   sends nothing, so also check that BillCraft runs, for example with a monitor that opens its address.
 - **Settings → ERP Bank Data** shows when each account was read last. If the data is old, BillCraft does
   not call an invoice unpaid and holds payment reminders.

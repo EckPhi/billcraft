@@ -270,7 +270,8 @@ async function reload(...what) {
   if (org !== currentOrg) return;
   if (keys.includes("docs")) invoiceResults = null;
   requested.forEach((key, i) => (S[key] = vals[i]));
-  if (S.state && S.state.orgId !== currentOrg) { currentOrg = S.state.orgId; localStorage.setItem("billcraft-org", currentOrg); }
+  // An older state must not undo a switch to another organization.
+  if (requested.includes("state") && S.state && S.state.orgId !== currentOrg) { currentOrg = S.state.orgId; localStorage.setItem("billcraft-org", currentOrg); }
   if (keys.includes("settings")) applyTheme(S.settings.theme);
 }
 async function switchOrg(id) {
@@ -3804,7 +3805,8 @@ function notificationSettings() {
   const body = h("div", { class: "content", style: "max-width:820px" }, h("p", { class: "muted" }, "Loading…"));
   const load = async () => {
     try {
-      const data = await api("GET", "/api/notifications");
+      const [data, server] = await Promise.all([api("GET", "/api/notifications"), api("GET", "/api/settings")]);
+      data.smtp = server.smtp;
       if (org === currentOrg && body.isConnected) body.replaceChildren(...notificationForm(data, load));
     } catch (error) { body.replaceChildren(h("p", { class: "notice", role: "alert" }, error.message)); }
   };
@@ -3812,12 +3814,15 @@ function notificationSettings() {
   return body;
 }
 
-function notificationForm(data, reload) {
+function notificationForm(data, redraw) {
   const { settings, history } = data;
   const org = currentOrg;
-  const channel = sel(settings.channel, [["email", "Email"], ["webhook", "Webhook"]], { "aria-label": "Channel" });
+  const channel = sel(settings.channel, [["email", "Email"], ["service", "Chat or push service"], ["webhook", "Webhook"]], { "aria-label": "Channel" });
   const recipient = inp(settings.recipient, { type: "email", placeholder: "you@example.com", "aria-label": "Email address" });
   const url = inp("", { placeholder: settings.url ? "Saved" : "https://example.com/hook", autocomplete: "off", "aria-label": "Webhook address" });
+  const service = inp("", { placeholder: settings.service ? "Saved" : "ntfy://my-topic", autocomplete: "off", "aria-label": "Service address" });
+  const mail = mailServerForm(data.smtp);
+  const savedMail = mail.values();
   const hour = inp(String(settings.hour), { type: "number", min: 0, max: 23, "aria-label": "Hour" });
   const days = inp(String(settings.before_due ?? 3), { type: "number", min: 0, max: 60, "aria-label": "Days before the due date" });
   const toggle = (label, hint, on) => checkbox(label, on, hint, true);
@@ -3829,29 +3834,46 @@ function notificationForm(data, reload) {
     other: toggle("Missing data and other failures", "Missing tags, PDFs and due dates, failed exports, ERP records and old bank data.", settings.other),
   };
   const details = toggle("Name the invoices", "Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers.", settings.details);
-  const email = rowItem("Email address", data.mail_server ? null : ["Set up the outgoing mail server first. ", h("a", { href: "#/settings/server" }, "Open server settings")], recipient);
+  const email = rowItem("Email address", null, recipient);
+  const mailServer = h("div", { style: "margin-top:24px" }, h("div", { class: "section-title" }, "Outgoing mail server"),
+    h("p", { class: "muted" }, "BillCraft sends the email through this server. All organizations and Email export destinations use it. It is also under ", h("a", { href: "#/settings/server" }, "Settings → Server"), "."),
+    h("div", { class: "rows" }, mail.rows));
   const hook = rowItem("Webhook address", "Receives JSON by POST. The address can contain a secret, so BillCraft never shows it again.", url);
-  const draw = () => { email.hidden = channel.value !== "email"; hook.hidden = channel.value !== "webhook"; };
+  const chat = rowItem("Service address", [`The address contains a token, so BillCraft never shows it again. Supported: ${data.services.join(", ")}. `,
+    h("a", { href: "https://github.com/EckPhi/billcraft/blob/main/docs/tagging.md#chat-and-push-services", target: "_blank", rel: "noopener" }, "How to write an address")], service);
+  const draw = () => { email.hidden = mailServer.hidden = channel.value !== "email"; chat.hidden = channel.value !== "service"; hook.hidden = channel.value !== "webhook"; };
   channel.addEventListener("change", draw);
   draw();
   const values = () => ({
-    channel: channel.value, recipient: recipient.value, url: url.value || settings.url, hour: Number(hour.value),
+    channel: channel.value, recipient: recipient.value, url: url.value || settings.url, service: service.value || settings.service || "", hour: Number(hour.value),
     before_due: kinds.before.input.checked ? Number(days.value) : null, overdue: kinds.overdue.input.checked,
     monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, other: kinds.other.input.checked, details: details.input.checked,
   });
   const run = (work, done) => async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
-    try { await work(); toast(done); await reload(); } catch (error) { fail(error); } finally { button.disabled = false; }
+    try { await work(); toast(done); await redraw(); } catch (error) { fail(error); } finally { button.disabled = false; }
   };
-  const save = () => api("PUT", "/api/notifications", values());
+  const save = async () => {
+    const smtp = mail.values();
+    const wanted = values();
+    if (wanted.channel === "email" && !smtp.host && Object.values(kinds).some((kind) => kind.input.checked)) throw new Error("Enter the outgoing mail server.");
+    if (org !== currentOrg) throw new Error("The organization changed, so nothing was saved.");
+    // Other pages can change the shared server too, so only send what changed here.
+    const changed = Object.entries(smtp).filter(([key, value]) => value !== savedMail[key]);
+    if (wanted.channel === "email" && changed.length) wanted.smtp = Object.fromEntries(changed);
+    const saved = await api("PUT", "/api/notifications", wanted);
+    // The Server page shows this copy.
+    S.settings.smtp = saved.smtp;
+  };
   return [
     h("p", { class: "muted" }, "BillCraft sends one message a day at most, and only if there is something new under ", h("a", { href: "#/attention" }, "Open Issues"), ". It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent."),
     settings.paused ? h("p", { class: "notice" }, "Notifications are paused, because this installation was restored from a backup. Save these settings to turn them on again.") : null,
     h("div", { class: "section-title" }, "Tell me about"),
     h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field("Days before the due date", days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.other),
     h("div", { class: "section-title" }, "How"),
-    h("div", { class: "rows" }, rowItem("Channel", null, channel), email, hook, rowItem("Not before", "Hour of the day, from 0 to 23.", hour)),
+    h("div", { class: "rows" }, rowItem("Channel", null, channel), email, chat, hook, rowItem("Not before", "Hour of the day, from 0 to 23.", hour)),
+    mailServer,
     h("div", { class: "card", style: "margin-top:12px" }, details),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { class: "btn primary", onclick: run(save, "Saved") }, "Save"),
@@ -4233,6 +4255,20 @@ function apiCredentialsSettings() {
   return section;
 }
 
+/** The outgoing mail server. Every organization uses the same one. */
+function mailServerForm(smtp) {
+  const host = inp(smtp.host, { placeholder: "smtp.example.com", "aria-label": "Mail server" });
+  const port = inp(smtp.port || "", { type: "number", placeholder: "465", "aria-label": "Port" });
+  const user = inp(smtp.username, { autocomplete: "off", "aria-label": "Username" });
+  const pass = inp(smtp.password || "", { type: "password", autocomplete: "new-password", "aria-label": "Password" });
+  const from = inp(smtp.from, { placeholder: "invoices@example.com", "aria-label": "From address" });
+  const security = sel(smtp.security || "tls", [["tls", "TLS (port 465)"], ["starttls", "STARTTLS (port 587)"], ["none", "None"]], { "aria-label": "Security" });
+  return {
+    rows: [rowItem("Server", "Needed for Email export destinations and email notifications.", host), rowItem("Port", null, port), rowItem("Username", null, user), rowItem("Password", null, pass), rowItem("From address", null, from), rowItem("Security", null, security)],
+    values: () => ({ host: host.value.trim(), port: Number(port.value) || 0, username: user.value, password: pass.value, from: from.value, security: security.value }),
+  };
+}
+
 function serverSettings() {
   const s = JSON.parse(JSON.stringify(S.settings));
   const mcpOn = h("input", { type: "checkbox", role: "switch", checked: !!s.mcp_enabled, "aria-label": "Enable MCP server" });
@@ -4240,11 +4276,9 @@ function serverSettings() {
   const schedOn = h("input", { type: "checkbox", role: "switch", checked: s.schedule.enabled, "aria-label": "Collect automatically" });
   const every = h("input", { type: "number", min: 1, max: 168, value: s.schedule.every_hours });
   const mode = sel(s.schedule.mode, [["smart", "Run all (skip ones that collected today)"], ["ready", "Only ready ones (never wait for a sign-in)"], ["force", "Every integration"]]);
-  const sm = s.smtp;
-  const smtp = { host: inp(sm.host, { placeholder: "smtp.example.com" }), port: h("input", { type: "number", value: sm.port || "", placeholder: "465" }), user: inp(sm.username), pass: h("input", { type: "password", value: sm.password || "" }), from: inp(sm.from, { placeholder: "invoices@example.com" }), sec: sel(sm.security || "tls", [["tls", "TLS (port 465)"], ["starttls", "STARTTLS (port 587)"], ["none", "None"]]) };
+  const mail = mailServerForm(s.smtp);
   const save = async () => {
-    const next = { ...s, mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value },
-      smtp: { host: smtp.host.value.trim(), port: Number(smtp.port.value) || 0, username: smtp.user.value, password: smtp.pass.value, from: smtp.from.value, security: smtp.sec.value } };
+    const next = { ...s, mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() };
     delete next.mcp;
     delete next.mcp_port;
     try { await api("PUT", "/api/settings", next); toast("Settings saved"); await reload("settings", "state"); render(); } catch (e) { fail(e); }
@@ -4255,7 +4289,7 @@ function serverSettings() {
       rowItem("Collect automatically", "Keeps collecting for all organizations while this server runs, also when nobody has the page open.", schedOn),
       rowItem("Every (hours)", null, every), rowItem("Mode", "Website integrations without a saved password are skipped until you sign in once in the Collect view.", mode)),
     h("div", { class: "section-title" }, icon("mail"), "Outgoing email (SMTP)"),
-    h("div", { class: "rows" }, rowItem("Server", "Needed for Email export destinations and email notifications.", smtp.host), rowItem("Port", null, smtp.port), rowItem("Username", null, smtp.user), rowItem("Password", null, smtp.pass), rowItem("From address", null, smtp.from), rowItem("Security", null, smtp.sec)),
+    h("div", { class: "rows" }, mail.rows),
     h("div", { class: "section-title" }, icon("code"), "Plugin development (MCP)"),
     h("div", { class: "rows" },
       rowItem("Enable MCP server", "Allow MCP clients to edit vendor plugins, run integrations, and control live signed-in browsers through /mcp on this web server. Off by default. Save to enable or disable access.", mcpOn),

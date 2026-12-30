@@ -755,6 +755,45 @@ async fn send_email(
     deliver_mail(smtp, email).await
 }
 
+/// Refuses what is no name or IP address, such as a name with a port.
+pub(crate) fn check_mail_host(host: &str) -> Result<()> {
+    let name = host.strip_suffix('.').unwrap_or(host);
+    let is_name = name.len() <= 253
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        });
+    ensure!(
+        is_name || host.parse::<std::net::IpAddr>().is_ok(),
+        Failure::new(
+            FailureCode::InvalidConfiguration,
+            "Enter only the name of the mail server, such as smtp.example.com. The port has its own field"
+        )
+    );
+    Ok(())
+}
+
+/// Who sends plain messages, if the mail server is set up.
+pub(crate) fn mail_sender(smtp: &SmtpSettings) -> Result<lettre::message::Mailbox> {
+    let invalid = |text: String| Failure::new(FailureCode::InvalidConfiguration, text);
+    ensure!(
+        !smtp.host.trim().is_empty(),
+        invalid("Set up the outgoing mail server (SMTP) first".into())
+    );
+    check_mail_host(&smtp.host)?;
+    let from = if smtp.from.is_empty() {
+        &smtp.username
+    } else {
+        &smtp.from
+    };
+    let from = from.parse();
+    Ok(from.map_err(|error| invalid(format!("Bad sender address: {error}")))?)
+}
+
 /// Sends a plain message that is no export.
 pub(crate) async fn send_text(
     smtp: &SmtpSettings,
@@ -763,23 +802,12 @@ pub(crate) async fn send_text(
     text: &str,
 ) -> Result<()> {
     let invalid = |text: String| Failure::new(FailureCode::InvalidConfiguration, text);
-    ensure!(
-        !smtp.host.is_empty(),
-        invalid("Set up the outgoing mail server (SMTP) in Settings → Server first".into())
-    );
+    let from = mail_sender(smtp)?;
     #[cfg(feature = "package-test")]
     crate::test_endpoints::ensure_loopback(&smtp.host)
         .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?;
-    let from = if smtp.from.is_empty() {
-        &smtp.username
-    } else {
-        &smtp.from
-    };
     let email = lettre::Message::builder()
-        .from(
-            from.parse()
-                .map_err(|error| invalid(format!("Bad sender address: {error}")))?,
-        )
+        .from(from)
         .to(recipient
             .parse()
             .map_err(|error| invalid(format!("Bad recipient address: {error}")))?)

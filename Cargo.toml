@@ -34,6 +34,8 @@ mail-parser = "0.11"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls", "hostname"] }
 base64 = "0.22"
 data-encoding = "2"
+# Knows the addresses and requests of chat and push services. BillCraft sends the requests itself.
+mercurio = { version = "=0.2.6", default-features = false, features = ["service-discord", "service-googlechat", "service-gotify", "service-homeassistant", "service-matrix", "service-mattermost", "service-nextcloudtalk", "service-ntfy", "service-pushover", "service-rocketchat", "service-signalapi", "service-slack", "service-telegram", "service-workflows"] }
 hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
