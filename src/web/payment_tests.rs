@@ -1385,6 +1385,28 @@ async fn a_saved_ocr_key_belongs_to_one_organization_and_address() -> anyhow::Re
     assert_eq!(other["saved_keys"], json!({}));
     assert_eq!(key("other"), None);
 
+    // A running analysis stops, and a restored backup does not use another account.
+    let running = store.ocr_settings(&org)?.unwrap();
+    assert!(store.ocr_key_unchanged(&org, &running).is_ok());
+    let mut replaced = mistral("eu");
+    replaced["key"] = json!("another");
+    call("PUT", path, &org, replaced).await;
+    assert!(store.ocr_key_unchanged(&org, &running).is_err());
+    let contents =
+        serde_json::from_value(json!({"documents": true, "settings": true, "credentials": true}))?;
+    let file = crate::archive::backup_file(&store, dir.path(), contents)?;
+    let target = tempfile::tempdir()?;
+    let target = target.path().join("restored");
+    crate::archive::restore_with(
+        file.path(),
+        &target,
+        crate::secrets::Keys::Same(store.read(|state| state.secrets.vault.clone())),
+    )?;
+    let restored = crate::store::Store::open(&target)?;
+    assert!(!restored.org(&org).payment_ocr.enabled);
+    assert!(restored.org("other").payment_ocr.enabled);
+    drop(restored);
+
     // The key stays for its address, but it is not used for another one.
     let (_, moved) = call("PUT", path, &org, mistral("global")).await;
     assert_eq!(moved["key_configured"], false);
@@ -1421,6 +1443,10 @@ async fn an_update_with_another_ocr_address_needs_a_new_approval() -> anyhow::Re
     assert_eq!(store.ocr_settings(&org)?.unwrap().key(), None);
     settings.as_object_mut().unwrap().remove("key");
     settings["approved_address"] = json!("https://old.example/ocr");
+    // A client that does not show the address cannot approve it.
+    let (status, _) = call("PUT", settings.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    settings["address"] = changed["addresses"]["mistral"]["eu"].clone();
     let (_, approved) = call("PUT", settings).await;
     assert_eq!(approved["approval_required"], false);
     assert_eq!(approved["key_configured"], true);
@@ -1473,6 +1499,11 @@ async fn ocr_keys_need_a_password_an_encryption_key_and_a_valid_value() -> anyho
         // Entering a path must not make BillCraft read a file of the server.
         ("google", json!("/etc/hostname")),
         ("google", json!("{}")),
+        (
+            "google",
+            json!(json!({"type": "service_account", "client_email": "me@project.iam.gserviceaccount.com",
+                "private_key": "-----BEGIN PRIVATE KEY-----\ncut off"}).to_string()),
+        ),
     ] {
         let settings = json!({"provider": provider, "region": "eu", "key": key});
         let (status, _) = signed_in(&router, &cookie, "PUT", path, &org, settings).await;

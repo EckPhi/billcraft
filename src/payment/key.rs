@@ -1,6 +1,7 @@
 //! API keys that people enter for OCR providers. A key belongs to one organization, provider and
 //! address, and only the worker gets it.
 use super::{Provider, Settings};
+use crate::model::State;
 use crate::secrets::{ocr_place, Vault};
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -54,7 +55,9 @@ pub fn check(provider: Provider, key: &str) -> Result<&str> {
             key.starts_with('{'),
             "Enter the content of the Google service-account JSON file"
         );
-        super::google::credentials_json(key)?;
+        let account = super::google::credentials_json(key)?;
+        gcp_auth::CustomServiceAccount::from_json(&account)
+            .map_err(|_| anyhow::anyhow!("The private key in the JSON file is not valid"))?;
     } else {
         ensure!(
             !key.is_empty() && key.len() <= 4096 && key.bytes().all(|byte| byte.is_ascii_graphic()),
@@ -136,14 +139,27 @@ pub fn overview(db: &Connection, vault: &Vault, org: &str) -> Result<BTreeMap<St
 impl crate::store::Store {
     /// The OCR settings of an organization with its saved key.
     pub fn ocr_settings(&self, org: &str) -> Result<Option<Settings>> {
-        self.read(|state| {
-            let Some(entry) = state.organizations.iter().find(|entry| entry.id == org) else {
-                return Ok(None);
-            };
-            let mut settings = entry.payment_ocr.clone();
-            let db = self.db.lock().unwrap_or_else(|error| error.into_inner());
-            load(&db, &state.secrets.vault, org, &mut settings)?;
-            Ok(Some(settings))
-        })
+        self.read(|state| self.ocr_settings_in(state, org))
+    }
+
+    pub fn ocr_settings_in(&self, state: &State, org: &str) -> Result<Option<Settings>> {
+        let Some(entry) = state.organizations.iter().find(|entry| entry.id == org) else {
+            return Ok(None);
+        };
+        let mut settings = entry.payment_ocr.clone();
+        let db = self.db.lock().unwrap_or_else(|error| error.into_inner());
+        load(&db, &state.secrets.vault, org, &mut settings)?;
+        Ok(Some(settings))
+    }
+
+    /// Fails if the key was removed or replaced since the settings were loaded. The fingerprint
+    /// of the settings does not show that, because it must not change with the key.
+    pub fn ocr_key_unchanged(&self, org: &str, used: &Settings) -> Result<()> {
+        let current = self.ocr_settings(org)?;
+        ensure!(
+            current.is_some_and(|current| current.saved_key == used.saved_key),
+            "The key changed during the analysis. Start it again"
+        );
+        Ok(())
     }
 }

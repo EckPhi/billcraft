@@ -7,7 +7,7 @@ const addresses = {
   mistral: { eu: 'https://eu.example/ocr', global: 'https://global.example/ocr' },
   google: { eu: 'https://eu.google.example', us: 'https://us.google.example' },
 };
-async function harness(id, settings, respond = (body) => ({ ...settings, ...body })) {
+async function harness(id, settings, respond = (body) => ({ ...settings, ...body }), secure = true) {
   const calls = [];
   let focused;
   const h = (tag, attrs = {}, ...children) => ({
@@ -19,7 +19,7 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
   });
   settings = { addresses, saved_keys: {}, key_problem: null, key_source: null, ...settings };
   const context = vm.createContext({
-    currentOrg: 'org', S: { plugins: [], state: { organization: 'My Company' } }, h, icon: () => '', avatar: () => null, pluginMissing: () => [],
+    window: { isSecureContext: secure }, currentOrg: 'org', S: { plugins: [], state: { organization: 'My Company' } }, h, icon: () => '', avatar: () => null, pluginMissing: () => [],
     inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, options, ...attrs }),
     rowItem: (...items) => h('div', {}, ...items), field: (...items) => h('div', {}, ...items),
     api: async (method, url, body) => {
@@ -114,6 +114,24 @@ test('Google takes the content of the service account file', async () => {
   assert.equal(body.address, 'https://us.google.example');
   assert.deepEqual([body.google_project, body.google_processor, body.google_version, body.region, body.key_env],
     ['project', 'abc', 'v1', 'us', 'BC_GOOGLE_COMPANY_X']);
+});
+
+test('switching the organization while a file is read sends nothing', async () => {
+  const app = await harness('google', { enabled: true, provider: 'google', region: 'eu' });
+  app.control('Service account (JSON file)').files = [{ text: async () => { app.context.currentOrg = 'other'; return '{}'; } }];
+  await app.click('Save');
+  assert.equal(app.calls.length, 1);
+});
+
+test('settings can be saved without turning the provider on, and HTTP is pointed out', async () => {
+  const app = await harness('mistral', { enabled: false, provider: 'mistral', region: 'eu' }, undefined, false);
+  assert.match(app.text(), /This page uses HTTP/);
+  await app.click('Save without turning on');
+  assert.equal(app.calls.at(-1).body.enabled, false);
+  // It would replace the provider that is on.
+  const other = await harness('azure', { enabled: true, provider: 'mistral', region: 'eu' });
+  assert.doesNotMatch(other.text(), /This page uses HTTP/);
+  assert.equal(other.button('Save without turning on'), undefined);
 });
 
 test('Docling works without a key', async () => {

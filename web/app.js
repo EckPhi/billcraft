@@ -4020,7 +4020,7 @@ function ocrSetup(id) {
     const placeholder = saved ? "Saved. Enter a new one to replace it." : chosen && settings.key_source === "server" ? "Provided by the server" : "";
     const key = problem ? null : id === "google" ? h("input", { type: "file", accept: ".json,application/json", "aria-label": keyLabel })
       : h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel, placeholder });
-    const keyHint = [id === "docling" ? "Only if your server needs one." : "", "Stored encrypted for this organization and address. BillCraft never shows it again.", id === "google" ? placeholder : ""].filter(Boolean).join(" ");
+    const keyHint = [id === "docling" ? "Only if your server needs one. An HTTP address receives it unencrypted." : "", "Stored encrypted for this organization and address. BillCraft never shows it again.", id === "google" ? placeholder : ""].filter(Boolean).join(" ");
     const enteredKey = async () => id === "google" ? key?.files?.[0]?.text() : key?.value.trim();
     const outdated = !saved ? null : !saved.readable ? `BillCraft cannot decrypt the saved ${keyName}. Enter it again or remove it.`
       : chosen && settings.address !== saved.address ? `The saved ${keyName} is for ${saved.address}, so BillCraft does not use it. Enter it again or remove it.` : null;
@@ -4044,10 +4044,12 @@ function ocrSetup(id) {
         if (id === "mistral") payload.mistral_template = draft.mistral_template ?? null;
         if (enabled && info.regions) payload.address = address();
         const entered = await enteredKey();
+        // Reading a file takes a moment, and requests go to the organization that is open.
+        if (org !== currentOrg) return;
         if (entered) payload.key = entered;
         const updated = await api("PUT", path, payload);
         if (org !== currentOrg) return;
-        draw(updated, !enabled ? "Text recognition is off" : !updated.key_configured ? `Saved, but the ${keyName} is missing. BillCraft sends nothing until you enter it.`
+        draw(updated, !enabled ? (active ? "Text recognition is off" : "Saved") : !updated.key_configured ? `Saved, but the ${keyName} is missing. BillCraft sends nothing until you enter it.`
           : active ? "Saved" : `${info.name} is on. BillCraft sends new PDFs to it.`);
       } catch (error) { status.textContent = error.message; }
     };
@@ -4073,6 +4075,7 @@ function ocrSetup(id) {
       active && settings.approval_required ? h("p", { class: "notice" }, "The address of this provider changed. Check it below and approve it. Until then, BillCraft sends nothing.") : null,
       fields, outdated ? h("p", { class: "notice" }, outdated) : null,
       key ? field(keyLabel, key, keyHint) : h("p", { class: "notice" }, problem),
+      key && !window.isSecureContext ? h("p", { class: "notice" }, `This page uses HTTP. Others in your network could read the ${keyName} while you save it. Open BillCraft over HTTPS or on the server itself first.`) : null,
       saved ? h("div", { class: "row" }, button(`Remove ${keyName}`, removeKey)) : null,
       h("details", {}, h("summary", {}, "Use an environment variable instead"),
         field("Environment variable", environment, ["The name of a variable on the server, not the key itself. A saved key takes precedence.", id === "docling" ? "It also needs a variable with the same name and _ORIGIN that contains the server address." : id === "google" ? "It contains the JSON or the path of its file." : ""].filter(Boolean).join(" ")))),
@@ -4082,7 +4085,7 @@ function ocrSetup(id) {
       active ? h("div", { class: "row" }, button(settings.approval_required ? "Approve and save" : "Save", () => save(true), "primary")) : null),
     active ? null : setupSection("enable",
       h("p", {}, "BillCraft then sends each new PDF to this provider. For earlier invoices, start the analysis in their preview.", other ? ` This replaces ${other}.` : ""),
-      h("div", { class: "row" }, button("Turn on", () => save(true), "primary")))));
+      h("div", { class: "row" }, button("Turn on", () => save(true), "primary"), settings.enabled ? null : button("Save without turning on", () => save(false))))));
     showAddress();
     return status;
   };

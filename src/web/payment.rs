@@ -27,17 +27,30 @@ fn config(web: &Web, org: &str) -> Result<OcrSettings, (StatusCode, Json<Value>)
 /// Why this installation cannot save keys, if so. Anyone who reaches a server without a password
 /// could otherwise replace them, and a key must never be stored unencrypted.
 fn key_problem(web: &Web) -> Option<String> {
+    if let Err(problem) = password_problem(web) {
+        return Some(problem.into());
+    }
     web.app.store.read(|state| {
         let vault = &state.secrets.vault;
-        if web.password.is_none() && !vault.in_window() {
-            return Some("To save a key here, protect the server with BC_PASSWORD or BC_PASSWORD_FILE first.".into());
-        }
         if vault.encrypts() {
             return None;
         }
         let problem = vault.problem().unwrap_or_default();
         Some(format!("To save a key here, set up the encryption of saved credentials with {} first. {problem}", crate::secrets::FILE_VARIABLE).trim_end().into())
     })
+}
+
+/// Only the desktop app needs no password, as long as no other computer can reach it.
+fn password_problem(web: &Web) -> Result<(), &'static str> {
+    let window = web.app.store.read(|state| state.secrets.vault.in_window());
+    let local = web
+        .app
+        .local_only
+        .load(std::sync::atomic::Ordering::Relaxed);
+    if web.password.is_some() || window && local {
+        return Ok(());
+    }
+    Err("To manage keys here, protect the server with BC_PASSWORD or BC_PASSWORD_FILE first.")
 }
 pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
@@ -96,10 +109,18 @@ pub(super) async fn put_settings(
     let template_present = payload.get("mistral_template").is_some();
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
+    let before = &org.payment_ocr;
     settings.approved_address.clear();
     settings.retain_active().map_err(bad)?;
     let address = settings.address();
     if settings.enabled {
+        // An update changed the address, and this client did not show it to anyone.
+        if shown.is_none() && before.approval_required() && before.address() == address {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "The address of the provider changed. Approve it under Settings → Plugins",
+            ));
+        }
         if shown.is_some_and(|shown| Some(shown) != address.as_ref().map(|address| json!(address)))
         {
             return Err(err(
@@ -124,32 +145,33 @@ pub(super) async fn put_settings(
             Some((settings.provider, address, entered.to_owned()))
         }
     };
+    // Together, so that nothing is ever sent with the new settings but another key.
     web.app
         .store
-        .update_documents(|s| {
-            if let Some(org) = s.organizations.iter_mut().find(|o| o.id == org.id) {
-                if !limit_present {
-                    settings.monthly_page_limit = org.payment_ocr.monthly_page_limit;
+        .try_update_with(
+            |s| {
+                if let Some(org) = s.organizations.iter_mut().find(|o| o.id == org.id) {
+                    if !limit_present {
+                        settings.monthly_page_limit = org.payment_ocr.monthly_page_limit;
+                    }
+                    if !template_present {
+                        settings
+                            .mistral_template
+                            .clone_from(&org.payment_ocr.mistral_template);
+                    }
+                    org.payment_ocr = settings;
                 }
-                if !template_present {
-                    settings
-                        .mistral_template
-                        .clone_from(&org.payment_ocr.mistral_template);
+                Ok(())
+            },
+            |db, state| match &entered {
+                None => Ok(()),
+                Some((provider, address, entered)) => {
+                    let vault = &state.secrets.vault;
+                    key::save(db, vault, &org.id, *provider, address, entered)
                 }
-                org.payment_ocr = settings;
-            }
-        })
+            },
+        )
         .map_err(storage_failure)?;
-    if let Some((provider, address, entered)) = entered {
-        let store = &web.app.store;
-        store
-            .read(|state| {
-                let vault = &state.secrets.vault;
-                let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-                key::save(&db, vault, &org.id, provider, &address, &entered)
-            })
-            .map_err(storage_failure)?;
-    }
     get_settings(State(web), headers).await
 }
 
@@ -159,6 +181,7 @@ pub(super) async fn remove_key(
     Path(provider): Path<crate::payment::Provider>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    password_problem(&web).map_err(|problem| err(StatusCode::FORBIDDEN, problem))?;
     {
         let db = web.app.store.db.lock();
         let db = db.unwrap_or_else(|error| error.into_inner());

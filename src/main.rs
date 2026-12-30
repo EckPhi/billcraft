@@ -84,6 +84,10 @@ async fn start_services(
     let url = format!("http://{}:{}", shown_host, addr.port());
     start_workers(&app, rx, schedule);
     *app.web_url.lock().unwrap() = url.clone();
+    app.local_only.store(
+        addr.ip().is_loopback(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     if let Err(error) = mcp::initialize(app.clone()).await {
         eprintln!("Plugin development MCP endpoint could not be enabled: {error:#}");
     }

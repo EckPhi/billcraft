@@ -1,5 +1,6 @@
 //! Portable, versioned backups. Restore builds a new data directory before publishing it.
 use crate::model::{Credentials, Settings, State};
+use crate::payment::key::SavedKey;
 use crate::secrets::Keys;
 use crate::store::{hex, validate_pdf_name, Store};
 use anyhow::{bail, ensure, Context, Result};
@@ -276,7 +277,16 @@ pub(crate) fn backup_file(
             !contents.credentials || !state.secrets.any_unreadable(),
             "BillCraft cannot read some saved credentials, so the backup would miss them. Provide their encryption key and restart BillCraft, enter them again, or make a backup without credentials."
         );
-        write_backup(store, selected_state(state.clone(), contents), full, dir)
+        let mut selected = selected_state(state.clone(), contents);
+        // A backup never has OCR keys. Without one, a restored installation could use the account
+        // in an environment variable instead, so someone has to turn the provider on again.
+        for org in &mut selected.organizations {
+            let settings = store.ocr_settings_in(state, &org.id)?;
+            if settings.is_some_and(|settings| settings.saved_key != SavedKey::None) {
+                org.payment_ocr.enabled = false;
+            }
+        }
+        write_backup(store, selected, full, dir)
     })
 }
 

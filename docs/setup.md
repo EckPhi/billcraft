@@ -248,10 +248,11 @@ shows the address that gets the PDFs. Only the selected provider receives them. 
 cloud fallback. Existing local PDF extraction and tagging continue.
 
 Enter the API key, or for Google the service account's JSON file, on the same page. BillCraft stores it
-encrypted for this organization, provider and address, never shows it again, and leaves it out of
-backups. If the address changes, enter the key again. A server accepts a key only with a web password
+encrypted for this organization, provider and address, and never shows it again. If the address
+changes, enter the key again. Backups do not contain the key, so the provider is off after a restore.
+Open BillCraft over HTTPS while you enter a key, because others in the network can read it over HTTP. A server accepts a key only with a web password
 (`BC_PASSWORD` or `BC_PASSWORD_FILE`) and an encryption key (`BC_SECRET_KEY_FILE`). The desktop app
-uses the system keychain and needs no password.
+uses the system keychain and needs no password, as long as it listens only on this computer.
 
 Environment variables keep working. Enter the variable's **name** under **Use an environment variable
 instead**, not the key itself, and use a separate variable for each organization. In Docker, pass it

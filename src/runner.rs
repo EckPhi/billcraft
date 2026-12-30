@@ -34,6 +34,8 @@ pub struct App {
     viewers: Mutex<HashMap<String, Instant>>,
     export_tx: mpsc::UnboundedSender<ExportJob>,
     pub web_url: Mutex<String>,
+    /// Whether only this computer can reach the web interface.
+    pub local_only: AtomicBool,
     /// The live browser screen (noVNC), when the server runs one.
     pub vnc: std::sync::OnceLock<crate::vnc::Vnc>,
 }
@@ -96,6 +98,7 @@ impl App {
             viewers: Mutex::new(HashMap::new()),
             export_tx: tx,
             web_url: Mutex::new(String::new()),
+            local_only: AtomicBool::new(false),
             vnc: std::sync::OnceLock::new(),
         });
         (app, rx)

@@ -241,8 +241,14 @@ pub async fn worker(store: Arc<Store>) {
                     &config,
                     job.operation.as_deref(),
                     |url| store.set_payment_operation(&job, url),
-                    &|| store.payment_permitted(&job),
-                    &|pages| store.reserve_payment_pages(&job, pages),
+                    &|| {
+                        store.ocr_key_unchanged(&job.org, &config)?;
+                        store.payment_permitted(&job)
+                    },
+                    &|pages| {
+                        store.ocr_key_unchanged(&job.org, &config)?;
+                        store.reserve_payment_pages(&job, pages)
+                    },
                 )
                 .await
             }

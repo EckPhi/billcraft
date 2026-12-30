@@ -131,6 +131,15 @@ impl Store {
         &self,
         f: impl FnOnce(&mut State) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
+        self.try_update_with(f, |_, _| Ok(()))
+    }
+
+    /// Saves the state and other rows in one transaction.
+    pub fn try_update_with<T>(
+        &self,
+        f: impl FnOnce(&mut State) -> anyhow::Result<T>,
+        save: impl FnOnce(&rusqlite::Connection, &State) -> anyhow::Result<()>,
+    ) -> anyhow::Result<T> {
         let mut state = self.lock();
         let documents = std::mem::take(&mut state.documents);
         let before = state.clone();
@@ -138,6 +147,7 @@ impl Store {
         let result = f(&mut state).and_then(|value| {
             let mut db = self.db.lock().unwrap();
             let tx = db.transaction()?;
+            save(&tx, &state)?;
             database::save_state(&tx, &mut state)?;
             tx.commit()?;
             Ok(value)
