@@ -61,7 +61,7 @@ test('hidden destination settings are kept until someone changes them', async ()
   let save;
   const context = vm.createContext({
     S: {}, TYPE_LABELS: {}, h, inp: (value) => h('input', { value }), exporterAccess: () => null,
-    exporterDefinitions: () => new Map([['target', { fields: ['number', 'bool', 'text', 'other'].map((type) => ({ key: type, label: type, type })).concat({ key: 'required', label: 'required', type: 'bool', required: true }) }]]),
+    exporterDefinitions: () => new Map([['target', { fields: ['number', 'bool', 'text', 'other'].map((type) => ({ key: type, label: type, type })).concat(['missing', 'empty'].map((key) => ({ key, label: key, type: 'bool', required: true }))) }]]),
     field: (label, el) => { inputs[label] = el; return el; },
     checkbox: (label, checked) => { inputs[label] = h('input', { checked }); return { input: inputs[label] }; },
     modal: (_title, _body, [action]) => { save = action.onclick; },
@@ -70,15 +70,15 @@ test('hidden destination settings are kept until someone changes them', async ()
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function editDestination('), source.indexOf('// ---------- integrations ----------')), context);
-  context.editDestination({ id: '1', exporter_id: 'target', name: 'Target', fields: { number: MASK, bool: MASK, text: MASK, other: 'same' } });
+  context.editDestination({ id: '1', exporter_id: 'target', name: 'Target', fields: { number: MASK, bool: MASK, text: MASK, other: 'same', empty: null } });
   await save();
-  assert.deepEqual(sent.pop(), { required: false });
+  assert.deepEqual(sent.pop(), { missing: false, empty: false });
   inputs.number.value = '3';
   inputs.bool.checked = true;
   inputs.bool.fire('change');
   inputs.text.value = 'new';
   await save();
-  assert.deepEqual(sent.pop(), { number: 3, bool: true, text: 'new', required: false });
+  assert.deepEqual(sent.pop(), { number: 3, bool: true, text: 'new', missing: false, empty: false });
 });
 
 test('booking settings are sent only after a change', async () => {

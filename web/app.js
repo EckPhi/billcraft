@@ -5812,7 +5812,7 @@ function editDestination(d, isNew) {
   // Settings that nobody changed are not sent, because the server may not be able to read all of them.
   const before = isNew ? {} : collectFields();
   // An exporter update can add a required checkbox, which must then be sent.
-  for (const f of fields) if (f.required && d.fields?.[f.key] === undefined) delete before[f.key];
+  for (const f of fields) if (f.required && d.fields?.[f.key] == null) delete before[f.key];
   const bookingState = () => { try { return JSON.stringify(booking()); } catch { return null; } };
   const bookingBefore = bookingState();
   const changedBooking = () => (!isNew && bookingState() !== null && bookingState() === bookingBefore ? undefined : booking());
