@@ -270,7 +270,8 @@ async function reload(...what) {
   if (org !== currentOrg) return;
   if (keys.includes("docs")) invoiceResults = null;
   requested.forEach((key, i) => (S[key] = vals[i]));
-  if (S.state && S.state.orgId !== currentOrg) { currentOrg = S.state.orgId; localStorage.setItem("billcraft-org", currentOrg); }
+  // An older state must not undo a switch to another organization.
+  if (requested.includes("state") && S.state && S.state.orgId !== currentOrg) { currentOrg = S.state.orgId; localStorage.setItem("billcraft-org", currentOrg); }
   if (keys.includes("settings")) applyTheme(S.settings.theme);
 }
 async function switchOrg(id) {
@@ -3858,14 +3859,11 @@ function notificationForm(data, redraw) {
     const wanted = values();
     if (wanted.channel === "email" && !smtp.host && Object.values(kinds).some((kind) => kind.input.checked)) throw new Error("Enter the outgoing mail server.");
     if (org !== currentOrg) throw new Error("The organization changed, so nothing was saved.");
-    // Refused notification settings must not change the server that all organizations use.
-    await api("PUT", "/api/notifications", wanted);
+    // Other pages can change the shared server too, so only send what changed here.
     const changed = Object.entries(smtp).filter(([key, value]) => value !== savedMail[key]);
-    if (wanted.channel !== "email" || !changed.length) return;
-    // Another page can have changed the other fields since this one was loaded.
-    const { mcp, mcp_port, ...server } = await api("GET", "/api/settings");
-    await api("PUT", "/api/settings", { ...server, smtp: { ...server.smtp, ...Object.fromEntries(changed) } });
-    await reload("settings");
+    if (wanted.channel === "email" && changed.length) wanted.smtp = Object.fromEntries(changed);
+    await api("PUT", "/api/notifications", wanted);
+    if (wanted.smtp) await reload("settings");
   };
   return [
     h("p", { class: "muted" }, "BillCraft sends one message a day at most, and only if there is something new under ", h("a", { href: "#/attention" }, "Open Issues"), ". It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent."),

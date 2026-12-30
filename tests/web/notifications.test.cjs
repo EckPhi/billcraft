@@ -16,7 +16,6 @@ function harness() {
     field: (label, input) => h('div', {}, label, input), rowItem: (title, hint, control) => h('div', {}, title, hint, control),
     fmtDate: (value) => value, fmtTime: (value) => value, toast() {}, fail(error) { throw error; },
     api: async (method, path, body) => {
-      if (method === 'GET') return { theme: 'dark', mcp: { running: false }, mcp_port: 1, smtp };
       calls.push([method, path, body && JSON.parse(JSON.stringify(body))]);
     },
     reload: async () => {},
@@ -71,22 +70,8 @@ test('the mail server is set up on the same page', async () => {
   labelled(form, 'Mail server').value = 'smtp.example.com';
   labelled(form, 'Password').value = 'marker';
   await button(form, 'Save').attrs.onclick({ currentTarget: {} });
-  assert.deepEqual(calls.map((call) => call[1]), ['/api/notifications', '/api/settings']);
-  assert.deepEqual(calls[1][2], { theme: 'dark', smtp: { ...smtp, password: 'marker' } }, 'fields that another page changed stay');
-
-  // Refused notification settings leave the shared server alone.
-  calls.length = 0;
-  const api = context.api;
-  context.api = async (method, path, body) => { if (path === '/api/notifications') throw new Error('refused'); return api(method, path, body); };
-  await assert.rejects(button(form, 'Save').attrs.onclick({ currentTarget: {} }), /refused/);
-  assert.equal(calls.length, 0);
-  context.api = api;
-
-  // The channel changes while the settings are saved.
-  context.api = async (method, path, body) => { labelled(form, 'Channel').value = 'service'; return api(method, path, body); };
-  await button(form, 'Save').attrs.onclick({ currentTarget: {} });
-  assert.deepEqual(calls.map((call) => call[1]), ['/api/notifications', '/api/settings']);
-  context.api = api;
+  assert.deepEqual(calls.map((call) => call[1]), ['/api/notifications']);
+  assert.deepEqual(calls[0][2].smtp, { host: 'smtp.example.com', password: 'marker' }, 'only what changed');
 
   // The form of another organization can still be visible during a switch.
   calls.length = 0;
@@ -102,6 +87,7 @@ test('the mail server is set up on the same page', async () => {
     if (channel === 'service') labelled(saved, 'Mail server').value = 'other.example.com';
     await button(saved, 'Save').attrs.onclick({ currentTarget: {} });
     assert.deepEqual(calls.map((call) => call[1]), ['/api/notifications']);
+    assert.equal(calls[0][2].smtp, undefined);
   }
 });
 
@@ -116,4 +102,14 @@ test('a saved service address is kept and never shown', async () => {
   await button(form, 'Save').attrs.onclick({ currentTarget: {} });
   assert.equal(calls[1][2].service, 'ntfy://topic');
   assert.equal(calls[1][2].url, '********');
+});
+
+test('loading only the settings does not undo a switch to another organization', async () => {
+  const context = vm.createContext({ SOURCES: { settings: '/api/settings', state: '/api/state' }, S: { state: { orgId: 'a' } }, currentOrg: 'b',
+    api: async (method, path) => path === '/api/state' ? { orgId: 'c' } : {}, applyTheme() {}, usesFullDocumentList: () => false, localStorage: { setItem() {} } });
+  vm.runInContext(source.slice(source.indexOf('async function reload('), source.indexOf('async function switchOrg(')), context);
+  await context.reload('settings');
+  assert.equal(context.currentOrg, 'b');
+  await context.reload('state');
+  assert.equal(context.currentOrg, 'c');
 });

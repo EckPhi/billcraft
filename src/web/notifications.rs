@@ -20,10 +20,15 @@ pub(super) async fn show(State(web): S, headers: HeaderMap) -> ApiResult {
 pub(super) async fn save(
     State(web): S,
     headers: HeaderMap,
-    Json(settings): Json<Settings>,
+    Json(mut input): Json<Value>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    notifications::save(&web.app.store, &org.id, settings).map_err(bad)?;
+    // Only what a person changed, because all organizations use the same server.
+    let smtp = input.as_object_mut().and_then(|input| input.remove("smtp"));
+    let smtp = smtp.map(serde_json::from_value).transpose().map_err(bad)?;
+    let settings: Settings = serde_json::from_value(input).map_err(bad)?;
+    notifications::save(&web.app.store, &org.id, settings, smtp.unwrap_or_default())
+        .map_err(bad)?;
     show(State(web), headers).await
 }
 

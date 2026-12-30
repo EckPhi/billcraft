@@ -498,3 +498,40 @@ async fn a_service_gets_one_message_and_keeps_its_address_private() {
     let copy = Store::open(&target).unwrap();
     copy.read(|state| assert_eq!(state.notifications[&fixture.org].service, ""));
 }
+
+#[tokio::test]
+async fn the_mail_server_is_saved_with_the_settings_or_not_at_all() {
+    let office = Office::new().await;
+    let fixture = &office.world.fixture;
+    let save = |recipient: &str, smtp: Value| {
+        let body =
+            json!({"channel": "email", "recipient": recipient, "overdue": true, "smtp": smtp});
+        fixture.call("PUT", PATH, body)
+    };
+    fixture.store.update(|state| {
+        state.settings.smtp.username = "somebody".into();
+        state.settings.smtp.password = "marker-secret".into();
+    });
+    let host = json!({"host": "smtp.example.com", "password": crate::web::MASK});
+    assert_eq!(save("me@example.com", host).await.0, StatusCode::OK);
+    // The first has no valid recipient, the others no valid server.
+    for (recipient, smtp) in [
+        ("nobody", json!({"host": "other.example.com"})),
+        ("other@example.com", json!({"port": 65536})),
+        ("other@example.com", json!({"unknown": 1})),
+    ] {
+        assert_eq!(save(recipient, smtp).await.0, StatusCode::BAD_REQUEST);
+    }
+    fixture.store.read(|state| {
+        let smtp = &state.settings.smtp;
+        assert_eq!(smtp.host, "smtp.example.com");
+        assert_eq!(
+            (&*smtp.username, &*smtp.password),
+            ("somebody", "marker-secret")
+        );
+        assert_eq!(
+            state.notifications[&fixture.org].recipient,
+            "me@example.com"
+        );
+    });
+}

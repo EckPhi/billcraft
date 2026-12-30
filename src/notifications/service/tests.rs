@@ -53,16 +53,27 @@ async fn a_message_reaches_a_service() {
 #[tokio::test]
 async fn a_long_message_is_cut_and_sent_once() {
     let (host, seen) = service(&[(200, "{}")]).await;
-    // Quotation marks and umlauts need more bytes than characters.
-    let text = format!("Failed exports: 1\n{}", "ü\"".repeat(20_000));
-    send(&format!("ntfy://{host}/topic"), "Title", &text)
+    let attach = format!("https://example.com/{}", "a".repeat(500));
+    let title = "\"".repeat(1000);
+    for letters in ["ü\"", "\"", "\u{1}", "😀"] {
+        seen.lock().unwrap().clear();
+        let text = format!("Failed exports: 1\n{}", letters.repeat(20_000));
+        send(
+            &format!("ntfy://{host}/topic?attach={attach}"),
+            &title,
+            &text,
+        )
         .await
         .unwrap();
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    let body: serde_json::Value = serde_json::from_str(&seen[0].1).unwrap();
-    let message = body["message"].as_str().unwrap();
-    assert!(message.starts_with("Failed exports: 1") && message.len() < 4096);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        // A file would not be JSON.
+        let body: serde_json::Value = serde_json::from_str(&seen[0].1).unwrap();
+        let message = body["message"].as_str().unwrap();
+        assert!(message.starts_with("Failed exports: 1") && message.len() < 4096);
+    }
+    let long = format!("ntfy://{host}/topic?attach={attach}{attach}");
+    assert!(target(&long).is_err());
 }
 
 #[tokio::test]

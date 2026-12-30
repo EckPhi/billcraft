@@ -14,6 +14,10 @@ const MAX_ADDRESS: usize = 4096;
 const MAX_RESPONSE: usize = 256 * 1024;
 /// In bytes. An ntfy server turns a message of more than 4096 into a file, or refuses it.
 const MAX_NTFY: usize = 3500;
+/// In bytes of JSON. Mercurio sends a file if the whole request has more than 8000. The rest is
+/// for the title and for the address, which can be in the request twice.
+const MAX_NTFY_JSON: usize = 5000;
+const MAX_NTFY_ADDRESS: usize = 600;
 /// For all requests of one message. A service can need several.
 const TOTAL: Duration = Duration::from_secs(90);
 
@@ -57,6 +61,10 @@ pub(super) fn target(address: &str) -> Result<Target> {
         full.push(if address.contains('?') { '&' } else { '?' });
         full.push_str("overflow=truncate");
     }
+    ensure!(
+        address.len() <= MAX_NTFY_ADDRESS || !is_ntfy(&full),
+        "The address of the service is too long"
+    );
     // The reasons that Mercurio gives can contain parts of the address.
     mercurio::parse(&full).map_err(|error| match error {
         Error::Config { service, .. } => {
@@ -67,6 +75,28 @@ pub(super) fn target(address: &str) -> Result<Target> {
             names().join(", ")
         ),
     })
+}
+
+fn is_ntfy(address: &str) -> bool {
+    mercurio::parse(address).is_ok_and(|target| target.service().id == "ntfy")
+}
+
+/// Cuts a message to what ntfy shows as text.
+fn short(text: &str) -> String {
+    let (mut bytes, mut json) = (0, 0);
+    let end = text.char_indices().find(|(_, letter)| {
+        bytes += letter.len_utf8();
+        json += match letter {
+            '"' | '\\' | '\n' => 2,
+            letter if letter.is_control() => 6,
+            letter => letter.len_utf8(),
+        };
+        bytes > MAX_NTFY || json > MAX_NTFY_JSON
+    });
+    match end {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.into(),
+    }
 }
 
 /// Whether Mercurio could read this name of an option as the given one.
@@ -127,9 +157,8 @@ pub(super) async fn send(address: &str, subject: &str, text: &str) -> Result<()>
     // The name of a vendor must not call everybody in a channel, as "@everyone" does.
     let quiet = |text: &str| text.replace('@', "@\u{200b}");
     let mut text = quiet(text);
-    if target.service().id == "ntfy" && text.len() > MAX_NTFY {
-        text.truncate(text.floor_char_boundary(MAX_NTFY));
-        text.push('…');
+    if target.service().id == "ntfy" {
+        text = short(&text);
     }
     let message = mercurio::Message::new(text)
         .title(quiet(subject))

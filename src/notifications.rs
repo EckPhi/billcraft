@@ -334,8 +334,44 @@ pub(crate) fn view(store: &Store, org: &str) -> Result<Value> {
     })
 }
 
-pub(crate) fn save(store: &Store, org: &str, mut new: Settings) -> Result<()> {
+/// The settings of the shared mail server that a person changed.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MailServer {
+    host: Option<String>,
+    port: Option<u16>,
+    username: Option<String>,
+    password: Option<String>,
+    from: Option<String>,
+    security: Option<String>,
+}
+
+impl MailServer {
+    fn apply(self, state: &mut crate::model::State) {
+        let smtp = &mut state.settings.smtp;
+        smtp.port = self.port.unwrap_or(smtp.port);
+        let password = self.password.filter(|value| value != crate::web::MASK);
+        if password.is_some() {
+            state.secrets.forget(&crate::secrets::smtp_place());
+        }
+        for (value, new) in [
+            (&mut smtp.host, self.host),
+            (&mut smtp.username, self.username),
+            (&mut smtp.password, password),
+            (&mut smtp.from, self.from),
+            (&mut smtp.security, self.security),
+        ] {
+            if let Some(new) = new {
+                *value = new;
+            }
+        }
+    }
+}
+
+/// Saves both or nothing.
+pub(crate) fn save(store: &Store, org: &str, mut new: Settings, smtp: MailServer) -> Result<()> {
     store.try_update(|state| {
+        smtp.apply(state);
         let old = settings(state, org);
         for (field, value, saved) in [
             ("url", &mut new.url, old.url),
