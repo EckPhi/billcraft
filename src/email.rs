@@ -334,7 +334,7 @@ fn skipped(name: &str, prior: &Document) -> String {
     if !prior.vendor.is_empty() {
         line += &format!(" from {}", prior.vendor);
     }
-    line += &format!(" ({})", prior.date);
+    line += &format!(" ({}, ID {})", prior.date, prior.id);
     if prior.deleted_at.is_some() {
         line += ", in the trash";
     }
@@ -551,14 +551,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             skipped("copy.pdf", &doc),
-            "Skipped copy.pdf: the same file is already saved as invoice.pdf from Acme (2026-12-01)"
+            "Skipped copy.pdf: the same file is already saved as invoice.pdf from Acme (2026-12-01, ID a1)"
         );
         doc.invoice_id = "R-7".into();
         doc.vendor.clear();
         doc.deleted_at = Some(Utc::now());
         assert_eq!(
             skipped("", &doc),
-            "Skipped an attachment: the same file is already saved as R-7 (2026-12-01), in the trash"
+            "Skipped an attachment: the same file is already saved as R-7 (2026-12-01, ID a1), in the trash"
         );
     }
 }
