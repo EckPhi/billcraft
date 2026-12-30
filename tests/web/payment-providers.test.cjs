@@ -236,3 +236,14 @@ test('an updated plugin that needs more settings says so', async () => {
   assert.match(app.text(), /Needs attention/);
   assert.match(app.text(), /Enter Azure resource endpoint\. Until you save valid settings/);
 });
+
+test('a plugin that never was part of BillCraft has no environment variable', async () => {
+  const app = await harness('custom', { plugin: 'mistral', plugins: { ...plugins, custom: definition('custom', 'Custom OCR', null, {
+    key: { type: 'bearer' }, settings: [origin('endpoint', 'Server address')], address: { setting: 'endpoint', values: {} } }) } });
+  assert.equal(app.control('Environment variable'), undefined);
+  app.control('Server address').value = 'https://ocr.example';
+  app.control('API key').value = 'secret';
+  await app.click('Turn on');
+  const { body } = app.calls.at(-1);
+  assert.deepEqual([body.key_env, body.key, body.values], ['', 'secret', { endpoint: 'https://ocr.example' }]);
+});

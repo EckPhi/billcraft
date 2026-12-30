@@ -153,6 +153,7 @@ pub(super) async fn put_settings(
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
     settings.approved_address.clear();
+    settings.key_removed = false;
     let mut setup = web.app.store.read(|s| Setup::new(settings, &s.plugins));
     // Turning text recognition off must work without the plugin, and changes nothing else.
     let only_off = setup.plugin.is_none() && !setup.settings.enabled && entered.is_none();
@@ -177,6 +178,7 @@ pub(super) async fn put_settings(
             Some((address, entered.to_owned()))
         }
     };
+    let key_entered = entered.is_some();
     let plugin = setup.settings.plugin.clone();
     // Together, so that nothing is ever sent with the new settings but another key.
     web.app
@@ -216,6 +218,8 @@ pub(super) async fn put_settings(
                     .settings
                     .approved_address
                     .clone_from(&before.approved_address);
+                setup.settings.key_removed =
+                    before.key_removed && before.plugin == plugin && !key_entered;
                 if setup.settings.enabled {
                     let allowed = allowed.unwrap_or_default();
                     approve(&setup, shown.as_ref(), &allowed)?;
@@ -243,6 +247,8 @@ pub(super) async fn put_settings(
             Some(Refused(status, message)) => err(*status, *message),
             None => storage_failure(error),
         })?;
+    // PDFs may have waited for these settings or the key.
+    web.app.store.payment_wanted.notify_one();
     get_settings(State(web), headers).await
 }
 
@@ -323,8 +329,14 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
         analysis: None,
         error: None,
     });
-    if job.status == "queued" && setup.plugin_missing() {
-        job.status = "plugin_missing".into();
+    if job.status == "queued" && setup.waits() {
+        let missing = setup.plugin_missing();
+        job.status = if missing {
+            "plugin_missing"
+        } else {
+            "setup_needed"
+        }
+        .into();
     }
     let local_text = web.app.store.pdf_text(doc);
     if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {

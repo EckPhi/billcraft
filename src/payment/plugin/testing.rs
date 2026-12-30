@@ -49,7 +49,11 @@ pub fn package(id: &str) -> Installed {
 pub fn setup(settings: Value) -> Setup {
     let settings: Settings = serde_json::from_value(settings).unwrap();
     let plugins = [entry(&settings.plugin)];
-    Setup::new(settings, &plugins)
+    let mut setup = Setup::new(settings, &plugins);
+    if setup.settings.approved_address.is_empty() {
+        setup.settings.approved_address = setup.address().unwrap_or_default();
+    }
+    setup
 }
 
 /// A setup that sends its requests to a local service with this key.
@@ -72,6 +76,7 @@ pub fn setup_at(settings: Value, address: &str, key: &str) -> Setup {
         }
     }
     setup.plugin = Some(Arc::new(plugin));
+    setup.settings.approved_address = setup.address().unwrap_or_default();
     setup.saved_key = SavedKey::Usable(key.to_owned());
     setup
 }

@@ -280,6 +280,9 @@ Before version 2.12.0, BillCraft contained these providers. After the update, in
 that you use. **Settings → Plugins** lists it first. Until then, new PDFs wait. The settings, keys,
 results and page counts stay, and BillCraft does not analyze any PDF again.
 
+PDFs also wait while the address of the provider needs your approval, when an update needs more settings, and
+after a deleted plugin was installed again without its key. They continue once you save what is missing.
+
 If a plugin update changes the address of the selected provider, BillCraft sends nothing until you
 approve the new address on this page.
 

@@ -1170,9 +1170,11 @@ pub fn reset(store: &Store, id: &str, token: Option<&str>) -> Result<PluginEntry
 }
 
 pub fn delete(store: &Store, id: &str) -> Result<()> {
-    let removed = store.try_update(|state| {
+    let removed = std::cell::RefCell::new(Value::Null);
+    let remove = |state: &mut State| {
         let current = find_mut(&mut state.plugins, id)?;
         crate::supplier::service::ensure_replaceable(store, current)?;
+        let definition = current.definition.clone();
         if current.definition["kind"] == package::EXPORTER {
             let package_id = current.definition["id"].as_str().unwrap_or_default();
             // Destinations never use an installed package with a reserved ID.
@@ -1189,27 +1191,37 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
         if state.integrations.iter().any(|i| i.plugin_id == id) {
             bail!("Remove the integrations that use this plugin first");
         }
-        let index = state.plugins.iter().position(|p| p.id == id);
-        index
-            .map(|index| state.plugins.remove(index))
-            .context("Plugin no longer exists")
+        if definition["kind"] == package::OCR_PROVIDER {
+            let package = definition["id"].as_str().unwrap_or_default();
+            let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+            for org in &mut state.organizations {
+                if org.payment_ocr.plugin == package {
+                    org.payment_ocr.key_removed |=
+                        crate::payment::key::saved(&db, &org.id, package)?;
+                }
+            }
+        }
+        state.plugins.retain(|p| p.id != id);
+        *removed.borrow_mut() = definition;
+        Ok(())
+    };
+    // Together, so that a failed deletion keeps the plugin with its credentials and acceptances,
+    // and a new installation never finds or loses any.
+    store.try_update_with(remove, |db, _| {
+        crate::supplier::storage::remove_credentials(db, id)?;
+        crate::supplier::storage::turn_off(db, id)?;
+        crate::supplier::storage::remove_terms_acceptances(db, id)?;
+        crate::supplier::storage::remove_field_approvals(db, id)?;
+        let removed = removed.borrow();
+        let package = removed["id"].as_str().unwrap_or_default();
+        if removed["kind"] == package::FINANCIAL_INTEGRATION {
+            crate::financial::storage::forget_package(db, package)?;
+        }
+        if removed["kind"] == package::OCR_PROVIDER {
+            crate::payment::key::remove_plugin(db, package)?;
+        }
+        Ok(())
     })?;
-    // Only once the plugin is gone, so a failed deletion keeps its credentials and acceptances.
-    let mut db = store.db.lock().unwrap();
-    crate::supplier::storage::remove_credentials(&db, id)?;
-    crate::supplier::storage::turn_off(&db, id)?;
-    crate::supplier::storage::remove_terms_acceptances(&db, id)?;
-    crate::supplier::storage::remove_field_approvals(&db, id)?;
-    if removed.definition["kind"] == package::FINANCIAL_INTEGRATION {
-        if let Some(package) = removed.definition["id"].as_str() {
-            crate::financial::storage::forget_package(&mut db, package)?;
-        }
-    }
-    if removed.definition["kind"] == package::OCR_PROVIDER {
-        if let Some(package) = removed.definition["id"].as_str() {
-            crate::payment::key::remove_plugin(&db, package)?;
-        }
-    }
     store.supplier_results.forget_plugin(id);
     Ok(())
 }

@@ -281,18 +281,18 @@ pub fn save_mapping(
 
 /// Disables every connection of an uninstalled adapter and deletes the credentials. The
 /// connection ID and mappings stay, because the ERP is still the same one if the adapter returns.
-pub fn forget_package(db: &mut Connection, package: &str) -> rusqlite::Result<()> {
-    let tx = db.transaction()?;
-    tx.execute(
+/// Call it in a transaction.
+pub fn forget_package(db: &Connection, package: &str) -> rusqlite::Result<()> {
+    db.execute(
         "DELETE FROM erp_credentials WHERE connection_id IN
          (SELECT id FROM erp_connections WHERE package = ?1)",
         [package],
     )?;
-    tx.execute(
+    db.execute(
         "UPDATE erp_connections SET approval = NULL, last_test = NULL,
              revision = lower(hex(randomblob(16)))
          WHERE package = ?1",
         [package],
     )?;
-    tx.commit()
+    Ok(())
 }

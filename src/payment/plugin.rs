@@ -180,6 +180,10 @@ impl Definition {
         }
         let setting = self.setting(&self.address.setting);
         let setting = setting.context("The OCR plugin has no setting for its address")?;
+        ensure!(
+            !setting.optional,
+            "The setting for the address of the OCR plugin cannot be optional"
+        );
         if setting.kind == SettingKind::Origin {
             ensure!(
                 self.address.values.is_empty(),
@@ -807,9 +811,15 @@ mod tests {
             ("/key", json!({"type": "bearer", "name": "X-Key"})),
             ("/key", json!({"type": "bearer", "extra": true})),
             ("/settings/0/options", json!([])),
+            ("/settings/0/optional", json!(true)),
         ] {
             let mut definition = definition(MISTRAL);
-            *definition.pointer_mut(path).unwrap() = value.clone();
+            let (parent, name) = path.rsplit_once('/').unwrap();
+            let target = definition.pointer_mut(parent).unwrap();
+            match name.parse::<usize>() {
+                Ok(index) => target[index] = value.clone(),
+                Err(_) => target[name] = value.clone(),
+            }
             assert!(Definition::parse(&definition).is_err(), "{path} {value}");
         }
     }

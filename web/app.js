@@ -1728,7 +1728,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     }
     const classifications = { ordinary_invoice: "Invoice — no printed slip detected", attached_slip: "Invoice with attached payment slip", standalone_slip: "Standalone payment slip", uncertain: "Document type needs review" };
     if (data.analysis) nodes.push(h("p", {}, classifications[data.analysis.classification] || "Document type needs review"));
-    const statuses = { disabled: "Hosted OCR is off. BillCraft can still read printed details and QR codes locally.", unavailable: "Hosted OCR credentials are missing. BillCraft can still read printed details and QR codes locally.", plugin_missing: "The plugin for hosted OCR is not installed. The analysis waits until you install it under Settings → Plugins.", not_analyzed: "This document has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
+    const statuses = { disabled: "Hosted OCR is off. BillCraft can still read printed details and QR codes locally.", unavailable: "Hosted OCR credentials are missing. BillCraft can still read printed details and QR codes locally.", plugin_missing: "The plugin for hosted OCR is not installed. The analysis waits until you install it under Settings → Plugins.", setup_needed: "The provider for hosted OCR needs your attention. The analysis waits until its settings and key are complete under Settings → Plugins.", not_analyzed: "This document has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
     if (statuses[data.status]) nodes.push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
     if (data.error) nodes.push(h("p", { class: "notice" }, data.error));
     for (const evidence of data.invoice_detail_suggestions?.collection_notices || []) {
@@ -1742,7 +1742,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     const actions = h("div", { class: "row" });
     const refresh = h("button", { class: "btn sm", onclick: refreshPanel }, "Refresh evidence");
     actions.append(refresh);
-    if (!["queued", "processing", "plugin_missing"].includes(data.status)) actions.append(h("button", { class: "btn sm", onclick: async (event) => {
+    if (!["queued", "processing", "plugin_missing", "setup_needed"].includes(data.status)) actions.append(h("button", { class: "btn sm", onclick: async (event) => {
       const button = event.currentTarget; button.disabled = true;
       try { await api("POST", `/api/documents/${d.id}/payment/analyze`, {}); refreshPanel(); } catch (error) { fail(error); button.disabled = false; }
     } }, data.analysis ? "Analyze again" : "Analyze payment details"));
@@ -4037,7 +4037,7 @@ function ocrSetup(id, plugin) {
     const enteredKey = async () => account ? key?.files?.[0]?.text() : key?.value.trim();
     const outdated = !saved ? null : !saved.readable ? `BillCraft cannot decrypt the saved ${keyName}. Enter it again or remove it.`
       : chosen && settings.address !== saved.address ? `The saved ${keyName} is for ${saved.address}, so BillCraft does not use it. Enter it again or remove it.` : null;
-    const environment = inp(draft.key_env || info.keyVariable, { "aria-label": "Environment variable" });
+    const environment = inp(draft.key_env || info.keyVariable || "", { "aria-label": "Environment variable" });
 
     const limit = inp(settings.monthly_page_limit ?? "", { type: "number", min: 0, max: 4294967295, step: 1, "aria-label": "Monthly page limit", placeholder: "Unlimited" });
     const usage = `${settings.usage_month} (UTC): ${settings.pages_used || 0} pages sent${settings.pages_remaining == null ? "" : `, ${settings.pages_remaining} remaining`}.`;
@@ -4051,7 +4051,7 @@ function ocrSetup(id, plugin) {
       }
       try {
         const values = Object.fromEntries(Object.keys(inputs).map((name) => [name, entered(name)]));
-        const payload = { enabled, plugin: id, values, key_env: environment.value.trim() || info.keyVariable, monthly_page_limit: pages, template: draft.template ?? null };
+        const payload = { enabled, plugin: id, values, key_env: environment.value.trim() || info.keyVariable || "", monthly_page_limit: pages, template: draft.template ?? null };
         if (enabled && fixed) payload.address = address();
         if (draftOnly) payload.draft = true;
         const secret = await enteredKey();
@@ -4071,12 +4071,13 @@ function ocrSetup(id, plugin) {
     },
     setupSection("connection",
       active && settings.problem ? h("p", { class: "notice" }, `${settings.problem}. Until you save valid settings, BillCraft sends nothing.`)
-        : active && settings.approval_required ? h("p", { class: "notice" }, "The address of this provider changed. Check it below and approve it. Until then, BillCraft sends nothing.") : null,
+        : active && settings.approval_required ? h("p", { class: "notice" }, "The address of this provider is not approved yet, for example because an update changed it. Check it below and approve it. Until then, BillCraft sends nothing.") : null,
       fields, outdated ? h("p", { class: "notice" }, outdated) : null,
       key ? field(keyLabel, key, keyHint) : h("p", { class: "notice" }, problem),
       key && !window.isSecureContext ? h("p", { class: "notice" }, `This page uses HTTP. Others in your network could read the ${keyName} while you save it. Open BillCraft over HTTPS or on the server itself first.`) : null,
       saved ? h("div", { class: "row" }, button(`Remove ${keyName}`, removeKey)) : null,
-      h("details", {}, h("summary", {}, "Use an environment variable instead"),
+      // Only the providers that were part of BillCraft before can use one.
+      info.keyVariable == null ? null : h("details", {}, h("summary", {}, "Use an environment variable instead"),
         field("Environment variable", environment, ["The name of a variable on the server, not the key itself. A saved key takes precedence.",
           account ? "It contains the JSON or the path of its file." : fixed ? "" : "It also needs a variable with the same name and _ORIGIN that contains the address."].filter(Boolean).join(" ")))),
     setupSection("requests", requests, info.about ? h("p", { class: "muted" }, info.about) : null),

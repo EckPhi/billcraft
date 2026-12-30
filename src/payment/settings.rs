@@ -87,6 +87,10 @@ pub struct Settings {
     /// update. BillCraft sets this, never a client.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub approved_address: String,
+    /// The saved key was deleted together with the plugin. PDFs wait until there is another one.
+    /// BillCraft sets this, never a client.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub key_removed: bool,
 }
 
 /// Settings as they are now or were before the providers became plugins.
@@ -102,6 +106,7 @@ struct Stored {
     #[serde(alias = "mistral_template")]
     template: Option<Vec<String>>,
     approved_address: String,
+    key_removed: bool,
     provider: FormerName,
     region: String,
     azure_endpoint: String,
@@ -163,6 +168,7 @@ impl From<Stored> for Settings {
             monthly_page_limit: stored.monthly_page_limit,
             template: stored.template,
             approved_address: stored.approved_address,
+            key_removed: stored.key_removed,
         }
     }
 }
@@ -284,6 +290,13 @@ impl Setup {
         self.settings.enabled && self.plugin.is_none()
     }
 
+    /// Text recognition is on, but a person first has to install the plugin again, approve its
+    /// address, complete its settings or enter the key. PDFs wait for that.
+    pub fn waits(&self) -> bool {
+        self.settings.enabled
+            && (self.validate().is_err() || self.settings.key_removed && self.key().is_none())
+    }
+
     /// Where the provider gets the PDF and the key.
     pub fn address(&self) -> Option<String> {
         self.plugin.as_ref()?.definition.address(&self.settings)
@@ -292,7 +305,6 @@ impl Setup {
     pub fn approval_required(&self) -> bool {
         self.settings.enabled
             && self.plugin.is_some()
-            && !self.settings.approved_address.is_empty()
             && self.address().as_ref() != Some(&self.settings.approved_address)
     }
 
@@ -301,6 +313,10 @@ impl Setup {
         let definition = &self.installed()?.definition;
         let mut values = definition.check_values(&self.settings.values, self.settings.enabled)?;
         std::mem::swap(&mut self.settings.values, &mut values);
+        ensure!(
+            !self.settings.enabled || self.address().is_some(),
+            "Enter the address of the provider"
+        );
         let settings = &mut self.settings;
         if settings.key_env.is_empty() && settings.enabled {
             settings.key_env = default_variable(&settings.plugin).unwrap_or("").into();
@@ -329,7 +345,7 @@ impl Setup {
         self.installed()?;
         ensure!(
             !self.approval_required(),
-            "The address of the OCR provider changed. Approve it under Settings → Plugins"
+            "The address of the OCR provider is not approved. Approve it under Settings → Plugins"
         );
         self.clone().check()
     }

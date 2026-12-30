@@ -82,6 +82,11 @@ pub fn remove(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<()> 
     Ok(())
 }
 
+pub fn saved(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<bool> {
+    let query = "SELECT EXISTS (SELECT 1 FROM ocr_keys WHERE org_id = ?1 AND provider = ?2)";
+    db.query_row(query, [org, key_place(plugin)], |row| row.get(0))
+}
+
 /// For all organizations, when the plugin is deleted.
 pub fn remove_plugin(db: &Connection, plugin: &str) -> rusqlite::Result<()> {
     db.execute(

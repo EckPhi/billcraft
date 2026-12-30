@@ -120,7 +120,7 @@ pub async fn analyze(
 
     if !setup.settings.enabled || !setup.credentials_configured() {
         let reason = if setup.approval_required() {
-            "The address of the OCR provider changed. Approve it under Settings → Plugins."
+            "The address of the OCR provider is not approved. Approve it under Settings → Plugins."
         } else {
             "Printed OCR is unavailable."
         };
@@ -223,8 +223,8 @@ pub async fn worker(store: Arc<Store>) {
                 None
             });
             let enabled = config.as_ref().is_some_and(|c| c.settings.enabled);
-            // The plugin was deleted a moment ago. The job waits for it like the others.
-            if config.as_ref().is_some_and(Setup::plugin_missing) {
+            // For example, the plugin was deleted a moment ago. The job waits like the others.
+            if config.as_ref().is_some_and(Setup::waits) {
                 if let Err(error) = store.unclaim_payment(&job) {
                     eprintln!("Could not keep a payment job: {error}");
                 }
@@ -378,10 +378,10 @@ mod tests {
         let store = Store::open(dir.path())?;
         let org = store.org("").id;
         store.update(|s| {
-            s.organizations[0].payment_ocr = Settings {
-                enabled: true,
-                ..Default::default()
-            }
+            s.organizations[0].payment_ocr = crate::payment::plugin::testing::setup(
+                serde_json::json!({"enabled": true, "region": "eu"}),
+            )
+            .settings
         });
         plugin::testing::install(&store);
         let doc = serde_json::from_value(

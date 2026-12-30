@@ -47,7 +47,8 @@ pub fn interpret(reading: &Reading, expected_pages: u32) -> Result<Analysis> {
             "Invalid or repeated OCR page"
         );
     }
-    let partial = page_map.len() != expected_pages as usize
+    let partial = reading.uncertain
+        || page_map.len() != expected_pages as usize
         || pages.iter().any(|page| page.text.trim().is_empty());
     let classification = annotation["classification"]
         .as_str()

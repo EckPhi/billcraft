@@ -220,12 +220,16 @@ impl Store {
             Ok(review)
         })?
     }
-    /// The next jobs. Those of an organization whose OCR plugin is not installed wait for it.
+    /// The next jobs. Those of an organization whose OCR provider needs a person first wait.
     pub fn pending_payments(&self) -> Result<Vec<PendingJob>> {
         let waiting: Vec<String> = self.read(|state| {
             let orgs = state.organizations.iter();
-            orgs.filter(|org| Setup::new(org.payment_ocr.clone(), &state.plugins).plugin_missing())
-                .map(|org| org.id.clone())
+            orgs.map(|org| &org.id)
+                .filter(|org| {
+                    let setup = self.ocr_setup_in(state, org).ok().flatten();
+                    setup.is_some_and(|setup| setup.waits())
+                })
+                .cloned()
                 .collect()
         });
         let waiting = serde_json::to_string(&waiting)?;

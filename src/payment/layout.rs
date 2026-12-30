@@ -273,6 +273,9 @@ pub(super) fn interpret(reading: plugin::Reading, expected: u32) -> Result<Analy
     let mut pages = Vec::new();
     for page in reading.pages {
         writer.lines = Vec::new();
+        if page.blocks.is_empty() {
+            uncertain |= !writer.markdown(&page.text)?;
+        }
         for block in page.blocks {
             if block.missing {
                 writer.line(SECTION_BREAK, None)?;
@@ -317,6 +320,43 @@ impl Writer {
             }),
         });
         Ok(())
+    }
+
+    /// Writes a page that has no blocks. Returns whether everything in it could be kept.
+    fn markdown(&mut self, text: &str) -> Result<bool> {
+        let mut complete = true;
+        let mut table = plugin::Table {
+            rows: Vec::new(),
+            region: None,
+        };
+        // The empty line at the end closes a table.
+        for line in text.lines().chain([""]) {
+            if let Some(row) = line.trim().strip_prefix('|') {
+                let cells = row.strip_suffix('|').unwrap_or(row).split('|');
+                let cells = cells.enumerate().map(|(column, text)| plugin::Cell {
+                    text: Some(text.replace("**", "").trim().to_owned()),
+                    column: Some(column as u64),
+                    spans: false,
+                    region: None,
+                });
+                // An empty header and the line below it say nothing.
+                if !row.chars().all(|c| " |:-".contains(c)) {
+                    table.rows.push(cells.collect());
+                }
+                continue;
+            }
+            if !table.rows.is_empty() {
+                complete &= self.table(&table)?;
+                table.rows.clear();
+            }
+            if line.len() > 4096 {
+                complete = false;
+                self.line(SECTION_BREAK, None)?;
+            } else {
+                self.line(line.replace("**", "").trim(), None)?;
+            }
+        }
+        Ok(complete)
     }
 
     /// Writes a table so that no value gets the label of another one. Returns whether everything

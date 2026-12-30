@@ -83,6 +83,11 @@ fn settings_are_scoped_and_validated_and_have_limits() -> anyhow::Result<()> {
     google.validate()?;
     assert!(check(&google, 16, 100).is_err());
     assert!(check(&google, 15, 100).is_ok());
+    // Nothing is sent to an address that nobody approved.
+    let mut unapproved = google.clone();
+    unapproved.settings.approved_address.clear();
+    assert!(unapproved.approval_required() && unapproved.waits());
+    assert!(unapproved.validate().is_err());
     google.settings.values.remove("project");
     assert!(google.validate().is_err());
     // Without its plugin, nothing is sent, but the settings are fine.
@@ -341,10 +346,10 @@ fn upload_guard_rechecks_live_document_and_provider_opt_in() -> anyhow::Result<(
     let store = crate::store::Store::open(dir.path())?;
     let org = store.org("").id;
     store.update(|s| {
-        s.organizations[0].payment_ocr = Settings {
-            enabled: true,
-            ..Default::default()
-        }
+        s.organizations[0].payment_ocr = crate::payment::plugin::testing::setup(
+            serde_json::json!({"enabled": true, "region": "eu"}),
+        )
+        .settings
     });
     testing::install(&store);
     let doc = serde_json::from_value(
@@ -398,4 +403,41 @@ fn schema_four_upgrade_adds_operation_state_without_losing_review() -> anyhow::R
         assert_eq!(count, 1);
     }
     Ok(())
+}
+
+#[test]
+fn pages_without_blocks_are_read_line_by_line() {
+    let read = |text: &str| {
+        let reading = json!({"model": "text", "pages": [{"page": 1, "text": text}]});
+        layout::interpret(serde_json::from_value(reading).unwrap(), 1).unwrap()
+    };
+    let slip = read("# Zahlungsanweisung\n\n**Empfänger:** Example\nIBAN: AT61 1904 3002 3457 3201\n\n| | |\n|---|---|\n| Betrag | EUR 12,30 |\n");
+    assert_eq!(slip.classification, "standalone_slip");
+    let value = |name: &str| slip.instructions[0].printed[name].value.as_deref();
+    assert_eq!(value("payee"), Some("Example"));
+    assert_eq!(value("iban"), Some("AT611904300234573201"));
+    assert_eq!(value("amount"), Some("12.30"));
+    // A table in which the values cannot be told apart, or a line that is too long.
+    for unclear in [
+        "| IBAN | Betrag | x |\n|---|---|---|\n| 1 | 2 | 3 |".to_owned(),
+        "x".repeat(5000),
+    ] {
+        let read = read(&format!("Rechnung\n{unclear}"));
+        assert!(read.partial && read.classification == "uncertain");
+    }
+}
+
+#[test]
+fn an_uncertain_answer_with_fields_suggests_no_invoice_fields() {
+    let read = |uncertain: bool| {
+        let item = json!({"raw": "42", "quote": "Rechnungsnummer: 42", "page": 1});
+        let reading = json!({"model": "fields", "uncertain": uncertain,
+            "pages": [{"page": 1, "text": "Rechnungsnummer: 42"}],
+            "fields": {"classification": "ordinary_invoice", "instructions": [], "invoice": {"invoice_id": item}}});
+        provider::interpret(&serde_json::from_value(reading).unwrap(), 1).unwrap()
+    };
+    assert_eq!(read(false).invoice["invoice_id"].value, "42");
+    let uncertain = read(true);
+    assert!(uncertain.partial && uncertain.invoice.is_empty());
+    assert_eq!(uncertain.classification, "uncertain");
 }

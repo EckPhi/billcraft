@@ -1084,8 +1084,8 @@ It returns:
 | Field | Meaning |
 | --- | --- |
 | `model` | The model that read the document |
-| `pages` | For each page: `page` from 1, optional `text` as plain text or Markdown, and optional `blocks` in reading order. BillCraft uses up to 20,000 blocks and ignores those of further pages. |
-| `uncertain` | `true` if the answer is incomplete |
+| `pages` | For each page: `page` from 1, optional `text` as plain text or Markdown, and optional `blocks` in reading order. BillCraft uses up to 20,000 blocks and ignores those of further pages. Without `fields`, it reads the blocks, and the lines of `text` for a page without blocks. |
+| `uncertain` | `true` if the answer is incomplete. BillCraft then keeps the slips for review and suggests no invoice fields. |
 | `fields` | The recognized fields, described below. Optional. |
 
 A block is a line with `text` and `region`, a `table` with `rows` and `region`, or `{"break": true}` where
