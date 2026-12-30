@@ -17,6 +17,8 @@ const MAX_NTFY: usize = 3500;
 /// In bytes of JSON. Mercurio sends a file if the whole request has more than 8000. The rest is
 /// for the title and for the address, which can be in the request twice.
 const MAX_NTFY_JSON: usize = 5000;
+/// In characters.
+const MAX_NTFY_TITLE: usize = 200;
 const MAX_NTFY_ADDRESS: usize = 600;
 /// For all requests of one message. A service can need several.
 const TOTAL: Duration = Duration::from_secs(90);
@@ -157,11 +159,13 @@ pub(super) async fn send(address: &str, subject: &str, text: &str) -> Result<()>
     // The name of a vendor must not call everybody in a channel, as "@everyone" does.
     let quiet = |text: &str| text.replace('@', "@\u{200b}");
     let mut text = quiet(text);
+    let mut title = quiet(subject);
     if target.service().id == "ntfy" {
         text = short(&text);
+        title = title.chars().take(MAX_NTFY_TITLE).collect();
     }
     let message = mercurio::Message::new(text)
-        .title(quiet(subject))
+        .title(title)
         .format(mercurio::NotifyFormat::Text);
     let web = Web::default();
     let sent = tokio::time::timeout(TOTAL, target.send_async(&message, &web, &asset)).await;

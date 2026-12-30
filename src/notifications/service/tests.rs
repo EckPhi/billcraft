@@ -55,16 +55,17 @@ async fn a_long_message_is_cut_and_sent_once() {
     let (host, seen) = service(&[(200, "{}")]).await;
     let attach = format!("https://example.com/{}", "a".repeat(500));
     let title = "\"".repeat(1000);
-    for letters in ["ü\"", "\"", "\u{1}", "😀"] {
+    let address = format!("ntfy://{host}/topic?attach={attach}");
+    for (letters, address) in [
+        ("ü\"", address.clone()),
+        ("\"", address.clone()),
+        ("\u{1}", address.clone()),
+        ("😀", format!("{address}&overflow=upstream")),
+        ("\"", format!("{address}&overflow=split")),
+    ] {
         seen.lock().unwrap().clear();
         let text = format!("Failed exports: 1\n{}", letters.repeat(20_000));
-        send(
-            &format!("ntfy://{host}/topic?attach={attach}"),
-            &title,
-            &text,
-        )
-        .await
-        .unwrap();
+        send(&address, &title, &text).await.unwrap();
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         // A file would not be JSON.

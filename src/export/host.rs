@@ -755,6 +755,22 @@ async fn send_email(
     deliver_mail(smtp, email).await
 }
 
+/// Who sends plain messages, if the mail server is set up.
+pub(crate) fn mail_sender(smtp: &SmtpSettings) -> Result<lettre::message::Mailbox> {
+    let invalid = |text: String| Failure::new(FailureCode::InvalidConfiguration, text);
+    ensure!(
+        !smtp.host.trim().is_empty(),
+        invalid("Set up the outgoing mail server (SMTP) first".into())
+    );
+    let from = if smtp.from.is_empty() {
+        &smtp.username
+    } else {
+        &smtp.from
+    };
+    let from = from.parse();
+    Ok(from.map_err(|error| invalid(format!("Bad sender address: {error}")))?)
+}
+
 /// Sends a plain message that is no export.
 pub(crate) async fn send_text(
     smtp: &SmtpSettings,
@@ -763,23 +779,12 @@ pub(crate) async fn send_text(
     text: &str,
 ) -> Result<()> {
     let invalid = |text: String| Failure::new(FailureCode::InvalidConfiguration, text);
-    ensure!(
-        !smtp.host.is_empty(),
-        invalid("Set up the outgoing mail server (SMTP) in Settings → Server first".into())
-    );
+    let from = mail_sender(smtp)?;
     #[cfg(feature = "package-test")]
     crate::test_endpoints::ensure_loopback(&smtp.host)
         .map_err(Failure::with_code(FailureCode::InvalidConfiguration))?;
-    let from = if smtp.from.is_empty() {
-        &smtp.username
-    } else {
-        &smtp.from
-    };
     let email = lettre::Message::builder()
-        .from(
-            from.parse()
-                .map_err(|error| invalid(format!("Bad sender address: {error}")))?,
-        )
+        .from(from)
         .to(recipient
             .parse()
             .map_err(|error| invalid(format!("Bad recipient address: {error}")))?)

@@ -370,7 +370,7 @@ impl MailServer {
 
 /// Saves both or nothing.
 pub(crate) fn save(store: &Store, org: &str, mut new: Settings, smtp: MailServer) -> Result<()> {
-    store.try_update(|state| {
+    let change = |state: &mut crate::model::State| {
         smtp.apply(state);
         let old = settings(state, org);
         for (field, value, saved) in [
@@ -388,12 +388,16 @@ pub(crate) fn save(store: &Store, org: &str, mut new: Settings, smtp: MailServer
         new.recipient = new.recipient.trim().into();
         new.paused = false;
         new.check()?;
+        if new.channel == Channel::Email && new.active() {
+            host::mail_sender(&state.settings.smtp)?;
+        }
         state.notifications.insert(org.into(), new);
         Ok(())
-    })?;
-    let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-    db.execute("DELETE FROM notification_checks WHERE org=?1", [org])?;
-    Ok(())
+    };
+    store.try_update_with(change, |db, _| {
+        db.execute("DELETE FROM notification_checks WHERE org=?1", [org])?;
+        Ok(())
+    })
 }
 
 /// Sends a message without any issue, to try the saved settings.

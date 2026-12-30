@@ -512,12 +512,18 @@ async fn the_mail_server_is_saved_with_the_settings_or_not_at_all() {
         state.settings.smtp.username = "somebody".into();
         state.settings.smtp.password = "marker-secret".into();
     });
-    let host = json!({"host": "smtp.example.com", "password": crate::web::MASK});
+    // The username is no sender address.
+    let mut host = json!({"host": "smtp.example.com", "password": crate::web::MASK});
+    let (code, _) = save("me@example.com", host.clone()).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    host["from"] = json!("billcraft@example.com");
     assert_eq!(save("me@example.com", host).await.0, StatusCode::OK);
     // The first has no valid recipient, the others no valid server.
     for (recipient, smtp) in [
         ("nobody", json!({"host": "other.example.com"})),
         ("other@example.com", json!({"port": 65536})),
+        ("other@example.com", json!({"host": ""})),
+        ("other@example.com", json!({"from": "nobody"})),
         ("other@example.com", json!({"unknown": 1})),
     ] {
         assert_eq!(save(recipient, smtp).await.0, StatusCode::BAD_REQUEST);
