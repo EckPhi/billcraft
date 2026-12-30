@@ -1,40 +1,94 @@
 use super::*;
 use serde_json::json;
 
-#[test]
-fn old_mistral_settings_keep_their_provider_and_cache_identity() -> anyhow::Result<()> {
-    let settings: Settings = serde_json::from_value(
-        json!({"enabled":true,"region":"eu","key_env":"BC_MISTRAL_EXAMPLE"}),
-    )?;
-    assert_eq!(settings.provider, Provider::Mistral);
-    assert_eq!(
-        settings.fingerprint(),
-        format!("{VERSION}:{MODEL}:eu:BC_MISTRAL_EXAMPLE")
-    );
-    Ok(())
+use super::plugin::testing::{self, analyze, AZURE, GOOGLE, MISTRAL};
+
+fn settings(value: Value) -> Settings {
+    serde_json::from_value(value).unwrap()
 }
+
+fn azure() -> Value {
+    json!({"provider":"azure","enabled":true,"key_env":"BC_AZURE_TEST","azure_endpoint":"https://test.cognitiveservices.azure.com","azure_tier":"f0"})
+}
+
+fn google() -> Value {
+    json!({"provider":"google","enabled":true,"region":"eu","key_env":"BC_GOOGLE_TEST","google_project":"project-123","google_processor":"abcdef123","google_version":"v1"})
+}
+
+/// These were calculated before the providers became plugins. With other ones, BillCraft would
+/// lose the saved analyses and send every PDF again.
 #[test]
-fn provider_config_is_scoped_validated_and_has_preflight_limits() -> anyhow::Result<()> {
-    let azure: Settings = serde_json::from_value(
-        json!({"provider":"azure","enabled":true,"key_env":"BC_AZURE_TEST","azure_endpoint":"https://test.cognitiveservices.azure.com","azure_tier":"f0"}),
-    )?;
+fn former_settings_keep_their_values_and_the_identity_of_their_analyses() {
+    let mistral = json!({"enabled":true,"region":"eu","key_env":"BC_MISTRAL_EXAMPLE"});
+    let mut selected = mistral.clone();
+    selected["mistral_template"] = json!(["items.quantity"]);
+    let docling = json!({"provider":"docling","enabled":true,"docling_endpoint":"http://localhost:5001","docling_version":"1.2"});
+    for (former, plugin, values, fingerprint) in [
+        (mistral, MISTRAL, json!({"region": "eu"}), "payment-v2:mistral-ocr-4-1:eu:BC_MISTRAL_EXAMPLE"),
+        (selected, MISTRAL, json!({"region": "eu"}), "payment-v2:mistral-ocr-4-1:bee5b128e4a4be300a6025d538c77aeaa6e8a3c3d5d9ccbd21483996358488ff"),
+        (azure(), AZURE, json!({"endpoint": "https://test.cognitiveservices.azure.com", "tier": "f0"}), "payment-v2:azure:prebuilt-layout:2024-11-30:4775e0e12f919d086a7fa04f10090516e69ae085dfabbfef346a32d95c3d8726"),
+        (google(), GOOGLE, json!({"region": "eu", "project": "project-123", "processor": "abcdef123", "version": "v1"}), "payment-v2:google:document-ocr:v1:776a28c73f23af499919b2432a2595207db2452b13e70a7646582f68829a94d7"),
+        (docling, testing::DOCLING, json!({"endpoint": "http://localhost:5001", "version": "1.2"}), "payment-v2:docling:1.2::a0c8850c98edbb127ab7d724b2eee2f6fd3ecea53af490aab99c1b5a1d75e67e"),
+    ] {
+        let converted = settings(former);
+        assert_eq!(converted.plugin, plugin);
+        assert_eq!(json!(converted.values), values);
+        assert_eq!(converted.fingerprint(), fingerprint, "{plugin}");
+        // They are saved in the new form.
+        let saved = json!(converted);
+        assert!(saved.get("provider").is_none());
+        assert_eq!(settings(saved), converted);
+    }
+    // Without a tier, the limits of the free one applied.
+    let mut without = azure();
+    without["azure_tier"] = json!("");
+    assert_eq!(settings(without), settings(azure()));
+    assert_eq!(settings(json!({})), Settings::default());
+    assert!(serde_json::from_value::<Settings>(json!({"unknown": 1})).is_err());
+}
+
+#[test]
+fn other_plugins_have_identities_of_their_own() {
+    let settings = |region: &str| {
+        settings(json!({"enabled": true, "plugin": "new-ocr", "values": {"region": region}}))
+    };
+    assert_ne!(settings("eu").fingerprint(), settings("us").fingerprint());
+    let mut off = settings("eu");
+    off.enabled = false;
+    off.approved_address = "https://ocr.example".into();
+    off.monthly_page_limit = Some(1);
+    assert_eq!(off.fingerprint(), settings("eu").fingerprint());
+}
+
+#[test]
+fn settings_are_scoped_and_validated_and_have_limits() -> anyhow::Result<()> {
+    let azure = testing::setup(azure());
     azure.validate()?;
-    assert!(azure.validate_document(3, 100).is_err());
-    assert!(azure.validate_document(1, 5_000_000).is_err());
-    assert!(azure.validate_document(2, 100).is_ok());
-    let mut malicious = azure.clone();
-    malicious.azure_endpoint = "https://test.cognitiveservices.azure.com.evil.invalid".into();
-    assert!(malicious.validate().is_err());
-    malicious = azure.clone();
-    malicious.key_env = "BC_MISTRAL_TEST".into();
-    assert!(malicious.validate().is_err());
-    let google: Settings = serde_json::from_value(
-        json!({"provider":"google","enabled":true,"region":"eu","key_env":"BC_GOOGLE_TEST","google_project":"project-123","google_processor":"abcdef123","google_version":"v1"}),
-    )?;
+    let check = |setup: &Setup, pages, bytes| {
+        let plugin = setup.installed().unwrap();
+        plugin
+            .definition
+            .check_document(&setup.settings, pages, bytes)
+    };
+    assert!(check(&azure, 3, 100).is_err());
+    assert!(check(&azure, 1, 5_000_000).is_err());
+    assert!(check(&azure, 2, 100).is_ok());
+    let mut standard = azure.clone();
+    standard.settings.values.insert("tier".into(), "s0".into());
+    assert!(check(&standard, 20, 20 << 20).is_ok());
+    let mut other = azure.clone();
+    other.settings.key_env = "BC_MISTRAL_TEST".into();
+    assert!(other.validate().is_err());
+    let mut google = testing::setup(google());
     google.validate()?;
-    assert_ne!(azure.fingerprint(), google.fingerprint());
-    assert!(google.validate_document(16, 100).is_err());
-    assert!(google.validate_document(15, 100).is_ok());
+    assert!(check(&google, 16, 100).is_err());
+    assert!(check(&google, 15, 100).is_ok());
+    google.settings.values.remove("project");
+    assert!(google.validate().is_err());
+    // Without its plugin, nothing is sent, but the settings are fine.
+    let missing = Setup::new(azure.settings.clone(), &[]);
+    assert!(missing.plugin_missing() && !missing.credentials_configured());
+    assert!(!missing.approval_required());
     Ok(())
 }
 
@@ -149,8 +203,8 @@ fn layout_keeps_invalid_values_with_printed_evidence() -> anyhow::Result<()> {
 
 #[test]
 fn azure_and_google_map_page_geometry_without_inventing_coverage() -> anyhow::Result<()> {
-    let azure = json!({"analyzeResult":{"pages":[{"pageNumber":1,"width":10,"height":20,"lines":[{"content":"Zahlungsanweisung","polygon":[1,2,9,2,9,3,1,3]},{"content":"Betrag: 12,30","polygon":[1,4,9,4,9,5,1,5]}]}]}});
-    let a = azure::parse_response(&azure, 1)?;
+    let azure = json!({"status":"succeeded","analyzeResult":{"pages":[{"pageNumber":1,"width":10,"height":20,"lines":[{"content":"Zahlungsanweisung","polygon":[1,2,9,2,9,3,1,3]},{"content":"Betrag: 12,30","polygon":[1,4,9,4,9,5,1,5]}]}]}});
+    let a = analyze(AZURE, &azure, 1)?;
     assert_eq!(
         a.instructions[0].evidence.region,
         Some([0.1, 0.1, 0.9, 0.15])
@@ -161,15 +215,12 @@ fn azure_and_google_map_page_geometry_without_inventing_coverage() -> anyhow::Re
     );
     let text = "Zahlungsanweisung\nBetrag: 12,30\n";
     let google = json!({"document":{"text":text,"pages":[{"pageNumber":1,"lines":[{"layout":{"textAnchor":{"textSegments":[{"endIndex":"17"}]},"boundingPoly":{"normalizedVertices":[{"x":0.1,"y":0.1},{"x":0.9,"y":0.15}]}}},{"layout":{"textAnchor":{"textSegments":[{"startIndex":"17","endIndex":"31"}]}}}]}]}});
-    let g = google::parse_response(&google, 1, "google:test".into())?;
+    let g = analyze(GOOGLE, &google, 1)?;
     assert_eq!(
         g.instructions[0].printed["amount"].value.as_deref(),
         Some("12.30")
     );
-    assert_eq!(
-        azure::parse_response(&azure, 2)?.classification,
-        "uncertain"
-    );
+    assert_eq!(analyze(AZURE, &azure, 2)?.classification, "uncertain");
     Ok(())
 }
 
@@ -261,32 +312,6 @@ fn layout_does_not_use_nearby_form_instructions_as_values() -> anyhow::Result<()
 }
 
 #[test]
-fn real_google_version_ids_allow_periods_but_not_paths() -> anyhow::Result<()> {
-    let mut settings: Settings = serde_json::from_value(
-        json!({"provider":"google","enabled":true,"region":"eu","key_env":"BC_GOOGLE_TEST","google_project":"project-123","google_processor":"abc","google_version":"pretrained-ocr-v2.1-2024-08-07"}),
-    )?;
-    settings.validate()?;
-    for value in [".", "..", "../v1", "v1?secret", "v1/other"] {
-        settings.google_version = value.into();
-        assert!(settings.validate().is_err());
-    }
-    Ok(())
-}
-
-#[test]
-fn inactive_config_and_enable_toggle_do_not_change_provider_cache_identity() -> anyhow::Result<()> {
-    let mut a: Settings = serde_json::from_value(
-        json!({"provider":"azure","enabled":true,"key_env":"BC_AZURE_TEST","azure_endpoint":"https://test.cognitiveservices.azure.com/","azure_tier":"f0"}),
-    )?;
-    let fingerprint = a.fingerprint();
-    a.enabled = false;
-    a.google_project = "unrelated".into();
-    a.region = "us".into();
-    a.azure_endpoint.pop();
-    assert_eq!(a.fingerprint(), fingerprint);
-    Ok(())
-}
-#[test]
 fn invoice_boundary_after_slip_cannot_supply_a_payment_amount() -> anyhow::Result<()> {
     use layout::{Line, Page};
     let page = Page {
@@ -318,11 +343,10 @@ fn upload_guard_rechecks_live_document_and_provider_opt_in() -> anyhow::Result<(
     store.update(|s| {
         s.organizations[0].payment_ocr = Settings {
             enabled: true,
-            region: "eu".into(),
-            key_env: "BC_MISTRAL_EXAMPLE".into(),
             ..Default::default()
         }
     });
+    testing::install(&store);
     let doc = serde_json::from_value(
         json!({"id":"guard","org_id":org,"type":"invoice","date":"","provider":"scan","pdf_file":"","created_at":"2026-12-01T00:00:00Z"}),
     )?;

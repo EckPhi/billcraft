@@ -17,6 +17,7 @@ async fn setup() -> anyhow::Result<(tempfile::TempDir, Arc<crate::store::Store>,
             .add_document(doc, format!("%PDF-1.7 {id}").as_bytes())
             .unwrap();
     }
+    crate::payment::plugin::testing::install(&store);
     let (app, _) = App::new(store.clone(), true);
     Ok((dir, store, router_with_credentials(app, None, None), org))
 }
@@ -47,7 +48,7 @@ async fn mistral_schema_preview_uses_draft_fields_and_includes_qr_locations() ->
             "POST",
             "/api/payment-ocr/template-schema",
             &org,
-            json!({"mistral_template":["invoice_details.due_date"]}),
+            json!({"plugin": "billcraft-mistral-ocr", "template":["invoice_details.due_date"]}),
         ))
         .await?;
     assert_eq!(result.status(), StatusCode::OK);
@@ -57,13 +58,13 @@ async fn mistral_schema_preview_uses_draft_fields_and_includes_qr_locations() ->
         schema["properties"]["invoice_detail"]["properties"]["invoice_details"]["required"],
         json!(["due_date"])
     );
-    assert!(store.org(&org).payment_ocr.mistral_template.is_none());
+    assert!(store.org(&org).payment_ocr.template.is_none());
     let invalid = router
         .oneshot(req(
             "POST",
             "/api/payment-ocr/template-schema",
             &org,
-            json!({"mistral_template":["unknown"]}),
+            json!({"plugin": "billcraft-mistral-ocr", "template":["unknown"]}),
         ))
         .await?;
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
@@ -155,7 +156,7 @@ async fn payment_routes_enforce_organization_and_bearer_boundaries() -> anyhow::
 async fn settings_are_opt_in_and_only_credential_references_are_stored() -> anyhow::Result<()> {
     let (_dir, store, router, org) = setup().await?;
     let config = json!({"enabled":true,"region":"eu","key_env":"BC_MISTRAL_EXAMPLE",
-        "address": crate::payment::plugin::mistral_address("eu")});
+        "address": "https://api.eu.mistral.ai/v1/ocr"});
     let response = router
         .clone()
         .oneshot(req("PUT", "/api/payment-ocr", &org, config))
@@ -182,7 +183,7 @@ async fn settings_are_opt_in_and_only_credential_references_are_stored() -> anyh
         .await?;
     let value = body(response).await;
     assert!(value.get("api_key").is_none());
-    assert_eq!(value["model"], crate::payment::MODEL);
+    assert_eq!(value["plugin"], "billcraft-mistral-ocr");
     Ok(())
 }
 
@@ -223,11 +224,11 @@ async fn provider_settings_drop_inactive_fields_and_preserve_manual_review() -> 
         0,
         &json!({"fields":{"amount":"12.30","reference":null}}),
     )?;
-    let response=router.clone().oneshot(req("PUT","/api/payment-ocr",&org,json!({"enabled":true,"provider":"google","region":"us","address":crate::payment::google::address("us"),"key_env":"BC_GOOGLE_COMPANY","google_project":"project-123","google_processor":"abc","google_version":"pretrained-ocr-v2.1-2024-08-07","azure_endpoint":"https://user:fixture-secret@not-azure.invalid"}))).await?;
+    let response=router.clone().oneshot(req("PUT","/api/payment-ocr",&org,json!({"enabled":true,"provider":"google","region":"us","address":"https://us-documentai.googleapis.com","key_env":"BC_GOOGLE_COMPANY","google_project":"project-123","google_processor":"abc","google_version":"pretrained-ocr-v2.1-2024-08-07","azure_endpoint":"https://user:fixture-secret@not-azure.invalid"}))).await?;
     assert_eq!(response.status(), StatusCode::OK);
     let settings = body(response).await;
-    assert_eq!(settings["provider"], "google");
-    assert_eq!(settings["azure_endpoint"], "");
+    assert_eq!(settings["plugin"], "billcraft-google-ocr");
+    assert_eq!(settings["values"]["project"], "project-123");
     assert!(!settings.to_string().contains("fixture-secret"));
     assert_eq!(
         store.read(|s| s.documents[0].payment_review.as_ref().unwrap().fields["amount"].clone()),
@@ -265,12 +266,12 @@ async fn monthly_page_cap_is_persistent_and_does_not_change_cache_identity() -> 
     assert!(store.reserve_payment_pages_at(&job, 1, "2026-12").is_err());
     store.reserve_payment_pages_at(&job, 3, "2027-01")?;
     // Pages of an upload that is stopped because of another key do not count.
-    let mut replaced = config.clone();
+    let mut replaced = store.ocr_setup(&org)?.unwrap();
     replaced.saved_key = crate::payment::key::SavedKey::Usable("old".into());
     let counted = || store.read(|s| s.organizations[0].ocr_page_usage.clone());
     let before = counted();
     let stopped = store.reserve_payment_pages(&job, 1, &replaced);
-    assert!(stopped.unwrap_err().to_string().contains("key changed"));
+    assert!(stopped.unwrap_err().to_string().contains("plugin changed"));
     assert_eq!(counted(), before);
     let mut changed = config.clone();
     changed.monthly_page_limit = Some(0);
@@ -296,14 +297,11 @@ async fn monthly_page_reservation_is_atomic_and_rolls_back_on_storage_failure() 
 {
     let (_dir, store, _router, org) = setup().await?;
     store.update(|s| {
-        s.organizations[0].payment_ocr = crate::payment::Settings {
-            enabled: true,
-            provider: crate::payment::Provider::Docling,
-            docling_endpoint: "http://localhost:5001".into(),
-            docling_version: "test".into(),
-            monthly_page_limit: Some(1),
-            ..Default::default()
-        }
+        s.organizations[0].payment_ocr = serde_json::from_value(json!({
+            "enabled": true, "plugin": "billcraft-docling-ocr", "monthly_page_limit": 1,
+            "values": {"endpoint": "http://localhost:5001", "version": "test"},
+        }))
+        .unwrap();
     });
     let before = store.read(|s| serde_json::to_value(&s.documents).unwrap());
     let make_job = || crate::payment::storage::PendingJob {
@@ -781,6 +779,7 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
 
     let dir = tempfile::tempdir()?;
     let store = Arc::new(crate::store::Store::open(dir.path())?);
+    crate::payment::plugin::testing::install(&store);
     let (app, _rx) = App::new(store.clone(), true);
     let router = router_with_credentials(app, None, None);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -994,6 +993,7 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
 
     let dir = tempfile::tempdir()?;
     let store = Arc::new(crate::store::Store::open(dir.path())?);
+    crate::payment::plugin::testing::install(&store);
     let (app, _rx) = App::new(store.clone(), true);
     let router = router_with_credentials(app, None, None);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1327,6 +1327,7 @@ async fn protected(
     let mut other = store.org("");
     other.id = "other".into();
     store.update(|s| s.organizations.push(other));
+    crate::payment::plugin::testing::install(&store);
     let (app, _) = App::new(store.clone(), true);
     let router = router_with_credentials(app, Some("password".into()), None);
     let login = req("POST", "/api/login", "", json!({"password": "password"}));
@@ -1354,7 +1355,7 @@ async fn signed_in(
 
 fn mistral(region: &str) -> Value {
     json!({"enabled": true, "provider": "mistral", "region": region, "key_env": "BC_MISTRAL_NOT_SET",
-        "address": crate::payment::plugin::mistral_address(region)})
+        "address": crate::payment::plugin::testing::package("billcraft-mistral-ocr").definition.addresses()[region]})
 }
 
 #[tokio::test]
@@ -1373,13 +1374,14 @@ async fn a_saved_ocr_key_belongs_to_one_organization_and_address() -> anyhow::Re
     with_key["address"] = json!("https://elsewhere.example");
     let (status, _) = call("PUT", path, &org, with_key.clone()).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    with_key["address"] = settings["addresses"]["mistral"]["eu"].clone();
+    with_key["address"] =
+        settings["plugins"]["billcraft-mistral-ocr"]["address"]["values"]["eu"].clone();
     let (status, saved) = call("PUT", path, &org, with_key).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["key_configured"], true);
     assert_eq!(saved["key_source"], "saved");
     assert!(!saved.to_string().contains("find-me"));
-    let key = |org: &str| store.ocr_settings(org).unwrap().unwrap().key();
+    let key = |org: &str| store.ocr_setup(org).unwrap().unwrap().key();
     assert_eq!(key(&org).as_deref(), Some("find-me-ocr"));
     // The PDFs that were already read stay so.
     assert_eq!(store.org(&org).payment_ocr.fingerprint(), fingerprint);
@@ -1396,12 +1398,12 @@ async fn a_saved_ocr_key_belongs_to_one_organization_and_address() -> anyhow::Re
     assert_eq!(key("other"), None);
 
     // A running analysis stops, and a restored backup does not use another account.
-    let running = store.ocr_settings(&org)?.unwrap();
-    assert!(store.ocr_key_unchanged(&org, &running).is_ok());
+    let running = store.ocr_setup(&org)?.unwrap();
+    assert!(store.ocr_setup_unchanged(&org, &running).is_ok());
     let mut replaced = mistral("eu");
     replaced["key"] = json!("another");
     call("PUT", path, &org, replaced).await;
-    assert!(store.ocr_key_unchanged(&org, &running).is_err());
+    assert!(store.ocr_setup_unchanged(&org, &running).is_err());
     let contents =
         serde_json::from_value(json!({"documents": true, "settings": true, "credentials": true}))?;
     let file = crate::archive::backup_file(&store, dir.path(), contents)?;
@@ -1420,12 +1422,15 @@ async fn a_saved_ocr_key_belongs_to_one_organization_and_address() -> anyhow::Re
     // The key stays for its address, but it is not used for another one.
     let (_, moved) = call("PUT", path, &org, mistral("global")).await;
     assert_eq!(moved["key_configured"], false);
-    assert_eq!(moved["saved_keys"]["mistral"]["readable"], true);
+    assert_eq!(
+        moved["saved_keys"]["billcraft-mistral-ocr"]["readable"],
+        true
+    );
     assert_eq!(key(&org), None);
     let (_, back) = call("PUT", path, &org, mistral("eu")).await;
     assert_eq!(back["key_source"], "saved");
 
-    let remove = "/api/payment-ocr/key/mistral";
+    let remove = "/api/payment-ocr/key/billcraft-mistral-ocr";
     call("DELETE", remove, "other", Value::Null).await;
     assert!(key(&org).is_some());
     let (_, removed) = call("DELETE", remove, &org, Value::Null).await;
@@ -1450,7 +1455,7 @@ async fn an_update_with_another_ocr_address_needs_a_new_approval() -> anyhow::Re
     let (_, changed) = call("GET", Value::Null).await;
     assert_eq!(changed["approval_required"], true);
     assert_eq!(changed["key_configured"], false);
-    assert_eq!(store.ocr_settings(&org)?.unwrap().key(), None);
+    assert_eq!(store.ocr_setup(&org)?.unwrap().key(), None);
     settings.as_object_mut().unwrap().remove("key");
     settings["approved_address"] = json!("https://old.example/ocr");
     // A client that does not show the address cannot approve it, also not in another way.
@@ -1467,7 +1472,8 @@ async fn an_update_with_another_ocr_address_needs_a_new_approval() -> anyhow::Re
     settings["enabled"] = json!(true);
     let (status, _) = call("PUT", settings.clone()).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    settings["address"] = changed["addresses"]["mistral"]["eu"].clone();
+    settings["address"] =
+        changed["plugins"]["billcraft-mistral-ocr"]["address"]["values"]["eu"].clone();
     let (_, approved) = call("PUT", settings).await;
     assert_eq!(approved["approval_required"], false);
     assert_eq!(approved["key_configured"], true);
@@ -1494,9 +1500,69 @@ async fn an_update_with_another_ocr_address_needs_a_new_approval() -> anyhow::Re
     let store = Arc::into_inner(store);
     drop(store);
     let store = crate::store::Store::open_with(dir.path(), crate::secrets::Keys::Same(vault))?;
-    let settings = store.ocr_settings(&org)?.unwrap();
-    assert_eq!(Some(settings.approved_address.clone()), settings.address());
+    let settings = store.ocr_setup(&org)?.unwrap();
+    assert_eq!(
+        Some(settings.settings.approved_address.clone()),
+        settings.address()
+    );
     assert_eq!(settings.key().as_deref(), Some("secret"));
+    Ok(())
+}
+
+/// After the update that moved the providers to plugins, or after a backup was restored.
+#[tokio::test]
+async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()> {
+    let (_dir, store, router, cookie) = protected(KEY).await?;
+    let org = store.org("").id;
+    let path = "/api/payment-ocr";
+    let call = |method, path, body| signed_in(&router, &cookie, method, path, &org, body);
+    let mut settings = mistral("eu");
+    settings["key"] = json!("secret");
+    call("PUT", path, settings).await;
+    let installed = store.read(|state| state.plugins.clone());
+    store.update(|state| {
+        state
+            .plugins
+            .retain(|plugin| plugin.id != "billcraft-mistral-ocr")
+    });
+
+    let doc = serde_json::from_value(
+        json!({"id":"new","org_id":org,"type":"invoice","date":"","provider":"scan","pdf_file":"","created_at":"2026-12-01T00:00:00Z"}),
+    )?;
+    let doc = store.add_document(doc, b"%PDF-1.7 new").unwrap();
+    store.schedule_payment_intake(&doc)?;
+    assert!(store.pending_payments()?.is_empty());
+    let (_, state) = call("GET", "/api/state", Value::Null).await;
+    let missing =
+        json!([{"kind": "ocr", "id": "billcraft-mistral-ocr", "used_by": [], "needed": true}]);
+    assert_eq!(state["missingPlugins"], missing);
+    let (_, shown) = call("GET", path, Value::Null).await;
+    assert_eq!(shown["plugin_missing"], true);
+    assert_eq!(shown["values"]["region"], "eu");
+    assert_eq!(
+        shown["saved_keys"]["billcraft-mistral-ocr"]["readable"],
+        true
+    );
+    assert_eq!(shown["approval_required"], false);
+
+    // Nothing but the switch can change without the plugin.
+    let other = json!({"enabled": false, "plugin": "billcraft-mistral-ocr", "values": {"region": "global"}});
+    let (status, off) = call("PUT", path, other).await;
+    assert_eq!((status, &off["enabled"]), (StatusCode::OK, &json!(false)));
+    assert_eq!(off["values"]["region"], "eu");
+    let (status, _) = call("PUT", path, mistral("eu")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    store.update(|state| state.organizations[0].payment_ocr.enabled = true);
+
+    store.update(|state| state.plugins = installed);
+    assert_eq!(store.pending_payments()?.len(), 1);
+    let setup = store.ocr_setup(&org)?.unwrap();
+    assert_eq!(setup.key().as_deref(), Some("secret"));
+    // Deleting the plugin removes its keys, like those of other plugins.
+    crate::plugin_store::delete(&store, "billcraft-mistral-ocr")?;
+    let (_, deleted) = call("GET", path, Value::Null).await;
+    assert_eq!(deleted["saved_keys"], json!({}));
+    assert_eq!(deleted["enabled"], true);
     Ok(())
 }
 
@@ -1559,8 +1625,8 @@ async fn mistral_template_validates_saves_and_resets_per_organization() -> anyho
             .await?,
     )
     .await;
-    assert_eq!(settings["mistral_template"], selected);
-    assert!(settings["mistral_template_fields"]
+    assert_eq!(settings["template"], selected);
+    assert!(settings["template_fields"]
         .as_array()
         .unwrap()
         .iter()
@@ -1580,9 +1646,9 @@ async fn mistral_template_validates_saves_and_resets_per_organization() -> anyho
             .await?,
     )
     .await;
-    assert_eq!(payment["mistral_template"], selected);
+    assert_eq!(payment["template"], selected);
     let other = body(router.clone().oneshot(get("other")).await?).await;
-    assert!(other["mistral_template"].is_null());
+    assert!(other["template"].is_null());
 
     let switched = body(
         router
@@ -1591,7 +1657,7 @@ async fn mistral_template_validates_saves_and_resets_per_organization() -> anyho
             .await?,
     )
     .await;
-    assert_eq!(switched["mistral_template"], selected);
+    assert_eq!(switched["template"], selected);
     let payment = body(
         router
             .clone()
@@ -1599,7 +1665,7 @@ async fn mistral_template_validates_saves_and_resets_per_organization() -> anyho
             .await?,
     )
     .await;
-    assert!(payment["mistral_template"].is_null());
+    assert!(payment["template"].is_null());
 
     let reset = body(
         router
@@ -1607,7 +1673,7 @@ async fn mistral_template_validates_saves_and_resets_per_organization() -> anyho
             .await?,
     )
     .await;
-    assert!(reset["mistral_template"].is_null());
+    assert!(reset["template"].is_null());
     Ok(())
 }
 

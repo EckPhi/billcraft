@@ -268,6 +268,7 @@ impl Plugin {
                 | package::EXPORTER
                 | package::SUPPLIER_PROVIDER
                 | package::FINANCIAL_INTEGRATION
+                | package::OCR_PROVIDER
         )
     }
 
@@ -344,6 +345,11 @@ impl Plugin {
                 release.package_schema_version == package::FINANCIAL_SCHEMA_VERSION
                     && release.contract_version == Some(package::FINANCIAL_CONTRACT_VERSION)
                     && release.wasm_abi_version == Some(package::FINANCIAL_WASM_ABI_VERSION)
+            }
+            package::OCR_PROVIDER => {
+                release.package_schema_version == 1
+                    && release.contract_version == Some(1)
+                    && release.wasm_abi_version == Some(1)
             }
             _ => false,
         }

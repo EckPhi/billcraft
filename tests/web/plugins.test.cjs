@@ -155,7 +155,7 @@ test('the provider view lists provider packages and incompatible future kinds wi
       { file: 'legacy.json', kind: 'invoice-collector' },
       { file: 'plugins-v2/collector.json', kind: 'invoice-collector' },
       { file: 'plugins-v2/supplier.json', kind: 'supplier-data-provider' },
-      { file: 'plugins-v2/ocr.json', kind: 'ocr-provider', incompatibility: 'Unsupported plugin kind' },
+      { file: 'plugins-v2/ocr.json', kind: 'future-provider', incompatibility: 'Unsupported plugin kind' },
     ] },
   });
   app.context.S.plugins.push({
@@ -535,33 +535,39 @@ test('links to the former plugin pages open the matching filter', () => {
   assert.deepEqual(route('plugins', 'erp').slice(0, 2), ['plugins', 'erp']);
 });
 
-test('text recognition lists every provider and which one is on', async () => {
-  const ocr = { provider: 'azure', enabled: true, key_configured: false };
+test('text recognition plugins are listed like the others and show which one is on', async () => {
+  const ocr = { plugin: 'azure', enabled: true, key_configured: false };
   const app = harness('all', { ...catalogs, ocr });
+  app.context.S.plugins = ['mistral', 'azure'].map((id) => ({ id, name: id, version: '1', kind: 'ocr-provider', source_file: `plugins-v2/${id}.zip`, file_path: id, definition: { id, kind: 'ocr-provider', wasmAbiVersion: 1 } }));
+  await app.context.loadPluginStates();
   const view = app.context.pluginsSettings('ocr');
   await app.settle();
   const rows = nodes(view).filter((node) => node.attrs.class === 'rowi plugin-row').map(text);
-  assert.equal(rows.length, 4);
-  assert.match(rows[0], /Mistral.*Off/);
-  assert.match(rows[1], /Azure.*Key missing/);
-  assert.equal(nodes(view).find((node) => node.attrs.href === '#/settings/ocr/azure') !== undefined, true);
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /mistral.*Text recognition.*Off/);
+  assert.match(rows[1], /azure.*Key missing/);
+  assert.ok(nodes(view).some((node) => node.attrs.href === '#/settings/plugin/azure'));
 });
 
 test('configured plugins that are not installed are listed first and can be installed', async () => {
   const app = harness('all', { ...catalogs, official: { plugins: [{ file: 'shop.json', name: 'Shop', location: '/official/shop.json', version: '2' },
+    { file: 'plugins-v2/reader.zip', name: 'Reader', kind: 'ocr-provider', location: '/official/reader.zip', version: '1' },
     { file: 'plugins-v2/erp-x.zip', name: 'ERP X', kind: 'financial-integration', location: '/official/erp-x.zip', incompatibility: 'Requires BillCraft 9' }] } });
   app.context.S.state.missingPlugins = [
     { kind: 'collector', id: 'shop', used_by: [{ id: 'i1', name: 'My shop' }], needed: true },
-    { kind: 'erp', id: 'erp-x', used_by: [], needed: true }, { kind: 'exporter', id: 'gone', used_by: [{ id: 'd1', name: 'Archive' }], needed: false }];
+    { kind: 'erp', id: 'erp-x', used_by: [], needed: true }, { kind: 'ocr', id: 'reader', used_by: [], needed: true }, { kind: 'exporter', id: 'gone', used_by: [{ id: 'd1', name: 'Archive' }], needed: false }];
   const page = (...args) => nodes(app.context.pluginsPage(...args)).filter((node) => node.attrs.class === 'rowi plugin-row' && text(node).includes('Not installed'));
   page();
   await app.settle();
-  const [shop, erp, gone] = page();
+  const [shop, erp, ocr, gone] = page();
   assert.match(text(shop), /Shop .*Used by My shop/);
   assert.match(text(erp), /ERP X .*Requires BillCraft 9/);
+  assert.match(text(ocr), /Reader .*Text recognition/);
+  // There it can be turned off.
+  assert.ok(nodes(ocr).some((node) => node.attrs.href === '#/settings/plugin/reader'));
   assert.match(text(gone), /gone .*Used by Archive.*sources do not have this plugin/);
-  const installs = [shop, erp, gone].map((row) => nodes(row).find((node) => node.tag === 'button'));
-  assert.deepEqual(installs.map(Boolean), [true, false, false]);
+  const installs = [shop, erp, ocr, gone].map((row) => nodes(row).find((node) => node.tag === 'button'));
+  assert.deepEqual(installs.map(Boolean), [true, false, true, false]);
   await click(installs[0]);
   assert.deepEqual(app.calls.at(-1), { method: 'POST', path: '/api/plugins/install', body: { source: 'official', file: 'shop.json', version: '2' } });
   assert.equal(page('exporter').length, 1);

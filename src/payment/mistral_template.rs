@@ -128,7 +128,7 @@ pub(crate) fn validate(fields: &[String]) -> anyhow::Result<()> {
     for field in fields {
         anyhow::ensure!(
             catalog.contains(field) && seen.insert(field),
-            "Unknown or repeated Mistral template field: {field}"
+            "Unknown or repeated template field: {field}"
         );
     }
     Ok(())
@@ -170,10 +170,19 @@ pub(super) fn wanted(fields: Option<&[String]>) -> plugin::Wanted<'static> {
     }
 }
 
-/// The schema that the settings show for the selected fields.
-pub(crate) fn response_schema(fields: Option<&[String]>) -> anyhow::Result<Value> {
-    let mut request = plugin::mistral()?.prepare(1, &wanted(fields))?;
-    Ok(request["document_annotation_format"]["json_schema"]["schema"].take())
+/// What the plugin asks the provider for, as the settings show it.
+pub(crate) fn response_schema(
+    plugin: &plugin::Installed,
+    settings: &Value,
+    fields: Option<&[String]>,
+) -> anyhow::Result<Value> {
+    let request = plugin.load()?.prepare(1, settings, &wanted(fields))?;
+    let schema = request.body.as_ref();
+    let schema = schema.and_then(|body| body.pointer(&request.schema));
+    schema
+        .filter(|_| !request.schema.is_empty())
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("This plugin does not show what it asks for"))
 }
 
 #[derive(Clone, Debug)]
@@ -272,7 +281,13 @@ pub(super) fn annotations(
             })
             .collect()
     };
-    let detail = &reading.fields["invoice_detail"];
+    let Some(detail) = reading
+        .fields
+        .as_ref()
+        .map(|fields| &fields["invoice_detail"])
+    else {
+        return Default::default();
+    };
     let mut values = BTreeMap::new();
     for (group, fields) in GROUPS {
         values.extend(read(group, &detail[group], fields));
@@ -479,15 +494,22 @@ pub(super) fn apply_annotations(
 mod tests {
     use super::*;
     use crate::invoice_details::{Field, ItemField};
+    use crate::payment::plugin::testing::{package, reading, MISTRAL};
     use crate::payment::Settings;
 
+    fn schema(fields: Option<&[String]>) -> Value {
+        response_schema(&package(MISTRAL), &json!({}), fields).unwrap()
+    }
+
     fn read(response: &Value) -> plugin::Reading {
-        plugin::mistral().unwrap().read(response.clone()).unwrap()
+        reading(MISTRAL, response).unwrap()
     }
 
     #[test]
     fn the_request_does_not_change_unnoticed() -> anyhow::Result<()> {
-        let request = plugin::mistral()?.prepare(3, &wanted(None))?;
+        let request = package(MISTRAL).load()?;
+        let request = request.prepare(3, &json!({}), &wanted(None))?;
+        let request = request.body.unwrap();
         let saved = include_str!("../../tests/fixtures/ocr/mistral-request.json");
         assert_eq!(request, serde_json::from_str::<Value>(saved)?);
         Ok(())
@@ -495,7 +517,7 @@ mod tests {
 
     #[test]
     fn production_defaults_to_advanced_schema_and_requests_only_selected_fields() {
-        let factory = response_schema(None).unwrap();
+        let factory = schema(None);
         let factory = &factory["properties"];
         assert!(factory.get("invoice").is_none());
         assert!(
@@ -505,7 +527,7 @@ mod tests {
         assert!(factory["invoice_detail"]["properties"]["tax_breakdown"].is_object());
 
         let fields = ["items.quantity".into(), "invoice_details.due_date".into()];
-        let custom = response_schema(Some(&fields)).unwrap();
+        let custom = schema(Some(&fields));
         let properties = &custom["properties"];
         assert_eq!(
             properties["invoice_detail"]["properties"]["items"]["items"]["required"],
@@ -520,7 +542,7 @@ mod tests {
             .is_none());
         assert!(properties["instructions"].is_object());
         assert!(properties["invoice_payments"].is_object());
-        let empty = response_schema(Some(&[])).unwrap();
+        let empty = schema(Some(&[]));
         assert!(empty["properties"].get("invoice_detail").is_none());
     }
 
@@ -638,12 +660,12 @@ mod tests {
     fn extraction_cache_changes_only_when_selected_fields_change() {
         let mut settings = Settings::default();
         let factory = settings.fingerprint();
-        settings.mistral_template = Some(catalog().into_iter().map(|(id, _)| id).rev().collect());
+        settings.template = Some(catalog().into_iter().map(|(id, _)| id).rev().collect());
         assert_eq!(settings.fingerprint(), factory);
-        settings.mistral_template.as_mut().unwrap().pop();
+        settings.template.as_mut().unwrap().pop();
         assert_ne!(settings.fingerprint(), factory);
         let selection = settings.fingerprint();
-        settings.mistral_template.as_mut().unwrap().reverse();
+        settings.template.as_mut().unwrap().reverse();
         assert_eq!(settings.fingerprint(), selection);
     }
 }

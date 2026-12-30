@@ -1,6 +1,4 @@
 //! Evidence-backed payment suggestions. Machine analysis never edits invoice or review values.
-pub mod azure;
-pub mod docling;
 pub mod google;
 pub mod invoice;
 pub mod key;
@@ -10,9 +8,12 @@ mod ocr;
 pub mod plugin;
 pub mod provider;
 pub mod qr;
+mod settings;
 pub mod storage;
 pub mod transport;
 pub mod worker;
+
+pub use settings::{default_variable, key_place, plugin_of_place, Settings, Setup};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,321 +30,6 @@ pub const FIELDS: &[&str] = &[
 ];
 pub const MODEL: &str = "mistral-ocr-4-1";
 pub const VERSION: &str = "payment-v2";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Provider {
-    #[default]
-    Mistral,
-    Azure,
-    Google,
-    Docling,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Settings {
-    pub enabled: bool,
-    pub provider: Provider,
-    pub region: String,
-    /// Environment reference only; never serialized credential contents.
-    pub key_env: String,
-    pub azure_endpoint: String,
-    /// Empty is F0, for backwards-safe conservative request limits.
-    pub azure_tier: String,
-    pub google_project: String,
-    pub google_processor: String,
-    pub google_version: String,
-    pub docling_endpoint: String,
-    pub docling_version: String,
-    pub docling_preset: String,
-    pub monthly_page_limit: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mistral_template: Option<Vec<String>>,
-    /// The address that a person allowed. Another one needs a new approval, for example after an
-    /// update. BillCraft sets this, never a client.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub approved_address: String,
-    #[serde(skip)]
-    pub saved_key: key::SavedKey,
-}
-impl Settings {
-    pub fn model(&self) -> String {
-        match self.provider {
-            Provider::Mistral => MODEL.into(),
-            Provider::Docling => {
-                format!("docling:{}:{}", self.docling_version, self.docling_preset)
-            }
-            Provider::Azure => "azure:prebuilt-layout:2024-11-30".into(),
-            Provider::Google => format!(
-                "google:document-ocr:{}",
-                if self.google_version.is_empty() {
-                    "deployed-version"
-                } else {
-                    &self.google_version
-                }
-            ),
-        }
-    }
-    /// Where the provider gets the PDF and the key.
-    pub fn address(&self) -> Option<String> {
-        let address = match self.provider {
-            Provider::Mistral => plugin::mistral_address(&self.region)?.into(),
-            Provider::Azure => self.azure_endpoint.trim_end_matches('/').to_lowercase(),
-            Provider::Google if self.region.is_empty() => return None,
-            Provider::Google => google::address(&self.region),
-            Provider::Docling => self.docling_endpoint.trim_end_matches('/').into(),
-        };
-        (!address.is_empty()).then_some(address)
-    }
-    pub fn approval_required(&self) -> bool {
-        self.enabled
-            && !self.approved_address.is_empty()
-            && self.address().as_ref() != Some(&self.approved_address)
-    }
-    /// Allows the address of settings from before addresses were approved.
-    pub fn approve_existing(&mut self) -> bool {
-        let missing = self.enabled && self.approved_address.is_empty();
-        if missing {
-            self.approved_address = self.address().unwrap_or_default();
-        }
-        missing && !self.approved_address.is_empty()
-    }
-    pub fn validate(&self) -> anyhow::Result<()> {
-        use anyhow::ensure;
-        ensure!(
-            !self.approval_required(),
-            "The address of the OCR provider changed. Approve it under Settings → Plugins"
-        );
-        let prefix = match self.provider {
-            Provider::Mistral => "BC_MISTRAL_",
-            Provider::Azure => "BC_AZURE_",
-            Provider::Google => "BC_GOOGLE_",
-            Provider::Docling => "BC_DOCLING_",
-        };
-        ensure!(
-            ((!self.enabled || self.provider == Provider::Docling) && self.key_env.is_empty())
-                || self.key_env.starts_with(prefix)
-                    && self.key_env.len() <= 120
-                    && self
-                        .key_env
-                        .bytes()
-                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_'),
-            "Credential reference must be an environment variable beginning {prefix}"
-        );
-        match self.provider {
-            Provider::Docling => {
-                if self.enabled || !self.docling_endpoint.is_empty() {
-                    super::payment::docling::endpoint(&self.docling_endpoint)?;
-                }
-                ensure!(
-                    !self.enabled && self.docling_version.is_empty()
-                        || valid_version(&self.docling_version),
-                    "Enter a Docling deployment version to distinguish comparison results"
-                );
-                ensure!(
-                    self.docling_preset.is_empty() || valid_version(&self.docling_preset),
-                    "Invalid Docling OCR preset"
-                );
-            }
-            Provider::Mistral => ensure!(
-                ["eu", "global"].contains(&self.region.as_str())
-                    || !self.enabled && self.region.is_empty(),
-                "Choose EU or global processing"
-            ),
-            Provider::Azure => {
-                ensure!(
-                    ["", "f0", "s0"].contains(&self.azure_tier.as_str()),
-                    "Choose Azure F0 or S0"
-                );
-                if self.enabled || !self.azure_endpoint.is_empty() {
-                    Self::azure_url(&self.azure_endpoint)?;
-                }
-            }
-            Provider::Google => {
-                ensure!(
-                    ["eu", "us"].contains(&self.region.as_str())
-                        || !self.enabled && self.region.is_empty(),
-                    "Choose Google EU or US processing"
-                );
-                for (value, label) in [
-                    (&self.google_project, "project"),
-                    (&self.google_processor, "processor"),
-                ] {
-                    ensure!(
-                        !self.enabled && value.is_empty() || valid_identifier(value),
-                        "Invalid Google {label} ID"
-                    );
-                }
-                ensure!(
-                    self.google_version.is_empty() || valid_version(&self.google_version),
-                    "Invalid Google processor version"
-                );
-            }
-        }
-        Ok(())
-    }
-    pub fn retain_active(&mut self) -> anyhow::Result<()> {
-        if let Some(fields) = &self.mistral_template {
-            mistral_template::validate(fields)?;
-        }
-        if self.provider != Provider::Docling {
-            self.docling_endpoint.clear();
-            self.docling_version.clear();
-            self.docling_preset.clear();
-        }
-        if self.provider == Provider::Docling {
-            self.region.clear();
-            if !self.docling_endpoint.is_empty() {
-                self.docling_endpoint = docling::endpoint(&self.docling_endpoint)?
-                    .as_str()
-                    .trim_end_matches('/')
-                    .into();
-            }
-        }
-        if self.provider != Provider::Azure {
-            self.azure_endpoint.clear();
-            self.azure_tier.clear();
-        }
-        if self.provider != Provider::Google {
-            self.google_project.clear();
-            self.google_processor.clear();
-            self.google_version.clear();
-        }
-        if self.provider == Provider::Azure {
-            self.region.clear();
-            if self.azure_tier.is_empty() {
-                self.azure_tier = "f0".into();
-            }
-            if !self.azure_endpoint.is_empty() {
-                self.azure_endpoint = Self::azure_url(&self.azure_endpoint)?
-                    .as_str()
-                    .trim_end_matches('/')
-                    .into();
-            }
-        }
-        self.validate()
-    }
-    pub fn azure_url(raw: &str) -> anyhow::Result<reqwest::Url> {
-        let url =
-            reqwest::Url::parse(raw).map_err(|_| anyhow::anyhow!("Invalid Azure endpoint"))?;
-        let host = url.host_str().unwrap_or("");
-        let resource = host
-            .strip_suffix(".cognitiveservices.azure.com")
-            .unwrap_or("");
-        anyhow::ensure!(
-            url.scheme() == "https"
-                && valid_identifier(resource)
-                && !resource.contains('.')
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.port().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && ["", "/"].contains(&url.path()),
-            "Use the HTTPS Azure resource endpoint ending .cognitiveservices.azure.com"
-        );
-        Ok(url)
-    }
-    pub fn validate_document(&self, pages: u32, bytes: usize) -> anyhow::Result<()> {
-        use anyhow::ensure;
-        ensure!(
-            (1..=20).contains(&pages) && bytes <= 20 << 20,
-            "Payment OCR supports PDFs up to 20 pages and 20 MiB"
-        );
-        match self.provider {
-            Provider::Azure if self.azure_tier != "s0" => ensure!(
-                pages <= 2 && bytes <= 4_000_000,
-                "Azure F0 supports up to 2 pages and 4 MB; choose S0 or split the PDF"
-            ),
-            Provider::Google => ensure!(
-                pages <= 15,
-                "Google synchronous OCR supports up to 15 pages; split this PDF"
-            ),
-            _ => {}
-        }
-        Ok(())
-    }
-    pub fn credentials_configured(&self) -> bool {
-        if self.provider == Provider::Docling {
-            return docling::credentials_configured(self);
-        }
-        self.key().is_some()
-    }
-    pub fn key(&self) -> Option<String> {
-        self.validate().ok()?;
-        match &self.saved_key {
-            key::SavedKey::Usable(key) => return Some(key.clone()),
-            key::SavedKey::Unusable => return None,
-            key::SavedKey::None => {}
-        }
-        std::env::var(&self.key_env)
-            .ok()
-            .filter(|s| !s.trim().is_empty() && s.len() <= 1 << 20)
-    }
-    pub fn fingerprint(&self) -> String {
-        let mistral_fields = self
-            .mistral_template
-            .as_deref()
-            .filter(|_| self.provider == Provider::Mistral)
-            .map(|fields| mistral_template::extraction_fields(Some(fields)));
-        if self.provider == Provider::Mistral
-            && mistral_fields
-                .as_ref()
-                .is_none_or(|fields| *fields == mistral_template::extraction_fields(None))
-        {
-            // Existing default analyses and saved payment sources remain accessible.
-            return format!("{VERSION}:{MODEL}:{}:{}", self.region, self.key_env);
-        }
-        use sha2::{Digest, Sha256};
-        let identity = match self.provider {
-            Provider::Docling => serde_json::json!([
-                self.docling_endpoint.trim_end_matches('/'),
-                self.docling_version,
-                self.docling_preset,
-                self.key_env
-            ]),
-            Provider::Azure => serde_json::json!([
-                self.azure_endpoint.trim_end_matches('/').to_lowercase(),
-                self.key_env,
-                if self.azure_tier.is_empty() {
-                    "f0"
-                } else {
-                    &self.azure_tier
-                }
-            ]),
-            Provider::Google => serde_json::json!([
-                self.region,
-                self.key_env,
-                self.google_project,
-                self.google_processor,
-                self.google_version
-            ]),
-            Provider::Mistral => {
-                serde_json::json!([self.region, self.key_env, "detailed-v1", mistral_fields])
-            }
-        };
-        let data = serde_json::to_vec(&identity).expect("serializable settings");
-        format!(
-            "{VERSION}:{}:{}",
-            self.model(),
-            crate::store::hex(&Sha256::digest(data))
-        )
-    }
-}
-fn valid_version(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 128
-        && ![".", ".."].contains(&s)
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-}
-fn valid_identifier(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 128
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Evidence {
@@ -593,6 +279,12 @@ mod tests;
 
 #[cfg(test)]
 mod provider_tests;
+
+#[cfg(test)]
+mod docling_tests;
+
+#[cfg(test)]
+mod ocr_tests;
 
 #[cfg(test)]
 mod benchmark;

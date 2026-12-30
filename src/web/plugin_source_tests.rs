@@ -146,7 +146,7 @@ async fn supplier_package_install_and_update_are_independent_of_integrations() -
     )?;
     let provider: Value = serde_json::from_str(fixture)?;
     let mut unknown_kind = provider.clone();
-    unknown_kind["kind"] = json!("ocr-provider");
+    unknown_kind["kind"] = json!("future-provider");
     std::fs::write(
         folder.path().join("unknown-kind.json"),
         unknown_kind.to_string(),
@@ -331,7 +331,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
              "releases": [make_release(lexware_id, "2.0.0", 2, &[]), lexware_release]},
             {"id": paperless_id, "name": "Paperless-ngx", "kind": "exporter",
              "releases": [paperless_release]},
-            {"id": "scanner", "name": "Scanner", "kind": "ocr-provider",
+            {"id": "scanner", "name": "Scanner", "kind": "future-provider",
              "releases": [scanner_release, {"version": "2.0.0", "minBillCraftVersion": "999.0.0"}]},
         ]
     });

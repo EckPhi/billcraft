@@ -132,7 +132,7 @@ restore a backup without credentials. BillCraft then keeps the settings:
 - **Settings → Plugins** lists these plugins first, with the integrations and destinations that use
   them, and installs them if one of your plugin sources has them.
 - **Open Issues** has one entry for each of them, except for destinations that are turned off.
-- Integrations are skipped, and automatic exports and scheduled monthly packages wait. They continue
+- Integrations are skipped. Automatic exports, scheduled monthly packages and hosted text recognition wait. They continue
   after the installation. A manual export fails with the reason.
 
 A plugin with other requests than before needs your approval again. An ERP plugin always does.
@@ -257,8 +257,9 @@ use the web interface.
 
 ### Payment slip recognition providers
 
-Payment recognition is off by default. Under **Settings → Plugins → Text recognition**, open
-**Mistral**, **Azure**, **Google** or **Docling** and turn it on for the current organization. The page
+Payment recognition is off by default. Under **Settings → Plugins → Text recognition**, install
+**Mistral OCR**, **Azure Document Intelligence**, **Google Document AI** or **Docling**, open its
+settings and turn it on for the current organization. The page
 shows the address that gets the PDFs. Only the selected provider receives them. There is no automatic
 cloud fallback. Existing local PDF extraction and tagging continue.
 
@@ -275,7 +276,11 @@ into the container. A saved key takes precedence, also while BillCraft cannot us
 its address changed. Changing from a variable to a saved key does not analyze a PDF again, as long as
 the variable's name stays in the settings.
 
-If a BillCraft update changes the address of the selected provider, BillCraft sends nothing until you
+Before version 2.12.0, BillCraft contained these providers. After the update, install the plugin of the one
+that you use. **Settings → Plugins** lists it first. Until then, new PDFs wait. The settings, keys,
+results and page counts stay, and BillCraft does not analyze any PDF again.
+
+If a plugin update changes the address of the selected provider, BillCraft sends nothing until you
 approve the new address on this page.
 
 Enabling sends **new PDFs** to the selected provider. Existing documents require **Analyze
@@ -341,7 +346,7 @@ See [payment review](payment-review.md) for user-facing behavior and evidence li
 ### Monthly OCR page cap
 
 Set **Monthly page limit** on the page of the provider. The cap is shared
-across all four payment OCR providers for that organization. Blank means unlimited; `0` stops
+across all payment OCR providers of that organization. Blank means unlimited; `0` stops
 new submissions. The settings panel shows submitted and remaining pages for the current UTC
 calendar month. The full PDF page count is reserved atomically and saved before upload; a
 submission that would exceed the cap is rejected in full. Cached results, source previews,
@@ -360,7 +365,7 @@ Keep provider-side quotas/billing controls as well.
 
 ### Docling comparison adapter
 
-Select **Docling (self-hosted)** to connect to an existing `docling-serve` deployment. Enter its
+Open the settings of **Docling** to connect to an existing `docling-serve` deployment. Enter its
 server origin (default `http://localhost:5001`), a deployment/version label, and optionally its
 OCR preset ID. The version label and preset enter cache identity; change the label after
 updating server models. BillCraft posts a PDF to `/v1/convert/file`, requests JSON from the

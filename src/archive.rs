@@ -281,7 +281,7 @@ pub(crate) fn backup_file(
         // A backup never has OCR keys. Without one, a restored installation could use the account
         // in an environment variable instead, so someone has to turn the provider on again.
         for org in &mut selected.organizations {
-            let settings = store.ocr_settings_in(state, &org.id)?;
+            let settings = store.ocr_setup_in(state, &org.id)?;
             if settings.is_some_and(|settings| settings.saved_key != SavedKey::None) {
                 org.payment_ocr.enabled = false;
             }
@@ -793,7 +793,6 @@ mod payment_backup_tests {
         crate::store::migrate(&mut state);
         state.organizations[0].payment_ocr = crate::payment::Settings {
             enabled: true,
-            region: "eu".into(),
             key_env: "BC_MISTRAL_EXAMPLE".into(),
             ..Default::default()
         };

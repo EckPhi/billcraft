@@ -405,7 +405,7 @@ releases with `minBillCraftVersion` set to the first BillCraft release that can 
 
 ### Wasm manifest compatibility
 
-Exporter manifests and Wasm supplier manifests can set `minBillCraftVersion` to the oldest
+Exporter, OCR and Wasm supplier manifests can set `minBillCraftVersion` to the oldest
 BillCraft release that supports the package:
 
 ```json
@@ -420,7 +420,7 @@ candidate such as `2.9.0-rc.1` does not meet a minimum of `2.9.0`. If the offici
 also lists a minimum for the release, both values must match.
 
 BillCraft ignores unknown fields at the top level of these manifests. It rejects unknown fields
-in `hostCapability` and its endpoints, settings `fields`, supplier `capabilities` and `terms`, and
+in the `settings`, `address`, `key` and `limits` of an OCR provider, and in `hostCapability` and its endpoints, settings `fields`, supplier `capabilities` and `terms`, and
 `wasm`.
 
 | Manifest change | What to publish |
@@ -989,9 +989,8 @@ verification. Manual imports and custom Git, HTTP, and local sources use their e
 
 #### Included packages
 
-The source of Email, Folder, and Webhook is in `exporters/`, and that of the OCR providers in
-`ocr-plugins/`, each with one manifest per package in `manifests/`. The BillCraft binary contains
-the packages in `src/export/bundled/` and `src/payment/bundled/`. CI
+The source of Email, Folder, and Webhook is in `exporters/`, with one manifest per package in
+`manifests/`. The BillCraft binary contains the packages in `src/export/bundled/`. CI
 rebuilds them and fails if they do not match the source, or if a pull request changes a package
 without raising its manifest version.
 
@@ -1013,25 +1012,43 @@ docker run --rm --platform linux/amd64 -v "$PWD:/repo" rust:1.93.0-bookworm sh -
 ### OCR providers
 
 An OCR provider reads payment slips and invoices for the payment review. The kind is
-`ocr-provider`. So far, BillCraft only runs the packages that it includes, currently Mistral. It
-does not install others yet, and the contract can still change until it does.
+`ocr-provider`, and the package is a ZIP with `manifest.json` and `plugin.wasm`. Mistral, Azure,
+Google and Docling are in [billcraft-plugins](https://github.com/EckPhi/billcraft-plugins).
+BillCraft builds the setup page from the manifest. An organization uses one provider at a time.
 
 A provider has no imports. It gets neither the PDF nor the key and cannot send anything:
 
-1. BillCraft calls `prepare`. The provider returns the JSON request.
+1. BillCraft calls `prepare`. The provider returns the request.
 2. BillCraft inserts the PDF, counts the pages against the monthly limit, and sends the request with
-   the key to the address that the organization selected.
-3. BillCraft calls `read` with the answer. The provider returns the text and the recognized fields.
+   the key to the address that the organization approved.
+3. BillCraft calls `read` with the answer. The provider returns the text and, if it recognizes them
+   itself, the fields.
 4. BillCraft keeps a field only if its quote is in the text of its page and contains the value.
+   Without fields, BillCraft looks for printed labels in the text.
 
 #### Manifest
 
 | Field | Meaning |
 | --- | --- |
-| `id`, `name`, `version`, `minBillCraftVersion`, `description` | As for other packages |
+| `id`, `name`, `version`, `minBillCraftVersion`, `description`, `homepage` | As for other packages. `minBillCraftVersion` is at least `2.12.0`. |
 | `schemaVersion`, `contractVersion`, `wasmAbiVersion` | `1` |
-| `model` | The model, which BillCraft passes to `prepare`. Saved results belong to it. |
-| `endpoints` | The HTTPS address for each region, without a query. BillCraft sends the key as a bearer token. |
+| `settings` | What the organization enters, described below |
+| `address` | `setting` names the setting that decides where requests go. If it is a choice, `values` has the HTTPS address for each value, without a query. Otherwise, the setting is an `origin`. |
+| `key` | `type` is `bearer`, `header` with the header's `name`, or `google-service-account`. `optional: true` allows requests without a key. |
+| `limits` | A list of `message` and `pages` or `bytes` that a PDF can have at most, optionally only `when` settings have certain values |
+| `recognizesFields` | `true` if the provider returns `fields`. The setup page then shows the invoice template. |
+| `about` | What people should know before they send documents, such as costs |
+
+If an update changes an address in `values`, BillCraft sends nothing until the organization approves it.
+
+| In `settings` | Meaning |
+| --- | --- |
+| `id`, `label`, `hint` | The name in the requests, and the texts on the setup page |
+| `type` | `text`, `choice`, or `origin` for the address of a server without a path |
+| `optional`, `default` | Whether the value can be empty, and what the page suggests |
+| `options` | For a choice: a list of value and label |
+| `hosts` | For an origin: the allowed hosts. `*.` at the start stands for one more name. |
+| `privateHttp` | For an origin: `true` also allows HTTP in local and private networks |
 
 #### Module
 
@@ -1044,23 +1061,36 @@ report a failure, return `{"error": "..."}` without any text from the document.
 
 | Field | Meaning |
 | --- | --- |
-| `model`, `pages` | The model and the number of pages |
+| `pages`, `settings` | The number of pages, and the values that the organization entered |
 | `paymentFields` | Names of the fields on a payment slip |
 | `invoiceFields` | Names of basic invoice fields, usually empty |
 | `detailGroups` | Selected invoice fields: `name`, `rows` (the most rows, or `null` for a single group), and `fields` with `name` and `description` |
 | `qrLocations` | The most QR code positions to return |
 
-It returns `{"body": {...}}`. Exactly one string in the body must be `{{pdfDataUrl}}`, which BillCraft
-replaces with the PDF as a data URL.
-
-**`read` (operation 1)** gets `{"response": ...}` and returns:
+It returns:
 
 | Field | Meaning |
 | --- | --- |
-| `model` | The model version from the answer |
-| `pages` | For each page: `page` from 1, `text` as plain text or Markdown, and optional `blocks` with `text` and `region`. BillCraft uses up to 20,000 blocks and ignores those of further pages. |
-| `fields` | The recognized fields, described below |
+| `path` | Follows the address, for example `/v1/ocr?version=1`. Optional. |
+| `body` | The JSON request. Exactly one string in it must be `{{pdfDataUrl}}` or `{{pdfBase64}}`, which BillCraft replaces with the PDF. |
+| `form`, `file` | Instead of `body`: a list of names and values, and the name of the field for the PDF in a multipart form |
+| `check` | Optional. BillCraft first gets `path` and sends the PDF only if the answer has the values in `expect`. Otherwise, it shows `message`. |
+| `operation` | Optional, if the provider returns the result later. `header` names the response header with the address of the result. It must be at the approved address, start with `path` and have the `query`. BillCraft saves it, so it never sends the PDF twice. |
+| `schema` | Optional. The JSON pointer to the part of the body that says which fields to return. The setup page can show it. |
 
+**`read` (operation 1)** gets `{"settings": ..., "response": ...}`. If the result is not ready, it returns
+`{"pending": true}`, and `{"failed": "..."}` if it never will be. Otherwise, it returns:
+
+| Field | Meaning |
+| --- | --- |
+| `model` | The model that read the document |
+| `pages` | For each page: `page` from 1, optional `text` as plain text or Markdown, and optional `blocks` in reading order. BillCraft uses up to 20,000 blocks and ignores those of further pages. |
+| `uncertain` | `true` if the answer is incomplete |
+| `fields` | The recognized fields, described below. Optional. |
+
+A block is a line with `text` and `region`, a `table` with `rows` and `region`, or `{"break": true}` where
+something is missing, so that BillCraft does not join the text around it. A row is a list of cells with
+`text` (`null` if unknown), `column`, `spans` (`true` if it covers several rows or columns) and `region`.
 A `region` is `[left, top, right, bottom]` from 0 to 1, or `null`.
 
 | In `fields` | Content |

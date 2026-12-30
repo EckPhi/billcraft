@@ -122,7 +122,7 @@ test('a Mistral template hides excluded controls and retains saved values in edi
   const pane = ctx.docPane(document, undefined, {});
   const candidate = (value) => ({ value, ocr: true, evidence: { page: 1 } });
   receive({
-    mistral_template: ['items.quantity', 'invoice_details.po_number'],
+    template: ['items.quantity', 'invoice_details.po_number'],
     invoice_details: { fields: { due_date: '2027-01-03' }, items: [{ description: 'Paper', quantity: '2' }] },
     invoice_detail_suggestions: { details: { fields: { due_date: candidate('2027-01-05'), po_number: candidate('001') } } },
   });
@@ -151,7 +151,7 @@ test('service dates stay visible with a custom Mistral template and are saved wi
   ctx.docPane({ id: 'period', status: 'pending', metadata: {} }, undefined, {});
   const printed = (value) => ({ value, evidence: { page: 1 } });
   receive({
-    mistral_template: ['invoice_details.po_number'],
+    template: ['invoice_details.po_number'],
     invoice_details: { items: [{ description: 'Power', service_start: '2026-11-01', service_end: '2026-11-30' }] },
     invoice_detail_suggestions: { details: { fields: {
       service_start: printed('2026-11-01'), service_end: printed('2026-11-30') } } },
@@ -246,7 +246,7 @@ test('Mistral orders issue and due dates together in the invoice details section
   const sequence = (node) => !node || node.hidden ? [] :
     [node, ...(node.children || []).flat(Infinity)
       .filter(el => el && typeof el === 'object').flatMap(sequence)];
-  receive({mistral_template:['invoice_details.due_date','invoice_details.issue_date']});
+  receive({template:['invoice_details.due_date','invoice_details.issue_date']});
   const order = sequence(pane).filter(el => el === issue || el === due);
   assert.deepEqual(order.map(el => el.attrs['aria-label'] || 'Issue date'), ['Due date', 'Issue date']);
 });
@@ -352,7 +352,7 @@ test('the credited invoice is offered for credit notes, also with a Mistral temp
   assert.match(fs.readFileSync('web/style.css', 'utf8'), /^\.field\[hidden\] \{ display: none; \}$/m);
   ctx.docPane({ id: 'credit', status: 'pending', type: 'refund', metadata: {} }, undefined, {});
   assert.equal(control().hidden, false);
-  receive({ mistral_template: ['invoice_details.po_number'], invoice_details: {},
+  receive({ template: ['invoice_details.po_number'], invoice_details: {},
     invoice_detail_suggestions: { details: { fields: { credited_invoice: { value: 'RE-1', evidence: { page: 1 } } } } } });
   assert.equal(input('Credited invoice number').value, 'RE-1');
   await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();

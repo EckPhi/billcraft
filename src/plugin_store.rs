@@ -612,6 +612,8 @@ fn validate_module(package: &SourcePackage) -> Result<()> {
         crate::export::runtime::module(&manifest, &package.module)?;
     } else if package.definition["kind"] == package::FINANCIAL_INTEGRATION {
         crate::financial::wasm::module(&package.definition, &package.module)?;
+    } else if package.definition["kind"] == package::OCR_PROVIDER {
+        crate::payment::plugin::check(&package.definition, &package.module)?;
     } else {
         let manifest = crate::supplier::wasm::Package::from_definition(&package.definition)?
             .bind_module(package.module.clone());
@@ -828,6 +830,14 @@ fn check_package_duplicate(plugins: &[PluginEntry], definition: &Value) -> Resul
         })
     {
         bail!("This financial integration package ID is already installed");
+    }
+    if definition["kind"] == package::OCR_PROVIDER
+        && plugins.iter().any(|entry| {
+            entry.definition["kind"] == package::OCR_PROVIDER
+                && entry.definition["id"] == definition["id"]
+        })
+    {
+        bail!("This text recognition package ID is already installed");
     }
     Ok(())
 }
@@ -1193,6 +1203,11 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
     if removed.definition["kind"] == package::FINANCIAL_INTEGRATION {
         if let Some(package) = removed.definition["id"].as_str() {
             crate::financial::storage::forget_package(&mut db, package)?;
+        }
+    }
+    if removed.definition["kind"] == package::OCR_PROVIDER {
+        if let Some(package) = removed.definition["id"].as_str() {
+            crate::payment::key::remove_plugin(&db, package)?;
         }
     }
     store.supplier_results.forget_plugin(id);

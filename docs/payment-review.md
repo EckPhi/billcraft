@@ -30,7 +30,7 @@ a single day. If an invoice prints several periods, BillCraft says so and sugges
 line items can have their own. The period of the whole invoice is sent to the ERP with the draft.
 The invoice list for API clients has the periods of the invoice and its line items. It does not affect the due date or the month of an export. For
 invoices analyzed by an earlier version, choose **Analyze** to get a suggestion. These fields stay
-visible with a custom Mistral template, because BillCraft reads them itself.
+visible with a custom invoice template, because BillCraft reads them itself.
 
 BillCraft asks whether a document is a **credit note** if its heading says so, for example "Gutschrift",
 "Rechnungskorrektur" or "Credit note", or if its total is negative. It never changes the type itself,
@@ -81,7 +81,7 @@ new analysis or provider configuration no longer matches their source evidence.
 
 ## Customize the Mistral invoice template
 
-Open Mistral under **Settings → Plugins → Text recognition**, then open
+Install Mistral OCR and open its settings under **Settings → Plugins → Text recognition**, then open
 **Invoice template**. The factory template includes the full set of supported fields.
 Remove fields you do not need, restore individual fields with the dropdown and **Add field**,
 or use the arrows to change their order. The editable invoice uses the same selection in the

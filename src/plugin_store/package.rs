@@ -16,6 +16,8 @@ pub use crate::export::package::KIND as EXPORTER;
 pub const COLLECTOR: &str = "invoice-collector";
 pub(crate) const SUPPLIER_PROVIDER: &str = "supplier-data-provider";
 pub(crate) const FINANCIAL_INTEGRATION: &str = "financial-integration";
+/// Reads the text of invoices and payment slips. `crate::payment::plugin` runs these.
+pub(crate) const OCR_PROVIDER: &str = "ocr-provider";
 pub(super) const FINANCIAL_SCHEMA_VERSION: u32 = 1;
 pub(super) const FINANCIAL_CONTRACT_VERSION: u32 = crate::financial::contract::VERSION;
 pub(super) const FINANCIAL_WASM_ABI_VERSION: u32 = 1;
@@ -87,7 +89,10 @@ pub fn is_wasm_supplier(def: &Value) -> bool {
 }
 
 pub fn is_wasm(def: &Value) -> bool {
-    is_wasm_supplier(def) || def["kind"] == EXPORTER || def["kind"] == FINANCIAL_INTEGRATION
+    is_wasm_supplier(def)
+        || [EXPORTER, FINANCIAL_INTEGRATION, OCR_PROVIDER]
+            .iter()
+            .any(|kind| def["kind"] == *kind)
 }
 
 fn financial_metadata(
@@ -123,7 +128,7 @@ fn financial_metadata(
     Ok((id, required_text(def, "name")?))
 }
 
-pub(super) fn valid_release_id(id: &str) -> bool {
+pub(crate) fn valid_release_id(id: &str) -> bool {
     id.len() <= 80
         && id.starts_with(|c: char| c.is_ascii_lowercase())
         && id
@@ -219,13 +224,14 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
     let minimum = minimum_version(def)?;
     if !matches!(
         kind,
-        COLLECTOR | SUPPLIER_PROVIDER | EXPORTER | FINANCIAL_INTEGRATION
+        COLLECTOR | SUPPLIER_PROVIDER | EXPORTER | FINANCIAL_INTEGRATION | OCR_PROVIDER
     ) {
         bail!("Unsupported plugin kind: {kind}");
     }
     let schema_version = schema_version(def, kind)?;
     let supported = match kind {
         FINANCIAL_INTEGRATION => schema_version == u64::from(FINANCIAL_SCHEMA_VERSION),
+        OCR_PROVIDER => schema_version == 1,
         _ => schema_version == 1 || is_wasm_supplier(def),
     };
     if !supported {
@@ -244,6 +250,10 @@ pub fn validate(def: &Value, explicit: bool) -> Result<Metadata> {
         (manifest.id, manifest.name)
     } else if kind == FINANCIAL_INTEGRATION {
         financial_metadata(def, fields)?
+    } else if kind == OCR_PROVIDER {
+        super::wasm_archive::manifest_digest(def)?;
+        let definition = crate::payment::plugin::Definition::parse(def)?;
+        (definition.id, definition.name)
     } else {
         let wasm = is_wasm_supplier(def);
         for field in fields.keys() {

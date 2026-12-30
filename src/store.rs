@@ -178,17 +178,17 @@ impl Store {
     }
 
     /// Reserve before submission; persist before allowing network I/O. Unknown outcomes are not refunded.
-    /// The last step before an upload. It checks the document, the settings and the key, and counts
+    /// The last step before an upload. It checks the document, the settings, the key and the plugin, and counts
     /// the pages, without a gap in which any of them could change.
     pub fn reserve_payment_pages(
         &self,
         job: &crate::payment::storage::PendingJob,
         pages: u32,
-        used: &crate::payment::Settings,
+        used: &crate::payment::Setup,
     ) -> anyhow::Result<()> {
         let month = Utc::now().format("%Y-%m").to_string();
         self.reserve_payment_pages_if(job, pages, &month, |state| {
-            self.ocr_key_unchanged_in(state, &job.org, used)
+            self.ocr_setup_unchanged_in(state, &job.org, used)
         })
     }
     #[cfg(test)]

@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::{Destination, Integration, State};
-use crate::payment::{key::SavedKey, Provider};
+use crate::payment::{key::SavedKey, plugin::testing};
 use crate::store::Store;
 
 const FIRST: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -61,27 +61,22 @@ fn populate(store: &Store) -> Result<()> {
             params![secret, key],
         )?;
         let key = format!("{MARK}-ocr");
-        crate::payment::key::save(&db, vault, &org, Provider::Mistral, &ocr_address(), &key)?;
+        crate::payment::key::save(&db, vault, &org, testing::MISTRAL, &ocr_address(), &key)?;
         Ok(())
     })
 }
 
 fn ocr_address() -> String {
-    crate::payment::plugin::mistral_address("eu")
-        .unwrap()
-        .into()
+    "https://api.eu.mistral.ai/v1/ocr".into()
 }
 
 fn ocr(store: &Store) -> SavedKey {
     store.read(|state| {
-        let mut settings = crate::payment::Settings {
-            region: "eu".into(),
-            ..Default::default()
-        };
+        let mut setup = testing::setup(serde_json::json!({"region": "eu"}));
         let db = store.db.lock().unwrap();
         let org = &state.organizations[0].id;
-        crate::payment::key::load(&db, &state.secrets.vault, org, &mut settings).unwrap();
-        settings.saved_key
+        crate::payment::key::load(&db, &state.secrets.vault, org, &mut setup).unwrap();
+        setup.saved_key
     })
 }
 

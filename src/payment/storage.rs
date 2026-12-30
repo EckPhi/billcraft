@@ -220,11 +220,19 @@ impl Store {
             Ok(review)
         })?
     }
+    /// The next jobs. Those of an organization whose OCR plugin is not installed wait for it.
     pub fn pending_payments(&self) -> Result<Vec<PendingJob>> {
+        let waiting: Vec<String> = self.read(|state| {
+            let orgs = state.organizations.iter();
+            orgs.filter(|org| Setup::new(org.payment_ocr.clone(), &state.plugins).plugin_missing())
+                .map(|org| org.id.clone())
+                .collect()
+        });
+        let waiting = serde_json::to_string(&waiting)?;
         let db = self.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT p.org_id,p.pdf_sha256,min(json_extract(d.data,'$.pdf_file')),p.fingerprint,p.operation FROM payment_analysis p JOIN documents d ON d.org_id=p.org_id AND d.pdf_hash=p.pdf_sha256 WHERE p.status='queued' AND d.deleted_at IS NULL GROUP BY p.org_id,p.pdf_sha256,p.fingerprint LIMIT 10")?;
+        let mut stmt = db.prepare("SELECT p.org_id,p.pdf_sha256,min(json_extract(d.data,'$.pdf_file')),p.fingerprint,p.operation FROM payment_analysis p JOIN documents d ON d.org_id=p.org_id AND d.pdf_hash=p.pdf_sha256 WHERE p.status='queued' AND d.deleted_at IS NULL AND p.org_id NOT IN (SELECT value FROM json_each(?1)) GROUP BY p.org_id,p.pdf_sha256,p.fingerprint LIMIT 10")?;
         let jobs = stmt
-            .query_map([], |r| {
+            .query_map([waiting], |r| {
                 Ok(PendingJob {
                     org: r.get(0)?,
                     hash: r.get(1)?,
@@ -238,6 +246,10 @@ impl Store {
     }
     pub fn claim_payment(&self, job: &PendingJob) -> Result<bool> {
         Ok(self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='processing',updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='queued' AND EXISTS (SELECT 1 FROM documents d WHERE d.org_id=?1 AND d.pdf_hash=?2 AND d.deleted_at IS NULL)",params![job.org,job.hash,job.fingerprint])? == 1)
+    }
+    pub fn unclaim_payment(&self, job: &PendingJob) -> Result<()> {
+        self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='queued' WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='processing'",params![job.org,job.hash,job.fingerprint])?;
+        Ok(())
     }
     pub fn fail_payment(&self, job: &PendingJob, error: &str) -> Result<()> {
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='failed',error=?4,updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3",params![job.org,job.hash,job.fingerprint,error])?;

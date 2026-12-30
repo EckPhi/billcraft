@@ -1,5 +1,5 @@
 //! Manual paired benchmark. Routine test runs never submit documents.
-use super::{layout, provider, qr, worker, Analysis, Instruction, MODEL};
+use super::{layout, plugin, provider, qr, worker, Analysis, Instruction, MODEL};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -406,15 +406,18 @@ async fn run_corpus() -> Result<()> {
         if let Some(key) = &key {
             let request = detailed::request(&pdf, count, template == "detailed")?;
             let started = Instant::now();
-            let response = provider::send(
-                "Mistral",
-                request,
-                count,
-                "https://api.eu.mistral.ai/v1/ocr",
-                key.clone(),
-                &|_| Ok(()),
-            )
-            .await;
+            let client = super::transport::client()?;
+            let response = client
+                .post("https://api.eu.mistral.ai/v1/ocr")
+                .bearer_auth(key)
+                .json(&request)
+                .send()
+                .await
+                .map_err(|_| anyhow::anyhow!("Mistral request outcome unknown"));
+            let response = match response {
+                Ok(response) => super::transport::json(response, "Mistral").await,
+                Err(error) => Err(error),
+            };
             let latency_ms = started.elapsed().as_millis();
             record["hosted"] = match response {
                 Ok(response) => {
@@ -431,7 +434,8 @@ async fn run_corpus() -> Result<()> {
                             ))
                         })
                         .collect();
-                    let reading = super::plugin::mistral()?.read(response.clone()).ok();
+                    let reading =
+                        plugin::testing::reading(plugin::testing::MISTRAL, &response).ok();
                     let mut analysis = reading
                         .as_ref()
                         .and_then(|reading| provider::interpret(reading, count).ok());
