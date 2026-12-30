@@ -238,7 +238,10 @@ impl Store {
         state.organizations[index]
             .ocr_page_usage
             .insert(month.into(), next);
-        if let Err(error) = database::save_state(&self.db.lock().unwrap(), &mut state) {
+        let db = self.db.lock().unwrap();
+        let saved = crate::payment::storage::mark_sent(&db, job)
+            .and_then(|()| database::save_state(&db, &mut state));
+        if let Err(error) = saved {
             state.organizations = before;
             return Err(error);
         }

@@ -19,7 +19,9 @@ pub struct PendingJob {
     pub operation: Option<String>,
 }
 /// Moves the PDFs that wait for text recognition to the identity of changed settings, because
-/// nothing was sent for them. Results and requests that a provider still works on stay.
+/// nothing was sent for them. An entry that is already there only waits again when certainly
+/// nothing was ever sent for it. Everything else is left to a person, because the provider may
+/// have charged for it.
 pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str) -> Result<()> {
     const WAITING: &str =
         "org_id = ?1 AND fingerprint = ?2 AND status = 'queued' AND operation IS NULL";
@@ -28,15 +30,13 @@ pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str
     }
     db.execute(
         &format!(
-            "INSERT INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, updated_at)
-             SELECT org_id, pdf_sha256, ?3, 'queued', datetime('now') FROM payment_analysis WHERE {WAITING}
+            "INSERT INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, unsent, updated_at)
+             SELECT org_id, pdf_sha256, ?3, 'queued', 1, datetime('now') FROM payment_analysis WHERE {WAITING}
              ON CONFLICT DO UPDATE SET status = 'queued', error = NULL, updated_at = excluded.updated_at
-             WHERE status IN ('failed', 'completed') AND operation IS NULL AND unsent
-                 AND (result IS NULL OR json_extract(result, '$.model') = ?4)"
+             WHERE status IN ('failed', 'completed') AND unsent"
         ),
-        params![org, old, new, worker::LOCAL_MODEL],
+        params![org, old, new],
     )?;
-    // There, a result from a provider stays, and so does one of a request that may have arrived.
     // A repeated analysis keeps the result of the one before.
     db.execute(
         &format!("DELETE FROM payment_analysis WHERE {WAITING} AND result IS NULL"),
@@ -45,6 +45,16 @@ pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str
     db.execute(
         &format!("UPDATE payment_analysis SET status = 'completed' WHERE {WAITING}"),
         params![org, old],
+    )?;
+    Ok(())
+}
+
+/// Right before a PDF is sent. From then on, only a person repeats the request.
+pub fn mark_sent(db: &rusqlite::Connection, job: &PendingJob) -> Result<()> {
+    db.execute(
+        "UPDATE payment_analysis SET unsent = 0
+         WHERE org_id = ?1 AND pdf_sha256 = ?2 AND fingerprint = ?3",
+        params![job.org, job.hash, job.fingerprint],
     )?;
     Ok(())
 }
@@ -104,10 +114,10 @@ impl Store {
     ) -> Result<()> {
         let db = self.db.lock().unwrap();
         let sql = if retry {
-            "INSERT INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,updated_at) VALUES (?1,?2,?3,'queued',NULL,NULL,datetime('now'))
+            "INSERT INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,unsent,updated_at) VALUES (?1,?2,?3,'queued',NULL,NULL,1,datetime('now'))
              ON CONFLICT(org_id,pdf_sha256,fingerprint) DO UPDATE SET status='queued',error=NULL,updated_at=datetime('now') WHERE status NOT IN ('queued','processing')"
         } else {
-            "INSERT OR IGNORE INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,updated_at) VALUES (?1,?2,?3,'queued',NULL,NULL,datetime('now'))"
+            "INSERT OR IGNORE INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,unsent,updated_at) VALUES (?1,?2,?3,'queued',NULL,NULL,1,datetime('now'))"
         };
         db.execute(sql, params![org, hash, fingerprint])?;
         drop(db);
@@ -300,15 +310,6 @@ impl Store {
                 let current = current.unwrap_or_default();
                 return carry_payments(&db, &job.org, &job.fingerprint, &current);
             }
-            // Without this mark, only a person repeats the request, because the provider may have
-            // charged for it.
-            if !sent && job.operation.is_none() {
-                self.db.lock().unwrap().execute(
-                    "UPDATE payment_analysis SET unsent = 1
-                     WHERE org_id = ?1 AND pdf_sha256 = ?2 AND fingerprint = ?3",
-                    params![job.org, job.hash, job.fingerprint],
-                )?;
-            }
             let analysis = match result {
                 Ok(analysis) => analysis,
                 Err(error) => return self.fail_payment(job, &error.to_string()),
@@ -349,7 +350,7 @@ impl Store {
                 || current.settings.approved_address != used.settings.approved_address)
     }
     pub fn claim_payment(&self, job: &PendingJob) -> Result<bool> {
-        Ok(self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='processing',unsent=0,updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='queued' AND EXISTS (SELECT 1 FROM documents d WHERE d.org_id=?1 AND d.pdf_hash=?2 AND d.deleted_at IS NULL)",params![job.org,job.hash,job.fingerprint])? == 1)
+        Ok(self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='processing',updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='queued' AND EXISTS (SELECT 1 FROM documents d WHERE d.org_id=?1 AND d.pdf_hash=?2 AND d.deleted_at IS NULL)",params![job.org,job.hash,job.fingerprint])? == 1)
     }
     pub fn unclaim_payment(&self, job: &PendingJob) -> Result<()> {
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='queued' WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='processing'",params![job.org,job.hash,job.fingerprint])?;

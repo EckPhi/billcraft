@@ -576,7 +576,8 @@ fn migrate(db: &mut Connection) -> Result<()> {
         |row| row.get(0),
     )?;
     if !has_unsent {
-        // Set only when the last attempt certainly sent nothing to the provider.
+        // Set while certainly nothing was sent to the provider with these settings. For earlier
+        // entries nobody knows.
         tx.execute_batch(
             "ALTER TABLE payment_analysis ADD COLUMN unsent INTEGER NOT NULL DEFAULT 0;",
         )?;

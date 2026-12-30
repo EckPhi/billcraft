@@ -1608,8 +1608,7 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
             [&org, &doc.pdf_sha256, fingerprint, error],
         )
     };
-    // Neither does another attempt that sent nothing. Results of a provider and requests that may
-    // have arrived stay.
+    // Neither does a result without the provider. Without the mark, the entry stays.
     let merged = |status: &str, model: Option<&str>, unsent: bool| -> anyhow::Result<String> {
         let db = store.db.lock().unwrap();
         db.execute("DELETE FROM payment_analysis", [])?;
@@ -1631,12 +1630,8 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
     for (status, model, unsent, expected) in [
         ("failed", None, true, "new queued"),
         ("failed", None, false, "new failed"),
-        ("failed", Some("local-qr"), true, "new queued"),
-        ("failed", Some("local-qr"), false, "new failed"),
-        ("failed", Some("ocr"), true, "new failed"),
         ("completed", Some("local-qr"), true, "new queued"),
         ("completed", Some("local-qr"), false, "new completed"),
-        ("completed", Some("ocr"), true, "new completed"),
     ] {
         assert_eq!(merged(status, model, unsent)?, expected);
     }
@@ -1662,20 +1657,18 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
             row.get::<_, bool>(0)
         })
     };
-    assert!(!unsent()?);
     store.finish_payment(&job, &before, false, Err(anyhow::anyhow!("Unreachable")))?;
     assert!(unsent()?);
     assert!(store.pending_payments()?.is_empty());
-    // A repeated attempt that sends the PDF or gets interrupted clears the mark.
+    // Once the PDF was sent, no later attempt sets the mark again.
     for sent in [true, false] {
         store.queue_payment(&org, &doc.pdf_sha256, &job.fingerprint, true)?;
         assert!(store.claim_payment(&job)?);
         if sent {
-            let error = anyhow::anyhow!("Unreachable");
-            store.finish_payment(&job, &before, true, Err(error))?;
-        } else {
-            store.recover_payments()?;
+            store.reserve_payment_pages(&job, 1, before.as_ref().unwrap())?;
         }
+        let error = anyhow::anyhow!("Unreachable");
+        store.finish_payment(&job, &before, sent, Err(error))?;
         assert!(!unsent()?);
     }
 
