@@ -14,6 +14,7 @@ function harness(report) {
   });
   const source = fs.readFileSync('web/app.js','utf8');
   vm.runInContext(source.slice(source.indexOf('const EXPORT_FAILURES'), source.indexOf('// ---------- tags ----------')),context);
+  vm.runInContext(source.slice(source.indexOf('const pluginSearchPath ='), source.indexOf('function pluginMissing(')), context);
   return {context,calls,dialogs};
 }
 const entry = (id,group) => ({id,groups:[group],group_ids:[group]});
@@ -56,6 +57,7 @@ test('export settings offer a catalog link until an exporter is installed', () =
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function exporterDefinitions('),
     source.indexOf('// ---------- integrations ----------')), context);
+  vm.runInContext(source.slice(source.indexOf('const pluginSearchPath ='), source.indexOf('function pluginMissing(')), context);
   const nodes = (node) => node && typeof node === 'object'
     ? [node, ...node.children.flatMap(nodes)] : [];
   const first = nodes(context.exportSettings());
@@ -90,7 +92,7 @@ test('the sidebar lists destinations with their state', () => {
   vm.runInContext(source.slice(source.indexOf('function exporterDefinitions('), source.indexOf('function exportSettings(')), context);
   const [head, ...links] = context.destinationNav().children;
   assert.equal(head.children[0].children[0], 'Your Destinations (5)');
-  assert.deepEqual(links.map((link) => link.attrs.title), ['Archive: On', 'Broken: 2 failed exports', 'Folder: Off', 'Old: Exporter unavailable', 'Changed: Review and save the destination settings']);
+  assert.deepEqual(links.map((link) => link.attrs.title), ['Archive: On', 'Broken: 2 failed exports', 'Folder: Off', 'Old: Exporter not installed', 'Changed: Review and save the destination settings']);
   let prevented = 0;
   for (const link of links) link.attrs.onclick({ preventDefault: () => { prevented += 1; } });
   assert.deepEqual(opened, ['1', '2', '3', '5']);

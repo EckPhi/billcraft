@@ -781,6 +781,11 @@ async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
         })
     });
     let mut s = s;
+    let missing = app.store.read(|state| {
+        let db = app.store.db.lock().unwrap_or_else(|e| e.into_inner());
+        crate::plugin_store::missing::missing(state, &db, &org.id)
+    });
+    s["missingPlugins"] = json!(missing.map_err(|error| storage_failure(error.into()))?);
     s["erpConnection"] = json!(crate::financial::service::connected(&app.store, &org.id));
     s["credentialStorage"] = app.store.credential_storage().map_err(storage_failure)?;
     s["running"] = json!(app.is_running());
@@ -1813,17 +1818,25 @@ fn pdf_text_for_rules(store: &crate::store::Store, doc: &Document) -> crate::pdf
     })
 }
 
-/// Send automatic exports that waited for a tag once nothing blocks them any more.
+/// Send automatic exports that waited for a tag or an exporter once nothing blocks them any more.
 /// Returns how many invoices were queued.
 pub fn requeue_unblocked(app: &App) -> usize {
     let ids: Vec<String> = app.store.read(|s| {
         let catalog = crate::tags::Catalog::of(s);
+        let ready: HashSet<&str> = s
+            .destinations
+            .iter()
+            .filter(|dest| {
+                dest.enabled
+                    && crate::plugin_store::missing::exporter_missing(s, &dest.kind).is_none()
+            })
+            .map(|dest| dest.id.as_str())
+            .collect();
         s.documents
             .iter()
             .filter(|d| {
                 d.exports.iter().any(|(dest, e)| {
-                    e.status == crate::runner::BLOCKED
-                        && s.destinations.iter().any(|x| &x.id == dest && x.enabled)
+                    e.status == crate::runner::BLOCKED && ready.contains(dest.as_str())
                 })
             })
             .filter(|d| catalog.blocking(d).is_empty() && !d.tags.awaiting_text)
@@ -3006,6 +3019,7 @@ async fn plugin_install(
     let plugin = crate::plugin_store::install_selected(&web.app.store, body)
         .await
         .map_err(install_error)?;
+    requeue_unblocked(&web.app);
     Ok(Json(plugin_response(plugin)))
 }
 
@@ -3020,6 +3034,7 @@ async fn plugin_import(State(web): S, Json(body): Json<ImportBody>) -> ApiResult
     let plugin = crate::plugin_store::import(&web.app.store, &body.url, &body.confirmation)
         .await
         .map_err(install_error)?;
+    requeue_unblocked(&web.app);
     Ok(Json(plugin_response(plugin)))
 }
 
@@ -3140,7 +3155,7 @@ fn mask_destination(state: &crate::model::State, d: &Destination) -> Value {
     }
     let Ok((_, manifest)) = exporter::resolve(state, d) else {
         v["fields"] = json!({});
-        v["exporter_error"] = json!("Install a compatible exporter for this destination");
+        v["exporter_error"] = json!("The exporter for this destination is not installed");
         return v;
     };
     if let Some(fields) = v["fields"].as_object_mut() {

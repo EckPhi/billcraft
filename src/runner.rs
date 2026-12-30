@@ -307,11 +307,9 @@ impl App {
                 } else if mode == "options" && i.kind != "plugin" {
                     reason = "Only website integrations have choices to load".into();
                 } else if i.kind == "plugin"
-                    && !plugins
-                        .iter()
-                        .any(|p| p.id == i.plugin_id && is_collector(&p.definition))
+                    && !crate::plugin_store::missing::collector_installed(&plugins, &i.plugin_id)
                 {
-                    reason = "Unavailable".into();
+                    reason = "The plugin is not installed".into();
                 } else if i.kind == "email"
                     && i.email
                         .as_ref()
@@ -445,7 +443,7 @@ impl App {
                 match plugin {
                     None => crate::plugin::Outcome {
                         status: "failed".into(),
-                        message: "Plugin not found".into(),
+                        message: "The plugin is not installed".into(),
                         found: 0,
                         new: 0,
                     },
@@ -654,12 +652,21 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                 })
                 .cloned()
                 .collect();
-            let (held, mut todo): (Vec<Document>, Vec<Document>) =
-                todo.into_iter().partition(|d| blocked.contains_key(&d.id));
-            // Automatic exports that wait for a tag stay visible and are sent once tagged
+            // Without its exporter, the destination cannot send anything for now.
+            let missing = app.store.read(|s| {
+                let missing = crate::plugin_store::missing::exporter_missing(s, &dest.kind);
+                missing.filter(|_| !manual)
+            });
+            let (held, mut todo): (Vec<Document>, Vec<Document>) = todo
+                .into_iter()
+                .partition(|d| missing.is_some() || blocked.contains_key(&d.id));
+            // Automatic exports that wait for a tag or the exporter stay visible and are sent later
             // (see `crate::web::requeue_unblocked`); manual exports report them to the person.
             for d in held.iter().filter(|_| !manual) {
-                let reason = blocked[&d.id].clone();
+                let reason = blocked.get(&d.id).or(missing.as_ref());
+                let Some(reason) = reason.cloned() else {
+                    continue;
+                };
                 let same = d
                     .exports
                     .get(&dest.id)

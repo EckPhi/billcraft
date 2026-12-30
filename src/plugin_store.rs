@@ -16,6 +16,7 @@ pub const OFFICIAL: &str = "official";
 
 pub(crate) mod catalog_index;
 mod http_source;
+pub mod missing;
 pub mod package;
 pub(crate) mod wasm_archive;
 use package::version;
@@ -1173,6 +1174,7 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
     // Only once the plugin is gone, so a failed deletion keeps its credentials and acceptances.
     let mut db = store.db.lock().unwrap();
     crate::supplier::storage::remove_credentials(&db, id)?;
+    crate::supplier::storage::turn_off(&db, id)?;
     crate::supplier::storage::remove_terms_acceptances(&db, id)?;
     crate::supplier::storage::remove_field_approvals(&db, id)?;
     if removed.definition["kind"] == package::FINANCIAL_INTEGRATION {

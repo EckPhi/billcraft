@@ -1144,9 +1144,20 @@ async fn supplier_api_key_is_deleted_with_its_plugin_or_organization() -> anyhow
     let (status, _) = call(&f.router, &f.org, "DELETE", "/api/orgs/other", Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(f.saved_keys(), 1);
+    let entries = f.store.read(|state| state.plugins.clone());
+    let missing = || async {
+        let (_, state) = call(&f.router, &f.org, "GET", "/api/state", Value::Null).await;
+        state["missingPlugins"].as_array().unwrap().len()
+    };
+    assert_eq!(f.activate(&f.company, None).await, StatusCode::OK);
+    f.store.update(|state| state.plugins.clear());
+    assert_eq!(missing().await, 1);
+    f.store.update(|state| state.plugins = entries);
     let path = format!("/api/plugins/{}", f.company);
     let (status, _) = call(&f.router, &f.org, "DELETE", &path, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
+    // A deleted plugin is not in use any more.
+    assert_eq!(missing().await, 0);
     assert_eq!(f.saved_keys(), 0);
     Ok(())
 }

@@ -620,11 +620,18 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
     export_job(store.clone(), &["inv"], None, true).await;
     let first = store.read(|s| s.documents[0].exports.clone());
     assert_eq!(first["destination-filesystem"].status, "completed");
-    assert!(first["destination-unavailable-exporter"]
-        .error
-        .as_deref()
-        .unwrap()
-        .contains("missing"));
+    // It waits, because nothing is wrong with the invoice.
+    let waiting = &first["destination-unavailable-exporter"];
+    assert_eq!(waiting.status, runner::BLOCKED);
+    assert_eq!(
+        waiting.error.as_deref(),
+        Some("The exporter unavailable-exporter is not installed")
+    );
+    let queued = || {
+        let (app, _jobs) = runner::App::new(store.clone(), true);
+        crate::web::requeue_unblocked(&app)
+    };
+    assert_eq!(queued(), 0);
     assert!(first["destination-denied-exporter"]
         .error
         .as_deref()
@@ -643,6 +650,7 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         plugin_store::install_exporter_snapshot(s, package(installed), "unavailable-exporter")
             .unwrap();
     });
+    assert_eq!(queued(), 1);
     export_job(store.clone(), &["inv"], None, true).await;
     store.read(|s| {
         let retry = &s.documents[0].exports;
