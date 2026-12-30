@@ -1072,8 +1072,16 @@ function docPane(d, extra, review, sourceLabel) {
     saving = true;
     if (saveError) saveError.hidden = true;
     const patch = draft();
+    detailEditor.submit(true);
     try {
-      await api("PATCH", `/api/documents/${d.id}`, patch);
+      try {
+        await api("PATCH", `/api/documents/${d.id}`, patch);
+      } catch (error) {
+        detailEditor.submit(false);
+        // An analysis can have finished in the meantime.
+        if (paymentEvidence) detailEditor.receive(paymentEvidence, sourceOrg);
+        throw error;
+      }
       if (review && JSON.stringify(draft()) === JSON.stringify(patch)) S.ui.inboxInvoiceDrafts.delete(draftKey);
       toast("Saved");
       await reload("docs", "vendors");
@@ -1184,6 +1192,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     let changed = false;
     let saved = false;
     const valueOf = (candidate) => candidate?.value ?? "";
+    // A save submitted the rows, but the stored ones have not arrived yet.
+    let submitted = false;
     // Places of suggested rows that a person removed.
     let removed = [];
     const add = (values = {}, origins = {}, place = null, untouched = false) => {
@@ -1234,7 +1244,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     // Where the analysis printed a row and what it printed there, with and without the service dates.
     const placeOf = (candidate, index) => {
       const printed = (names) => JSON.stringify(names.map(([fieldName]) => valueOf(candidate[fieldName])));
-      return { index, exact: printed(columns), key: printed(columns.filter(([fieldName]) => !["service_start", "service_end"].includes(fieldName))), name: valueOf(candidate[columns[0][0]]) };
+      return { index, exact: printed(columns), key: printed(columns.filter(([fieldName]) => !["service_start", "service_end"].includes(fieldName))), identity: valueOf(candidate[{ items: "description", tax_breakdown: "rate", accounts: "iban" }[name]]) };
     };
     // Rows were saved, but a person has changed the group since. Unchanged cells get their saved sources.
     const keepSaved = (stored) => {
@@ -1271,9 +1281,9 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         found.set(entry, place);
       };
       // First rows that are printed as before, then rows with other dates. Equal rows keep their order, and
-      // another number of them has no clear match. Another reading can also correct an amount. Then the first
-      // column, such as the description, still tells the row, unless several rows share it.
-      for (const [part, most] of [["exact", Infinity], ["key", Infinity], ["name", 1]]) {
+      // another number of them has no clear match. Another reading can also correct an amount. Then
+      // the description, tax rate or IBAN still tells the row, unless several rows share it.
+      for (const [part, most] of [["exact", Infinity], ["key", Infinity], ["identity", 1]]) {
         const open = entries.filter((entry) => !found.has(entry) && entry.place[part]).sort((a, b) => a.place.index - b.place.index);
         for (const value of new Set(open.map((entry) => entry.place[part]))) {
           const waiting = open.filter((entry) => entry.place[part] === value);
@@ -1329,6 +1339,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
             removed = draft.suggested[name].removed.map((entry) => ({ ...entry }));
           }
         }
+        if (Array.isArray(stored)) submitted = false;
         if (Array.isArray(stored) && !saved) {
           // Also after a save from this editor. Saved rows no longer follow the analysis.
           saved = true;
@@ -1340,7 +1351,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         }
         if (!review) return;
         // Until a running analysis has a result, the rows that are already there stay as they are.
-        if (!analyzing || !rows.size) refreshRows(candidates);
+        if (!submitted && (!analyzing || !rows.size)) refreshRows(candidates);
         const signature = (read) => JSON.stringify(visibleColumns.map(([fieldName]) => read(fieldName)));
         const printed = new Map();
         for (const row of candidates) {
@@ -1370,6 +1381,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         });
       },
       hasChanges: () => changed || (!saved && rows.size > 0),
+      submit(state) { submitted = state && (changed || (!saved && rows.size > 0)); },
       // An untouched group is not part of a draft, because a later analysis can change it.
       edited: () => changed,
       suggested: () => ({ rows: [...rows.values()].map(({ place, untouched }) => ({ place, untouched })), removed: removed.map((entry) => ({ ...entry })) }),
@@ -1484,6 +1496,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       const analyzing = data.invoice_text_pending || ["queued", "processing"].includes(data.status);
       for (const group of groups) group.receive(saved[group.name], candidates[group.name], analyzing);
     },
+    // Submitted rows stay as they are until the stored ones arrive, or until the save fails.
+    submit(state) { for (const group of groups) group.submit(state); },
     hasChanges: () => fields().length > 0 || groups.some((group) => group.hasChanges()),
     sourcePatch(forSave = true) {
       const entries = [...Object.entries(selected),
