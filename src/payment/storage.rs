@@ -18,6 +18,10 @@ pub struct PendingJob {
     pub fingerprint: String,
     pub operation: Option<String>,
 }
+/// Only a person repeats such a request, because the provider may have charged for it.
+const INTERRUPTED: &str =
+    "Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges.";
+
 /// Moves the PDFs that wait for text recognition to the identity of changed settings, because
 /// nothing was sent for them. Results and requests that a provider still works on stay.
 pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str) -> Result<()> {
@@ -28,10 +32,12 @@ pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str
     }
     db.execute(
         &format!(
-            "INSERT OR IGNORE INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, updated_at)
-             SELECT org_id, pdf_sha256, ?3, 'queued', datetime('now') FROM payment_analysis WHERE {WAITING}"
+            "INSERT INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, updated_at)
+             SELECT org_id, pdf_sha256, ?3, 'queued', datetime('now') FROM payment_analysis WHERE {WAITING}
+             ON CONFLICT DO UPDATE SET status = 'queued', error = NULL, updated_at = excluded.updated_at
+             WHERE status = 'failed' AND operation IS NULL AND error IS NOT ?4"
         ),
-        params![org, old, new],
+        params![org, old, new, INTERRUPTED],
     )?;
     // A repeated analysis keeps the result of the one before.
     db.execute(
@@ -275,10 +281,52 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         Ok(jobs)
     }
-    /// Whether a job that sent nothing should start again, because the setup is not the one that
-    /// it used any more.
-    pub fn payment_setup_changed(&self, job: &PendingJob, used: &Option<Setup>) -> bool {
-        let current = self.ocr_setup(&job.org).ok().flatten();
+    /// Saves the outcome of a job, unless it only has local results and should start again with
+    /// another setup. No setup can change in between.
+    pub fn finish_payment(
+        &self,
+        job: &PendingJob,
+        used: &Option<Setup>,
+        sent: bool,
+        result: Result<Analysis>,
+    ) -> Result<()> {
+        self.read(|state| {
+            let entry = state.organizations.iter().find(|org| org.id == job.org);
+            let current = entry.map(|org| org.payment_ocr.fingerprint());
+            let local = !result
+                .as_ref()
+                .is_ok_and(|analysis| analysis.model != worker::LOCAL_MODEL);
+            if local && !sent && self.payment_setup_changed(state, job, used) {
+                self.unclaim_payment(job)?;
+                let db = self.db.lock().unwrap();
+                let current = current.unwrap_or_default();
+                return carry_payments(&db, &job.org, &job.fingerprint, &current);
+            }
+            let analysis = match result {
+                Ok(analysis) => analysis,
+                Err(error) => return self.fail_payment(job, &error.to_string()),
+            };
+            // A disabled/deleted organization or changed configuration discards in-flight output.
+            let enabled = used.as_ref().is_some_and(|used| used.settings.enabled);
+            let valid = entry.is_some_and(|org| org.payment_ocr.enabled == enabled)
+                && current.as_ref() == Some(&job.fingerprint)
+                && state.documents.iter().any(|d| {
+                    d.org_id == job.org && d.pdf_sha256 == job.hash && d.deleted_at.is_none()
+                });
+            if !valid {
+                let reason = "Payment OCR configuration changed while processing";
+                return self.fail_payment(job, reason);
+            }
+            self.save_payment_analysis(&job.org, &job.hash, &job.fingerprint, &analysis)
+        })
+    }
+    fn payment_setup_changed(
+        &self,
+        state: &crate::model::State,
+        job: &PendingJob,
+        used: &Option<Setup>,
+    ) -> bool {
+        let current = self.ocr_setup_in(state, &job.org).ok().flatten();
         let (Some(used), Some(current)) = (used, current) else {
             return false;
         };
@@ -292,21 +340,6 @@ impl Store {
                 || current.saved_key != used.saved_key
                 || current.plugin != used.plugin
                 || current.settings.approved_address != used.settings.approved_address)
-    }
-    /// Keeps a claimed job for later, because nothing was sent for it or its result is still
-    /// there. It continues with the current settings.
-    pub fn postpone_payment(&self, job: &PendingJob) -> Result<()> {
-        self.read(|state| {
-            let mut orgs = state.organizations.iter();
-            let current = orgs.find(|org| org.id == job.org);
-            let current = current.map(|org| org.payment_ocr.fingerprint());
-            self.unclaim_payment(job)?;
-            if let Some(current) = current {
-                let db = self.db.lock().unwrap();
-                carry_payments(&db, &job.org, &job.fingerprint, &current)?;
-            }
-            Ok(())
-        })
     }
     pub fn claim_payment(&self, job: &PendingJob) -> Result<bool> {
         Ok(self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='processing',updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='queued' AND EXISTS (SELECT 1 FROM documents d WHERE d.org_id=?1 AND d.pdf_hash=?2 AND d.deleted_at IS NULL)",params![job.org,job.hash,job.fingerprint])? == 1)
@@ -329,7 +362,10 @@ impl Store {
     }
     pub fn recover_payments(&self) -> Result<()> {
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='queued',error=NULL WHERE status='processing' AND operation IS NOT NULL",[])?;
-        self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='failed',error='Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges.' WHERE status='processing'",[])?;
+        self.db.lock().unwrap().execute(
+            "UPDATE payment_analysis SET status='failed',error=?1 WHERE status='processing'",
+            [INTERRUPTED],
+        )?;
         Ok(())
     }
     pub fn payment_permitted(&self, job: &PendingJob) -> Result<()> {

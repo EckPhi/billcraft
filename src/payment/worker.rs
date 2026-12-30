@@ -223,7 +223,6 @@ pub async fn worker(store: Arc<Store>) {
                 eprintln!("Could not load the OCR settings: {error:#}");
                 None
             });
-            let enabled = config.as_ref().is_some_and(|c| c.settings.enabled);
             // For example, the plugin was deleted a moment ago. The job waits like the others.
             if config.as_ref().is_some_and(Setup::waits) {
                 if let Err(error) = store.unclaim_payment(&job) {
@@ -265,46 +264,8 @@ pub async fn worker(store: Arc<Store>) {
                 .await
             }
             .await;
-            let local = !result.as_ref().is_ok_and(|a| a.model != LOCAL_MODEL);
-            if local && !submitted.into_inner() && store.payment_setup_changed(&job, &used) {
-                if let Err(error) = store.postpone_payment(&job) {
-                    eprintln!("Could not keep a payment job: {error}");
-                }
-                continue;
-            }
-            match result {
-                Ok(analysis) => {
-                    // A disabled/deleted organization or changed configuration discards in-flight output.
-                    let valid = store.read(|s| {
-                        s.organizations.iter().any(|o| {
-                            o.id == job.org
-                                && o.payment_ocr.enabled == enabled
-                                && o.payment_ocr.fingerprint() == job.fingerprint
-                        }) && s.documents.iter().any(|d| {
-                            d.org_id == job.org
-                                && d.pdf_sha256 == job.hash
-                                && d.deleted_at.is_none()
-                        })
-                    });
-                    if valid {
-                        if let Err(error) = store.save_payment_analysis(
-                            &job.org,
-                            &job.hash,
-                            &job.fingerprint,
-                            &analysis,
-                        ) {
-                            eprintln!("Could not save payment analysis: {error}");
-                        }
-                    } else {
-                        let _ = store.fail_payment(
-                            &job,
-                            "Payment OCR configuration changed while processing",
-                        );
-                    }
-                }
-                Err(error) => {
-                    let _ = store.fail_payment(&job, &error.to_string());
-                }
+            if let Err(error) = store.finish_payment(&job, &used, submitted.into_inner(), result) {
+                eprintln!("Could not save payment analysis: {error}");
             }
         }
     }

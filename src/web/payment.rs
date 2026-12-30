@@ -279,6 +279,8 @@ pub(super) async fn remove_key(
         key::remove(&db, &org.id, &plugin)
     });
     removed.map_err(|error| storage_failure(error.into()))?;
+    // Without a key that does not fit any more, PDFs may continue.
+    web.app.store.payment_wanted.notify_one();
     get_settings(State(web), headers).await
 }
 

@@ -1586,29 +1586,42 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
         fingerprint: fingerprint(),
         operation: None,
     };
-    let mut before = store.ocr_setup(&org)?;
-    assert!(store.payment_setup_changed(&job, &before));
+    let before = store.ocr_setup(&org)?;
+    assert!(store.claim_payment(&job)?);
+    store.finish_payment(&job, &before, false, Err(anyhow::anyhow!("no key")))?;
     assert!(store.claim_payment(&job)?);
     // With other settings, the PDFs continue under their new identity.
     let mut settings = mistral("global");
     settings["key"] = json!("another");
     call("PUT", path, settings).await;
     assert!(store.pending_payments()?.is_empty());
-    assert!(store.payment_setup_changed(&job, &before));
-    store.postpone_payment(&job)?;
+    store.finish_payment(&job, &before, false, Err(anyhow::anyhow!("no key")))?;
     let pending = store.pending_payments()?;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].fingerprint, fingerprint());
     assert_ne!(pending[0].fingerprint, job.fingerprint);
-    before = store.ocr_setup(&org)?;
-    assert!(!store.payment_setup_changed(&pending[0], &before));
+    // An earlier failure with the other settings does not end the wait.
+    let fail = |fingerprint: &str, error: &str| {
+        store.db.lock().unwrap().execute(
+            "INSERT OR REPLACE INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, error, updated_at)
+             VALUES (?1, ?2, ?3, 'failed', ?4, '')",
+            [&org, &doc.pdf_sha256, fingerprint, error],
+        )
+    };
+    fail(&job.fingerprint, "Unreachable")?;
     // The key is for the other address, so the PDFs wait again.
     call("PUT", path, mistral("eu")).await;
     assert!(store.pending_payments()?.is_empty());
     let mut settings = mistral("eu");
     settings["key"] = json!("another");
     call("PUT", path, settings).await;
-    assert_eq!(store.pending_payments()?[0].fingerprint, job.fingerprint);
+    let pending = store.pending_payments()?;
+    assert_eq!(pending[0].fingerprint, job.fingerprint);
+    // With an unchanged setup, the failure stays.
+    let before = store.ocr_setup(&org)?;
+    assert!(store.claim_payment(&job)?);
+    store.finish_payment(&job, &before, false, Err(anyhow::anyhow!("Unreachable")))?;
+    assert!(store.pending_payments()?.is_empty());
 
     // The plugin is only deleted together with its keys.
     store.db.lock().unwrap().execute_batch(
