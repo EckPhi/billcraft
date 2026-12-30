@@ -7,6 +7,7 @@ pub const MISTRAL: &str = "billcraft-mistral-ocr";
 pub const AZURE: &str = "billcraft-azure-ocr";
 pub const GOOGLE: &str = "billcraft-google-ocr";
 pub const DOCLING: &str = "billcraft-docling-ocr";
+pub const LOCAL: &str = "billcraft-local-ocr";
 
 pub fn archive(id: &str) -> &'static [u8] {
     macro_rules! package {
@@ -19,6 +20,7 @@ pub fn archive(id: &str) -> &'static [u8] {
         AZURE => package!("billcraft-azure-ocr"),
         GOOGLE => package!("billcraft-google-ocr"),
         DOCLING => package!("billcraft-docling-ocr"),
+        LOCAL => include_bytes!("../bundled/billcraft-local-ocr.zip"),
         _ => panic!("No test archive for {id}"),
     }
 }
@@ -61,10 +63,11 @@ pub fn setup_at(settings: Value, address: &str, key: &str) -> Setup {
     let mut setup = setup(settings);
     let mut plugin = setup.plugin.as_deref().unwrap().clone();
     let definition = &mut plugin.definition;
-    if definition.key.kind == KeyKind::GoogleServiceAccount {
-        definition.key.kind = KeyKind::Bearer;
+    let kind = &mut definition.key.as_mut().unwrap().kind;
+    if *kind == KeyKind::GoogleServiceAccount {
+        *kind = KeyKind::Bearer;
     }
-    for value in definition.address.values.values_mut() {
+    for value in definition.address.as_mut().unwrap().values.values_mut() {
         *value = address.to_owned();
     }
     for setting in &mut definition.settings {

@@ -25,6 +25,15 @@ impl Package {
 
     pub fn from_manifest(bytes: &[u8], definition: Value) -> Result<Self> {
         super::package::ensure_host_supported(&definition, &super::catalog_index::host_version())?;
+        Self::checked(bytes, definition)
+    }
+
+    /// A package in this binary always fits to it, also to a test version before the release.
+    pub fn included(bytes: &[u8]) -> Result<Self> {
+        Self::checked(bytes, Self::read_manifest(bytes)?)
+    }
+
+    fn checked(bytes: &[u8], definition: Value) -> Result<Self> {
         ensure!(
             super::package::is_wasm(&definition),
             "ZIP package must declare a Wasm plugin kind"

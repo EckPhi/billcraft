@@ -989,8 +989,9 @@ verification. Manual imports and custom Git, HTTP, and local sources use their e
 
 #### Included packages
 
-The source of Email, Folder, and Webhook is in `exporters/`, with one manifest per package in
-`manifests/`. The BillCraft binary contains the packages in `src/export/bundled/`. CI
+The source of Email, Folder, and Webhook is in `exporters/`, and that of Local OCR in `ocr-plugins/`,
+each with one manifest per package in `manifests/`. The BillCraft binary contains the packages in
+`src/export/bundled/` and `src/payment/bundled/`. CI
 rebuilds them and fails if they do not match the source, or if a pull request changes a package
 without raising its manifest version.
 
@@ -1013,7 +1014,8 @@ docker run --rm --platform linux/amd64 -v "$PWD:/repo" rust:1.93.0-bookworm sh -
 
 An OCR provider reads payment slips and invoices for the payment review. The kind is
 `ocr-provider`, and the package is a ZIP with `manifest.json` and `plugin.wasm`. Mistral, Azure,
-Google and Docling are in [billcraft-plugins](https://github.com/EckPhi/billcraft-plugins).
+Google and Docling are in [billcraft-plugins](https://github.com/EckPhi/billcraft-plugins). Local OCR is
+[part of BillCraft](#included-packages).
 BillCraft builds the setup page from the manifest. An organization uses one provider at a time.
 
 A provider has no imports. It gets neither the PDF nor the key and cannot send anything:
@@ -1037,6 +1039,7 @@ A provider has no imports. It gets neither the PDF nor the key and cannot send a
 | `key` | `type` is `bearer`, `header` with the header's `name`, or `google-service-account`. `optional: true` allows requests without a key. |
 | `limits` | A list of `message` and `pages` or `bytes` that a PDF can have at most, optionally only `when` settings have certain values |
 | `recognizesFields` | `true` if the provider returns `fields`. The setup page then shows the invoice template. |
+| `local` | `true` for a [local provider](#local-providers), which has no `address` and no `key` |
 | `about` | What people should know before they send documents, such as costs |
 
 If an update changes an address in `values`, BillCraft sends nothing until the organization approves it.
@@ -1101,3 +1104,16 @@ A `region` is `[left, top, right, bottom]` from 0 to 1, or `null`.
 | `invoice_payments` | A list of payment details outside slips, with the same form for each field |
 | `invoice_detail` | The groups from `detailGroups`, with the same form for each field |
 | `qr_locations` | `page` and `region` of each visible QR code. BillCraft decodes the codes itself. |
+
+#### Local providers
+
+With `local: true`, BillCraft sends nothing. It reads the words on each page with Poppler, or with Tesseract if
+the page is a scan, and calls only `read`. If a page has text and large images, BillCraft adds the lines that only the images contain. The provider cannot return `fields`. The `response` has `pages`, each with:
+
+| Field | Meaning |
+| --- | --- |
+| `page` | The number of the page, from 1 |
+| `words` | Each word with its `text`, its `region`, and the `line` that the program assigned it to, as a number |
+
+The provider returns the lines as blocks, for example with the value of a field next to its label. BillCraft
+does not count these pages against the monthly limit.

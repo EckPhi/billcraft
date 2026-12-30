@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the exporter packages that are part of the BillCraft binary.
+"""Build the exporter and OCR packages that are part of the BillCraft binary.
 
 The modules depend on the compiler version and the machine that runs it, so this needs x86-64
 Linux and the Rust release pinned in ``exporters/rust-toolchain.toml``. PLUGINS.md describes
@@ -45,6 +45,7 @@ class Kind(NamedTuple):
 
 KINDS = [
     Kind("exporters", "src/export/bundled", "BILLCRAFT_EXPORTER", "billcraft_exporter_guest"),
+    Kind("ocr-plugins", "src/payment/bundled", "BILLCRAFT_OCR_PLUGIN", "billcraft_ocr_guest"),
 ]
 
 

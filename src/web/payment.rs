@@ -67,7 +67,9 @@ pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult
         let keys = key::overview(&db, &state.secrets.vault, &org.id);
         (plugin::all(&state.plugins), keys)
     });
+    let local_problem = crate::payment::local::problem(&crate::pdf_text::Tools::from_env()).await;
     let mut result = json!(&setup.settings);
+    result["local_problem"] = json!(local_problem);
     result["key_configured"] = json!(setup.credentials_configured());
     result["key_source"] = match setup.saved_key {
         SavedKey::Usable(_) => json!("saved"),
@@ -173,7 +175,10 @@ pub(super) async fn put_settings(
             }
             let address = address.ok_or_else(|| bad("Enter the address of the provider first"))?;
             let entered = entered.as_str().unwrap_or_default();
-            let kind = setup.installed().map_err(bad)?.definition.key.kind;
+            let used = setup.installed().map_err(bad)?.definition.key.as_ref();
+            let kind = used
+                .ok_or_else(|| bad("This plugin does not use a key"))?
+                .kind;
             let entered = key::check(kind, entered).map_err(bad)?;
             Some((address, entered.to_owned()))
         }
@@ -182,7 +187,8 @@ pub(super) async fn put_settings(
     let key_optional = setup
         .plugin
         .as_ref()
-        .is_some_and(|plugin| plugin.definition.key.optional);
+        .and_then(|plugin| plugin.definition.key.as_ref())
+        .is_some_and(|key| key.optional);
     // The identities of the settings before and after, if PDFs can wait for them.
     let carried = std::cell::RefCell::new(None);
     let plugin = setup.settings.plugin.clone();

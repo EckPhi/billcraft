@@ -28,7 +28,7 @@ const INCLUDED_IDS: [&str; 3] = ["billcraft-email", "billcraft-folder", "billcra
 
 fn change_included(state: &mut State, id: &str, change: impl FnOnce(&mut Value)) {
     let entry = state
-        .included_exporters
+        .included_plugins
         .iter_mut()
         .find(|p| p.definition["id"] == id)
         .unwrap();
@@ -48,7 +48,11 @@ fn a_new_installation_includes_exporters_without_saving_them() -> Result<()> {
                 .map(|p| p.definition["id"].as_str().unwrap())
                 .collect();
             assert_eq!(ids, INCLUDED_IDS);
-            for entry in &s.included_exporters {
+            for entry in &s.included_plugins {
+                if entry.definition["kind"] != "exporter" {
+                    crate::payment::plugin::check(&entry.definition, &entry.wasm_module)?;
+                    continue;
+                }
                 let manifest = package::Manifest::parse(&entry.definition)?;
                 runtime::module(&manifest, &entry.wasm_module)?;
             }
@@ -192,7 +196,11 @@ async fn a_conflicting_package_never_runs_in_place_of_an_included_exporter() -> 
     let store = Arc::new(Store::open(dir.path())?);
     store.read(|s| -> Result<()> {
         assert_eq!(s.plugins.len(), 2);
-        let conflicts: Vec<_> = s.plugins.iter().filter_map(package::conflict).collect();
+        let conflicts: Vec<_> = s
+            .plugins
+            .iter()
+            .filter_map(crate::plugin_store::included::conflict)
+            .collect();
         assert!(conflicts[0].ends_with("You can delete it."));
         assert!(conflicts[1].contains("This plugin keeps working"));
         assert_eq!(package::exporters(s).count(), 3);

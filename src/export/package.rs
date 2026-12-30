@@ -1,4 +1,5 @@
 use crate::model::{Destination, PluginEntry, State};
+use crate::plugin_store::included::{conflict, replaces};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -7,21 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const KIND: &str = "exporter";
 pub const SOURCE: &str = "billcraft-exporters";
-const BUNDLED: &[(&str, &[u8])] = &[
-    (
-        "billcraft-email",
-        include_bytes!("bundled/billcraft-email.zip"),
-    ),
-    (
-        "billcraft-folder",
-        include_bytes!("bundled/billcraft-folder.zip"),
-    ),
-    (
-        "billcraft-webhook",
-        include_bytes!("bundled/billcraft-webhook.zip"),
-    ),
-];
-
 // The scopes of the former built-in destinations, used only to carry forward
 // existing grants.
 static LEGACY: std::sync::LazyLock<BTreeMap<String, LegacyScope>> =
@@ -417,11 +403,12 @@ pub fn public_type(id: &str) -> &str {
 
 /// Every exporter that can run: the included ones, then installed ones with other IDs.
 pub fn exporters(state: &State) -> impl Iterator<Item = &PluginEntry> {
-    state.included_exporters.iter().chain(
+    let included = state.included_plugins.iter();
+    included.filter(|p| p.definition["kind"] == KIND).chain(
         state
             .plugins
             .iter()
-            .filter(|p| p.definition["kind"] == KIND && !reserved(&p.definition["id"])),
+            .filter(|p| p.definition["kind"] == KIND && !replaces(&p.definition)),
     )
 }
 
@@ -465,56 +452,14 @@ pub fn migrate_legacy_destinations(state: &mut State) -> bool {
     changed
 }
 
-/// The exporters in this binary, ready to run without a network request. Their modules are
-/// compiled and checked when they first run, like those of installed exporters.
-pub fn included() -> Result<Vec<PluginEntry>> {
-    BUNDLED
-        .iter()
-        .map(|(id, archive)| {
-            let package = crate::plugin_store::wasm_archive::Package::from_archive(archive)
-                .with_context(|| format!("Invalid included exporter {id}"))?;
-            ensure!(
-                package.definition["id"] == *id,
-                "Included exporter ID mismatch"
-            );
-            crate::plugin_store::included_entry(package)
-        })
-        .collect()
-}
-
-/// Whether a plugin ID belongs to an included exporter. No other package may use it.
-pub fn reserved(id: &Value) -> bool {
-    BUNDLED.iter().any(|(name, _)| id == name)
-}
-
-pub fn reserved_message(id: &Value) -> String {
-    format!(
-        "The plugin ID {} is reserved for an exporter included with BillCraft",
-        id.as_str().unwrap_or_default()
-    )
-}
-
-/// Why an installed plugin conflicts with an included exporter, if it does.
-pub fn conflict(entry: &PluginEntry) -> Option<String> {
-    let id = &entry.definition["id"];
-    reserved(id).then(|| {
-        let advice = if entry.definition["kind"] == KIND {
-            "BillCraft uses the included exporter instead of this package. You can delete it."
-        } else {
-            "This plugin keeps working. To resolve the conflict, replace it with a copy that has a different ID."
-        };
-        format!("{}. {advice}", reserved_message(id))
-    })
-}
-
 /// Development builds installed the included exporters as plugins and could update them from
 /// the official catalog. Drop those copies. Any other plugin with a reserved ID stays installed.
 pub fn remove_saved_copies(state: &mut State) -> bool {
     let before = state.plugins.len();
     state.plugins.retain(|p| {
         let id = &p.definition["id"];
-        !(reserved(id)
-            && p.definition["kind"] == KIND
+        !(p.definition["kind"] == KIND
+            && replaces(&p.definition)
             && p.source_category == SOURCE
             && id
                 .as_str()
@@ -533,7 +478,8 @@ pub fn remove_saved_copies(state: &mut State) -> bool {
 
 #[cfg(test)]
 pub fn fixture(id: &str) -> &'static [u8] {
-    if let Some((_, archive)) = BUNDLED.iter().find(|(name, _)| *name == id) {
+    let mut included = crate::plugin_store::included::BUNDLED.iter();
+    if let Some((.., archive)) = included.find(|(_, name, _)| *name == id) {
         return archive;
     }
     match id {

@@ -75,6 +75,17 @@ because the page-level parser could not safely group their fields. Local results
 image conversion and QR timing from local OCR latency, and does not estimate local CPU cost.
 These numbers describe a convenience sample and a single run.
 
+### Local OCR plugin
+
+The local result now comes from the included Local OCR plugin. One pass on Linux with the same 14 documents found
+the same slips and values as the label rules before it on the same computer: 13 of 14 classifications, 7 of 8 printed
+slips without a false one, 32 of 39 filled slip fields, 10 of 31 filled invoice fields, and no wrong value. It also
+found both accounts on the invoice with two accounts. The rotated slip was missed again. The two other missing slip
+fields are the currency and the payee on the poor scan. Every value it found now has its region on the page.
+A PDF with text took 13 to 37 ms and a scan 0.9 to 1.8 s, with a debug build.
+
+Local OCR is off by default, because these documents are synthetic, few and simple.
+
 ## Run the paired EU pilot
 
 For synthetic uploads, add `BC_OCR_PILOT_LIVE=synthetic` and

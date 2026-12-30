@@ -131,7 +131,7 @@ impl Index {
         self.plugins
             .iter()
             // An index can still list exporters that are now part of BillCraft.
-            .filter(|plugin| !crate::export::package::reserved(&plugin.id.as_str().into()))
+            .filter(|plugin| !crate::plugin_store::included::reserved(&plugin.id.as_str().into()))
             .map(|plugin| {
                 let release = plugin.compatible(&host);
                 CatalogFile {

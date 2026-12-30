@@ -324,7 +324,7 @@ test('included exporters have no plugin menu and conflicts are explained', async
   assert.ok(app.calls.every((call) => !call.path.endsWith('/check')));
 
   const copy = { id: 'copy', name: 'Folder copy', kind: 'exporter', version: '1', latest_version: '2', source_category: 'custom/id',
-    source_file: 'copy.zip', file_path: '/copy.zip', conflict: 'The plugin ID is reserved', definition: { id: 'billcraft-folder', wasmAbiVersion: 1 } };
+    source_file: 'copy.zip', file_path: '/copy.zip', conflict: 'The plugin ID is reserved', replaced: true, definition: { id: 'billcraft-folder', wasmAbiVersion: 1 } };
   app.context.S.plugins = [copy];
   tree = app.context.pluginsPage('exporter');
   assert.match(text(row()), /The plugin ID is reserved/);
@@ -333,8 +333,13 @@ test('included exporters have no plugin menu and conflicts are explained', async
   await app.context.checkAllPluginUpdates();
   assert.ok(app.calls.every((call) => !call.path.endsWith('/check')));
 
+  // An exporter with the ID of an included plugin of another kind still runs.
+  app.context.S.plugins = [{ ...copy, replaced: false, definition: { ...copy.definition, id: 'billcraft-local-ocr' } }];
+  tree = app.context.pluginsPage('exporter');
+  assert.ok(labels(row()).includes('Add destination'));
+
   // A conflicting collector still runs, so it can still be updated.
-  app.context.S.plugins = [{ ...copy, kind: 'invoice-collector', definition: { id: 'billcraft-folder' } }];
+  app.context.S.plugins = [{ ...copy, replaced: false, kind: 'invoice-collector', definition: { id: 'billcraft-folder' } }];
   tree = app.context.pluginsPage();
   assert.ok(labels(await menu(app, tree, 'Folder copy')).includes('Check for update'));
 });

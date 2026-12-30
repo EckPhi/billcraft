@@ -263,7 +263,11 @@ settings and turn it on for the current organization. The page
 shows the address that gets the PDFs. Only the selected provider receives them. There is no automatic
 cloud fallback. Existing local PDF extraction and tagging continue.
 
-Enter the API key, or for Google the service account's JSON file, on the same page. BillCraft stores it
+**Local OCR** is part of BillCraft and sends nothing. It needs no key, only Poppler and Tesseract, which the Docker
+image contains. Its page says if one of them or the language data is missing. It is off until you turn it on,
+and is [less reliable than a hosted provider](payment-review.md#local-ocr) with poor scans and unusual forms.
+
+For a hosted provider, enter the API key, or for Google the service account's JSON file, on the same page. BillCraft stores it
 encrypted for this organization, provider and address, and never shows it again. If the address
 changes, enter the key again. Backups do not contain the key, so the provider is off after a restore.
 Open BillCraft over HTTPS while you enter a key, because others in the network can read it over HTTP. A server accepts a key only with a web password
@@ -298,6 +302,7 @@ already sent. No cloud accounts, processors or billable resources are created by
 | --- | --- | --- |
 | Mistral OCR 4.1 (`mistral-ocr-4-1`) | EU/global endpoint; API key, or a variable such as `BC_MISTRAL_API_KEY` | 20 pages, 20 MiB |
 | Azure Document Intelligence `prebuilt-layout`, API `2024-11-30` | Resource endpoint `https://NAME.cognitiveservices.azure.com`; F0/S0 tier; resource key, or a variable such as `BC_AZURE_DOCUMENT_KEY` | F0: 2 pages, 4 MB; S0: 20 pages, 20 MiB |
+| Local OCR (included) | Poppler, and Tesseract for scans | 20 pages, 20 MiB |
 | Docling Serve standard pipeline | Existing server origin, deployment version, optional OCR preset and API key | 20 pages, 20 MiB |
 | Google Enterprise Document OCR (`OCR_PROCESSOR`) | EU/US location, project and processor IDs, optional pinned processor version; service-account JSON file, or a variable such as `BC_GOOGLE_DOCUMENT_CREDENTIALS` with the JSON or its path | 15 pages, 20 MiB |
 
@@ -350,7 +355,7 @@ See [payment review](payment-review.md) for user-facing behavior and evidence li
 ### Monthly OCR page cap
 
 Set **Monthly page limit** on the page of the provider. The cap is shared
-across all payment OCR providers of that organization. Blank means unlimited; `0` stops
+across all hosted OCR providers of that organization. Blank means unlimited; `0` stops
 new submissions. The settings panel shows submitted and remaining pages for the current UTC
 calendar month. The full PDF page count is reserved atomically and saved before upload; a
 submission that would exceed the cap is rejected in full. Cached results, source previews,

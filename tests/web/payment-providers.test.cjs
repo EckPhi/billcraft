@@ -21,6 +21,7 @@ const plugins = {
     address: { setting: 'region', values: addresses.google } }),
   docling: definition('docling', 'Docling', '', { key: { type: 'header', optional: true },
     settings: [origin('endpoint', 'Docling server address', { privateHttp: true, default: 'http://localhost:5001' }), text('version', 'Docling version'), text('preset', 'Docling OCR preset')], address: { setting: 'endpoint', values: {} } }),
+  local: definition('local', 'Local OCR', null, { local: true, settings: [] }),
 };
 async function harness(id, settings, respond = (body) => ({ ...settings, ...body }), secure = true) {
   const calls = [];
@@ -252,4 +253,17 @@ test('after a new installation, the page says that PDFs wait for the key', async
   const open = async (id) => (await harness(id, { enabled: true, plugin: id, key_removed: true })).text();
   assert.match(await open('azure'), /deleted together with the plugin\. PDFs wait until you enter one\./);
   assert.match(await open('docling'), /until you enter one or save without one\./);
+});
+
+test('local text recognition needs no key and says what is not installed', async () => {
+  const app = await harness('local', { enabled: false, plugin: 'mistral', local_problem: 'Tesseract is not installed, so BillCraft cannot read scans' });
+  assert.match(app.text(), /What this plugin needs.*Tesseract is not installed/);
+  assert.match(app.text(), /None\. The plugin works inside BillCraft\./);
+  assert.equal(app.control('API key'), undefined);
+  assert.equal(app.control('Monthly page limit'), undefined);
+  await app.click('Turn on');
+  const { body } = app.calls.at(-1);
+  assert.deepEqual([body.enabled, body.plugin, body.values, body.key_env, body.address], [true, 'local', {}, '', undefined]);
+  // Its page does not show the settings of the hosted providers, so it must not save them.
+  assert.equal('monthly_page_limit' in body || 'template' in body, false);
 });

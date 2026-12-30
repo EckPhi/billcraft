@@ -626,10 +626,10 @@ async fn a_schedule_exports_complete_months_once() {
 
     // Without the exporter, the months wait.
     let store = &world.fixture.store;
-    let exporters = store.read(|state| state.included_exporters.clone());
-    store.update(|state| state.included_exporters.clear());
+    let exporters = store.read(|state| state.included_plugins.clone());
+    store.update(|state| state.included_plugins.clear());
     office.tick(0).await;
-    store.update(|state| state.included_exporters = exporters);
+    store.update(|state| state.included_plugins = exporters);
     assert_eq!(office.history(&dest).await["months"], json!([]));
 
     // Several timers at the same time, after a pause over three months. One had no payment.

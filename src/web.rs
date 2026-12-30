@@ -2937,14 +2937,14 @@ async fn email_test(Json(v): Json<Value>) -> ApiResult {
 
 async fn plugins(State(web): S) -> Json<Value> {
     Json(json!(web.app.store.read(|s| s
-        .included_exporters
+        .included_plugins
         .iter()
         .map(|p| (p, true))
         .chain(s.plugins.iter().map(|p| (p, false)))
         .map(|(p, included)| {
             let mut p = p.clone();
             let conflict = (!included)
-                .then(|| crate::export::package::conflict(&p))
+                .then(|| crate::plugin_store::included::conflict(&p))
                 .flatten();
             p.original_definition = None;
             // The config fields "getConfigOptions" offers choices for, so the settings form
@@ -2954,6 +2954,8 @@ async fn plugins(State(web): S) -> Json<Value> {
             let mut v = json!(p);
             v["collector"] = json!(collector);
             v["included"] = json!(included);
+            v["replaced"] =
+                json!(!included && crate::plugin_store::included::replaces(&p.definition));
             if let Some(conflict) = conflict {
                 v["conflict"] = json!(conflict);
             }
@@ -4238,7 +4240,7 @@ mod tag_tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(error.to_string().contains("headers"), "{error}");
         let version = store.read(|state| {
-            let mut exporters = state.included_exporters.iter();
+            let mut exporters = state.included_plugins.iter();
             let webhook = exporters.find(|entry| entry.definition["id"] == "billcraft-webhook");
             webhook.map(|entry| entry.version.clone())
         });
@@ -4324,7 +4326,7 @@ mod tag_tests {
 
         store.update(|s| {
             let plugin = s
-                .included_exporters
+                .included_plugins
                 .iter_mut()
                 .find(|p| p.definition["id"] == "billcraft-webhook")
                 .unwrap();
@@ -4360,19 +4362,32 @@ mod tag_tests {
         assert!(updated.get("exporter_error").is_none());
 
         store.update(|s| {
-            let mut copy = s.included_exporters[0].clone();
+            let mut copy = s.included_plugins[0].clone();
             copy.id = "copy".into();
+            s.plugins.push(copy.clone());
+            // The included plugin with this ID is not an exporter, so it replaces nothing.
+            copy.id = "other-kind".into();
+            copy.definition["id"] = json!("billcraft-local-ocr");
             s.plugins.push(copy);
         });
         let (_, plugins) = call(&router, "GET", "/api/plugins", &org, Value::Null).await;
         let plugins = plugins.as_array().unwrap();
         let included: Vec<_> = plugins.iter().filter(|p| p["included"] == true).collect();
-        assert_eq!(included.len(), 3);
+        assert_eq!(included.len(), 4);
         assert!(included
             .iter()
             .all(|p| p["file_path"] == "Included with BillCraft" && p["conflict"].is_null()));
         let copy = plugins.iter().find(|p| p["id"] == "copy").unwrap();
         assert!(copy["conflict"].as_str().unwrap().contains("is reserved"));
+        assert_eq!(copy["replaced"], true);
+        let other = plugins.iter().find(|p| p["id"] == "other-kind").unwrap();
+        assert!(other["conflict"]
+            .as_str()
+            .unwrap()
+            .contains("keeps working"));
+        assert_eq!(other["replaced"], false);
+        let found = |id: &str| store.read(|s| crate::export::package::find(s, id).is_ok());
+        assert!(found("billcraft-local-ocr"));
         let path = "/api/plugins/included%3Abillcraft-email";
         let (status, _) = call(&router, "DELETE", path, &org, Value::Null).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
