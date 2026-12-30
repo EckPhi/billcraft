@@ -4745,7 +4745,7 @@ function inboxVendorPicker(doc, assign, detected) {
       return h("button", { type: "button", class: "vendor-option", disabled: vendor.id === doc.vendor_id,
         onclick: (event) => choose(event, { action: "select", vendor_id: vendor.id }) },
         h("span", {}, vendor.name, vendor.id === suggested?.id ? " · Suggested" : ""),
-        detail ? h("span", { class: "small muted" }, detail) : null);
+        detail ? h("span", { class: "small muted" }, detail) : null, registerSummary(vendor));
     }));
     if (!matches.length) results.append(h("div", { class: "small muted" }, "No matching vendors"));
   };
@@ -4810,7 +4810,7 @@ function supplierSetup(plugin) {
     const limit = charge ? inp(entered.limit ?? provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
     const caps = provider.capabilities;
     const approve = checkbox(!caps.company_search ? "Show results in invoice review" : caps.identifiers.length || caps.name_and_locality ? "Show results in invoice review and when adding vendors" : "Show results when adding vendors", entered.approved ?? provider.active,
-      caps.policy.reuse_seconds ? `BillCraft keeps VAT results in memory for up to ${Math.ceil(caps.policy.reuse_seconds / 3600)} h, only for this organization.` : caps.company_search ? "BillCraft stores only the vendor details that you save." : "BillCraft uses the results during the review and does not store them.");
+      caps.policy.reuse_seconds ? `BillCraft keeps VAT results in memory for up to ${Math.ceil(caps.policy.reuse_seconds / 3600)} h, only for this organization.` : caps.company_search ? "BillCraft stores only the vendor details that you save and their source." : "BillCraft uses the results during the review and does not store them.");
     const approvedFields = entered.fields ?? provider.approved_fields;
     const matchFields = (caps.match_fields || []).map((item) => ({ field: item.field,
       box: checkbox(`Send the ${SUPPLIER_FIELDS[item.field]} for comparison`, approvedFields?.match_fields.includes(item.field) ?? false,
@@ -5125,17 +5125,19 @@ const COMPANY_SEARCH_STATUS = {
 };
 
 // The value that a source returned for a field and that still applies.
-function currentField(candidate, name) {
+const currentField = (candidate, name) => currentEntry(candidate, name)?.value.trim() || "";
+function currentEntry(candidate, name) {
   const today = new Date().toISOString().slice(0, 10);
   return candidate.fields.find((entry) => entry.field === name && entry.origin === "returned"
     && ["jurisdiction", "namespace", "id"].every((key) => entry.provenance[key] === candidate.record[key])
     // Sources return placeholders such as "---" for details they withhold.
     && /[\p{L}\p{N}]/u.test(entry.value)
-    && (!entry.effective_from || entry.effective_from <= today) && (!entry.effective_to || entry.effective_to >= today))?.value.trim() || "";
+    && (!entry.effective_from || entry.effective_from <= today) && (!entry.effective_to || entry.effective_to >= today));
 }
 
 // Fills in the vendor form from a company that the user selects. Nothing is saved here.
-function companySearch(inputs) {
+// `setSource` receives the source of the filled in details, or null without any.
+function companySearch(inputs, setSource) {
   const org = currentOrg;
   const content = h("div", {});
   // What the last selection filled in, so that another one, from any register, leaves no parts of it.
@@ -5154,7 +5156,7 @@ function companySearch(inputs) {
       }
       const choice = sel(providers[0].id, providers.map((provider) => [provider.id, provider.name]), { "aria-label": "Company register" });
       const form = h("div", {});
-      const draw = () => form.replaceChildren(companySearchForm(providers.find((provider) => provider.id === choice.value), inputs, org, filledIn));
+      const draw = () => form.replaceChildren(companySearchForm(providers.find((provider) => provider.id === choice.value), inputs, org, filledIn, setSource));
       choice.addEventListener("change", draw);
       draw();
       content.replaceChildren(field("Company register", choice), form);
@@ -5163,7 +5165,7 @@ function companySearch(inputs) {
   return panel;
 }
 
-function companySearchForm(provider, inputs, org, filledIn) {
+function companySearchForm(provider, inputs, org, filledIn, setSource) {
   const caps = provider.capabilities;
   const country = sel(caps.jurisdictions[0], caps.jurisdictions.map((code) => [code, `${supplierCountry(code)} (${code})`]), { "aria-label": "Company country" });
   const name = inp(inputs.name.value, { maxlength: 300, "aria-label": "Company name" });
@@ -5196,19 +5198,24 @@ function companySearchForm(provider, inputs, org, filledIn) {
   };
   const fill = (candidate) => {
     const { record } = candidate;
-    for (const [target, value] of filledIn) if (inputs[target].value === value) inputs[target].value = "";
+    // An edited value still belongs to the previous company.
+    for (const [target, value] of filledIn) if (fromRegister(inputs[target].value, value)) inputs[target].value = "";
     filledIn.clear();
+    let retrieved_at;
     const filled = [["legal_name", "name", "name"], ["registered_office", "postal_address", "address"]].filter(([source, target]) => {
       const value = caps.company_search.save.includes(source) ? currentField(candidate, source) : "";
       if (value) {
         inputs[target].value = value;
-        filledIn.set(target, value);
+        // The input can drop line breaks, which is not an edit by the user.
+        filledIn.set(target, inputs[target].value);
+        retrieved_at ||= currentEntry(candidate, source).retrieved_at;
       }
       return value;
     }).map(([, , label]) => label);
+    const { source, jurisdiction, namespace, id } = record;
+    setSource(filled.length ? { source, jurisdiction, namespace, id, retrieved_at, ...Object.fromEntries(filledIn) } : null);
     result.replaceChildren(h("p", { class: "notice" },
-      filled.length ? `Filled in the ${filled.join(" and ")}. Review the form before you save it.` : "The source gave no details that can be saved. Enter them by hand.",
-      h("br"), `Source: ${record.source} · ${record.namespace} ${record.id}`));
+      filled.length ? `Filled in the ${filled.join(" and ")}. Review the form before you save it.` : "The source gave no details that can be saved. Enter them by hand."));
   };
   const query = () => JSON.stringify([country.value, name.value, locality.value]);
   const select = (candidate) => {
@@ -5253,6 +5260,48 @@ function companySearchForm(provider, inputs, org, filledIn) {
     h("p", { class: "muted small" }, "Only these details are sent to the register.", charge ? ` Each search and each selection can cost up to ${charge.maximum_minor} ${charge.currency} minor units.` : null),
     button, result);
   return form;
+}
+
+const REGISTER_FIELDS = { name: "name", postal_address: "address" };
+const registerChanges = (fields) => fields.length ? `Changed in BillCraft: ${fields.map((key) => REGISTER_FIELDS[key]).join(", ")}` : "";
+
+// A value that shares no word or number with the original was replaced. `from_register` in
+// `src/model.rs` decides the same when the vendor is saved.
+function fromRegister(value, original) {
+  const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const known = new Set(words(original));
+  return words(value).some((word) => known.has(word));
+}
+
+// One line for lists. The vendor form shows the full source.
+function registerSummary({ register_source: source }) {
+  if (!source) return null;
+  return h("div", { class: "small muted", title: source.source },
+    [`Source: ${source.namespace} ${source.id}`, registerChanges(source.changed)].filter(Boolean).join(" · "));
+}
+
+// The source of register details in the vendor form. It follows the edits in the form.
+function registerNote(inputs, source) {
+  const element = h("div", { "aria-live": "polite" });
+  let shown;
+  const draw = () => {
+    const kept = source ? Object.keys(REGISTER_FIELDS).filter((key) => source[key] && fromRegister(inputs[key].value, source[key])) : [];
+    const changes = registerChanges(kept.filter((key) => inputs[key].value.trim() !== source[key]));
+    // Screen readers announce every redraw, so typing alone must not cause one.
+    const next = JSON.stringify([source, kept.length > 0, changes]);
+    if (next === shown) return;
+    shown = next;
+    if (!kept.length) return element.replaceChildren();
+    element.replaceChildren(h("div", { class: "notice register-source" },
+      h("div", {}, `Source: ${source.source}`),
+      h("div", {}, `${source.namespace} ${source.id} · Looked up ${fmtDate(source.retrieved_at)}`),
+      changes ? h("div", {}, h("strong", {}, changes)) : null,
+      h("button", { type: "button", class: "btn sm", onclick: () => set(null) }, "Remove note")));
+  };
+  const set = (next) => { source = next; draw(); };
+  for (const key of Object.keys(REGISTER_FIELDS)) inputs[key].addEventListener("input", draw);
+  draw();
+  return { element, set, get: () => source };
 }
 
 const SUPPLIER_MATCH = { valid: "confirmed by the source", invalid: "rejected by the source", not_processed: "not compared by the source" };
@@ -5304,10 +5353,12 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   }));
   const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
+  const note = registerNote(inputs, vendor?.register_source);
   const body = [
     detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice before creating the vendor.") : null,
     // Beside invoice details, a register could mix the data of two companies.
-    vendor || detected ? null : companySearch(inputs),
+    vendor || detected ? null : companySearch(inputs, note.set),
+    note.element,
     inputField("name"),
     h("div", { class: "grid2" }, inputField("contact_email"), inputField("website")),
     inputField("postal_address"),
@@ -5326,6 +5377,8 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
       const payload = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
       payload.sender_addresses = addresses();
       payload.domains = payload.domains.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
+      if (vendor) payload.remove_register_source = Boolean(vendor.register_source) && !note.get();
+      else if (note.get()) payload.register_source = note.get();
       if (assign) {
         await assign({ action: "create", vendor: payload });
       } else {
@@ -5373,7 +5426,7 @@ function vendorsPage() {
       tb.append(h("tr", {}, h("td", { colspan: 5, class: "small muted", style: "text-transform:uppercase;letter-spacing:.04em;font-weight:600" }, title)));
       for (const { vendor: v, count, channels } of list) {
         const acc = channels.includes("Email") ? sel(v.acceptance, [["manual_review", "Manual review"], ["auto_accepted", "Auto accepted"], ["ignored", "Ignored"]], { onchange: async (e) => { await api("PATCH", `/api/vendors/${v.id}`, { acceptance: e.target.value }); toast("Vendor updated"); await reload("vendors", "docs", "state"); } }) : h("span", { class: "muted" }, "—");
-        tb.append(h("tr", {}, h("td", {}, h("div", { class: "row" }, avatar(v.name, undefined, vendorWebsite(v)), h("div", {}, h("b", {}, v.name), h("div", { class: "small muted" }, [...(v.sender_addresses || []), ...(v.domains || [])].join(", "))))),
+        tb.append(h("tr", {}, h("td", {}, h("div", { class: "row" }, avatar(v.name, undefined, vendorWebsite(v)), h("div", {}, h("b", {}, v.name), h("div", { class: "small muted" }, [...(v.sender_addresses || []), ...(v.domains || [])].join(", ")), registerSummary(v)))),
           h("td", {}, channels.length ? h("div", { class: "row" }, channels.map((channel) => h("span", { class: "pill" }, channel))) : h("span", { class: "muted" }, "—")), h("td", {}, acc), h("td", { class: "num" }, count),
           h("td", {}, h("div", { class: "row", style: "justify-content:flex-end;flex-wrap:nowrap" },
             h("button", { class: "btn sm", onclick: () => goToInvoices({ vendor: v.id, integration: "" }) }, "Open ↗"),

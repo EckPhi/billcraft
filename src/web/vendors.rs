@@ -1,4 +1,15 @@
 use super::*;
+use crate::model::RegisterSource;
+
+/// A vendor as the API returns it. `register_source.changed` names the details that were edited
+/// after the lookup.
+fn view(vendor: &Vendor) -> Value {
+    let mut value = json!(vendor);
+    if vendor.register_source.is_some() {
+        value["register_source"]["changed"] = json!(vendor.changed_register_fields());
+    }
+    value
+}
 
 pub(super) async fn list(State(web): S, headers: HeaderMap) -> ApiResult {
     let org = org_of(&web, &headers)?;
@@ -7,6 +18,7 @@ pub(super) async fn list(State(web): S, headers: HeaderMap) -> ApiResult {
             .vendors
             .iter()
             .filter(|vendor| vendor.org_id == org.id)
+            .map(view)
             .collect::<Vec<_>>())
     })))
 }
@@ -89,36 +101,70 @@ impl VendorInput {
             }
             vendor.sender_addresses = normalized;
         }
+        vendor.settle_register_source();
         Ok(())
     }
 
     fn create(
         self,
         org_id: &str,
+        register_source: Option<RegisterSource>,
         state: &mut crate::model::State,
     ) -> Result<Vendor, (StatusCode, Json<Value>)> {
         if !state.organizations.iter().any(|org| org.id == org_id) {
             return Err(err(StatusCode::NOT_FOUND, "Unknown organization"));
         }
         let mut vendor = Vendor::new(org_id, "");
+        vendor.register_source = register_source;
         self.apply(&mut vendor, &state.vendors)?;
         state.vendors.push(vendor.clone());
         Ok(vendor)
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct NewVendor {
+    #[serde(flatten)]
+    profile: VendorInput,
+    register_source: Option<RegisterSource>,
+}
+
+/// Applies the limits for provider results, because the source comes back through the client.
+fn valid_source(source: &RegisterSource) -> bool {
+    let within = |text: &str, limit: usize| !text.trim().is_empty() && text.len() <= limit;
+    [
+        &source.source,
+        &source.jurisdiction,
+        &source.namespace,
+        &source.id,
+    ]
+    .into_iter()
+    .all(|text| within(text, 300))
+        && [&source.name, &source.postal_address]
+            .into_iter()
+            .flatten()
+            .all(|text| within(text, 1024))
+}
+
 pub(super) async fn create(
     State(web): S,
     headers: HeaderMap,
-    Json(input): Json<VendorInput>,
+    Json(input): Json<NewVendor>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    if input
+        .register_source
+        .as_ref()
+        .is_some_and(|source| !valid_source(source))
+    {
+        return Err(bad("The register source is not valid"));
+    }
     let vendor = web
         .app
         .store
-        .update_documents(|state| input.create(&org.id, state))
+        .update_documents(|state| input.profile.create(&org.id, input.register_source, state))
         .map_err(storage_failure)??;
-    Ok(Json(json!(vendor)))
+    Ok(Json(view(&vendor)))
 }
 
 #[derive(Deserialize)]
@@ -126,6 +172,8 @@ pub(super) struct VendorEdit {
     #[serde(flatten)]
     profile: VendorInput,
     acceptance: Option<Acceptance>,
+    #[serde(default)]
+    remove_register_source: bool,
 }
 
 pub(super) async fn edit(
@@ -145,6 +193,9 @@ pub(super) async fn edit(
                 .position(|v| v.id == id && v.org_id == org.id)
                 .ok_or_else(|| err(StatusCode::NOT_FOUND, "Vendor not found"))?;
             let mut vendor = state.vendors[index].clone();
+            if input.remove_register_source {
+                vendor.register_source = None;
+            }
             input.profile.apply(&mut vendor, &state.vendors)?;
             let name_changed = vendor.name != state.vendors[index].name;
             if let Some(acceptance) = &input.acceptance {
@@ -251,7 +302,7 @@ pub(super) async fn assign(
                         .cloned()
                         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Vendor not found"))?,
                 ),
-                Assignment::Create { vendor } => Some(vendor.create(&org.id, state)?),
+                Assignment::Create { vendor } => Some(vendor.create(&org.id, None, state)?),
                 Assignment::Clear => None,
             };
             let doc = &mut state.documents[index];
@@ -275,5 +326,5 @@ pub(super) async fn assign(
             Ok(vendor)
         })
         .map_err(storage_failure)??;
-    Ok(Json(json!({"vendor": vendor})))
+    Ok(Json(json!({"vendor": vendor.as_ref().map(view)})))
 }

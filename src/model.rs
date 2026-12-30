@@ -269,6 +269,9 @@ pub struct Vendor {
     pub sender_addresses: Vec<String>,
     #[serde(flatten)]
     pub profile: VendorProfile,
+    /// Where the name or address came from, if a company register filled them in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub register_source: Option<RegisterSource>,
     #[serde(default)]
     pub acceptance: Acceptance,
     pub created_at: DateTime<Utc>,
@@ -283,9 +286,77 @@ impl Vendor {
             domains: Vec::new(),
             sender_addresses: Vec::new(),
             profile: VendorProfile::default(),
+            register_source: None,
             acceptance: Acceptance::ManualReview,
             created_at: Utc::now(),
         }
+    }
+}
+
+/// The credit for vendor details from a company register. Registers can require that it stays with
+/// the data and that changes to the data are visible.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RegisterSource {
+    /// The provider's text, which also names what the provider changed.
+    pub source: String,
+    pub jurisdiction: String,
+    pub namespace: String,
+    pub id: String,
+    pub retrieved_at: DateTime<Utc>,
+    /// The values as the register gave them. A detail that was replaced completely has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postal_address: Option<String>,
+}
+
+/// A value still comes from the register while it shares a word or number with the original.
+/// `fromRegister` in `web/app.js` shows the same in the form.
+fn from_register(value: &str, original: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let original = words(original);
+    words(value).iter().any(|word| original.contains(word))
+}
+
+impl Vendor {
+    /// Forgets register values that were replaced completely, and the source once none is left.
+    pub fn settle_register_source(&mut self) {
+        let Some(source) = &mut self.register_source else {
+            return;
+        };
+        source
+            .name
+            .take_if(|original| !from_register(&self.name, original));
+        source
+            .postal_address
+            .take_if(|original| !from_register(&self.profile.postal_address, original));
+        if source.name.is_none() && source.postal_address.is_none() {
+            self.register_source = None;
+        }
+    }
+
+    /// The register details that were edited after the lookup.
+    pub fn changed_register_fields(&self) -> Vec<&'static str> {
+        let Some(source) = &self.register_source else {
+            return Vec::new();
+        };
+        [
+            ("name", &source.name, &self.name),
+            (
+                "postal_address",
+                &source.postal_address,
+                &self.profile.postal_address,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, original, value)| original.as_ref().is_some_and(|text| text != *value))
+        .map(|(field, ..)| field)
+        .collect()
     }
 }
 
