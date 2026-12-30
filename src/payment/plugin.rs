@@ -11,10 +11,8 @@ use wasmtime::{Engine, ExternType, Linker, Module, Store, StoreLimitsBuilder, Va
 
 /// The plugin puts this where the request needs the PDF.
 const PDF_DATA_URL: &str = "{{pdfDataUrl}}";
-/// The largest answer of a provider.
-const MAX_INPUT: usize = 8 << 20;
-/// Positions as shares of the page can be longer than in the answer.
-const MAX_OUTPUT: usize = 32 << 20;
+/// The answer of a provider has at most 8 MiB, but numbers can get longer when they are rewritten.
+const MAX_MESSAGE: usize = 64 << 20;
 const MAX_MEMORY: usize = 256 << 20;
 /// More blocks are only left out, because a field does not need a position.
 const MAX_BLOCKS: usize = 20_000;
@@ -223,8 +221,7 @@ impl Plugin {
     }
 
     fn invoke(&self, operation: Operation, input: &[u8]) -> Result<Value> {
-        // The answer is inside a small object.
-        ensure!(input.len() <= MAX_INPUT + 1024, "Input exceeds limit");
+        ensure!(input.len() <= MAX_MESSAGE, "Input exceeds limit");
         let limits = StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY)
             .memories(1)
@@ -245,7 +242,7 @@ impl Plugin {
         memory.write(&mut store, ptr as usize, input)?;
         let output = invoke.call(&mut store, (operation as i32, ptr, input.len() as u32))?;
         let (offset, size) = ((output >> 32) as usize, output as u32 as usize);
-        ensure!(size <= MAX_OUTPUT, "Output exceeds limit");
+        ensure!(size <= MAX_MESSAGE, "Output exceeds limit");
         let bytes = memory
             .data(&store)
             .get(offset..offset.saturating_add(size))
@@ -361,8 +358,6 @@ mod tests {
         let pages: Vec<_> = (0..20).map(page).collect();
         let response = json!({"document_annotation": "{\"classification\":\"uncertain\"}",
             "pages": pages, "model": "m"});
-        let size = serde_json::to_vec(&response)?.len();
-        assert!((MAX_INPUT - (1 << 20)..MAX_INPUT).contains(&size), "{size}");
         let reading = mistral()?.read(response)?;
         assert_eq!(reading.pages.len(), 20);
         assert_eq!(reading.pages[19].number, 20);
@@ -371,6 +366,29 @@ mod tests {
         // Positions are optional, so only those over the limit are missing.
         assert_eq!(reading.pages[0].blocks.len(), 4_950);
         assert!(reading.pages[19].blocks.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn unusual_large_answers_stay_within_the_limits() -> Result<()> {
+        let answer = |block: &str| {
+            let blocks = vec![block; (8 << 20) / 20 / (block.len() + 1) - 20].join(",");
+            let pages: Vec<_> = (0..20)
+                .map(|index| format!(r#"{{"index":{index},"markdown":"x","blocks":[{blocks}]}}"#))
+                .collect();
+            let pages = pages.join(",");
+            format!(r#"{{"model":"m","document_annotation":"{{}}","pages":[{pages}]}}"#)
+        };
+        for block in [
+            r#"{"content":""}"#,
+            r#"{"content":"","top_left_x":1e15,"top_left_y":1e15,"bottom_right_x":1e15,"bottom_right_y":1e15}"#,
+        ] {
+            let answer = answer(block);
+            assert!((7 << 20..8 << 20).contains(&answer.len()));
+            let reading = mistral()?.read(serde_json::from_str(&answer)?)?;
+            assert_eq!(reading.pages.len(), 20);
+            assert_eq!(reading.pages[19].text, "x");
+        }
         Ok(())
     }
 

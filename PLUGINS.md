@@ -1036,8 +1036,8 @@ A provider has no imports. It gets neither the PDF nor the key and cannot send a
 #### Module
 
 The module exports `memory`, `alloc(size) -> pointer`, and `invoke(operation, pointer, size) -> i64`,
-which returns the pointer in the upper and the size in the lower 32 bits. The input is
-JSON of up to 8 MiB, the output of up to 32 MiB. A call can use 256 MiB of memory and 30 seconds. To
+which returns the pointer in the upper and the size in the lower 32 bits. Input and
+output are JSON of up to 64 MiB each. A call can use 256 MiB of memory and 30 seconds. To
 report a failure, return `{"error": "..."}` without any text from the document.
 
 **`prepare` (operation 0)** gets:
