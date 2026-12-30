@@ -3,6 +3,7 @@ use super::*;
 use crate::store::Store;
 use anyhow::{ensure, Context, Result};
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{timeout, timeout_at, Instant};
@@ -230,6 +231,9 @@ pub async fn worker(store: Arc<Store>) {
                 }
                 continue;
             }
+            // The settings, the key or the plugin can change while the pages are searched for codes.
+            let used = config.clone();
+            let submitted = AtomicBool::new(false);
             let result = async {
                 let config = config
                     .filter(|c| c.settings.fingerprint() == job.fingerprint)
@@ -252,11 +256,22 @@ pub async fn worker(store: Arc<Store>) {
                         store.ocr_setup_unchanged(&job.org, &config)?;
                         store.payment_permitted(&job)
                     },
-                    &|pages| store.reserve_payment_pages(&job, pages, &config),
+                    &|pages| {
+                        store.reserve_payment_pages(&job, pages, &config)?;
+                        submitted.store(true, Ordering::Relaxed);
+                        Ok(())
+                    },
                 )
                 .await
             }
             .await;
+            let local = !result.as_ref().is_ok_and(|a| a.model != LOCAL_MODEL);
+            if local && !submitted.into_inner() && store.payment_setup_changed(&job, &used) {
+                if let Err(error) = store.postpone_payment(&job) {
+                    eprintln!("Could not keep a payment job: {error}");
+                }
+                continue;
+            }
             match result {
                 Ok(analysis) => {
                     // A disabled/deleted organization or changed configuration discards in-flight output.

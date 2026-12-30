@@ -179,6 +179,12 @@ pub(super) async fn put_settings(
         }
     };
     let key_entered = entered.is_some();
+    let key_optional = setup
+        .plugin
+        .as_ref()
+        .is_some_and(|plugin| plugin.definition.key.optional);
+    // The identities of the settings before and after, if PDFs can wait for them.
+    let carried = std::cell::RefCell::new(None);
     let plugin = setup.settings.plugin.clone();
     // Together, so that nothing is ever sent with the new settings but another key.
     web.app
@@ -219,7 +225,7 @@ pub(super) async fn put_settings(
                     .approved_address
                     .clone_from(&before.approved_address);
                 setup.settings.key_removed =
-                    before.key_removed && before.plugin == plugin && !key_entered;
+                    before.key_removed && before.plugin == plugin && !key_entered && !key_optional;
                 if setup.settings.enabled {
                     let allowed = allowed.unwrap_or_default();
                     approve(&setup, shown.as_ref(), &allowed)?;
@@ -232,15 +238,22 @@ pub(super) async fn put_settings(
                 if !template_present {
                     settings.template.clone_from(&before.template);
                 }
+                if before.enabled && settings.enabled {
+                    let identities = (before.fingerprint(), settings.fingerprint());
+                    *carried.borrow_mut() = Some(identities);
+                }
                 org.payment_ocr = settings;
                 Ok(())
             },
-            |db, state| match &entered {
-                None => Ok(()),
-                Some((address, entered)) => {
-                    let vault = &state.secrets.vault;
-                    key::save(db, vault, &org.id, &plugin, address, entered)
+            |db, state| {
+                if let Some((old, new)) = &*carried.borrow() {
+                    crate::payment::storage::carry_payments(db, &org.id, old, new)?;
                 }
+                let Some((address, entered)) = &entered else {
+                    return Ok(());
+                };
+                let vault = &state.secrets.vault;
+                key::save(db, vault, &org.id, &plugin, address, entered)
             },
         )
         .map_err(|error| match error.downcast_ref::<Refused>() {

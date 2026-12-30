@@ -117,7 +117,8 @@ pub(super) fn insert(instruction: &mut Instruction, name: &str, c: Candidate) {
 }
 pub(crate) const SECTION_BREAK: &str = "\0";
 
-pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysis> {
+/// `partial` says that the provider did not return everything.
+pub fn analyze(pages: Vec<Page>, expected: u32, model: String, partial: bool) -> Result<Analysis> {
     ensure!(
         (1..=20).contains(&expected) && pages.len() <= 20,
         "Invalid OCR page coverage"
@@ -126,7 +127,7 @@ pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysi
     let mut result = Analysis {
         classification: "uncertain".into(),
         pages: expected,
-        partial: false,
+        partial,
         model,
         instructions: vec![],
         detailed_invoice: Default::default(),
@@ -290,7 +291,7 @@ pub(super) fn interpret(reading: plugin::Reading, expected: u32) -> Result<Analy
             lines: std::mem::take(&mut writer.lines),
         });
     }
-    let mut analysis = analyze(pages, expected, reading.model)?;
+    let mut analysis = analyze(pages, expected, reading.model, reading.uncertain)?;
     if uncertain {
         analysis.partial = true;
         analysis.classification = "uncertain".into();

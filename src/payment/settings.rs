@@ -293,8 +293,8 @@ impl Setup {
     /// Text recognition is on, but a person first has to install the plugin again, approve its
     /// address, complete its settings or enter the key. PDFs wait for that.
     pub fn waits(&self) -> bool {
-        self.settings.enabled
-            && (self.validate().is_err() || self.settings.key_removed && self.key().is_none())
+        let key_lost = self.settings.key_removed || self.saved_key == SavedKey::Unusable;
+        self.settings.enabled && (self.validate().is_err() || key_lost && self.key().is_none())
     }
 
     /// Where the provider gets the PDF and the key.

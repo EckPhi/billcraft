@@ -247,3 +247,9 @@ test('a plugin that never was part of BillCraft has no environment variable', as
   const { body } = app.calls.at(-1);
   assert.deepEqual([body.key_env, body.key, body.values], ['', 'secret', { endpoint: 'https://ocr.example' }]);
 });
+
+test('after a new installation, the page says that PDFs wait for the key', async () => {
+  const open = async (id) => (await harness(id, { enabled: true, plugin: id, key_removed: true })).text();
+  assert.match(await open('azure'), /deleted together with the plugin\. PDFs wait until you enter one\./);
+  assert.match(await open('docling'), /until you enter one or save without one\./);
+});

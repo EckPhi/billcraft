@@ -375,6 +375,7 @@ async fn run_corpus() -> Result<()> {
             layout_pages(&pages),
             count,
             "poppler-tesseract-layout".into(),
+            false,
         )?;
         let (qr, codes) = exact_qr(&pdf, case).await?;
         worker::attach_codes(&mut layout, codes.clone());
@@ -490,7 +491,12 @@ async fn assisted_qr_retry_scores_recovered_bytes_and_attaches_them() -> Result<
     let pdf = include_bytes!("../../tests/fixtures/payment-slips/matched.pdf");
     let (_, decoded) = exact_qr(pdf, case).await?;
     let evidence = &decoded[0].evidence;
-    let mut analysis = layout::analyze(Vec::new(), case.transcript.len() as u32, "fixture".into())?;
+    let mut analysis = layout::analyze(
+        Vec::new(),
+        case.transcript.len() as u32,
+        "fixture".into(),
+        false,
+    )?;
     analysis.qr_locations.push(qr::Location {
         page: evidence.page,
         region: evidence.region.unwrap(),
@@ -524,7 +530,7 @@ fn ordinary_account_scoring_matches_accounts_by_iban_and_penalizes_misses() {
             fields: fields("DE89370400440532013000", "B-REF"),
         },
     ];
-    let mut analysis = layout::analyze(Vec::new(), 1, "fixture".into()).unwrap();
+    let mut analysis = layout::analyze(Vec::new(), 1, "fixture".into(), false).unwrap();
     let mut row = Instruction::new(1, "Bank B".into());
     row.invoice_text = true;
     row.printed.insert(

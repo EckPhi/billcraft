@@ -4035,7 +4035,7 @@ function ocrSetup(id, plugin) {
     const keyHint = [info.key.optional ? "Only if your server needs one." : "", plainHttp ? "An HTTP address receives it unencrypted." : "",
       "Stored encrypted for this organization and address. BillCraft never shows it again.", account ? placeholder : ""].filter(Boolean).join(" ");
     const enteredKey = async () => account ? key?.files?.[0]?.text() : key?.value.trim();
-    const outdated = !saved ? null : !saved.readable ? `BillCraft cannot decrypt the saved ${keyName}. Enter it again or remove it.`
+    const outdated = !saved ? active && settings.key_removed ? `The saved ${keyName} was deleted together with the plugin. PDFs wait until you enter one${info.key.optional ? " or save without one" : ""}.` : null : !saved.readable ? `BillCraft cannot decrypt the saved ${keyName}. Enter it again or remove it.`
       : chosen && settings.address !== saved.address ? `The saved ${keyName} is for ${saved.address}, so BillCraft does not use it. Enter it again or remove it.` : null;
     const environment = inp(draft.key_env || info.keyVariable || "", { "aria-label": "Environment variable" });
 

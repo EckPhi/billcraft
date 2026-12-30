@@ -18,6 +18,33 @@ pub struct PendingJob {
     pub fingerprint: String,
     pub operation: Option<String>,
 }
+/// Moves the PDFs that wait for text recognition to the identity of changed settings, because
+/// nothing was sent for them. Results and requests that a provider still works on stay.
+pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str) -> Result<()> {
+    const WAITING: &str =
+        "org_id = ?1 AND fingerprint = ?2 AND status = 'queued' AND operation IS NULL";
+    if old == new {
+        return Ok(());
+    }
+    db.execute(
+        &format!(
+            "INSERT OR IGNORE INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, updated_at)
+             SELECT org_id, pdf_sha256, ?3, 'queued', datetime('now') FROM payment_analysis WHERE {WAITING}"
+        ),
+        params![org, old, new],
+    )?;
+    // A repeated analysis keeps the result of the one before.
+    db.execute(
+        &format!("DELETE FROM payment_analysis WHERE {WAITING} AND result IS NULL"),
+        params![org, old],
+    )?;
+    db.execute(
+        &format!("UPDATE payment_analysis SET status = 'completed' WHERE {WAITING}"),
+        params![org, old],
+    )?;
+    Ok(())
+}
+
 impl Store {
     pub fn payment_job(&self, org: &str, hash: &str, fingerprint: &str) -> Result<Option<Job>> {
         let db = self.db.lock().unwrap();
@@ -247,6 +274,39 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(jobs)
+    }
+    /// Whether a job that sent nothing should start again, because the setup is not the one that
+    /// it used any more.
+    pub fn payment_setup_changed(&self, job: &PendingJob, used: &Option<Setup>) -> bool {
+        let current = self.ocr_setup(&job.org).ok().flatten();
+        let (Some(used), Some(current)) = (used, current) else {
+            return false;
+        };
+        let same_settings = current.settings.fingerprint() == job.fingerprint;
+        used.settings.enabled
+            && current.settings.enabled
+            // A request that the provider still works on belongs to the old settings.
+            && (same_settings || job.operation.is_none())
+            && (!same_settings
+                || current.waits()
+                || current.saved_key != used.saved_key
+                || current.plugin != used.plugin
+                || current.settings.approved_address != used.settings.approved_address)
+    }
+    /// Keeps a claimed job for later, because nothing was sent for it or its result is still
+    /// there. It continues with the current settings.
+    pub fn postpone_payment(&self, job: &PendingJob) -> Result<()> {
+        self.read(|state| {
+            let mut orgs = state.organizations.iter();
+            let current = orgs.find(|org| org.id == job.org);
+            let current = current.map(|org| org.payment_ocr.fingerprint());
+            self.unclaim_payment(job)?;
+            if let Some(current) = current {
+                let db = self.db.lock().unwrap();
+                carry_payments(&db, &job.org, &job.fingerprint, &current)?;
+            }
+            Ok(())
+        })
     }
     pub fn claim_payment(&self, job: &PendingJob) -> Result<bool> {
         Ok(self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='processing',updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='queued' AND EXISTS (SELECT 1 FROM documents d WHERE d.org_id=?1 AND d.pdf_hash=?2 AND d.deleted_at IS NULL)",params![job.org,job.hash,job.fingerprint])? == 1)

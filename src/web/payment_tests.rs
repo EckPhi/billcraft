@@ -1577,10 +1577,38 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
     // Saving something else does not end that.
     call("PUT", path, mistral("eu")).await;
     assert!(store.pending_payments()?.is_empty());
+    // A job that started right before that does not end without the provider.
+    let fingerprint = || store.read(|state| state.organizations[0].payment_ocr.fingerprint());
+    let job = crate::payment::storage::PendingJob {
+        org: org.clone(),
+        hash: doc.pdf_sha256.clone(),
+        file: String::new(),
+        fingerprint: fingerprint(),
+        operation: None,
+    };
+    let mut before = store.ocr_setup(&org)?;
+    assert!(store.payment_setup_changed(&job, &before));
+    assert!(store.claim_payment(&job)?);
+    // With other settings, the PDFs continue under their new identity.
+    let mut settings = mistral("global");
+    settings["key"] = json!("another");
+    call("PUT", path, settings).await;
+    assert!(store.pending_payments()?.is_empty());
+    assert!(store.payment_setup_changed(&job, &before));
+    store.postpone_payment(&job)?;
+    let pending = store.pending_payments()?;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].fingerprint, fingerprint());
+    assert_ne!(pending[0].fingerprint, job.fingerprint);
+    before = store.ocr_setup(&org)?;
+    assert!(!store.payment_setup_changed(&pending[0], &before));
+    // The key is for the other address, so the PDFs wait again.
+    call("PUT", path, mistral("eu")).await;
+    assert!(store.pending_payments()?.is_empty());
     let mut settings = mistral("eu");
     settings["key"] = json!("another");
     call("PUT", path, settings).await;
-    assert_eq!(store.pending_payments()?.len(), 1);
+    assert_eq!(store.pending_payments()?[0].fingerprint, job.fingerprint);
 
     // The plugin is only deleted together with its keys.
     store.db.lock().unwrap().execute_batch(

@@ -88,6 +88,11 @@ fn settings_are_scoped_and_validated_and_have_limits() -> anyhow::Result<()> {
     unapproved.settings.approved_address.clear();
     assert!(unapproved.approval_required() && unapproved.waits());
     assert!(unapproved.validate().is_err());
+    // PDFs wait for a new key if the saved one does not work any more.
+    let mut key_lost = google.clone();
+    assert!(!key_lost.waits());
+    key_lost.saved_key = key::SavedKey::Unusable;
+    assert!(key_lost.waits());
     google.settings.values.remove("project");
     assert!(google.validate().is_err());
     // Without its plugin, nothing is sent, but the settings are fine.
@@ -126,6 +131,7 @@ fn layout_models_detect_only_forms_and_keep_blank_amounts_and_references() {
         ],
         2,
         "fixture".into(),
+        false,
     )
     .unwrap();
     assert_eq!(a.classification, "attached_slip");
@@ -146,6 +152,7 @@ fn layout_models_detect_only_forms_and_keep_blank_amounts_and_references() {
         )],
         1,
         "fixture".into(),
+        false,
     )
     .unwrap();
     assert_eq!(a.classification, "standalone_slip");
@@ -161,6 +168,7 @@ fn layout_models_detect_only_forms_and_keep_blank_amounts_and_references() {
         vec![page(1, &["Invoice No A", "IBAN: AT611904300234573201"])],
         1,
         "fixture".into(),
+        false,
     )
     .unwrap();
     assert_eq!(a.classification, "ordinary_invoice");
@@ -194,6 +202,7 @@ fn layout_keeps_invalid_values_with_printed_evidence() -> anyhow::Result<()> {
             }],
             1,
             "fixture".into(),
+            false,
         )?;
         let candidate = &analysis.instructions[0].printed[field];
         assert_eq!(candidate.state, "invalid", "{raw}");
@@ -270,6 +279,7 @@ fn layout_abstains_when_multiple_forms_or_separate_values_have_no_geometry() -> 
         ])],
         1,
         "test".into(),
+        false,
     )?;
     assert_eq!(a.instructions[0].printed["payee"].state, "unreadable");
     let a = layout::analyze(
@@ -281,6 +291,7 @@ fn layout_abstains_when_multiple_forms_or_separate_values_have_no_geometry() -> 
         ])],
         1,
         "test".into(),
+        false,
     )?;
     assert!(a
         .instructions
@@ -308,6 +319,7 @@ fn layout_does_not_use_nearby_form_instructions_as_values() -> anyhow::Result<()
         }],
         1,
         "fixture".into(),
+        false,
     )?;
     let printed = &result.instructions[0].printed;
     assert_eq!(printed["reference"].state, "unreadable");
@@ -334,7 +346,7 @@ fn invoice_boundary_after_slip_cannot_supply_a_payment_amount() -> anyhow::Resul
         })
         .collect(),
     };
-    let result = layout::analyze(vec![page], 1, "test".into())?;
+    let result = layout::analyze(vec![page], 1, "test".into(), false)?;
     assert_eq!(result.classification, "attached_slip");
     assert!(result.instructions[0].printed["amount"].value.is_none());
     Ok(())
@@ -428,7 +440,15 @@ fn pages_without_blocks_are_read_line_by_line() {
 }
 
 #[test]
-fn an_uncertain_answer_with_fields_suggests_no_invoice_fields() {
+fn an_uncertain_answer_suggests_no_invoice_fields() {
+    let read = |uncertain: bool| {
+        let reading = json!({"model": "text", "uncertain": uncertain,
+            "pages": [{"page": 1, "text": "Rechnung\nRechnungsnummer: 42"}]});
+        layout::interpret(serde_json::from_value(reading).unwrap(), 1).unwrap()
+    };
+    assert_eq!(read(false).invoice["invoice_id"].value, "42");
+    assert!(read(true).partial && read(true).invoice.is_empty());
+    // The same for an answer with fields.
     let read = |uncertain: bool| {
         let item = json!({"raw": "42", "quote": "Rechnungsnummer: 42", "page": 1});
         let reading = json!({"model": "fields", "uncertain": uncertain,
