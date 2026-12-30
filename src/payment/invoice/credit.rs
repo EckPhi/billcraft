@@ -49,6 +49,12 @@ static ONLY_LABEL: LazyLock<Regex> = LazyLock::new(|| {
     .expect("credited invoice label")
 });
 
+/// A printed date, and nothing else.
+static DATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{2}|\d{4})|\d{4}[./-]\d{1,2}[./-]\d{1,2})$")
+        .expect("printed date")
+});
+
 pub(super) fn heading(line: &str) -> bool {
     HEADING.is_match(line)
 }
@@ -56,7 +62,8 @@ pub(super) fn heading(line: &str) -> bool {
 pub(super) fn credited_invoice(line: &str) -> Option<String> {
     let number = &CREDITED.captures(line)?["number"];
     // A date is not a number, such as in "zu Rechnung 01.12.2026".
-    (super::normalize("date", number).is_none()).then(|| number.to_owned())
+    let date = DATE.is_match(number) && super::normalize("date", number).is_some();
+    (!date).then(|| number.to_owned())
 }
 
 pub(super) fn is_label(text: &str) -> bool {
@@ -113,6 +120,11 @@ mod tests {
             ("Original invoice number: INV-001", "INV-001"),
             ("**Credited invoice:** INV-001", "INV-001"),
             ("Credit note for invoice INV-001", "INV-001"),
+            // These contain a date or a timestamp, but are numbers.
+            ("Zu Rechnung 2026004711", "2026004711"),
+            ("Zu Rechnung 20261201", "20261201"),
+            ("Zu Rechnung RE-2026-11-15", "RE-2026-11-15"),
+            ("Zu Rechnung 2026-12-0042", "2026-12-0042"),
         ] {
             assert_eq!(credited_invoice(line).as_deref(), Some(number), "{line}");
         }
@@ -122,6 +134,8 @@ mod tests {
             "Original invoice: sent by mail",
             "Zu Rechnung vom 01.12.2026",
             "Zu Rechnung 01.12.2026",
+            "Zu Rechnung 1/12/26",
+            "Zu Rechnung 2026-12-01",
             "Rechnungen 4711 und 4712",
             "Gutschrift zu Rechnung 4711 und 4712",
             "Bitte bei Fragen zu Rechnung 4711 anrufen",

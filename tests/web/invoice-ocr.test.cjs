@@ -348,6 +348,8 @@ test('the credited invoice is offered for credit notes, also with a Mistral temp
   const control = () => nodes.findLast((n) => n.tag === 'div' && n.children[0] === input('Credited invoice number'));
   ctx.docPane({ id: 'invoice', status: 'pending', type: 'invoice', metadata: {} }, undefined, {});
   assert.equal(control().hidden, true);
+  // `.field` sets `display`, which would otherwise win over the attribute.
+  assert.match(fs.readFileSync('web/style.css', 'utf8'), /^\.field\[hidden\] \{ display: none; \}$/m);
   ctx.docPane({ id: 'credit', status: 'pending', type: 'refund', metadata: {} }, undefined, {});
   assert.equal(control().hidden, false);
   receive({ mistral_template: ['invoice_details.po_number'], invoice_details: {},
