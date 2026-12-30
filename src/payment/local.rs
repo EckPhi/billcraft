@@ -157,10 +157,8 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
                 if words.is_empty() && !page.words.is_empty() {
                     // The image shows the text of the PDF as well, so Tesseract must find some.
                     unread.push(format!("Tesseract found no text on page {number}."));
-                } else if text {
-                    add_from_images(&mut page.words, words);
                 } else {
-                    page.words = words;
+                    add_from_images(&mut page.words, words);
                 }
             }
             Err(RunError::Missing) => unread.push(format!(
@@ -192,8 +190,12 @@ fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) {
                 return Some(Word { line, ..word });
             };
             // A label can be text while its value next to it is part of the image.
-            let rest = word.text.strip_prefix(first.text.trim())?.trim();
-            let left = first.region[2];
+            let label = first.text.trim();
+            let rest = word.text.strip_prefix(label)?.trim();
+            // Tesseract does not say where the value starts. With letters as wide as those of the
+            // label, a gap between them stays visible.
+            let letter = (first.region[2] - first.region[0]) / label.chars().count() as f64;
+            let left = (c - letter * rest.chars().count() as f64).max(first.region[2]);
             (known.next().is_none() && !rest.is_empty() && left < c).then(|| Word {
                 text: rest.into(),
                 line,
@@ -386,6 +388,54 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_few_words_of_a_scan_that_are_text_stay_exact() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let row = |line, left, width, text| {
+            format!("5\t1\t1\t1\t{line}\t1\t{left}\t20\t{width}\t10\t96\t{text}\n")
+        };
+        let table = [
+            "1\t1\t0\t0\t0\t0\t0\t0\t100\t200\t-1\t\n4\t1\t1\t1\t1\t0\t10\t20\t50\t10\t-1\t\n",
+            &row(1, 10, 20, "Betrag:"),
+            &row(1, 32, 18, "12,30"),
+            &row(1, 60, 10, "EUR"),
+        ]
+        .concat();
+        std::fs::write(dir.path().join("table"), table)?;
+        let page = concat!(
+            r#"<page width="100" height="200"><line >"#,
+            r#"<word xMin="10" yMin="20" xMax="30" yMax="30">Betrag:</word>"#,
+            r#"<word xMin="31" yMin="20" xMax="50" yMax="30">112,30</word></line></page>"#
+        );
+        std::fs::write(dir.path().join("page"), page)?;
+        for (name, script) in [
+            ("pdftotext", "cat \"$(dirname \"$0\")/page\""),
+            ("pdfimages", ""),
+            ("pdftoppm", "for last; do :; done; touch \"$last.png\""),
+            ("tesseract", "[ \"$1\" = --list-langs ] && printf 'List\\neng\\n' || cat \"$(dirname \"$0\")/table\""),
+        ] {
+            let program = dir.path().join(name);
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
+            std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755))?;
+        }
+        let tools = Tools {
+            dirs: vec![dir.path().into()],
+            search_path: false,
+            languages: "eng".into(),
+        };
+        let (pages, unread) = read(b"%PDF-", 1, &tools).await?;
+        assert!(unread.is_empty(), "{unread:?}");
+        let words: Vec<_> = pages[0]
+            .words
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect();
+        assert_eq!(words, ["Betrag:", "112,30", "EUR"]);
+        Ok(())
+    }
+
     #[test]
     fn images_count_with_their_size_on_the_page() {
         let areas = image_areas(concat!(
@@ -415,7 +465,7 @@ mod tests {
             word("AT61", 1, 0.3, 0.1),
             word("BIC:", 2, 0.1, 0.6),
             Word {
-                region: [0.1, 0.8, 0.3, 0.82],
+                region: [0.1, 0.8, 0.27, 0.82],
                 ..word("Betrag:12,30", 3, 0.1, 0.8)
             },
         ];
@@ -431,7 +481,15 @@ mod tests {
                 ("12,30", 7)
             ]
         );
-        assert_eq!(words[4].region, [0.2, 0.8, 0.3, 0.82]);
+        assert_eq!(words[4].region, [0.2, 0.8, 0.27, 0.82]);
+        // A value far away from its label keeps its distance, so the plugin does not join them.
+        let mut words = vec![word("Betrag:", 1, 0.1, 0.8)];
+        let far = Word {
+            region: [0.1, 0.8, 0.9, 0.82],
+            ..word("Betrag:12,30", 1, 0.1, 0.8)
+        };
+        add_from_images(&mut words, vec![far]);
+        assert!((words[1].region[0] - 0.829).abs() < 0.001);
     }
 
     #[tokio::test]
