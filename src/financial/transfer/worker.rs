@@ -24,6 +24,7 @@ pub async fn run(store: Arc<Store>) {
     // Store owns an exclusive process lock. When the worker sees an in-flight marker from
     // a previous process, the next step reconciles that write before trying it again.
     let mut connections = HashSet::new();
+    let mut checked = HashSet::new();
     let mut running: FuturesUnordered<BoxFuture<'_, String>> = FuturesUnordered::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut scan = sync::Scan::default();
@@ -58,10 +59,11 @@ pub async fn run(store: Arc<Store>) {
                         }
                     }
                     // Transfers go first. Other work uses connections that have none.
-                    for task in sync::tasks(&store, &connections) {
+                    for task in sync::tasks(&store, &connections, &checked) {
                         if running.len() >= CONCURRENT_CONNECTIONS {
                             break;
                         }
+                        task.take_turn(&mut checked);
                         let connection = task.connection().to_owned();
                         connections.insert(connection.clone());
                         let store = store.clone();

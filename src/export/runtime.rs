@@ -273,7 +273,15 @@ fn failure(
     reference: Option<String>,
 ) -> Result<Failure> {
     let code = code.map(|code| {
-        serde_json::from_value(Value::String(code)).unwrap_or(FailureCode::PermanentFailure)
+        match serde_json::from_value(Value::String(code)).unwrap_or(FailureCode::PermanentFailure) {
+            // Exporters built before 500, 502 and 504 counted as unanswered return these for them.
+            FailureCode::TemporaryFailure | FailureCode::ServiceUnavailable
+                if host.record_uncertain() =>
+            {
+                FailureCode::PartialDelivery
+            }
+            code => code,
+        }
     });
     ensure!(
         reference.is_none() || code == Some(FailureCode::PartialDelivery),

@@ -133,8 +133,9 @@ pub(super) struct Task {
     work: Work,
 }
 
-/// One task for each connection that is free.
-pub(super) fn tasks(store: &Store, busy: &HashSet<String>) -> Vec<Task> {
+/// One task for each connection that is free. Notifications can keep invoices due all the time, so
+/// a connection in `checked`, which checked an invoice last, reads bookings first.
+pub(super) fn tasks(store: &Store, busy: &HashSet<String>, checked: &HashSet<String>) -> Vec<Task> {
     let time = now();
     let found = store.read(|state| -> Result<Vec<Task>, Error> {
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
@@ -151,12 +152,21 @@ pub(super) fn tasks(store: &Store, busy: &HashSet<String>) -> Vec<Task> {
                 true => storage::next_ready(&db, &org)?,
                 false => None,
             };
+            // Bookings are looked up only if it is their turn, because that can take a while.
+            let mut check = None;
+            let mut bookings = None;
+            if send.is_none() {
+                check = storage::due_check(&db, &scope, time)?;
+                if check.is_none() || checked.contains(&record.id) {
+                    bookings = bank::due(&db, &scope, entry, time)?;
+                }
+            }
             let work = if let Some(document) = send {
                 Work::Send(document)
-            } else if let Some((document, due)) = storage::due_check(&db, &scope, time)? {
-                Work::Check(document, due)
-            } else if let Some(window) = bank::due(&db, &scope, entry, time)? {
+            } else if let Some(window) = bookings {
                 Work::Bookings(window)
+            } else if let Some((document, due)) = check {
+                Work::Check(document, due)
             } else {
                 let mut documents = Vec::new();
                 if storage::backfill(&db, &scope)?.is_some() {
@@ -185,6 +195,15 @@ pub(super) fn tasks(store: &Store, busy: &HashSet<String>) -> Vec<Task> {
 impl Task {
     pub fn connection(&self) -> &str {
         &self.scope.connection
+    }
+
+    /// Notes whether bookings go first the next time.
+    pub fn take_turn(&self, checked: &mut HashSet<String>) {
+        match self.work {
+            Work::Check(..) => checked.insert(self.scope.connection.clone()),
+            Work::Bookings(_) => checked.remove(&self.scope.connection),
+            Work::Send(_) | Work::Review(_) => false,
+        };
     }
 
     pub async fn run(self, store: &Arc<Store>) {

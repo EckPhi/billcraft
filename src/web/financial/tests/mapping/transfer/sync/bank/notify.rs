@@ -106,6 +106,32 @@ async fn repeated_notifications_share_a_read() {
 }
 
 #[tokio::test]
+async fn bookings_are_read_while_invoices_keep_changing() {
+    let (world, _worker, _) = bank_world().await;
+    world.posted("busy", "100.00", "0.00").await;
+    world.paid_after_refresh("busy", "unpaid").await;
+    // Whenever the invoice was checked, the next check is due at once.
+    world
+        .fixture
+        .store
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER busy AFTER UPDATE OF next_check ON erp_links WHEN new.next_check > 0
+             BEGIN UPDATE erp_links SET next_check = 0 WHERE rowid = new.rowid; END;
+             UPDATE erp_links SET next_check = 1;",
+        )
+        .unwrap();
+    let reads = world.count(Operation::BookedTransactions);
+    world.refresh().await;
+    assert!(world.count(Operation::BookedTransactions) > reads);
+    // The invoices still get their turn.
+    world.in_erp("busy", |row| row.state = InvoiceState::Cancelled);
+    world.doubt("busy", "not_posted").await;
+}
+
+#[tokio::test]
 async fn unknown_and_foreign_records_are_ignored_without_a_hint() {
     let (world, worker, ledger) = bank_world().await;
     let invoice = world.posted("mine", "100.00", "0.00").await;
