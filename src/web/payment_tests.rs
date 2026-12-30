@@ -1608,6 +1608,43 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
             [&org, &doc.pdf_sha256, fingerprint, error],
         )
     };
+    // Neither does a result without the provider. Its own results and unknown outcomes stay.
+    let put = |status: &str, result: Value, error: Value| -> anyhow::Result<String> {
+        let db = store.db.lock().unwrap();
+        db.execute("DELETE FROM payment_analysis", [])?;
+        for (fingerprint, status, result, error) in [
+            ("new", status, result.to_string(), error),
+            ("old", "queued", "null".into(), Value::Null),
+        ] {
+            db.execute(
+                "INSERT INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, result, error, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, nullif(?5, 'null'), ?6, '')",
+                rusqlite::params![org, doc.pdf_sha256, fingerprint, status, result, error.as_str()],
+            )?;
+        }
+        crate::payment::storage::carry_payments(&db, &org, "old", "new")?;
+        let rows = "SELECT group_concat(fingerprint || ' ' || status) FROM payment_analysis";
+        Ok(db.query_row(rows, [], |row| row.get(0))?)
+    };
+    let not_sent = json!({"model": "local-qr", "warnings": ["No key. Showing local QR evidence."]});
+    let unknown = json!({"model": "local-qr", "warnings": ["Request outcome unknown"]});
+    let read = json!({"model": "ocr", "warnings": ["Showing local QR evidence."]});
+    let interrupted =
+        "Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges.";
+    for (status, result, error, expected) in [
+        ("failed", Value::Null, json!("Unreachable"), "new queued"),
+        ("failed", Value::Null, json!(interrupted), "new failed"),
+        ("failed", read.clone(), json!("Unreachable"), "new failed"),
+        ("completed", read, Value::Null, "new completed"),
+        ("completed", unknown, Value::Null, "new completed"),
+        ("completed", not_sent, Value::Null, "new queued"),
+    ] {
+        assert_eq!(put(status, result, error)?, expected);
+    }
+    store.db.lock().unwrap().execute(
+        "UPDATE payment_analysis SET fingerprint = ?1, result = NULL, status = 'queued'",
+        [fingerprint()],
+    )?;
     fail(&job.fingerprint, "Unreachable")?;
     // The key is for the other address, so the PDFs wait again.
     call("PUT", path, mistral("eu")).await;

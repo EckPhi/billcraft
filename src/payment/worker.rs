@@ -9,6 +9,8 @@ use std::time::Duration;
 use tokio::time::{timeout, timeout_at, Instant};
 
 pub(super) const LOCAL_MODEL: &str = "local-qr";
+/// In the warnings of a result for which BillCraft did not ask the provider.
+pub(super) const NOT_SENT: &str = "Showing local QR evidence.";
 pub(super) const UNPAIRED_QR: &str = "QR not paired with a printed slip; review separately";
 
 pub fn tools() -> crate::pdf_text::Tools {
@@ -125,9 +127,7 @@ pub async fn analyze(
         } else {
             "Printed OCR is unavailable."
         };
-        local
-            .warnings
-            .push(format!("{reason} Showing local QR evidence."));
+        local.warnings.push(format!("{reason} {NOT_SENT}"));
         return Ok(local);
     }
 

@@ -35,10 +35,22 @@ pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str
             "INSERT INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, updated_at)
              SELECT org_id, pdf_sha256, ?3, 'queued', datetime('now') FROM payment_analysis WHERE {WAITING}
              ON CONFLICT DO UPDATE SET status = 'queued', error = NULL, updated_at = excluded.updated_at
-             WHERE status = 'failed' AND operation IS NULL AND error IS NOT ?4"
+             WHERE operation IS NULL AND CASE
+                 WHEN result IS NULL THEN status = 'failed' AND error IS NOT ?4
+                 ELSE status IN ('failed', 'completed') AND instr(result, ?5) > 0
+                     AND json_extract(result, '$.model') = ?6
+             END"
         ),
-        params![org, old, new, INTERRUPTED],
+        params![
+            org,
+            old,
+            new,
+            INTERRUPTED,
+            worker::NOT_SENT,
+            worker::LOCAL_MODEL
+        ],
     )?;
+    // There, a result from a provider stays, and so does one of a request that may have arrived.
     // A repeated analysis keeps the result of the one before.
     db.execute(
         &format!("DELETE FROM payment_analysis WHERE {WAITING} AND result IS NULL"),
