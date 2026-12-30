@@ -568,3 +568,14 @@ test('configured plugins that are not installed are listed first and can be inst
   assert.equal(page('collector', 'shop').length, 1);
   assert.equal(page('provider').length, 0);
 });
+
+test('a missing plugin is found by its package ID, not by the name of its file', async () => {
+  const app = harness('all', { ...catalogs, official: { plugins: [
+    { file: 'shop.json', id: 'other', name: 'Other', location: '/official/shop.json' }, { file: 'renamed.json', id: 'shop', name: 'Shop', location: '/official/renamed.json' }] } });
+  app.context.S.state.missingPlugins = [{ kind: 'collector', id: 'shop', used_by: [], needed: true }];
+  app.context.pluginsPage();
+  await app.settle();
+  const row = nodes(app.context.pluginsPage()).find((node) => node.attrs.class === 'rowi plugin-row' && text(node).includes('Not installed'));
+  await click(nodes(row).find((node) => node.tag === 'button'));
+  assert.equal(app.calls.at(-1).body.file, 'renamed.json');
+});

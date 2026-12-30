@@ -136,6 +136,7 @@ impl Index {
                 let release = plugin.compatible(&host);
                 CatalogFile {
                     file: plugin.file(),
+                    id: Some(plugin.id.clone()),
                     location: release.map_or_else(
                         || plugin.expected_location(),
                         |release| release.download_url.clone(),

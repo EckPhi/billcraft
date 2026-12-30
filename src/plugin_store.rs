@@ -30,6 +30,9 @@ mod http_tests;
 #[derive(Serialize)]
 pub struct CatalogFile {
     pub file: String,
+    /// The package ID. A source can name the file differently.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub location: String,
     pub incompatibility: Option<String>,
     pub kind: Option<String>,
@@ -569,7 +572,7 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
                 } else {
                     source_bytes(source, &file, git_dir).await
                 };
-                let (kind, incompatibility, host_capability) = match bytes {
+                let (id, kind, incompatibility, host_capability) = match bytes {
                     Ok(bytes) => catalog_compatibility(bytes, &file).await,
                     Err(error) => {
                         eprintln!(
@@ -580,12 +583,13 @@ async fn catalog_source(source: &PluginSource) -> Result<Vec<CatalogFile>> {
                                 "file": file, "error": format!("{error:#}"),
                             })
                         );
-                        (None, Some(error.to_string()), None)
+                        (None, None, Some(error.to_string()), None)
                     }
                 };
                 CatalogFile {
                     location: display_location(source, &file),
                     file,
+                    id,
                     incompatibility,
                     kind,
                     host_capability,
@@ -632,25 +636,33 @@ async fn validate_wasm(package: SourcePackage) -> Result<SourcePackage> {
 async fn catalog_compatibility(
     bytes: Vec<u8>,
     file: &str,
-) -> (Option<String>, Option<String>, Option<Value>) {
-    let (definition, kind) = if file.ends_with(".zip") {
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Value>,
+) {
+    let id_of = |definition: &Value| definition["id"].as_str().map(str::to_owned);
+    let (definition, id, kind) = if file.ends_with(".zip") {
         match SourcePackage::read_manifest(&bytes) {
             Ok(definition) => {
                 let kind = package::catalog_kind(&definition, true).map(str::to_owned);
-                (SourcePackage::from_manifest(&bytes, definition), kind)
+                let id = id_of(&definition);
+                (SourcePackage::from_manifest(&bytes, definition), id, kind)
             }
             Err(error) => {
                 // A malformed archive still belongs in the catalog with its error.
-                return (None, Some(format!("{error:#}")), None);
+                return (None, None, Some(format!("{error:#}")), None);
             }
         }
     } else {
         match serde_json::from_slice::<Value>(&bytes).context("Invalid plugin JSON") {
             Ok(definition) => {
                 let kind = package::catalog_kind(&definition, is_v2_file(file)).map(str::to_owned);
-                (SourcePackage::json(definition), kind)
+                let id = id_of(&definition);
+                (SourcePackage::json(definition), id, kind)
             }
-            Err(error) => return (None, Some(format!("{error:#}")), None),
+            Err(error) => return (None, None, Some(format!("{error:#}")), None),
         }
     };
     let result = async {
@@ -664,11 +676,12 @@ async fn catalog_compatibility(
     .await;
     match result {
         Ok(package) => (
+            id,
             kind,
             None,
             package.definition.get("hostCapability").cloned(),
         ),
-        Err(error) => (kind, Some(format!("{error:#}")), None),
+        Err(error) => (id, kind, Some(format!("{error:#}")), None),
     }
 }
 
@@ -1570,13 +1583,13 @@ mod tests {
         assert!(
             catalog_compatibility(def.to_string().into_bytes(), files[0])
                 .await
-                .1
+                .2
                 .is_none()
         );
         assert!(
             catalog_compatibility(def.to_string().into_bytes(), files[1])
                 .await
-                .1
+                .2
                 .is_some()
         );
         def["kind"] = json!("invoice-collector");
@@ -1585,14 +1598,14 @@ mod tests {
         assert!(
             catalog_compatibility(def.to_string().into_bytes(), files[1])
                 .await
-                .1
+                .2
                 .is_none()
         );
         def["schemaVersion"] = json!(2);
         assert!(
             catalog_compatibility(def.to_string().into_bytes(), files[1])
                 .await
-                .1
+                .2
                 .is_some()
         );
     }

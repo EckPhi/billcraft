@@ -632,6 +632,10 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         crate::web::requeue_unblocked(&app)
     };
     assert_eq!(queued(), 0);
+    // A manual export in the meantime does not end the wait.
+    let id = "destination-unavailable-exporter";
+    export_job(store.clone(), &["inv"], Some(id), false).await;
+    assert_eq!(store.read(|s| s.documents[0].exports[id].clone()), *waiting);
     assert!(first["destination-denied-exporter"]
         .error
         .as_deref()
@@ -650,14 +654,18 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         plugin_store::install_exporter_snapshot(s, package(installed), "unavailable-exporter")
             .unwrap();
     });
-    assert_eq!(queued(), 1);
-    export_job(store.clone(), &["inv"], None, true).await;
+    let (app, rx) = runner::App::new(store.clone(), true);
+    assert_eq!(crate::web::requeue_unblocked(&app), 1);
+    drop(app);
+    let (worker, _jobs) = runner::App::new(store.clone(), true);
+    runner::export_worker(worker, rx).await;
     store.read(|s| {
         let retry = &s.documents[0].exports;
-        assert_eq!(
-            first["destination-filesystem"],
-            retry["destination-filesystem"]
-        );
+        // The failures at the other destinations have nothing to do with the installed plugin.
+        for kind in ["filesystem", "denied-exporter", "incompatible-exporter"] {
+            let other = format!("destination-{kind}");
+            assert_eq!(first[&other], retry[&other]);
+        }
         assert!(retry["destination-unavailable-exporter"]
             .error
             .as_deref()

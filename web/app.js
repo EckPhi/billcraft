@@ -4440,8 +4440,8 @@ function pluginMissing(type, id, effect = "") {
   return [h("p", { class: "notice" }, [`${name} is not installed.`, effect].filter(Boolean).join(" ")),
     h("a", { class: "btn", href: type ? pluginSearchPath(type, id) : "#/settings/plugins" }, type ? "Find plugin" : "Browse plugins")];
 }
-// The catalog names a file after the plugin ID.
-const isCatalogFile = (p, type, id) => pluginType(p, catalogIsCollector) === type && p.file.split("/").pop().replace(/\.(json|zip)$/, "") === id;
+// Without a readable package ID, only the file name can tell which plugin it is.
+const isCatalogFile = (p, type, id) => pluginType(p, catalogIsCollector) === type && (p.id ?? p.file.split("/").pop().replace(/\.(json|zip)$/, "")) === id;
 
 function pluginSetup(id) {
   const plugin = installedPlugin(id);

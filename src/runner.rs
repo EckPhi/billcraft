@@ -41,7 +41,11 @@ pub struct App {
 }
 
 pub enum ExportJob {
-    Auto(String),
+    /// One invoice, to one destination or to all that still need it.
+    Auto {
+        doc_id: String,
+        dest_id: Option<String>,
+    },
     Manual {
         doc_ids: Vec<String>,
         dest_id: Option<String>,
@@ -253,7 +257,14 @@ impl App {
     }
 
     pub fn auto_export(&self, doc_id: String) {
-        let _ = self.export_tx.send(ExportJob::Auto(doc_id));
+        let dest_id = None;
+        let _ = self.export_tx.send(ExportJob::Auto { doc_id, dest_id });
+    }
+
+    /// Continues an automatic export that waited. Failures at other destinations stay as they are.
+    pub fn resume_export(&self, doc_id: String, dest_id: String) {
+        let dest_id = Some(dest_id);
+        let _ = self.export_tx.send(ExportJob::Auto { doc_id, dest_id });
     }
 
     /// `partial` lists the partial deliveries the person saw, and `send_partial` whether to send
@@ -584,7 +595,7 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
     settle_interrupted(&app);
     while let Some(job) = rx.recv().await {
         let (doc_ids, dest_filter, manual, partial, send_partial) = match job {
-            ExportJob::Auto(id) => (vec![id], None, false, vec![], false),
+            ExportJob::Auto { doc_id, dest_id } => (vec![doc_id], dest_id, false, vec![], false),
             ExportJob::Manual {
                 doc_ids,
                 dest_id,
@@ -653,16 +664,22 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                 .cloned()
                 .collect();
             // Without its exporter, the destination cannot send anything for now.
-            let missing = app.store.read(|s| {
-                let missing = crate::plugin_store::missing::exporter_missing(s, &dest.kind);
-                missing.filter(|_| !manual)
-            });
+            let missing = app
+                .store
+                .read(|s| crate::plugin_store::missing::exporter_missing(s, &dest.kind));
+            // A manual export reports that as a failure, unless an automatic one already waits.
+            let waits = |d: &Document| {
+                let record = d.exports.get(&dest.id);
+                let waiting = record.is_some_and(|e| e.status == BLOCKED);
+                missing.is_some()
+                    && (!manual || (waiting && crate::export::applies(d, &dest, false)))
+            };
             let (held, mut todo): (Vec<Document>, Vec<Document>) = todo
                 .into_iter()
-                .partition(|d| missing.is_some() || blocked.contains_key(&d.id));
+                .partition(|d| blocked.contains_key(&d.id) || waits(d));
             // Automatic exports that wait for a tag or the exporter stay visible and are sent later
-            // (see `crate::web::requeue_unblocked`); manual exports report them to the person.
-            for d in held.iter().filter(|_| !manual) {
+            // (see `crate::web::requeue_unblocked`); manual exports report missing tags to the person.
+            for d in held.iter().filter(|d| !manual || waits(d)) {
                 let reason = blocked.get(&d.id).or(missing.as_ref());
                 let Some(reason) = reason.cloned() else {
                     continue;
@@ -679,6 +696,9 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                         &dest.id,
                         Progress::Blocked(reason),
                     );
+                    // What it waits for may have arrived just before the record was saved, when
+                    // nothing could see yet that this invoice waits.
+                    crate::web::requeue_document(&app, &d.id);
                 }
             }
             while !todo.is_empty() {

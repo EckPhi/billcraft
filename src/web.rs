@@ -1819,11 +1819,20 @@ fn pdf_text_for_rules(store: &crate::store::Store, doc: &Document) -> crate::pdf
 }
 
 /// Send automatic exports that waited for a tag or an exporter once nothing blocks them any more.
-/// Returns how many invoices were queued.
+/// Returns how many were queued.
 pub fn requeue_unblocked(app: &App) -> usize {
-    let ids: Vec<String> = app.store.read(|s| {
+    requeue(app, |_| true)
+}
+
+/// The same for one invoice.
+pub fn requeue_document(app: &App, id: &str) -> usize {
+    requeue(app, |d| d.id == id)
+}
+
+fn requeue(app: &App, wanted: impl Fn(&Document) -> bool) -> usize {
+    let ready: Vec<(String, String)> = app.store.read(|s| {
         let catalog = crate::tags::Catalog::of(s);
-        let ready: HashSet<&str> = s
+        let dests: HashSet<&str> = s
             .destinations
             .iter()
             .filter(|dest| {
@@ -1834,18 +1843,23 @@ pub fn requeue_unblocked(app: &App) -> usize {
             .collect();
         s.documents
             .iter()
+            .filter(|d| wanted(d))
             .filter(|d| {
-                d.exports.iter().any(|(dest, e)| {
-                    e.status == crate::runner::BLOCKED && ready.contains(dest.as_str())
-                })
+                let mut exports = d.exports.values();
+                exports.any(|e| e.status == crate::runner::BLOCKED)
             })
             .filter(|d| catalog.blocking(d).is_empty() && !d.tags.awaiting_text)
-            .map(|d| d.id.clone())
+            .flat_map(|d| {
+                let waiting = d.exports.iter().filter(|(dest, e)| {
+                    e.status == crate::runner::BLOCKED && dests.contains(dest.as_str())
+                });
+                waiting.map(|(dest, _)| (d.id.clone(), dest.clone()))
+            })
             .collect()
     });
-    let count = ids.len();
-    for id in ids {
-        app.auto_export(id);
+    let count = ready.len();
+    for (doc, dest) in ready {
+        app.resume_export(doc, dest);
     }
     count
 }
@@ -3471,7 +3485,7 @@ async fn destination_patch(
     } else {
         None
     };
-    store
+    let saved = store
         .try_update(|s| {
             let index = s
                 .destinations
@@ -3491,7 +3505,10 @@ async fn destination_patch(
             s.destinations[index] = dest;
             Ok(Json(value))
         })
-        .map_err(bad)
+        .map_err(bad)?;
+    // An exporter that was installed while the destination was off skipped its invoices.
+    requeue_unblocked(&web.app);
+    Ok(saved)
 }
 
 async fn destination_delete(
@@ -4899,7 +4916,17 @@ mod tag_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(matches!(rx.try_recv(), Ok(crate::runner::ExportJob::Auto(id)) if id == "inv"));
+        assert!(
+            matches!(rx.try_recv(), Ok(crate::runner::ExportJob::Auto { doc_id, .. }) if doc_id == "inv")
+        );
+
+        // A destination that is turned on again sends what waited for it.
+        for enabled in [false, true] {
+            let body = json!({"enabled": enabled});
+            let (status, _) = call(&router, "PATCH", "/api/destinations/folder", &org, body).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(rx.try_recv().is_ok(), enabled);
+        }
         Ok(())
     }
 
