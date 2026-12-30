@@ -55,6 +55,7 @@ pub struct Multipart {
 
 pub struct Invocation {
     access: Access,
+    temporary_endpoints: BTreeSet<String>,
     operation: Operation,
     destination: Destination,
     data_dir: PathBuf,
@@ -66,9 +67,14 @@ pub struct Invocation {
     response_ids: BTreeMap<String, String>,
     /// The ID in the first successful reply: the record that later requests complete.
     created_id: Option<String>,
+    /// A request succeeded, even if it was only a temporary upload.
+    accepted: bool,
+    /// A request that can create the record succeeded.
     delivered: bool,
     /// A delivery was sent, but its outcome is unknown.
     uncertain: bool,
+    /// The uncertain delivery can have left a record. It was not only a temporary upload.
+    record_uncertain: bool,
     redactions: Vec<String>,
     pub deadline: Instant,
 }
@@ -145,6 +151,7 @@ impl Invocation {
         redactions.sort_by_key(|s| std::cmp::Reverse(s.len()));
         Self {
             access: manifest.host_capability.clone(),
+            temporary_endpoints: manifest.temporary_endpoints.clone(),
             operation,
             destination,
             data_dir,
@@ -155,8 +162,10 @@ impl Invocation {
             used: BTreeSet::new(),
             response_ids: BTreeMap::new(),
             created_id: None,
+            accepted: false,
             delivered: false,
             uncertain: false,
+            record_uncertain: false,
             redactions,
             deadline: Instant::now(),
         }
@@ -196,9 +205,14 @@ impl Invocation {
         self.uncertain
     }
 
+    /// Can the uncertain delivery have left a record?
+    pub fn record_uncertain(&self) -> bool {
+        self.record_uncertain
+    }
+
     /// Did the recipient get a delivery request, or might it have?
     pub fn may_have_delivered(&self) -> bool {
-        self.delivered || self.uncertain
+        self.accepted || self.delivered || self.uncertain
     }
 
     pub fn created_id(&self) -> Option<String> {
@@ -206,9 +220,11 @@ impl Invocation {
     }
 
     /// Tell the exporter why a host call failed. It can return the code as its own.
-    fn failed(&mut self, error: anyhow::Error) -> Value {
+    fn failed(&mut self, error: anyhow::Error, temporary: bool) -> Value {
         let mut failure = Failure::from_error(error);
-        self.uncertain |= failure.code == Some(FailureCode::PartialDelivery);
+        let unanswered = failure.code == Some(FailureCode::PartialDelivery);
+        self.uncertain |= unanswered;
+        self.record_uncertain |= unanswered && !temporary;
         // The reason for a later failure does not undo an earlier delivery.
         if self.may_have_delivered() {
             failure.code = Some(FailureCode::PartialDelivery);
@@ -308,7 +324,7 @@ impl Invocation {
                     json!({"reference": self.redact(&reference.chars().take(1000).collect::<String>())}),
                 )
             }
-            Err(error) => Ok(self.failed(error)),
+            Err(error) => Ok(self.failed(error, false)),
         }
     }
 
@@ -364,6 +380,7 @@ impl Invocation {
         json: Value,
         multipart: Option<Multipart>,
     ) -> Result<Value> {
+        let temporary = self.temporary_endpoints.contains(name);
         let result = self.runtime.block_on(async {
             tokio::time::timeout_at(
                 self.deadline.into(),
@@ -381,17 +398,21 @@ impl Invocation {
         });
         let (status, text) = match result {
             Ok(response) => response,
-            Err(error) => return Ok(self.failed(error)),
+            Err(error) => return Ok(self.failed(error, temporary)),
         };
         // A service can fail after it saved the document, and a gateway can lose its answer.
-        self.uncertain |=
-            matches!(status, 500 | 502 | 504 | 524) && endpoint.method == Method::Post;
+        let uncertain = matches!(status, 500 | 502 | 504 | 524) && endpoint.method == Method::Post;
+        self.uncertain |= uncertain;
+        self.record_uncertain |= uncertain && !temporary;
         if (200..300).contains(&status) && endpoint.method == Method::Post {
-            self.delivered = true;
+            self.accepted = true;
+            self.delivered |= !temporary;
             if let Ok(value) = serde_json::from_str::<Value>(&text) {
                 if let Some(id) = value["id"].as_str().filter(|id| valid_segment(id)) {
                     self.response_ids.insert(name.to_owned(), id.to_owned());
-                    self.created_id.get_or_insert_with(|| id.to_owned());
+                    if !temporary {
+                        self.created_id.get_or_insert_with(|| id.to_owned());
+                    }
                 }
             }
         }
