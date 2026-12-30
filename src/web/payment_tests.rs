@@ -1603,43 +1603,42 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
     // An earlier failure with the other settings does not end the wait.
     let fail = |fingerprint: &str, error: &str| {
         store.db.lock().unwrap().execute(
-            "INSERT OR REPLACE INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, error, updated_at)
-             VALUES (?1, ?2, ?3, 'failed', ?4, '')",
+            "INSERT OR REPLACE INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, error, unsent, updated_at)
+             VALUES (?1, ?2, ?3, 'failed', ?4, 1, '')",
             [&org, &doc.pdf_sha256, fingerprint, error],
         )
     };
-    // Neither does a result without the provider. Its own results and unknown outcomes stay.
-    let put = |status: &str, result: Value, error: Value| -> anyhow::Result<String> {
+    // Neither does another attempt that sent nothing. Results of a provider and requests that may
+    // have arrived stay.
+    let merged = |status: &str, model: Option<&str>, unsent: bool| -> anyhow::Result<String> {
         let db = store.db.lock().unwrap();
         db.execute("DELETE FROM payment_analysis", [])?;
-        for (fingerprint, status, result, error) in [
-            ("new", status, result.to_string(), error),
-            ("old", "queued", "null".into(), Value::Null),
+        let result = model.map(|model| json!({ "model": model }).to_string());
+        for (fingerprint, status, result, unsent) in [
+            ("new", status, result, unsent),
+            ("old", "queued", None, false),
         ] {
             db.execute(
-                "INSERT INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, result, error, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, nullif(?5, 'null'), ?6, '')",
-                rusqlite::params![org, doc.pdf_sha256, fingerprint, status, result, error.as_str()],
+                "INSERT INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, result, unsent, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')",
+                rusqlite::params![org, doc.pdf_sha256, fingerprint, status, result, unsent],
             )?;
         }
         crate::payment::storage::carry_payments(&db, &org, "old", "new")?;
         let rows = "SELECT group_concat(fingerprint || ' ' || status) FROM payment_analysis";
         Ok(db.query_row(rows, [], |row| row.get(0))?)
     };
-    let not_sent = json!({"model": "local-qr", "warnings": ["No key. Showing local QR evidence."]});
-    let unknown = json!({"model": "local-qr", "warnings": ["Request outcome unknown"]});
-    let read = json!({"model": "ocr", "warnings": ["Showing local QR evidence."]});
-    let interrupted =
-        "Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges.";
-    for (status, result, error, expected) in [
-        ("failed", Value::Null, json!("Unreachable"), "new queued"),
-        ("failed", Value::Null, json!(interrupted), "new failed"),
-        ("failed", read.clone(), json!("Unreachable"), "new failed"),
-        ("completed", read, Value::Null, "new completed"),
-        ("completed", unknown, Value::Null, "new completed"),
-        ("completed", not_sent, Value::Null, "new queued"),
+    for (status, model, unsent, expected) in [
+        ("failed", None, true, "new queued"),
+        ("failed", None, false, "new failed"),
+        ("failed", Some("local-qr"), true, "new queued"),
+        ("failed", Some("local-qr"), false, "new failed"),
+        ("failed", Some("ocr"), true, "new failed"),
+        ("completed", Some("local-qr"), true, "new queued"),
+        ("completed", Some("local-qr"), false, "new completed"),
+        ("completed", Some("ocr"), true, "new completed"),
     ] {
-        assert_eq!(put(status, result, error)?, expected);
+        assert_eq!(merged(status, model, unsent)?, expected);
     }
     store.db.lock().unwrap().execute(
         "UPDATE payment_analysis SET fingerprint = ?1, result = NULL, status = 'queued'",
@@ -1657,8 +1656,28 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
     // With an unchanged setup, the failure stays.
     let before = store.ocr_setup(&org)?;
     assert!(store.claim_payment(&job)?);
+    let unsent = || {
+        let db = store.db.lock().unwrap();
+        db.query_row("SELECT unsent FROM payment_analysis", [], |row| {
+            row.get::<_, bool>(0)
+        })
+    };
+    assert!(!unsent()?);
     store.finish_payment(&job, &before, false, Err(anyhow::anyhow!("Unreachable")))?;
+    assert!(unsent()?);
     assert!(store.pending_payments()?.is_empty());
+    // A repeated attempt that sends the PDF or gets interrupted clears the mark.
+    for sent in [true, false] {
+        store.queue_payment(&org, &doc.pdf_sha256, &job.fingerprint, true)?;
+        assert!(store.claim_payment(&job)?);
+        if sent {
+            let error = anyhow::anyhow!("Unreachable");
+            store.finish_payment(&job, &before, true, Err(error))?;
+        } else {
+            store.recover_payments()?;
+        }
+        assert!(!unsent()?);
+    }
 
     // The plugin is only deleted together with its keys.
     store.db.lock().unwrap().execute_batch(

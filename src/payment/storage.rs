@@ -18,10 +18,6 @@ pub struct PendingJob {
     pub fingerprint: String,
     pub operation: Option<String>,
 }
-/// Only a person repeats such a request, because the provider may have charged for it.
-const INTERRUPTED: &str =
-    "Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges.";
-
 /// Moves the PDFs that wait for text recognition to the identity of changed settings, because
 /// nothing was sent for them. Results and requests that a provider still works on stay.
 pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str) -> Result<()> {
@@ -35,20 +31,10 @@ pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str
             "INSERT INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, updated_at)
              SELECT org_id, pdf_sha256, ?3, 'queued', datetime('now') FROM payment_analysis WHERE {WAITING}
              ON CONFLICT DO UPDATE SET status = 'queued', error = NULL, updated_at = excluded.updated_at
-             WHERE operation IS NULL AND CASE
-                 WHEN result IS NULL THEN status = 'failed' AND error IS NOT ?4
-                 ELSE status IN ('failed', 'completed') AND instr(result, ?5) > 0
-                     AND json_extract(result, '$.model') = ?6
-             END"
+             WHERE status IN ('failed', 'completed') AND operation IS NULL AND unsent
+                 AND (result IS NULL OR json_extract(result, '$.model') = ?4)"
         ),
-        params![
-            org,
-            old,
-            new,
-            INTERRUPTED,
-            worker::NOT_SENT,
-            worker::LOCAL_MODEL
-        ],
+        params![org, old, new, worker::LOCAL_MODEL],
     )?;
     // There, a result from a provider stays, and so does one of a request that may have arrived.
     // A repeated analysis keeps the result of the one before.
@@ -314,6 +300,15 @@ impl Store {
                 let current = current.unwrap_or_default();
                 return carry_payments(&db, &job.org, &job.fingerprint, &current);
             }
+            // Without this mark, only a person repeats the request, because the provider may have
+            // charged for it.
+            if !sent && job.operation.is_none() {
+                self.db.lock().unwrap().execute(
+                    "UPDATE payment_analysis SET unsent = 1
+                     WHERE org_id = ?1 AND pdf_sha256 = ?2 AND fingerprint = ?3",
+                    params![job.org, job.hash, job.fingerprint],
+                )?;
+            }
             let analysis = match result {
                 Ok(analysis) => analysis,
                 Err(error) => return self.fail_payment(job, &error.to_string()),
@@ -354,7 +349,7 @@ impl Store {
                 || current.settings.approved_address != used.settings.approved_address)
     }
     pub fn claim_payment(&self, job: &PendingJob) -> Result<bool> {
-        Ok(self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='processing',updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='queued' AND EXISTS (SELECT 1 FROM documents d WHERE d.org_id=?1 AND d.pdf_hash=?2 AND d.deleted_at IS NULL)",params![job.org,job.hash,job.fingerprint])? == 1)
+        Ok(self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='processing',unsent=0,updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='queued' AND EXISTS (SELECT 1 FROM documents d WHERE d.org_id=?1 AND d.pdf_hash=?2 AND d.deleted_at IS NULL)",params![job.org,job.hash,job.fingerprint])? == 1)
     }
     pub fn unclaim_payment(&self, job: &PendingJob) -> Result<()> {
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='queued' WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='processing'",params![job.org,job.hash,job.fingerprint])?;
@@ -376,7 +371,7 @@ impl Store {
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='queued',error=NULL WHERE status='processing' AND operation IS NOT NULL",[])?;
         self.db.lock().unwrap().execute(
             "UPDATE payment_analysis SET status='failed',error=?1 WHERE status='processing'",
-            [INTERRUPTED],
+            ["Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges."],
         )?;
         Ok(())
     }
