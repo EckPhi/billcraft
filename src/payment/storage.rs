@@ -18,6 +18,9 @@ pub struct PendingJob {
     pub fingerprint: String,
     pub operation: Option<String>,
 }
+const INTERRUPTED: &str =
+    "Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges.";
+
 /// Moves the PDFs that wait for text recognition to the identity of changed settings, because
 /// nothing was sent for them. An entry that is already there only waits again when certainly
 /// nothing was ever sent for it. Everything else is left to a person, because the provider may
@@ -37,14 +40,18 @@ pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str
         ),
         params![org, old, new],
     )?;
-    // A repeated analysis keeps the result of the one before.
+    // A repeated analysis keeps the result of the one before, or that it may have been sent.
     db.execute(
-        &format!("DELETE FROM payment_analysis WHERE {WAITING} AND result IS NULL"),
+        &format!("DELETE FROM payment_analysis WHERE {WAITING} AND result IS NULL AND unsent"),
         params![org, old],
     )?;
     db.execute(
-        &format!("UPDATE payment_analysis SET status = 'completed' WHERE {WAITING}"),
-        params![org, old],
+        &format!(
+            "UPDATE payment_analysis SET status = iif(result IS NULL, 'failed', 'completed'),
+                 error = iif(result IS NULL, ?3, NULL)
+             WHERE {WAITING}"
+        ),
+        params![org, old, INTERRUPTED],
     )?;
     Ok(())
 }
@@ -372,7 +379,7 @@ impl Store {
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='queued',error=NULL WHERE status='processing' AND operation IS NOT NULL",[])?;
         self.db.lock().unwrap().execute(
             "UPDATE payment_analysis SET status='failed',error=?1 WHERE status='processing'",
-            ["Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges."],
+            [INTERRUPTED],
         )?;
         Ok(())
     }

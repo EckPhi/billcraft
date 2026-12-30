@@ -1615,7 +1615,7 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
         let result = model.map(|model| json!({ "model": model }).to_string());
         for (fingerprint, status, result, unsent) in [
             ("new", status, result, unsent),
-            ("old", "queued", None, false),
+            ("old", "queued", None, true),
         ] {
             db.execute(
                 "INSERT INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, result, unsent, updated_at)
@@ -1636,7 +1636,7 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
         assert_eq!(merged(status, model, unsent)?, expected);
     }
     store.db.lock().unwrap().execute(
-        "UPDATE payment_analysis SET fingerprint = ?1, result = NULL, status = 'queued'",
+        "UPDATE payment_analysis SET fingerprint = ?1, result = NULL, status = 'queued', unsent = 1",
         [fingerprint()],
     )?;
     fail(&job.fingerprint, "Unreachable")?;
@@ -1670,6 +1670,27 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
         let error = anyhow::anyhow!("Unreachable");
         store.finish_payment(&job, &before, sent, Err(error))?;
         assert!(!unsent()?);
+    }
+
+    // Neither does a change to other settings and back while a repeated attempt waits.
+    store.queue_payment(&org, &doc.pdf_sha256, &job.fingerprint, true)?;
+    let rows = || -> anyhow::Result<String> {
+        let rows = "SELECT group_concat(fingerprint || ' ' || status || ' ' || unsent, ',' ORDER BY fingerprint = 'other')
+             FROM payment_analysis";
+        let db = store.db.lock().unwrap();
+        Ok(db.query_row(rows, [], |row| row.get(0))?)
+    };
+    let own = &job.fingerprint;
+    for (from, to, expected) in [
+        (
+            own.as_str(),
+            "other",
+            format!("{own} failed 0,other queued 1"),
+        ),
+        ("other", own.as_str(), format!("{own} failed 0")),
+    ] {
+        crate::payment::storage::carry_payments(&store.db.lock().unwrap(), &org, from, to)?;
+        assert_eq!(rows()?, expected);
     }
 
     // The plugin is only deleted together with its keys.
