@@ -71,8 +71,16 @@ test('the mail server is set up on the same page', async () => {
   labelled(form, 'Mail server').value = 'smtp.example.com';
   labelled(form, 'Password').value = 'marker';
   await button(form, 'Save').attrs.onclick({ currentTarget: {} });
-  assert.deepEqual(calls.map((call) => call[1]), ['/api/settings', '/api/notifications']);
-  assert.deepEqual(calls[0][2], { theme: 'dark', smtp: { ...none, host: 'smtp.example.com', password: 'marker' } });
+  assert.deepEqual(calls.map((call) => call[1]), ['/api/notifications', '/api/settings']);
+  assert.deepEqual(calls[1][2], { theme: 'dark', smtp: { ...smtp, password: 'marker' } }, 'fields that another page changed stay');
+
+  // Refused notification settings leave the shared server alone.
+  calls.length = 0;
+  const api = context.api;
+  context.api = async (method, path, body) => { if (path === '/api/notifications') throw new Error('refused'); return api(method, path, body); };
+  await assert.rejects(button(form, 'Save').attrs.onclick({ currentTarget: {} }), /refused/);
+  assert.equal(calls.length, 0);
+  context.api = api;
 
   // An unchanged server is not saved again, and other channels do not touch it.
   for (const channel of ['email', 'service']) {

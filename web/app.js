@@ -3821,7 +3821,7 @@ function notificationForm(data, redraw) {
   const url = inp("", { placeholder: settings.url ? "Saved" : "https://example.com/hook", autocomplete: "off", "aria-label": "Webhook address" });
   const service = inp("", { placeholder: settings.service ? "Saved" : "ntfy://my-topic", autocomplete: "off", "aria-label": "Service address" });
   const mail = mailServerForm(data.smtp);
-  const savedMail = JSON.stringify(mail.values());
+  const savedMail = mail.values();
   const hour = inp(String(settings.hour), { type: "number", min: 0, max: 23, "aria-label": "Hour" });
   const days = inp(String(settings.before_due ?? 3), { type: "number", min: 0, max: 60, "aria-label": "Days before the due date" });
   const toggle = (label, hint, on) => checkbox(label, on, hint, true);
@@ -3857,13 +3857,14 @@ function notificationForm(data, redraw) {
     const smtp = mail.values();
     const wanted = values();
     if (channel.value === "email" && !smtp.host && Object.values(kinds).some((kind) => kind.input.checked)) throw new Error("Enter the outgoing mail server.");
-    if (channel.value === "email" && JSON.stringify(smtp) !== savedMail) {
-      const { mcp, mcp_port, ...server } = await api("GET", "/api/settings");
-      await api("PUT", "/api/settings", { ...server, smtp });
-      if (org !== currentOrg) throw new Error("The organization changed, so only the mail server was saved.");
-      await reload("settings");
-    }
+    // Refused notification settings must not change the server that all organizations use.
     await api("PUT", "/api/notifications", wanted);
+    const changed = Object.entries(smtp).filter(([key, value]) => value !== savedMail[key]);
+    if (channel.value !== "email" || !changed.length) return;
+    // Another page can have changed the other fields since this one was loaded.
+    const { mcp, mcp_port, ...server } = await api("GET", "/api/settings");
+    await api("PUT", "/api/settings", { ...server, smtp: { ...server.smtp, ...Object.fromEntries(changed) } });
+    await reload("settings");
   };
   return [
     h("p", { class: "muted" }, "BillCraft sends one message a day at most, and only if there is something new under ", h("a", { href: "#/attention" }, "Open Issues"), ". It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent."),

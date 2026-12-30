@@ -484,8 +484,7 @@ async fn a_service_gets_one_message_and_keeps_its_address_private() {
     let (_, view) = fixture.call("GET", PATH, Value::Null).await;
     let entry = &view["history"][0];
     assert_eq!(entry["status"], "waiting", "{entry}");
-    let error = entry["error"].as_str().unwrap();
-    assert!(error.starts_with("Gotify: HTTP 404"), "{error}");
+    assert_eq!(entry["error"], "Gotify answered with status 404");
 
     let base = fixture.directory.path();
     let contents = crate::archive::Contents {

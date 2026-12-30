@@ -53,13 +53,16 @@ async fn a_message_reaches_a_service() {
 #[tokio::test]
 async fn a_long_message_is_cut_and_sent_once() {
     let (host, seen) = service(&[(200, "{}")]).await;
-    let text = format!("Failed exports: 1\n{}", "ü".repeat(20_000));
+    // Quotation marks and umlauts need more bytes than characters.
+    let text = format!("Failed exports: 1\n{}", "ü\"".repeat(20_000));
     send(&format!("ntfy://{host}/topic"), "Title", &text)
         .await
         .unwrap();
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
-    assert!(seen[0].1.contains("Failed exports: 1") && seen[0].1.len() < 20_000);
+    let body: serde_json::Value = serde_json::from_str(&seen[0].1).unwrap();
+    let message = body["message"].as_str().unwrap();
+    assert!(message.starts_with("Failed exports: 1") && message.len() < 4096);
 }
 
 #[tokio::test]
@@ -79,7 +82,7 @@ async fn only_a_definite_failure_is_repeated() {
         let (host, seen) = service(answer).await;
         let (code, text) = failure(&format!("ntfy://{host}/topic")).await;
         assert_eq!(code, Some(expected), "{answer:?}: {text}");
-        assert!(text.starts_with("ntfy: "), "{text}");
+        assert!(text.contains("ntfy"), "{text}");
         assert_eq!(seen.lock().unwrap().len(), 1, "{answer:?}");
     }
     let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -99,13 +102,10 @@ async fn a_message_that_reached_one_recipient_is_not_repeated() {
 
 #[tokio::test]
 async fn errors_do_not_show_the_address() {
-    let (host, _) = service(&[(400, "bad token marker-secret for marker-topic")]).await;
-    let address = format!("ntfy://marker%2Dsecret@{host}/marker-topic");
+    let (host, _) = service(&[(400, "bad password key")]).await;
+    let address = format!("ntfy://user:key@{host}/marker-topic");
     let (_, text) = failure(&address).await;
-    assert!(
-        text.contains("HTTP 400") && !text.contains("marker"),
-        "{text}"
-    );
+    assert_eq!(text, "ntfy answered with status 400");
     for address in [
         "marker-secret",
         "marker://marker-secret",
@@ -140,6 +140,8 @@ fn addresses_are_checked() {
         "",
         "ntfy://topic?retry=3",
         "ntfy://topic?a=b&%52etry=3",
+        "ntfy://topic?a=b;retry=3",
+        "ntfy://topic?a=b;+%2552etry+=3",
         "ntfy://a\nb",
         "https://example.com/hook",
         // These would start programs, write files or need other connections.

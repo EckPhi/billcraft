@@ -12,7 +12,8 @@ use std::time::Duration;
 
 const MAX_ADDRESS: usize = 4096;
 const MAX_RESPONSE: usize = 256 * 1024;
-const MAX_ERROR: usize = 300;
+/// In bytes. An ntfy server turns a message of more than 4096 into a file, or refuses it.
+const MAX_NTFY: usize = 3500;
 /// For all requests of one message. A service can need several.
 const TOTAL: Duration = Duration::from_secs(90);
 
@@ -42,11 +43,8 @@ pub(super) fn target(address: &str) -> Result<Target> {
     );
     let query = address.split_once('?').map_or("", |(_, query)| query);
     let has = |name: &str| {
-        let mut keys = query.split('&').map(|pair| pair.split('=').next());
-        keys.any(|key| {
-            let key = percent_encoding::percent_decode_str(key.unwrap_or_default());
-            key.decode_utf8_lossy().trim().eq_ignore_ascii_case(name)
-        })
+        let mut parts = query.split(['&', ';', '?']);
+        parts.any(|part| is_option(part.split('=').next().unwrap_or_default(), name))
     };
     // Mercurio would also repeat a message that may have arrived.
     ensure!(
@@ -59,34 +57,44 @@ pub(super) fn target(address: &str) -> Result<Target> {
         full.push(if address.contains('?') { '&' } else { '?' });
         full.push_str("overflow=truncate");
     }
+    // The reasons that Mercurio gives can contain parts of the address.
     mercurio::parse(&full).map_err(|error| match error {
-        Error::UnknownScheme(_) | Error::InvalidUrl(_) => anyhow!(
+        Error::Config { service, .. } => {
+            anyhow!("The address for {service} is not complete or not valid")
+        }
+        _ => anyhow!(
             "BillCraft does not know this address. It supports {}",
             names().join(", ")
         ),
-        error => anyhow!("{}", describe(address, &error)),
     })
 }
 
-/// What went wrong, without the parts of the address that can be a secret.
-fn describe(address: &str, error: &Error) -> String {
-    let mut text = error.to_string();
-    let mut parts: Vec<String> = address
-        .split(['/', ':', '@', '?', '&', '=', '#', ','])
-        .flat_map(|part| {
-            let plain = percent_encoding::percent_decode_str(part).decode_utf8_lossy();
-            [part.to_owned(), plain.into_owned()]
-        })
-        .filter(|part| part.len() >= 6)
-        .collect();
-    parts.sort_unstable_by_key(|part| std::cmp::Reverse(part.len()));
-    for part in parts {
-        text = text.replace(&part, "[hidden]");
+/// Whether Mercurio could read this name of an option as the given one.
+fn is_option(part: &str, name: &str) -> bool {
+    let mut part = part.replace('+', " ");
+    // Some services decode it more than once.
+    for _ in 0..3 {
+        part = percent_encoding::percent_decode_str(&part)
+            .decode_utf8_lossy()
+            .into_owned();
     }
-    if text.chars().count() > MAX_ERROR {
-        text = text.chars().take(MAX_ERROR).chain(['…']).collect();
+    part.trim().eq_ignore_ascii_case(name)
+}
+
+/// What went wrong. This is saved in the history, so it never has text of the service or the
+/// address, which can contain a secret.
+fn describe(name: &str, error: &Error) -> String {
+    match error.root() {
+        Error::Http { status, .. } | Error::RateLimited { status, .. } => {
+            format!("{name} answered with status {status}")
+        }
+        Error::Transport(_) => format!("Could not connect to {name}"),
+        Error::Unconfirmed(_) => format!("{name} did not answer"),
+        Error::Service(_) => {
+            format!("{name} did not accept the message. Check the address and its permissions")
+        }
+        _ => format!("The address for {name} does not work with BillCraft"),
     }
-    text
 }
 
 fn code(error: &Error) -> FailureCode {
@@ -118,7 +126,12 @@ pub(super) async fn send(address: &str, subject: &str, text: &str) -> Result<()>
     };
     // The name of a vendor must not call everybody in a channel, as "@everyone" does.
     let quiet = |text: &str| text.replace('@', "@\u{200b}");
-    let message = mercurio::Message::new(quiet(text))
+    let mut text = quiet(text);
+    if target.service().id == "ntfy" && text.len() > MAX_NTFY {
+        text.truncate(text.floor_char_boundary(MAX_NTFY));
+        text.push('…');
+    }
+    let message = mercurio::Message::new(text)
         .title(quiet(subject))
         .format(mercurio::NotifyFormat::Text);
     let web = Web::default();
@@ -141,11 +154,12 @@ pub(super) async fn send(address: &str, subject: &str, text: &str) -> Result<()>
         Some(first) => *first,
         None => FailureCode::PermanentFailure,
     };
-    let errors: Vec<_> = delivery
+    let mut errors: Vec<_> = delivery
         .errors()
-        .map(|error| describe(address, error))
+        .map(|error| describe(name, error))
         .collect();
-    Err(Failure::new(code, format!("{name}: {}", errors.join("; "))).into())
+    errors.dedup();
+    Err(Failure::new(code, errors.join(". ")).into())
 }
 
 /// Allows web requests only: no other connections, no files and no programs.
@@ -175,6 +189,10 @@ impl Web {
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(30))
             .user_agent("BillCraft");
+        #[cfg(feature = "package-test")]
+        {
+            builder = builder.no_proxy();
+        }
         if !request.verify_tls {
             // Only with `verify=no` in the address, for a server with its own certificate.
             builder = builder.danger_accept_invalid_certs(true);
