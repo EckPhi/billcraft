@@ -3,7 +3,7 @@ use crate::financial::contract::Money;
 use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Exact {
+pub(in crate::financial) struct Exact {
     units: i128,
     scale: u32,
 }

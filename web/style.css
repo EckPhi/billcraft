@@ -92,6 +92,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--green-soft)
 .field label { font-weight: 550; font-size: 13px; }
 .field .hint { color: var(--muted-fg); font-size: 12px; }
 .field input, .field select, .field textarea { width: 100%; }
+.field[hidden] { display: none; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 .check { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; cursor: pointer; }
 .check input { margin-top: 2px; }

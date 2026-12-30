@@ -1,5 +1,7 @@
 use super::{now, storage, Candidate, Job, Origin, Phase, REQUIRED};
-use crate::financial::contract::{Data, InvoiceState, Operation, ProviderError, Reply, Request};
+use crate::financial::contract::{
+    Data, InvoiceKind, InvoiceState, Operation, ProviderError, Reply, Request,
+};
 use crate::financial::preview::Purpose;
 use crate::financial::service::{self, with_org, Error, Outcome, Session};
 use crate::financial::transport::{Failure, WriteCheckpoint};
@@ -248,7 +250,7 @@ async fn draft(
                     "The ERP adapter changed. Preview the invoice again.",
                 ));
             }
-            check_capabilities(session, job.candidate.update).await?;
+            check_capabilities(session, draft.kind, job.candidate.update).await?;
         }
         review(store, job, revision).await?;
     }
@@ -263,8 +265,8 @@ async fn draft(
             .await
             .map_err(|error| StepFailure::review(original_error(error)))?;
     }
-    match ask(session, Request::UpsertInvoice(Box::new(draft.clone()))).await? {
-        Some(Data::UpsertInvoice(version)) => {
+    match ask(session, Request::upsert(draft.clone())).await? {
+        Some(Data::UpsertInvoice(version) | Data::UpsertCreditNote(version)) => {
             save_draft(job, version);
             Ok(())
         }
@@ -297,16 +299,24 @@ async fn review(store: &Arc<Store>, job: &Job, revision: &str) -> Result<(), Ste
     }))
 }
 
-async fn check_capabilities(session: &Session<'_>, update: bool) -> Result<(), StepFailure> {
+async fn check_capabilities(
+    session: &Session<'_>,
+    kind: InvoiceKind,
+    update: bool,
+) -> Result<(), StepFailure> {
     let capabilities = session
         .ask(Request::Capabilities, None)
         .await
         .map_err(StepFailure::from_service)?;
     if matches!(capabilities, Some((Data::Capabilities(operations), _))
         if REQUIRED.iter().all(|op| operations.contains(op))
+            && (kind.is_invoice() || operations.contains(&Operation::UpsertCreditNote))
             && (!update || operations.contains(&Operation::ReadInvoice)))
     {
         return Ok(());
+    }
+    if !kind.is_invoice() {
+        return Err(StepFailure::review("The ERP adapter must support credit notes, draft recovery, original upload and duplicate search."));
     }
     Err(StepFailure::review("The ERP adapter must support draft creation, draft recovery, original upload and duplicate search."))
 }

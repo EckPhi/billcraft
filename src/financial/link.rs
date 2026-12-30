@@ -3,8 +3,8 @@
 pub(crate) mod storage;
 
 use super::contract::{
-    Data, InvoiceContent, InvoiceDraft, InvoiceSnapshot, InvoiceState, Money, RecordId, RecordKind,
-    RecordVersion, Request, Scope, Settlement,
+    Data, InvoiceContent, InvoiceDraft, InvoiceKind, InvoiceSnapshot, InvoiceState, Money,
+    RecordId, RecordKind, RecordVersion, Request, Scope, Settlement,
 };
 use super::mapping::Choices;
 use super::preview::{Finding, Local, Locals, Status as Eligibility};
@@ -56,6 +56,8 @@ pub(super) struct Hold {
 /// The amounts of a posted ERP invoice, for its payment state.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Settled {
+    #[serde(default, skip_serializing_if = "InvoiceKind::is_invoice")]
+    pub kind: InvoiceKind,
     pub total: Money,
     /// Missing if the ERP cannot explain everything that reduced the open amount.
     pub settlement: Option<Settlement>,
@@ -132,11 +134,12 @@ impl Link {
         self.url = invoice.url;
         if self.state == State::Posted {
             let settlement = invoice.settlement;
-            self.settled = invoice
-                .content
-                .total
-                .clone()
-                .map(|total| Settled { total, settlement });
+            let kind = invoice.content.kind;
+            self.settled = invoice.content.total.clone().map(|total| Settled {
+                kind,
+                total,
+                settlement,
+            });
         }
         // Keep the known draft version otherwise. If the ERP returns the invoice to a draft, it
         // counts as edited, because nobody knows what changed in between.
@@ -185,6 +188,15 @@ impl Link {
             .as_ref()
             .map(|edit| &edit.content)
             .or(self.baseline.as_ref())
+    }
+
+    /// The type was changed after the transfer. No ERP can turn an invoice into a credit note.
+    pub fn other_kind(&self, kind: InvoiceKind) -> bool {
+        let known = self
+            .latest_content()
+            .map(|content| content.kind)
+            .or(self.basis.as_ref().map(|basis| basis.kind));
+        known.is_some_and(|known| known != kind)
     }
 
     /// Whether the ERP should receive other values than it got.
@@ -250,6 +262,8 @@ pub(super) fn after_step(
 /// A draft in the form in which the ERP reports it.
 fn content(draft: &InvoiceDraft) -> InvoiceContent {
     InvoiceContent {
+        kind: draft.kind,
+        credited_invoice: draft.credited_invoice.clone(),
         vendor: Some(draft.vendor.clone()),
         tags: draft.tags.iter().map(|tag| tag.target.clone()).collect(),
         invoice_number: Some(draft.invoice_number.clone()),
@@ -264,7 +278,9 @@ fn content(draft: &InvoiceDraft) -> InvoiceContent {
     }
 }
 
-const FIELDS: [&str; 15] = [
+const FIELDS: [&str; 17] = [
+    "kind",
+    "credited_invoice",
     "vendor",
     "tags",
     "invoice_number",
@@ -302,7 +318,13 @@ fn values(content: &InvoiceContent) -> BTreeMap<&'static str, String> {
         parts.collect::<Vec<_>>().join(" / ")
     });
     let payment = content.payment.clone().unwrap_or_default();
+    let kind = match content.kind {
+        InvoiceKind::Invoice => "invoice",
+        InvoiceKind::CreditNote => "credit_note",
+    };
     let entries = [
+        Some(kind.to_owned()),
+        content.credited_invoice.clone(),
         content.vendor.as_ref().map(|vendor| vendor.id.clone()),
         list(tags.into_iter().map(str::to_owned).collect()),
         content.invoice_number.clone(),
@@ -397,6 +419,8 @@ enum Status {
     /// A person keeps the ERP's version, and BillCraft has nothing new.
     Kept,
     ChangesNotSent,
+    /// The draft is an invoice and the document a credit note, or the other way round.
+    OtherKind,
     /// The invoice can no longer be sent, so its draft cannot be updated.
     Blocked,
     Edited,
@@ -503,7 +527,13 @@ impl<'a> Desk<'a> {
         let orphan = orphan(local.as_ref());
         let draft = local.as_ref().and_then(|local| local.draft.as_ref());
         let sent = draft.map(content);
-        let changes = match (&link.basis, &sent) {
+        // A corrected type matters even if the document cannot be sent, for example without a vendor.
+        let kind = local
+            .as_ref()
+            .filter(|_| orphan.is_none())
+            .and_then(|local| InvoiceKind::of(&local.doc.doc_type));
+        let other_kind = kind.is_some_and(|kind| link.other_kind(kind));
+        let mut changes = match (&link.basis, &sent) {
             (Some(basis), Some(sent)) => differences(&content(basis), sent, &self.names, None),
             (None, Some(sent)) => {
                 let empty = InvoiceContent::default();
@@ -513,6 +543,15 @@ impl<'a> Desk<'a> {
             _ => Vec::new(),
         };
         let basis = link.basis.as_ref().map(content);
+        if let (true, None, Some(kind)) = (other_kind, &sent, kind) {
+            let before = link.latest_content().or(basis.as_ref());
+            let before = before.cloned().unwrap_or_default();
+            let after = InvoiceContent {
+                kind,
+                ..before.clone()
+            };
+            changes = differences(&before, &after, &self.names, None);
+        }
         let edits = match (&link.edit, &link.baseline, &basis) {
             (Some(edit), Some(baseline), _) => {
                 differences(baseline, &edit.content, &self.names, None)
@@ -522,7 +561,8 @@ impl<'a> Desk<'a> {
             }
             _ => Vec::new(),
         };
-        let ours_to_change = link.state == State::Draft && (link.kept || link.edit.is_some());
+        let ours_to_change =
+            link.state == State::Draft && !other_kind && (link.kept || link.edit.is_some());
         let overwrite = match (&sent, link.latest_content()) {
             (Some(sent), Some(latest)) if ours_to_change => {
                 differences(latest, sent, &self.names, Some(latest))
@@ -532,9 +572,10 @@ impl<'a> Desk<'a> {
         let status = match link.state {
             State::Deleted => Status::Deleted,
             State::Cancelled => Status::Cancelled,
-            State::Posted if changes.is_empty() => Status::Posted,
+            State::Posted if changes.is_empty() && !other_kind => Status::Posted,
             State::Posted => Status::CorrectInErp,
             State::Draft if busy => Status::Updating,
+            State::Draft if other_kind => Status::OtherKind,
             State::Draft if link.edit.is_some() => Status::Edited,
             State::Draft if orphan.is_none() && draft.is_none() => Status::Blocked,
             State::Draft if !changes.is_empty() => Status::ChangesNotSent,
@@ -556,6 +597,7 @@ impl<'a> Desk<'a> {
         let writable = self.can_update()
             && link.state == State::Draft
             && draft.is_some()
+            && !other_kind
             && orphan.is_none()
             && !busy;
         Ok(View {
@@ -581,7 +623,7 @@ impl<'a> Desk<'a> {
                 .is_some_and(|context| context.can_read),
             can_send: writable && !link.kept && link.edit.is_none() && !changes.is_empty(),
             can_overwrite: writable && ours_to_change,
-            can_keep: link.state == State::Draft && link.edit.is_some() && !busy,
+            can_keep: link.state == State::Draft && link.edit.is_some() && !other_kind && !busy,
             changes,
             edits,
             edits_from_sent: link.edit.is_some() && link.baseline.is_none(),
@@ -630,6 +672,11 @@ impl<'a> Desk<'a> {
         let (Some(mut draft), Some(stamp)) = (local.draft, local.stamp) else {
             return Err(Error::Changed("This invoice cannot be sent any more."));
         };
+        if link.other_kind(draft.kind) {
+            return Err(Error::Changed(
+                "The ERP draft has another document type. Delete it in the ERP first.",
+            ));
+        }
         draft.expected = Some(RecordVersion {
             record: link.record_id(&self.scope),
             revision: link.latest().to_owned(),
@@ -817,6 +864,13 @@ pub async fn attach(store: &Arc<Store>, org: &str, input: AttachInput) -> Result
             .locals
             .get(&input.document)
             .ok_or(Error::NotFound("Unknown invoice"))?;
+        let kind = InvoiceKind::of(&local.doc.doc_type).unwrap_or_default();
+        if kind != invoice.content.kind {
+            return Err(Error::Invalid(match kind {
+                InvoiceKind::Invoice => "The ERP record is a credit note, not an invoice.",
+                InvoiceKind::CreditNote => "The ERP record is an invoice, not a credit note.",
+            }));
+        }
         let time = now();
         let mut link = Link {
             document: input.document.clone(),

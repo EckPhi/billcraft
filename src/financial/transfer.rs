@@ -70,13 +70,24 @@ pub(super) struct Context {
     pub can_update: bool,
 }
 
-/// What an adapter needs to create drafts.
+/// What an adapter needs to create drafts. Credit notes also need their own write.
 const REQUIRED: [Operation; 4] = [
     Operation::UpsertInvoice,
     Operation::LookupInvoiceWrite,
     Operation::AttachOriginal,
     Operation::FindInvoices,
 ];
+
+/// Whether the adapter of a connection declares credit notes.
+pub(super) fn credit_notes(state: &State, record: &Record) -> bool {
+    service::adapter(state, &record.package)
+        .and_then(|entry| super::transport::declared(&entry.definition).ok())
+        .is_some_and(|grants| {
+            grants
+                .iter()
+                .any(|grant| grant.operation == Operation::UpsertCreditNote)
+        })
+}
 
 pub(super) fn context(
     state: &State,

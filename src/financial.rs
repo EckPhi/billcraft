@@ -258,8 +258,20 @@ impl Connection {
             )?;
         }
         match request {
-            Request::UpsertInvoice(draft) => {
+            Request::UpsertInvoice(draft) | Request::UpsertCreditNote(draft) => {
                 let doc = self.accepted_invoice(state, &draft.document, &draft.document_sha256)?;
+                let credit_note = draft.kind == InvoiceKind::CreditNote;
+                require(
+                    InvoiceKind::of(&doc.doc_type) == Some(draft.kind)
+                        && credit_note == (request.operation() == Operation::UpsertCreditNote)
+                        // A negative credit would reach the ERP as a debt.
+                        && !(credit_note && draft.total.amount.starts_with('-'))
+                        && draft
+                            .credited_invoice
+                            .as_deref()
+                            .is_none_or(|number| credit_note && valid_id(number)),
+                    HostError::InvalidRequest,
+                )?;
                 let tags = catalog.effective(organization, &doc.tags);
                 let same_currency = |money: &Money| {
                     money.currency == draft.total.currency && money.scale == draft.total.scale
@@ -409,7 +421,7 @@ impl Connection {
             .ok_or(HostError::OutOfScope)?;
         require(
             doc.status == DocStatus::Accepted
-                && doc.doc_type == "invoice"
+                && InvoiceKind::of(&doc.doc_type).is_some()
                 && doc.pdf_sha256 == sha256
                 && valid_digest(sha256),
             HostError::InvalidRequest,
@@ -452,6 +464,7 @@ impl Connection {
                 .all(|record| self.record(record, RecordKind::TagTarget, None))
             && unique(content.tags.iter().map(|record| &record.id))
             && content.invoice_number.as_deref().is_none_or(valid_id)
+            && content.credited_invoice.as_deref().is_none_or(valid_id)
             && content
                 .service_period
                 .is_none_or(|period| period.from <= period.through)
@@ -556,11 +569,14 @@ impl Connection {
         let valid = match (request, data) {
             // Without lookup, an uncertain write cannot be resolved once the invoice changes.
             (Request::Capabilities, Data::Capabilities(operations)) => {
-                !operations.contains(&Operation::UpsertInvoice)
-                    || operations.contains(&Operation::LookupInvoiceWrite)
+                operations.contains(&Operation::LookupInvoiceWrite)
+                    || ![Operation::UpsertInvoice, Operation::UpsertCreditNote]
+                        .iter()
+                        .any(|write| operations.contains(write))
             }
             (Request::Health, Data::Health(health)) => valid_id(&health.provider_version),
-            (Request::UpsertInvoice(draft), Data::UpsertInvoice(version)) => {
+            (Request::UpsertInvoice(draft), Data::UpsertInvoice(version))
+            | (Request::UpsertCreditNote(draft), Data::UpsertCreditNote(version)) => {
                 self.version(version, RecordKind::Invoice, None)
                     && draft
                         .expected

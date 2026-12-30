@@ -42,12 +42,12 @@ test('every status, field and orphan reason has a label', () => {
   const rust = fs.readFileSync('src/financial/link.rs', 'utf8');
   const snake = (name) => name.replace(/(?!^)([A-Z])/g, '_$1').toLowerCase();
   const variants = (name) => [...rust.slice(rust.indexOf(`enum ${name} {`)).split('\n}')[0].matchAll(/^    ([A-Z]\w+),/gm)].map((match) => snake(match[1]));
-  assert.equal(variants('Status').length, 10);
+  assert.equal(variants('Status').length, 11);
   for (const status of variants('Status')) assert.ok(app.context.erpLinkContent(link({ status }), () => {}).length, status);
   assert.equal(variants('Orphan').length, 5);
   for (const orphan of variants('Orphan')) assert.doesNotMatch(app.text(app.context.erpLinkContent(link({ orphan }), () => {})), /undefined/);
   const fields = [...rust.slice(rust.indexOf('const FIELDS')).split('];')[0].matchAll(/"(\w+)"/g)].map((match) => match[1]);
-  assert.equal(fields.length, 15);
+  assert.equal(fields.length, 17);
   const changes = fields.map((field) => ({ field, before: null, after: 'x' }));
   assert.doesNotMatch(app.text(app.context.erpLinkContent(link({ changes }), () => {})), /undefined/);
 });

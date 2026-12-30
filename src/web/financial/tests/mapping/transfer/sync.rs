@@ -2,6 +2,7 @@
 use super::*;
 
 mod bank;
+mod credit_notes;
 
 const SYNC: &str = "/api/erp-sync";
 const BACKFILL: &str = "/api/erp-backfill";

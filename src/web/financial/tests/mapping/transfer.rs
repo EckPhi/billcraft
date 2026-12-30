@@ -696,7 +696,7 @@ async fn an_http_404_cannot_resolve_an_uncertain_draft_key() {
 }
 
 async fn update_endpoint(world: &World, operation: &str, path: &str) {
-    let (mut definition, module) = relay();
+    let (mut definition, module) = relay(&OPERATIONS);
     definition["version"] = json!("1.1.0");
     for endpoint in definition["endpoints"].as_array_mut().unwrap() {
         if endpoint["operation"] == operation {

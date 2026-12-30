@@ -46,7 +46,7 @@ test('every state that the server can report has a label', () => {
   const snake = (name) => name.replace(/(?!^)([A-Z])/g, '_$1').toLowerCase();
   const variants = (name) => [...rust.slice(rust.indexOf(`enum ${name} {`)).split('\n}')[0].matchAll(/^    ([A-Z]\w+),/gm)].map((match) => snake(match[1]));
   const keys = (name) => copy(vm.runInContext(`Object.keys(${name})`, app.context)).sort();
-  for (const [type, labels, count] of [['Status', 'ERP_PAYMENT_STATUS', 6], ['Doubt', 'ERP_PAYMENT_DOUBT', 10], ['Standing', 'ERP_PAYMENT_STANDING', 6], ['Matching', 'ERP_BOOKING_STATUS', 7]]) {
+  for (const [type, labels, count] of [['Status', 'ERP_PAYMENT_STATUS', 6], ['Doubt', 'ERP_PAYMENT_DOUBT', 11], ['Standing', 'ERP_PAYMENT_STANDING', 6], ['Matching', 'ERP_BOOKING_STATUS', 7]]) {
     assert.equal(variants(type).length, count, type);
     assert.deepEqual(variants(type).sort(), keys(labels), type);
   }

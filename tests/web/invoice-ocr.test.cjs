@@ -316,6 +316,68 @@ test('the Inbox vendor picker shows the selected source, detected-name OCR evide
   assert.deepEqual(sources, [[invoice, evidence, 'org', null, 'Invoice source']]);
 });
 
+const shown = (node) => !node || node.hidden ? ''
+  : typeof node !== 'object' ? String(node) : (node.children || []).flat(Infinity).map(shown).join(' ');
+
+test('a heading or a negative total asks for the type and never changes it', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const heading = { page: 1, quote: 'Gutschrift Nr. 7' };
+  const pane = ctx.docPane({ id: 'self-billed', status: 'pending', type: 'invoice', metadata: {} }, undefined, {});
+  assert.doesNotMatch(shown(pane), /credit note\?/);
+  receive({ invoice_details: {}, invoice_detail_suggestions: { details: { fields: {} }, credit_note: heading } });
+  assert.match(shown(pane), /The document says “Gutschrift Nr\. 7”\. Is it a credit note\?/);
+  const save = () => nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  await save();
+  assert.equal(requests.at(-1).body.type, 'invoice');
+  nodes.findLast((n) => n.children.includes('Change to credit note')).attrs.onclick();
+  assert.doesNotMatch(shown(pane), /credit note\?/);
+  await save();
+  assert.equal(requests.at(-1).body.type, 'refund');
+  assert.equal(requests.at(-1).body.invoice_field_sources.type.kind, 'manual');
+
+  const negative = ctx.docPane({ id: 'negative', status: 'pending', type: 'invoice', metadata: {} }, undefined, {});
+  receive({ invoice_suggestions: { amount: { value: '-12.00', evidence: { page: 1 } } } });
+  assert.match(shown(negative), /The total is negative\. Is it a credit note\?/);
+  const accepted = ctx.docPane({ id: 'accepted', status: 'accepted', type: 'invoice', amount: -5, metadata: {} });
+  assert.doesNotMatch(shown(accepted), /credit note\?/);
+});
+
+test('the credited invoice is offered for credit notes, also with a Mistral template', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const input = (label) => nodes.findLast((n) => n.attrs['aria-label'] === label && n.tag === 'input');
+  const control = () => nodes.findLast((n) => n.tag === 'div' && n.children[0] === input('Credited invoice number'));
+  ctx.docPane({ id: 'invoice', status: 'pending', type: 'invoice', metadata: {} }, undefined, {});
+  assert.equal(control().hidden, true);
+  // `.field` sets `display`, which would otherwise win over the attribute.
+  assert.match(fs.readFileSync('web/style.css', 'utf8'), /^\.field\[hidden\] \{ display: none; \}$/m);
+  ctx.docPane({ id: 'credit', status: 'pending', type: 'refund', metadata: {} }, undefined, {});
+  assert.equal(control().hidden, false);
+  receive({ mistral_template: ['invoice_details.po_number'], invoice_details: {},
+    invoice_detail_suggestions: { details: { fields: { credited_invoice: { value: 'RE-1', evidence: { page: 1 } } } } } });
+  assert.equal(input('Credited invoice number').value, 'RE-1');
+  await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  assert.equal(requests.at(-1).body.invoice_details.fields.credited_invoice, 'RE-1');
+});
+
+test('a credited invoice is filled in only once the document is a credit note', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const input = () => nodes.findLast((n) => n.attrs['aria-label'] === 'Credited invoice number' && n.tag === 'input');
+  const control = () => nodes.findLast((n) => n.tag === 'div' && n.children[0] === input());
+  const save = () => nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  const result = { invoice_details: {}, invoice_detail_suggestions: { credit_note: { page: 1, quote: 'Gutschrift' },
+    details: { fields: { credited_invoice: { value: 'RE-1', evidence: { page: 1 } } } } } };
+  ctx.docPane({ id: 'ordinary', status: 'pending', type: 'invoice', metadata: {} }, undefined, {});
+  receive(result);
+  assert.equal(control().hidden, true);
+  await save();
+  assert.equal(requests.at(-1).body.invoice_details?.fields?.credited_invoice, undefined);
+  nodes.findLast((n) => n.children.includes('Change to credit note')).attrs.onclick();
+  assert.equal(input().value, 'RE-1');
+  assert.equal(control().hidden, false);
+  await save();
+  assert.equal(requests.at(-1).body.invoice_details.fields.credited_invoice, 'RE-1');
+});
+
 const printed = (value, page = 1) => ({ value, evidence: { page } });
 const item = (description, from, through, page) => ({ description: printed(description, page),
   ...(from ? { service_start: printed(from, page), service_end: printed(through, page) } : {}) });

@@ -1,8 +1,9 @@
 //! What a sync would do with invoices, without sending any. It uses the same eligibility and
 //! classification rules as exports, and asks the ERP only what those rules leave open.
+use super::bank::amount::Exact;
 use super::contract::{
-    Data, DateRange, InvoiceDraft, InvoiceMatch, InvoiceSnapshot, InvoiceState, MatchBasis, Money,
-    PaymentDetails, RecordKind, Request, Scope, TagMapping, TaxLine,
+    Data, DateRange, InvoiceDraft, InvoiceKind, InvoiceMatch, InvoiceSnapshot, InvoiceState,
+    MatchBasis, Money, PaymentDetails, RecordKind, Request, Scope, TagMapping, TaxLine,
 };
 use super::link;
 use super::mapping::{resolve_tags, resolve_vendor, Choices, Resolution, TagKey};
@@ -107,7 +108,9 @@ pub(super) enum Reason {
     UnsupportedType {
         document_type: String,
     },
-    /// Probably a credit note.
+    /// The adapter only knows invoices.
+    CreditNotesUnsupported,
+    /// Probably a credit note with the wrong type.
     NegativeTotal,
     /// A tagging rule may still add a tag that excludes the invoice.
     AwaitingText,
@@ -121,6 +124,8 @@ pub(super) enum Reason {
     MissingTotal,
     MissingCurrency,
     InvalidTaxOrSubtotal,
+    /// The tax of a credit note is negative, as a correction or because everything is printed so.
+    UnclearTaxSigns,
     MissingVendor,
     MissingGroup {
         group: String,
@@ -157,6 +162,8 @@ pub(super) enum Reason {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct Existing {
+    #[serde(skip_serializing_if = "InvoiceKind::is_invoice")]
+    kind: InvoiceKind,
     id: String,
     state: InvoiceState,
     url: Option<String>,
@@ -165,6 +172,7 @@ pub(super) struct Existing {
 impl From<InvoiceSnapshot> for Existing {
     fn from(invoice: InvoiceSnapshot) -> Self {
         Self {
+            kind: invoice.content.kind,
             id: invoice.version.record.id,
             state: invoice.state,
             url: invoice.url,
@@ -230,7 +238,8 @@ fn undecided(state: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Optio
     Some(finding(Reason::UndecidedRules { exclusion }))
 }
 
-fn judge(state: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Judged {
+/// `credit_notes` says whether the adapter can create them.
+fn judge(state: &State, doc: &Document, credit_notes: bool, text: &dyn Fn() -> PdfText) -> Judged {
     let catalog = Catalog::of(state);
     let classification = Classification::of(catalog, doc);
     let mut judged = Judged {
@@ -275,10 +284,14 @@ fn judge(state: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Judged {
         // The date is checked below.
         Some(Hold::NoDate) | None => {}
     }
-    if doc.doc_type != "invoice" {
+    let Some(kind) = InvoiceKind::of(&doc.doc_type) else {
         findings.push(block(Reason::UnsupportedType {
             document_type: doc.doc_type.clone(),
         }));
+        return judged;
+    };
+    if kind == InvoiceKind::CreditNote && !credit_notes {
+        findings.push(block(Reason::CreditNotesUnsupported));
         return judged;
     }
     if doc.tags.awaiting_text {
@@ -299,9 +312,14 @@ fn judge(state: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Judged {
     }
     match total(doc) {
         None => findings.push(block(Reason::MissingTotal)),
-        Some(amount) if is_negative(&amount) => findings.push(block(Reason::NegativeTotal)),
-        Some(amount) if known_currency && draft_amounts(doc, &amount, currency).is_none() => {
-            findings.push(block(Reason::InvalidTaxOrSubtotal));
+        // A credit note can print either sign.
+        Some(amount) if kind.is_invoice() && is_negative(&amount) => {
+            findings.push(block(Reason::NegativeTotal));
+        }
+        Some(amount) if known_currency => {
+            if let Err(error) = draft_amounts(doc, kind, &amount, currency) {
+                findings.push(block(error.into()));
+            }
         }
         Some(_) => {}
     }
@@ -419,6 +437,7 @@ fn snapshot(
 ) -> Result<Snapshot, Error> {
     let record = seen(db, org, revision)?;
     let choices = Choices::load(db, org, &record)?;
+    let credit_notes = transfer::credit_notes(state, &record);
     let invoices: BTreeMap<_, _> = documents(state, org, ids)
         .map(|doc| {
             // The database is already locked. Text that cannot be loaded decides no rule.
@@ -430,7 +449,7 @@ fn snapshot(
                     },
                 )
             };
-            (doc.id.clone(), judge(state, doc, &text))
+            (doc.id.clone(), judge(state, doc, credit_notes, &text))
         })
         .collect();
     if invoices.len() != ids.len() {
@@ -809,10 +828,17 @@ impl Lookups {
             })
             .collect();
         tags.sort_by(|first, second| first.tag.cmp(&second.tag));
+        let kind = InvoiceKind::of(&doc.doc_type)?;
         let amount = total(doc)?;
         let currency = doc.currency.as_deref()?;
-        let (total, subtotal, taxes) = draft_amounts(doc, &amount, currency)?;
+        let (total, subtotal, taxes) = draft_amounts(doc, kind, &amount, currency).ok()?;
+        let credited = doc.invoice_details.fields.get(&Field::CreditedInvoice);
         Some(InvoiceDraft {
+            kind,
+            credited_invoice: credited
+                .and_then(Option::as_ref)
+                .filter(|number| !kind.is_invoice() && super::valid_id(number))
+                .cloned(),
             document: doc.id.clone(),
             document_sha256: doc.pdf_sha256.clone(),
             idempotency_key: String::new(),
@@ -908,7 +934,105 @@ impl Lookups {
 #[cfg(test)]
 mod tests;
 
+/// Why the reviewed amounts cannot be sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AmountError {
+    Invalid,
+    UnclearTaxSigns,
+}
+
+impl From<AmountError> for Reason {
+    fn from(error: AmountError) -> Self {
+        match error {
+            AmountError::Invalid => Self::InvalidTaxOrSubtotal,
+            AmountError::UnclearTaxSigns => Self::UnclearTaxSigns,
+        }
+    }
+}
+
+/// The amounts in the direction of the contract. Suppliers print credit notes with positive or
+/// negative amounts, and sometimes only the total is negative.
 fn draft_amounts(
+    doc: &Document,
+    kind: InvoiceKind,
+    amount: &str,
+    currency: &str,
+) -> Result<(Money, Option<Money>, Vec<TaxLine>), AmountError> {
+    let unusable = || AmountError::Invalid;
+    let (mut total, mut subtotal, mut taxes) =
+        read_amounts(doc, amount, currency).ok_or_else(unusable)?;
+    if kind == InvoiceKind::CreditNote {
+        let printed_negative = is_negative(&total.amount);
+        for money in std::iter::once(&mut total).chain(&mut subtotal) {
+            if money.amount.starts_with('-') {
+                *money = opposite(money).ok_or_else(unusable)?;
+            }
+        }
+        let reversed = tax_signs(printed_negative, &total, subtotal.as_ref(), &taxes)
+            .ok_or_else(unusable)?
+            .ok_or(AmountError::UnclearTaxSigns)?;
+        // The tax lines keep their signs among each other, because one can be a correction.
+        if reversed {
+            for money in taxes
+                .iter_mut()
+                .flat_map(|line| line.taxable.iter_mut().chain(&mut line.amount))
+            {
+                *money = opposite(money).ok_or_else(unusable)?;
+            }
+        }
+    }
+    Ok((total, subtotal, taxes))
+}
+
+/// Whether the tax lines of a credit note have the opposite sign of its positive total. The inner
+/// `None` means that they can be a correction as well. The outer one is an overflow.
+fn tax_signs(
+    printed_negative: bool,
+    total: &Money,
+    subtotal: Option<&Money>,
+    taxes: &[TaxLine],
+) -> Option<Option<bool>> {
+    let sum = |amounts: &[&Money]| {
+        amounts
+            .iter()
+            .try_fold(Exact::ZERO, |sum, money| sum.plus(Exact::of(money)?))
+    };
+    let amounts: Vec<_> = taxes
+        .iter()
+        .filter_map(|line| line.amount.as_ref())
+        .collect();
+    let bases: Vec<_> = taxes
+        .iter()
+        .filter_map(|line| line.taxable.as_ref())
+        .collect();
+    let tax = sum(&amounts)?;
+    if let Some(subtotal) = subtotal.filter(|_| amounts.len() == taxes.len()) {
+        let expected = Exact::of(total)?.minus(Exact::of(subtotal)?)?;
+        if tax.sign().is_ne() {
+            if tax.compare(expected)?.is_eq() {
+                return Some(Some(false));
+            }
+            if tax.negated().compare(expected)?.is_eq() {
+                return Some(Some(true));
+            }
+        }
+    }
+    let negative = bases
+        .iter()
+        .filter(|base| is_negative(&base.amount))
+        .count();
+    let one_direction = negative == 0 || negative == bases.len();
+    let base = sum(&bases)?.sign();
+    if base.is_ne() && (one_direction || bases.len() == taxes.len()) {
+        return Some(Some(base.is_lt()));
+    }
+    Some(match tax.sign().is_lt() {
+        false => Some(false),
+        true => printed_negative.then_some(true),
+    })
+}
+
+fn read_amounts(
     doc: &Document,
     amount: &str,
     currency: &str,
@@ -975,6 +1099,12 @@ fn draft_amounts(
         taxes.push(line);
     }
     Some((money(amount)?, optional_money(optional)?, taxes))
+}
+
+fn opposite(money: &Money) -> Option<Money> {
+    Exact::of(money)?
+        .negated()
+        .money(&money.currency, money.scale)
 }
 
 fn reviewed_payment(doc: &Document) -> Option<PaymentDetails> {
@@ -1053,7 +1183,7 @@ fn stamp(doc: &Document, judged: &Judged, choices: &Choices) -> String {
         .vendor
         .as_ref()
         .and_then(|id| choices.vendors.get(id));
-    let value = serde_json::json!({
+    let mut value = serde_json::json!({
         "eligible": judged.status() < Status::Blocked,
         "vendor": judged.vendor,
         "vendor_mapping": mapped_vendor.map(|target| &target.id),
@@ -1069,6 +1199,10 @@ fn stamp(doc: &Document, judged: &Judged, choices: &Choices) -> String {
         "tags": tags,
         "requirements": requirements,
     });
+    // Invoices keep the stamp that they had before credit notes were supported.
+    if doc.doc_type == "refund" {
+        value["kind"] = "credit_note".into();
+    }
     crate::store::hex(&Sha256::digest(value.to_string()))
 }
 
@@ -1091,7 +1225,13 @@ impl Local<'_> {
 
     pub fn unsupported_type(&self) -> bool {
         let other = |finding: &Finding| matches!(finding.reason, Reason::UnsupportedType { .. });
-        self.findings.iter().any(other)
+        self.credit_notes_unsupported() || self.findings.iter().any(other)
+    }
+
+    /// A credit note, but the adapter only knows invoices.
+    pub fn credit_notes_unsupported(&self) -> bool {
+        let unsupported = |finding: &Finding| finding.reason == Reason::CreditNotesUnsupported;
+        self.findings.iter().any(unsupported)
     }
 }
 
@@ -1107,6 +1247,7 @@ pub(super) struct Locals<'a> {
     db: &'a rusqlite::Connection,
     pub choices: Choices,
     scope: Scope,
+    credit_notes: bool,
     docs: HashMap<&'a str, &'a Document>,
 }
 
@@ -1122,6 +1263,7 @@ impl<'a> Locals<'a> {
             db,
             choices: Choices::load(db, org, record)?,
             scope: scope(org, record),
+            credit_notes: transfer::credit_notes(state, record),
             docs: state
                 .documents
                 .iter()
@@ -1137,7 +1279,7 @@ impl<'a> Locals<'a> {
             crate::database::pdf_text(self.db, &doc.org_id, &doc.pdf_sha256)
                 .unwrap_or(PdfText::Pending)
         };
-        let judged = judge(self.state, doc, &text);
+        let judged = judge(self.state, doc, self.credit_notes, &text);
         let stamp = (judged.status() < Status::Blocked).then(|| stamp(doc, &judged, &self.choices));
         let mut findings = judged.findings.clone();
         let mut draft = None;

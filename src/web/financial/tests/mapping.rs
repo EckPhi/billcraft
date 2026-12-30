@@ -2,8 +2,9 @@
 use super::*;
 use crate::financial::contract::{
     self, Allocation, Attachment, BankTransaction, Coverage, CoverageState, Data, DateRange,
-    Invocation, InvoiceContent, InvoiceMatch, InvoiceSnapshot, InvoiceState, MappedTag, MatchBasis,
-    Operation, Page, RecordId, RecordKind, RecordSummary, RecordVersion, Reply, TagResolution,
+    Invocation, InvoiceContent, InvoiceKind, InvoiceMatch, InvoiceSnapshot, InvoiceState,
+    MappedTag, MatchBasis, Operation, Page, RecordId, RecordKind, RecordSummary, RecordVersion,
+    Reply, TagResolution,
 };
 use crate::model::{Tag, Vendor};
 use crate::pdf_text::{Extraction, TextStatus};
@@ -11,13 +12,14 @@ use std::collections::BTreeMap;
 
 mod transfer;
 
-const OPERATIONS: [&str; 12] = [
+const OPERATIONS: [&str; 13] = [
     "capabilities",
     "search_records",
     "resolve_vendor",
     "resolve_tags",
     "find_invoices",
     "upsert_invoice",
+    "upsert_credit_note",
     "lookup_invoice_write",
     "read_invoice",
     "attach_original",
@@ -28,7 +30,7 @@ const OPERATIONS: [&str; 12] = [
 
 /// An adapter that sends each request to the endpoint named like its operation, and returns the
 /// response as its reply.
-fn relay() -> (Value, Vec<u8>) {
+fn relay(operations: &[&str]) -> (Value, Vec<u8>) {
     let module = wat::parse_str(
         r#"(module
           (import "billcraft_financial_v1" "call" (func $call (param i32 i32 i32 i32) (result i32)))
@@ -97,13 +99,13 @@ fn relay() -> (Value, Vec<u8>) {
             (i64.extend_i32_u (i32.sub (global.get $out) (i32.const 1048576))) i64.or))"#,
     )
     .unwrap();
-    let endpoints = OPERATIONS.map(|operation| {
-        let method = if operation == "lookup_invoice_write" {
+    let endpoints = operations.iter().map(|operation| {
+        let method = if *operation == "lookup_invoice_write" {
             "GET"
         } else {
             "POST"
         };
-        let query = if matches!(operation, "lookup_invoice_write" | "attach_original") {
+        let query = if matches!(*operation, "lookup_invoice_write" | "attach_original") {
             vec!["input"]
         } else {
             vec![]
@@ -111,6 +113,7 @@ fn relay() -> (Value, Vec<u8>) {
         json!({"name": operation, "operation": operation, "method": method,
                "path": format!("/api/{operation}"), "queryFields": query})
     });
+    let endpoints: Vec<_> = endpoints.collect();
     let definition = json!({
         "kind": "financial-integration", "id": "mock-erp", "name": "Mock ERP", "version": "1.0.0",
         "schemaVersion": 1, "contractVersion": 1, "wasmAbiVersion": 1,
@@ -201,6 +204,7 @@ impl Books {
                 Operation::AttachOriginal,
                 Operation::FindInvoices,
                 Operation::ReadInvoice,
+                Operation::UpsertCreditNote,
             ]),
             contract::Request::SearchRecords { kind, text } => {
                 let records = match kind {
@@ -307,12 +311,19 @@ impl Books {
                     });
                 Data::FindInvoices(matches.chain(sent).collect())
             }
-            contract::Request::UpsertInvoice(draft) => {
+            contract::Request::UpsertInvoice(draft)
+            | contract::Request::UpsertCreditNote(draft) => {
+                let done = |version| match draft.kind {
+                    InvoiceKind::Invoice => Data::UpsertInvoice(version),
+                    InvoiceKind::CreditNote => Data::UpsertCreditNote(version),
+                };
                 let key = key.unwrap().to_owned();
                 if let Some(version) = self.results.get(&key) {
-                    return Reply::Ok(Data::UpsertInvoice(version.clone()));
+                    return Reply::Ok(done(version.clone()));
                 }
                 let content = InvoiceContent {
+                    kind: draft.kind,
+                    credited_invoice: draft.credited_invoice.clone(),
                     vendor: Some(draft.vendor.clone()),
                     tags: draft.tags.iter().map(|tag| tag.target.clone()).collect(),
                     invoice_number: Some(draft.invoice_number.clone()),
@@ -321,39 +332,40 @@ impl Books {
                     total: Some(draft.total.clone()),
                     ..Default::default()
                 };
-                let version =
-                    if let Some(expected) = &draft.expected {
-                        let writes = self.results.len();
-                        let Some(row) = self.drafts.values_mut().find(|row| {
-                            row.version == *expected && row.state == InvoiceState::Draft
-                        }) else {
-                            return Reply::Error(contract::ProviderError::Conflict);
-                        };
-                        row.content = content;
-                        row.document = Some(draft.document.clone());
-                        row.version.revision = format!("updated-{writes}");
-                        row.version.clone()
-                    } else {
-                        let id = format!("sent-{}", self.drafts.len() + 1);
-                        let version = RecordVersion {
-                            record: record(RecordKind::Invoice, &id),
-                            revision: "saved-revision".into(),
-                        };
-                        let origin = self.origins.get(&call.scope.organization);
-                        let invoice = InvoiceSnapshot {
-                            version: version.clone(),
-                            state: InvoiceState::Draft,
-                            document: Some(draft.document.clone()),
-                            content,
-                            attachments: vec![],
-                            settlement: None,
-                            url: origin.map(|origin| format!("{origin}/invoices/{id}")),
-                        };
-                        self.drafts.insert(key.clone(), invoice);
-                        version
+                let version = if let Some(expected) = &draft.expected {
+                    let writes = self.results.len();
+                    let Some(row) = self.drafts.values_mut().find(|row| {
+                        row.version == *expected
+                            && row.state == InvoiceState::Draft
+                            && row.content.kind == draft.kind
+                    }) else {
+                        return Reply::Error(contract::ProviderError::Conflict);
                     };
+                    row.content = content;
+                    row.document = Some(draft.document.clone());
+                    row.version.revision = format!("updated-{writes}");
+                    row.version.clone()
+                } else {
+                    let id = format!("sent-{}", self.drafts.len() + 1);
+                    let version = RecordVersion {
+                        record: record(RecordKind::Invoice, &id),
+                        revision: "saved-revision".into(),
+                    };
+                    let origin = self.origins.get(&call.scope.organization);
+                    let invoice = InvoiceSnapshot {
+                        version: version.clone(),
+                        state: InvoiceState::Draft,
+                        document: Some(draft.document.clone()),
+                        content,
+                        attachments: vec![],
+                        settlement: None,
+                        url: origin.map(|origin| format!("{origin}/invoices/{id}")),
+                    };
+                    self.drafts.insert(key.clone(), invoice);
+                    version
+                };
                 self.results.insert(key, version.clone());
-                Data::UpsertInvoice(version)
+                done(version)
             }
             contract::Request::LookupInvoiceWrite { .. } => {
                 Data::LookupInvoiceWrite(self.results.get(key.unwrap()).cloned())
@@ -460,6 +472,11 @@ fn named(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 impl World {
     async fn new() -> Self {
+        Self::with(&OPERATIONS).await
+    }
+
+    /// An ERP whose adapter has only these operations.
+    async fn with(operations: &[&str]) -> Self {
         let books = Arc::new(Mutex::new(Books {
             vendors: named(&[
                 ("V1", "Acme"),
@@ -560,7 +577,7 @@ impl World {
         });
         tokio::spawn(async move { axum::serve(listener, router).await });
         let fixture = Fixture::without_adapter().await;
-        fixture.publish(&relay());
+        fixture.publish(&relay(operations));
         fixture.install().await;
         let origin = address(&service);
         fixture.connect(&origin).await;
@@ -879,7 +896,9 @@ async fn incomplete_and_unsupported_documents_are_blocked_without_asking_the_erp
     let changes: [(&str, Change); 13] = [
         ("not_accepted", |doc| doc.status = DocStatus::Pending),
         ("deleted", |doc| doc.deleted_at = Some(chrono::Utc::now())),
-        ("unsupported_type", |doc| doc.doc_type = "refund".into()),
+        ("unsupported_type", |doc| {
+            doc.doc_type = "outgoing_credit_note".into()
+        }),
         ("unsupported_type", |doc| doc.doc_type = "receipt".into()),
         ("awaiting_text", |doc| doc.tags.awaiting_text = true),
         ("missing_number", |doc| doc.invoice_id = " ".into()),

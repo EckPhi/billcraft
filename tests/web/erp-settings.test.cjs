@@ -215,3 +215,15 @@ test('saved input is cleared from the form', async () => {
   await page.click('Save');
   assert.equal(page.input('Company').value, 'Example');
 });
+
+test('every request that a plugin can declare has a name', async () => {
+  const source = fs.readFileSync('src/financial/contract.rs', 'utf8');
+  const variants = source.match(/pub enum Operation \{([^}]*)\}/)[1].match(/^\s*[A-Z]\w*(?=,)/gm);
+  const operations = variants.map((name) => name.trim().replace(/(?!^)[A-Z]/g, '_$&').toLowerCase());
+  assert.ok(operations.includes('upsert_credit_note'));
+  const endpoints = operations.map((operation) => ({ name: operation, operation, method: 'POST', path: `/api/${operation}`, queryFields: [] }));
+  const text = (await harness({ connection, adapters: [{ ...adapter, endpoints }] })).text();
+  assert.match(text, /Create and update draft credit notes/);
+  // Without a name, a request follows the one before it directly.
+  assert.doesNotMatch(text, /\/api\/\S+\s+POST/);
+});

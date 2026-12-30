@@ -199,7 +199,7 @@ function pdfTextSummary() {
 
 function rowItem(title, desc, control) { return h("div", { class: "rowi" }, h("div", { class: "t" }, h("div", {}, title), desc ? h("div", { class: "d" }, desc) : null), control); }
 
-const TYPE_LABELS = { invoice: "Invoice", receipt: "Receipt", refund: "Refund", outgoing_invoice: "Outgoing Invoice", outgoing_credit_note: "Outgoing Credit Note", other: "Other" };
+const TYPE_LABELS = { invoice: "Invoice", receipt: "Receipt", refund: "Credit Note", outgoing_invoice: "Outgoing Invoice", outgoing_credit_note: "Outgoing Credit Note", other: "Other" };
 function money(d) {
   if (d.amount == null) return "";
   try { return new Intl.NumberFormat(undefined, { style: d.currency ? "currency" : "decimal", currency: d.currency || undefined, minimumFractionDigits: 2 }).format(d.amount); }
@@ -925,6 +925,7 @@ function docPane(d, extra, review, sourceLabel) {
         paintSource(name);
         retainDraft();
       }
+      if (name === "type" || name === "amount") askForType();
     };
     if (name === "type") input.onchange = onEdit;
     else input.addEventListener("input", onEdit);
@@ -941,7 +942,21 @@ function docPane(d, extra, review, sourceLabel) {
   const controls = Object.fromEntries(Object.entries(labels)
     .filter(([name]) => !review || name !== "vendor")
     .map(([name, label]) => [paths[name], field(label, h("div", {}, f[name], selectedSlots[name], sources[name]))]));
-  const typeField = field("Type", h("div", {}, f.type, selectedSlots.type));
+  // A heading or a negative total alone does not prove a credit note, so a person decides.
+  const typeQuestion = h("div", { role: "status" });
+  let creditHeading = null;
+  const askForType = () => {
+    const negative = Number(f.amount.value) < 0;
+    const ask = review && f.type.value === "invoice" && (creditHeading || negative);
+    typeQuestion.replaceChildren(...(ask ? [h("div", { class: "notice" },
+      h("p", {}, creditHeading ? `The document says “${creditHeading.quote}”. Is it a credit note?` : "The total is negative. Is it a credit note?"),
+      creditHeading ? h("p", { class: "muted small" }, "Keep Invoice if the customer wrote this “Gutschrift” to pay the supplier.") : null,
+      h("div", { class: "row" },
+        creditHeading ? h("button", { type: "button", class: "btn sm", onclick: () => paymentSource(d, creditHeading, sourceOrg) }, `Page ${creditHeading.page}`) : null,
+        h("button", { type: "button", class: "btn sm", onclick: () => { f.type.value = "refund"; f.type.onchange(); } }, "Change to credit note")))] : []));
+    detailEditor.creditNote(f.type.value === "refund");
+  };
+  const typeField = field("Type", h("div", {}, f.type, selectedSlots.type, typeQuestion));
   const basic = Object.keys(invoiceLabels).map((name) => paths[name]).filter((path) => controls[path]);
   const issuer = Object.keys(vendorLabels).map((name) => paths[name]);
   const basicGrid = h("div", { class: "grid2" }, ...basic.map((key) => controls[key]), typeField);
@@ -954,6 +969,7 @@ function docPane(d, extra, review, sourceLabel) {
   let saving = false;
   let paymentEvidence;
   let suggestedVendor;
+  askForType();
   const receiveInvoiceSuggestions = (data, org) => {
     paymentEvidence = data;
     sourceOrg = org;
@@ -974,6 +990,7 @@ function docPane(d, extra, review, sourceLabel) {
       f.amount.value = savedAmount;
     }
     detailEditor.receive(data, org);
+    creditHeading = data.invoice_detail_suggestions?.credit_note ?? null;
     for (const [name, label] of Object.entries(labels)) {
       let suggestion = data.invoice_suggestions?.[name];
       if (review && name === "vendor") {
@@ -1007,6 +1024,7 @@ function docPane(d, extra, review, sourceLabel) {
       } }, `Use ${suggestion.ocr ? "OCR " : "printed "}value · ${suggestion.value}`);
       sources[name].append(use, fieldSource(d, { evidence: suggestion.evidence }, label, org));
     }
+    askForType();
   };
   const saved = { ...savedVendorDetails, vendor: d.vendor, invoice_id: d.invoice_id,
     date: d.date, currency: d.currency, type: d.type || d.doc_type, note: d.note };
@@ -1134,10 +1152,11 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     recipient_name: "recipient.name", attention: "recipient.attention", billing_address: "recipient.address",
     subtotal: "totals.subtotal", outstanding_balance: "totals.total_due",
     service_start: "invoice_details.service_start", service_end: "invoice_details.service_end",
+    credited_invoice: "invoice_details.credited_invoice",
   };
   // BillCraft reads these itself, so a Mistral template neither has nor hides them.
   const PERIOD = { service_start: true, service_end: true };
-  const ownPaths = Object.keys(PERIOD).map((name) => scalarPaths[name]);
+  const ownPaths = [...Object.keys(PERIOD), "credited_invoice"].map((name) => scalarPaths[name]);
   let layout = null;
   let layoutKey;
   const scalarInputs = {};
@@ -1409,6 +1428,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     ["invoice_details", "Invoice details", [
       scalar("due_date", "Due date", "date"), scalar("payment_terms", "Payment terms"),
       scalar("service_start", "Service from", "date"), scalar("service_end", "Service through", "date"),
+      scalar("credited_invoice", "Credited invoice number"),
       scalar("po_number", "Purchase order number"), scalar("project", "Project")]],
     ["recipient", "Bill to", [
       scalar("recipient_name", "Recipient name"), scalar("attention", "Attention"),
@@ -1440,8 +1460,33 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   };
   const fields = () => Object.entries(scalarInputs).filter(([name, input]) =>
     changedFields.has(name) || input.value !== (savedFields[name] ?? ""));
+  let isCreditNote = false;
+  let latest;
+  // Fills in a suggestion until someone confirms or changes the field.
+  const prefill = (name) => {
+    const input = scalarInputs[name];
+    const period = Object.hasOwn(PERIOD, name) && Object.keys(PERIOD).some((key) => changedFields.has(key));
+    if (d.status !== "pending" || changedFields.has(name) || period || input.value !== (prefilled[name] ?? "")) return;
+    // The number of an original invoice means nothing for an ordinary invoice.
+    const candidate = name === "credited_invoice" && !isCreditNote ? null : latest.candidate(name);
+    // A later analysis can change or withdraw a suggestion that nobody confirmed.
+    input.value = prefilled[name] = candidate?.value ?? "";
+    if (candidate) selected[`fields.${name}`] = invoiceCandidateSource(candidate);
+    else delete selected[`fields.${name}`];
+  };
+  const showCredited = () => {
+    scalarControls[scalarPaths.credited_invoice].hidden = !isCreditNote && !scalarInputs.credited_invoice.value;
+  };
   return {
     form, accounts: accountsSlot,
+    creditNote(value) {
+      isCreditNote = value;
+      if (latest && !Object.hasOwn(latest.saved, "credited_invoice")) {
+        prefill("credited_invoice");
+        scalarSources.credited_invoice.paint();
+      }
+      showCredited();
+    },
     receive(data, org) {
       sourceOrg = org;
       savedSources = data.invoice_field_sources || {};
@@ -1453,18 +1498,17 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       }
       const saved = data.invoice_details || {};
       const candidates = review ? data.invoice_detail_suggestions?.details || {} : {};
+      latest = { saved: saved.fields || {},
+        candidate: (name) => layout && !layout.includes(scalarPaths[name]) ? null : candidates.fields?.[name] };
       for (const [name, input] of Object.entries(scalarInputs)) {
         const { label, suggestions, paint } = scalarSources[name];
-        const candidate = layout && !layout.includes(scalarPaths[name]) ? null : candidates.fields?.[name];
+        const candidate = latest.candidate(name);
         if (!changedFields.has(name)) {
           if (Object.hasOwn(saved.fields || {}, name)) {
             savedFields[name] = saved.fields[name];
             input.value = savedFields[name] ?? "";
-          } else if (d.status === "pending" && !(Object.hasOwn(PERIOD, name) && Object.keys(PERIOD).some((key) => changedFields.has(key))) && input.value === (prefilled[name] ?? "")) {
-            // A later analysis can change or withdraw a suggestion that nobody confirmed.
-            input.value = prefilled[name] = candidate?.value ?? "";
-            if (candidate) selected[`fields.${name}`] = invoiceCandidateSource(candidate);
-            else delete selected[`fields.${name}`];
+          } else {
+            prefill(name);
           }
         }
         const source = selected[`fields.${name}`];
@@ -1492,6 +1536,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       if (review && data.invoice_detail_suggestions?.several_periods) {
         scalarSources.service_start.suggestions.replaceChildren("The invoice prints several service periods. Check which one applies, or enter them in the line items.");
       }
+      showCredited();
       // Meanwhile, the suggestions can come from the PDF text alone.
       const analyzing = data.invoice_text_pending || ["queued", "processing"].includes(data.status);
       for (const group of groups) group.receive(saved[group.name], candidates[group.name], analyzing);
@@ -2768,6 +2813,7 @@ function settingsShell(page, arg, extra) {
 
 const ERP_OPERATIONS = {
   capabilities: "List supported operations", health: "Check the connection", upsert_invoice: "Create and update drafts",
+  upsert_credit_note: "Create and update draft credit notes",
   lookup_invoice_write: "Confirm sent drafts", attach_original: "Upload original PDFs", find_invoices: "Find duplicates",
   read_invoice: "Read invoice status", search_records: "Search vendors, tag targets and bank accounts", resolve_vendor: "Check vendor mappings",
   resolve_tags: "Check tag mappings", booked_transactions: "Read booked transactions", confirmed_allocations: "Read confirmed payments",
@@ -3081,7 +3127,7 @@ const ERP_PAYMENT = { iban: "IBAN", reference: "payment reference" };
 
 // Why an invoice has its status in the preview.
 function erpFinding(found) {
-  const records = () => found.records.map((record, index) => [index ? ", " : "", record.url ? h("a", { href: record.url, target: "_blank", rel: "noreferrer" }, record.id) : record.id, ` (${record.state})`]);
+  const records = () => found.records.map((record, index) => [index ? ", " : "", record.url ? h("a", { href: record.url, target: "_blank", rel: "noreferrer" }, record.id) : record.id, ` (${record.kind === "credit_note" ? "credit note, " : ""}${record.state})`]);
   const tag = () => {
     const effect = found.level === "blocked" ? "" : " The invoice is sent without this tag.";
     const matches = found.resolution.status === "ambiguous" ? ` (${found.resolution.records.map((record) => `${record.label} · ${record.id}`).join(", ")})` : "";
@@ -3091,8 +3137,9 @@ function erpFinding(found) {
     excluded_by_tag: () => `Excluded by the tag ${found.tag}.`,
     deleted: () => "The invoice is in Recently Deleted.",
     not_accepted: () => "Accept the invoice in the Inbox first.",
-    unsupported_type: () => `${TYPE_LABELS[found.document_type] || found.document_type} is not supported yet. Only ordinary invoices can be sent.`,
-    negative_total: () => "Invoices with a negative total are not supported yet.",
+    unsupported_type: () => `${TYPE_LABELS[found.document_type] || found.document_type} is not supported. Only invoices and credit notes from suppliers can be sent.`,
+    credit_notes_unsupported: () => "The installed ERP connector cannot create credit notes. Update it and the BillCraft module in the ERP.",
+    negative_total: () => "An invoice with a negative total cannot be sent. If it is a credit note, change its type to Credit Note.",
     awaiting_text: () => "Tagging rules are still waiting for the PDF text.",
     undecided_rules: () => found.exclusion ? `The PDF text could not be read completely, so a tagging rule could not decide whether to add ${found.exclusion}, which excludes invoices.`
       : "The PDF text could not be read completely, so tagging rules may have missed a tag. Check the tags.",
@@ -3100,6 +3147,7 @@ function erpFinding(found) {
     missing_date: () => "The invoice date is missing.",
     missing_total: () => "The total is missing.",
     missing_currency: () => "The currency is missing.",
+    unclear_tax_signs: () => "The tax of this credit note is negative. It is unclear whether that corrects an earlier tax. Enter the subtotal or the taxable base, so that BillCraft can tell.",
     invalid_tax_or_subtotal: () => "The saved subtotal or tax details cannot be sent as exact ERP amounts. Check these values in the invoice.",
     missing_vendor: () => "Choose a vendor for the invoice.",
     missing_group: () => `A tag from ${found.group} is missing.`,
@@ -3220,6 +3268,7 @@ const ERP_LINK_STATUS = {
   kept: ["ERP version kept", ""],
   changes_not_sent: ["Changes not sent", "amber"],
   blocked: ["Draft cannot be updated", "red"],
+  other_kind: ["Wrong type in the ERP", "red"],
   edited: ["Edited in the ERP", "amber"],
   posted: ["Posted", "green"],
   correct_in_erp: ["Correct in the ERP", "red"],
@@ -3233,13 +3282,18 @@ const ERP_ORPHAN = {
   not_accepted: "The invoice is back in the Inbox.",
   excluded: "A tag now excludes the invoice from the ERP.",
 };
+const ERP_KINDS = { invoice: "Invoice", credit_note: "Credit note" };
 const ERP_FIELDS = {
+  kind: "Type", credited_invoice: "Credited invoice",
   vendor: "Vendor", tags: "Tags", invoice_number: "Invoice number", invoice_date: "Invoice date", posting_date: "Posting date", due_date: "Due date",
   service_period: "Service period", total: "Total", subtotal: "Subtotal", taxes: "Taxes", payee: "Payee", iban: "IBAN", bic: "BIC", reference: "Payment reference", remittance: "Remittance text",
 };
 
 function erpDifferences(title, rows) {
-  return rows.length ? [h("div", {}, h("b", {}, title)), h("ul", {}, rows.map((row) => h("li", {}, `${ERP_FIELDS[row.field]}: ${row.before ?? "empty"} → ${row.after ?? "empty"}`)))] : null;
+  return rows.length ? [h("div", {}, h("b", {}, title)), h("ul", {}, rows.map((row) => {
+    const [before, after] = [row.before, row.after].map((value) => (row.field === "kind" && ERP_KINDS[value]) || value || "empty");
+    return h("li", {}, `${ERP_FIELDS[row.field]}: ${before} → ${after}`);
+  }))] : null;
 }
 
 // The ERP record of an invoice, what differs, and what a person can decide.
@@ -3255,6 +3309,7 @@ function erpLinkContent(link, act) {
       : h("div", {}, "The draft changed in the ERP, but not in a value that BillCraft can compare.")) : null,
     erpDifferences(link.status === "correct_in_erp" ? "BillCraft has other values. BillCraft never changes a posted invoice, so correct it in the ERP" : "Changes in BillCraft that the ERP does not have", link.changes),
     link.can_overwrite ? erpDifferences("Overwrite would change in the ERP", link.overwrite) : null,
+    link.status === "other_kind" ? h("div", {}, "The type changed after the transfer, and BillCraft cannot change it in the ERP. Delete the draft in the ERP, choose Check now and send it again.") : null,
     link.findings.map((found) => h("div", { class: "muted" }, erpFinding(found))),
     link.message ? h("div", { class: "muted" }, link.message) : null,
     link.problem ? h("div", { class: "muted" }, `The last check failed: ${link.problem}`) : null,
@@ -3451,6 +3506,7 @@ const ERP_PAYMENT_STATUS = {
 const ERP_PAYMENT_DOUBT = {
   not_linked: "The invoice has no ERP record.",
   not_posted: "The invoice is not posted in the ERP.",
+  credit_note: "A credit note is not paid. Once it is assigned in the ERP, the credited invoice shows its amount.",
   not_imported: "The bookings are still being read for the first time.",
   stale: "The bank data is not recent. Check the ERP connection, and the bank import in the ERP.",
   no_amounts: "The ERP did not report the invoice's total or open amount.",
