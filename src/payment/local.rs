@@ -158,7 +158,11 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
                     // The image shows the text of the PDF as well, so Tesseract must find some.
                     unread.push(format!("Tesseract found no text on page {number}."));
                 } else {
-                    add_from_images(&mut page.words, words);
+                    if !add_from_images(&mut page.words, words) {
+                        unread.push(format!(
+                            "Page {number} has lines that are partly text and partly an image. Check them in the PDF."
+                        ));
+                    }
                 }
             }
             Err(RunError::Missing) => unread.push(format!(
@@ -174,36 +178,38 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
     Ok((found, unread))
 }
 
-/// Adds the words that only images contain. Of the others, the PDF has the exact text.
-fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) {
-    let last = words.iter().map(|word| word.line).max().unwrap_or(0);
-    let new: Vec<_> = recognized
-        .into_iter()
-        .filter_map(|word| {
-            let [a, b, c, d] = word.region;
-            let mut known = words.iter().filter(|other| {
-                let [left, top, right, bottom] = other.region;
-                a < right && left < c && b < bottom && top < d
-            });
-            let line = last + word.line;
-            let Some(first) = known.next() else {
-                return Some(Word { line, ..word });
-            };
-            // A label can be text while its value next to it is part of the image.
-            let label = first.text.trim();
-            let rest = word.text.strip_prefix(label)?.trim();
-            // Tesseract does not say where the value starts. With letters as wide as those of the
-            // label, a gap between them stays visible.
-            let letter = (first.region[2] - first.region[0]) / label.chars().count() as f64;
-            let left = (c - letter * rest.chars().count() as f64).max(first.region[2]);
-            (known.next().is_none() && !rest.is_empty() && left < c).then(|| Word {
-                text: rest.into(),
-                line,
-                region: [left, b, c, d],
-            })
-        })
-        .collect();
+/// Adds the lines that only images contain. The PDF has the exact text of the others. Whether the
+/// two fit together is not certain, so a line is never combined from both. Returns whether nothing
+/// was left out because of that.
+fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) -> bool {
+    // How much of the width of a word is text in the PDF.
+    let known = |word: &Word| {
+        let [a, b, c, d] = word.region;
+        let shares = words.iter().filter_map(|other| {
+            let [left, top, right, bottom] = other.region;
+            (b < bottom && top < d).then(|| (c.min(right) - a.max(left)).max(0.) / (c - a))
+        });
+        shares.sum::<f64>()
+    };
+    let mut complete = true;
+    let mut new = Vec::new();
+    let first = words.iter().map(|word| word.line + 1).max().unwrap_or(0);
+    for line in recognized.chunk_by(|a, b| a.line == b.line) {
+        // Tesseract can read a label and a value next to it as one word.
+        let extra = line.iter().filter(|word| known(word) < 0.7);
+        let mut extra = extra.filter(|word| word.text.contains(char::is_alphanumeric));
+        if line.iter().any(|word| known(word) > 0.) {
+            complete &= extra.next().is_none();
+            continue;
+        }
+        new.extend(line.iter().map(|word| Word {
+            text: word.text.clone(),
+            line: first + word.line,
+            region: word.region,
+        }));
+    }
     words.extend(new);
+    complete
 }
 
 /// The area of all images on each page in square points, from the table of `pdfimages -list`.
@@ -426,13 +432,13 @@ mod tests {
             languages: "eng".into(),
         };
         let (pages, unread) = read(b"%PDF-", 1, &tools).await?;
-        assert!(unread.is_empty(), "{unread:?}");
+        assert!(unread[0].contains("partly an image"), "{unread:?}");
         let words: Vec<_> = pages[0]
             .words
             .iter()
             .map(|word| word.text.as_str())
             .collect();
-        assert_eq!(words, ["Betrag:", "112,30", "EUR"]);
+        assert_eq!(words, ["Betrag:", "112,30"]);
         Ok(())
     }
 
@@ -452,65 +458,34 @@ mod tests {
     }
 
     #[test]
-    fn a_page_with_text_only_gets_new_words_from_its_images() {
+    fn lines_are_never_combined_from_text_and_an_image() {
         let word = |text: &str, line, left: f64, top: f64| Word {
             text: text.into(),
             line,
             region: [left, top, left + 0.1, top + 0.02],
         };
-        // The label is text, and its value is part of the image.
-        let mut words = vec![word("IBAN:", 4, 0.1, 0.1), word("Betrag:", 4, 0.1, 0.8)];
-        let recognized = vec![
-            word("lBAN:", 1, 0.102, 0.101),
-            word("AT61", 1, 0.3, 0.1),
-            word("BIC:", 2, 0.1, 0.6),
-            Word {
-                region: [0.1, 0.8, 0.27, 0.82],
-                ..word("Betrag:12,30", 3, 0.1, 0.8)
-            },
-        ];
-        add_from_images(&mut words, recognized);
-        let lines: Vec<_> = words.iter().map(|w| (w.text.as_str(), w.line)).collect();
-        assert_eq!(
-            lines,
-            [
-                ("IBAN:", 4),
-                ("Betrag:", 4),
-                ("AT61", 5),
-                ("BIC:", 6),
-                ("12,30", 7)
-            ]
-        );
-        assert_eq!(words[4].region, [0.2, 0.8, 0.27, 0.82]);
-        // A value far away from its label keeps its distance, so the plugin does not join them.
-        let mut words = vec![word("Betrag:", 1, 0.1, 0.8)];
-        let far = Word {
-            region: [0.1, 0.8, 0.9, 0.82],
-            ..word("Betrag:12,30", 1, 0.1, 0.8)
+        let merged = |recognized: Vec<Word>| {
+            let mut words = vec![word("Betrag:", 4, 0.1, 0.1), word("1", 4, 0.21, 0.1)];
+            let complete = add_from_images(&mut words, recognized);
+            let added = words[2..].iter().map(|w| (w.text.clone(), w.line));
+            (added.collect::<Vec<_>>(), complete)
         };
-        add_from_images(&mut words, vec![far]);
-        assert!((words[1].region[0] - 0.829).abs() < 0.001);
-    }
-
-    #[tokio::test]
-    async fn a_scanned_slip_below_a_printed_invoice_is_read() -> Result<()> {
-        let tools = worker::tools();
-        if !tools.complete() || tools.find("pdfimages").is_none() {
-            eprintln!("skipped: Poppler or Tesseract is not installed");
-            return Ok(());
-        }
-        let settings = json!({"enabled": true, "plugin": plugin::testing::LOCAL});
-        let setup = Setup::new(serde_json::from_value(settings)?, &[]);
-        let pdf = include_bytes!("../../tests/fixtures/payment-slips/mixed.pdf");
-        let analysis = recognize(pdf, 1, &setup).await?;
-        let mut slips = analysis.instructions.iter();
-        let printed = &slips.find(|slip| !slip.invoice_text).unwrap().printed;
-        assert_eq!(printed["amount"].value.as_deref(), Some("12.30"));
-        assert_eq!(
-            printed["iban"].value.as_deref(),
-            Some("AT611904300234573201")
-        );
-        Ok(())
+        // The same line again, with a mark that is not text.
+        let same = vec![word("Betrag:l", 1, 0.102, 0.1), word("|", 1, 0.9, 0.1)];
+        assert_eq!(merged(same), (vec![], true));
+        // Only a part of the amount is text.
+        let amount = vec![word("Betrag:", 1, 0.1, 0.1), word("234,56", 1, 0.33, 0.1)];
+        assert_eq!(merged(amount), (vec![], false));
+        let both = Word {
+            region: [0.1, 0.7, 0.4, 0.72],
+            ..word("Betrag:12,30", 1, 0.1, 0.7)
+        };
+        let mut words = vec![word("Betrag:", 1, 0.1, 0.7)];
+        assert!(!add_from_images(&mut words, vec![both]));
+        assert_eq!(words.len(), 1);
+        let other = vec![word("IBAN:", 2, 0.1, 0.6), word("AT61", 2, 0.3, 0.6)];
+        let added = vec![("IBAN:".into(), 7), ("AT61".into(), 7)];
+        assert_eq!(merged(other), (added, true));
     }
 
     #[cfg(unix)]
