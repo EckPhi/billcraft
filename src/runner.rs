@@ -41,7 +41,8 @@ pub struct App {
 }
 
 pub enum ExportJob {
-    /// One invoice, to one destination or to all that still need it.
+    /// One invoice, to all destinations that still need it. With `dest_id`, continues only the
+    /// export there that waited.
     Auto {
         doc_id: String,
         dest_id: Option<String>,
@@ -594,6 +595,7 @@ pub async fn scheduler(app: Arc<App>) {
 pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<ExportJob>) {
     settle_interrupted(&app);
     while let Some(job) = rx.recv().await {
+        let resumed = matches!(&job, ExportJob::Auto { dest_id, .. } if dest_id.is_some());
         let (doc_ids, dest_filter, manual, partial, send_partial) = match job {
             ExportJob::Auto { doc_id, dest_id } => (vec![doc_id], dest_id, false, vec![], false),
             ExportJob::Manual {
@@ -649,6 +651,10 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                 .filter(|d| crate::export::applies(d, &dest, manual))
                 .filter(|d| {
                     let record = d.exports.get(&dest.id);
+                    // Two jobs can continue the same export. The second must not send it again.
+                    if resumed && record.is_none_or(|e| e.status != BLOCKED) {
+                        return false;
+                    }
                     let seen = partial
                         .iter()
                         .find(|p| p.doc_id == d.id && p.dest_id == dest.id);
@@ -670,9 +676,7 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
             // A manual export reports that as a failure, unless an automatic one already waits.
             let waits = |d: &Document| {
                 let record = d.exports.get(&dest.id);
-                let waiting = record.is_some_and(|e| e.status == BLOCKED);
-                missing.is_some()
-                    && (!manual || (waiting && crate::export::applies(d, &dest, false)))
+                missing.is_some() && (!manual || record.is_some_and(|e| e.status == BLOCKED))
             };
             let (held, mut todo): (Vec<Document>, Vec<Document>) = todo
                 .into_iter()

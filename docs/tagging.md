@@ -295,7 +295,8 @@ before reporting success. Set `skip_partial: true` to leave out the deliveries i
 of confirming them. Validation is repeated, so changed classifications may require a new
 confirmation. ZIP GET/POST endpoints return HTTP 409 with this report until acknowledged (GET
 uses a `confirmation` query parameter; POST uses the JSON field). ZIP confirmation tokens come
-from ZIP validation, not destination validation. Blockers cannot be overridden. ZIP exports
+from ZIP validation, not destination validation. `unavailable_destinations` lists selected destinations
+that cannot get the invoices because their exporter is not installed, with `id`, `name` and `error`. Blockers cannot be overridden. ZIP exports
 contain only accepted, non-deleted invoices of the request's organization; an ID from another
 organization returns 404. Invoices whose PDF file cannot be read are left out and listed in the
 `X-Billcraft-Skipped` response header (comma-separated IDs). These changes

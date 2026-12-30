@@ -4,18 +4,18 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 function harness(report) {
-  const calls = [], dialogs = [];
+  const calls = [], dialogs = [], toasts = [];
   const context = vm.createContext({
     S: { destinations: [{id:'folder',enabled:true}], ui:{} },
     api: async (method, url, body) => { calls.push({url,body}); return url.endsWith('export-validation') ? report : {...report, validation_required:false, queued:true}; },
     modal: (title, body, actions) => dialogs.push({title,body,actions}),
     h: (...args) => args, field: (...args) => args, sel: () => ({value:'folder'}),
-    toast: () => {}, setTimeout: () => {}, reload: async () => {}, render: () => {}, fmtDate: x => x,
+    toast: (...args) => toasts.push(args), setTimeout: () => {}, reload: async () => {}, render: () => {}, fmtDate: x => x,
   });
   const source = fs.readFileSync('web/app.js','utf8');
   vm.runInContext(source.slice(source.indexOf('const EXPORT_FAILURES'), source.indexOf('// ---------- tags ----------')),context);
   vm.runInContext(source.slice(source.indexOf('const pluginSearchPath ='), source.indexOf('function pluginMissing(')), context);
-  return {context,calls,dialogs};
+  return {context,calls,dialogs,toasts};
 }
 const entry = (id,group) => ({id,groups:[group],group_ids:[group]});
 
@@ -239,4 +239,14 @@ test('single invoices are not sent to a destination by booking month', () => {
   context.exportDialog(['a']);
   assert.equal(dialogs.length, 1);
   assert.deepEqual([...offered], ['', 'folder']);
+});
+
+test('an export names the destinations whose exporter is not installed', async () => {
+  const report = {blocked:[],warnings:[],partial:[],eligible_ids:['ok'],validation_required:false};
+  const started = harness(report);
+  await started.context.runInvoiceExport({ids:['ok']});
+  assert.deepEqual(started.toasts, [['Export started']]);
+  const missing = harness({...report, unavailable_destinations:[{id:'folder',name:'Archive',error:'The exporter gone is not installed'}]});
+  await missing.context.runInvoiceExport({ids:['ok']});
+  assert.deepEqual(missing.toasts, [['Not sent to Archive: The exporter gone is not installed', true]]);
 });

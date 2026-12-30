@@ -1418,6 +1418,13 @@ fn export_selection(
         let token = crate::store::hex(&Sha256::digest(serde_json::to_vec(&json!({"report":report,"snapshots":snapshots,"destinations":dests,"zip":b.for_zip})).unwrap()));
         report["validation_required"] = json!((!blocked.is_empty() || !warnings.is_empty() || (!b.skip_partial && !partial.is_empty())) && b.confirmation.as_deref() != Some(token.as_str()));
         report["validation_token"] = json!(token);
+        // Nothing can be sent there now, which the saved export status does not always show.
+        let unavailable: Vec<_> = dests.iter()
+            .filter(|dest| !b.for_zip && docs.iter().any(|d| crate::export::applies(d, dest, true)))
+            .filter_map(|dest| Some(json!({"id": dest.id, "name": dest.name,
+                "error": crate::plugin_store::missing::exporter_missing(s, &dest.kind)?})))
+            .collect();
+        report["unavailable_destinations"] = json!(unavailable);
         Ok(ExportSelection { report, docs, contexts, partial })
     })
 }
@@ -5414,6 +5421,17 @@ mod tag_tests {
         }
         let only = json!({"ids":["partial"], "destination_id":"one", "skip_partial":true});
         assert_eq!(export(only).await.1["queued"], false);
+
+        // The answer names destinations whose exporter is missing. The others still get the invoice.
+        store.update(|s| {
+            s.destinations[0].kind = "gone".into();
+            s.destinations[0].name = "Archive".into();
+        });
+        let (_, sent) = export(json!({"ids":["clean"]})).await;
+        assert_eq!(sent["queued"], true);
+        let expected =
+            json!([{"id":"one", "name":"Archive", "error":"The exporter gone is not installed"}]);
+        assert_eq!(sent["unavailable_destinations"], expected);
 
         // A ZIP download delivers nothing.
         let zip = json!({"ids":["partial"], "for_zip":true});

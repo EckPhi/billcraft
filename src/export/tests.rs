@@ -654,11 +654,21 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         plugin_store::install_exporter_snapshot(s, package(installed), "unavailable-exporter")
             .unwrap();
     });
-    let (app, rx) = runner::App::new(store.clone(), true);
-    assert_eq!(crate::web::requeue_unblocked(&app), 1);
-    drop(app);
-    let (worker, _jobs) = runner::App::new(store.clone(), true);
-    runner::export_worker(worker, rx).await;
+    let resume = |times: usize| {
+        let (app, rx) = runner::App::new(store.clone(), true);
+        for _ in 0..times {
+            app.resume_export("inv".into(), id.into());
+        }
+        let (worker, _) = runner::App::new(store.clone(), true);
+        runner::export_worker(worker, rx)
+    };
+    assert_eq!(queued(), 1);
+    resume(1).await;
+    let failed = store.read(|s| s.documents[0].exports[id].clone());
+    assert_eq!(failed.status, "failed");
+    // A second job for the same wait does not try again.
+    resume(2).await;
+    assert_eq!(store.read(|s| s.documents[0].exports[id].clone()), failed);
     store.read(|s| {
         let retry = &s.documents[0].exports;
         // The failures at the other destinations have nothing to do with the installed plugin.
