@@ -311,23 +311,36 @@ pub struct RegisterSource {
 }
 
 /// A value still comes from the register while it shares a word or number with the original, or has
-/// a similar one, such as a corrected spelling. In doubt the source stays, and the user can remove it.
+/// a similar word, such as a corrected spelling. In doubt the source stays, and the user can remove it.
 fn from_register(value: &str, original: &str) -> bool {
+    // This runs while the store is locked, so the limit bounds the work for all words together.
     let words = |text: &str| -> Vec<String> {
+        let text: String = text.chars().take(1024).collect();
         text.split(|c: char| !c.is_alphanumeric())
             .filter(|word| !word.is_empty())
             .map(str::to_lowercase)
             .collect()
     };
-    let original = words(original);
-    words(value)
-        .iter()
-        .any(|word| original.iter().any(|other| similar(word, other)))
+    let has_letter = |word: &str| word.chars().any(char::is_alphabetic);
+    let mut original = words(original);
+    // Many addresses have the same house number, so a short number says nothing next to other words.
+    if original.iter().any(|word| has_letter(word)) {
+        original.retain(|word| has_letter(word) || word.len() > 3);
+    }
+    words(value).iter().any(|word| {
+        original
+            .iter()
+            .any(|other| word == other || (has_letter(word) && similar(word, other)))
+    })
 }
 
-/// Whether at most half of the characters differ (Levenshtein distance).
+/// Whether at most a third of the characters differ (Levenshtein distance).
 fn similar(a: &str, b: &str) -> bool {
     let b: Vec<char> = b.chars().collect();
+    let length = a.chars().count();
+    if length.abs_diff(b.len()) * 3 > length.max(b.len()) {
+        return false;
+    }
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, from) in a.chars().enumerate() {
         let mut diagonal = row[0];
@@ -338,7 +351,7 @@ fn similar(a: &str, b: &str) -> bool {
             row[j + 1] = substituted.min(diagonal + 1).min(row[j] + 1);
         }
     }
-    row[b.len()] * 2 <= a.chars().count().max(b.len())
+    row[b.len()] * 3 <= length.max(b.len())
 }
 
 impl Vendor {
@@ -879,4 +892,45 @@ pub struct RunItem {
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..16].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_values_survive_corrections_but_not_replacements() {
+        let address = "Hauptplatz 1, 4020 Linz";
+        for (value, original, kept) in [
+            ("Mueller", "Müller", true),
+            ("Lins", "Linz", true),
+            ("Exapmle", "Example", true),
+            ("Beta GmbH", "Alpha GmbH", true),
+            ("24/7 Shop", "24/7", true),
+            ("Hauptplaz 2, 4020 Linz", address, true),
+            ("Linz", address, true),
+            ("Ring 5, Wien", address, false),
+            // Many addresses have the same house number or a similar postal code.
+            ("Ringstraße 1, 1010 Wien", address, false),
+            ("Ring 1, 4030 Graz", address, false),
+            ("Other", "Example", false),
+            ("", "Example", false),
+        ] {
+            assert_eq!(from_register(value, original), kept, "{value} / {original}");
+        }
+    }
+
+    #[test]
+    fn a_huge_value_is_compared_quickly() {
+        // This runs while the store is locked. Many words add up even if each one is short.
+        let original = "a".repeat(1024);
+        for value in [
+            "b".repeat(2 << 20),
+            format!("{} ", "b".repeat(1000)).repeat(2000),
+        ] {
+            let started = std::time::Instant::now();
+            assert!(!from_register(&value, &original));
+            assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        }
+    }
 }

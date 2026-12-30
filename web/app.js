@@ -5136,12 +5136,10 @@ function currentEntry(candidate, name) {
 }
 
 // Fills in the vendor form from a company that the user selects. Nothing is saved here.
-// `setSource` receives the source of the filled in details, or null without any.
-function companySearch(inputs, setSource) {
+// `register` is the `registerDetails` of the form.
+function companySearch(inputs, register) {
   const org = currentOrg;
   const content = h("div", {});
-  // What the last selection filled in, so that another one, from any register, leaves no parts of it.
-  const filledIn = new Map();
   const panel = h("details", { class: "vendor-lookup" }, h("summary", {}, "Search company register"), content);
   panel.addEventListener("toggle", async () => {
     if (!panel.open || content.dataset.loaded || org !== currentOrg) return;
@@ -5156,7 +5154,7 @@ function companySearch(inputs, setSource) {
       }
       const choice = sel(providers[0].id, providers.map((provider) => [provider.id, provider.name]), { "aria-label": "Company register" });
       const form = h("div", {});
-      const draw = () => form.replaceChildren(companySearchForm(providers.find((provider) => provider.id === choice.value), inputs, org, filledIn, setSource));
+      const draw = () => form.replaceChildren(companySearchForm(providers.find((provider) => provider.id === choice.value), inputs, org, register));
       choice.addEventListener("change", draw);
       draw();
       content.replaceChildren(field("Company register", choice), form);
@@ -5165,7 +5163,7 @@ function companySearch(inputs, setSource) {
   return panel;
 }
 
-function companySearchForm(provider, inputs, org, filledIn, setSource) {
+function companySearchForm(provider, inputs, org, register) {
   const caps = provider.capabilities;
   const country = sel(caps.jurisdictions[0], caps.jurisdictions.map((code) => [code, `${supplierCountry(code)} (${code})`]), { "aria-label": "Company country" });
   const name = inp(inputs.name.value, { maxlength: 300, "aria-label": "Company name" });
@@ -5198,34 +5196,19 @@ function companySearchForm(provider, inputs, org, filledIn, setSource) {
   };
   const fill = (candidate) => {
     const { record } = candidate;
-    const edited = [];
-    for (const [target, value] of filledIn) {
-      if (inputs[target].value === value) inputs[target].value = "";
-      else if (inputs[target].value.trim()) edited.push(target);
-    }
-    filledIn.clear();
+    const values = {};
     let retrieved_at;
-    const filled = [["legal_name", "name", "name"], ["registered_office", "postal_address", "address"]].filter(([source, target]) => {
-      const value = caps.company_search.save.includes(source) ? currentField(candidate, source) : "";
-      if (value) {
-        inputs[target].value = value;
-        // The input can drop line breaks, which is not an edit by the user.
-        filledIn.set(target, inputs[target].value);
-        retrieved_at ||= currentEntry(candidate, source).retrieved_at;
-      }
-      return value;
-    }).map(([, , label]) => label);
+    for (const [field, target] of [["legal_name", "name"], ["registered_office", "postal_address"]]) {
+      const value = caps.company_search.save.includes(field) ? currentField(candidate, field) : "";
+      if (!value) continue;
+      values[target] = value;
+      retrieved_at ||= currentEntry(candidate, field).retrieved_at;
+    }
     const { source, jurisdiction, namespace, id } = record;
-    setSource(filled.length ? { source, jurisdiction, namespace, id, retrieved_at, ...Object.fromEntries(filledIn) } : null);
+    register.fill({ source, jurisdiction, namespace, id, retrieved_at }, values);
+    const filled = Object.keys(values).map((target) => REGISTER_FIELDS[target]);
     result.replaceChildren(h("p", { class: "notice" },
-      filled.length ? `Filled in the ${filled.join(" and ")}. Review the form before you save it.` : "The source gave no details that can be saved. Enter them by hand."),
-      // An edited value can be typed by hand or still belong to the previous company.
-      ...edited.filter((target) => !filledIn.has(target)).map((target) => {
-        const label = REGISTER_FIELDS[target];
-        const kept = h("p", { class: "notice" }, `Your edited ${label} was kept. Check that it belongs to this company. `,
-          h("button", { type: "button", class: "btn sm", onclick: () => { inputs[target].value = ""; kept.remove(); } }, `Clear ${label}`));
-        return kept;
-      }));
+      filled.length ? `Filled in the ${filled.join(" and ")}. Review the form before you save it.` : "The source gave no details that can be saved. Enter them by hand."));
   };
   const query = () => JSON.stringify([country.value, name.value, locality.value]);
   const select = (candidate) => {
@@ -5250,7 +5233,7 @@ function companySearchForm(provider, inputs, org, filledIn, setSource) {
     if (busy) return;
     result.replaceChildren();
     return ask({ legal_name: name.value, locality: locality.value }, "Searching…", (reply) => result.replaceChildren(
-      reply.more ? h("p", {}, "The source found more companies. Enter a longer name or a locality to see others.") : null,
+      ...(reply.more ? [h("p", {}, "The source found more companies. Enter a longer name or a locality to see others.")] : []),
       ...reply.candidates.map((candidate) => {
         const { record } = candidate;
         const title = currentField(candidate, "legal_name") || candidate.fields.find((entry) => entry.field === "legal_name")?.value || record.id;
@@ -5284,10 +5267,14 @@ function registerSummary({ register_source: source }) {
     [`${registerLabel(source)}: ${source.namespace} ${source.id}`, registerChanges(source.changed)].filter(Boolean).join(" · "));
 }
 
-// The source of register details in the vendor form. It follows the edits in the form. The server
-// decides on saving whether the values were replaced.
-function registerNote(inputs, source) {
-  const element = h("div", { "aria-live": "polite" });
+// The register details in the vendor form: fills them in, shows their source, and follows the edits.
+// The server decides on saving whether the values were replaced.
+function registerDetails(inputs, source) {
+  const note = h("div", { "aria-live": "polite" });
+  // What the selections filled in, so that another one, from any register, leaves no parts of it.
+  // An entry is `carried` if the person edited it and then selected a company without that detail.
+  const filledIn = new Map();
+  const beside = Object.fromEntries(Object.keys(REGISTER_FIELDS).map((key) => [key, h("div", { "aria-live": "polite" })]));
   let shown;
   const draw = () => {
     const changes = source ? registerChanges(registerFields(source).filter((key) => inputs[key].value.trim() !== source[key])) : "";
@@ -5295,17 +5282,45 @@ function registerNote(inputs, source) {
     const next = JSON.stringify([source, changes]);
     if (next === shown) return;
     shown = next;
-    if (!source) return element.replaceChildren();
-    element.replaceChildren(h("div", { class: "notice register-source" },
+    if (!source) return note.replaceChildren();
+    note.replaceChildren(h("div", { class: "notice register-source" },
       h("div", {}, `${registerLabel(source)}: ${source.source}`),
       h("div", {}, `${source.namespace} ${source.id} · Looked up ${fmtDate(source.retrieved_at)}`),
       changes ? h("div", {}, h("strong", {}, changes), h("div", { class: "small" }, "When you save, the note goes away if the values were replaced completely.")) : null,
-      h("button", { type: "button", class: "btn sm", onclick: () => set(null) }, "Remove note")));
+      h("button", { type: "button", class: "btn sm", onclick: () => { source = null; draw(); } }, "Remove note")));
   };
-  const set = (next) => { source = next; draw(); };
-  for (const key of Object.keys(REGISTER_FIELDS)) inputs[key].addEventListener("input", draw);
+  const settle = (key) => { filledIn.delete(key); beside[key].replaceChildren(); };
+  // Only the person knows whether an edited value is their own or still that of the previous company.
+  const carry = (key, entry) => {
+    const label = REGISTER_FIELDS[key];
+    entry.carried = true;
+    beside[key].replaceChildren(h("div", { class: "notice register-source" },
+      h("div", {}, `This ${label} was filled in from ${entry.from} and then edited. The company that you selected now has no ${label}. Clear it, unless you entered another one yourself.`),
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "btn sm", onclick: () => { inputs[key].value = ""; settle(key); } }, `Clear ${label}`),
+        h("button", { type: "button", class: "btn sm", onclick: () => settle(key) }, "I entered it myself"))));
+  };
+  const fill = (record, values) => {
+    for (const [key, entry] of [...filledIn]) {
+      const value = inputs[key].value;
+      if (value === entry.value) inputs[key].value = "";
+      if (!inputs[key].value.trim() || values[key]) settle(key);
+      else carry(key, entry);
+    }
+    for (const [key, value] of Object.entries(values)) {
+      inputs[key].value = value;
+      // The input can drop line breaks, which is not an edit by the user.
+      filledIn.set(key, { value: inputs[key].value, from: `${record.namespace} ${record.id}` });
+    }
+    source = Object.keys(values).length ? { ...record, ...Object.fromEntries(Object.keys(values).map((key) => [key, inputs[key].value])) } : null;
+    draw();
+  };
+  for (const key of Object.keys(REGISTER_FIELDS)) inputs[key].addEventListener("input", () => {
+    if (filledIn.get(key)?.carried && !inputs[key].value.trim()) settle(key);
+    draw();
+  });
   draw();
-  return { element, set, get: () => source };
+  return { note, beside, fill, source: () => source, unresolved: () => [...filledIn].find(([, entry]) => entry.carried)?.[0] };
 }
 
 const SUPPLIER_MATCH = { valid: "confirmed by the source", invalid: "rejected by the source", not_processed: "not compared by the source" };
@@ -5357,15 +5372,17 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   }));
   const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
-  const note = registerNote(inputs, vendor?.register_source);
+  const register = registerDetails(inputs, vendor?.register_source);
   const body = [
     detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice before creating the vendor.") : null,
     // Beside invoice details, a register could mix the data of two companies.
-    vendor || detected ? null : companySearch(inputs, note.set),
-    note.element,
+    vendor || detected ? null : companySearch(inputs, register),
+    register.note,
     inputField("name"),
+    register.beside.name,
     h("div", { class: "grid2" }, inputField("contact_email"), inputField("website")),
     inputField("postal_address"),
+    register.beside.postal_address,
     h("div", { class: "grid2" }, inputField("tax_id"), inputField("vat_id"), inputField("iban"), inputField("bic")),
     detected ? vendorBankAccountOptions(detected.accounts, inputs, detected) : null,
     inputField("sender_addresses", "Use one address per line. Exact addresses take priority over domain rules."),
@@ -5378,11 +5395,16 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
     label: assign ? "Create and assign" : "Save vendor", class: "primary", onclick: async () => {
       if (currentOrg !== sourceOrg) throw new Error("The organization changed. Open the vendor form again.");
       if (!inputs.contact_email.reportValidity()) throw new Error("Enter a valid contact email.");
+      const unresolved = register.unresolved();
+      if (unresolved) {
+        inputs[unresolved].focus();
+        throw new Error(`Check the ${REGISTER_FIELDS[unresolved]}. It was filled in for the company that you selected before.`);
+      }
       const payload = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
       payload.sender_addresses = addresses();
       payload.domains = payload.domains.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
-      if (vendor) payload.remove_register_source = Boolean(vendor.register_source) && !note.get();
-      else if (note.get()) payload.register_source = note.get();
+      if (vendor) payload.remove_register_source = Boolean(vendor.register_source) && !register.source();
+      else if (register.source()) payload.register_source = register.source();
       if (assign) {
         await assign({ action: "create", vendor: payload });
       } else {

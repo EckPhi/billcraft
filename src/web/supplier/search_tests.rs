@@ -181,7 +181,7 @@ async fn a_vendor_keeps_its_register_source_until_it_is_replaced_or_removed() ->
     assert_eq!(note, unchanged);
 
     // The note covers what is left, then goes away and stays away.
-    let note = edit(id.clone(), json!({"postal_address": "Donaustraße 5, Wien"})).await;
+    let note = edit(id.clone(), json!({"postal_address": "Ring 5, Wien"})).await;
     assert_eq!(note["postal_address"], Value::Null);
     assert_eq!(note["changed"], json!([]));
     let note = edit(id.clone(), json!({"name": "Other"})).await;
