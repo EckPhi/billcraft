@@ -1,0 +1,298 @@
+use super::*;
+use crate::model::{Destination, Integration, State};
+use crate::store::Store;
+
+const FIRST: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const SECOND: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+/// In every credential below, so that a search of the data folder finds each of them.
+const MARK: &str = "find-me";
+
+fn keys(lines: &str) -> Keys {
+    Keys::Same(Arc::new(Vault::from_lines(lines).unwrap()))
+}
+
+fn populate(store: &Store) -> Result<()> {
+    let org = store.org("").id;
+    store.try_update(|state| {
+        state.settings.smtp.password = format!("{MARK}-smtp");
+        state.plugins.push(serde_json::from_value(json!({
+            "id": "shop", "name": "Shop", "updated_at": "2026-01-01T00:00:00Z",
+            "definition": {"id": "shop", "configSchema": {"pin": {"type": "password"}, "region": {"type": "string"}}},
+        }))?);
+        state.integrations.push(serde_json::from_value::<Integration>(json!({
+            "id": "website", "org_id": org, "name": "Shop", "kind": "plugin", "plugin_id": "shop",
+            "config": {"pin": format!("{MARK}-pin"), "region": "Linz"},
+            "credentials": {"username": "me", "password": format!("{MARK}-password"), "otp_secret": format!("{MARK}-otp")},
+            "created_at": "2026-01-01T00:00:00Z",
+        }))?);
+        state.integrations.push(serde_json::from_value::<Integration>(json!({
+            "id": "mail", "org_id": org, "name": "Mail", "kind": "email",
+            "email": {"imap_server": "imap.example", "imap_port": 993, "username": "me", "password": format!("{MARK}-imap")},
+            "created_at": "2026-01-01T00:00:00Z",
+        }))?);
+        state.destinations.push(serde_json::from_value::<Destination>(json!({
+            "id": "target", "org_id": org, "type": "webhook", "name": "Target", "enabled": false,
+            "fields": {
+                "url": format!("https://example.com/?token={MARK}-url"),
+                "headers": {"X-Key": format!("{MARK}-header")},
+                "directoryPath": "/invoices",
+            },
+            "secret_fields": ["headers"], "created_at": "2026-01-01T00:00:00Z",
+        }))?);
+        state.notifications.insert(org.clone(), serde_json::from_value(json!({
+            "channel": "webhook", "url": format!("https://example.com/{MARK}-hook"),
+        }))?);
+        Ok(())
+    })?;
+    store.read(|state| {
+        let vault = &state.secrets.vault;
+        let db = store.db.lock().unwrap();
+        let place = supplier_place(&org, "register", "https://example.com/lookup", None);
+        let (secret, key) = vault.seal(&place, &format!("{MARK}-register"))?;
+        db.execute(
+            "INSERT INTO supplier_credentials (org_id, plugin_id, lookup, reconcile, secret, key_id)
+             VALUES (?1, 'register', 'https://example.com/lookup', NULL, ?2, ?3)",
+            params![org, secret, key],
+        )?;
+        let (secret, key) = vault.seal(&erp_place("erp"), &format!("{MARK}-erp"))?;
+        db.execute(
+            "INSERT INTO erp_credentials (connection_id, secret, key_id) VALUES ('erp', ?1, ?2)",
+            params![secret, key],
+        )?;
+        Ok(())
+    })
+}
+
+fn erp(store: &Store) -> Option<String> {
+    store.read(|state| {
+        let db = store.db.lock().unwrap();
+        crate::financial::storage::credential(&db, &state.secrets.vault, "erp").unwrap()
+    })
+}
+
+fn assert_readable(store: &Store) {
+    store.read(|state| {
+        let website = &state.integrations[0];
+        assert_eq!(state.settings.smtp.password, "find-me-smtp");
+        assert_eq!(website.credentials.password, "find-me-password");
+        assert_eq!(website.credentials.otp_secret, "find-me-otp");
+        assert_eq!(website.config["pin"], "find-me-pin");
+        let mailbox = state.integrations[1].email.as_ref().unwrap();
+        assert_eq!(mailbox.password, "find-me-imap");
+        let fields = &state.destinations[0].fields;
+        assert_eq!(fields["url"], "https://example.com/?token=find-me-url");
+        assert_eq!(fields["headers"]["X-Key"], "find-me-header");
+        let hook = &state.notifications.values().next().unwrap().url;
+        assert_eq!(hook, "https://example.com/find-me-hook");
+    });
+    assert_eq!(erp(store).as_deref(), Some("find-me-erp"));
+    let status = store.credential_storage().unwrap();
+    assert_eq!(status["unreadable"], json!([]));
+}
+
+/// The files below the folder that contain the text.
+fn found(dir: &Path, text: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(found(&path, text));
+        } else if std::fs::read(&path)
+            .unwrap()
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+        {
+            files.push(path.display().to_string());
+        }
+    }
+    files
+}
+
+#[test]
+fn a_new_folder_never_contains_a_credential() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_with(dir.path(), keys(FIRST))?;
+    populate(&store)?;
+    assert_eq!(store.credential_storage()?["status"], "encrypted");
+    assert_eq!(found(dir.path(), MARK), [""; 0]);
+    // Settings that are not secret stay as they are.
+    assert!(!found(dir.path(), "Linz").is_empty());
+    drop(store);
+    assert_eq!(found(dir.path(), MARK), [""; 0]);
+    assert_readable(&Store::open_with(dir.path(), keys(FIRST))?);
+    Ok(())
+}
+
+#[test]
+fn a_key_encrypts_existing_credentials_and_removes_the_earlier_ones() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    populate(&store)?;
+    assert_eq!(store.credential_storage()?["status"], "unencrypted");
+    let snapshot = store.read(serde_json::to_vec)?;
+    std::fs::write(dir.path().join("state.json"), snapshot)?;
+    drop(store);
+    assert!(!found(dir.path(), MARK).is_empty());
+    assert_readable(&Store::open(dir.path())?);
+
+    let store = Store::open_with(dir.path(), keys(FIRST))?;
+    assert_readable(&store);
+    assert_eq!(found(dir.path(), MARK), [""; 0]);
+    // The snapshot can still be imported.
+    let snapshot: State = serde_json::from_slice(&std::fs::read(dir.path().join("state.json"))?)?;
+    assert_eq!(snapshot.integrations[0].credentials.username, "me");
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_cleanup_continues() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    populate(&store)?;
+    drop(store);
+    let snapshot = dir.path().join("state.json");
+    std::fs::write(&snapshot, "not JSON, find-me")?;
+    let store = Store::open_with(dir.path(), keys(FIRST))?;
+    assert_readable(&store);
+    drop(store);
+    std::fs::remove_file(snapshot)?;
+    let _store = Store::open_with(dir.path(), keys(FIRST))?;
+    assert_eq!(found(dir.path(), MARK), [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn credentials_without_their_key_are_kept_until_they_are_replaced() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    populate(&Store::open_with(dir.path(), keys(FIRST))?)?;
+
+    // Without any key, other settings can change, but no credential can be saved.
+    let store = Store::open(dir.path())?;
+    let status = store.credential_storage()?;
+    assert_eq!(status["status"], "locked");
+    assert_eq!(status["unreadable"].as_array().unwrap().len(), 10);
+    assert_eq!(erp(&store), None);
+    store.try_update(|state| {
+        assert_eq!(state.integrations[0].credentials.password, "");
+        state.integrations[0].name = "Renamed".into();
+        Ok(())
+    })?;
+    let refused = store.try_update(|state| {
+        state.integrations[0].credentials.password = "find-me-new".into();
+        Ok(())
+    });
+    assert!(refused.unwrap_err().to_string().contains("encryption key"));
+    store.read(|state| assert_eq!(state.integrations[0].credentials.password, ""));
+    drop(store);
+
+    // With another key, new credentials can be saved next to the unreadable ones.
+    let store = Store::open_with(dir.path(), keys(SECOND))?;
+    store.try_update(|state| {
+        state.settings.smtp.password = "find-me-replaced".into();
+        state
+            .integrations
+            .retain(|integration| integration.id != "mail");
+        Ok(())
+    })?;
+    let unreadable = store.credential_storage()?["unreadable"].clone();
+    assert_eq!(unreadable.as_array().unwrap().len(), 8);
+    assert!(unreadable
+        .as_array()
+        .unwrap()
+        .contains(&json!("Renamed: password")));
+    drop(store);
+    assert_eq!(found(dir.path(), MARK), [""; 0]);
+
+    // The first key still opens what was not replaced.
+    let store = Store::open_with(dir.path(), keys(&format!("{SECOND}\n{FIRST}")))?;
+    store.read(|state| {
+        assert_eq!(state.settings.smtp.password, "find-me-replaced");
+        assert_eq!(
+            state.integrations[0].credentials.password,
+            "find-me-password"
+        );
+    });
+    assert_eq!(erp(&store).as_deref(), Some("find-me-erp"));
+    assert_eq!(store.credential_storage()?["unreadable"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn a_changed_key_replaces_the_earlier_one() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    populate(&Store::open_with(dir.path(), keys(FIRST))?)?;
+    let both = format!("# current\n{SECOND}\n\n# earlier\n{FIRST}\n");
+    assert_readable(&Store::open_with(dir.path(), keys(&both))?);
+    assert_readable(&Store::open_with(dir.path(), keys(SECOND))?);
+    let store = Store::open_with(dir.path(), keys(FIRST))?;
+    assert_eq!(
+        store.credential_storage()?["unreadable"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+    Ok(())
+}
+
+#[test]
+fn a_backup_with_credentials_works_with_another_key() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_with(&dir.path().join("source"), keys(FIRST))?;
+    populate(&store)?;
+    let contents = |credentials| crate::archive::Contents {
+        documents: true,
+        settings: true,
+        credentials,
+    };
+    let backup = crate::archive::backup_file(&store, dir.path(), contents(true))?;
+    let target = dir.path().join("target");
+    crate::archive::restore_with(backup.path(), &target, keys(SECOND))?;
+    assert_eq!(found(&target, MARK), [""; 0]);
+    Store::open_with(&target, keys(SECOND))?.read(|state| {
+        assert_eq!(state.settings.smtp.password, "find-me-smtp");
+        assert_eq!(state.integrations[0].config["pin"], "find-me-pin");
+    });
+
+    let backup = crate::archive::backup_file(&store, dir.path(), contents(false))?;
+    let target = dir.path().join("redacted");
+    crate::archive::restore(backup.path(), &target)?;
+    assert_eq!(found(&target, MARK), [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn a_value_only_opens_in_its_place_and_unchanged() -> Result<()> {
+    let vault = Vault::from_lines(FIRST)?;
+    let (text, key) = vault.seal("one", "secret")?;
+    let key = key.as_deref();
+    assert_eq!(vault.open("one", &text, key).as_deref(), Some("secret"));
+    assert_eq!(vault.open("two", &text, key), None);
+    assert_ne!(vault.seal("one", "secret")?.0, text);
+    let mut data = STANDARD.decode(&text)?;
+    *data.last_mut().unwrap() ^= 1;
+    assert_eq!(vault.open("one", &STANDARD.encode(data), key), None);
+    assert_eq!(vault.open("one", "AAAA", key), None);
+    assert!(!format!("{vault:?}").contains("1111"));
+    Ok(())
+}
+
+#[test]
+fn only_a_valid_key_outside_the_data_folder_is_used() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data)?;
+    let file = dir.path().join("key");
+    std::fs::write(&file, format!("{FIRST}\n"))?;
+    assert_eq!(key_file(&file, &data)?.len(), 1);
+    std::fs::copy(&file, data.join("key"))?;
+    let error = key_file(&data.join("key"), &data).err().unwrap();
+    assert!(error.to_string().contains("data folder"));
+    for text in ["", "# no key", "1234", &format!("{FIRST}00")] {
+        std::fs::write(&file, text)?;
+        let error = key_file(&file, &data).err().unwrap();
+        assert!(!format!("{error:#}").contains("1111"));
+    }
+    assert!(key_file(&dir.path().join("missing"), &data).is_err());
+    Ok(())
+}

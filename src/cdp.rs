@@ -364,6 +364,7 @@ impl Browser {
         let debug_port = debug_listener.local_addr()?.port();
         drop(debug_listener);
         let mut cmd = tokio::process::Command::new(chrome);
+        crate::secrets::WithoutSecrets::without_secrets(&mut cmd);
         cmd.arg(format!("--user-data-dir={}", profile.display()))
             .arg("--remote-debugging-address=127.0.0.1")
             .arg(format!("--remote-debugging-port={debug_port}"))

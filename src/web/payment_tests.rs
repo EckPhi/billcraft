@@ -536,7 +536,7 @@ async fn local_invoice_and_qr_conflict_keeps_both_sources_adoptable() -> anyhow:
     store.db.lock().unwrap().execute_batch(
         "ALTER TABLE document_text DROP COLUMN ocr_text_pages; PRAGMA user_version=6;",
     )?;
-    let (db, _) = crate::database::open(dir.path())?;
+    let (db, _) = crate::database::open(dir.path(), crate::secrets::Keys::None)?;
     let cached = crate::database::pdf_text(&db, &org, &hash)?;
     let crate::pdf_text::PdfText::Read(mut cached) = cached else {
         anyhow::bail!("Expected cached PDF text after schema upgrade");

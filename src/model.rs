@@ -879,6 +879,9 @@ pub struct State {
     /// The exporters in this binary. They are read on every start and never saved.
     #[serde(skip)]
     pub included_exporters: Vec<PluginEntry>,
+    /// The key for the credentials in this state, and those that it cannot read.
+    #[serde(skip)]
+    pub secrets: crate::secrets::Secrets,
     #[serde(default)]
     pub tag_groups: Vec<TagGroup>,
     #[serde(default)]

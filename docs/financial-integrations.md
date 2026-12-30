@@ -36,7 +36,7 @@ The optional `authorization` field in the manifest names the scheme in the `Auth
 Each organization can connect one ERP. Open the ERP plugin from **Settings → Plugins** and enter the ERP address, company and credential. The page lists the requests that the adapter can make. Turning the connection on approves them for this installation of the package. After an update or a new installation, the connection is unusable until someone approves it again.
 
 - Another ERP address or adapter counts as a new ERP. The connection gets a new ID, is disabled, and loses its credential and mappings. Changing only the company keeps the ID and credential, but disables the connection.
-- BillCraft never returns the credential. It is stored without encryption in the instance database, which only the account running BillCraft can read. Browsers can only replace or remove it, and API tokens cannot use the connection.
+- BillCraft never returns the credential. It is stored in the instance database, which only the account running BillCraft can read, and [encrypted](setup.md#encrypt-saved-credentials) if BillCraft has a key. Browsers can only replace or remove it, and API tokens cannot use the connection.
 - Before each attempt, BillCraft checks that the connection is still enabled and unchanged, and only then reads the credential. Disabling a connection therefore also stops retries.
 - Uninstalling the adapter disables the connection and deletes its credential. The address, company and connection ID remain in case the adapter is installed again. Deleting the organization or the connection removes everything.
 - Portable backups with invoices contain the address, adapter, company and mappings, but never the credential. See [Backups](#backups).

@@ -34,3 +34,6 @@ cobertura.xml
 # Local development notes
 docs/superpowers/
 /tests/invoices/
+
+# Key for saved credentials
+billcraft-key.txt

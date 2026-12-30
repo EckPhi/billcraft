@@ -1,4 +1,5 @@
 use super::{package, validate_wasm, CatalogFile, SourcePackage, MAX_DEFINITION};
+use crate::secrets::WithoutSecrets;
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use semver::Version;
@@ -522,6 +523,7 @@ impl Client {
         let output = tokio::time::timeout(
             Duration::from_secs(30),
             tokio::process::Command::new(executable)
+                .without_secrets()
                 .kill_on_drop(true)
                 .env_remove("SIGSTORE_ROOT_FILE")
                 .env_remove("SIGSTORE_REKOR_PUBLIC_KEY")

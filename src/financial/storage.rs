@@ -1,5 +1,6 @@
 //! ERP connections and their credentials. They stay out of the application state, so listings
 //! and portable backups never contain them.
+use crate::secrets::{erp_place, Vault};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -128,14 +129,19 @@ pub fn save_credential(
     db: &mut Connection,
     org: &str,
     record: &Record,
+    vault: &Vault,
     secret: Option<&str>,
-) -> rusqlite::Result<()> {
+) -> anyhow::Result<()> {
     let tx = db.transaction()?;
     match secret {
-        Some(secret) => tx.execute(
-            "INSERT OR REPLACE INTO erp_credentials (connection_id, secret) VALUES (?1, ?2)",
-            params![record.id, secret],
-        )?,
+        Some(secret) => {
+            let (secret, key) = vault.seal(&erp_place(&record.id), secret)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO erp_credentials (connection_id, secret, key_id)
+                 VALUES (?1, ?2, ?3)",
+                params![record.id, secret, key],
+            )?
+        }
         None => tx.execute(
             "DELETE FROM erp_credentials WHERE connection_id = ?1",
             [&record.id],
@@ -145,25 +151,28 @@ pub fn save_credential(
         "UPDATE erp_connections SET approval = ?2, revision = ?3, last_test = ?4 WHERE org_id = ?1",
         params![org, record.approval, record.revision, record.last_test],
     )?;
-    tx.commit()
+    Ok(tx.commit()?)
 }
 
-pub fn credential(db: &Connection, connection: &str) -> rusqlite::Result<Option<String>> {
-    db.query_row(
-        "SELECT secret FROM erp_credentials WHERE connection_id = ?1",
-        [connection],
-        |row| row.get(0),
-    )
-    .optional()
+/// The saved credential, unless its encryption key is missing.
+pub fn credential(
+    db: &Connection,
+    vault: &Vault,
+    connection: &str,
+) -> rusqlite::Result<Option<String>> {
+    let saved: Option<(String, Option<String>)> = db
+        .query_row(
+            "SELECT secret, key_id FROM erp_credentials WHERE connection_id = ?1",
+            [connection],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(saved.and_then(|(secret, key)| vault.open(&erp_place(connection), &secret, key.as_deref())))
 }
 
-/// Whether a credential is saved, without reading it.
-pub fn has_credential(db: &Connection, connection: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM erp_credentials WHERE connection_id = ?1)",
-        [connection],
-        |row| row.get(0),
-    )
+/// Whether a usable credential is saved.
+pub fn has_credential(db: &Connection, vault: &Vault, connection: &str) -> rusqlite::Result<bool> {
+    Ok(credential(db, vault, connection)?.is_some())
 }
 
 /// Removes the organization's connection, credential, mappings and bank data. The caller provides the transaction.

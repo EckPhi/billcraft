@@ -564,7 +564,8 @@ URL. Use the existing HTTPS capability for bearer authentication or paid JSON re
 BillCraft shows an **API key** or **Access token** field for every provider with
 `requires_credential: true`. Open the provider's setup page from
 **Settings → Plugins** and save the credential before you turn on the provider. Each
-organization has its own credential. BillCraft stores it unencrypted in the instance database, never
+organization has its own credential. BillCraft stores it in the instance database,
+[encrypted](docs/setup.md#encrypt-saved-credentials) if it has a key, never
 shows it again, and deletes it with the plugin or the organization. If a package update changes the
 endpoints, BillCraft stops using the credential until you enter it again.
 

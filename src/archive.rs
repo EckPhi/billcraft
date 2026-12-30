@@ -1,5 +1,6 @@
 //! Portable, versioned backups. Restore builds a new data directory before publishing it.
 use crate::model::{Credentials, Settings, State};
+use crate::secrets::Keys;
 use crate::store::{hex, validate_pdf_name, Store};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -87,7 +88,7 @@ pub fn run_cli() -> Result<bool> {
     }
     if command == "restore" {
         let dir = dir.context("Specify a new destination folder with --data")?;
-        restore(&file.unwrap(), &dir)?;
+        restore_with(&file.unwrap(), &dir, Keys::Environment { window: false })?;
         println!(
             "Restored to {}. Start BillCraft with --data pointing to that folder.",
             dir.display()
@@ -100,7 +101,7 @@ pub fn run_cli() -> Result<bool> {
         "No BillCraft archive in {}",
         dir.display()
     );
-    let store = Store::open(&dir)?;
+    let store = Store::open_with(&dir, Keys::Environment { window: false })?;
     if let Some(file) = file {
         backup(&store, &file, contents)?;
         println!("Saved backup to {}", file.display());
@@ -201,19 +202,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
         for destination in &mut state.destinations {
             destination.fields.retain(|field, _| {
                 !destination.secret_fields.contains(field)
-                    && matches!(
-                        field.as_str(),
-                        "directoryPath"
-                            | "patternMode"
-                            | "subPathPattern"
-                            | "filePattern"
-                            | "recipientEmail"
-                            | "subject"
-                            | "body"
-                            | "sendAllDocumentsInSingleEmail"
-                            | "defaultTaxRate"
-                            | "defaultCurrency"
-                    )
+                    && crate::secrets::public_destination_field(field)
             });
             if !matches!(
                 crate::export::package::legacy_id(&destination.kind),
@@ -343,7 +332,12 @@ fn write_backup(
     Ok(tmp)
 }
 
+#[cfg(test)]
 pub(crate) fn restore(path: &Path, dir: &Path) -> Result<()> {
+    restore_with(path, dir, Keys::None)
+}
+
+pub(crate) fn restore_with(path: &Path, dir: &Path, keys: Keys) -> Result<()> {
     ensure!(
         fs::symlink_metadata(dir).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
         "Restore requires a new data folder. Move the existing folder aside or choose a new path."
@@ -397,7 +391,7 @@ pub(crate) fn restore(path: &Path, dir: &Path) -> Result<()> {
     }
     let legacy = stage.path().join("state.json");
     serde_json::to_writer(File::create(&legacy)?, &manifest.state)?;
-    let store = Store::open(stage.path())?;
+    let store = Store::open_with(stage.path(), keys)?;
     store.read(|state| {
         let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         crate::financial::backup::restore(&mut db, state, manifest.erp)?;

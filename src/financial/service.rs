@@ -204,7 +204,7 @@ fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Ov
                 unattended: record.unattended,
                 can_sync_unattended: super::transfer::context(state, db, org, &record.revision)
                     .is_ok_and(|context| context.can_update),
-                credential_saved: storage::has_credential(db, &record.id)?,
+                credential_saved: storage::has_credential(db, &state.secrets.vault, &record.id)?,
                 last_test: record
                     .last_test
                     .as_deref()
@@ -320,7 +320,8 @@ pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Resul
         }
         record.revision = new_id();
         record.last_test = None;
-        storage::save_credential(db, org, &record, secret)?;
+        storage::save_credential(db, org, &record, &state.secrets.vault, secret)
+            .map_err(Error::Storage)?;
         overview_in(state, db, org)
     })
 }
@@ -337,7 +338,7 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
                     "The ERP adapter changed. Reload the page and review its endpoints again.",
                 ));
             }
-            if !storage::has_credential(db, &record.id)? {
+            if !storage::has_credential(db, &state.secrets.vault, &record.id)? {
                 return Err(Error::Invalid("Save the credential first"));
             }
             Some(current)
@@ -468,7 +469,7 @@ fn authorize(store: &Store, org: &str, revision: &str) -> Option<HeaderValue> {
         else {
             return Ok(None);
         };
-        storage::credential(db, &record.id)?
+        storage::credential(db, &state.secrets.vault, &record.id)?
             .map(|secret| scheme(entry)?.header(&secret).map_err(Error::Storage))
             .transpose()
     })
@@ -502,9 +503,10 @@ pub async fn test(store: &Arc<Store>, org: &str, input: RevisionInput) -> Result
                 "The connection changed during the test. Test it again.",
             ))?;
         // The version is the only text from the ERP, which could repeat what it received.
-        if let (Some(health), Some(secret)) =
-            (&result.health, storage::credential(db, &current.id)?)
-        {
+        if let (Some(health), Some(secret)) = (
+            &result.health,
+            storage::credential(db, &state.secrets.vault, &current.id)?,
+        ) {
             if reveals(&health.provider_version, &secret) {
                 result.health = None;
                 result.outcome = Outcome::AdapterError;
@@ -618,7 +620,7 @@ impl<'a> Session<'a> {
         let credential = with_org(self.store, self.org, |state, db| {
             let (record, _, _) =
                 prepare(state, db, self.org, self.revision).map_err(|_| SETTINGS_CHANGED)?;
-            Ok(storage::credential(db, &record.id)?.unwrap_or_default())
+            Ok(storage::credential(db, &state.secrets.vault, &record.id)?.unwrap_or_default())
         })?;
         match observed.last_failure {
             Some(Failure::Status(401)) => {
@@ -694,7 +696,7 @@ impl<'a> Session<'a> {
             }
             let credential = with_org(self.store, self.org, |state, db| {
                 let (record, _, _) = prepare(state, db, self.org, self.revision)?;
-                Ok(storage::credential(db, &record.id)?.unwrap_or_default())
+                Ok(storage::credential(db, &state.secrets.vault, &record.id)?.unwrap_or_default())
             });
             match credential {
                 Ok(credential)

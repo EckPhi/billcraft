@@ -1,6 +1,7 @@
 //! A small native shell around the same web interface used by headless servers.
 use crate::desktop_shell::Profiles;
 use crate::instances::{instance_url, internal_url};
+use crate::secrets::WithoutSecrets;
 use crate::store::Store;
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -76,11 +77,18 @@ fn open_external(url: &str) {
         return;
     }
     #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(url).spawn();
+    let result = std::process::Command::new("open")
+        .without_secrets()
+        .arg(url)
+        .spawn();
     #[cfg(target_os = "linux")]
-    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    let result = std::process::Command::new("xdg-open")
+        .without_secrets()
+        .arg(url)
+        .spawn();
     #[cfg(target_os = "windows")]
     let result = std::process::Command::new("rundll32.exe")
+        .without_secrets()
         .args(["url.dll,FileProtocolHandler", url])
         .spawn();
     if let Err(error) = result {

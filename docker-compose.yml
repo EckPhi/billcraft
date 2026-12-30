@@ -12,10 +12,18 @@ services:
       BC_UPLOAD_TOKEN: "${BC_UPLOAD_TOKEN:-}"
       BC_OCR_LANGUAGES: "${BC_OCR_LANGUAGES:-eng}"
       TZ: "UTC"
+      # Encrypts saved credentials. Create the key first, see docs/setup.md.
+      # BC_SECRET_KEY_FILE: /run/secrets/billcraft_key
+    # secrets:
+    #   - billcraft_key
     volumes:
       - billcraft-data:/data
     # Chromium needs a bit of shared memory for big pages.
     shm_size: "512mb"
+
+# secrets:
+#   billcraft_key:
+#     file: ./billcraft-key.txt
 
 volumes:
   billcraft-data:

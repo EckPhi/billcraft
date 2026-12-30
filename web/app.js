@@ -586,6 +586,8 @@ function mainSidebar() {
       S.integrations.length ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, "Start syncing your email account, or add a web portal."),
     ),
     h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), "Recently Deleted", a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
+    S.state?.credentialStorage?.unreadable.length || S.state?.credentialStorage?.status === "locked"
+      ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, "Some saved credentials cannot be read") : null,
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
       S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: async () => { await api("POST", "/api/logout"); location.reload(); } }, "Sign out") : null));
 }
@@ -4225,7 +4227,21 @@ function serverSettings() {
       rowItem("Browser for website integrations", S.state.browserFound ? "Found" : "Not found: install Chromium or set CHROME_PATH (the Docker image includes it)", h("span", { class: "badge " + (S.state.browserFound ? "green" : "red") }, S.state.browserFound ? "Ready" : "Missing")),
       rowItem("PDF text for tagging rules", pdfTextSummary(), h("span", { class: "badge " + (S.state.pdfTools ? "green" : "amber") }, S.state.pdfTools ? "Ready" : "Missing")),
       rowItem("Web interface password", S.state.passwordProtected ? "Protected with BC_PASSWORD" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
+      credentialStorageRow(S.state.credentialStorage),
       rowItem("Version", null, h("span", { class: "muted" }, S.state.version))), apiCredentialsSettings());
+}
+function credentialStorageRow(storage) {
+  if (!storage) return null;
+  const [text, label, color] = {
+    encrypted: [storage.source === "keychain" ? "Encrypted. The key is in the system keychain." : "Encrypted with the key from BC_SECRET_KEY_FILE.", "Encrypted", "green"],
+    locked: [`BillCraft cannot read or save credentials without its encryption key. ${storage.problem || ""} Provide the key and restart BillCraft.`, "Locked", "red"],
+    unencrypted: [`Not encrypted. ${storage.problem || ""} To encrypt them, set BC_SECRET_KEY_FILE as described in the setup guide.`, "Not encrypted", "amber"],
+  }[storage.status];
+  const unreadable = storage.unreadable.length && storage.status !== "locked"
+    ? h("div", { class: "d" }, "Encrypted with a key that BillCraft does not have. Enter them again, or add the earlier key:",
+      h("ul", {}, storage.unreadable.map((name) => h("li", {}, name)))) : null;
+  return h("div", { class: "rowi" }, h("div", { class: "t" }, "Saved credentials", h("div", { class: "d" }, text.replace(/ {2,}/g, " ")), unreadable),
+    h("span", { class: "badge " + color }, label));
 }
 
 // ---------- plugins ----------

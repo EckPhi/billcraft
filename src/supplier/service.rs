@@ -7,6 +7,7 @@ use super::{
     synthetic::Adapter,
     wasm,
 };
+use crate::secrets::Vault;
 use crate::{
     model::{new_id, PluginEntry, State},
     plugin_store::package,
@@ -156,6 +157,7 @@ impl Runtime {
     fn credential_scope(
         &self,
         db: &Connection,
+        vault: &Vault,
         entry: &PluginEntry,
         org: &str,
     ) -> Result<Option<String>, AccessError> {
@@ -164,7 +166,7 @@ impl Runtime {
         }
         let scope = self.scope(entry);
         if let Some(target) = self.credential_target() {
-            host::credential(db, org, &entry.id, scope, &target)
+            host::credential(db, vault, org, &entry.id, scope, &target)
                 .map_err(|_| AccessError::Ineligible("credential_scope_required"))?;
         }
         Ok(Some(scope.to_owned()))
@@ -177,6 +179,7 @@ impl Provider {
         runtime: &Runtime,
         org: &str,
         db: &Connection,
+        vault: &Vault,
         activation: Option<storage::Activation>,
     ) -> Result<Self, AccessError> {
         let package_revision = fingerprint(entry, runtime);
@@ -189,7 +192,7 @@ impl Provider {
             a.fingerprint == package_revision
                 && (terms.is_none() || terms_accepted_at.is_some())
                 && runtime
-                    .credential_scope(db, entry, org)
+                    .credential_scope(db, vault, entry, org)
                     .is_ok_and(|scope| scope == a.credential_scope)
         });
         let pending_charge = storage::uncertain_operation(
@@ -203,7 +206,7 @@ impl Provider {
         let target = runtime.credential_target();
         let accepts_credential = target.is_some();
         let credential_source = target.and_then(|target| {
-            host::credential(db, org, &entry.id, runtime.scope(entry), &target)
+            host::credential(db, vault, org, &entry.id, runtime.scope(entry), &target)
                 .ok()
                 .map(|(_, source)| source)
         });
@@ -309,7 +312,7 @@ pub fn providers(store: &Store, org: &str) -> Result<Vec<Provider>, AccessError>
             .filter_map(|entry| runtime(entry).map(|runtime| (entry, runtime)))
             .map(|(entry, runtime)| {
                 let active = storage::activation(&db, org, &entry.id)?;
-                Provider::from_package(entry, &runtime, org, &db, active)
+                Provider::from_package(entry, &runtime, org, &db, &state.secrets.vault, active)
             })
             .collect()
     })
@@ -367,7 +370,7 @@ pub fn configure(
             Some(storage::Activation {
                 fingerprint: package_revision,
                 revision: new_id(),
-                credential_scope: match runtime.credential_scope(&db, entry, org) {
+                credential_scope: match runtime.credential_scope(&db, &state.secrets.vault, entry, org) {
                     Err(AccessError::Ineligible(_)) if runtime.credential_target().is_some() => {
                         return Err(AccessError::Ineligible(
                             "Save the provider's API key or access token first",
@@ -401,7 +404,7 @@ pub fn configure(
         storage::set_activation(&tx, org, plugin, activation.as_ref())?;
         tx.commit()?;
         store.supplier_results.forget_activation(org, plugin);
-        Provider::from_package(entry, &runtime, org, &db, activation)
+        Provider::from_package(entry, &runtime, org, &db, &state.secrets.vault, activation)
     })
 }
 
@@ -426,7 +429,8 @@ pub fn set_credential(
                 target.header(secret).map_err(|_| {
                     AccessError::Ineligible("Enter a valid API key or access token")
                 })?;
-                storage::set_credential(&db, org, plugin, &target, secret)?;
+                storage::set_credential(&db, org, plugin, &target, &state.secrets.vault, secret)
+                    .map_err(AccessError::Storage)?;
             }
             None => {
                 let scope = storage::Scope {
@@ -442,7 +446,7 @@ pub fn set_credential(
             }
         }
         let activation = storage::activation(&db, org, plugin)?;
-        Provider::from_package(entry, &runtime, org, &db, activation)
+        Provider::from_package(entry, &runtime, org, &db, &state.secrets.vault, activation)
     })
 }
 
@@ -472,6 +476,7 @@ fn installed<'a>(
 
 fn approved(
     db: &Connection,
+    vault: &Vault,
     org: &str,
     entry: &PluginEntry,
     runtime: &Runtime,
@@ -486,7 +491,7 @@ fn approved(
     {
         return Err(AccessError::Ineligible("provider_inactive"));
     }
-    if runtime.credential_scope(db, entry, org)? != activation.credential_scope {
+    if runtime.credential_scope(db, vault, entry, org)? != activation.credential_scope {
         return Err(AccessError::Ineligible("credential_scope_required"));
     }
     Ok(activation)
@@ -540,7 +545,7 @@ pub async fn lookup(
         if let Some(reason) = storage::existing_request(&db, &scope, &request_id)? {
             return Err(AccessError::Ineligible(reason));
         }
-        let activation = approved(&db, org, entry, &runtime)?;
+        let activation = approved(&db, &state.secrets.vault, org, entry, &runtime)?;
         let select = match doc {
             Some(_) => query::select,
             None => query::select_company,
@@ -635,7 +640,7 @@ pub async fn lookup(
         };
         let mut db = store.db.lock().unwrap();
         let tx = db.transaction()?;
-        let current = approved(&tx, org, entry, &runtime)?;
+        let current = approved(&tx, &state.secrets.vault, org, entry, &runtime)?;
         if current.revision != activation.revision || current.fingerprint != activation.fingerprint
         {
             return Err(AccessError::Ineligible("activation_changed"));
@@ -799,7 +804,13 @@ pub async fn lookup(
             return Err(AccessError::Ineligible("invoice_changed"));
         }
         let (entry, runtime) = installed(state, org, &input.provider_id)?;
-        let activation = approved(&store.db.lock().unwrap(), org, entry, &runtime)?;
+        let activation = approved(
+            &store.db.lock().unwrap(),
+            &state.secrets.vault,
+            org,
+            entry,
+            &runtime,
+        )?;
         if activation.revision != revision {
             return Err(AccessError::Ineligible("activation_changed"));
         }
@@ -934,7 +945,7 @@ pub async fn reconcile(store: &Arc<Store>, org: &str, plugin: &str) -> Result<bo
         };
         let package_revision = fingerprint(entry, &runtime);
         let policy = runtime.capabilities().policy;
-        let credential = runtime.credential_scope(&tx, entry, org)?;
+        let credential = runtime.credential_scope(&tx, &state.secrets.vault, entry, org)?;
         // An explicit reconciliation authorizes a status request for an already
         // submitted operation, even if the organization deactivated lookups.
         let operation = storage::claim_reconciliation(

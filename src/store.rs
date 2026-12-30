@@ -34,7 +34,13 @@ pub struct Store {
 }
 
 impl Store {
+    /// Opens a data folder without an encryption key.
+    #[cfg(test)]
     pub fn open(dir: &Path) -> anyhow::Result<Store> {
+        Self::open_with(dir, crate::secrets::Keys::None)
+    }
+
+    pub fn open_with(dir: &Path, keys: crate::secrets::Keys) -> anyhow::Result<Store> {
         std::fs::create_dir_all(dir.join("documents"))?;
         std::fs::create_dir_all(dir.join("profiles"))?;
         std::fs::create_dir_all(dir.join("exports"))?;
@@ -55,13 +61,14 @@ impl Store {
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        let (db, mut state) = database::open(dir)?;
+        let (mut db, mut state) = database::open(dir, keys)?;
         let migrated = crate::export::package::migrate_legacy_destinations(&mut state);
         let cleaned = crate::export::package::remove_saved_copies(&mut state);
         state.included_exporters = crate::export::package::included()?;
         if migrated || cleaned {
             database::save_state(&db, &mut state)?;
         }
+        crate::secrets::secure(&mut db, dir, &mut state)?;
         Ok(Self {
             dir: dir.to_path_buf(),
             official_plugins: Default::default(),
@@ -84,6 +91,14 @@ impl Store {
 
     pub fn read<T>(&self, f: impl FnOnce(&State) -> T) -> T {
         f(&self.lock())
+    }
+
+    /// Whether saved credentials are encrypted, and which ones cannot be read.
+    pub fn credential_storage(&self) -> anyhow::Result<serde_json::Value> {
+        self.read(|state| {
+            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+            crate::secrets::status(state, &db)
+        })
     }
 
     pub fn try_read<T>(&self, f: impl FnOnce(&State) -> T) -> Option<T> {

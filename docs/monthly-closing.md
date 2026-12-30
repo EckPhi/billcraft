@@ -125,7 +125,7 @@ month. Compare the history with what you delivered, and export missing earlier m
   accounts, and to create drafts. It must not post invoices or create payments.
 - Enter the credential on the setup page of the ERP plugin. BillCraft never shows it again. To replace
   it, create a new one, enter it, test the connection, and then delete the old one in the ERP.
-- Credentials are stored without encryption in the database of BillCraft, so protect the server and its
+- [Encrypt saved credentials](setup.md#encrypt-saved-credentials), and protect the server and its
   backups. A normal backup contains none.
 - Never put credentials, bank data or invoices into a GitHub issue.
 

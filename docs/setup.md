@@ -152,7 +152,8 @@ billcraft --data /path/to/new-data-folder
 
 The default ZIP includes invoices, PDFs, and settings with saved credentials excluded.
 `--include-credentials` also includes saved website and email logins, TOTP secrets,
-export credentials, custom plugins and integration configuration. This ZIP is not encrypted.
+export credentials, custom plugins and integration configuration. This ZIP is not encrypted,
+even if the data folder is. It can be restored on an installation with another key.
 Without that option, custom plugin definitions, arbitrary integration configuration, and
 connection URLs that may contain secrets are omitted. API keys and access tokens of provider
 plugins and of the ERP connection are never included, so enter them again after a restore. A
@@ -169,6 +170,46 @@ folder available. Point the destination instance at the restored folder with `--
 `BC_DATA_DIR`. For the desktop app in a macOS application bundle, use the executable under
 `BillCraft.app/Contents/MacOS/billcraft`.
 
+## Encrypt saved credentials
+
+BillCraft can encrypt the credentials in its database: website and mailbox sign-ins with their
+one-time code secrets, the SMTP password, addresses and keys of export destinations, webhook
+addresses of notifications, password settings of collectors, keys of data providers, and the ERP
+credential. A copy of the data folder is then not enough to read them. **Settings → Server → About
+this server** shows whether they are encrypted.
+
+**On your computer**, the BillCraft window creates a key in the system keychain on its first start
+and uses it from then on. After an update, macOS can ask whether BillCraft may use the key. Choose
+**Always Allow**. If the system has no keychain, use a key file as on a server.
+
+**On a server**, create a key next to `docker-compose.yml`, outside the data folder:
+
+```sh
+openssl rand -hex 32 > billcraft-key.txt
+sudo chown 1000 billcraft-key.txt && sudo chmod 400 billcraft-key.txt
+```
+
+The container runs as user 1000, which must be able to read the file. Then remove the comment signs
+from the lines about the key in `docker-compose.yml` and run `docker compose up -d`. Outside Docker,
+set `BC_SECRET_KEY_FILE` to the path of the file.
+
+On the next start, BillCraft encrypts the credentials that it already has, and removes the
+unencrypted ones from the database and from a retained `state.json`. It cannot remove them from
+backups, snapshots or disk sectors that you or the system kept from before.
+
+**Keep a copy of the key in a safe place, but not together with backups of the data folder.** Without the key,
+BillCraft still starts, but it cannot read the credentials or save new ones. It keeps the encrypted
+values, so they work again once the key is back. If the key is lost, create a new one and enter the
+credentials again. The settings list which ones are missing.
+
+To change the key, put the new one on the first line of the file and leave the earlier one on
+the second line. Restart BillCraft, check that the settings show **Encrypted** and no missing credentials,
+and remove the second line.
+
+BillCraft must be able to decrypt the credentials itself. Encryption therefore does not protect
+against someone who controls the account that runs BillCraft. The browser profiles of website
+integrations, which contain signed-in sessions, and the token of the MCP server are not encrypted.
+
 ## Settings by environment variable
 
 To disable the web password, set `BC_PASSWORD` to an empty string (`BC_PASSWORD: ""`
@@ -178,6 +219,7 @@ use the web interface.
 | Variable | Meaning |
 |---|---|
 | `BC_PASSWORD` / `BC_PASSWORD_FILE` | Password for the web interface. An explicitly empty `BC_PASSWORD` disables protection, even if `BC_PASSWORD_FILE` is set. When `BC_PASSWORD` is unset, the password file is used. Restart the server after changing this. |
+| `BC_SECRET_KEY_FILE` | File with the key that [encrypts saved credentials](#encrypt-saved-credentials). It must not be in the data folder. Restart the server after changing this. |
 | `BC_PORT`, `BC_HOST` | Where the web interface listens (8080, 0.0.0.0 in Docker) |
 | `BC_DATA_DIR` | Data folder (`/data` in Docker) |
 | `CHROME_PATH` | Chromium for website integrations (included in the image) |

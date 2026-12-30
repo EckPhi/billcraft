@@ -778,6 +778,7 @@ async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
     });
     let mut s = s;
     s["erpConnection"] = json!(crate::financial::service::connected(&app.store, &org.id));
+    s["credentialStorage"] = app.store.credential_storage().map_err(storage_failure)?;
     s["running"] = json!(app.is_running());
     s["browserFound"] = json!(crate::cdp::find_chrome().is_some());
     s["pdfTools"] = json!(crate::pdf_text::Tools::from_env().complete());
@@ -879,8 +880,12 @@ async fn restore_backup(State(web): S, req: Request) -> ApiResult {
     drop(upload);
 
     let target = root.join(new_id());
+    let keys = web
+        .app
+        .store
+        .read(|state| crate::secrets::Keys::Same(state.secrets.vault.clone()));
     let path = tokio::task::spawn_blocking(move || {
-        crate::archive::restore(tmp.path(), &target)?;
+        crate::archive::restore_with(tmp.path(), &target, keys)?;
         Ok::<_, anyhow::Error>(target)
     })
     .await
@@ -909,11 +914,11 @@ async fn put_settings(State(web): S, Json(mut v): Json<Value>) -> ApiResult {
     let mut mcp = web.app.mcp.lock().await;
     let requested: Settings = serde_json::from_value(v.clone()).map_err(bad)?;
     let prepared = mcp.prepare(&web.app, requested.mcp_enabled).map_err(bad)?;
-    web.app.store.update(|s| {
+    let saving = web.app.store.try_update(|s| {
         if v["smtp"]["password"] == json!(MASK) {
             v["smtp"]["password"] = json!(s.settings.smtp.password);
         }
-        let mut new: Settings = serde_json::from_value(v).map_err(bad)?;
+        let mut new: Settings = serde_json::from_value(v)?;
         new.plugin_sources = std::mem::take(&mut s.settings.plugin_sources);
         new.remote_instance_url = std::mem::take(&mut s.settings.remote_instance_url);
         new.use_local_browser = s.settings.use_local_browser;
@@ -921,7 +926,8 @@ async fn put_settings(State(web): S, Json(mut v): Json<Value>) -> ApiResult {
         new.desktop_default_instance = s.settings.desktop_default_instance.take();
         s.settings = new;
         Ok(())
-    })?;
+    });
+    saving.map_err(bad)?;
     let saved = web.app.store.read(|s| s.settings.clone());
     if saved.mcp_enabled != requested.mcp_enabled {
         return Err(err(
@@ -2545,8 +2551,16 @@ async fn upload_scan(
 
 // ---------- integrations ----------
 
-fn mask_integration(i: &Integration) -> Value {
+fn mask_integration(state: &crate::model::State, i: &Integration) -> Value {
     let mut v = serde_json::to_value(i).unwrap_or_default();
+    let plugin = state.plugins.iter().find(|p| p.id == i.plugin_id);
+    for (key, value) in v["config"].as_object_mut().into_iter().flatten() {
+        let secret =
+            plugin.is_some_and(|p| p.definition["configSchema"][key]["type"] == "password");
+        if secret && value.as_str().is_some_and(|text| !text.is_empty()) {
+            *value = json!(MASK);
+        }
+    }
     for k in ["password", "otp_secret"] {
         let p = &mut v["credentials"][k];
         if p.as_str().map(|s| !s.is_empty()).unwrap_or(false) {
@@ -2582,7 +2596,7 @@ async fn integrations(
                 if credential.is_some() {
                     json!({"id": i.id, "name": i.name, "kind": i.kind, "org_id": i.org_id})
                 } else {
-                    mask_integration(i)
+                    mask_integration(s, i)
                 }
             })
             .collect::<Vec<_>>()
@@ -2604,7 +2618,13 @@ fn apply_integration(i: &mut Integration, v: &Value) -> Result<(), String> {
         i.fresh_session = b;
     }
     if let Some(c) = v.get("config").and_then(|c| c.as_object()) {
-        i.config = c.iter().map(|(k, x)| (k.clone(), x.clone())).collect();
+        i.config = c
+            .iter()
+            .map(|(key, value)| {
+                let kept = i.config.get(key).filter(|_| *value == json!(MASK));
+                (key.clone(), kept.unwrap_or(value).clone())
+            })
+            .collect();
     }
     if let Some(c) = v.get("credentials") {
         if let Some(u) = c.get("username").and_then(|x| x.as_str()) {
@@ -2698,20 +2718,21 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
         created_at: Utc::now(),
     };
     apply_integration(&mut i, &v).map_err(bad)?;
-    let out = mask_integration(&i);
-    web.app.store.update(|s| {
+    let store = &web.app.store;
+    let saved = store.try_update(|s| {
         if i.kind == "plugin"
             && !s
                 .plugins
                 .iter()
                 .any(|p| p.id == i.plugin_id && package::is_collector(&p.definition))
         {
-            return Err(bad("Choose a plugin"));
+            anyhow::bail!("Choose a plugin");
         }
+        let out = mask_integration(s, &i);
         s.integrations.push(i);
-        Ok(())
-    })?;
-    Ok(Json(out))
+        Ok(Json(out))
+    });
+    saved.map_err(bad)
 }
 
 async fn integration_patch(
@@ -2719,14 +2740,13 @@ async fn integration_patch(
     Path(id): Path<String>,
     Json(v): Json<Value>,
 ) -> ApiResult {
-    let r = web
-        .app
-        .store
-        .update(|s| match s.integrations.iter_mut().find(|i| i.id == id) {
-            Some(i) => apply_integration(i, &v).map(|_| mask_integration(i)),
-            None => Err("Not found".into()),
-        });
-    r.map(Json).map_err(bad)
+    let saved = web.app.store.try_update(|s| {
+        let index = s.integrations.iter().position(|i| i.id == id);
+        let index = index.ok_or_else(|| anyhow::anyhow!("Not found"))?;
+        apply_integration(&mut s.integrations[index], &v).map_err(anyhow::Error::msg)?;
+        Ok(Json(mask_integration(s, &s.integrations[index])))
+    });
+    saved.map_err(bad)
 }
 
 async fn integration_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
@@ -3679,6 +3699,56 @@ async fn vnc_file(State(web): S, Path(path): Path<String>) -> Response {
 async fn live_signed_in(State(web): S, Path(id): Path<String>) -> ApiResult {
     web.app.hint_signed_in(&id);
     ok()
+}
+
+#[cfg(test)]
+mod credential_tests {
+    use super::*;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn passwords_in_plugin_settings_are_masked_and_kept() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        store.update(|state| {
+            let plugin = json!({
+                "id": "shop", "name": "Shop", "kind": "plugin", "updated_at": Utc::now(),
+                "definition": {"id": "shop", "configSchema": {"pin": {"type": "password"}}},
+            });
+            state.plugins.push(serde_json::from_value(plugin).unwrap());
+        });
+        let (app, _) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let send = |method: &str, path: String, body: Value| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let router = router.clone();
+            async move {
+                let response = router.oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await;
+                serde_json::from_slice::<Value>(&bytes.unwrap()).unwrap()
+            }
+        };
+        let settings = json!({"plugin_id": "shop", "config": {"pin": "1234", "region": "Linz"}});
+        let created = send("POST", "/api/integrations".into(), settings).await;
+        assert_eq!(created["config"], json!({"pin": MASK, "region": "Linz"}));
+        let path = format!("/api/integrations/{}", created["id"].as_str().unwrap());
+        let changed = json!({"config": {"pin": MASK, "region": "Wien"}});
+        let changed = send("PATCH", path, changed).await;
+        assert_eq!(changed["config"], json!({"pin": MASK, "region": "Wien"}));
+        store.read(|state| assert_eq!(state.integrations[0].config["pin"], "1234"));
+        let listed = send("GET", "/api/integrations".into(), Value::Null).await;
+        assert_eq!(listed[0]["config"]["pin"], MASK);
+        let state = send("GET", "/api/state".into(), Value::Null).await;
+        assert_eq!(state["credentialStorage"]["status"], "unencrypted");
+        Ok(())
+    }
 }
 
 #[cfg(test)]
