@@ -76,6 +76,8 @@ impl std::fmt::Display for RunBusy {
 }
 impl std::error::Error for RunBusy {}
 
+const LOG_SHORTENED: &str = "Earlier lines are only in the server log";
+
 impl App {
     pub fn new(
         store: Arc<Store>,
@@ -158,6 +160,7 @@ impl App {
                 .push(format!("{} {}", Utc::now().format("%H:%M:%S"), msg));
             if i.log.len() > 300 {
                 i.log.remove(0);
+                i.log[0] = LOG_SHORTENED.into();
             }
         });
     }
@@ -835,6 +838,35 @@ fn mark(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_shortened_log_says_so() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (app, _rx) = App::new(Arc::new(Store::open(dir.path())?), true);
+        *app.current.lock().unwrap() = Some(serde_json::from_value(json!({
+            "id": "run", "started_at": "2026-12-03T00:00:00Z", "finished_at": null,
+            "mode": "force", "trigger": "manual", "new_documents": 0,
+            "items": [{"integration_id": "i1", "name": "Mail", "status": "collecting",
+                       "found": 0, "new": 0}]
+        }))?);
+        let log = || {
+            app.current.lock().unwrap().as_ref().unwrap().items[0]
+                .log
+                .clone()
+        };
+        for n in 0..300 {
+            app.item_log("i1", format!("line {n}"));
+        }
+        assert_eq!(log().len(), 300);
+        assert!(log()[0].ends_with("line 0"));
+        for n in 300..305 {
+            app.item_log("i1", format!("line {n}"));
+        }
+        assert_eq!(log().len(), 300);
+        assert_eq!(log()[0], LOG_SHORTENED);
+        assert!(log()[1].ends_with("line 6") && log()[299].ends_with("line 304"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn choices_are_answered_once_and_only_with_offered_values() -> Result<()> {

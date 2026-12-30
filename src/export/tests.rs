@@ -1174,6 +1174,12 @@ async fn a_large_email_batch_is_delivered_as_one_message() -> Result<()> {
     let docs: Vec<_> = (0..1500)
         .map(|n| Document {
             pdf_file: pdf_file.clone(),
+            // Files with the same name both arrive.
+            invoice_id: if n < 2 {
+                "same".into()
+            } else {
+                format!("n{n}")
+            },
             ..document(&org, &format!("invoice-{n}"))
         })
         .collect();

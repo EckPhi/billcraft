@@ -463,7 +463,7 @@ fn title(locals: &Locals<'_>, document: &str) -> Option<Title> {
     Some(Title {
         document: doc.id.clone(),
         vendor: doc.vendor.clone(),
-        invoice_number: doc.invoice_id.clone(),
+        invoice_number: doc.number_or_file().into(),
         date: doc.date.clone(),
     })
 }

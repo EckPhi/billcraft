@@ -720,9 +720,11 @@ async fn send_email(
         {
             let mut zip = zip::ZipWriter::new(&mut buf);
             let opts = zip::write::SimpleFileOptions::default();
+            let mut used = Default::default();
             for d in docs {
                 let pdf = read_pdf(pdf_dir, d)?;
-                zip.start_file(file_name(d, &contexts[&d.id]), opts)?;
+                let name = file_name(d, &contexts[&d.id]);
+                zip.start_file(super::unique_name(&mut used, name, &d.id), opts)?;
                 zip.write_all(&pdf)?;
             }
             zip.finish()?;

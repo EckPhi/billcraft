@@ -643,9 +643,9 @@ async fn evaluate(
             transfer_issue = None;
         }
         invoices.push(Row {
+            invoice_number: doc.number_or_file().into(),
             id: doc.id,
             vendor: doc.vendor,
-            invoice_number: doc.invoice_id,
             date: doc.date,
             status,
             findings,

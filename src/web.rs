@@ -3,6 +3,7 @@ use crate::api_auth::Credential;
 use crate::model::*;
 use crate::plugin_store::package;
 use crate::runner::App;
+use crate::store::IntakeError;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -1495,15 +1496,9 @@ fn invoice_zip(web: &Web, org: &str, b: ExportBody) -> Response {
                     continue;
                 };
                 let ctx = &selection.contexts[&d.id];
-                let mut name =
+                let name =
                     crate::template::export_path(d, &ctx.org.export_pattern, &ctx.classification)?;
-                let base = name.trim_end_matches(".pdf").to_string();
-                let mut n = 0;
-                while !used.insert(name.clone()) {
-                    n += 1;
-                    name = format!("{base}-{}-{n}.pdf", d.id);
-                }
-                zip.start_file(name, opts)?;
+                zip.start_file(crate::export::unique_name(&mut used, name, &d.id), opts)?;
                 zip.write_all(&pdf)?;
             }
             zip.finish()?;
@@ -2253,10 +2248,29 @@ async fn upload(
     let org = org_for_write(&web, &headers)?;
     let mut added = 0;
     let mut skipped = 0;
-    while let Ok(Some(field)) = mp.next_field().await {
+    let mut duplicates = Vec::new();
+    let mut failed = Vec::new();
+    // Upload-only senders must not learn what is stored.
+    let may_read = match credential.as_deref() {
+        Some(credential) => credential.scopes.iter().any(|scope| scope == "read"),
+        None => !has_upload_token(&web, &headers),
+    };
+    // The connection broke off, so later files may be missing.
+    let mut incomplete = false;
+    loop {
+        let field = match mp.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(_) => {
+                incomplete = true;
+                break;
+            }
+        };
         let name = field.file_name().unwrap_or("document.pdf").to_string();
         let Ok(bytes) = field.bytes().await else {
-            continue;
+            failed.push(name);
+            incomplete = true;
+            break;
         };
         if !bytes.starts_with(b"%PDF") {
             skipped += 1;
@@ -2269,10 +2283,7 @@ async fn upload(
             date: Utc::now().format("%Y-%m-%d").to_string(),
             vendor: String::new(),
             vendor_id: None,
-            invoice_id: name
-                .trim_end_matches(".pdf")
-                .trim_end_matches(".PDF")
-                .to_string(),
+            invoice_id: String::new(),
             amount: None,
             currency: None,
             note: String::new(),
@@ -2287,18 +2298,44 @@ async fn upload(
             invoice_details: Default::default(),
             payment_review: None,
             email: None,
-            metadata: Default::default(),
+            metadata: file_metadata(&name),
             exports: Default::default(),
             run_id: None,
             tags: Default::default(),
         };
-        if web.app.store.add_document(doc, &bytes).is_some() {
-            added += 1;
-        } else {
-            skipped += 1;
+        match web.app.store.store_document(doc, &bytes) {
+            Ok(_) => added += 1,
+            Err(IntakeError::Duplicate { id, deleted, .. }) => {
+                skipped += 1;
+                if !may_read {
+                    continue;
+                }
+                let prior = web.app.store.read(|state| {
+                    let prior = state.documents.iter().find(|doc| doc.id == id);
+                    prior.map(|doc| doc.label().to_owned())
+                });
+                duplicates.push(json!({
+                    "file": name, "id": id, "name": prior, "deleted": deleted,
+                }));
+            }
+            Err(IntakeError::Storage(error)) => {
+                eprintln!("Could not store an uploaded PDF: {error}");
+                failed.push(name);
+            }
         }
     }
-    Ok(Json(json!({"added": added, "skipped": skipped})))
+    if added == 0 && skipped == 0 && incomplete {
+        return Err(bad("The upload broke off. Upload the files again."));
+    }
+    if added == 0 && skipped == 0 && !failed.is_empty() {
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not store the uploaded PDFs",
+        ));
+    }
+    Ok(Json(
+        json!({"added": added, "skipped": skipped, "duplicates": duplicates, "failed": failed, "incomplete": incomplete}),
+    ))
 }
 
 async fn upload_scan(
@@ -2308,7 +2345,6 @@ async fn upload_scan(
     mut mp: Multipart,
     auto_export: bool,
 ) -> ApiResult {
-    use crate::store::IntakeError;
     if auto_export
         && !has_upload_token(web, headers)
         // require_login already authenticated the bearer and checked its upload scope.
@@ -4310,6 +4346,136 @@ mod tag_tests {
             assert!(state.documents[0].vendor_id.is_none());
             assert_eq!(state.documents[0].metadata["vendor_match_ambiguous"], true);
         });
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uploads_with_the_same_name_are_different_invoices() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let part = |name: &str, content: &str| {
+            format!("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n{content}\r\n")
+        };
+        let body = part("invoice.pdf", "%PDF-1.7 one")
+            + &part("invoice.pdf", "%PDF-1.7 two")
+            + &part("copy.pdf", "%PDF-1.7 one")
+            + &part("note.txt", "text")
+            + "--b--\r\n";
+        let request = Request::post("/api/documents/upload")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .body(Body::from(body))?;
+        let reply = router.oneshot(request).await?;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let reply: Value =
+            serde_json::from_slice(&axum::body::to_bytes(reply.into_body(), 1 << 20).await?)?;
+        assert_eq!((&reply["added"], &reply["skipped"]), (&json!(2), &json!(2)));
+        let first = store.read(|state| {
+            for doc in &state.documents {
+                assert_eq!(doc.invoice_id, "");
+                assert_eq!(doc.metadata["file_name"], "invoice.pdf");
+            }
+            state.documents[0].id.clone()
+        });
+        assert_eq!(
+            reply["duplicates"],
+            json!([{"file": "copy.pdf", "id": first, "name": "invoice.pdf", "deleted": false}])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uploads_name_saved_invoices_only_to_readers_and_report_failures() -> anyhow::Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let org = store.org("").id;
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, Some("legacy".into()));
+        let credential = |scopes: &[&str]| {
+            let scopes = scopes.iter().map(|s| s.to_string()).collect();
+            let created = store.create_api_credential("test", &org, scopes);
+            created.map(|(_, secret)| secret.expose().to_owned())
+        };
+        let (writer, reader) = (credential(&["upload"])?, credential(&["upload", "read"])?);
+        let send = |token: String, content: &'static [&'static str]| {
+            let mut body = String::new();
+            for text in content {
+                body += &format!("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{text}.pdf\"\r\n\r\n%PDF-1.7 {text}\r\n");
+            }
+            let request = Request::post("/api/documents/upload")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-org", &org)
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+                .body(Body::from(body + "--b--\r\n"))
+                .unwrap();
+            let router = router.clone();
+            async move {
+                let reply = router.oneshot(request).await.unwrap();
+                let status = reply.status();
+                let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20).await;
+                let value: Value = serde_json::from_slice(&bytes.unwrap()).unwrap();
+                (status, value)
+            }
+        };
+        assert_eq!(send(writer.clone(), &["one"]).await.1["added"], 1);
+        for token in [writer, "legacy".into()] {
+            let (_, reply) = send(token, &["one"]).await;
+            assert_eq!(reply["skipped"], 1);
+            assert_eq!(reply["duplicates"], json!([]));
+        }
+        let (_, reply) = send(reader.clone(), &["one"]).await;
+        assert_eq!(reply["duplicates"][0]["name"], "one.pdf");
+
+        std::fs::remove_dir_all(directory.path().join("documents"))?;
+        let (status, reply) = send(reader.clone(), &["one", "two"]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reply["skipped"], 1);
+        assert_eq!(reply["failed"], json!(["two.pdf"]));
+        let (status, _) = send(reader, &["two"]).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_breaks_off_names_the_lost_file() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let head = |name: &str| {
+            format!("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n%PDF-1.7 {name}")
+        };
+        let first = head("first.pdf") + "\r\n";
+        for (body, status, added, failed) in [
+            (
+                first.clone() + &head("second.pdf"),
+                200,
+                json!(1),
+                json!(["second.pdf"]),
+            ),
+            // The name of the next file did not arrive.
+            (
+                head("third.pdf") + "\r\n--b\r\nContent-Dis",
+                200,
+                json!(1),
+                json!([]),
+            ),
+            (head("fourth.pdf"), 400, json!(null), json!(null)),
+        ] {
+            let request = Request::post("/api/documents/upload")
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+                .body(Body::from(body))?;
+            let reply = router.clone().oneshot(request).await?;
+            assert_eq!(reply.status().as_u16(), status);
+            let reply: Value =
+                serde_json::from_slice(&axum::body::to_bytes(reply.into_body(), 1 << 20).await?)?;
+            assert_eq!((&reply["added"], &reply["failed"]), (&added, &failed));
+            if status == 200 {
+                assert_eq!(reply["incomplete"], true);
+            }
+        }
         Ok(())
     }
 

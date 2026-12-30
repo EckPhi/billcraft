@@ -103,6 +103,7 @@ Never edit or delete files in the package folder by hand.
 | Problem | What BillCraft does | What you do |
 | --- | --- | --- |
 | A sign-in expired | Keeps the earlier invoices and lists the integration | Sign in again and collect |
+| An invoice from an email is missing | Names every skipped PDF in the run log of the email integration. After a long run, the first lines are only in the server log | Open the integration and choose **Advanced → Read all emails again**, then start it |
 | The ERP cannot be reached | Tries again. Known payments stay, and payments become *unknown* when the data is old | Check the ERP, then use **Test connection** |
 | The answer of the ERP was lost during a transfer | Looks up the result before it sends again, so there is no second draft | Decide only if it says **Needs review** |
 | The folder is not available | Tries again with the same revision | Make the folder available |

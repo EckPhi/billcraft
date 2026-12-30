@@ -438,3 +438,28 @@ pub(crate) fn validate_pdf_name(name: &str) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_collector_never_saves_an_invoice_number_twice() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let save = |id: &str, provider: &str| {
+            let doc = serde_json::from_value(serde_json::json!({
+                "id": id, "org_id": "org", "type": "invoice", "date": "2026-12-01",
+                "invoice_id": "R-1", "provider": provider, "integration_id": provider,
+                "pdf_file": "", "created_at": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap();
+            store.add_document(doc, id.as_bytes()).is_some()
+        };
+        assert!(save("a", "portal"));
+        assert!(!save("b", "portal"), "The portal changed its PDF");
+        // A corrected number does not hide a new file.
+        assert!(save("c", "email") && save("d", "email"));
+        assert!(save("e", "local") && save("f", "local"));
+    }
+}

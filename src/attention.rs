@@ -210,7 +210,7 @@ impl Builder<'_> {
         let issue = self.add(kind, &format!("{}{part}", doc.id), facts, detail);
         issue.document = Some(doc.id.clone());
         issue.vendor = doc.vendor.clone();
-        issue.invoice_number = doc.invoice_id.clone();
+        issue.invoice_number = doc.number_or_file().into();
         issue.invoice_date = doc.date.clone();
         issue.tags = tags;
         issue

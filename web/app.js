@@ -85,6 +85,10 @@ function toast(msg, isError) {
   $("#toasts").append(t);
   setTimeout(() => t.remove(), isError ? 7000 : 3500);
 }
+const uploadSummary = (r) => `${r.added} ${r.added === 1 ? "document" : "documents"} added` + (r.skipped ? `, ${r.skipped} skipped` : "")
+  + (r.duplicates || []).slice(0, 3).map((d) => `. ${d.file} is already saved as ${d.name || d.id}${d.deleted ? ", in the trash" : ""}`).join("")
+  + (r.failed?.length ? `. Could not save ${r.failed.join(", ")}. Upload again.` : "")
+  + (r.incomplete ? ". The upload broke off, so check that no file is missing." : "");
 const fail = (e) => toast(e.message || String(e), true);
 
 function modal(title, body, actions, wide, dismiss, { nativeDialog = false, returnFocus } = {}) {
@@ -711,7 +715,7 @@ function invoicesView() {
     if (!fileInput.files.length) return;
     const fd = new FormData();
     for (const f of fileInput.files) fd.append("file", f, f.name);
-    try { const r = await api("POST", "/api/documents/upload", fd); toast(`${r.added} ${r.added === 1 ? "document" : "documents"} added` + (r.skipped ? `, ${r.skipped} skipped` : "")); await reload("docs", "state"); render(); } catch (e) { fail(e); }
+    try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r), Boolean(r.failed?.length || r.incomplete)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
   } });
 
   const search = inp(u.search, { placeholder: "Search invoices", "aria-label": "Search invoices", oninput: (e) => {
@@ -770,8 +774,8 @@ function invoicesView() {
     const expMark = exp.some((e) => e.status === "failed") ? h("span", { class: "badge red", title: exp.map((e) => e.error).filter(Boolean).join("\n") }, "!") : null;
     const tagMark = missingTagsBadge(d);
     body.append(h("div", { class: "inv-row" + (u.selected === d.id ? " on" : ""), onclick: (e) => { if (e.target.type === "checkbox") return; u.selected = d.id; render(); } },
-      h("input", { type: "checkbox", checked: u.checked.has(d.id), "aria-label": `Select ${d.vendor || "Unknown Vendor"} invoice ${d.invoice_id || d.id}`, onchange: (e) => { e.target.checked ? u.checked.add(d.id) : u.checked.delete(d.id); render(); } }),
-      h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", expMark, tagMark), h("div", { class: "sub" }, d.invoice_id || "Unknown ID", tagNames(d))),
+      h("input", { type: "checkbox", checked: u.checked.has(d.id), "aria-label": `Select ${d.vendor || "Unknown Vendor"} invoice ${d.invoice_id || d.metadata?.file_name || d.id}`, onchange: (e) => { e.target.checked ? u.checked.add(d.id) : u.checked.delete(d.id); render(); } }),
+      h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", expMark, tagMark), h("div", { class: "sub" }, d.invoice_id || d.metadata?.file_name || "Unknown ID", tagNames(d))),
       h("div", { class: "r" }, h("div", { class: "amt" }, money(d)), h("div", { class: "sub" }, fmtDate(d.date)))));
   }
   const sourceNames = [
@@ -1004,7 +1008,15 @@ function docPane(d, extra, review, sourceLabel) {
       }
       const input = f[name];
       sources[name].replaceChildren();
-      if (!review || !suggestion) continue;
+      if (!suggestion) continue;
+      if (!review) {
+        // Uploaded files are accepted without a review, but start without an invoice number.
+        if (name === "invoice_id" && !input.value) sources[name].append(h("button", { type: "button", class: "btn sm", onclick: () => {
+          input.value = suggestion.value;
+          sources[name].replaceChildren();
+        } }, `Use ${suggestion.value}`));
+        continue;
+      }
       if (d.status === "pending" && !input.value && !edited.has(name) && !reviewed.has(name)
         && (name !== "amount" || !Object.hasOwn(savedDetails, "total"))) {
         input.value = suggestion.value;
@@ -1117,7 +1129,7 @@ function docPane(d, extra, review, sourceLabel) {
     return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, e.status), " ", dest ? dest.name || dest.type : "Removed destination", " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, e.error) : null, exportNextStep(dest, e), e.warnings?.length ? h("div", { class: "muted" }, "Missing recommended tags: " + e.warnings.map((g) => g.name).join(", ")) : null);
   });
   const pane = h("section", { class: "pane" },
-    h("div", { class: "col-head" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", h("span", { class: "muted", style: "font-weight:400" }, d.invoice_id), h("span", { class: "spacer" }),
+    h("div", { class: "col-head" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", h("span", { class: "muted", style: "font-weight:400" }, d.invoice_id || d.metadata?.file_name), h("span", { class: "spacer" }),
       h("span", { class: "amount-big", style: "font-size:17px" }, money(d)),
       h("a", { class: "icon-btn", title: "Download", href: `/api/documents/${d.id}/pdf?download=1` }, icon("download", "ico"))),
     h("iframe", { src: `/api/documents/${d.id}/pdf#toolbar=0&view=FitH`, title: "Invoice viewer" }),
@@ -2447,7 +2459,7 @@ function inboxPage() {
       block.append(h("div", { class: "row inbox-row" + (on ? " selected" : ""), onclick: open },
         h("button", { type: "button", class: "inbox-open", "aria-current": on ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } },
           h("span", {}, d.email?.subject || (d.provider === "scan" ? "Scanned invoice" : "No subject")),
-          h("span", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id, !vendor && d.email?.from_address ? ` · ${d.email.from_address}` : ""),
+          h("span", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id || d.metadata?.file_name || "", !vendor && d.email?.from_address ? ` · ${d.email.from_address}` : ""),
           h("span", { class: "small muted" }, sources.get(d.id).label)),
         h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return ignore(d); } }, "Ignore"),
         h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, on ? selectedReview : null); } }, "Accept")));
@@ -2747,7 +2759,7 @@ function deletedPage() {
   if (!del.length) { body.append(h("div", { class: "card empty" }, h("h3", {}, "No deleted documents"), h("div", {}, "Documents you delete will appear here"))); return main; }
   const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Date"), h("th", {}, "Vendor"), h("th", {}, "Invoice ID"), h("th", { style: "text-align:right" }, "Amount"), h("th", {}, "Deleted"), h("th", {}, ""))));
   const tb = h("tbody");
-  for (const d of del) tb.append(h("tr", {}, h("td", {}, fmtDate(d.date)), h("td", {}, d.vendor), h("td", { class: "mono" }, d.invoice_id), h("td", { class: "num" }, money(d)), h("td", { class: "muted" }, ago(d.deleted_at)),
+  for (const d of del) tb.append(h("tr", {}, h("td", {}, fmtDate(d.date)), h("td", {}, d.vendor), h("td", { class: "mono" }, d.invoice_id || d.metadata?.file_name || ""), h("td", { class: "num" }, money(d)), h("td", { class: "muted" }, ago(d.deleted_at)),
     h("td", {}, h("div", { class: "row", style: "justify-content:flex-end" },
       h("button", { class: "btn sm", onclick: async () => { await api("POST", "/api/documents/restore", { ids: [d.id] }); toast("Restored"); await reload("docs", "state"); render(); } }, "Restore"),
       h("button", { class: "btn sm ghost danger", onclick: async () => {
@@ -5920,7 +5932,8 @@ function integrationPage(id) {
         i.kind === "plugin" ? rowItem("Fresh browser for every run", "Off (recommended): the browser keeps its cookies, so the site remembers the sign-in and collecting can run on its own at night. On: every run starts signed out; that needs the saved password (and one-time code secret) or you signing in each time.",
           h("input", { type: "checkbox", role: "switch", checked: !!i.fresh_session, "aria-label": "Fresh browser for every run", onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { fresh_session: e.target.checked }); toast("Saved"); await reload("integrations"); } })) : null,
         rowItem("Show invoices", "Only this integration's invoices in the invoice list.", h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, "Open ↗")),
-        i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : rowItem("Read emails again", "Look at all emails since the start date again on the next run.", h("button", { class: "btn sm", onclick: async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Done"); } }, "Reset")),
+        i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : null,
+        i.kind === "email" ? rowItem("Read all emails again", "The next run also reads the emails that BillCraft has already seen. Use it to find invoices that were skipped.", h("button", { class: "btn sm", onclick: () => confirmBox("Read all emails again", "The next run reads all emails since the start date again. PDFs that are already saved are not added twice. PDFs that you deleted for good come back. New invoices from vendors with Auto Accept are accepted and exported as usual.", "Read again", async () => { try { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("The next run reads all emails again"); await reload("integrations"); render(); } catch (e) { fail(e); } }) }, "Read again")) : null,
         rowItem("Remove integration", "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
       plugin ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), "Plugin steps"), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, "Edit plugin")) : null);
   } else {
