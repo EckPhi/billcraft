@@ -29,7 +29,10 @@ pub(super) async fn save(
     let settings: Settings = serde_json::from_value(input).map_err(bad)?;
     notifications::save(&web.app.store, &org.id, settings, smtp.unwrap_or_default())
         .map_err(bad)?;
-    show(State(web), headers).await
+    let smtp = web.app.store.read(smtp_view);
+    let Json(mut view) = show(State(web), headers).await?;
+    view["smtp"] = smtp;
+    Ok(Json(view))
 }
 
 pub(super) async fn test(State(web): S, headers: HeaderMap) -> ApiResult {

@@ -3862,9 +3862,9 @@ function notificationForm(data, redraw) {
     // Other pages can change the shared server too, so only send what changed here.
     const changed = Object.entries(smtp).filter(([key, value]) => value !== savedMail[key]);
     if (wanted.channel === "email" && changed.length) wanted.smtp = Object.fromEntries(changed);
-    await api("PUT", "/api/notifications", wanted);
-    // The Server page shows this copy. Asking for it again could fail after everything was saved.
-    if (wanted.smtp) S.settings.smtp = { ...data.smtp, ...wanted.smtp, password: smtp.password ? "********" : "" };
+    const saved = await api("PUT", "/api/notifications", wanted);
+    // The Server page shows this copy.
+    S.settings.smtp = saved.smtp;
   };
   return [
     h("p", { class: "muted" }, "BillCraft sends one message a day at most, and only if there is something new under ", h("a", { href: "#/attention" }, "Open Issues"), ". It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent."),

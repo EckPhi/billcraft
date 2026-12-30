@@ -755,6 +755,28 @@ async fn send_email(
     deliver_mail(smtp, email).await
 }
 
+/// Refuses what is no name or IP address, such as a name with a port.
+pub(crate) fn check_mail_host(host: &str) -> Result<()> {
+    let name = host.strip_suffix('.').unwrap_or(host);
+    let is_name = name.len() <= 253
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        });
+    ensure!(
+        is_name || host.parse::<std::net::IpAddr>().is_ok(),
+        Failure::new(
+            FailureCode::InvalidConfiguration,
+            "Enter only the name of the mail server, such as smtp.example.com. The port has its own field"
+        )
+    );
+    Ok(())
+}
+
 /// Who sends plain messages, if the mail server is set up.
 pub(crate) fn mail_sender(smtp: &SmtpSettings) -> Result<lettre::message::Mailbox> {
     let invalid = |text: String| Failure::new(FailureCode::InvalidConfiguration, text);
@@ -762,19 +784,7 @@ pub(crate) fn mail_sender(smtp: &SmtpSettings) -> Result<lettre::message::Mailbo
         !smtp.host.trim().is_empty(),
         invalid("Set up the outgoing mail server (SMTP) first".into())
     );
-    let name = smtp.host.strip_suffix('.').unwrap_or(&smtp.host);
-    let is_name = name.split('.').all(|label| {
-        !label.is_empty()
-            && label
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    });
-    ensure!(
-        is_name || smtp.host.parse::<std::net::IpAddr>().is_ok(),
-        invalid(
-            "Enter only the name of the mail server, such as smtp.example.com. The port has its own field".into()
-        )
-    );
+    check_mail_host(&smtp.host)?;
     let from = if smtp.from.is_empty() {
         &smtp.username
     } else {

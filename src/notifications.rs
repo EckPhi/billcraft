@@ -347,8 +347,13 @@ pub(crate) struct MailServer {
 }
 
 impl MailServer {
-    fn apply(self, state: &mut crate::model::State) {
+    fn apply(self, state: &mut crate::model::State) -> Result<()> {
         let smtp = &mut state.settings.smtp;
+        // Other organizations use this server, even if this one gets no notifications.
+        let host = self.host.as_deref().unwrap_or_default();
+        if !host.is_empty() && host != smtp.host {
+            host::check_mail_host(host)?;
+        }
         smtp.port = self.port.unwrap_or(smtp.port);
         let password = self.password.filter(|value| value != crate::web::MASK);
         if password.is_some() {
@@ -365,13 +370,14 @@ impl MailServer {
                 *value = new;
             }
         }
+        Ok(())
     }
 }
 
 /// Saves both or nothing.
 pub(crate) fn save(store: &Store, org: &str, mut new: Settings, smtp: MailServer) -> Result<()> {
     let change = |state: &mut crate::model::State| {
-        smtp.apply(state);
+        smtp.apply(state)?;
         let old = settings(state, org);
         for (field, value, saved) in [
             ("url", &mut new.url, old.url),
