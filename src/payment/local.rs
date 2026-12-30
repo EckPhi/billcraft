@@ -581,6 +581,20 @@ mod tests {
             Some("AT611904300234573201")
         );
         assert_eq!(printed["amount"].value, None);
+        // A label just above such a row does not take the value just below it.
+        let words = vec![
+            word("Zahlungsanweisung", 1, 0.1, 0.1),
+            word("Betrag:", 2, 0.1, 0.485),
+            // Large print, so that only this word is at the same height as the image.
+            Word {
+                region: [0.6, 0.4835, 0.7, 0.5165],
+                ..word("Zahlschein", 3, 0.6, 0.)
+            },
+            word("12,30", 4, 0.25, 0.492),
+        ];
+        let analysis = analyze(words, vec![word("Kopie", 1, 0.75, 0.5025)])?;
+        let printed = &analysis.instructions[0].printed;
+        assert_eq!(printed["amount"].value, None);
         Ok(())
     }
 
