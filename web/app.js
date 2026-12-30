@@ -4010,11 +4010,11 @@ function ocrSetup(id, plugin) {
     const inputs = {};
     const requests = h("div");
     // The provider's own addresses are fixed. The others are what the person enters.
-    const fixed = Object.keys(info.address.values).length > 0;
+    const fixed = !info.local && Object.keys(info.address.values).length > 0;
     const entered = (name) => inputs[name].value.trim();
-    const address = () => fixed ? info.address.values[entered(info.address.setting)] : entered(info.address.setting);
-    const account = info.key.type === "google-service-account";
-    const showAddress = () => requests.replaceChildren(setupRequests([["Recognize a PDF", `POST ${address() || "the address above"}`],
+    const address = () => info.local ? null : fixed ? info.address.values[entered(info.address.setting)] : entered(info.address.setting);
+    const account = info.key?.type === "google-service-account";
+    const showAddress = () => requests.replaceChildren(setupRequests(info.local ? [] : [["Recognize a PDF", `POST ${address() || "the address above"}`],
       ...(account ? [["Sign in with the service account", "POST https://oauth2.googleapis.com/token"]] : [])]));
     const fields = info.settings.map((setting) => {
       const value = draft.values[setting.id] ?? setting.default;
@@ -4029,13 +4029,13 @@ function ocrSetup(id, plugin) {
     const keyName = account ? "service account" : "API key";
     const problem = settings.key_problem;
     const placeholder = saved ? "Saved. Enter a new one to replace it." : chosen && settings.key_source === "server" ? "Provided by the server" : "";
-    const key = problem ? null : account ? h("input", { type: "file", accept: ".json,application/json", "aria-label": keyLabel })
+    const key = problem || info.local ? null : account ? h("input", { type: "file", accept: ".json,application/json", "aria-label": keyLabel })
       : h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel, placeholder });
     const plainHttp = info.settings.some((setting) => setting.privateHttp);
-    const keyHint = [info.key.optional ? "Only if your server needs one." : "", plainHttp ? "An HTTP address receives it unencrypted." : "",
+    const keyHint = [info.key?.optional ? "Only if your server needs one." : "", plainHttp ? "An HTTP address receives it unencrypted." : "",
       "Stored encrypted for this organization and address. BillCraft never shows it again.", account ? placeholder : ""].filter(Boolean).join(" ");
     const enteredKey = async () => account ? key?.files?.[0]?.text() : key?.value.trim();
-    const outdated = !saved ? active && settings.key_removed ? `The saved ${keyName} was deleted together with the plugin. PDFs wait until you enter one${info.key.optional ? " or save without one" : ""}.` : null : !saved.readable ? `BillCraft cannot decrypt the saved ${keyName}. Enter it again or remove it.`
+    const outdated = !saved ? active && settings.key_removed ? `The saved ${keyName} was deleted together with the plugin. PDFs wait until you enter one${info.key?.optional ? " or save without one" : ""}.` : null : !saved.readable ? `BillCraft cannot decrypt the saved ${keyName}. Enter it again or remove it.`
       : chosen && settings.address !== saved.address ? `The saved ${keyName} is for ${saved.address}, so BillCraft does not use it. Enter it again or remove it.` : null;
     const environment = inp(draft.key_env || info.keyVariable || "", { "aria-label": "Environment variable" });
 
@@ -4059,17 +4059,19 @@ function ocrSetup(id, plugin) {
         if (org !== currentOrg) return;
         if (secret) payload.key = secret;
         await send("PUT", path, payload, (updated) => !enabled ? (active ? "Text recognition is off" : "Saved") : !updated.key_configured ? `Saved, but the ${keyName} is missing. BillCraft sends nothing until you enter it.`
-          : active ? "Saved" : `${info.name} is on. BillCraft sends new PDFs to it.`);
+          : active ? "Saved" : info.local ? `${info.name} is on.` : `${info.name} is on. BillCraft sends new PDFs to it.`);
       } catch (error) { status.textContent = error.message; }
     };
     const removeKey = () => send("DELETE", `${path}/key/${encodeURIComponent(id)}`, undefined, () => `The ${keyName} was removed`);
     const other = settings.enabled && !chosen ? settings.plugins[settings.plugin]?.name || settings.plugin : null;
     wrap.replaceChildren(...setupLayout({
       name: info.name, website: info.homepage, description: info.description,
-      meta: ["Text recognition", `Version ${displayVersion(info.version)}`], state: ocrState(settings, id),
+      meta: ["Text recognition", plugin?.included ? "Included with BillCraft" : `Version ${displayVersion(info.version)}`], state: ocrState(settings, id),
       action: active ? button("Turn off", () => save(false)) : null, status,
     },
-    setupSection("connection",
+    info.local ? setupSection("programs", settings.local_problem ? h("p", { class: "notice" }, `${settings.local_problem}.`)
+      : h("p", {}, "Poppler and Tesseract are installed."), fields)
+      : setupSection("connection",
       active && settings.problem ? h("p", { class: "notice" }, `${settings.problem}. Until you save valid settings, BillCraft sends nothing.`)
         : active && settings.approval_required ? h("p", { class: "notice" }, "The address of this provider is not approved yet, for example because an update changed it. Check it below and approve it. Until then, BillCraft sends nothing.") : null,
       fields, outdated ? h("p", { class: "notice" }, outdated) : null,
@@ -4080,14 +4082,14 @@ function ocrSetup(id, plugin) {
       info.keyVariable == null ? null : h("details", {}, h("summary", {}, "Use an environment variable instead"),
         field("Environment variable", environment, ["The name of a variable on the server, not the key itself. A saved key takes precedence.",
           account ? "It contains the JSON or the path of its file." : fixed ? "" : "It also needs a variable with the same name and _ORIGIN that contains the address."].filter(Boolean).join(" ")))),
-    setupSection("requests", requests, info.about ? h("p", { class: "muted" }, info.about) : null),
-    setupSection("options", field("Monthly page limit", limit, `Counts all providers of this organization, and repeated attempts again. 0 stops new requests. ${usage}`),
+    setupSection(info.local ? "localRequests" : "requests", requests, info.about ? h("p", { class: "muted" }, info.about) : null),
+    info.local && !(active && fields.length) ? null : setupSection("options", info.local ? null : field("Monthly page limit", limit, `Counts all providers of this organization, and repeated attempts again. 0 stops new requests. ${usage}`),
       info.recognizesFields ? invoiceTemplateEditor(draft, settings.template_fields, info.name, (template) => ({ plugin: id, values: Object.fromEntries(Object.keys(inputs).map((name) => [name, entered(name)])), template })) : null,
       active ? h("div", { class: "row" }, button(settings.approval_required ? "Approve and save" : "Save", () => save(true), "primary")) : null),
-    active ? null : setupSection("enable",
-      h("p", {}, "BillCraft then sends each new PDF to this provider. For earlier invoices, start the analysis in their preview.", other ? ` This replaces ${other}.` : ""),
-      h("div", { class: "row" }, button("Turn on", () => save(true), "primary"), settings.enabled ? null : button("Save without turning on", () => save(false, true)))),
-    plugin ? setupSection("remove", h("p", { class: "muted" }, "This also deletes the saved keys for it. The settings and the results stay."),
+    active ? null : setupSection(info.local ? "localEnable" : "enable",
+      h("p", {}, info.local ? "BillCraft then reads each new PDF with this plugin." : "BillCraft then sends each new PDF to this provider.", " For earlier invoices, start the analysis in their preview.", other ? ` This replaces ${other}.` : ""),
+      h("div", { class: "row" }, button("Turn on", () => save(true), "primary"), settings.enabled || info.local ? null : button("Save without turning on", () => save(false, true)))),
+    plugin && !plugin.included ? setupSection("remove", h("p", { class: "muted" }, "This also deletes the saved keys for it. The settings and the results stay."),
       h("div", { class: "row" }, button("Delete plugin", () => deletePlugin(plugin), "danger"))) : null));
     showAddress();
     return status;
@@ -4296,7 +4298,7 @@ const catalogIsCollector = (p) => (p.kind ?? (p.file.startsWith("plugins-v2/") ?
 const isExporter = (p) => (p.kind ?? p.definition?.kind) === "exporter";
 const PLUGIN_TYPES = { collector: "Collectors", provider: "Data providers", erp: "ERP", ocr: "Text recognition", exporter: "Exporters" };
 const ocrState = (settings, id) => settings.plugin !== id || !settings.enabled ? ["Off", ""]
-  : settings.problem ? ["Needs attention", "warn"] : settings.approval_required ? ["Needs approval", "warn"] : settings.key_configured ? ["On", "on"] : ["Key missing", "warn"];
+  : settings.problem || (settings.local_problem && settings.plugins?.[id]?.local) ? ["Needs attention", "warn"] : settings.approval_required ? ["Needs approval", "warn"] : settings.key_configured ? ["On", "on"] : ["Key missing", "warn"];
 
 function pluginType(p, collector) {
   if (isExporter(p)) return "exporter";
@@ -4410,7 +4412,7 @@ async function installPlugin(path, body, installed, opener) {
   await installed(plugin);
 }
 
-const installedPlugin = (id) => S.plugins.find((p) => p.id === id) || S.plugins.find((p) => p.kind === "financial-integration" && p.definition?.id === id);
+const installedPlugin = (id) => S.plugins.find((p) => p.id === id || p.id === `included:${id}`) || S.plugins.find((p) => p.kind === "financial-integration" && p.definition?.id === id);
 const pluginSetupPath = (id) => `#/settings/plugin/${encodeURIComponent(id)}`;
 
 function deletePlugin(p) {
@@ -4447,9 +4449,12 @@ function pluginSetup(id) {
 // Every plugin that connects to a service has these sections, in this order.
 const SETUP_SECTIONS = {
   connection: ["Connection", "Where to connect, and with which account."],
+  programs: ["Programs", "What this plugin needs on the computer that runs BillCraft."],
   requests: ["Data it sends", "BillCraft allows only these requests. It adds the key itself, so the plugin never sees it."],
   options: ["Options", "How BillCraft uses this plugin."],
   enable: ["Turn on", "This allows the requests listed above for this organization."],
+  localRequests: ["Data it sends", "This plugin works without the internet."],
+  localEnable: ["Turn on", "This applies to this organization."],
   remove: ["Remove", "Deleting the plugin affects every organization."],
 };
 function setupSection(id, ...content) {

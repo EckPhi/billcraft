@@ -3,6 +3,7 @@ pub mod google;
 pub mod invoice;
 pub mod key;
 pub mod layout;
+pub mod local;
 pub(crate) mod mistral_template;
 mod ocr;
 pub mod plugin;

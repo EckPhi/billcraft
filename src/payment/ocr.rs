@@ -47,6 +47,9 @@ pub(super) async fn extract(request: OcrRequest<'_>) -> Result<Analysis> {
     installed
         .definition
         .check_document(settings, pages, pdf.len())?;
+    if installed.definition.local {
+        return super::local::recognize(pdf, pages, setup).await;
+    }
     let name = installed.definition.name.as_str();
     let key = setup.key();
     ensure!(
@@ -164,7 +167,8 @@ async fn authorize(plugin: &Installed, key: Option<String>) -> Result<HeaderMap>
     let Some(key) = key else {
         return Ok(headers);
     };
-    let kind = &plugin.definition.key;
+    let kind = plugin.definition.key.as_ref();
+    let kind = kind.context("This plugin does not use a key")?;
     let (name, value) = match kind.kind {
         KeyKind::Header => (HeaderName::from_bytes(kind.name.as_bytes())?, key),
         KeyKind::Bearer => (reqwest::header::AUTHORIZATION, format!("Bearer {key}")),

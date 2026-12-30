@@ -170,6 +170,20 @@ impl Tools {
         Ok(output.stdout)
     }
 
+    /// The configured OCR languages that Tesseract does not have, if it says so.
+    pub async fn missing_languages(&self, time: Duration) -> Vec<String> {
+        let Ok(list) = self.run("tesseract", &["--list-langs"], time).await else {
+            return Vec::new();
+        };
+        let list = String::from_utf8_lossy(&list);
+        let installed: Vec<&str> = list.lines().skip(1).map(str::trim).collect();
+        let languages = self.languages.split('+');
+        languages
+            .filter(|language| !installed.contains(language))
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The configured OCR languages that are installed; the configured ones when unknown.
     /// None when Tesseract lists its languages and none of the configured ones is installed.
     pub async fn ocr_languages(&self, time: Duration) -> Option<String> {
@@ -227,7 +241,7 @@ impl Limits {
     }
 }
 
-fn has_text(page: &str) -> bool {
+pub(crate) fn has_text(page: &str) -> bool {
     page.chars().filter(|c| c.is_alphanumeric()).count() >= MIN_PAGE_TEXT
 }
 
@@ -349,7 +363,7 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
         }
         let ocr = match &languages {
             Some(languages) => {
-                ocr_page(tools, &input, dir.path(), index + 1, languages, left()).await
+                ocr_page(tools, &input, dir.path(), index + 1, languages, left(), &[]).await
             }
             None => Err(RunError::Missing),
         };
@@ -380,13 +394,15 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
     finish(texts, pages, read, limits)
 }
 
-async fn ocr_page(
+/// Extra arguments for Tesseract can choose another output than plain text.
+pub(crate) async fn ocr_page(
     tools: &Tools,
     input: &str,
     dir: &Path,
     page: usize,
     languages: &str,
     time: Duration,
+    output: &[&str],
 ) -> Result<String, RunError> {
     if time.is_zero() {
         return Err(RunError::Failed("The time limit was reached".into()));
@@ -412,12 +428,9 @@ async fn ocr_page(
     let image = prefix.with_extension("png");
     let image_arg = image.to_string_lossy();
     let started = Instant::now();
+    let args = [&[&image_arg, "stdout", "-l", languages], output].concat();
     let text = tools
-        .run(
-            "tesseract",
-            &[&image_arg, "stdout", "-l", languages],
-            time.saturating_sub(started.elapsed()),
-        )
+        .run("tesseract", &args, time.saturating_sub(started.elapsed()))
         .await;
     let _ = tokio::fs::remove_file(&image).await;
     // The extractor joins physical pages with form feeds after reading them.

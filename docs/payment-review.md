@@ -133,6 +133,14 @@ line is marked unreadable. Google geometry referring to transformed/deskewed pag
 whole-page evidence until it can be mapped to the original page. All providers share the same
 IBAN/decimal checks, QR comparison, manual-edit protections and export isolation.
 
+### Local OCR
+
+The included Local OCR plugin finds printed labels such as "IBAN" or "Betrag" in the text of the PDF, and
+reads scans with Tesseract. With the 14 synthetic documents of the [benchmark](mistral-ocr-benchmark.md#recorded-local-result),
+it found 7 of 8 printed slips, 32 of 39 filled slip fields and no wrong value. It missed the slip on a page that was
+scanned sideways, and two fields on a poor scan. These documents are few and simple, and real forms vary more.
+So always compare the suggestions with the source page.
+
 Docling Serve is also available for a local comparison. Its standard-pipeline text and layout
 use the same conservative label interpretation as Azure/Google. Docling provenance determines
 source pages and regions, including bottom-left coordinates. Partial conversions or ambiguous

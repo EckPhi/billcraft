@@ -16,6 +16,7 @@ pub const OFFICIAL: &str = "official";
 
 pub(crate) mod catalog_index;
 mod http_source;
+pub mod included;
 pub mod missing;
 pub mod package;
 pub(crate) mod wasm_archive;
@@ -797,8 +798,8 @@ pub(super) async fn response_bytes(mut response: reqwest::Response) -> Result<Ve
 fn ensure_not_reserved(definition: &Value) -> Result<()> {
     let id = &definition["id"];
     anyhow::ensure!(
-        !crate::export::package::reserved(id),
-        crate::export::package::reserved_message(id)
+        !crate::plugin_store::included::reserved(id),
+        crate::plugin_store::included::reserved_message(id)
     );
     Ok(())
 }
@@ -850,7 +851,7 @@ fn insert(plugins: &mut Vec<PluginEntry>, mut plugin: PluginEntry) -> PluginEntr
     plugin
 }
 
-/// Prefix of the row IDs of included exporters, which are listed next to installed plugins.
+/// Prefix of the row IDs of included plugins, which are listed next to installed plugins.
 const INCLUDED: &str = "included:";
 
 pub(crate) fn included_entry(package: SourcePackage) -> Result<PluginEntry> {
@@ -869,7 +870,7 @@ pub(crate) fn included_entry(package: SourcePackage) -> Result<PluginEntry> {
 
 fn ensure_installed(id: &str) -> Result<()> {
     if id.starts_with(INCLUDED) {
-        bail!("This exporter is included with BillCraft and changes only with a BillCraft update");
+        bail!("This plugin is included with BillCraft and changes only with a BillCraft update");
     }
     Ok(())
 }
@@ -1178,7 +1179,7 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
         if current.definition["kind"] == package::EXPORTER {
             let package_id = current.definition["id"].as_str().unwrap_or_default();
             // Destinations never use an installed package with a reserved ID.
-            let in_use = !crate::export::package::reserved(&current.definition["id"]);
+            let in_use = !crate::plugin_store::included::reserved(&current.definition["id"]);
             if in_use
                 && state
                     .destinations

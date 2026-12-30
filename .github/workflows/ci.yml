@@ -202,7 +202,14 @@ jobs:
         run: python3 -m unittest discover -s tests/exporter_packages -p 'test_*.py'
 
       - name: Check formatting
-        run: rustfmt --check --edition 2021 exporters/src/lib.rs
+        run: rustfmt --check --edition 2021 exporters/src/lib.rs ocr-plugins/src/lib.rs
+
+      - name: Test the local OCR plugin
+        env:
+          BILLCRAFT_OCR_PLUGIN: local-ocr
+        # The toolchain file in exporters/ applies to both.
+        working-directory: exporters
+        run: cargo test --locked --manifest-path ../ocr-plugins/Cargo.toml
 
       - name: Check that the bundled packages match their source
         env:

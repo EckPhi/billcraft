@@ -64,7 +64,7 @@ impl Store {
         let (mut db, mut state) = database::open(dir, keys)?;
         let migrated = crate::export::package::migrate_legacy_destinations(&mut state);
         let cleaned = crate::export::package::remove_saved_copies(&mut state);
-        state.included_exporters = crate::export::package::included()?;
+        state.included_plugins = crate::plugin_store::included::entries()?;
         crate::secrets::keep_existing(&mut state)?;
         let mut approved = false;
         for org in &mut state.organizations {

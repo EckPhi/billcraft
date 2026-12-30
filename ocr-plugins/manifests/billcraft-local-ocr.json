@@ -1,0 +1,13 @@
+{
+  "id": "billcraft-local-ocr",
+  "name": "Local OCR",
+  "version": "1.0.0",
+  "description": "Reads payment slips on the computer that runs BillCraft.",
+  "minBillCraftVersion": "2.12.0",
+  "kind": "ocr-provider",
+  "schemaVersion": 1,
+  "contractVersion": 1,
+  "wasmAbiVersion": 1,
+  "about": "BillCraft reads the PDF with Poppler and Tesseract. Nothing leaves this computer, and no account is needed. It finds printed labels such as IBAN or Betrag, but it is less reliable than hosted services with poor scans and unusual forms.",
+  "local": true
+}

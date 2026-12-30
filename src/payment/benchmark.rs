@@ -1,5 +1,5 @@
 //! Manual paired benchmark. Routine test runs never submit documents.
-use super::{layout, plugin, provider, qr, worker, Analysis, Instruction, MODEL};
+use super::{layout, local, plugin, provider, qr, worker, Analysis, Instruction, MODEL};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -252,22 +252,6 @@ fn page_map(text: &str) -> BTreeMap<u32, String> {
         .collect()
 }
 
-fn layout_pages(pages: &BTreeMap<u32, String>) -> Vec<layout::Page> {
-    pages
-        .iter()
-        .map(|(&number, text)| layout::Page {
-            number,
-            lines: text
-                .lines()
-                .map(|line| layout::Line {
-                    text: line.into(),
-                    region: None,
-                })
-                .collect(),
-        })
-        .collect()
-}
-
 fn submit_options(corpus: &Corpus, pages: u32) -> Result<Option<String>> {
     match std::env::var("BC_OCR_PILOT_LIVE").as_deref() {
         Err(_) => Ok(None),
@@ -360,6 +344,7 @@ async fn run_corpus() -> Result<()> {
         .open(output)?;
     let tools = crate::pdf_text::Tools::from_env();
     ensure!(tools.complete(), "Poppler and Tesseract are required");
+    let setup = plugin::testing::setup(json!({"enabled": true, "plugin": "billcraft-local-ocr"}));
     let mut records = Vec::new();
     for (case, pdf) in corpus.cases.iter().zip(documents) {
         let started = Instant::now();
@@ -371,12 +356,9 @@ async fn run_corpus() -> Result<()> {
         );
         let pages = page_map(&text.text);
         let count = case.transcript.len() as u32;
-        let mut layout = layout::analyze(
-            layout_pages(&pages),
-            count,
-            "poppler-tesseract-layout".into(),
-            false,
-        )?;
+        let started = Instant::now();
+        let mut layout = local::recognize(&pdf, count, &setup).await?;
+        let layout_ms = started.elapsed().as_millis();
         let (qr, codes) = exact_qr(&pdf, case).await?;
         worker::attach_codes(&mut layout, codes.clone());
         let started = Instant::now();
@@ -395,7 +377,7 @@ async fn run_corpus() -> Result<()> {
         .collect::<BTreeMap<_, _>>();
         let mut record = json!({
             "id":case.id,"tags":case.tags,"pages":count,"invoice_case":matches!(case.classification.as_str(),"ordinary_invoice" | "attached_slip"),
-            "local":{"text_ms":text_ms,"intake_ms":started.elapsed().as_millis(),"text_status":text.status,
+            "local":{"text_ms":text_ms,"layout_ms":layout_ms,"intake_ms":started.elapsed().as_millis(),"text_status":text.status,
                 "intake_invoice":case.invoice.iter().map(|(name,expected)|
                     (name,field_score(expected.as_deref(),intake.get(name.as_str()).and_then(|v|v.as_deref()))))
                     .collect::<BTreeMap<_,_>>(),"scores":score(case,&pages,Some(&layout))?},

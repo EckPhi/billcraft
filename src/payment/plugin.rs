@@ -8,7 +8,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use wasmtime::{Engine, ExternType, Linker, Module, Store, StoreLimitsBuilder, ValType};
 
@@ -50,8 +50,13 @@ pub struct Definition {
     pub recognizes_fields: bool,
     #[serde(default)]
     pub settings: Vec<Setting>,
-    address: Address,
-    pub key: Key,
+    /// BillCraft reads the PDF on this computer, and nothing is sent.
+    #[serde(default)]
+    pub local: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    address: Option<Address>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Key>,
     #[serde(default)]
     limits: Vec<Limit>,
 }
@@ -178,7 +183,14 @@ impl Definition {
             };
             ensure!(valid, "Invalid setting {} in the OCR plugin", setting.id);
         }
-        let setting = self.setting(&self.address.setting);
+        let (address, key) = match (&self.address, &self.key) {
+            (Some(address), Some(key)) if !self.local => (address, key),
+            (None, None) if self.local && !self.recognizes_fields => return Ok(()),
+            _ => {
+                anyhow::bail!("OCR plugins need an address and a key, or neither if they are local")
+            }
+        };
+        let setting = self.setting(&address.setting);
         let setting = setting.context("The OCR plugin has no setting for its address")?;
         ensure!(
             !setting.optional,
@@ -186,7 +198,7 @@ impl Definition {
         );
         if setting.kind == SettingKind::Origin {
             ensure!(
-                self.address.values.is_empty(),
+                address.values.is_empty(),
                 "The address of the OCR plugin is a setting, so it cannot have others"
             );
         } else {
@@ -194,10 +206,10 @@ impl Definition {
                 && setting
                     .options
                     .iter()
-                    .all(|(value, _)| self.address.values.contains_key(value));
+                    .all(|(value, _)| address.values.contains_key(value));
             ensure!(complete, "The OCR plugin needs an address for each choice");
         }
-        for address in self.address.values.values() {
+        for address in address.values.values() {
             let url = reqwest::Url::parse(address).context("Invalid OCR address")?;
             ensure!(
                 url.scheme() == "https"
@@ -210,9 +222,9 @@ impl Definition {
                 "OCR addresses must use HTTPS and have no credentials, query or slash at the end"
             );
         }
-        let header = &self.key.name;
+        let header = &key.name;
         ensure!(
-            match self.key.kind {
+            match key.kind {
                 KeyKind::Header => {
                     reqwest::header::HeaderName::from_bytes(header.as_bytes()).is_ok()
                 }
@@ -228,16 +240,18 @@ impl Definition {
     }
 
     pub fn address(&self, settings: &Settings) -> Option<String> {
-        let value = settings.value(&self.address.setting);
-        if self.address.values.is_empty() {
+        let address = self.address.as_ref()?;
+        let value = settings.value(&address.setting);
+        if address.values.is_empty() {
             return origin(value);
         }
-        self.address.values.get(value).cloned()
+        address.values.get(value).cloned()
     }
 
     /// The addresses that do not depend on what a person enters, by the value of a setting.
-    pub fn addresses(&self) -> &BTreeMap<String, String> {
-        &self.address.values
+    pub fn addresses(&self) -> BTreeMap<String, String> {
+        let address = self.address.clone();
+        address.map(|address| address.values).unwrap_or_default()
     }
 
     /// Returns the values of the known settings as they are saved.
@@ -528,7 +542,16 @@ fn read_entry(entry: &PluginEntry) -> Option<Installed> {
     })
 }
 
+/// The plugins that are part of BillCraft.
+static INCLUDED: LazyLock<Vec<Installed>> = LazyLock::new(|| {
+    let entries = crate::plugin_store::included::entries().unwrap_or_default();
+    entries.iter().filter_map(read_entry).collect()
+});
+
 pub fn installed(plugins: &[PluginEntry], id: &str) -> Option<Installed> {
+    if let Some(included) = INCLUDED.iter().find(|plugin| plugin.definition.id == id) {
+        return Some(included.clone());
+    }
     let mut plugins = plugins.iter();
     let entry = plugins
         .find(|entry| entry.definition["kind"] == OCR_PROVIDER && entry.definition["id"] == id)?;
@@ -536,7 +559,14 @@ pub fn installed(plugins: &[PluginEntry], id: &str) -> Option<Installed> {
 }
 
 pub fn all(plugins: &[PluginEntry]) -> Vec<Installed> {
-    plugins.iter().filter_map(read_entry).collect()
+    let added = plugins.iter().filter_map(read_entry);
+    let mut all = INCLUDED.clone();
+    all.extend(added.filter(|plugin| {
+        INCLUDED
+            .iter()
+            .all(|included| included.definition.id != plugin.definition.id)
+    }));
+    all
 }
 
 /// Preparing a module takes a moment, so the last few are kept.
@@ -812,6 +842,8 @@ mod tests {
             ("/key", json!({"type": "bearer", "extra": true})),
             ("/settings/0/options", json!([])),
             ("/settings/0/optional", json!(true)),
+            ("/key", Value::Null),
+            ("/address", Value::Null),
         ] {
             let mut definition = definition(MISTRAL);
             let (parent, name) = path.rsplit_once('/').unwrap();

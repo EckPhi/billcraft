@@ -302,9 +302,15 @@ impl Setup {
         self.plugin.as_ref()?.definition.address(&self.settings)
     }
 
+    /// Whether the plugin is installed and needs an address.
+    fn sends(&self) -> bool {
+        let plugin = self.plugin.as_ref();
+        plugin.is_some_and(|plugin| !plugin.definition.local)
+    }
+
     pub fn approval_required(&self) -> bool {
         self.settings.enabled
-            && self.plugin.is_some()
+            && self.sends()
             && self.address().as_ref() != Some(&self.settings.approved_address)
     }
 
@@ -314,7 +320,7 @@ impl Setup {
         let mut values = definition.check_values(&self.settings.values, self.settings.enabled)?;
         std::mem::swap(&mut self.settings.values, &mut values);
         ensure!(
-            !self.settings.enabled || self.address().is_some(),
+            !self.settings.enabled || !self.sends() || self.address().is_some(),
             "Enter the address of the provider"
         );
         let settings = &mut self.settings;
@@ -355,7 +361,10 @@ impl Setup {
         let optional = self
             .plugin
             .as_ref()
-            .is_some_and(|plugin| plugin.definition.key.optional);
+            .is_some_and(|plugin| match &plugin.definition.key {
+                Some(key) => key.optional,
+                None => true,
+            });
         !optional || self.saved_key != SavedKey::None || !self.settings.key_env.is_empty()
     }
 
