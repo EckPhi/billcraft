@@ -219,7 +219,15 @@ pub fn export_path(
     pattern: &crate::model::ExportPattern,
     classification: &crate::classification::Classification,
 ) -> anyhow::Result<String> {
-    render_path(doc, export_vars(doc), pattern, classification)
+    let path = render_path(doc, export_vars(doc), pattern, classification)?;
+    Ok(shorten_parts(&path, 251))
+}
+
+/// Limits every part of a path to `limit` bytes, not counting the final `.pdf`.
+fn shorten_parts(path: &str, limit: usize) -> String {
+    let stem = path.strip_suffix(".pdf").unwrap_or(path);
+    let parts: Vec<_> = stem.split('/').map(|part| shorten(part, limit)).collect();
+    format!("{}.pdf", parts.join("/"))
 }
 
 /// The path of an invoice in the package of a booking month, below the folder of that month.
@@ -252,10 +260,8 @@ pub fn booking_path(
     }
     .into();
     let path = render_path(doc, vars, pattern, classification)?;
-    let stem = path.strip_suffix(".pdf").unwrap_or(&path);
     // Leaves room for the invoice ID after a collision.
-    let parts: Vec<_> = stem.split('/').map(|part| shorten(part, 200)).collect();
-    Ok(format!("{}.pdf", parts.join("/")))
+    Ok(shorten_parts(&path, 200))
 }
 
 /// At most `limit` bytes, without splitting a character.
@@ -475,6 +481,28 @@ fn ymd(y: &str, m: &str, d: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn export_names_fit_a_path_component() {
+        let doc: crate::model::Document = serde_json::from_value(serde_json::json!({
+            "id":"inv", "org_id":"o", "type":"invoice", "date":"2026-12-01", "provider":"email",
+            "pdf_file":"", "created_at":"2026-12-01T00:00:00Z",
+            "metadata":{"file_name": format!("a{}.pdf", "ü".repeat(126))}
+        }))
+        .unwrap();
+        let pattern = crate::model::ExportPattern {
+            sub_path_pattern: "{{year}}/{{invoiceId}}-{{invoiceId}}".into(),
+            file_pattern: "{{invoiceId}} {{amount}}".into(),
+        };
+        let state = crate::model::State::default();
+        let catalog = crate::tags::Catalog::of(&state);
+        let classification = crate::classification::Classification::of(catalog, &doc);
+        let path = export_path(&doc, &pattern, &classification).unwrap();
+        let parts: Vec<_> = path.split('/').collect();
+        assert_eq!((parts.len(), parts[0]), (3, "2026"));
+        assert!(parts.iter().all(|part| part.len() <= 255));
+        assert!(parts[2].starts_with("aüü") && parts[2].ends_with("ü.pdf"));
+    }
+
     #[test]
     fn a_missing_invoice_number_falls_back_to_the_file_name() {
         let mut doc: crate::model::Document = serde_json::from_value(serde_json::json!({
