@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
 
 /// Bump when extraction changes enough that stored text should be read again.
 pub const EXTRACTOR_VERSION: i64 = 1;
@@ -92,6 +93,8 @@ impl PdfText {
 /// Pages with fewer letters and digits than this hold an image (perhaps with a footer) and are
 /// read with OCR.
 const MIN_PAGE_TEXT: usize = 32;
+/// Of one page, in bytes. A page full of small print has less than 1 MiB.
+const MAX_OCR_OUTPUT: u64 = 8 << 20;
 
 /// Where the PDF and OCR tools are and which OCR languages to use.
 pub struct Tools {
@@ -144,19 +147,59 @@ impl Tools {
         args: &[&str],
         time: Duration,
     ) -> Result<Vec<u8>, RunError> {
+        self.run_up_to(name, args, time, u64::MAX).await
+    }
+
+    /// Stops the program when it writes more than `limit` bytes.
+    pub async fn run_up_to(
+        &self,
+        name: &str,
+        args: &[&str],
+        time: Duration,
+        limit: u64,
+    ) -> Result<Vec<u8>, RunError> {
         let program = self.find(name).ok_or(RunError::Missing)?;
-        let output = tokio::time::timeout(
-            time,
-            tokio::process::Command::new(program)
+        let run = async {
+            let mut child = tokio::process::Command::new(program)
                 .without_secrets()
                 .kill_on_drop(true)
                 .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
                 .args(args)
-                .output(),
-        )
-        .await
-        .map_err(|_| RunError::Failed(format!("{name} took too long")))?
-        .map_err(|error| RunError::Failed(format!("{name}: {error}")))?;
+                .spawn()?;
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            let (out, mut err) = (child.stdout.take(), child.stderr.take());
+            tokio::try_join!(
+                async {
+                    if let Some(out) = out {
+                        let mut out = out.take(limit.saturating_add(1));
+                        out.read_to_end(&mut stdout).await?;
+                    }
+                    if stdout.len() as u64 > limit {
+                        return Err(std::io::Error::other("The PDF has too much content"));
+                    }
+                    Ok(())
+                },
+                async {
+                    if let Some(err) = &mut err {
+                        err.take(64 << 10).read_to_end(&mut stderr).await?;
+                        tokio::io::copy(err, &mut tokio::io::sink()).await?;
+                    }
+                    Ok(())
+                }
+            )?;
+            let status = child.wait().await?;
+            Ok::<_, std::io::Error>(std::process::Output {
+                status,
+                stdout,
+                stderr,
+            })
+        };
+        let output = tokio::time::timeout(time, run)
+            .await
+            .map_err(|_| RunError::Failed(format!("{name} took too long")))?
+            .map_err(|error| RunError::Failed(format!("{name}: {error}")))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let message = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
@@ -170,18 +213,16 @@ impl Tools {
         Ok(output.stdout)
     }
 
-    /// The configured OCR languages that Tesseract does not have, if it says so.
-    pub async fn missing_languages(&self, time: Duration) -> Vec<String> {
-        let Ok(list) = self.run("tesseract", &["--list-langs"], time).await else {
-            return Vec::new();
-        };
+    /// The configured OCR languages that Tesseract does not have.
+    pub async fn missing_languages(&self, time: Duration) -> Result<Vec<String>, RunError> {
+        let list = self.run("tesseract", &["--list-langs"], time).await?;
         let list = String::from_utf8_lossy(&list);
         let installed: Vec<&str> = list.lines().skip(1).map(str::trim).collect();
         let languages = self.languages.split('+');
-        languages
+        Ok(languages
             .filter(|language| !installed.contains(language))
             .map(str::to_owned)
-            .collect()
+            .collect())
     }
 
     /// The configured OCR languages that are installed; the configured ones when unknown.
@@ -430,7 +471,12 @@ pub(crate) async fn ocr_page(
     let started = Instant::now();
     let args = [&[&image_arg, "stdout", "-l", languages], output].concat();
     let text = tools
-        .run("tesseract", &args, time.saturating_sub(started.elapsed()))
+        .run_up_to(
+            "tesseract",
+            &args,
+            time.saturating_sub(started.elapsed()),
+            MAX_OCR_OUTPUT,
+        )
         .await;
     let _ = tokio::fs::remove_file(&image).await;
     // The extractor joins physical pages with form feeds after reading them.

@@ -4051,7 +4051,7 @@ function ocrSetup(id, plugin) {
       }
       try {
         const values = Object.fromEntries(Object.keys(inputs).map((name) => [name, entered(name)]));
-        const payload = { enabled, plugin: id, values, key_env: environment.value.trim() || info.keyVariable || "", monthly_page_limit: pages, template: draft.template ?? null };
+        const payload = { enabled, plugin: id, values, key_env: environment.value.trim() || info.keyVariable || "", ...(info.local ? {} : { monthly_page_limit: pages, template: draft.template ?? null }) };
         if (enabled && fixed) payload.address = address();
         if (draftOnly) payload.draft = true;
         const secret = await enteredKey();

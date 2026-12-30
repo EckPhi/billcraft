@@ -1,5 +1,5 @@
 use crate::model::{Destination, PluginEntry, State};
-use crate::plugin_store::included::{conflict, reserved};
+use crate::plugin_store::included::{conflict, replaces};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -408,7 +408,7 @@ pub fn exporters(state: &State) -> impl Iterator<Item = &PluginEntry> {
         state
             .plugins
             .iter()
-            .filter(|p| p.definition["kind"] == KIND && !reserved(&p.definition["id"])),
+            .filter(|p| p.definition["kind"] == KIND && !replaces(&p.definition)),
     )
 }
 
@@ -458,8 +458,8 @@ pub fn remove_saved_copies(state: &mut State) -> bool {
     let before = state.plugins.len();
     state.plugins.retain(|p| {
         let id = &p.definition["id"];
-        !(reserved(id)
-            && p.definition["kind"] == KIND
+        !(p.definition["kind"] == KIND
+            && replaces(&p.definition)
             && p.source_category == SOURCE
             && id
                 .as_str()
@@ -479,7 +479,7 @@ pub fn remove_saved_copies(state: &mut State) -> bool {
 #[cfg(test)]
 pub fn fixture(id: &str) -> &'static [u8] {
     let mut included = crate::plugin_store::included::BUNDLED.iter();
-    if let Some((_, archive)) = included.find(|(name, _)| *name == id) {
+    if let Some((.., archive)) = included.find(|(_, name, _)| *name == id) {
         return archive;
     }
     match id {

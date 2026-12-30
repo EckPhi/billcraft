@@ -7,15 +7,25 @@ use anyhow::{bail, ensure, Result};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 const TIME: Duration = Duration::from_secs(200);
+/// What Poppler may write for a PDF of 20 pages, in bytes. A page of text needs about 50 KiB.
+const MAX_OUTPUT: u64 = 16 << 20;
+const MAX_WORDS: usize = 100_000;
+/// Images that cover more of the page than this can contain a payment slip. Logos and QR codes
+/// are smaller.
+const MIN_IMAGE_SHARE: f64 = 0.1;
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct Page {
     page: u32,
     words: Vec<Word>,
+    /// In square points, to compare it with the images on the page.
+    #[serde(skip)]
+    area: f64,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -30,13 +40,21 @@ struct Word {
 /// What is missing on this computer, for the settings.
 pub async fn problem(tools: &Tools) -> Option<String> {
     let missing = |names: &[&str]| names.iter().any(|name| tools.find(name).is_none());
-    if missing(&["pdfinfo", "pdftotext", "pdftoppm"]) {
+    if missing(&["pdfinfo", "pdftotext", "pdftoppm", "pdfimages"]) {
         return Some("Poppler is not installed, so BillCraft cannot read any PDF".into());
     }
     if missing(&["tesseract"]) {
         return Some("Tesseract is not installed, so BillCraft cannot read scans".into());
     }
-    let absent = tools.missing_languages(Duration::from_secs(5)).await;
+    let absent = match tools.missing_languages(Duration::from_secs(5)).await {
+        Ok(absent) => absent,
+        Err(RunError::Missing) => return Some("Tesseract is not installed".into()),
+        Err(RunError::Failed(message)) => {
+            return Some(format!(
+                "Tesseract does not work, so scans may not be read. {message}"
+            ));
+        }
+    };
     (!absent.is_empty()).then(|| {
         format!(
             "Tesseract has no language data for {}, so scans are read worse or not at all",
@@ -83,23 +101,43 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
     let input = input.to_string_lossy();
 
     let args = ["-bbox-layout", "-enc", "UTF-8", &input, "-"];
-    let text = match tools.run("pdftotext", &args, left()).await {
-        Ok(output) => String::from_utf8_lossy(&output).into_owned(),
+    let text = match tools
+        .run_up_to("pdftotext", &args, left(), MAX_OUTPUT)
+        .await
+    {
+        Ok(output) => String::from_utf8(output)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
         Err(RunError::Missing) => bail!("Install Poppler to read PDFs"),
         Err(RunError::Failed(message)) => bail!("{message}"),
     };
     let mut found = embedded(&text);
+    drop(text);
     ensure!(
         found.len() == pages as usize,
         "Poppler did not read all pages"
     );
-    let scanned = |page: &Page| {
-        let words: Vec<_> = page.words.iter().map(|word| word.text.as_str()).collect();
-        !has_text(&words.join(" "))
-    };
     let mut unread = Vec::new();
+    let args = ["-list", input.as_ref()];
+    let images = match tools
+        .run_up_to("pdfimages", &args, left(), MAX_OUTPUT)
+        .await
+    {
+        Ok(output) => image_areas(&String::from_utf8_lossy(&output)),
+        Err(_) => {
+            unread.push("BillCraft could not check the PDF for images with text.".into());
+            BTreeMap::new()
+        }
+    };
+    let mut total: usize = found.iter().map(|page| page.words.len()).sum();
     let mut languages = None;
-    for page in found.iter_mut().filter(|page| scanned(page)) {
+    for page in &mut found {
+        ensure!(total <= MAX_WORDS, "The PDF has too much text");
+        let words: Vec<_> = page.words.iter().map(|word| word.text.as_str()).collect();
+        let text = has_text(&words.join(" "));
+        let image = images.get(&page.page).copied().unwrap_or(0.);
+        if text && image < MIN_IMAGE_SHARE * page.area {
+            continue;
+        }
         if languages.is_none() {
             languages = Some(tools.ocr_languages(left()).await);
         }
@@ -115,12 +153,15 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
             // Keep any footer the page had when OCR finds nothing.
             Ok(output) => {
                 let words = recognized(&output);
-                if !words.is_empty() {
+                total += words.len();
+                if text {
+                    add_from_images(&mut page.words, words);
+                } else if !words.is_empty() {
                     page.words = words;
                 }
             }
             Err(RunError::Missing) => unread.push(format!(
-                "Page {number} is a scan. Install Tesseract with its language data ({}) to read it.",
+                "Page {number} is a scan or has a large image. Install Tesseract with its language data ({}) to read it.",
                 tools.languages
             )),
             Err(RunError::Failed(message)) => {
@@ -128,7 +169,51 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
             }
         }
     }
+    ensure!(total <= MAX_WORDS, "The PDF has too much text");
     Ok((found, unread))
+}
+
+/// Adds the lines that only images contain. Of the others, the PDF has the exact text.
+fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) {
+    let known = |word: &Word| {
+        words.iter().any(|other| {
+            let ([a, b, c, d], [left, top, right, bottom]) = (word.region, other.region);
+            a < right && left < c && b < bottom && top < d
+        })
+    };
+    let repeated: BTreeSet<_> = recognized
+        .iter()
+        .filter(|word| known(word))
+        .map(|word| word.line)
+        .collect();
+    let last = words.iter().map(|word| word.line).max().unwrap_or(0);
+    words.extend(
+        recognized
+            .into_iter()
+            .filter(|word| !repeated.contains(&word.line))
+            .map(|word| Word {
+                line: last + word.line,
+                ..word
+            }),
+    );
+}
+
+/// The area of all images on each page in square points, from the table of `pdfimages -list`.
+fn image_areas(list: &str) -> BTreeMap<u32, f64> {
+    let mut areas = BTreeMap::new();
+    for row in list.lines().skip(2) {
+        let columns: Vec<&str> = row.split_whitespace().collect();
+        // The object can be missing, so the resolution is counted from the end.
+        let [page, _, "image" | "stencil", width, height, .., x, y, _, _] = columns[..] else {
+            continue;
+        };
+        let numbers = [width, height, x, y].map(|value| value.parse::<f64>().unwrap_or(0.));
+        let [width, height, x, y] = numbers;
+        if let (Ok(page), true) = (page.parse(), x > 0. && y > 0.) {
+            *areas.entry(page).or_default() += (width / x * 72.) * (height / y * 72.);
+        }
+    }
+    areas
 }
 
 /// Reads the XHTML of `pdftotext -bbox-layout`.
@@ -149,6 +234,7 @@ fn embedded(text: &str) -> Vec<Page> {
             pages.push(Page {
                 page: pages.len() as u32 + 1,
                 words: Vec::new(),
+                area: size.0 * size.1,
             });
         } else if tag.get(3).is_some() {
             line += 1;
@@ -294,6 +380,78 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn images_count_with_their_size_on_the_page() {
+        let areas = image_areas(concat!(
+            "page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio\n",
+            "--------------------------------------------------------------------------------------------\n",
+            "   1     0 image    1240   600  rgb     3   8  jpeg   no         8  0   150   150 90.1K 1.3%\n",
+            "   1     1 smask    1240   600  gray    1   8  image  no         8  0   150   150 90.1K 1.3%\n",
+            "   3     2 stencil   300   300  -       1   1  ccitt  no   [inline]     300   300 1K 1.3%\n",
+            "   4     3 image     300   300  rgb     3   8  jpeg   no         9  0     0     0 1K 1.3%\n",
+        ));
+        assert_eq!(areas.keys().collect::<Vec<_>>(), [&1, &3]);
+        assert!((areas[&1] - 595.2 * 288.).abs() < 0.1);
+        assert!((areas[&3] - 72. * 72.).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_page_with_text_only_gets_new_lines_from_its_images() {
+        let word = |text: &str, line, left: f64, top: f64| Word {
+            text: text.into(),
+            line,
+            region: [left, top, left + 0.1, top + 0.02],
+        };
+        let mut words = vec![word("Rechnung", 4, 0.1, 0.1)];
+        let recognized = vec![
+            word("Rechnumg", 1, 0.102, 0.101),
+            word("Nr.", 1, 0.3, 0.1),
+            word("IBAN:", 2, 0.1, 0.6),
+        ];
+        add_from_images(&mut words, recognized);
+        let lines: Vec<_> = words.iter().map(|w| (w.text.as_str(), w.line)).collect();
+        assert_eq!(lines, [("Rechnung", 4), ("IBAN:", 6)]);
+    }
+
+    #[tokio::test]
+    async fn a_scanned_slip_below_a_printed_invoice_is_read() -> Result<()> {
+        let tools = worker::tools();
+        if !tools.complete() || tools.find("pdfimages").is_none() {
+            eprintln!("skipped: Poppler or Tesseract is not installed");
+            return Ok(());
+        }
+        let settings = json!({"enabled": true, "plugin": plugin::testing::LOCAL});
+        let setup = Setup::new(serde_json::from_value(settings)?, &[]);
+        let pdf = include_bytes!("../../tests/fixtures/payment-slips/mixed.pdf");
+        let analysis = recognize(pdf, 1, &setup).await?;
+        let mut slips = analysis.instructions.iter();
+        let printed = &slips.find(|slip| !slip.invoice_text).unwrap().printed;
+        assert_eq!(printed["amount"].value.as_deref(), Some("12.30"));
+        assert_eq!(
+            printed["iban"].value.as_deref(),
+            Some("AT611904300234573201")
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_writes_too_much_is_stopped() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let tools = Tools {
+            dirs: vec![dir.path().into()],
+            search_path: false,
+            languages: "eng".into(),
+        };
+        let program = dir.path().join("pdftotext");
+        std::fs::write(&program, "#!/bin/sh\nwhile :; do echo text; done\n")?;
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755))?;
+        let result = read(b"%PDF-", 1, &tools).await;
+        assert!(result.unwrap_err().to_string().contains("too much"));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn the_settings_name_what_is_missing() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -303,7 +461,7 @@ mod tests {
             languages: "deu+eng".into(),
         };
         assert!(problem(&tools).await.unwrap().starts_with("Poppler"));
-        for name in ["pdfinfo", "pdftotext", "pdftoppm"] {
+        for name in ["pdfinfo", "pdftotext", "pdftoppm", "pdfimages"] {
             std::fs::write(dir.path().join(name), "")?;
         }
         assert!(problem(&tools)
@@ -326,6 +484,8 @@ mod tests {
                     None => assert_eq!(found, None),
                 }
             }
+            std::fs::write(&program, "#!/bin/sh\necho broken >&2\nexit 1\n")?;
+            assert!(problem(&tools).await.unwrap().contains("broken"));
         }
         Ok(())
     }

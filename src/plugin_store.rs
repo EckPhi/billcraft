@@ -1178,8 +1178,8 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
         let definition = current.definition.clone();
         if current.definition["kind"] == package::EXPORTER {
             let package_id = current.definition["id"].as_str().unwrap_or_default();
-            // Destinations never use an installed package with a reserved ID.
-            let in_use = !crate::plugin_store::included::reserved(&current.definition["id"]);
+            // Destinations use the included exporter instead.
+            let in_use = !included::replaces(&current.definition);
             if in_use
                 && state
                     .destinations

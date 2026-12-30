@@ -130,12 +130,20 @@ fn same_row(a: &Region, b: &Region) -> bool {
     (middle(a) - middle(b)).abs() < 0.5 * height(a).min(height(b))
 }
 
+/// The widest gap between a label and its value, as a share of the page width. What is further
+/// away can belong to another column, so the field stays empty.
+const LABEL_GAP: f64 = 0.2;
+
 /// A label that ends with a colon belongs to what is next to it, unless that is a label as well.
 fn join_values(row: Vec<Line>) -> Vec<Line> {
     let mut result: Vec<Line> = Vec::new();
     for part in row {
         match result.last_mut() {
-            Some(label) if label.text.ends_with(':') && !part.text.contains(':') => {
+            Some(label)
+                if label.text.ends_with(':')
+                    && !part.text.contains(':')
+                    && part.region[0] - label.region[2] <= LABEL_GAP =>
+            {
                 label.add(&part.text, &part.region);
             }
             _ => result.push(part),
@@ -187,9 +195,9 @@ mod tests {
         let words = [
             ("Betrag:", 1, 0.1, 0.3),
             ("IBAN:", 2, 0.1, 0.2),
-            ("AT61", 3, 0.5, 0.205),
-            ("1904", 3, 0.55, 0.205),
-            ("12,30", 4, 0.5, 0.3),
+            ("AT61", 3, 0.3, 0.205),
+            ("1904", 3, 0.35, 0.205),
+            ("12,30", 4, 0.3, 0.3),
         ];
         assert_eq!(found(&words), ["IBAN: AT61 1904", "Betrag: 12,30"]);
         // An empty field does not take the next label or a value from another row.
@@ -199,6 +207,9 @@ mod tests {
             ("12,30", 2, 0.5, 0.3),
         ];
         assert_eq!(found(&words), ["Betrag:", "BIC:", "12,30"]);
+        // The amount on the right belongs to another column.
+        let words = [("Betrag:", 1, 0.1, 0.2), ("999,00", 2, 0.85, 0.2)];
+        assert_eq!(found(&words), ["Betrag:", "999,00"]);
     }
 
     #[test]

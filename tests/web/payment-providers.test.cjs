@@ -264,4 +264,6 @@ test('local text recognition needs no key and says what is not installed', async
   await app.click('Turn on');
   const { body } = app.calls.at(-1);
   assert.deepEqual([body.enabled, body.plugin, body.values, body.key_env, body.address], [true, 'local', {}, '', undefined]);
+  // Its page does not show the settings of the hosted providers, so it must not save them.
+  assert.equal('monthly_page_limit' in body || 'template' in body, false);
 });

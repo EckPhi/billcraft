@@ -99,6 +99,13 @@ with tempfile.TemporaryDirectory() as tmp:
         ),
     ]:
         img.save(ROOT / name, "PDF", resolution=150)
+    # A printed invoice with a scanned slip on the same page.
+    scale = image.width / 595
+    scanned = image.crop([round(edge * scale) for edge in (30, 312, 565, 662)])
+    c = canvas.Canvas(str(ROOT / "mixed.pdf"), pagesize=(595, 842), invariant=True)
+    invoice(c)
+    c.drawImage(ImageReader(scanned), 30, 180, 535, 350)
+    c.save()
 manifest = {
     "provenance": "Generated fictional examples, never real invoices. Blank reference/currency states are additionally covered in normalized-response tests.",
     "cases": [
