@@ -86,7 +86,8 @@ function toast(msg, isError) {
   setTimeout(() => t.remove(), isError ? 7000 : 3500);
 }
 const uploadSummary = (r) => `${r.added} ${r.added === 1 ? "document" : "documents"} added` + (r.skipped ? `, ${r.skipped} skipped` : "")
-  + (r.duplicates || []).slice(0, 3).map((d) => `. ${d.file} is already saved as ${d.name || d.id}${d.deleted ? ", in the trash" : ""}`).join("");
+  + (r.duplicates || []).slice(0, 3).map((d) => `. ${d.file} is already saved as ${d.name || d.id}${d.deleted ? ", in the trash" : ""}`).join("")
+  + (r.failed?.length ? `. Could not save ${r.failed.join(", ")}. Upload again.` : "");
 const fail = (e) => toast(e.message || String(e), true);
 
 function modal(title, body, actions, wide, dismiss, { nativeDialog = false, returnFocus } = {}) {
@@ -713,7 +714,7 @@ function invoicesView() {
     if (!fileInput.files.length) return;
     const fd = new FormData();
     for (const f of fileInput.files) fd.append("file", f, f.name);
-    try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
+    try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r), Boolean(r.failed?.length)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
   } });
 
   const search = inp(u.search, { placeholder: "Search invoices", "aria-label": "Search invoices", oninput: (e) => {
@@ -5844,7 +5845,7 @@ function integrationPage(id) {
         i.kind === "plugin" ? rowItem("Fresh browser for every run", "Off (recommended): the browser keeps its cookies, so the site remembers the sign-in and collecting can run on its own at night. On: every run starts signed out; that needs the saved password (and one-time code secret) or you signing in each time.",
           h("input", { type: "checkbox", role: "switch", checked: !!i.fresh_session, "aria-label": "Fresh browser for every run", onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { fresh_session: e.target.checked }); toast("Saved"); await reload("integrations"); } })) : null,
         rowItem("Show invoices", "Only this integration's invoices in the invoice list.", h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, "Open ↗")),
-        i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : rowItem("Read emails again", "Look at all emails since the start date again on the next run.", h("button", { class: "btn sm", onclick: async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Done"); } }, "Reset")),
+        i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : null,
         i.kind === "email" ? rowItem("Read all emails again", "The next run also reads the emails that BillCraft has already seen. Use it to find invoices that were skipped.", h("button", { class: "btn sm", onclick: () => confirmBox("Read all emails again", "The next run reads all emails since the start date again. PDFs that are already saved are not added twice. PDFs that you deleted for good come back. New invoices from vendors with Auto Accept are accepted and exported as usual.", "Read again", async () => { try { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("The next run reads all emails again"); await reload("integrations"); render(); } catch (e) { fail(e); } }) }, "Read again")) : null,
         rowItem("Remove integration", "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
       plugin ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), "Plugin steps"), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, "Edit plugin")) : null);

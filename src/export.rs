@@ -104,6 +104,22 @@ pub fn file_name(doc: &Document, ctx: &ExportContext) -> String {
         .unwrap_or_else(|| format!("{}.pdf", doc.id))
 }
 
+/// A name that is not in the archive yet. A taken name gets the document ID and a counter.
+pub(crate) fn unique_name(
+    used: &mut std::collections::HashSet<String>,
+    name: String,
+    id: &str,
+) -> String {
+    let base = name.trim_end_matches(".pdf").to_owned();
+    let mut candidate = name;
+    let mut n = 0;
+    while !used.insert(candidate.clone()) {
+        n += 1;
+        candidate = format!("{base}-{id}-{n}.pdf");
+    }
+    candidate
+}
+
 /// Compare only regular files of the expected length using bounded memory and nonblocking opens.
 fn same_pdf(path: &std::path::Path, pdf: &[u8]) -> bool {
     use std::io::Read;
