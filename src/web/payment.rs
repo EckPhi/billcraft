@@ -217,11 +217,13 @@ pub(super) async fn remove_key(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     password_problem(&web).map_err(|problem| err(StatusCode::FORBIDDEN, problem))?;
-    {
+    // With the state locked as well, like the last check before an upload.
+    let removed = web.app.store.read(|_| {
         let db = web.app.store.db.lock();
         let db = db.unwrap_or_else(|error| error.into_inner());
-        key::remove(&db, &org.id, provider).map_err(|error| storage_failure(error.into()))?;
-    }
+        key::remove(&db, &org.id, provider)
+    });
+    removed.map_err(|error| storage_failure(error.into()))?;
     get_settings(State(web), headers).await
 }
 
