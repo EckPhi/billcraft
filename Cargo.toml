@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:wry", "dep:tao", "dep:rfd", "dep:muda", "dep:objc2", "dep:objc2-app-kit", "dep:gtk"]
+desktop = ["dep:keyring", "dep:wry", "dep:tao", "dep:rfd", "dep:muda", "dep:objc2", "dep:objc2-app-kit", "dep:gtk"]
 # Sends exporter, supplier and ERP requests to local test services. Never enable it in a release.
 package-test = []
 
@@ -38,6 +38,7 @@ hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
 getrandom = "0.3"
+chacha20poly1305 = "0.11"
 gcp_auth = "0.13"
 regex = "1"
 zxing-cpp = { version = "0.5.6", default-features = false, features = ["bundled"] }
@@ -62,13 +63,19 @@ iban = { version = "5.0.1", package = "iban_validate", default-features = false 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The system keychain holds the key for saved credentials.
 [target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", optional = true, default-features = false, features = ["apple-native"] }
 muda = { version = "0.22", optional = true, default-features = false }
 objc2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSScreen", "NSView"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6", optional = true, default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 gtk = { version = "0.19", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", optional = true, default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
 wat = "1"

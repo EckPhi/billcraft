@@ -1,4 +1,5 @@
 use super::{contract::Settlement, contract_v2::Policy, host::CredentialTarget, query::Approval};
+use crate::secrets::{supplier_place, Vault};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -143,20 +144,27 @@ pub fn set_activation(
     Ok(())
 }
 
-/// The saved credential, unless the package now sends it to other endpoints.
+/// The saved credential, unless the package now sends it to other endpoints or its encryption key
+/// is missing.
 pub fn credential(
     db: &Connection,
+    vault: &Vault,
     org: &str,
     plugin: &str,
     target: &CredentialTarget<'_>,
 ) -> rusqlite::Result<Option<String>> {
     db.query_row(
-        "SELECT secret FROM supplier_credentials
+        "SELECT secret, key_id FROM supplier_credentials
          WHERE org_id = ?1 AND plugin_id = ?2 AND lookup = ?3 AND reconcile IS ?4",
         params![org, plugin, target.lookup, target.reconcile],
-        |r| r.get(0),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
     )
     .optional()
+    .map(|saved| {
+        let (secret, key) = saved?;
+        let place = supplier_place(org, plugin, target.lookup, target.reconcile);
+        vault.open(&place, &secret, key.as_deref())
+    })
 }
 
 /// Whether a credential is saved, for whichever endpoints.
@@ -173,12 +181,15 @@ pub fn set_credential(
     org: &str,
     plugin: &str,
     target: &CredentialTarget<'_>,
+    vault: &Vault,
     secret: &str,
-) -> rusqlite::Result<()> {
+) -> anyhow::Result<()> {
+    let place = supplier_place(org, plugin, target.lookup, target.reconcile);
+    let (secret, key) = vault.seal(&place, secret)?;
     db.execute(
-        "INSERT OR REPLACE INTO supplier_credentials (org_id, plugin_id, lookup, reconcile, secret)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![org, plugin, target.lookup, target.reconcile, secret],
+        "INSERT OR REPLACE INTO supplier_credentials (org_id, plugin_id, lookup, reconcile, secret, key_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![org, plugin, target.lookup, target.reconcile, secret, key],
     )?;
     Ok(())
 }

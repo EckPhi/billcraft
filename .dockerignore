@@ -3,3 +3,4 @@ shots
 data
 *.png
 !assets/icons/*.png
+billcraft-key.txt

@@ -380,7 +380,7 @@ async fn existing_sqlite_and_legacy_json_keep_export_settings_and_history() -> R
             state.documents.push(doc.clone());
             std::fs::write(dir.path().join("state.json"), serde_json::to_vec(&state)?)?;
         } else {
-            let (db, _) = database::open(dir.path())?;
+            let (db, _) = database::open(dir.path(), crate::secrets::Keys::None)?;
             database::save_state(&db, &mut state)?;
             database::write_document(&db, &doc, false)?;
         }

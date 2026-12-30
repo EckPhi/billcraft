@@ -2,6 +2,7 @@
 //! pages that only hold an image. Extraction runs in the background and is stored per
 //! organization and PDF checksum, so an unchanged PDF is read once. A failed or unavailable
 //! extraction is recorded as such and never blocks collecting the invoice.
+use crate::secrets::WithoutSecrets;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -147,6 +148,7 @@ impl Tools {
         let output = tokio::time::timeout(
             time,
             tokio::process::Command::new(program)
+                .without_secrets()
                 .kill_on_drop(true)
                 .stdin(std::process::Stdio::null())
                 .args(args)
@@ -716,7 +718,7 @@ mod tests {
                 .unwrap()
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(version, 10);
+            assert_eq!(version, 11);
             assert_eq!(store.text_rows().unwrap(), 0);
         }
     }

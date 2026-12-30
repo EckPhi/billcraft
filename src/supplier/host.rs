@@ -2,6 +2,7 @@ use super::{
     contract::Settlement,
     wasm::{Capability, ContentType, Exchange, HttpMethod, HttpRequest, MAX_OUTPUT},
 };
+use crate::secrets::Vault;
 use crate::store::Store;
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{
@@ -104,12 +105,13 @@ pub enum CredentialSource {
 // to the package's declared endpoints.
 pub fn credential(
     db: &Connection,
+    vault: &Vault,
     org: &str,
     installed: &str,
     package: &str,
     target: &CredentialTarget<'_>,
 ) -> Result<(HeaderValue, CredentialSource)> {
-    if let Some(secret) = super::storage::credential(db, org, installed, target)? {
+    if let Some(secret) = super::storage::credential(db, vault, org, installed, target)? {
         return Ok((target.header(&secret)?, CredentialSource::Saved));
     }
     let raw = std::env::var("BILLCRAFT_SUPPLIER_HTTPS_GRANTS")
@@ -248,7 +250,8 @@ impl Call {
                 }
                 let credential = credential_target(&self.access, self.requires_credential)?
                     .map(|target| {
-                        credential(&db, &self.org, &self.installed, &self.package, &target)
+                        credential(
+ &db, &state.secrets.vault, &self.org, &self.installed, &self.package, &target)
                     })
                     .transpose()?
                     .map(|(header, _)| header);

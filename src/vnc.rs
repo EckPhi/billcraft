@@ -2,6 +2,7 @@
 //! a virtual screen (Xvfb), x11vnc shares that screen on 127.0.0.1 only, and the web interface shows
 //! it with noVNC through `/vnc/ws`, which needs the same sign-in as the rest of the interface.
 //! Turned on with BC_VNC=1 (the Docker image does).
+use crate::secrets::WithoutSecrets;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use std::path::PathBuf;
@@ -45,6 +46,7 @@ pub fn start() -> Option<Vnc> {
     tokio::spawn(async move {
         loop {
             let child = tokio::process::Command::new("Xvfb")
+                .without_secrets()
                 .args([
                     d.as_str(),
                     "-screen",
@@ -73,6 +75,7 @@ pub fn start() -> Option<Vnc> {
         tokio::time::sleep(Duration::from_secs(1)).await;
         loop {
             let child = tokio::process::Command::new("x11vnc")
+                .without_secrets()
                 .args([
                     "-display",
                     d.as_str(),

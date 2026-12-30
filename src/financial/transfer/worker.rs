@@ -449,8 +449,9 @@ fn checkpoint(store: &Arc<Store>, job: &Job, revision: &str) -> WriteCheckpoint 
             }
             let plugin =
                 service::adapter(state, &record.package).ok_or(service::SETTINGS_CHANGED)?;
-            let secret = crate::financial::storage::credential(db, &record.id)?
-                .ok_or(service::SETTINGS_CHANGED)?;
+            let secret =
+                crate::financial::storage::credential(db, &state.secrets.vault, &record.id)?
+                    .ok_or(service::SETTINGS_CHANGED)?;
             let credential = service::scheme(plugin)?
                 .header(&secret)
                 .map_err(Error::Storage)?;

@@ -40,6 +40,7 @@ mod plugin_store;
 mod rules;
 mod runner;
 mod scan;
+mod secrets;
 mod store;
 mod supplier;
 mod tags;
@@ -123,7 +124,12 @@ fn main() -> anyhow::Result<()> {
     let opts = cli::parse_args()?;
     #[cfg(feature = "package-test")]
     test_endpoints::check()?;
-    let store = Arc::new(store::Store::open(&opts.data_dir)?);
+    let store = Arc::new(store::Store::open_with(
+        &opts.data_dir,
+        secrets::Keys::Environment {
+            window: !opts.serve_only,
+        },
+    )?);
     let headless = std::env::var("BC_SHOW_BROWSER").as_deref() != Ok("1");
 
     if opts.serve_only {
@@ -139,6 +145,9 @@ fn main() -> anyhow::Result<()> {
             println!("Data folder: {}", opts.data_dir.display());
             if web::password_from_env().is_none() {
                 println!("Warning: web password protection is off, so anyone who can reach this port can use the web interface.");
+            }
+            if let Some(problem) = app.store.read(|state| state.secrets.vault.problem().map(str::to_owned)) {
+                println!("Warning: saved credentials cannot be encrypted or decrypted. {problem}");
             }
             if cdp::find_chrome().is_none() {
                 println!("Warning: no Chromium found; website integrations need it (set CHROME_PATH).");

@@ -1,18 +1,19 @@
 //! SQLite storage for invoice records and the application configuration.
 use crate::model::{DocStatus, Document, State};
 use crate::pdf_text::{Extraction, PdfText, TextStatus, EXTRACTOR_VERSION};
+use crate::secrets::{Keys, Secrets};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 10;
+const SCHEMA_VERSION: u32 = 11;
 /// Plugin modules by SHA-256, so saving the state does not rewrite them.
 const WASM_MODULES: &str = "CREATE TABLE IF NOT EXISTS wasm_modules (
     sha256 TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL
  );";
 
-pub fn open(dir: &Path) -> Result<(Connection, State)> {
+pub fn open(dir: &Path, keys: Keys) -> Result<(Connection, State)> {
     let path = dir.join("billcraft.sqlite3");
     #[cfg(unix)]
     {
@@ -25,7 +26,9 @@ pub fn open(dir: &Path) -> Result<(Connection, State)> {
             .open(&path)?;
     }
     let mut db = Connection::open(path)?;
-    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
+    db.execute_batch(
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;",
+    )?;
     let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
         version <= SCHEMA_VERSION,
@@ -33,12 +36,27 @@ pub fn open(dir: &Path) -> Result<(Connection, State)> {
     );
     if version == 0 {
         let path = dir.join("state.json");
+        crate::secrets::create_table(&db)?;
+        let vault = crate::secrets::unlock(&db, dir, keys)?;
         let mut state = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("Could not import state.json")?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Ok(bytes) => {
+                let read = || {
+                    let mut data = serde_json::from_slice(&bytes)?;
+                    let secrets = Secrets::open(vault, &mut data)?;
+                    let mut state: State = serde_json::from_value(data)?;
+                    state.secrets = secrets;
+                    anyhow::Ok(state)
+                };
+                read().context("Could not import state.json")?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State {
+                secrets: Secrets::new(vault),
+                ..Default::default()
+            },
             Err(error) => return Err(error.into()),
         };
         crate::store::migrate(&mut state);
+        crate::secrets::keep_existing(&mut state)?;
         let tx = db.transaction()?;
         tx.execute_batch(
             "CREATE TABLE app_state (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
@@ -74,6 +92,7 @@ pub fn open(dir: &Path) -> Result<(Connection, State)> {
         )?;
         tx.execute_batch(WASM_MODULES)?;
         save_state(&tx, &mut state)?;
+        crate::secrets::mark(&tx, &state.secrets.vault)?;
         for doc in &mut state.documents {
             crate::store::validate_pdf_name(&doc.pdf_file)?;
             ensure!(
@@ -100,7 +119,12 @@ pub fn open(dir: &Path) -> Result<(Connection, State)> {
     }
     migrate(&mut db)?;
     let data: String = db.query_row("SELECT data FROM app_state WHERE id = 1", [], |r| r.get(0))?;
-    let mut state: State = serde_json::from_str(&data)?;
+    let mut data: serde_json::Value = serde_json::from_str(&data)?;
+    let vault = crate::secrets::unlock(&db, dir, keys)?;
+    let secrets = Secrets::open(vault, &mut data)?;
+    let mut state: State = serde_json::from_value(data)?;
+    state.secrets = secrets;
+    crate::secrets::classify(&mut state);
     for plugin in &mut state.plugins {
         let Some(hash) = module_hash(plugin) else {
             continue;
@@ -130,6 +154,7 @@ fn module_hash(plugin: &crate::model::PluginEntry) -> Option<String> {
 }
 
 pub fn save_state(db: &Connection, state: &mut State) -> Result<()> {
+    crate::secrets::classify(state);
     let mut hashes = Vec::new();
     // Add modules before the state that refers to them, and drop unused ones after it.
     for plugin in state.plugins.iter().filter(|p| !p.wasm_module.is_empty()) {
@@ -153,15 +178,18 @@ pub fn save_state(db: &Connection, state: &mut State) -> Result<()> {
         .iter_mut()
         .map(|plugin| std::mem::take(&mut plugin.wasm_module))
         .collect();
-    let encoded = serde_json::to_string(state);
+    let encoded = serde_json::to_value(&*state).map_err(anyhow::Error::from);
     for (plugin, module) in state.plugins.iter_mut().zip(modules) {
         plugin.wasm_module = module;
     }
     state.documents = documents;
+    let mut encoded = encoded?;
+    let secrets = state.secrets.seal(&mut encoded)?;
     db.execute(
         "INSERT INTO app_state VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
-        [encoded?],
+        [encoded.to_string()],
     )?;
+    state.secrets = secrets;
     if let Err(error) = db.execute(
         "DELETE FROM wasm_modules WHERE sha256 NOT IN (SELECT value FROM json_each(?1))",
         [serde_json::to_string(&hashes)?],
@@ -531,6 +559,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
         crate::financial::link::storage::dequeue_credit_notes(&tx)?;
     }
     crate::financial::storage::migrate(&tx)?;
+    crate::secrets::migrate(&tx)?;
     let has_operation: bool = tx.query_row(
         "SELECT count(*) > 0 FROM pragma_table_info('payment_analysis') WHERE name = 'operation'",
         [],
@@ -699,7 +728,7 @@ mod invoice_source_tests {
     #[test]
     fn selected_sources_union_for_counts_and_id_selection() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let (db, _) = open(dir.path())?;
+        let (db, _) = open(dir.path(), crate::secrets::Keys::None)?;
         for (id, integration, vendor, org, status) in [
             ("portal", "i1", "v1", "org", "accepted"),
             ("email", "i2", "v2", "org", "accepted"),

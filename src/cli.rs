@@ -7,6 +7,11 @@ pub(crate) fn default_data_dir(serve_only: bool) -> PathBuf {
     if serve_only && std::path::Path::new("/data").is_dir() {
         return "/data".into();
     }
+    user_data_dir()
+}
+
+/// The usual folder of the signed-in user, whichever data folder is open.
+pub(crate) fn user_data_dir() -> PathBuf {
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".into());

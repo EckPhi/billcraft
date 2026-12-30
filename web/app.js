@@ -586,6 +586,8 @@ function mainSidebar() {
       S.integrations.length ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, "Start syncing your email account, or add a web portal."),
     ),
     h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), "Recently Deleted", a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
+    S.state?.credentialStorage?.unreadable.length || S.state?.credentialStorage?.status === "locked"
+      ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, S.state.credentialStorage.unreadable.length ? "Some saved credentials cannot be read" : "Credentials cannot be saved") : null,
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
       S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: async () => { await api("POST", "/api/logout"); location.reload(); } }, "Sign out") : null));
 }
@@ -4225,7 +4227,21 @@ function serverSettings() {
       rowItem("Browser for website integrations", S.state.browserFound ? "Found" : "Not found: install Chromium or set CHROME_PATH (the Docker image includes it)", h("span", { class: "badge " + (S.state.browserFound ? "green" : "red") }, S.state.browserFound ? "Ready" : "Missing")),
       rowItem("PDF text for tagging rules", pdfTextSummary(), h("span", { class: "badge " + (S.state.pdfTools ? "green" : "amber") }, S.state.pdfTools ? "Ready" : "Missing")),
       rowItem("Web interface password", S.state.passwordProtected ? "Protected with BC_PASSWORD" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
+      credentialStorageRow(S.state.credentialStorage),
       rowItem("Version", null, h("span", { class: "muted" }, S.state.version))), apiCredentialsSettings());
+}
+function credentialStorageRow(storage) {
+  if (!storage) return null;
+  const [text, label, color] = {
+    encrypted: [storage.source === "keychain" ? "Encrypted. The key is in the system keychain." : "Encrypted with the key from BC_SECRET_KEY_FILE.", "Encrypted", "green"],
+    locked: [`BillCraft cannot save credentials, or read encrypted ones, without its encryption key. ${storage.problem || ""} Provide the key and restart BillCraft.`, "Locked", "red"],
+    unencrypted: [`Not encrypted. ${storage.problem || ""} To encrypt them, set BC_SECRET_KEY_FILE as described in the setup guide.`, "Not encrypted", "amber"],
+  }[storage.status];
+  const unreadable = storage.unreadable.length && storage.status !== "locked"
+    ? h("div", { class: "d" }, "Encrypted with a key that BillCraft does not have. Enter them again, or add the earlier key:",
+      h("ul", {}, storage.unreadable.map((name) => h("li", {}, name)))) : null;
+  return h("div", { class: "rowi" }, h("div", { class: "t" }, "Saved credentials", h("div", { class: "d" }, text.replace(/ {2,}/g, " ")), unreadable),
+    h("span", { class: "badge " + color }, label));
 }
 
 // ---------- plugins ----------
@@ -5719,7 +5735,12 @@ function editDestination(d, isNew) {
   const fields = definition?.fields || [];
   const fieldEls = fields.filter((f) => f.type !== "folder_pattern").map(({key: k, label, type, hint}) => {
     const v = d.fields?.[k];
-    if (type === "bool") { const c = checkbox(label, !!v, hint, true); inputs[k] = () => c.input.checked; return c; }
+    if (type === "bool") { const hidden = v === "********", c = checkbox(label, !hidden && !!v, hint, true);
+      let changed = false;
+      c.input.addEventListener("change", () => { changed = true; });
+      inputs[k] = () => (hidden && !changed ? undefined : c.input.checked);
+      return c;
+    }
     if (type === "headers") {
       const ta = h("textarea", { style: "min-height:60px", class: "mono", "aria-label": label });
       const clear = Object.keys(v || {}).length ? checkbox("Clear saved headers", false) : null;
@@ -5734,11 +5755,11 @@ function editDestination(d, isNew) {
       };
       return h("div", {}, field(label, ta, hint), clear);
     }
-    const saved = (type === "password" && !!v) || (type === "url" && v === "********");
+    const saved = (type === "password" && !!v) || v === "********";
     const el = h("input", { type: type === "password" || type === "number" ? type : "text",
       value: saved ? "" : v ?? "", placeholder: saved ? "Saved" : undefined, autocomplete: "off" });
     const clear = type === "password" && saved ? checkbox(`Clear saved ${label.toLowerCase()}`, false) : null;
-    inputs[k] = () => type === "number" ? (el.value === "" ? null : Number(el.value))
+    inputs[k] = () => type === "number" && !(saved && !el.value) ? (el.value === "" ? null : Number(el.value))
       : clear?.input.checked ? "" : saved && !el.value ? undefined : el.value;
     const input = field(label, el, hint);
     return clear ? h("div", {}, input, clear) : input;
@@ -5787,6 +5808,15 @@ function editDestination(d, isNew) {
     mode.addEventListener("change", () => { custom.hidden = mode.value !== "custom"; });
     patternEls = [field("Export pattern", mode), custom];
   }
+  const collectFields = () => Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()]));
+  // Settings that nobody changed are not sent, because the server may not be able to read all of them.
+  const before = isNew ? {} : collectFields();
+  // An exporter update can add a required checkbox, which must then be sent.
+  for (const f of fields) if (f.required && d.fields?.[f.key] == null) delete before[f.key];
+  const bookingState = () => { try { return JSON.stringify(booking()); } catch { return null; } };
+  const bookingBefore = bookingState();
+  const changedBooking = () => (!isNew && bookingState() !== null && bookingState() === bookingBefore ? undefined : booking());
+  const changedFields = () => Object.fromEntries(Object.entries(collectFields()).filter(([k, v]) => isNew || JSON.stringify(v) !== JSON.stringify(before[k])));
   const manual = checkbox("Only export when I ask", d.manual_only, "Otherwise every new accepted invoice is sent automatically.", true);
   const start = h("input", { type: "date", value: d.start_date || "" });
   const types = Object.entries(TYPE_LABELS).map(([k, l]) => { const c = checkbox(l, (d.document_types || []).includes(k)); c.key = k; return c; });
@@ -5795,7 +5825,7 @@ function editDestination(d, isNew) {
       d.exporter_error ? h("div", { class: "notice" }, d.exporter_error) : null, exporterAccess(definition?.hostCapability, fields),
       invoiceOnly, field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
     [{ label: "Save", class: "primary", onclick: async () => {
-      const body = { type: d.type, exporter_version: definition?.version, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), booking: booking(), fields: Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()])) };
+      const body = { type: d.type, exporter_version: definition?.version, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), booking: changedBooking(), fields: changedFields() };
       if (isNew) await api("POST", "/api/destinations", { ...body, enabled: true }); else await api("PATCH", `/api/destinations/${d.id}`, body);
       toast("Saved"); await reload("destinations", "state"); render();
     } }], true);
@@ -5840,8 +5870,19 @@ function integrationForm(i, section) {
   const cfgInputs = {};
   const loadable = new Set(plugin?.option_keys || []);
   const cfgFields = Object.entries(def.configSchema || {}).filter(([, s]) => !s.hidden).map(([k, s]) => {
-    const v = (i.config || {})[k] ?? s.default ?? "";
-    if (s.type === "boolean") { const el = checkbox(s.title || k, !!v, s.description, true); cfgInputs[k] = () => el.input.checked; return el; }
+    const saved = (i.config || {})[k];
+    // The plugin changed the type of a saved password. It stays until someone changes the setting.
+    const hidden = saved === "********" && s.type !== "password";
+    const v = (hidden ? null : saved) ?? s.default ?? "";
+    const keepHidden = (el) => {
+      if (!hidden) return el;
+      const read = cfgInputs[k];
+      let changed = false;
+      for (const event of ["input", "change"]) el.addEventListener(event, () => { changed = true; });
+      cfgInputs[k] = () => (changed ? read() : saved);
+      return h("div", {}, el, h("div", { class: "muted small" }, "A hidden value is saved. Change this setting to replace it."));
+    };
+    if (s.type === "boolean") { const el = checkbox(s.title || k, !!v, s.description, true); cfgInputs[k] = () => el.input.checked; return keepHidden(el); }
     const found = (i.config_options || {})[k];
     const choices = found?.length ? configChoices(v, found) : s.options ? s.options.map((o) => [o.value, o.label]) : null;
     const el = choices ? sel(v, choices) : h("input", { type: s.type === "password" ? "password" : s.type === "number" ? "number" : "text", value: v, placeholder: s.example || "" });
@@ -5852,7 +5893,7 @@ function integrationForm(i, section) {
       const note = !i.id ? "The choices are loaded from the site after the first sign-in." : !found ? "Use “Load choices” to pick from your accounts on the site." : !found.length ? `No choices were found on the site (${ago(i.config_options_at)}); enter the value yourself.` : `${found.length} ${found.length === 1 ? "choice" : "choices"} loaded from the site ${ago(i.config_options_at)}.`;
       hint = [s.description, note].filter(Boolean).join(" ");
     }
-    return field((s.title || k) + (s.required ? " *" : ""), el, hint);
+    return keepHidden(field((s.title || k) + (s.required ? " *" : ""), el, hint));
   });
   if (i.id && loadable.size && cfgFields.length) {
     cfgFields.push(h("div", { class: "row", style: "margin-top:4px" }, h("button", { class: "btn sm", disabled: !!S.state?.running, title: "Open the site, sign in and list the values you can choose from", onclick: () => loadChoices(i.id) }, icon("play"), "Load choices")));
