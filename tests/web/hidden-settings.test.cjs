@@ -61,7 +61,7 @@ test('hidden destination settings are kept until someone changes them', async ()
   let save;
   const context = vm.createContext({
     S: {}, TYPE_LABELS: {}, h, inp: (value) => h('input', { value }), exporterAccess: () => null,
-    exporterDefinitions: () => new Map([['target', { fields: ['number', 'bool', 'text'].map((type) => ({ key: type, label: type, type })) }]]),
+    exporterDefinitions: () => new Map([['target', { fields: ['number', 'bool', 'text', 'other'].map((type) => ({ key: type, label: type, type })) }]]),
     field: (label, el) => { inputs[label] = el; return el; },
     checkbox: (label, checked) => { inputs[label] = h('input', { checked }); return { input: inputs[label] }; },
     modal: (_title, _body, [action]) => { save = action.onclick; },
@@ -70,7 +70,7 @@ test('hidden destination settings are kept until someone changes them', async ()
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function editDestination('), source.indexOf('// ---------- integrations ----------')), context);
-  context.editDestination({ id: '1', exporter_id: 'target', name: 'Target', fields: { number: MASK, bool: MASK, text: MASK } });
+  context.editDestination({ id: '1', exporter_id: 'target', name: 'Target', fields: { number: MASK, bool: MASK, text: MASK, other: 'same' } });
   await save();
   assert.deepEqual(sent.pop(), {});
   inputs.number.value = '3';

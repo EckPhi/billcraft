@@ -239,39 +239,63 @@ mod keychain {
     use super::Key;
     use anyhow::{ensure, Result};
 
-    /// The folder that all programs of the user share, whatever their environment variables are.
+    /// Held while the key is looked up and created. Dropping it, or the end of the process,
+    /// releases it. It must not depend on environment variables, which can differ between two
+    /// windows that share the keychain.
     #[cfg(target_os = "linux")]
-    fn session_dir() -> Option<std::path::PathBuf> {
+    fn lock() -> Result<Box<dyn std::any::Any>> {
         use std::os::unix::fs::MetadataExt;
-        let user = std::fs::metadata("/proc/self").ok()?.uid();
+        let user = std::fs::metadata("/proc/self")?.uid();
         let dir = std::path::PathBuf::from(format!("/run/user/{user}"));
-        dir.is_dir().then_some(dir)
+        if dir.is_dir() {
+            return lock_file(&dir);
+        }
+        Ok(Box::new(lock_name(&format!("billcraft-keychain-{user}"))?))
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn session_dir() -> Option<std::path::PathBuf> {
-        None
+    fn lock() -> Result<Box<dyn std::any::Any>> {
+        lock_file(&crate::cli::user_data_dir())
     }
 
-    /// `XDG_DATA_HOME` can differ between two windows, so the usual folder is not enough on Linux.
-    fn home() -> Option<std::path::PathBuf> {
-        let home = std::env::home_dir().filter(|_| cfg!(target_os = "linux"))?;
-        home.is_dir().then_some(home)
-    }
-
-    /// Held while the key is looked up and created. Dropping the file releases it.
-    fn lock() -> Result<std::fs::File> {
-        let dir = session_dir()
-            .or_else(home)
-            .unwrap_or_else(crate::cli::user_data_dir);
-        std::fs::create_dir_all(&dir)?;
+    fn lock_file(dir: &std::path::Path) -> Result<Box<dyn std::any::Any>> {
+        std::fs::create_dir_all(dir)?;
         let file = std::fs::File::options()
             .create(true)
             .truncate(false)
             .write(true)
             .open(dir.join(".billcraft-keychain.lock"))?;
         file.lock()?;
-        Ok(file)
+        Ok(Box::new(file))
+    }
+
+    /// Only one process can have a socket with this name. It has no file.
+    #[cfg(target_os = "linux")]
+    fn lock_name(name: &str) -> Result<std::os::unix::net::UnixListener> {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{SocketAddr, UnixListener};
+        let address = SocketAddr::from_abstract_name(name)?;
+        for _ in 0..100 {
+            match UnixListener::bind_addr(&address) {
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                result => return Ok(result?),
+            }
+        }
+        anyhow::bail!("another BillCraft window is using it")
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn a_second_window_waits_for_the_lock() -> Result<()> {
+        let name = format!("billcraft-test-{}", std::process::id());
+        let first = lock_name(&name)?;
+        let second = std::thread::spawn(move || lock_name(&name).map(drop));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!second.is_finished());
+        drop(first);
+        second.join().unwrap()
     }
 
     /// The key in the keychain of the signed-in user, shared by all data folders.

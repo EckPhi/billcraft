@@ -3399,17 +3399,11 @@ fn is_unreadable_field(state: &crate::model::State, dest: &Destination, key: &st
 }
 
 fn changes_fields(store: &crate::store::Store, dest: &Destination, request: &Value) -> bool {
-    // The form also sends settings that were never set.
-    let unset = |value: &Value| crate::secrets::blank(value) || *value == json!(false);
     let mut fields = request.as_object().into_iter().flatten();
     store.read(|state| {
         fields.any(|(key, value)| {
-            let same = match dest.fields.get(key) {
-                Some(_) if is_unreadable_field(state, dest, key) => false,
-                Some(saved) => saved == value || unset(saved) && unset(value),
-                None => unset(value),
-            };
-            value != MASK && !same
+            let changed = dest.fields.get(key) != Some(value);
+            value != MASK && (changed || is_unreadable_field(state, dest, key))
         })
     })
 }
@@ -4203,6 +4197,9 @@ mod tag_tests {
             let webhook = exporters.find(|entry| entry.definition["id"] == "billcraft-webhook");
             webhook.map(|entry| entry.version.clone())
         });
+        let explicit = json!({"fields": {"headers": {}, "signed": false}});
+        let (status, _) = call(&router, "PATCH", path, &org, explicit).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         let complete = json!({"exporter_version": version, "fields": {"url": url, "headers": {}}});
         let (status, saved) = call(&router, "PATCH", path, &org, complete).await;
         assert_eq!(status, StatusCode::OK, "{saved}");

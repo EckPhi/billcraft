@@ -346,7 +346,7 @@ fn addresses_in_other_destination_fields_are_encrypted() -> Result<()> {
             json!("https://example.com/find-me-path"),
         );
         fields.insert(
-            "body".into(),
+            "defaultCurrency".into(),
             json!("https:/example.com/?key=find-me-slash"),
         );
         let message = "Open it at https://example.com/find-me-message";

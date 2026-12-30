@@ -5808,6 +5808,10 @@ function editDestination(d, isNew) {
     mode.addEventListener("change", () => { custom.hidden = mode.value !== "custom"; });
     patternEls = [field("Export pattern", mode), custom];
   }
+  const collectFields = () => Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()]));
+  // Settings that nobody changed are not sent, because the server may not be able to read all of them.
+  const before = isNew ? {} : collectFields();
+  const changedFields = () => Object.fromEntries(Object.entries(collectFields()).filter(([k, v]) => isNew || JSON.stringify(v) !== JSON.stringify(before[k])));
   const manual = checkbox("Only export when I ask", d.manual_only, "Otherwise every new accepted invoice is sent automatically.", true);
   const start = h("input", { type: "date", value: d.start_date || "" });
   const types = Object.entries(TYPE_LABELS).map(([k, l]) => { const c = checkbox(l, (d.document_types || []).includes(k)); c.key = k; return c; });
@@ -5816,7 +5820,7 @@ function editDestination(d, isNew) {
       d.exporter_error ? h("div", { class: "notice" }, d.exporter_error) : null, exporterAccess(definition?.hostCapability, fields),
       invoiceOnly, field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
     [{ label: "Save", class: "primary", onclick: async () => {
-      const body = { type: d.type, exporter_version: definition?.version, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), booking: booking(), fields: Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()])) };
+      const body = { type: d.type, exporter_version: definition?.version, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), booking: booking(), fields: changedFields() };
       if (isNew) await api("POST", "/api/destinations", { ...body, enabled: true }); else await api("PATCH", `/api/destinations/${d.id}`, body);
       toast("Saved"); await reload("destinations", "state"); render();
     } }], true);
