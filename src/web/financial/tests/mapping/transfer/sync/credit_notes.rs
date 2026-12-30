@@ -121,6 +121,13 @@ async fn adapters_that_only_know_invoices_keep_the_block() {
         row["preview"]["findings"][0]["code"],
         "credit_notes_unsupported"
     );
+    // Nothing stays queued, so an adapter update does not send old credit notes by itself.
+    let queued = {
+        let db = world.fixture.store.db.lock().unwrap();
+        let count = "SELECT count(*) FROM erp_queue";
+        db.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(queued, 0);
     // Invoices are not affected.
     world.invoice("invoice", &[]);
     save_pdf(&world.fixture, "invoice", b"%PDF-1.7 invoice");

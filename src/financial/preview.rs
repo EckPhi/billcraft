@@ -1148,13 +1148,14 @@ impl Local<'_> {
     }
 
     pub fn unsupported_type(&self) -> bool {
-        let other = |finding: &Finding| {
-            matches!(
-                finding.reason,
-                Reason::UnsupportedType { .. } | Reason::CreditNotesUnsupported
-            )
-        };
-        self.findings.iter().any(other)
+        let other = |finding: &Finding| matches!(finding.reason, Reason::UnsupportedType { .. });
+        self.credit_notes_unsupported() || self.findings.iter().any(other)
+    }
+
+    /// A credit note, but the adapter only knows invoices.
+    pub fn credit_notes_unsupported(&self) -> bool {
+        let unsupported = |finding: &Finding| finding.reason == Reason::CreditNotesUnsupported;
+        self.findings.iter().any(unsupported)
     }
 }
 

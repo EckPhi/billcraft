@@ -405,6 +405,19 @@ pub(in crate::financial) fn hold(
     Ok(())
 }
 
+/// Takes a document out of the unattended sync. The backfill still offers it.
+pub(in crate::financial) fn dequeue(
+    db: &Connection,
+    org: &str,
+    document: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM erp_queue WHERE org=?1 AND document=?2",
+        params![org, document],
+    )?;
+    Ok(())
+}
+
 /// An invoice with a transfer or link needs neither the queue nor the backfill.
 pub(in crate::financial) fn settle(
     db: &Connection,

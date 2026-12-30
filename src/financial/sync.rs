@@ -3,7 +3,7 @@
 use super::bank;
 use super::contract::{Data, Request, Scope};
 use super::link::{self, storage, Desk};
-use super::preview::{self, Locals, Purpose};
+use super::preview::{self, Local, Locals, Purpose};
 use super::service::{self, scope, with_org, Error, Session};
 use super::storage::Record;
 use super::transfer::{self, now, Candidate, Origin, StepFailure};
@@ -82,7 +82,13 @@ fn scan(state: &State, db: &mut rusqlite::Connection, org: &str) -> Result<(), E
             storage::settle(&tx, org, &row.document)?;
             continue;
         }
-        let ready = desk.locals.get(&row.document).is_some_and(|local| {
+        let local = desk.locals.get(&row.document);
+        if local.as_ref().is_some_and(Local::credit_notes_unsupported) {
+            // An update of the adapter must not send everything that piled up until then.
+            storage::dequeue(&tx, org, &row.document)?;
+            continue;
+        }
+        let ready = local.is_some_and(|local| {
             local.draft.is_some()
                 && !local.undecided()
                 && (row.hold_stamp.is_none() || row.hold_stamp != local.stamp)

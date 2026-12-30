@@ -2686,6 +2686,7 @@ function settingsShell(page, arg, extra) {
 
 const ERP_OPERATIONS = {
   capabilities: "List supported operations", health: "Check the connection", upsert_invoice: "Create and update drafts",
+  upsert_credit_note: "Create and update draft credit notes",
   lookup_invoice_write: "Confirm sent drafts", attach_original: "Upload original PDFs", find_invoices: "Find duplicates",
   read_invoice: "Read invoice status", search_records: "Search vendors, tag targets and bank accounts", resolve_vendor: "Check vendor mappings",
   resolve_tags: "Check tag mappings", booked_transactions: "Read booked transactions", confirmed_allocations: "Read confirmed payments",

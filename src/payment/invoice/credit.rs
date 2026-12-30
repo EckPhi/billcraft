@@ -19,6 +19,8 @@ static HEADING: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The number of the credited invoice, only after words that leave no doubt about its meaning.
+/// "Korrigierte Rechnung" and "Corrected invoice" are not among them, because they also head the new
+/// document.
 static CREDITED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^[\s\#*_]*
@@ -27,8 +29,8 @@ static CREDITED: LazyLock<Regex> = LazyLock::new(|| {
               (?:\s+[^:|]*)?\s+(?:zu|zur|für|for|to|on)\s+(?:rechnung|invoice)
             |zur?\s+rechnung
             |bezug\s+rechnung|rechnungsbezug|bezugsrechnung|ursprungsrechnung|originalrechnung
-            |(?:ursprüngliche|stornierte|korrigierte)\s+rechnung
-            |(?:credited|original|corrected|cancelled)\s+invoice)
+            |(?:ursprüngliche|stornierte)\s+rechnung
+            |(?:credited|original|cancelled)\s+invoice)
           (?:s?[\s-]*(?:nr\.?|nummer|no\.?|number|id)|\s*\#)?[\s:|*_]+
           (?P<number>[a-z0-9/_.-]*[0-9][a-z0-9/_-]*)
           (?:,?\s+(?:vom|dated|of|from)\s+[0-9][0-9./-]*)?
@@ -41,7 +43,7 @@ static CREDITED: LazyLock<Regex> = LazyLock::new(|| {
 static ONLY_LABEL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^(?:bezug\s+rechnung|rechnungsbezug|bezugsrechnung|ursprungsrechnung
-            |originalrechnung|(?:credited|original|corrected|cancelled)\s+invoice)
+            |originalrechnung|(?:credited|original|cancelled)\s+invoice)
           (?:s?[\s-]*(?:nr\.?|nummer|no\.?|number|id))?$",
     )
     .expect("credited invoice label")
@@ -123,9 +125,13 @@ mod tests {
             "Rechnungen 4711 und 4712",
             "Gutschrift zu Rechnung 4711 und 4712",
             "Bitte bei Fragen zu Rechnung 4711 anrufen",
+            // The heading of the new document, with its own number.
+            "Korrigierte Rechnung Nr. RE-2",
+            "Corrected invoice no. INV-9",
         ] {
             assert_eq!(credited_invoice(line), None, "{line}");
         }
         assert!(is_label("Original invoice no.") && !is_label("Invoice no."));
+        assert!(!is_label("Corrected invoice no."));
     }
 }

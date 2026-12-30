@@ -14,6 +14,9 @@ pub(crate) struct DetailedSuggestions {
     /// The invoice prints different service periods, so a person has to decide.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub several_periods: bool,
+    /// The document names different credited invoices, so none is suggested.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub several_credited: bool,
     /// The heading of a credit note. It can mean something else, so a person has to decide.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credit_note: Option<Evidence>,
@@ -47,6 +50,7 @@ impl DetailedSuggestions {
         self.details.is_empty()
             && self.collection_notices.is_empty()
             && !self.several_periods
+            && !self.several_credited
             && self.credit_note.is_none()
     }
 
@@ -84,11 +88,11 @@ impl DetailedSuggestions {
             let number = found.details.fields.get(&Field::CreditedInvoice)?;
             number.as_ref().map(|number| number.value.clone())
         });
-        if let [Some(first), Some(second)] = numbers {
-            if first != second {
-                self.details.fields.remove(&Field::CreditedInvoice);
-                local.details.fields.remove(&Field::CreditedInvoice);
-            }
+        let differ = matches!(&numbers, [Some(first), Some(second)] if first != second);
+        self.several_credited |= local.several_credited || differ;
+        if self.several_credited {
+            self.details.fields.remove(&Field::CreditedInvoice);
+            local.details.fields.remove(&Field::CreditedInvoice);
         }
         for (field, candidate) in local.details.fields {
             self.details.fields.entry(field).or_insert(candidate);
@@ -658,6 +662,7 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
         }
         push_account(&mut account, &mut result.details);
     }
+    result.several_credited = conflicts.contains(&Field::CreditedInvoice);
     if !invoice_seen && result.details.fields.is_empty() && result.details.items.is_none() {
         result.details.accounts = None;
     }
@@ -887,6 +892,25 @@ mod tests {
         let merged = |number| read("RE-1").with_local(read(number)).details.fields;
         assert!(merged("RE-1").contains_key(&Field::CreditedInvoice));
         assert!(!merged("RE-7").contains_key(&Field::CreditedInvoice));
+
+        // One reading that finds several outweighs one that missed the others.
+        let several = || {
+            let lines = [
+                "Rechnungsnummer: A",
+                "Zu Rechnung: RE-1",
+                "Zu Rechnung: RE-2",
+            ];
+            details_from_layout(&[page(&lines)])
+        };
+        for merged in [
+            several().with_local(read("RE-1")),
+            read("RE-1").with_local(several()),
+            read("RE-1")
+                .with_local(read("RE-2"))
+                .with_local(read("RE-1")),
+        ] {
+            assert!(!merged.details.fields.contains_key(&Field::CreditedInvoice));
+        }
 
         let later = layout::Page {
             number: 2,
