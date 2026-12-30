@@ -3856,11 +3856,12 @@ function notificationForm(data, redraw) {
   const save = async () => {
     const smtp = mail.values();
     const wanted = values();
-    if (channel.value === "email" && !smtp.host && Object.values(kinds).some((kind) => kind.input.checked)) throw new Error("Enter the outgoing mail server.");
+    if (wanted.channel === "email" && !smtp.host && Object.values(kinds).some((kind) => kind.input.checked)) throw new Error("Enter the outgoing mail server.");
+    if (org !== currentOrg) throw new Error("The organization changed, so nothing was saved.");
     // Refused notification settings must not change the server that all organizations use.
     await api("PUT", "/api/notifications", wanted);
     const changed = Object.entries(smtp).filter(([key, value]) => value !== savedMail[key]);
-    if (channel.value !== "email" || !changed.length) return;
+    if (wanted.channel !== "email" || !changed.length) return;
     // Another page can have changed the other fields since this one was loaded.
     const { mcp, mcp_port, ...server } = await api("GET", "/api/settings");
     await api("PUT", "/api/settings", { ...server, smtp: { ...server.smtp, ...Object.fromEntries(changed) } });

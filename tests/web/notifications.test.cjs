@@ -82,6 +82,19 @@ test('the mail server is set up on the same page', async () => {
   assert.equal(calls.length, 0);
   context.api = api;
 
+  // The channel changes while the settings are saved.
+  context.api = async (method, path, body) => { labelled(form, 'Channel').value = 'service'; return api(method, path, body); };
+  await button(form, 'Save').attrs.onclick({ currentTarget: {} });
+  assert.deepEqual(calls.map((call) => call[1]), ['/api/notifications', '/api/settings']);
+  context.api = api;
+
+  // The form of another organization can still be visible during a switch.
+  calls.length = 0;
+  context.currentOrg = 'other';
+  await assert.rejects(button(form, 'Save').attrs.onclick({ currentTarget: {} }), /nothing was saved/);
+  assert.equal(calls.length, 0);
+  context.currentOrg = 'org';
+
   // An unchanged server is not saved again, and other channels do not touch it.
   for (const channel of ['email', 'service']) {
     calls.length = 0;
