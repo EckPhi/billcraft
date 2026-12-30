@@ -24,6 +24,10 @@ pub extern "C" fn invoke(operation: i32, ptr: u32, len: u32) -> u64 {
     (ptr << 32) | len
 }
 
+/// The widest gap between a label and its value, as a share of the page width. What is further
+/// away can belong to another column, so the field stays empty.
+const LABEL_GAP: f64 = 0.2;
+
 #[derive(Deserialize)]
 struct Input {
     response: Response,
@@ -103,7 +107,7 @@ fn height(region: &Region) -> f64 {
 /// height differ, but a page is not much higher than wide.
 fn near(left: &Region, right: &Region) -> bool {
     let gap = right[0] - left[2];
-    gap <= 2.5 * height(left).max(height(right))
+    gap <= LABEL_GAP.min(2.5 * height(left).max(height(right)))
 }
 
 /// Parts at the same height, each row from left to right.
@@ -129,10 +133,6 @@ fn middle(region: &Region) -> f64 {
 fn same_row(a: &Region, b: &Region) -> bool {
     (middle(a) - middle(b)).abs() < 0.5 * height(a).min(height(b))
 }
-
-/// The widest gap between a label and its value, as a share of the page width. What is further
-/// away can belong to another column, so the field stays empty.
-const LABEL_GAP: f64 = 0.2;
 
 /// A label that ends with a colon belongs to what is next to it, unless that is a label as well.
 fn join_values(row: Vec<Line>) -> Vec<Line> {
@@ -210,6 +210,14 @@ mod tests {
         // The amount on the right belongs to another column.
         let words = [("Betrag:", 1, 0.1, 0.2), ("999,00", 2, 0.85, 0.2)];
         assert_eq!(found(&words), ["Betrag:", "999,00"]);
+        // That also applies to large print on the same line.
+        let word = |text: &str, left, right| Word {
+            text: text.into(),
+            line: 1,
+            region: [left, 0.2, right, 0.3],
+        };
+        let words = vec![word("Betrag:", 0.1, 0.3), word("999,00", 0.54, 0.7)];
+        assert_eq!(lines(words).len(), 2);
     }
 
     #[test]

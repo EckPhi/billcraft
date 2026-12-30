@@ -4317,8 +4317,8 @@ function pluginKindLabel(kind) {
     default: return kind;
   }
 }
-// BillCraft never runs an exporter that conflicts with an included one, so updating it is pointless.
-const pluginCheckable = (p) => !(p.conflict && isExporter(p)) && !!(p.source_file || (p.source_url && p.source_url !== "demo"));
+// BillCraft never runs a plugin that an included one replaces, so updating it is pointless.
+const pluginCheckable = (p) => !p.replaced && !!(p.source_file || (p.source_url && p.source_url !== "demo"));
 let pluginUpdateCheck = null;
 
 function exporterAccess(capability, fields) {
@@ -4545,7 +4545,7 @@ function pluginsSettings(type = "", focus = "") {
     switch (pluginType(p, isInvoiceCollector)) {
       case "collector": return [count(S.integrations.filter((i) => i.plugin_id === p.id).length, "integration", "integrations", "No integration"), pluginButton("Add integration", () => newPluginIntegration(p))];
       case "exporter": {
-        if (p.conflict) return [null, null];
+        if (p.replaced) return [null, null];
         const id = p.definition?.id;
         return [count(S.destinations.filter((d) => d.exporter_id === id).length, "destination", "destinations", "No destination"),
           pluginButton("Add destination", () => newDestination(p.definition))];
@@ -5593,7 +5593,7 @@ function vendorsPage() {
 
 // ---------- export ----------
 function exporterDefinitions() {
-  return new Map(S.plugins.filter((p) => isExporter(p) && !p.conflict).map((p) => [p.definition.id, p.definition]));
+  return new Map(S.plugins.filter((p) => isExporter(p) && !p.replaced).map((p) => [p.definition.id, p.definition]));
 }
 
 function exportSettings() {

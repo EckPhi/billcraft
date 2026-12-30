@@ -7,7 +7,7 @@ use anyhow::{bail, ensure, Result};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -64,8 +64,11 @@ pub async fn problem(tools: &Tools) -> Option<String> {
 }
 
 pub async fn recognize(pdf: &[u8], pages: u32, setup: &Setup) -> Result<Analysis> {
-    let tools = worker::tools();
-    let (found, unread) = read(pdf, pages, &tools).await?;
+    recognize_with(&worker::tools(), pdf, pages, setup).await
+}
+
+async fn recognize_with(tools: &Tools, pdf: &[u8], pages: u32, setup: &Setup) -> Result<Analysis> {
+    let (found, unread) = read(pdf, pages, tools).await?;
     let installed = setup.installed()?.clone();
     let values = setup.values();
     let answer = tokio::task::spawn_blocking(move || {
@@ -82,12 +85,10 @@ pub async fn recognize(pdf: &[u8], pages: u32, setup: &Setup) -> Result<Analysis
         "The plugin returned fields, but only its text can be checked"
     );
     reading.model = format!("{}:{}", setup.settings.plugin, reading.model);
+    // An unread page can contradict the others, so BillCraft must know this before it suggests anything.
+    reading.uncertain |= !unread.is_empty();
     let mut analysis = layout::interpret(reading, pages)?;
-    if !unread.is_empty() {
-        analysis.partial = true;
-        analysis.classification = "uncertain".into();
-        analysis.warnings.extend(unread);
-    }
+    analysis.warnings.extend(unread);
     Ok(analysis)
 }
 
@@ -173,29 +174,24 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
     Ok((found, unread))
 }
 
-/// Adds the lines that only images contain. Of the others, the PDF has the exact text.
+/// Adds the words that only images contain. Of the others, the PDF has the exact text.
 fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) {
+    let last = words.iter().map(|word| word.line).max().unwrap_or(0);
     let known = |word: &Word| {
         words.iter().any(|other| {
             let ([a, b, c, d], [left, top, right, bottom]) = (word.region, other.region);
             a < right && left < c && b < bottom && top < d
         })
     };
-    let repeated: BTreeSet<_> = recognized
-        .iter()
-        .filter(|word| known(word))
-        .map(|word| word.line)
+    let new: Vec<_> = recognized
+        .into_iter()
+        .filter(|word| !known(word))
+        .map(|word| Word {
+            line: last + word.line,
+            ..word
+        })
         .collect();
-    let last = words.iter().map(|word| word.line).max().unwrap_or(0);
-    words.extend(
-        recognized
-            .into_iter()
-            .filter(|word| !repeated.contains(&word.line))
-            .map(|word| Word {
-                line: last + word.line,
-                ..word
-            }),
-    );
+    words.extend(new);
 }
 
 /// The area of all images on each page in square points, from the table of `pdfimages -list`.
@@ -396,21 +392,22 @@ mod tests {
     }
 
     #[test]
-    fn a_page_with_text_only_gets_new_lines_from_its_images() {
+    fn a_page_with_text_only_gets_new_words_from_its_images() {
         let word = |text: &str, line, left: f64, top: f64| Word {
             text: text.into(),
             line,
             region: [left, top, left + 0.1, top + 0.02],
         };
-        let mut words = vec![word("Rechnung", 4, 0.1, 0.1)];
+        // The label is text, and its value is part of the image.
+        let mut words = vec![word("IBAN:", 4, 0.1, 0.1)];
         let recognized = vec![
-            word("Rechnumg", 1, 0.102, 0.101),
-            word("Nr.", 1, 0.3, 0.1),
-            word("IBAN:", 2, 0.1, 0.6),
+            word("lBAN:", 1, 0.102, 0.101),
+            word("AT61", 1, 0.3, 0.1),
+            word("Betrag:", 2, 0.1, 0.6),
         ];
         add_from_images(&mut words, recognized);
         let lines: Vec<_> = words.iter().map(|w| (w.text.as_str(), w.line)).collect();
-        assert_eq!(lines, [("Rechnung", 4), ("IBAN:", 6)]);
+        assert_eq!(lines, [("IBAN:", 4), ("AT61", 5), ("Betrag:", 6)]);
     }
 
     #[tokio::test]
@@ -431,6 +428,40 @@ mod tests {
             printed["iban"].value.as_deref(),
             Some("AT611904300234573201")
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_suggested_for_the_invoice_when_a_page_was_not_read() -> Result<()> {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let Some(program) = worker::tools().find("pdftotext") else {
+            eprintln!("skipped: Poppler is not installed");
+            return Ok(());
+        };
+        let dir = tempfile::tempdir()?;
+        symlink(program, dir.path().join("pdftotext"))?;
+        let tools = Tools {
+            dirs: vec![dir.path().into()],
+            search_path: false,
+            languages: "eng".into(),
+        };
+        let settings = json!({"enabled": true, "plugin": plugin::testing::LOCAL});
+        let setup = Setup::new(serde_json::from_value(settings)?, &[]);
+        let pdf = include_bytes!("../../tests/fixtures/payment-slips/detailed-invoice.pdf");
+        let images = dir.path().join("pdfimages");
+        for (row, partial) in [
+            ("", false),
+            ("1 0 image 999 999 rgb 3 8 jpeg no 8 0 150 150 1K 1%", true),
+        ] {
+            std::fs::write(&images, format!("#!/bin/sh\necho\necho\necho '{row}'\n"))?;
+            std::fs::set_permissions(&images, PermissionsExt::from_mode(0o755))?;
+            let analysis = recognize_with(&tools, pdf, 1, &setup).await?;
+            assert_eq!(analysis.partial, partial);
+            assert_eq!(analysis.instructions.is_empty(), partial);
+            let unread = |warning: &String| warning.contains("has a large image");
+            assert_eq!(analysis.warnings.iter().any(unread), partial);
+        }
         Ok(())
     }
 

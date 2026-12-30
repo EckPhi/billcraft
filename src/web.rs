@@ -2954,6 +2954,8 @@ async fn plugins(State(web): S) -> Json<Value> {
             let mut v = json!(p);
             v["collector"] = json!(collector);
             v["included"] = json!(included);
+            v["replaced"] =
+                json!(!included && crate::plugin_store::included::replaces(&p.definition));
             if let Some(conflict) = conflict {
                 v["conflict"] = json!(conflict);
             }
@@ -4362,6 +4364,10 @@ mod tag_tests {
         store.update(|s| {
             let mut copy = s.included_plugins[0].clone();
             copy.id = "copy".into();
+            s.plugins.push(copy.clone());
+            // The included plugin with this ID is not an exporter, so it replaces nothing.
+            copy.id = "other-kind".into();
+            copy.definition["id"] = json!("billcraft-local-ocr");
             s.plugins.push(copy);
         });
         let (_, plugins) = call(&router, "GET", "/api/plugins", &org, Value::Null).await;
@@ -4373,6 +4379,15 @@ mod tag_tests {
             .all(|p| p["file_path"] == "Included with BillCraft" && p["conflict"].is_null()));
         let copy = plugins.iter().find(|p| p["id"] == "copy").unwrap();
         assert!(copy["conflict"].as_str().unwrap().contains("is reserved"));
+        assert_eq!(copy["replaced"], true);
+        let other = plugins.iter().find(|p| p["id"] == "other-kind").unwrap();
+        assert!(other["conflict"]
+            .as_str()
+            .unwrap()
+            .contains("keeps working"));
+        assert_eq!(other["replaced"], false);
+        let found = |id: &str| store.read(|s| crate::export::package::find(s, id).is_ok());
+        assert!(found("billcraft-local-ocr"));
         let path = "/api/plugins/included%3Abillcraft-email";
         let (status, _) = call(&router, "DELETE", path, &org, Value::Null).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);

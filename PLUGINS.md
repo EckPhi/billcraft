@@ -1108,7 +1108,7 @@ A `region` is `[left, top, right, bottom]` from 0 to 1, or `null`.
 #### Local providers
 
 With `local: true`, BillCraft sends nothing. It reads the words on each page with Poppler, or with Tesseract if
-the page is a scan, and calls only `read`. If a page has text and large images, BillCraft adds the lines that only the images contain. The provider cannot return `fields`. The `response` has `pages`, each with:
+the page is a scan, and calls only `read`. If a page has text and large images, BillCraft adds the words that only the images contain. The provider cannot return `fields`. The `response` has `pages`, each with:
 
 | Field | Meaning |
 | --- | --- |
