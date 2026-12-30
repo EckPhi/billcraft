@@ -137,7 +137,7 @@ IBAN/decimal checks, QR comparison, manual-edit protections and export isolation
 
 The included Local OCR plugin finds printed labels such as "IBAN" or "Betrag" in the text of the PDF, and
 reads scans and large images with Tesseract. A value must be close to its label. If the gap is wider than a fifth of the
-page, the field stays empty, because the value can belong to another column. The same applies to a line that is partly text
+page, the field stays empty, because the value can belong to another column. The same applies to a row that is partly text
 and partly an image, for example a printed label with a scanned value. With the 14 synthetic documents of the [benchmark](mistral-ocr-benchmark.md#recorded-local-result),
 it found 7 of 8 printed slips, 32 of 39 filled slip fields and no wrong value. It missed the slip on a page that was
 scanned sideways, and two fields on a poor scan. These documents are few and simple, and real forms vary more.

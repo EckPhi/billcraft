@@ -7,7 +7,7 @@ use anyhow::{bail, ensure, Result};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -160,7 +160,7 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
                 } else {
                     if !add_from_images(&mut page.words, words) {
                         unread.push(format!(
-                            "Page {number} has lines that are partly text and partly an image. Check them in the PDF."
+                            "Page {number} has rows that are partly text and partly an image. BillCraft left them out."
                         ));
                     }
                 }
@@ -178,38 +178,58 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
     Ok((found, unread))
 }
 
-/// Adds the lines that only images contain. The PDF has the exact text of the others. Whether the
-/// two fit together is not certain, so a line is never combined from both. Returns whether nothing
-/// was left out because of that.
+/// Adds the lines that only images contain. The PDF has the exact text of the others. Whether text
+/// and an image at the same height fit together is not certain, so such a row is left out as a
+/// whole. Returns whether there was none.
 fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) -> bool {
-    // How much of the width of a word is text in the PDF.
-    let known = |word: &Word| {
-        let [a, b, c, d] = word.region;
-        let shares = words.iter().filter_map(|other| {
-            let [left, top, right, bottom] = other.region;
-            (b < bottom && top < d).then(|| (c.min(right) - a.max(left)).max(0.) / (c - a))
-        });
-        shares.sum::<f64>()
+    // How much of the width of a word another one covers.
+    let covered = |word: &Word, other: &Word| {
+        let ([a, b, c, d], [left, top, right, bottom]) = (word.region, other.region);
+        let width = (c.min(right) - a.max(left)).max(0.);
+        if b < bottom && top < d {
+            width / (c - a)
+        } else {
+            0.
+        }
     };
-    let mut complete = true;
-    let mut new = Vec::new();
-    let first = words.iter().map(|word| word.line + 1).max().unwrap_or(0);
+    let same_height = |word: &Word, other: &Word| {
+        let ([_, a, _, b], [_, top, _, bottom]) = (word.region, other.region);
+        b.min(bottom) - a.max(top) > 0.5 * (b - a).min(bottom - top)
+    };
+    let (mut mixed_text, mut mixed_image) = (BTreeSet::new(), BTreeSet::new());
+    let mut known = BTreeSet::new();
     for line in recognized.chunk_by(|a, b| a.line == b.line) {
+        let touched = |word: &Word| -> f64 { words.iter().map(|other| covered(word, other)).sum() };
+        if line.iter().any(|word| touched(word) > 0.) {
+            known.insert(line[0].line);
+        }
         // Tesseract can read a label and a value next to it as one word.
-        let extra = line.iter().filter(|word| known(word) < 0.7);
-        let mut extra = extra.filter(|word| word.text.contains(char::is_alphanumeric));
-        if line.iter().any(|word| known(word) > 0.) {
-            complete &= extra.next().is_none();
+        let extra: Vec<_> = line
+            .iter()
+            .filter(|word| word.text.contains(char::is_alphanumeric) && touched(word) < 0.7)
+            .collect();
+        if extra.is_empty() {
             continue;
         }
-        new.extend(line.iter().map(|word| Word {
-            text: word.text.clone(),
-            line: first + word.line,
-            region: word.region,
-        }));
+        for other in words.iter() {
+            if extra.iter().any(|word| same_height(word, other))
+                || line.iter().any(|word| covered(word, other) > 0.)
+            {
+                mixed_text.insert(other.line);
+                mixed_image.insert(line[0].line);
+            }
+        }
     }
-    words.extend(new);
-    complete
+    let first = words.iter().map(|word| word.line + 1).max().unwrap_or(0);
+    words.retain(|word| !mixed_text.contains(&word.line));
+    let new = recognized
+        .into_iter()
+        .filter(|word| !known.contains(&word.line) && !mixed_image.contains(&word.line));
+    words.extend(new.map(|word| Word {
+        line: first + word.line,
+        ..word
+    }));
+    mixed_text.is_empty()
 }
 
 /// The area of all images on each page in square points, from the table of `pdfimages -list`.
@@ -396,7 +416,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_few_words_of_a_scan_that_are_text_stay_exact() -> Result<()> {
+    async fn the_few_words_of_a_scan_that_are_text_are_not_replaced() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let row = |line, left, width, text| {
@@ -438,7 +458,7 @@ mod tests {
             .iter()
             .map(|word| word.text.as_str())
             .collect();
-        assert_eq!(words, ["Betrag:", "112,30"]);
+        assert_eq!(words, Vec::<&str>::new());
         Ok(())
     }
 
@@ -465,27 +485,72 @@ mod tests {
             region: [left, top, left + 0.1, top + 0.02],
         };
         let merged = |recognized: Vec<Word>| {
-            let mut words = vec![word("Betrag:", 4, 0.1, 0.1), word("1", 4, 0.21, 0.1)];
+            let mut words = vec![
+                word("Rechnung", 3, 0.1, 0.05),
+                word("Betrag:", 4, 0.1, 0.1),
+                word("1", 4, 0.21, 0.1),
+            ];
             let complete = add_from_images(&mut words, recognized);
-            let added = words[2..].iter().map(|w| (w.text.clone(), w.line));
-            (added.collect::<Vec<_>>(), complete)
+            let texts = words.iter().map(|word| word.text.clone());
+            (texts.collect::<Vec<_>>().join(" "), complete)
         };
+        let all = "Rechnung Betrag: 1";
         // The same line again, with a mark that is not text.
         let same = vec![word("Betrag:l", 1, 0.102, 0.1), word("|", 1, 0.9, 0.1)];
-        assert_eq!(merged(same), (vec![], true));
-        // Only a part of the amount is text.
-        let amount = vec![word("Betrag:", 1, 0.1, 0.1), word("234,56", 1, 0.33, 0.1)];
-        assert_eq!(merged(amount), (vec![], false));
+        assert_eq!(merged(same), (all.into(), true));
+        // Only a part of the amount is text, whether Tesseract sees one line or two.
+        for line in [1, 2] {
+            let amount = vec![
+                word("Betrag:", 1, 0.1, 0.1),
+                word("234,56", line, 0.33, 0.101),
+            ];
+            assert_eq!(merged(amount), ("Rechnung".into(), false));
+        }
         let both = Word {
-            region: [0.1, 0.7, 0.4, 0.72],
-            ..word("Betrag:12,30", 1, 0.1, 0.7)
+            region: [0.1, 0.1, 0.5, 0.12],
+            ..word("Betrag:1234,56", 1, 0.1, 0.1)
         };
-        let mut words = vec![word("Betrag:", 1, 0.1, 0.7)];
-        assert!(!add_from_images(&mut words, vec![both]));
-        assert_eq!(words.len(), 1);
+        assert_eq!(merged(vec![both]), ("Rechnung".into(), false));
         let other = vec![word("IBAN:", 2, 0.1, 0.6), word("AT61", 2, 0.3, 0.6)];
-        let added = vec![("IBAN:".into(), 7), ("AT61".into(), 7)];
-        assert_eq!(merged(other), (added, true));
+        assert_eq!(merged(other), (format!("{all} IBAN: AT61"), true));
+    }
+
+    /// The final amount, with a slip whose amount is partly text.
+    #[test]
+    fn an_amount_that_is_partly_an_image_stays_empty() -> Result<()> {
+        let word = |text: &str, line, left: f64, top: f64| Word {
+            text: text.into(),
+            line,
+            region: [left, top, left + 0.1, top + 0.02],
+        };
+        let setup = json!({"enabled": true, "plugin": plugin::testing::LOCAL});
+        let setup = Setup::new(serde_json::from_value(setup)?, &[]);
+        let plugin = setup.installed()?.load()?;
+        for (image, amount) in [(None, Some("1.00")), (Some("234,56"), None)] {
+            let mut words = vec![
+                word("Zahlungsanweisung", 1, 0.1, 0.1),
+                word("Betrag:", 2, 0.1, 0.2),
+                word("1", 2, 0.21, 0.2),
+                word("Referenz:", 3, 0.1, 0.3),
+            ];
+            let image = image.map(|text| word(text, 1, 0.33, 0.2));
+            let complete = add_from_images(&mut words, image.into_iter().collect());
+            assert_eq!(complete, amount.is_some());
+            let page = Page {
+                page: 1,
+                words,
+                area: 1.,
+            };
+            let Answer::Reading(reading) =
+                plugin.read(&setup.values(), &json!({ "pages": [page] }))?
+            else {
+                bail!("The plugin did not read the page");
+            };
+            let analysis = layout::interpret(reading, 1)?;
+            let printed = &analysis.instructions[0].printed;
+            assert_eq!(printed["amount"].value.as_deref(), amount);
+        }
+        Ok(())
     }
 
     #[cfg(unix)]
