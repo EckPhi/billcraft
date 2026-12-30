@@ -652,8 +652,17 @@ source allow users to save in a vendor. BillCraft fills in only those.
 3. After the user selects a company, BillCraft sends an `identifier` query with its reference if the
    provider declares that namespace. Return the current record. Otherwise BillCraft uses the search result.
 
-BillCraft fills in the vendor form and shows the source and the reference. The user reviews the form and saves
-it. Each search and each selection is one request that counts towards the limits and the monthly cap.
+BillCraft fills in the vendor form and shows `record.source`, the reference and the date of the lookup.
+The user reviews the form and saves it. BillCraft saves this note with the vendor, so `record.source`
+must contain the credit that the terms require and name what the provider changed, for example an
+address joined into one line. The note shows if the user changes the name or address. It goes away
+when the user removes it or replaces the values completely, so that no word is the same as in the
+originals or similar. A house number alone does not count.
+
+Exports do not contain the note. They contain the vendor's name, which can come from a register, but
+never its saved address. Any address in the invoice details comes from the invoice.
+
+Each search and each selection is one request that counts towards the limits and the monthly cap.
 API clients use `POST /api/company-search` with the same body as a supplier lookup.
 
 The design follows a sample of VIES, the EU service for VAT numbers:

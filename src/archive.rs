@@ -513,6 +513,47 @@ mod tests {
     }
 
     #[test]
+    fn backups_keep_the_register_source_of_a_vendor() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("source"))?;
+        let org = store.org("").id;
+        let mut vendor = crate::model::Vendor::new(&org, "Example Austria GmbH");
+        vendor.register_source = Some(serde_json::from_value(json!({
+            "source": "Example register", "jurisdiction": "AT", "namespace": "register",
+            "id": "17a", "retrieved_at": "2026-12-30T10:00:00Z", "name": "Example GmbH"
+        }))?);
+        let expected = serde_json::to_value(&vendor)?;
+        let doc: Document = serde_json::from_value(json!({
+            "id": "inv", "org_id": org, "type": "invoice", "date": "2026-12-01",
+            "provider": "local", "vendor_id": vendor.id, "pdf_file": "",
+            "created_at": "2026-12-01T00:00:00Z"
+        }))?;
+        store.update_documents(|state| state.vendors.push(vendor))?;
+        store.store_document(doc, b"%PDF-1.7\nunique").ok().unwrap();
+        for (name, documents, settings) in [
+            ("full", true, true),
+            ("documents", true, false),
+            ("settings", false, true),
+        ] {
+            let zip = dir.path().join(format!("{name}.zip"));
+            let contents = Contents {
+                documents,
+                settings,
+                credentials: false,
+            };
+            backup(&store, &zip, contents)?;
+            let data = dir.path().join(name);
+            restore(&zip, &data)?;
+            Store::open(&data)?.read(|state| {
+                let vendor = serde_json::to_value(&state.vendors[0]).unwrap();
+                assert_eq!(vendor, expected, "{name}");
+                assert_eq!(state.vendors[0].changed_register_fields(), ["name"]);
+            });
+        }
+        Ok(())
+    }
+
+    #[test]
     fn classification_backup_modes_preserve_relationships_and_safe_patterns() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(&dir.path().join("source"))?;

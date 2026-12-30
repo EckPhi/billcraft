@@ -138,6 +138,95 @@ async fn a_company_is_found_by_name_and_then_read_from_the_register() -> anyhow:
 }
 
 #[tokio::test]
+async fn a_vendor_keeps_its_register_source_until_it_is_replaced_or_removed() -> anyhow::Result<()>
+{
+    let f = Fixture::new().await?;
+    let source = json!({
+        "source": "Example register. Changed: address joined into one line", "jurisdiction": "AT",
+        "namespace": "register", "id": "17a", "retrieved_at": "2026-12-30T10:00:00Z",
+        "name": "Example GmbH", "postal_address": "Hauptplatz 1, 4020 Linz",
+    });
+    let create = |name: &str, source: Value| {
+        let body = json!({"name": name, "postal_address": "Hauptplatz 1, 4020 Linz",
+            "register_source": source});
+        async { call(&f.router, &f.org, "POST", "/api/vendors", body).await }
+    };
+    let edit = |id: String, body: Value| {
+        let f = &f;
+        async move {
+            let path = format!("/api/vendors/{id}");
+            let (status, _) = call(&f.router, &f.org, "PATCH", &path, body).await;
+            assert_eq!(status, StatusCode::OK);
+            let (_, vendors) = call(&f.router, &f.org, "GET", "/api/vendors", Value::Null).await;
+            let vendors = vendors.as_array().unwrap();
+            let vendor = vendors.iter().find(|vendor| vendor["id"] == json!(id));
+            vendor.unwrap()["register_source"].clone()
+        }
+    };
+
+    let (status, vendor) = create("Example GmbH", source.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{vendor}");
+    let mut unchanged = source.clone();
+    unchanged["changed"] = json!([]);
+    assert_eq!(vendor["register_source"], unchanged);
+    let id = vendor["id"].as_str().unwrap().to_string();
+
+    // Other edits keep the note. An edit of the name shows, and undoing it clears the mark.
+    let note = edit(id.clone(), json!({"acceptance": "ignored", "iban": ""})).await;
+    assert_eq!(note, unchanged);
+    let note = edit(id.clone(), json!({"name": "Example Austria GmbH"})).await;
+    assert_eq!(note["changed"], json!(["name"]));
+    assert_eq!(note["name"], "Example GmbH");
+    let note = edit(id.clone(), json!({"name": "Example GmbH"})).await;
+    assert_eq!(note, unchanged);
+
+    // The note covers what is left, then goes away and stays away.
+    let note = edit(id.clone(), json!({"postal_address": "Ring 5, Wien"})).await;
+    assert_eq!(note["postal_address"], Value::Null);
+    assert_eq!(note["changed"], json!([]));
+    let note = edit(id.clone(), json!({"name": "Other"})).await;
+    assert_eq!(note, Value::Null);
+    let note = edit(id, json!({"name": "Example GmbH"})).await;
+    assert_eq!(note, Value::Null);
+
+    // A change before the first save shows as well, and the user can remove the note.
+    let (_, vendor) = create("Example Holding", source.clone()).await;
+    assert_eq!(vendor["register_source"]["changed"], json!(["name"]));
+    let id = vendor["id"].as_str().unwrap().to_string();
+    let note = edit(id, json!({"remove_register_source": true})).await;
+    assert_eq!(note, Value::Null);
+
+    // A corrected spelling is a change, not a replacement, even in a name of one word.
+    for (original, corrected) in [("Müller", "Mueller"), ("Linz", "Lins"), ("ÖB", "OB")] {
+        let mut only_name = source.clone();
+        only_name["name"] = json!(original);
+        only_name.as_object_mut().unwrap().remove("postal_address");
+        let (_, vendor) = create(original, only_name).await;
+        let id = vendor["id"].as_str().unwrap().to_string();
+        let note = edit(id, json!({"name": corrected})).await;
+        assert_eq!(note["changed"], json!(["name"]), "{corrected}");
+        assert_eq!(note["name"], original);
+    }
+
+    let (status, vendor) = create("By hand", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(vendor.get("register_source").is_none());
+    for (field, value) in [
+        ("source", " ".into()),
+        ("id", "x".repeat(301)),
+        ("name", "x".repeat(1025)),
+    ] {
+        let mut invalid = source.clone();
+        invalid[field] = json!(value);
+        assert_eq!(
+            create("Example GmbH", invalid).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn other_providers_cannot_search_companies() -> anyhow::Result<()> {
     let f = Fixture::new().await?;
     assert_eq!(f.activate(&f.company, Some(100)).await, StatusCode::OK);

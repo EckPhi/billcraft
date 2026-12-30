@@ -269,6 +269,9 @@ pub struct Vendor {
     pub sender_addresses: Vec<String>,
     #[serde(flatten)]
     pub profile: VendorProfile,
+    /// Where the name or address came from, if a company register filled them in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub register_source: Option<RegisterSource>,
     #[serde(default)]
     pub acceptance: Acceptance,
     pub created_at: DateTime<Utc>,
@@ -283,9 +286,114 @@ impl Vendor {
             domains: Vec::new(),
             sender_addresses: Vec::new(),
             profile: VendorProfile::default(),
+            register_source: None,
             acceptance: Acceptance::ManualReview,
             created_at: Utc::now(),
         }
+    }
+}
+
+/// The credit for vendor details from a company register. Registers can require that it stays with
+/// the data and that changes to the data are visible.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RegisterSource {
+    /// The provider's text, which also names what the provider changed.
+    pub source: String,
+    pub jurisdiction: String,
+    pub namespace: String,
+    pub id: String,
+    pub retrieved_at: DateTime<Utc>,
+    /// The values as the register gave them. A detail that was replaced completely has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postal_address: Option<String>,
+}
+
+/// A value still comes from the register while it shares a word or number with the original, or has
+/// a similar word, such as a corrected spelling. In doubt the source stays, and the user can remove it.
+///
+/// `allowed_edits` is how many characters of a word can always differ. Names need one, because
+/// `ÖB` and `OB` are half different. Addresses have too many short words for that.
+fn from_register(value: &str, original: &str, allowed_edits: usize) -> bool {
+    // This runs while the store is locked, so the limit bounds the work for all words together.
+    let words = |text: &str| -> Vec<String> {
+        let text: String = text.chars().take(1024).collect();
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let has_letter = |word: &str| word.chars().any(char::is_alphabetic);
+    let mut original = words(original);
+    // Many addresses have the same house number, so a short number says nothing next to other words.
+    if original.iter().any(|word| has_letter(word)) {
+        original.retain(|word| has_letter(word) || word.len() > 3);
+    }
+    words(value).iter().any(|word| {
+        original
+            .iter()
+            .any(|other| word == other || (has_letter(word) && similar(word, other, allowed_edits)))
+    })
+}
+
+/// Whether at most a third of the characters, or `allowed_edits` of them, differ (Levenshtein
+/// distance). Words without a common character are never similar.
+fn similar(a: &str, b: &str, allowed_edits: usize) -> bool {
+    let b: Vec<char> = b.chars().collect();
+    let length = a.chars().count();
+    let longest = length.max(b.len());
+    let allowed = (longest / 3).max(allowed_edits.min(longest - 1));
+    if length.abs_diff(b.len()) > allowed {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, from) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, to) in b.iter().enumerate() {
+            let substituted = diagonal + usize::from(from != *to);
+            diagonal = row[j + 1];
+            row[j + 1] = substituted.min(diagonal + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()] <= allowed
+}
+
+impl Vendor {
+    /// Forgets register values that were replaced completely, and the source once none is left.
+    pub fn settle_register_source(&mut self) {
+        let Some(source) = &mut self.register_source else {
+            return;
+        };
+        source
+            .name
+            .take_if(|original| !from_register(&self.name, original, 1));
+        source
+            .postal_address
+            .take_if(|original| !from_register(&self.profile.postal_address, original, 0));
+        if source.name.is_none() && source.postal_address.is_none() {
+            self.register_source = None;
+        }
+    }
+
+    /// The register details that were edited after the lookup.
+    pub fn changed_register_fields(&self) -> Vec<&'static str> {
+        let Some(source) = &self.register_source else {
+            return Vec::new();
+        };
+        [
+            ("name", &source.name, &self.name),
+            (
+                "postal_address",
+                &source.postal_address,
+                &self.profile.postal_address,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, original, value)| original.as_ref().is_some_and(|text| text != *value))
+        .map(|(field, ..)| field)
+        .collect()
     }
 }
 
@@ -790,4 +898,55 @@ pub struct RunItem {
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..16].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_values_survive_corrections_but_not_replacements() {
+        let address = "Hauptplatz 1, 4020 Linz";
+        for (value, original, kept) in [
+            ("Mueller", "Müller", true),
+            ("Lins", "Linz", true),
+            ("Exapmle", "Example", true),
+            ("OB", "ÖB", true),
+            ("ÖBB", "ÖB", true),
+            ("B", "A", false),
+            ("Beta GmbH", "Alpha GmbH", true),
+            ("24/7 Shop", "24/7", true),
+            ("Hauptplaz 2, 4020 Linz", address, true),
+            ("Linz", address, true),
+            ("Ring 5, Wien", address, false),
+            // Many addresses have the same house number or a similar postal code.
+            ("Ringstraße 1, 1010 Wien", address, false),
+            ("Ring 1, 4030 Graz", address, false),
+            ("Au 5, Wien", "Am 1, Linz", false),
+            ("Other", "Example", false),
+            ("", "Example", false),
+        ] {
+            // As in `settle_register_source`: one for names, none for addresses.
+            let allowed_edits = usize::from(!original.contains(','));
+            assert_eq!(
+                from_register(value, original, allowed_edits),
+                kept,
+                "{value} / {original}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_huge_value_is_compared_quickly() {
+        // This runs while the store is locked. Many words add up even if each one is short.
+        let original = "a".repeat(1024);
+        for value in [
+            "b".repeat(2 << 20),
+            format!("{} ", "b".repeat(1000)).repeat(2000),
+        ] {
+            let started = std::time::Instant::now();
+            assert!(!from_register(&value, &original, 1));
+            assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        }
+    }
 }
