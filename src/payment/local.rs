@@ -151,13 +151,15 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
             None => Err(RunError::Missing),
         };
         match result {
-            // Keep any footer the page had when OCR finds nothing.
             Ok(output) => {
                 let words = recognized(&output);
                 total += words.len();
-                if text {
+                if words.is_empty() && !page.words.is_empty() {
+                    // The image shows the text of the PDF as well, so Tesseract must find some.
+                    unread.push(format!("Tesseract found no text on page {number}."));
+                } else if text {
                     add_from_images(&mut page.words, words);
-                } else if !words.is_empty() {
+                } else {
                     page.words = words;
                 }
             }
@@ -177,18 +179,26 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
 /// Adds the words that only images contain. Of the others, the PDF has the exact text.
 fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) {
     let last = words.iter().map(|word| word.line).max().unwrap_or(0);
-    let known = |word: &Word| {
-        words.iter().any(|other| {
-            let ([a, b, c, d], [left, top, right, bottom]) = (word.region, other.region);
-            a < right && left < c && b < bottom && top < d
-        })
-    };
     let new: Vec<_> = recognized
         .into_iter()
-        .filter(|word| !known(word))
-        .map(|word| Word {
-            line: last + word.line,
-            ..word
+        .filter_map(|word| {
+            let [a, b, c, d] = word.region;
+            let mut known = words.iter().filter(|other| {
+                let [left, top, right, bottom] = other.region;
+                a < right && left < c && b < bottom && top < d
+            });
+            let line = last + word.line;
+            let Some(first) = known.next() else {
+                return Some(Word { line, ..word });
+            };
+            // A label can be text while its value next to it is part of the image.
+            let rest = word.text.strip_prefix(first.text.trim())?.trim();
+            let left = first.region[2];
+            (known.next().is_none() && !rest.is_empty() && left < c).then(|| Word {
+                text: rest.into(),
+                line,
+                region: [left, b, c, d],
+            })
         })
         .collect();
     words.extend(new);
@@ -399,15 +409,29 @@ mod tests {
             region: [left, top, left + 0.1, top + 0.02],
         };
         // The label is text, and its value is part of the image.
-        let mut words = vec![word("IBAN:", 4, 0.1, 0.1)];
+        let mut words = vec![word("IBAN:", 4, 0.1, 0.1), word("Betrag:", 4, 0.1, 0.8)];
         let recognized = vec![
             word("lBAN:", 1, 0.102, 0.101),
             word("AT61", 1, 0.3, 0.1),
-            word("Betrag:", 2, 0.1, 0.6),
+            word("BIC:", 2, 0.1, 0.6),
+            Word {
+                region: [0.1, 0.8, 0.3, 0.82],
+                ..word("Betrag:12,30", 3, 0.1, 0.8)
+            },
         ];
         add_from_images(&mut words, recognized);
         let lines: Vec<_> = words.iter().map(|w| (w.text.as_str(), w.line)).collect();
-        assert_eq!(lines, [("IBAN:", 4), ("AT61", 5), ("Betrag:", 6)]);
+        assert_eq!(
+            lines,
+            [
+                ("IBAN:", 4),
+                ("Betrag:", 4),
+                ("AT61", 5),
+                ("BIC:", 6),
+                ("12,30", 7)
+            ]
+        );
+        assert_eq!(words[4].region, [0.2, 0.8, 0.3, 0.82]);
     }
 
     #[tokio::test]
@@ -462,6 +486,23 @@ mod tests {
             let unread = |warning: &String| warning.contains("has a large image");
             assert_eq!(analysis.warnings.iter().any(unread), partial);
         }
+        // Tesseract can also succeed without a word.
+        for (name, script) in [
+            ("tesseract", "echo List; echo eng"),
+            ("pdftoppm", "for last; do :; done; touch \"$last.png\""),
+        ] {
+            let program = dir.path().join(name);
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
+            std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755))?;
+        }
+        let analysis = recognize_with(&tools, pdf, 1, &setup).await?;
+        assert!(analysis.partial && analysis.instructions.is_empty());
+        let found = |warning: &String| warning.contains("found no text on page 1");
+        assert!(
+            analysis.warnings.iter().any(found),
+            "{:?}",
+            analysis.warnings
+        );
         Ok(())
     }
 
