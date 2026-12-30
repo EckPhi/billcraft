@@ -5811,6 +5811,11 @@ function editDestination(d, isNew) {
   const collectFields = () => Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()]));
   // Settings that nobody changed are not sent, because the server may not be able to read all of them.
   const before = isNew ? {} : collectFields();
+  // An exporter update can add a required checkbox, which must then be sent.
+  for (const f of fields) if (f.required && d.fields?.[f.key] === undefined) delete before[f.key];
+  const bookingState = () => { try { return JSON.stringify(booking()); } catch { return null; } };
+  const bookingBefore = bookingState();
+  const changedBooking = () => (!isNew && bookingState() !== null && bookingState() === bookingBefore ? undefined : booking());
   const changedFields = () => Object.fromEntries(Object.entries(collectFields()).filter(([k, v]) => isNew || JSON.stringify(v) !== JSON.stringify(before[k])));
   const manual = checkbox("Only export when I ask", d.manual_only, "Otherwise every new accepted invoice is sent automatically.", true);
   const start = h("input", { type: "date", value: d.start_date || "" });
@@ -5820,7 +5825,7 @@ function editDestination(d, isNew) {
       d.exporter_error ? h("div", { class: "notice" }, d.exporter_error) : null, exporterAccess(definition?.hostCapability, fields),
       invoiceOnly, field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
     [{ label: "Save", class: "primary", onclick: async () => {
-      const body = { type: d.type, exporter_version: definition?.version, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), booking: booking(), fields: changedFields() };
+      const body = { type: d.type, exporter_version: definition?.version, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), booking: changedBooking(), fields: changedFields() };
       if (isNew) await api("POST", "/api/destinations", { ...body, enabled: true }); else await api("PATCH", `/api/destinations/${d.id}`, body);
       toast("Saved"); await reload("destinations", "state"); render();
     } }], true);

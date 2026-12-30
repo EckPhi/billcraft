@@ -4197,9 +4197,12 @@ mod tag_tests {
             let webhook = exporters.find(|entry| entry.definition["id"] == "billcraft-webhook");
             webhook.map(|entry| entry.version.clone())
         });
-        let explicit = json!({"fields": {"headers": {}, "signed": false}});
-        let (status, _) = call(&router, "PATCH", path, &org, explicit).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        for value in [json!(false), json!("")] {
+            let explicit = json!({"fields": {"other": value}});
+            let (status, error) = call(&router, "PATCH", path, &org, explicit).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(error.to_string().contains("headers, url"), "{error}");
+        }
         let complete = json!({"exporter_version": version, "fields": {"url": url, "headers": {}}});
         let (status, saved) = call(&router, "PATCH", path, &org, complete).await;
         assert_eq!(status, StatusCode::OK, "{saved}");

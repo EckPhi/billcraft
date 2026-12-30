@@ -239,34 +239,27 @@ mod keychain {
     use super::Key;
     use anyhow::{ensure, Result};
 
-    /// Held while the key is looked up and created. Dropping it, or the end of the process,
-    /// releases it. It must not depend on environment variables, which can differ between two
-    /// windows that share the keychain.
+    /// Held while the key is created. Dropping it, or the end of the process, releases it. On
+    /// Linux, it must not depend on environment variables or folders, which can differ between
+    /// two windows that share the keychain.
     #[cfg(target_os = "linux")]
-    fn lock() -> Result<Box<dyn std::any::Any>> {
+    fn lock() -> Result<std::os::unix::net::UnixListener> {
         use std::os::unix::fs::MetadataExt;
         let user = std::fs::metadata("/proc/self")?.uid();
-        let dir = std::path::PathBuf::from(format!("/run/user/{user}"));
-        if dir.is_dir() {
-            return lock_file(&dir);
-        }
-        Ok(Box::new(lock_name(&format!("billcraft-keychain-{user}"))?))
+        lock_name(&format!("billcraft-keychain-{user}"))
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn lock() -> Result<Box<dyn std::any::Any>> {
-        lock_file(&crate::cli::user_data_dir())
-    }
-
-    fn lock_file(dir: &std::path::Path) -> Result<Box<dyn std::any::Any>> {
-        std::fs::create_dir_all(dir)?;
+    fn lock() -> Result<std::fs::File> {
+        let dir = crate::cli::user_data_dir();
+        std::fs::create_dir_all(&dir)?;
         let file = std::fs::File::options()
             .create(true)
             .truncate(false)
             .write(true)
             .open(dir.join(".billcraft-keychain.lock"))?;
         file.lock()?;
-        Ok(Box::new(file))
+        Ok(file)
     }
 
     /// Only one process can have a socket with this name. It has no file.
@@ -300,14 +293,22 @@ mod keychain {
 
     /// The key in the keychain of the signed-in user, shared by all data folders.
     pub fn key(create: bool) -> Result<Option<Key>> {
-        // Two windows with different data folders can start at the same time.
-        let _lock = if create { Some(lock()?) } else { None };
         let entry = keyring::Entry::new("BillCraft", "Credential encryption key")?;
-        match entry.get_password() {
-            Ok(text) => return Key::parse(text.trim()).map(Some),
-            Err(keyring::Error::NoEntry) if create => {}
-            Err(keyring::Error::NoEntry) => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let saved = || match entry.get_password() {
+            Ok(text) => Key::parse(text.trim()).map(Some),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.into()),
+        };
+        if let Some(key) = saved()? {
+            return Ok(Some(key));
+        }
+        if !create {
+            return Ok(None);
+        }
+        // Two windows with different data folders can start at the same time.
+        let _lock = lock()?;
+        if let Some(key) = saved()? {
+            return Ok(Some(key));
         }
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("Could not create a key"))?;

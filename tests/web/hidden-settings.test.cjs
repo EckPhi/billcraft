@@ -61,7 +61,7 @@ test('hidden destination settings are kept until someone changes them', async ()
   let save;
   const context = vm.createContext({
     S: {}, TYPE_LABELS: {}, h, inp: (value) => h('input', { value }), exporterAccess: () => null,
-    exporterDefinitions: () => new Map([['target', { fields: ['number', 'bool', 'text', 'other'].map((type) => ({ key: type, label: type, type })) }]]),
+    exporterDefinitions: () => new Map([['target', { fields: ['number', 'bool', 'text', 'other'].map((type) => ({ key: type, label: type, type })).concat({ key: 'required', label: 'required', type: 'bool', required: true }) }]]),
     field: (label, el) => { inputs[label] = el; return el; },
     checkbox: (label, checked) => { inputs[label] = h('input', { checked }); return { input: inputs[label] }; },
     modal: (_title, _body, [action]) => { save = action.onclick; },
@@ -72,11 +72,35 @@ test('hidden destination settings are kept until someone changes them', async ()
   vm.runInContext(source.slice(source.indexOf('function editDestination('), source.indexOf('// ---------- integrations ----------')), context);
   context.editDestination({ id: '1', exporter_id: 'target', name: 'Target', fields: { number: MASK, bool: MASK, text: MASK, other: 'same' } });
   await save();
-  assert.deepEqual(sent.pop(), {});
+  assert.deepEqual(sent.pop(), { required: false });
   inputs.number.value = '3';
   inputs.bool.checked = true;
   inputs.bool.fire('change');
   inputs.text.value = 'new';
   await save();
-  assert.deepEqual(sent.pop(), { number: 3, bool: true, text: 'new' });
+  assert.deepEqual(sent.pop(), { number: 3, bool: true, text: 'new', required: false });
+});
+
+test('booking settings are sent only after a change', async () => {
+  const controls = {}, sent = [];
+  const element = (attrs) => ({ ...attrs, append() {}, addEventListener() {}, dispatchEvent() {}, options: [{}] });
+  let save;
+  const context = vm.createContext({
+    S: { tags: { groups: [{ id: 'g', name: 'Group' }], tags: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] } }, TYPE_LABELS: {}, Event: class {},
+    h: (_tag, attrs) => element(attrs), inp: (value) => element({ value }), sel: (value) => element({ value }), exporterAccess: () => null, patternEditor: () => null,
+    exporterDefinitions: () => new Map([['folder', { fields: [{ key: 'pattern', type: 'folder_pattern' }] }]]),
+    field: (_label, el) => el, checkbox: (label, checked) => { controls[label] = element({ checked }); return { input: controls[label] }; },
+    modal: (_title, _body, [action]) => { save = action.onclick; },
+    api: async (_method, _url, body) => sent.push(JSON.parse(JSON.stringify(body))), toast() {}, reload: async () => {}, render() {},
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('function editDestination('), source.indexOf('// ---------- integrations ----------')), context);
+  // The saved order of the tags differs from the order in the form.
+  context.editDestination({ id: '1', exporter_id: 'folder', name: 'Folder', fields: {}, booking: { group: 'g', excluded_tags: ['b', 'a'] } });
+  await save();
+  assert.equal(sent.at(-1).booking, undefined);
+  assert.deepEqual(sent.at(-1).fields, {});
+  controls.B.checked = false;
+  await save();
+  assert.deepEqual(sent.at(-1).booking, { group: 'g', excluded_tags: ['a'], schedule: null });
 });
