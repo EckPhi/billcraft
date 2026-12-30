@@ -12,7 +12,7 @@ function harness(replies) {
   const h = (tag, attrs = {}, ...children) => {
     const node = { isConnected: true, tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity).filter((child) => child != null), listeners: {}, addEventListener(event, listener) { node.listeners[event] = listener; },
       append(...nodes) { for (const child of nodes) { child.parent = node; node.children.push(child); } },
-      replaceChildren(...nodes) { node.children = nodes.flat(Infinity).filter((child) => child != null); },
+      replaceChildren(...nodes) { node.children = nodes.flat(Infinity).filter((child) => child != null); for (const child of node.children) child.parent = node; },
       querySelectorAll: (tag) => walk(node).filter((entry) => entry.tag === tag),
       remove() { node.parent.children = node.parent.children.filter((child) => child !== node); } };
     return node;
@@ -77,18 +77,42 @@ test('another selection leaves nothing of the first one, but keeps what a person
   await button(form, 'Select').attrs.onclick();
   assert.equal(inputs.postal_address.value, 'Linz');
   assert.equal(source.id, '1');
-  inputs.postal_address.value = 'Linz, 2nd floor';
   // Another register has its own form.
   form = context.companySearchForm(provider({ identifiers: [] }), inputs, 'org', filledIn, (next) => { source = next; });
   await button(form, 'Search').attrs.onclick();
   await button(form, 'Select').attrs.onclick();
-  assert.deepEqual(inputs, { name: { value: 'Other GmbH' }, postal_address: { value: '' } }, 'an edited address of the first company goes too');
+  assert.deepEqual(inputs, { name: { value: 'Other GmbH' }, postal_address: { value: '' } });
   assert.equal(source.id, '2');
   assert.equal(source.postal_address, undefined);
   inputs.postal_address.value = 'Typed by hand';
   await button(form, 'Search').attrs.onclick();
   await button(form, 'Select').attrs.onclick();
   assert.equal(inputs.postal_address.value, 'Typed by hand');
+});
+
+test('another selection without an address keeps an edited one and offers to clear it', async () => {
+  const first = candidate('1', [entry('legal_name', 'New GmbH'), entry('registered_office', 'Hauptplatz 1, 4020 Linz')]);
+  const second = candidate('2', [entry('legal_name', 'Other GmbH')]);
+  const { context } = harness([{ status: 'ambiguous', candidates: [first, second] }, { status: 'candidates', candidates: [second] }]);
+  const inputs = { name: { value: 'x' }, postal_address: { value: '' } };
+  const filledIn = new Map();
+  let source;
+  const search = async () => {
+    const form = context.companySearchForm(provider({ identifiers: [] }), inputs, 'org', filledIn, (next) => { source = next; });
+    await button(form, 'Search').attrs.onclick();
+    await button(form, 'Select').attrs.onclick();
+    return form;
+  };
+  assert.doesNotMatch(text(await search()), /kept/);
+  inputs.postal_address.value = 'Ringstraße 1, 1010 Wien';
+  const form = await search();
+  assert.equal(inputs.name.value, 'Other GmbH');
+  assert.equal(inputs.postal_address.value, 'Ringstraße 1, 1010 Wien');
+  assert.equal(source.postal_address, undefined, 'the new source does not cover the kept address');
+  assert.match(text(form), /edited address was kept/);
+  button(form, 'Clear address').attrs.onclick();
+  assert.equal(inputs.postal_address.value, '');
+  assert.doesNotMatch(text(form), /was kept/);
 });
 
 test('only the selected record counts, and a replaced form changes nothing', async () => {
@@ -149,18 +173,16 @@ test('the source note follows the edits in the form', () => {
   const type = (key, value) => { inputs[key].value = value; inputs[key].listeners.input(); };
   const note = context.registerNote(inputs, { source: 'Register. Changed: number format', namespace: 'register', id: '1',
     retrieved_at: '2026-12-30T10:00:00Z', name: 'New GmbH', postal_address: 'Linz' });
-  assert.match(text(note.element), /Register\. Changed: number format.*register 1 · Looked up 2026-12-30/);
+  assert.match(text(note.element), /Source of the name and address: Register\. Changed: number format.*register 1 · Looked up 2026-12-30/);
   assert.doesNotMatch(text(note.element), /Changed in BillCraft/);
   type('name', 'New Austria GmbH');
   type('postal_address', 'Linz 2');
   assert.match(text(note.element), /Changed in BillCraft: name, address/);
+  type('name', 'Mueller');
+  type('postal_address', 'Linz');
+  assert.match(text(note.element), /Changed in BillCraft: name .*goes away/, 'the note stays until the vendor is saved');
   type('name', 'New GmbH');
-  type('postal_address', 'Wien');
-  assert.doesNotMatch(text(note.element), /Changed in BillCraft/, 'a replaced address is no longer from the register');
-  type('name', 'Other');
-  assert.equal(text(note.element), '');
-  type('name', 'New GmbH');
-  assert.match(text(note.element), /Register/);
+  assert.doesNotMatch(text(note.element), /Changed in BillCraft/);
   button(note.element, 'Remove note').attrs.onclick();
   assert.equal(text(note.element), '');
   assert.equal(note.get(), null);
@@ -169,7 +191,7 @@ test('the source note follows the edits in the form', () => {
 test('lists show a short source, and nothing without one', () => {
   const { context } = harness([]);
   assert.equal(context.registerSummary({}), null);
-  const summary = context.registerSummary({ register_source: { source: 'Full credit', namespace: 'register', id: '1', changed: ['postal_address'] } });
-  assert.equal(text(summary), 'Source: register 1 · Changed in BillCraft: address');
+  const summary = context.registerSummary({ register_source: { source: 'Full credit', namespace: 'register', id: '1', postal_address: 'Linz', changed: ['postal_address'] } });
+  assert.equal(text(summary), 'Source of the address: register 1 · Changed in BillCraft: address');
   assert.equal(summary.attrs.title, 'Full credit');
 });

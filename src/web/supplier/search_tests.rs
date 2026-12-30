@@ -181,7 +181,7 @@ async fn a_vendor_keeps_its_register_source_until_it_is_replaced_or_removed() ->
     assert_eq!(note, unchanged);
 
     // The note covers what is left, then goes away and stays away.
-    let note = edit(id.clone(), json!({"postal_address": "Ring 5, Wien"})).await;
+    let note = edit(id.clone(), json!({"postal_address": "Donaustraße 5, Wien"})).await;
     assert_eq!(note["postal_address"], Value::Null);
     assert_eq!(note["changed"], json!([]));
     let note = edit(id.clone(), json!({"name": "Other"})).await;
@@ -195,6 +195,18 @@ async fn a_vendor_keeps_its_register_source_until_it_is_replaced_or_removed() ->
     let id = vendor["id"].as_str().unwrap().to_string();
     let note = edit(id, json!({"remove_register_source": true})).await;
     assert_eq!(note, Value::Null);
+
+    // A corrected spelling is a change, not a replacement, even in a name of one word.
+    for (original, corrected) in [("Müller", "Mueller"), ("Linz", "Lins")] {
+        let mut only_name = source.clone();
+        only_name["name"] = json!(original);
+        only_name.as_object_mut().unwrap().remove("postal_address");
+        let (_, vendor) = create(original, only_name).await;
+        let id = vendor["id"].as_str().unwrap().to_string();
+        let note = edit(id, json!({"name": corrected})).await;
+        assert_eq!(note["changed"], json!(["name"]), "{corrected}");
+        assert_eq!(note["name"], original);
+    }
 
     let (status, vendor) = create("By hand", Value::Null).await;
     assert_eq!(status, StatusCode::OK);

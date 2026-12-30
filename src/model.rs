@@ -310,8 +310,8 @@ pub struct RegisterSource {
     pub postal_address: Option<String>,
 }
 
-/// A value still comes from the register while it shares a word or number with the original.
-/// `fromRegister` in `web/app.js` shows the same in the form.
+/// A value still comes from the register while it shares a word or number with the original, or has
+/// a similar one, such as a corrected spelling. In doubt the source stays, and the user can remove it.
 fn from_register(value: &str, original: &str) -> bool {
     let words = |text: &str| -> Vec<String> {
         text.split(|c: char| !c.is_alphanumeric())
@@ -320,7 +320,25 @@ fn from_register(value: &str, original: &str) -> bool {
             .collect()
     };
     let original = words(original);
-    words(value).iter().any(|word| original.contains(word))
+    words(value)
+        .iter()
+        .any(|word| original.iter().any(|other| similar(word, other)))
+}
+
+/// Whether at most half of the characters differ (Levenshtein distance).
+fn similar(a: &str, b: &str) -> bool {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, from) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, to) in b.iter().enumerate() {
+            let substituted = diagonal + usize::from(from != *to);
+            diagonal = row[j + 1];
+            row[j + 1] = substituted.min(diagonal + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()] * 2 <= a.chars().count().max(b.len())
 }
 
 impl Vendor {

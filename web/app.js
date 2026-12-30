@@ -5198,8 +5198,11 @@ function companySearchForm(provider, inputs, org, filledIn, setSource) {
   };
   const fill = (candidate) => {
     const { record } = candidate;
-    // An edited value still belongs to the previous company.
-    for (const [target, value] of filledIn) if (fromRegister(inputs[target].value, value)) inputs[target].value = "";
+    const edited = [];
+    for (const [target, value] of filledIn) {
+      if (inputs[target].value === value) inputs[target].value = "";
+      else if (inputs[target].value.trim()) edited.push(target);
+    }
     filledIn.clear();
     let retrieved_at;
     const filled = [["legal_name", "name", "name"], ["registered_office", "postal_address", "address"]].filter(([source, target]) => {
@@ -5215,7 +5218,14 @@ function companySearchForm(provider, inputs, org, filledIn, setSource) {
     const { source, jurisdiction, namespace, id } = record;
     setSource(filled.length ? { source, jurisdiction, namespace, id, retrieved_at, ...Object.fromEntries(filledIn) } : null);
     result.replaceChildren(h("p", { class: "notice" },
-      filled.length ? `Filled in the ${filled.join(" and ")}. Review the form before you save it.` : "The source gave no details that can be saved. Enter them by hand."));
+      filled.length ? `Filled in the ${filled.join(" and ")}. Review the form before you save it.` : "The source gave no details that can be saved. Enter them by hand."),
+      // An edited value can be typed by hand or still belong to the previous company.
+      ...edited.filter((target) => !filledIn.has(target)).map((target) => {
+        const label = REGISTER_FIELDS[target];
+        const kept = h("p", { class: "notice" }, `Your edited ${label} was kept. Check that it belongs to this company. `,
+          h("button", { type: "button", class: "btn sm", onclick: () => { inputs[target].value = ""; kept.remove(); } }, `Clear ${label}`));
+        return kept;
+      }));
   };
   const query = () => JSON.stringify([country.value, name.value, locality.value]);
   const select = (candidate) => {
@@ -5264,38 +5274,32 @@ function companySearchForm(provider, inputs, org, filledIn, setSource) {
 
 const REGISTER_FIELDS = { name: "name", postal_address: "address" };
 const registerChanges = (fields) => fields.length ? `Changed in BillCraft: ${fields.map((key) => REGISTER_FIELDS[key]).join(", ")}` : "";
-
-// A value that shares no word or number with the original was replaced. `from_register` in
-// `src/model.rs` decides the same when the vendor is saved.
-function fromRegister(value, original) {
-  const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
-  const known = new Set(words(original));
-  return words(value).some((word) => known.has(word));
-}
+const registerFields = (source) => Object.keys(REGISTER_FIELDS).filter((key) => source[key]);
+const registerLabel = (source) => `Source of the ${registerFields(source).map((key) => REGISTER_FIELDS[key]).join(" and ")}`;
 
 // One line for lists. The vendor form shows the full source.
 function registerSummary({ register_source: source }) {
   if (!source) return null;
   return h("div", { class: "small muted", title: source.source },
-    [`Source: ${source.namespace} ${source.id}`, registerChanges(source.changed)].filter(Boolean).join(" · "));
+    [`${registerLabel(source)}: ${source.namespace} ${source.id}`, registerChanges(source.changed)].filter(Boolean).join(" · "));
 }
 
-// The source of register details in the vendor form. It follows the edits in the form.
+// The source of register details in the vendor form. It follows the edits in the form. The server
+// decides on saving whether the values were replaced.
 function registerNote(inputs, source) {
   const element = h("div", { "aria-live": "polite" });
   let shown;
   const draw = () => {
-    const kept = source ? Object.keys(REGISTER_FIELDS).filter((key) => source[key] && fromRegister(inputs[key].value, source[key])) : [];
-    const changes = registerChanges(kept.filter((key) => inputs[key].value.trim() !== source[key]));
+    const changes = source ? registerChanges(registerFields(source).filter((key) => inputs[key].value.trim() !== source[key])) : "";
     // Screen readers announce every redraw, so typing alone must not cause one.
-    const next = JSON.stringify([source, kept.length > 0, changes]);
+    const next = JSON.stringify([source, changes]);
     if (next === shown) return;
     shown = next;
-    if (!kept.length) return element.replaceChildren();
+    if (!source) return element.replaceChildren();
     element.replaceChildren(h("div", { class: "notice register-source" },
-      h("div", {}, `Source: ${source.source}`),
+      h("div", {}, `${registerLabel(source)}: ${source.source}`),
       h("div", {}, `${source.namespace} ${source.id} · Looked up ${fmtDate(source.retrieved_at)}`),
-      changes ? h("div", {}, h("strong", {}, changes)) : null,
+      changes ? h("div", {}, h("strong", {}, changes), h("div", { class: "small" }, "When you save, the note goes away if the values were replaced completely.")) : null,
       h("button", { type: "button", class: "btn sm", onclick: () => set(null) }, "Remove note")));
   };
   const set = (next) => { source = next; draw(); };

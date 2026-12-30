@@ -656,11 +656,10 @@ BillCraft fills in the vendor form and shows `record.source`, the reference and 
 The user reviews the form and saves it. BillCraft saves this note with the vendor, so `record.source`
 must contain the credit that the terms require and name what the provider changed, for example an
 address joined into one line. The note shows if the user changes the name or address. It goes away
-when the user removes it or replaces the values completely, so that no word or number of the originals is left.
+when the user removes it or replaces the values completely, so that no word or number is the same as in the originals or similar.
 
-Exports do not repeat the note. They contain the vendor's name, but never its saved address. Any
-address in the invoice details comes from the invoice. An exporter that receives the saved address
-would have to name the source.
+Exports do not contain the note. They contain the vendor's name, which can come from a register, but
+never its saved address. Any address in the invoice details comes from the invoice.
 
 Each search and each selection is one request that counts towards the limits and the monthly cap.
 API clients use `POST /api/company-search` with the same body as a supplier lookup.
