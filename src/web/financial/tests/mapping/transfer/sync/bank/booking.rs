@@ -624,6 +624,14 @@ async fn a_schedule_exports_complete_months_once() {
     let dest = office.adviser().await;
     office.schedule(&dest, day(3, 1), 0).await;
 
+    // Without the exporter, the months wait.
+    let store = &world.fixture.store;
+    let exporters = store.read(|state| state.included_exporters.clone());
+    store.update(|state| state.included_exporters.clear());
+    office.tick(0).await;
+    store.update(|state| state.included_exporters = exporters);
+    assert_eq!(office.history(&dest).await["months"], json!([]));
+
     // Several timers at the same time, after a pause over three months. One had no payment.
     tokio::join!(office.tick(0), office.tick(0), office.tick(0));
     let status = |row: &Value| row["job"]["status"].as_str().unwrap().to_owned();

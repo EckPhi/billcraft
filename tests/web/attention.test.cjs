@@ -72,6 +72,9 @@ test('ignoring needs a reason, and links lead to the cause', async () => {
   assert.deepEqual(decided, [['ignored', 'Paid in cash']]);
   button(context.issueRow(issue({ kind: 'monthly_export', document: null, destination: 'adviser', months: ['2026-11'] }), decide), 'Open month').attrs.onclick();
   assert.deepEqual(Array.from(opened[1]), ['adviser', '2026-11']);
+  context.pluginSearchPath = (type, id) => `#/settings/plugins/${type}/${id}`;
+  const missing = context.issueRow(issue({ kind: 'plugin_missing', document: null, detail: 'The collector shop is not installed', plugin: ['collector', 'shop'] }), decide);
+  assert.equal(button(missing, 'Find plugin').attrs.href, '#/settings/plugins/collector/shop');
   const changed = context.issueRow(issue({ decisions: [{ action: 'ignored', reason: 'x', at: 'Monday', applies: false }] }), decide);
   assert.match(text(changed), /Open again, because something changed since Monday/);
 });

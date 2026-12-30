@@ -33,7 +33,7 @@ async function harness(overview, responses = {}, open = (context) => context.erp
   vm.runInContext(source.slice(source.indexOf('const ERP_OPERATIONS ='), source.indexOf('function backupSettings()')), context);
   vm.runInContext(source.slice(source.indexOf('const displayVersion ='), source.indexOf('async function refreshPlugins(')), context);
   vm.runInContext(source.slice(source.indexOf('const pluginSetupPath ='), source.indexOf('function deletePlugin(')), context);
-  vm.runInContext(source.slice(source.indexOf('const pluginMissing ='), source.indexOf('function pluginSetup(')), context);
+  vm.runInContext(source.slice(source.indexOf('const missingPlugin ='), source.indexOf('function pluginSetup(')), context);
   vm.runInContext(source.slice(source.indexOf('const SETUP_SECTIONS ='), source.indexOf('const providerState =')), context);
   const tree = open(context);
   await new Promise(setImmediate);
@@ -56,7 +56,7 @@ test('a plugin that is not installed can only be removed', async () => {
   assert.match(gone.text(), /not installed/);
   assert.equal(gone.button('Save'), undefined);
   const page = await harness({ connection: { ...connection, status: 'adapter_missing' }, adapters: [] }, {}, (context) => context.erpSetup('erp'));
-  assert.match(page.text(), /Install it again/);
+  assert.match(page.text(), /The plugin erp is not installed\. Install it again.*Find plugin/);
   assert.equal(page.button('Save'), undefined);
   assert.equal(page.button('Turn on'), undefined);
   assert.ok(page.button('Remove connection'));

@@ -620,11 +620,22 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
     export_job(store.clone(), &["inv"], None, true).await;
     let first = store.read(|s| s.documents[0].exports.clone());
     assert_eq!(first["destination-filesystem"].status, "completed");
-    assert!(first["destination-unavailable-exporter"]
-        .error
-        .as_deref()
-        .unwrap()
-        .contains("missing"));
+    // It waits, because nothing is wrong with the invoice.
+    let waiting = &first["destination-unavailable-exporter"];
+    assert_eq!(waiting.status, runner::BLOCKED);
+    assert_eq!(
+        waiting.error.as_deref(),
+        Some("The exporter unavailable-exporter is not installed")
+    );
+    let queued = || {
+        let (app, _jobs) = runner::App::new(store.clone(), true);
+        crate::web::requeue_unblocked(&app)
+    };
+    assert_eq!(queued(), 0);
+    // A manual export in the meantime does not end the wait.
+    let id = "destination-unavailable-exporter";
+    export_job(store.clone(), &["inv"], Some(id), false).await;
+    assert_eq!(store.read(|s| s.documents[0].exports[id].clone()), *waiting);
     assert!(first["destination-denied-exporter"]
         .error
         .as_deref()
@@ -643,13 +654,28 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         plugin_store::install_exporter_snapshot(s, package(installed), "unavailable-exporter")
             .unwrap();
     });
-    export_job(store.clone(), &["inv"], None, true).await;
+    let resume = |times: usize| {
+        let (app, rx) = runner::App::new(store.clone(), true);
+        for _ in 0..times {
+            app.resume_export("inv".into(), id.into());
+        }
+        let (worker, _) = runner::App::new(store.clone(), true);
+        runner::export_worker(worker, rx)
+    };
+    assert_eq!(queued(), 1);
+    resume(1).await;
+    let failed = store.read(|s| s.documents[0].exports[id].clone());
+    assert_eq!(failed.status, "failed");
+    // A second job for the same wait does not try again.
+    resume(2).await;
+    assert_eq!(store.read(|s| s.documents[0].exports[id].clone()), failed);
     store.read(|s| {
         let retry = &s.documents[0].exports;
-        assert_eq!(
-            first["destination-filesystem"],
-            retry["destination-filesystem"]
-        );
+        // The failures at the other destinations have nothing to do with the installed plugin.
+        for kind in ["filesystem", "denied-exporter", "incompatible-exporter"] {
+            let other = format!("destination-{kind}");
+            assert_eq!(first[&other], retry[&other]);
+        }
         assert!(retry["destination-unavailable-exporter"]
             .error
             .as_deref()

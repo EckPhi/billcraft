@@ -8,6 +8,7 @@ use crate::financial::contract::Money;
 use crate::financial::sync;
 use crate::invoice_details::Field;
 use crate::model::*;
+use crate::plugin_store::missing::{self, Missing};
 use crate::store::{hex, Store};
 use crate::tags::Catalog;
 use anyhow::{ensure, Context, Result};
@@ -49,6 +50,8 @@ pub(crate) enum Kind {
     ErpSync,
     BankData,
     Collection,
+    /// Settings need a plugin that is not installed.
+    PluginMissing,
 }
 
 /// Whether an issue depends on the payments of an invoice.
@@ -79,6 +82,8 @@ pub(crate) struct Issue {
     pub invoice_date: String,
     pub destination: Option<String>,
     pub integration: Option<String>,
+    /// The type and ID of a missing plugin.
+    pub plugin: Option<(missing::Kind, String)>,
     pub tags: Vec<EffectiveTag>,
     /// Booking months of the invoice or the export (YYYY-MM).
     pub months: Vec<String>,
@@ -185,6 +190,7 @@ impl Builder<'_> {
             invoice_date: String::new(),
             destination: None,
             integration: None,
+            plugin: None,
             tags: Vec::new(),
             months: Vec::new(),
             amount: None,
@@ -216,7 +222,38 @@ impl Builder<'_> {
         issue
     }
 
-    fn payments(&mut self, docs: &[&Document], payments: &Payments, today: NaiveDate) -> Counts {
+    fn plugins(&mut self, plugins: &[Missing]) {
+        for plugin in plugins.iter().filter(|plugin| plugin.needed) {
+            let uses = |part: fn(&missing::Use) -> &str| {
+                plugin.used_by.iter().map(part).collect::<Vec<_>>()
+            };
+            let mut detail = format!("The {} {} is not installed", plugin.kind.name(), plugin.id);
+            let names = uses(|entry| &entry.name);
+            if !names.is_empty() {
+                detail = format!("{detail}. Used by {}", names.join(", "));
+            }
+            let subject = format!(
+                "{}/{}",
+                json!(plugin.kind).as_str().unwrap_or_default(),
+                plugin.id
+            );
+            let issue = self.add(
+                Kind::PluginMissing,
+                &subject,
+                json!(uses(|entry| &entry.id)),
+                detail,
+            );
+            issue.plugin = Some((plugin.kind, plugin.id.clone()));
+        }
+    }
+
+    fn payments(
+        &mut self,
+        docs: &[&Document],
+        payments: &Payments,
+        today: NaiveDate,
+        erp: bool,
+    ) -> Counts {
         let known: HashMap<_, _> = payments
             .invoices
             .iter()
@@ -328,7 +365,8 @@ impl Builder<'_> {
                 format!("{label}: {reason}"),
             );
         }
-        if !payments.enabled {
+        // Another issue tells about a missing plugin.
+        if !payments.enabled && erp {
             let reason = "The ERP connection is off, so no payments are read".to_owned();
             self.add(Kind::BankData, "", json!(reason), reason);
         }
@@ -371,7 +409,7 @@ impl Builder<'_> {
         }
     }
 
-    fn collection(&mut self) {
+    fn collection(&mut self, plugins: &[Missing]) {
         let known = self.state.integrations.iter();
         for entry in known.filter(|entry| entry.org_id == self.org.id) {
             let status = entry.last_run.status.as_str();
@@ -382,6 +420,13 @@ impl Builder<'_> {
                 _ => continue,
             };
             let message = entry.last_run.message.trim();
+            // Another issue tells about it.
+            if plugins.iter().any(|plugin| {
+                plugin.kind == missing::Kind::Collector && plugin.id == entry.plugin_id
+            }) && matches!(message, "Plugin not found" | "The plugin is not installed")
+            {
+                continue;
+            }
             let mut detail = format!("{}: {what}", entry.name);
             if !message.is_empty() {
                 detail = format!("{detail}. {message}");
@@ -442,6 +487,10 @@ fn evaluate(
         org,
         issues: Vec::new(),
     };
+    let plugins = missing::missing(state, db, &org.id).map_err(|_| read_failed("the plugins"))?;
+    let erp = !plugins
+        .iter()
+        .any(|plugin| plugin.kind == missing::Kind::Erp);
     let payments = bank::payments(state, db, &org.id).map_err(|_| read_failed("the bank data"))?;
     // Nobody knows about these at the moment, so decisions about their payment stay.
     let mut uncertain = HashSet::new();
@@ -451,7 +500,7 @@ fn evaluate(
         let unknown = payments.invoices.iter();
         let unknown = unknown.filter(|invoice| invoice.status == Status::Unknown);
         uncertain.extend(unknown.map(|invoice| invoice.document.clone()));
-        let counts = build.payments(&docs, &payments, org.date(now));
+        let counts = build.payments(&docs, &payments, org.date(now), erp);
         let doubtful = build.issues.iter();
         let doubtful = doubtful.filter(|issue| issue.kind == Kind::PaymentUnknown);
         uncertain.extend(doubtful.filter_map(|issue| issue.document.clone()));
@@ -478,7 +527,8 @@ fn evaluate(
         issue.destination = Some(month.destination);
         issue.months = vec![month.month];
     }
-    build.collection();
+    build.collection(&plugins);
+    build.plugins(&plugins);
     let mut issues = build.issues;
     decide_all(db, &org.id, &mut issues, &uncertain, now)?;
     let mut sums: BTreeMap<_, Vec<&Money>> = BTreeMap::new();

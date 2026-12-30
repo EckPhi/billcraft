@@ -480,7 +480,7 @@ function sideNavLink(href, ic, label, active, badge, onclick) {
 function integrationDot(i) {
   const st = i.last_run?.status;
   const running = S.run?.running && S.run.run?.items?.some((x) => x.integration_id === i.id && ["checking", "collecting", "sign_in", "options", "choosing"].includes(x.status));
-  const color = running ? "var(--green)" : st === "failed" ? "var(--red)" : ["needs_sign_in", "needs_choice"].includes(st) ? "var(--amber)" : "transparent";
+  const color = running ? "var(--green)" : missingPlugin("collector", i.plugin_id) ? "var(--amber)" : st === "failed" ? "var(--red)" : ["needs_sign_in", "needs_choice"].includes(st) ? "var(--amber)" : "transparent";
   return h("span", { class: "status-dot" + (running ? " pulse" : ""), style: `background:${color}` });
 }
 // Export destinations in the settings sidebar, the counterpart of the integrations.
@@ -488,11 +488,11 @@ function destinationNav() {
   const exporters = exporterDefinitions();
   const entry = (d) => {
     const installed = exporters.has(d.exporter_id);
-    const [state, color] = !installed ? ["Exporter unavailable", "var(--amber)"]
+    const [state, color] = !installed ? ["Exporter not installed", "var(--amber)"]
       : d.exporter_error ? [d.exporter_error, "var(--amber)"]
       : d.failed_exports ? [`${d.failed_exports} failed ${d.failed_exports === 1 ? "export" : "exports"}`, "var(--red)"]
         : d.enabled ? ["On", "var(--green)"] : ["Off", "var(--muted-fg)"];
-    const name = d.name || exporters.get(d.exporter_id)?.name || "Unavailable exporter";
+    const name = d.name || exporters.get(d.exporter_id)?.name || d.exporter_id;
     // Without its exporter a destination has no settings, so the link leads to the Export page.
     return h("a", { href: "#/settings/export", title: `${name}: ${state}`, onclick: (event) => { if (installed) { event.preventDefault(); editDestination(S.destinations.find((x) => x.id === d.id) || d); } } },
       icon("upload"), h("span", { class: "label" }, name), h("span", { class: "status-dot", role: "img", "aria-label": state, style: `background:${color}` }));
@@ -1599,7 +1599,7 @@ function exportNextStep(dest, e) {
     const definition = exporterDefinitions().get(dest.exporter_id);
     const settings = () => h("button", { class: "btn sm", onclick: () => editDestination(dest) }, "Open destination settings");
     const server = () => h("a", { class: "btn sm", href: "#/settings/server" }, "Open mail server settings");
-    if (!definition) action = h("a", { class: "btn sm", href: "#/settings/plugins/exporter/" + encodeURIComponent(dest.exporter_id) }, "Find exporter");
+    if (!definition) action = h("a", { class: "btn sm", href: pluginSearchPath("exporter", dest.exporter_id) }, "Find exporter");
     // Email signs in with the server's SMTP account, but the recipient is a destination setting.
     else if (definition.hostCapability?.kind === "mail") action = e.code === "authentication_failed" ? server() : [settings(), server()];
     else action = settings();
@@ -1641,7 +1641,8 @@ async function runInvoiceExport(request, confirmation = null) {
   }
   const report = await api("POST", "/api/documents/export", body);
   if (report.validation_required || !report.queued) { exportReport(report, request); return; }
-  toast("Export started");
+  const unavailable = report.unavailable_destinations || [];
+  toast(["Export started", ...unavailable.map((d) => `${d.name || "Destination without a name"}: ${d.error}`)].join(". "), unavailable.length > 0);
   setTimeout(async () => { await reload("docs", "destinations"); render(); }, 2500);
 }
 
@@ -2519,7 +2520,7 @@ function itemText(it) {
 const ISSUE_KINDS = {
   overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
   overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"],
-  export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"],
+  export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"],
 };
 const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
 
@@ -2594,6 +2595,7 @@ function issueRow(issue, decide) {
       const dest = S.destinations.find((dest) => dest.id === issue.destination);
       return dest ? h("button", { class: "btn sm", onclick: () => bookingDialog(dest, issue.months[0]) }, "Open month") : null;
     }
+    if (issue.kind === "plugin_missing") return link("Find plugin", pluginSearchPath(...issue.plugin));
     if (issue.kind === "collection") return link("Open integration", "#/integration/" + issue.integration);
     return issue.kind === "bank_data" ? link("Open bank data", "#/settings/erp-bank") : null;
   };
@@ -2836,7 +2838,6 @@ const ERP_OPERATIONS = {
 };
 const ERP_STATUS = {
   approval_required: "The plugin changed. Review its requests and approve them again. Until then, BillCraft does not use the connection.",
-  adapter_missing: "The plugin is not installed. Install it again to use the connection.",
 };
 const ERP_OUTCOMES = {
   connected: "Connected.",
@@ -2890,7 +2891,7 @@ function erpSetup(packageId, plugin) {
     const adapter = adapters.find((a) => a.id === packageId);
     const connection = saved?.package === packageId ? saved : null;
     const other = connection ? null : saved;
-    if (!adapter && !connection) { wrap.replaceChildren(...pluginMissing()); return; }
+    if (!adapter && !connection) { wrap.replaceChildren(...pluginMissing("erp", packageId)); return; }
     const enabled = connection?.status === "enabled";
     const review = connection?.status === "approval_required";
     const status = setupStatus(message);
@@ -2965,6 +2966,7 @@ function erpSetup(packageId, plugin) {
       action: enabled || review ? button("Turn off", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "The connection is off")) : null,
       status,
     },
+    connection?.status === "adapter_missing" ? h("div", { class: "row" }, pluginMissing("erp", packageId, "Install it again to use the connection. The settings stay.")) : null,
     connection && !enabled && ERP_STATUS[connection.status] ? h("p", { class: "notice" }, ERP_STATUS[connection.status]) : null,
     other ? h("p", { class: "notice" }, `This organization is connected through ${adapters.find((a) => a.id === other.package)?.name || other.package}. Saving a connection here replaces it.`) : null,
     adapter ? setupSection("connection",
@@ -4315,6 +4317,7 @@ function pluginType(p, collector) {
   if (collector(p)) return "collector";
   return (p.kind ?? p.definition?.kind) === "financial-integration" ? "erp" : "provider";
 }
+const PLUGIN_NAMES = { collector: "Invoice collector", provider: "Data provider", erp: "ERP", exporter: "Exporter" };
 function pluginKindLabel(kind) {
   switch (kind ?? "invoice-collector") {
     case "invoice-collector": return "Invoice collector";
@@ -4430,7 +4433,16 @@ function deletePlugin(p) {
   });
 }
 
-const pluginMissing = () => [h("p", { class: "notice" }, "This plugin is not installed."), h("a", { class: "btn", href: "#/settings/plugins" }, "Browse plugins")];
+// Plugins that the settings of the organization need but that are not installed. The settings stay.
+const missingPlugin = (type, id) => S.state?.missingPlugins?.find((p) => p.kind === type && p.id === id);
+const pluginSearchPath = (type, id) => `#/settings/plugins/${type}/${encodeURIComponent(id)}`;
+function pluginMissing(type, id, effect = "") {
+  const name = id ? `The plugin ${id}` : "This plugin";
+  return [h("p", { class: "notice" }, [`${name} is not installed.`, effect].filter(Boolean).join(" ")),
+    h("a", { class: "btn", href: type ? pluginSearchPath(type, id) : "#/settings/plugins" }, type ? "Find plugin" : "Browse plugins")];
+}
+// Without a readable package ID, only the file name can tell which plugin it is.
+const isCatalogFile = (p, type, id) => pluginType(p, catalogIsCollector) === type && (p.id ?? p.file.split("/").pop().replace(/\.(json|zip)$/, "")) === id;
 
 function pluginSetup(id) {
   const plugin = installedPlugin(id);
@@ -4518,7 +4530,7 @@ function pluginsSettings(type = "", focus = "") {
   const inView = (p, collector) => !type || pluginType(p, collector) === type;
   const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
   const search = inp(focus || S.ui.pluginSearch || "", { type: "search", "aria-label": "Search plugins", placeholder: "Search plugins" });
-  const installed = h("div"), available = h("div");
+  const missing = h("div"), installed = h("div"), available = h("div");
   const indexedButtons = new Map();
   const indexedUpdate = (plugin) => {
     const update = pluginCatalogs.get(plugin.source_category)?.updates?.[plugin.id];
@@ -4629,8 +4641,30 @@ function pluginsSettings(type = "", focus = "") {
       location.hash = `#/settings/plugins/${type}`;
     } else render();
   } });
+  const installButton = (source, p) => pluginButton("Install", (opener) => installPlugin("/api/plugins/install",
+    { source: source.id, file: p.file, version: p.version, sha256: p.sha256 }, () => refreshPlugins("Plugin installed"), opener));
+  const drawMissing = () => {
+    const rows = (S.state?.missingPlugins ?? []).filter((p) => !type || p.kind === type).map((needed) => {
+      const catalogs = S.pluginSources.map((source) => [source, pluginCatalogs.get(source.id)]);
+      const [source, offered] = catalogs.flatMap(([from, catalog]) => (catalog?.plugins ?? []).filter((p) => isCatalogFile(p, needed.kind, needed.id)).map((p) => [from, p]))
+        .sort(([, a], [, b]) => !!a.incompatibility - !!b.incompatibility)[0] ?? [];
+      if (!matches(offered?.name || "", needed.id, ...needed.used_by.map((use) => use.name))) return null;
+      const waiting = catalogs.some(([, catalog]) => !catalog || catalog.loading);
+      const failed = catalogs.some(([, catalog]) => catalog?.error);
+      const problem = offered ? offered.incompatibility : waiting ? "" : failed ? "Not every plugin source could be read, so BillCraft does not know where to get this plugin. Refresh the catalog." : "Your plugin sources do not have this plugin. Add its source or its URL.";
+      return h("div", { class: "rowi plugin-row" }, avatar(offered?.name || needed.id, "avatar"),
+        h("div", { class: "t" }, h("b", {}, offered?.name || needed.id),
+          h("div", { class: "d" }, [PLUGIN_NAMES[needed.kind], needed.used_by.length ? `Used by ${needed.used_by.map((use) => use.name || "a destination without a name").join(", ")}` : "Set up for this organization"].join(" · ")),
+          problem ? h("div", { class: "plugin-incompatible" }, problem) : null),
+        h("div", { class: "row plugin-actions" }, h("span", { class: "pill warn" }, "Not installed"), offered && !offered.incompatibility ? installButton(source, offered) : null));
+    }).filter(Boolean);
+    missing.style.marginBottom = rows.length ? "24px" : "";
+    missing.replaceChildren(...rows.length ? [h("h2", {}, "Needed but not installed"),
+      h("p", { class: "muted" }, "The settings and saved data stay. Work continues after you install the plugin, and a changed plugin needs your approval first."), h("div", { class: "plugin-list" }, rows)] : []);
+  };
   const drawAvailable = (refresh = false) => {
     updateIndexedButtons();
+    drawMissing();
     available.replaceChildren(h("div", { class: "row plugin-available" }, h("h2", {}, "Available"), h("span", { class: "spacer" }), stores,
       sources.length ? pluginButton("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); drawAvailable(true); }) : null));
     for (const source of sources) {
@@ -4664,8 +4698,7 @@ function pluginsSettings(type = "", focus = "") {
           h("div", { class: "d" }, [pluginKindLabel(p.kind), p.version ? displayVersion(p.version) : ""].filter(Boolean).join(" · ")),
           p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null,
           h("details", { class: "d" }, h("summary", {}, "Details"), h("div", {}, p.location), isExporter(p) ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability))),
-        p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : pluginButton("Install", (opener) => installPlugin("/api/plugins/install",
-          { source: source.id, file: p.file, version: p.version, sha256: p.sha256 }, () => refreshPlugins("Plugin installed"), opener))))) : h("p", { class: "muted" }, "No matching plugins available"));
+        p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : installButton(source, p)))) : h("p", { class: "muted" }, "No matching plugins available"));
     }
   };
   search.addEventListener("input", () => {
@@ -4692,7 +4725,7 @@ function pluginsSettings(type = "", focus = "") {
       pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
         h("p", {}, "Some plugins could not be checked. Try checking them again."),
         h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
-    installed, type === "ocr" ? null : available);
+    missing, installed, type === "ocr" ? null : available);
   drawPluginCatalogs = drawAvailable;
   drawInstalled();
   drawAvailable();
@@ -5596,12 +5629,12 @@ function exportSettings() {
   }
   for (const id of ids) {
     const definition = definitions.get(id);
-    const title = definition?.name || "Unavailable exporter";
+    const title = definition?.name || id;
     const mine = S.destinations.filter((d) => d.exporter_id === id);
     box.append(h("div", { class: "rows" },
-      h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition?.description)),
+      h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition ? definition.description : "This exporter is not installed. New invoices wait until you install it.")),
         definition ? h("button", { class: "btn", onclick: () => newDestination(definition) }, icon("plus"), "Add destination")
-          : h("a", { class: "btn", href: "#/settings/plugins/exporter/" + encodeURIComponent(id) }, "Find exporter")),
+          : h("a", { class: "btn", href: pluginSearchPath("exporter", id) }, "Find exporter")),
       mine.map((d) => {
         const sent = S.docs.filter((x) => x.exports?.[d.id]?.status === "completed").length;
         const failedIds = S.docs.filter((x) => !x.deleted_at && x.exports?.[d.id]?.status === "failed").map((x) => x.id);
@@ -6052,9 +6085,11 @@ function integrationPage(id) {
   }
   const testDone = !runningThis && runItemNow && S.run?.run?.mode === "sign-in";
   const optionsDone = !runningThis && runItemNow && S.run?.run?.mode === "options";
-  const statusText = runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? runItemNow.reason || "Choices loaded" : "Loading choices: " + (runItemNow.reason || runItemNow.status)) : testDone ? (runItemNow.status === "done" ? runItemNow.reason || "Sign-in works" : "Sign-in test: " + (runItemNow.reason || runItemNow.status)) : lr.status === "success" ? `Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? `Last run failed: ${lr.message}` : lr.status === "needs_sign_in" ? "Needs sign-in" : lr.status === "needs_choice" ? lr.message || "Needs a choice in Configuration" : lr.status ? `Last run ${ago(lr.at)}` : "Ready to run";
+  const missing = i.kind === "plugin" && missingPlugin("collector", i.plugin_id);
+  const statusText = missing ? "Plugin not installed" : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? runItemNow.reason || "Choices loaded" : "Loading choices: " + (runItemNow.reason || runItemNow.status)) : testDone ? (runItemNow.status === "done" ? runItemNow.reason || "Sign-in works" : "Sign-in test: " + (runItemNow.reason || runItemNow.status)) : lr.status === "success" ? `Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? `Last run failed: ${lr.message}` : lr.status === "needs_sign_in" ? "Needs sign-in" : lr.status === "needs_choice" ? lr.message || "Needs a choice in Configuration" : lr.status ? `Last run ${ago(lr.at)}` : "Ready to run";
   const live = (S.run?.live || []).includes(i.id);
   return h("div", { class: "content", style: "max-width:900px" },
+    missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, "The settings stay, but nothing is collected until you install it.")) : null,
     h("div", { class: "card", style: "padding:0;overflow:hidden" },
       h("div", { class: "row", style: "padding:18px 20px 6px" }, i.kind === "email" ? h("span", { class: "mini-avatar", style: "width:30px;height:30px" }, icon("mail")) : integrationAvatar(i, "avatar"),
         h("b", { style: "font-size:17px;cursor:pointer", title: "Rename", onclick: () => { const n = inp(i.name); modal("Rename", [field("Name", n)], [{ label: "Save", class: "primary", onclick: async () => { await api("PATCH", `/api/integrations/${i.id}`, { name: n.value }); await reload("integrations"); render(); } }]); } }, i.name, " ", icon("pencil")),
@@ -6065,8 +6100,8 @@ function integrationPage(id) {
         h("span", { class: "dot " + (runningThis ? "green pulse" : lr.status === "failed" ? "red" : ["needs_sign_in", "needs_choice"].includes(lr.status) ? "amber" : "") }), h("span", {}, statusText), h("span", { class: "spacer" }),
         runningThis ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop Run")
           : h("div", { class: "row" },
-            h("button", { class: "btn", disabled: S.state.running, title: "Open the site and sign in, without collecting", onclick: () => testSignIn(i.id) }, icon("key"), "Test sign-in"),
-            h("button", { class: "btn primary", disabled: S.state.running, onclick: () => startRun("force", [i.id]) }, icon("play"), "Start")))),
+            h("button", { class: "btn", disabled: S.state.running || !!missing, title: "Open the site and sign in, without collecting", onclick: () => testSignIn(i.id) }, icon("key"), "Test sign-in"),
+            h("button", { class: "btn primary", disabled: S.state.running || !!missing, onclick: () => startRun("force", [i.id]) }, icon("play"), "Start")))),
     runningThis && runItemNow.status === "choosing" && runItemNow.prompt ? h("div", { class: "card row", style: "margin-top:12px" }, h("span", {}, itemText(runItemNow)), h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => choiceDialog(runItemNow, true) }, "Choose")) : null,
     live ? liveView(i.id, runItemNow) : null,
     runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, "Run log"), h("div", { class: "log mono" }, (runItemNow.log || []).join("\n") || "Nothing yet")) : null);

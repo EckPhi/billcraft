@@ -546,3 +546,36 @@ test('text recognition lists every provider and which one is on', async () => {
   assert.match(rows[1], /Azure.*Key missing/);
   assert.equal(nodes(view).find((node) => node.attrs.href === '#/settings/ocr/azure') !== undefined, true);
 });
+
+test('configured plugins that are not installed are listed first and can be installed', async () => {
+  const app = harness('all', { ...catalogs, official: { plugins: [{ file: 'shop.json', name: 'Shop', location: '/official/shop.json', version: '2' },
+    { file: 'plugins-v2/erp-x.zip', name: 'ERP X', kind: 'financial-integration', location: '/official/erp-x.zip', incompatibility: 'Requires BillCraft 9' }] } });
+  app.context.S.state.missingPlugins = [
+    { kind: 'collector', id: 'shop', used_by: [{ id: 'i1', name: 'My shop' }], needed: true },
+    { kind: 'erp', id: 'erp-x', used_by: [], needed: true }, { kind: 'exporter', id: 'gone', used_by: [{ id: 'd1', name: 'Archive' }], needed: false }];
+  const page = (...args) => nodes(app.context.pluginsPage(...args)).filter((node) => node.attrs.class === 'rowi plugin-row' && text(node).includes('Not installed'));
+  page();
+  await app.settle();
+  const [shop, erp, gone] = page();
+  assert.match(text(shop), /Shop .*Used by My shop/);
+  assert.match(text(erp), /ERP X .*Requires BillCraft 9/);
+  assert.match(text(gone), /gone .*Used by Archive.*sources do not have this plugin/);
+  const installs = [shop, erp, gone].map((row) => nodes(row).find((node) => node.tag === 'button'));
+  assert.deepEqual(installs.map(Boolean), [true, false, false]);
+  await click(installs[0]);
+  assert.deepEqual(app.calls.at(-1), { method: 'POST', path: '/api/plugins/install', body: { source: 'official', file: 'shop.json', version: '2' } });
+  assert.equal(page('exporter').length, 1);
+  assert.equal(page('collector', 'shop').length, 1);
+  assert.equal(page('provider').length, 0);
+});
+
+test('a missing plugin is found by its package ID, not by the name of its file', async () => {
+  const app = harness('all', { ...catalogs, official: { plugins: [
+    { file: 'shop.json', id: 'other', name: 'Other', location: '/official/shop.json' }, { file: 'renamed.json', id: 'shop', name: 'Shop', location: '/official/renamed.json' }] } });
+  app.context.S.state.missingPlugins = [{ kind: 'collector', id: 'shop', used_by: [], needed: true }];
+  app.context.pluginsPage();
+  await app.settle();
+  const row = nodes(app.context.pluginsPage()).find((node) => node.attrs.class === 'rowi plugin-row' && text(node).includes('Not installed'));
+  await click(nodes(row).find((node) => node.tag === 'button'));
+  assert.equal(app.calls.at(-1).body.file, 'renamed.json');
+});

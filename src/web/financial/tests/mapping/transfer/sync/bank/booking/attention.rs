@@ -448,3 +448,79 @@ async fn a_late_change_of_an_old_month_is_listed() {
     world.edit("first", |doc| doc.tags.manual = vec![garden]);
     assert!(office.issue(&id).await.is_some());
 }
+
+#[tokio::test]
+async fn plugins_that_are_not_installed_are_listed_once() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let (store, org) = (&world.fixture.store, &world.fixture.org);
+    let missing = || async {
+        let (code, state) = world.fixture.call("GET", "/api/state", Value::Null).await;
+        assert_eq!(code, StatusCode::OK);
+        state["missingPlugins"].clone()
+    };
+    assert_eq!(missing().await, json!([]));
+    store.update(|state| {
+        state.plugins.clear();
+        for (id, name) in [("one", "Portal"), ("two", "Portal 2")] {
+            let integration = json!({"id": id, "org_id": org, "name": name, "kind": "plugin",
+                "plugin_id": "portal", "last_run": {"status": "failed", "new_documents": 0,
+                    "found_documents": 0, "message": "Plugin not found"},
+                "created_at": "2026-12-01T00:00:00Z"});
+            let integration = serde_json::from_value(integration).unwrap();
+            state.integrations.push(integration);
+        }
+        for (id, enabled) in [("used", true), ("off", false)] {
+            let dest = json!({"id": id, "org_id": org, "type": format!("{id}-exporter"),
+                "name": "Archive", "enabled": enabled, "created_at": "2026-12-01T00:00:00Z"});
+            state
+                .destinations
+                .push(serde_json::from_value(dest).unwrap());
+        }
+    });
+    office.sql(&format!(
+        "INSERT INTO supplier_activations VALUES('{org}', 'register', 'f', 'r', NULL, 4),
+            ('{org}', 'deleted', '', 'r', NULL, 4), ('other-org', 'elsewhere', 'f', 'r', NULL, 4)"
+    ));
+    let listed = missing().await;
+    let ids = listed.as_array().unwrap().iter();
+    let ids: Vec<_> = ids.map(|p| (&p["kind"], &p["id"], &p["needed"])).collect();
+    let expected = [
+        ("collector", "portal", true),
+        ("provider", "register", true),
+        ("erp", "mock-erp", true),
+        ("exporter", "off-exporter", false),
+        ("exporter", "used-exporter", true),
+    ];
+    let expected = expected.map(|(kind, id, needed)| (json!(kind), json!(id), json!(needed)));
+    let expected: Vec<_> = expected.iter().map(|(a, b, c)| (a, b, c)).collect();
+    assert_eq!(ids, expected);
+
+    let overview = office.overview().await;
+    let issues = overview["issues"].as_array().unwrap();
+    // Nothing was read from the bank yet, which is another issue. That the connection is off is not.
+    let ids: Vec<_> = issues.iter().map(|issue| &issue["id"]).collect();
+    let expected = [
+        "bank_data:bank-a",
+        "plugin_missing:collector/portal",
+        "plugin_missing:provider/register",
+        "plugin_missing:erp/mock-erp",
+        "plugin_missing:exporter/used-exporter",
+    ];
+    assert_eq!(ids, expected, "{overview}");
+    assert_eq!(
+        issues[1]["detail"],
+        "The collector portal is not installed. Used by Portal, Portal 2"
+    );
+    assert_eq!(issues[1]["plugin"], json!(["collector", "portal"]));
+
+    // A decision holds until the integrations that need the plugin change.
+    let (code, _) = office.decide(&issues[1], "acknowledged", "").await;
+    assert_eq!(code, StatusCode::OK);
+    let id = "plugin_missing:collector/portal";
+    assert_eq!(office.issue(id).await.unwrap()["state"], "acknowledged");
+    store.update(|state| {
+        state.integrations.pop();
+    });
+    assert_eq!(office.issue(id).await.unwrap()["state"], "open");
+}

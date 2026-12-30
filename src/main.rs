@@ -106,6 +106,8 @@ fn start_workers(
     schedule: bool,
 ) {
     tokio::spawn(runner::export_worker(app.clone(), rx));
+    // An exporter can be installed again right before BillCraft stops.
+    web::requeue_unblocked(app);
     tokio::spawn(financial::transfer::run(app.store.clone()));
     tokio::spawn(pdf_text::worker(app.store.clone()));
     tokio::spawn(payment::worker::worker(app.store.clone()));

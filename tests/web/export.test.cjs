@@ -4,17 +4,18 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 function harness(report) {
-  const calls = [], dialogs = [];
+  const calls = [], dialogs = [], toasts = [];
   const context = vm.createContext({
     S: { destinations: [{id:'folder',enabled:true}], ui:{} },
     api: async (method, url, body) => { calls.push({url,body}); return url.endsWith('export-validation') ? report : {...report, validation_required:false, queued:true}; },
     modal: (title, body, actions) => dialogs.push({title,body,actions}),
     h: (...args) => args, field: (...args) => args, sel: () => ({value:'folder'}),
-    toast: () => {}, setTimeout: () => {}, reload: async () => {}, render: () => {}, fmtDate: x => x,
+    toast: (...args) => toasts.push(args), setTimeout: () => {}, reload: async () => {}, render: () => {}, fmtDate: x => x,
   });
   const source = fs.readFileSync('web/app.js','utf8');
   vm.runInContext(source.slice(source.indexOf('const EXPORT_FAILURES'), source.indexOf('// ---------- tags ----------')),context);
-  return {context,calls,dialogs};
+  vm.runInContext(source.slice(source.indexOf('const pluginSearchPath ='), source.indexOf('function pluginMissing(')), context);
+  return {context,calls,dialogs,toasts};
 }
 const entry = (id,group) => ({id,groups:[group],group_ids:[group]});
 
@@ -56,6 +57,7 @@ test('export settings offer a catalog link until an exporter is installed', () =
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function exporterDefinitions('),
     source.indexOf('// ---------- integrations ----------')), context);
+  vm.runInContext(source.slice(source.indexOf('const pluginSearchPath ='), source.indexOf('function pluginMissing(')), context);
   const nodes = (node) => node && typeof node === 'object'
     ? [node, ...node.children.flatMap(nodes)] : [];
   const first = nodes(context.exportSettings());
@@ -90,7 +92,7 @@ test('the sidebar lists destinations with their state', () => {
   vm.runInContext(source.slice(source.indexOf('function exporterDefinitions('), source.indexOf('function exportSettings(')), context);
   const [head, ...links] = context.destinationNav().children;
   assert.equal(head.children[0].children[0], 'Your Destinations (5)');
-  assert.deepEqual(links.map((link) => link.attrs.title), ['Archive: On', 'Broken: 2 failed exports', 'Folder: Off', 'Old: Exporter unavailable', 'Changed: Review and save the destination settings']);
+  assert.deepEqual(links.map((link) => link.attrs.title), ['Archive: On', 'Broken: 2 failed exports', 'Folder: Off', 'Old: Exporter not installed', 'Changed: Review and save the destination settings']);
   let prevented = 0;
   for (const link of links) link.attrs.onclick({ preventDefault: () => { prevented += 1; } });
   assert.deepEqual(opened, ['1', '2', '3', '5']);
@@ -237,4 +239,14 @@ test('single invoices are not sent to a destination by booking month', () => {
   context.exportDialog(['a']);
   assert.equal(dialogs.length, 1);
   assert.deepEqual([...offered], ['', 'folder']);
+});
+
+test('an export names the destinations whose exporter is not installed', async () => {
+  const report = {blocked:[],warnings:[],partial:[],eligible_ids:['ok'],validation_required:false};
+  const started = harness(report);
+  await started.context.runInvoiceExport({ids:['ok']});
+  assert.deepEqual(started.toasts, [['Export started', false]]);
+  const missing = harness({...report, unavailable_destinations:[{id:'folder',name:'Archive',error:'The exporter gone is not installed'}]});
+  await missing.context.runInvoiceExport({ids:['ok']});
+  assert.deepEqual(missing.toasts, [['Export started. Archive: The exporter gone is not installed', true]]);
 });

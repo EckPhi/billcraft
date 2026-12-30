@@ -124,6 +124,21 @@ After a release is published, CI sets the next minor version in `Cargo.toml` and
 `main`. For example, `v2.25.0` changes the version to `2.26.0`. Drafts and prereleases do not
 change it, and CI never lowers a version that is already higher.
 
+### Plugins that are not installed
+
+The settings of an organization can need a plugin that is not installed, for example after you
+restore a backup without credentials. BillCraft then keeps the settings:
+
+- **Settings → Plugins** lists these plugins first, with the integrations and destinations that use
+  them, and installs them if one of your plugin sources has them.
+- **Open Issues** has one entry for each of them, except for destinations that are turned off.
+- Integrations are skipped, and automatic exports and scheduled monthly packages wait. They continue
+  after the installation. A manual export fails with the reason.
+
+A plugin with other requests than before needs your approval again. An ERP plugin always does.
+Install the plugin with the same ID. If it is not in a source anymore, add its URL or remove the
+integration, destination or connection.
+
 ## Local storage, backup and restore
 
 BillCraft stores invoice records and settings in `billcraft.sqlite3` and keeps the original

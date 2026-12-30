@@ -114,7 +114,11 @@ fn due(
     forced: Option<(&str, &Input)>,
 ) -> rusqlite::Result<Vec<Due>> {
     let mut found = Vec::new();
-    for dest in state.destinations.iter().filter(|dest| dest.enabled) {
+    let ready = |dest: &&Destination| {
+        // Without its exporter, the months wait instead of failing again and again.
+        dest.enabled && crate::plugin_store::missing::exporter_missing(state, &dest.kind).is_none()
+    };
+    for dest in state.destinations.iter().filter(ready) {
         let schedule = dest.booking.as_ref().and_then(|b| b.schedule.as_ref());
         let org = state.organizations.iter().find(|org| org.id == dest.org_id);
         let (Some(schedule), Some(org)) = (schedule, org) else {

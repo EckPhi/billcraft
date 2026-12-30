@@ -99,6 +99,24 @@ pub fn activation(
     .optional()
 }
 
+/// The plugins that the organization turned on.
+pub fn activated(db: &Connection, org: &str) -> rusqlite::Result<Vec<String>> {
+    let mut query = db.prepare(
+        "SELECT plugin_id FROM supplier_activations WHERE org_id = ?1 AND fingerprint <> ''",
+    )?;
+    let rows = query.query_map([org], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// Turns a deleted plugin off for every organization. The monthly limits stay.
+pub fn turn_off(db: &Connection, plugin: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE supplier_activations SET fingerprint = '' WHERE plugin_id = ?1",
+        [plugin],
+    )?;
+    Ok(())
+}
+
 pub fn set_activation(
     db: &Connection,
     org: &str,

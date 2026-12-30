@@ -116,7 +116,9 @@ async fn financial_packages_validate_the_envelope_without_loading_an_adapter() -
     let mut invalid_module = module;
     invalid_module.push(0xff);
     let archive = test_archive(&financial_package(&invalid_module), &invalid_module);
-    let (kind, error, _) = catalog_compatibility(archive, "financial.zip").await;
+    let (id, kind, error, _) = catalog_compatibility(archive, "other-name.zip").await;
+    // The missing plugins are found by this ID, not by the file name.
+    assert_eq!(id.as_deref(), Some("test-financial"));
     assert_eq!(kind.as_deref(), Some("financial-integration"));
     assert!(error
         .unwrap()

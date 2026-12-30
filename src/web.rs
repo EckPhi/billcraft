@@ -781,6 +781,11 @@ async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
         })
     });
     let mut s = s;
+    let missing = app.store.read(|state| {
+        let db = app.store.db.lock().unwrap_or_else(|e| e.into_inner());
+        crate::plugin_store::missing::missing(state, &db, &org.id)
+    });
+    s["missingPlugins"] = json!(missing.map_err(|error| storage_failure(error.into()))?);
     s["erpConnection"] = json!(crate::financial::service::connected(&app.store, &org.id));
     s["credentialStorage"] = app.store.credential_storage().map_err(storage_failure)?;
     s["running"] = json!(app.is_running());
@@ -1413,6 +1418,14 @@ fn export_selection(
         let token = crate::store::hex(&Sha256::digest(serde_json::to_vec(&json!({"report":report,"snapshots":snapshots,"destinations":dests,"zip":b.for_zip})).unwrap()));
         report["validation_required"] = json!((!blocked.is_empty() || !warnings.is_empty() || (!b.skip_partial && !partial.is_empty())) && b.confirmation.as_deref() != Some(token.as_str()));
         report["validation_token"] = json!(token);
+        // Nothing can be sent there now, which the saved export status does not always show.
+        let unavailable: Vec<_> = dests.iter()
+            .filter(|dest| !b.for_zip && docs.iter().any(|d| crate::export::applies(d, dest, true)
+                && !(b.skip_partial && d.exports.get(&dest.id).is_some_and(|e| e.is_partial()))))
+            .filter_map(|dest| Some(json!({"id": dest.id, "name": dest.name,
+                "error": crate::plugin_store::missing::exporter_missing(s, &dest.kind)?})))
+            .collect();
+        report["unavailable_destinations"] = json!(unavailable);
         Ok(ExportSelection { report, docs, contexts, partial })
     })
 }
@@ -1813,26 +1826,48 @@ fn pdf_text_for_rules(store: &crate::store::Store, doc: &Document) -> crate::pdf
     })
 }
 
-/// Send automatic exports that waited for a tag once nothing blocks them any more.
-/// Returns how many invoices were queued.
+/// Send automatic exports that waited for a tag or an exporter once nothing blocks them any more.
+/// Returns how many were queued.
 pub fn requeue_unblocked(app: &App) -> usize {
-    let ids: Vec<String> = app.store.read(|s| {
+    requeue(app, |_| true)
+}
+
+/// The same for one invoice.
+pub fn requeue_document(app: &App, id: &str) -> usize {
+    requeue(app, |d| d.id == id)
+}
+
+fn requeue(app: &App, wanted: impl Fn(&Document) -> bool) -> usize {
+    let ready: Vec<(String, String)> = app.store.read(|s| {
         let catalog = crate::tags::Catalog::of(s);
+        let dests: HashSet<&str> = s
+            .destinations
+            .iter()
+            .filter(|dest| {
+                dest.enabled
+                    && crate::plugin_store::missing::exporter_missing(s, &dest.kind).is_none()
+            })
+            .map(|dest| dest.id.as_str())
+            .collect();
         s.documents
             .iter()
+            .filter(|d| wanted(d))
             .filter(|d| {
-                d.exports.iter().any(|(dest, e)| {
-                    e.status == crate::runner::BLOCKED
-                        && s.destinations.iter().any(|x| &x.id == dest && x.enabled)
-                })
+                let mut exports = d.exports.values();
+                exports.any(|e| e.status == crate::runner::BLOCKED)
             })
             .filter(|d| catalog.blocking(d).is_empty() && !d.tags.awaiting_text)
-            .map(|d| d.id.clone())
+            .flat_map(|d| {
+                let waiting = d.exports.iter().filter(|(dest, e)| {
+                    e.status == crate::runner::BLOCKED && dests.contains(dest.as_str())
+                });
+                waiting.map(|(dest, _)| (d.id.clone(), dest.clone()))
+            })
             .collect()
     });
-    let count = ids.len();
-    for id in ids {
-        app.auto_export(id);
+    let count = ready.len();
+    for (doc, dest) in ready {
+        app.resume_export(doc, dest);
     }
     count
 }
@@ -3006,6 +3041,7 @@ async fn plugin_install(
     let plugin = crate::plugin_store::install_selected(&web.app.store, body)
         .await
         .map_err(install_error)?;
+    requeue_unblocked(&web.app);
     Ok(Json(plugin_response(plugin)))
 }
 
@@ -3020,6 +3056,7 @@ async fn plugin_import(State(web): S, Json(body): Json<ImportBody>) -> ApiResult
     let plugin = crate::plugin_store::import(&web.app.store, &body.url, &body.confirmation)
         .await
         .map_err(install_error)?;
+    requeue_unblocked(&web.app);
     Ok(Json(plugin_response(plugin)))
 }
 
@@ -3140,7 +3177,7 @@ fn mask_destination(state: &crate::model::State, d: &Destination) -> Value {
     }
     let Ok((_, manifest)) = exporter::resolve(state, d) else {
         v["fields"] = json!({});
-        v["exporter_error"] = json!("Install a compatible exporter for this destination");
+        v["exporter_error"] = json!("The exporter for this destination is not installed");
         return v;
     };
     if let Some(fields) = v["fields"].as_object_mut() {
@@ -3456,7 +3493,7 @@ async fn destination_patch(
     } else {
         None
     };
-    store
+    let saved = store
         .try_update(|s| {
             let index = s
                 .destinations
@@ -3476,7 +3513,10 @@ async fn destination_patch(
             s.destinations[index] = dest;
             Ok(Json(value))
         })
-        .map_err(bad)
+        .map_err(bad)?;
+    // An exporter that was installed while the destination was off skipped its invoices.
+    requeue_unblocked(&web.app);
+    Ok(saved)
 }
 
 async fn destination_delete(
@@ -4884,7 +4924,17 @@ mod tag_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(matches!(rx.try_recv(), Ok(crate::runner::ExportJob::Auto(id)) if id == "inv"));
+        assert!(
+            matches!(rx.try_recv(), Ok(crate::runner::ExportJob::Auto { doc_id, .. }) if doc_id == "inv")
+        );
+
+        // A destination that is turned on again sends what waited for it.
+        for enabled in [false, true] {
+            let body = json!({"enabled": enabled});
+            let (status, _) = call(&router, "PATCH", "/api/destinations/folder", &org, body).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(rx.try_recv().is_ok(), enabled);
+        }
         Ok(())
     }
 
@@ -5372,6 +5422,21 @@ mod tag_tests {
         }
         let only = json!({"ids":["partial"], "destination_id":"one", "skip_partial":true});
         assert_eq!(export(only).await.1["queued"], false);
+
+        // The answer names destinations whose exporter is missing. The others still get the invoice.
+        store.update(|s| {
+            s.destinations[0].kind = "gone".into();
+            s.destinations[0].name = "Archive".into();
+        });
+        let (_, sent) = export(json!({"ids":["clean"]})).await;
+        assert_eq!(sent["queued"], true);
+        let expected =
+            json!([{"id":"one", "name":"Archive", "error":"The exporter gone is not installed"}]);
+        assert_eq!(sent["unavailable_destinations"], expected);
+        // Nothing was asked of that destination here.
+        let (_, sent) = export(json!({"ids":["partial"], "skip_partial":true})).await;
+        assert_eq!(sent["queued"], true);
+        assert_eq!(sent["unavailable_destinations"], json!([]));
 
         // A ZIP download delivers nothing.
         let zip = json!({"ids":["partial"], "for_zip":true});
