@@ -6,6 +6,7 @@ pub mod invoice;
 pub mod layout;
 pub(crate) mod mistral_template;
 mod ocr;
+pub mod plugin;
 pub mod provider;
 pub mod qr;
 pub mod storage;
@@ -60,13 +61,6 @@ pub struct Settings {
     pub mistral_template: Option<Vec<String>>,
 }
 impl Settings {
-    pub fn endpoint(&self) -> &'static str {
-        if self.region == "eu" {
-            "https://api.eu.mistral.ai/v1/ocr"
-        } else {
-            "https://api.mistral.ai/v1/ocr"
-        }
-    }
     pub fn model(&self) -> String {
         match self.provider {
             Provider::Mistral => MODEL.into(),

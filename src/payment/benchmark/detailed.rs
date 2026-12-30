@@ -1,13 +1,28 @@
 //! Detailed schema and evidence scoring for the opt-in benchmark.
-use super::super::{provider, Analysis};
+use super::super::{plugin, provider, Analysis};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
-pub(super) use super::super::mistral_template::request;
 use super::super::mistral_template::{annotations, ValueWithEvidence};
 #[cfg(test)]
 use crate::invoice_details::printed_decimal as decimal;
+
+/// The pilot request, or its standard baseline without the detailed fields.
+pub(super) fn request(pdf: &[u8], pages: u32, detailed: bool) -> anyhow::Result<Value> {
+    let mut wanted = super::super::mistral_template::wanted((!detailed).then_some(&[]));
+    wanted.invoice_fields = super::super::invoice::FIELDS;
+    for group in wanted.detail_groups.as_array_mut().into_iter().flatten() {
+        // Keep the pilot request comparable with its baseline.
+        if group["name"] == "payment_details" {
+            let fields = group["fields"].as_array_mut().unwrap();
+            fields.retain(|field| field["name"] != "remittance");
+        }
+    }
+    let mut body = plugin::mistral()?.prepare(pages, &wanted)?;
+    plugin::insert_pdf(&mut body, pdf)?;
+    Ok(body)
+}
 
 fn from_standard(analysis: Option<&Analysis>) -> BTreeMap<String, ValueWithEvidence> {
     let Some(analysis) = analysis else {
@@ -70,12 +85,16 @@ pub(super) struct Expected {
 
 pub(super) type Truth = BTreeMap<String, Option<Expected>>;
 
-pub(super) fn score(truth: &Truth, analysis: Option<&Analysis>, response: Option<&Value>) -> Value {
+pub(super) fn score(
+    truth: &Truth,
+    analysis: Option<&Analysis>,
+    reading: Option<&plugin::Reading>,
+) -> Value {
     // All providers start with the same contract. The experimental hosted arm uses its
     // own detailed predictions so gaps are recorded, not filled by the standard schema.
-    let values = match response {
-        Some(response) => analysis
-            .map(|analysis| annotations(response, analysis))
+    let values = match reading {
+        Some(reading) => analysis
+            .map(|analysis| annotations(reading, analysis))
             .unwrap_or_default(),
         None => from_standard(analysis),
     };
@@ -94,12 +113,12 @@ pub(super) fn score(truth: &Truth, analysis: Option<&Analysis>, response: Option
 
 #[test]
 fn detailed_request_preserves_standard_fields_and_requires_nullable_evidence() {
-    let request = request(b"%PDF-1.7", 1);
-    let schema = &request["document_annotation_format"]["json_schema"]["schema"]["properties"];
+    let detailed = request(b"%PDF-1.7", 1, true).unwrap();
+    let standard = request(b"%PDF-1.7", 1, false).unwrap();
+    let schema = &detailed["document_annotation_format"]["json_schema"]["schema"]["properties"];
     assert_eq!(
         schema["invoice"],
-        provider::request(b"%PDF-1.7", 1)["document_annotation_format"]["json_schema"]["schema"]
-            ["properties"]["invoice"]
+        standard["document_annotation_format"]["json_schema"]["schema"]["properties"]["invoice"]
     );
     let detailed = &schema["invoice_detail"]["properties"];
     assert_eq!(
@@ -149,7 +168,8 @@ fn detailed_scores_reject_cross_row_quotes_and_claimed_pages_without_evidence() 
         ],
         "document_annotation":annotation.to_string()
     });
-    let analysis = provider::parse_response(&response, 2).unwrap();
+    let reading = plugin::mistral().unwrap().read(response).unwrap();
+    let analysis = provider::interpret(&reading, 2).unwrap();
     let truth: Truth = serde_json::from_value(json!({
         "invoice_details.due_date":{"value":"2026-12-15","page":1},
         "issuer.name":{"value":"Example GmbH","page":1},
@@ -158,7 +178,7 @@ fn detailed_scores_reject_cross_row_quotes_and_claimed_pages_without_evidence() 
         "totals.currency":null
     }))
     .unwrap();
-    let scores = score(&truth, Some(&analysis), Some(&response));
+    let scores = score(&truth, Some(&analysis), Some(&reading));
     assert_eq!(
         scores["fields"]["invoice_details.due_date"]["outcome"],
         "missing"
@@ -186,6 +206,7 @@ fn detailed_payment_rows_reject_individually_grounded_cross_account_quotes() {
     let response = json!({"model":"fixture","pages":[{"index":0,"markdown":format!(
         "Invoice A\nBank name: A\n{first}\nPayment reference: A-REF\nAlternative bank name: B\n{second}\nPayment reference: B-REF"
     )}],"document_annotation":annotation.to_string()});
-    let analysis = provider::parse_response(&response, 1).unwrap();
-    assert!(annotations(&response, &analysis).is_empty());
+    let reading = plugin::mistral().unwrap().read(response).unwrap();
+    let analysis = provider::interpret(&reading, 1).unwrap();
+    assert!(annotations(&reading, &analysis).is_empty());
 }

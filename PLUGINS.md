@@ -987,10 +987,11 @@ verified package shown in the preview. BillCraft's release distributions include
 For a source build, install Cosign 3.1.6 or newer on the server's PATH for official catalog
 verification. Manual imports and custom Git, HTTP, and local sources use their existing paths.
 
-#### Included exporter packages
+#### Included packages
 
-The source of Email, Folder, and Webhook is in `exporters/`, with one manifest per exporter in
-`exporters/manifests/`. The BillCraft binary contains the packages in `src/export/bundled/`. CI
+The source of Email, Folder, and Webhook is in `exporters/`, and that of the OCR providers in
+`ocr-plugins/`, each with one manifest per package in `manifests/`. The BillCraft binary contains
+the packages in `src/export/bundled/` and `src/payment/bundled/`. CI
 rebuilds them and fails if they do not match the source, or if a pull request changes a package
 without raising its manifest version.
 
@@ -1008,3 +1009,65 @@ On other systems, run it in a container:
 docker run --rm --platform linux/amd64 -v "$PWD:/repo" rust:1.93.0-bookworm sh -c \
   'apt-get update && apt-get install -y python3 && python3 /repo/scripts/build_exporters.py'
 ```
+
+### OCR providers
+
+An OCR provider reads payment slips and invoices for the payment review. The kind is
+`ocr-provider`. So far, BillCraft only runs the packages that it includes, currently Mistral. It
+does not install others yet, and the contract can still change until it does.
+
+A provider has no imports. It gets neither the PDF nor the key and cannot send anything:
+
+1. BillCraft calls `prepare`. The provider returns the JSON request.
+2. BillCraft inserts the PDF, counts the pages against the monthly limit, and sends the request with
+   the key to the address that the organization selected.
+3. BillCraft calls `read` with the answer. The provider returns the text and the recognized fields.
+4. BillCraft keeps a field only if its quote is in the text of its page and contains the value.
+
+#### Manifest
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `name`, `version`, `minBillCraftVersion`, `description` | As for other packages |
+| `schemaVersion`, `contractVersion`, `wasmAbiVersion` | `1` |
+| `model` | The model, which BillCraft passes to `prepare`. Saved results belong to it. |
+| `endpoints` | The HTTPS address for each region, without a query. BillCraft sends the key as a bearer token. |
+
+#### Module
+
+The module exports `memory`, `alloc(size) -> pointer`, and `invoke(operation, pointer, size) -> i64`,
+which returns the pointer in the upper and the size in the lower 32 bits. Input and
+output are JSON of up to 64 MiB each. A call can use 256 MiB of memory and 30 seconds. To
+report a failure, return `{"error": "..."}` without any text from the document.
+
+**`prepare` (operation 0)** gets:
+
+| Field | Meaning |
+| --- | --- |
+| `model`, `pages` | The model and the number of pages |
+| `paymentFields` | Names of the fields on a payment slip |
+| `invoiceFields` | Names of basic invoice fields, usually empty |
+| `detailGroups` | Selected invoice fields: `name`, `rows` (the most rows, or `null` for a single group), and `fields` with `name` and `description` |
+| `qrLocations` | The most QR code positions to return |
+
+It returns `{"body": {...}}`. Exactly one string in the body must be `{{pdfDataUrl}}`, which BillCraft
+replaces with the PDF as a data URL.
+
+**`read` (operation 1)** gets `{"response": ...}` and returns:
+
+| Field | Meaning |
+| --- | --- |
+| `model` | The model version from the answer |
+| `pages` | For each page: `page` from 1, `text` as plain text or Markdown, and optional `blocks` with `text` and `region`. BillCraft uses up to 20,000 blocks and ignores those of further pages. |
+| `fields` | The recognized fields, described below |
+
+A `region` is `[left, top, right, bottom]` from 0 to 1, or `null`.
+
+| In `fields` | Content |
+| --- | --- |
+| `classification` | `ordinary_invoice`, `attached_slip`, `standalone_slip`, or `uncertain` |
+| `instructions` | Each printed slip: `page`, `label` as printed, and `fields` with `state` (`value`, `blank`, `absent`, `unreadable`), `raw`, and `quote` |
+| `invoice` | The basic invoice fields, each `null` or `raw`, `quote`, and `page` |
+| `invoice_payments` | A list of payment details outside slips, with the same form for each field |
+| `invoice_detail` | The groups from `detailGroups`, with the same form for each field |
+| `qr_locations` | `page` and `region` of each visible QR code. BillCraft decodes the codes itself. |

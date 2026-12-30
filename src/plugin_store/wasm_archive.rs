@@ -25,16 +25,26 @@ impl Package {
 
     pub fn from_manifest(bytes: &[u8], definition: Value) -> Result<Self> {
         super::package::ensure_host_supported(&definition, &super::catalog_index::host_version())?;
-        let mut archive = open(bytes)?;
-        ensure!(
-            archive.len() == 2,
-            "Wasm package must contain exactly manifest.json and plugin.wasm"
-        );
         ensure!(
             super::package::is_wasm(&definition),
             "ZIP package must declare a Wasm plugin kind"
         );
         super::package::validate(&definition, true)?;
+        Self::unpack(bytes, definition)
+    }
+
+    /// A package in the BillCraft binary whose kind cannot be installed yet. The caller checks
+    /// the manifest.
+    pub fn included(bytes: &[u8]) -> Result<Self> {
+        Self::unpack(bytes, Self::read_manifest(bytes)?)
+    }
+
+    fn unpack(bytes: &[u8], definition: Value) -> Result<Self> {
+        let mut archive = open(bytes)?;
+        ensure!(
+            archive.len() == 2,
+            "Wasm package must contain exactly manifest.json and plugin.wasm"
+        );
         let module = read(&mut archive, "plugin.wasm", MAX_MODULE)?;
         verify_module(&module, manifest_digest(&definition)?)?;
         Ok(Self { definition, module })

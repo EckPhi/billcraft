@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Build the exporter packages that are part of the BillCraft binary.
+"""Build the exporter and OCR packages that are part of the BillCraft binary.
 
 The modules depend on the compiler version and the machine that runs it, so this needs x86-64
 Linux and the Rust release pinned in ``exporters/rust-toolchain.toml``. PLUGINS.md describes
 how to build them in a container on other systems.
 
 Usage:
-    build_exporters.py                    write the packages to src/export/bundled/
+    build_exporters.py                    write the packages to the bundled/ folders
     build_exporters.py --check            fail if the packages there do not match the source
     build_exporters.py --check --base REF also fail if a package differs from REF without a
                                           newer version
@@ -25,13 +25,28 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 from zipfile import ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "exporters"
-BUNDLED = ROOT / "src" / "export" / "bundled"
+TOOLCHAIN = ROOT / "exporters"  # rust-toolchain.toml applies to all packages
 HOST = "x86_64-unknown-linux-gnu"
 TARGET = "wasm32-unknown-unknown"
+
+
+class Kind(NamedTuple):
+    """Packages with a common source crate."""
+
+    source: str
+    bundled: str
+    variable: str  # tells the crate which package to build
+    module: str
+
+
+KINDS = [
+    Kind("exporters", "src/export/bundled", "BILLCRAFT_EXPORTER", "billcraft_exporter_guest"),
+    Kind("ocr-plugins", "src/payment/bundled", "BILLCRAFT_OCR_PLUGIN", "billcraft_ocr_guest"),
+]
 
 
 def parse_version(version: str) -> tuple[int, ...]:
@@ -67,50 +82,52 @@ def check_version(name: str, previous: bytes | None, current: bytes) -> None:
     old, new = package_version(previous), package_version(current)
     if parse_version(new) <= parse_version(old):
         raise ValueError(
-            f"{name} changed since version {old}. Raise the version in exporters/manifests/."
+            f"{name} changed since version {old}. Raise the version in its manifest."
         )
 
 
-def check_toolchain() -> None:
-    pinned = tomllib.loads((SOURCE / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+def check_toolchain() -> str:
+    pinned = tomllib.loads((TOOLCHAIN / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
     output = subprocess.run(
-        ["rustc", "-vV"], cwd=SOURCE, check=True, capture_output=True, text=True
+        ["rustc", "-vV"], cwd=TOOLCHAIN, check=True, capture_output=True, text=True
     ).stdout
     details = dict(line.split(": ", 1) for line in output.splitlines() if ": " in line)
     found = (details["release"], details["host"])
     if found != (pinned, HOST):
         raise ValueError(
-            f"Building the exporters needs Rust {pinned} on {HOST}, found {' on '.join(found)}"
+            f"Building the packages needs Rust {pinned} on {HOST}, found {' on '.join(found)}"
         )
+    return pinned
 
 
-def build_module(target: Path, exporter: str) -> bytes:
+def build_module(kind: Kind, toolchain: str, target: Path, name: str) -> bytes:
     # Keep machine-specific paths out of the modules.
     cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
     flags = [f"--remap-path-prefix={ROOT}=/src", f"--remap-path-prefix={cargo_home}=/cargo"]
     subprocess.run(
         ["cargo", "build", "--locked", "--release", "--target", TARGET],
-        cwd=SOURCE,
+        cwd=ROOT / kind.source,
         env={
             **os.environ,
-            "BILLCRAFT_EXPORTER": exporter,
+            kind.variable: name,
+            "RUSTUP_TOOLCHAIN": toolchain,
             "CARGO_TARGET_DIR": str(target),
             "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
         },
         check=True,
     )
-    return (target / TARGET / "release" / "billcraft_exporter_guest.wasm").read_bytes()
+    return (target / TARGET / "release" / f"{kind.module}.wasm").read_bytes()
 
 
-def build() -> dict[str, bytes]:
-    check_toolchain()
+def build(kind: Kind) -> dict[str, bytes]:
+    toolchain = check_toolchain()
     packages = {}
     with tempfile.TemporaryDirectory(prefix="billcraft-exporters-") as target:
-        for path in sorted((SOURCE / "manifests").glob("*.json")):
+        for path in sorted((ROOT / kind.source / "manifests").glob("*.json")):
             manifest = json.loads(path.read_text())
             if manifest["id"] != path.stem:
-                raise ValueError(f"{path.name} does not match its exporter ID")
-            module = build_module(Path(target), path.stem.removeprefix("billcraft-"))
+                raise ValueError(f"{path.name} does not match its package ID")
+            module = build_module(kind, toolchain, Path(target), path.stem.removeprefix("billcraft-"))
             packages[f"{path.stem}.zip"] = package(manifest, module)
     return packages
 
@@ -122,14 +139,13 @@ def compare(packages: dict[str, bytes], directory: Path) -> None:
     )
     if stale:
         raise ValueError(
-            f"{', '.join(stale)} in src/export/bundled/ do not match exporters/. "
+            f"{', '.join(stale)} in {directory} do not match their source. "
             "Run scripts/build_exporters.py and commit the result."
         )
 
 
-def read_at(ref: str, name: str) -> bytes | None:
+def read_at(ref: str, path: str) -> bytes | None:
     """Read a bundled package from a commit, or None if that commit does not have it."""
-    path = f"src/export/bundled/{name}"
     listed = subprocess.run(
         ["git", "ls-tree", "--name-only", ref, "--", path],
         cwd=ROOT,
@@ -151,15 +167,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base", metavar="REF", help="commit that the versions are compared with")
     args = parser.parse_args(argv)
     try:
-        packages = build()
-        if args.check:
-            compare(packages, BUNDLED)
-        else:
-            for name, data in packages.items():
-                (BUNDLED / name).write_bytes(data)
-        if args.base:
-            for name, data in packages.items():
-                check_version(name, read_at(args.base, name), data)
+        for kind in KINDS:
+            packages = build(kind)
+            if args.check:
+                compare(packages, ROOT / kind.bundled)
+            else:
+                for name, data in packages.items():
+                    (ROOT / kind.bundled / name).write_bytes(data)
+            if args.base:
+                for name, data in packages.items():
+                    check_version(name, read_at(args.base, f"{kind.bundled}/{name}"), data)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1

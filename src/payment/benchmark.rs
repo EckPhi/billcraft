@@ -404,13 +404,10 @@ async fn run_corpus() -> Result<()> {
             record["local"]["detailed"] = detailed::score(&case.detailed, Some(&layout), None);
         }
         if let Some(key) = &key {
-            let request = if template == "detailed" {
-                detailed::request(&pdf, count)
-            } else {
-                provider::request(&pdf, count)
-            };
+            let request = detailed::request(&pdf, count, template == "detailed")?;
             let started = Instant::now();
-            let response = provider::send_response(
+            let response = provider::send(
+                "Mistral",
                 request,
                 count,
                 "https://api.eu.mistral.ai/v1/ocr",
@@ -434,7 +431,10 @@ async fn run_corpus() -> Result<()> {
                             ))
                         })
                         .collect();
-                    let mut analysis = provider::parse_response(&response, count).ok();
+                    let reading = super::plugin::mistral()?.read(response.clone()).ok();
+                    let mut analysis = reading
+                        .as_ref()
+                        .and_then(|reading| provider::interpret(reading, count).ok());
                     let assisted_qr = match &mut analysis {
                         Some(analysis) => {
                             Some(attach_assisted_qr(&pdf, case, analysis, codes).await)
@@ -448,7 +448,7 @@ async fn run_corpus() -> Result<()> {
                         hosted["qr_assisted"] = assisted_qr;
                     }
                     if !case.detailed.is_empty() {
-                        let experimental = (template == "detailed").then_some(&response);
+                        let experimental = reading.as_ref().filter(|_| template == "detailed");
                         hosted["detailed"] =
                             detailed::score(&case.detailed, analysis.as_ref(), experimental);
                     }
