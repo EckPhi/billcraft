@@ -762,6 +762,19 @@ pub(crate) fn mail_sender(smtp: &SmtpSettings) -> Result<lettre::message::Mailbo
         !smtp.host.trim().is_empty(),
         invalid("Set up the outgoing mail server (SMTP) first".into())
     );
+    let name = smtp.host.strip_suffix('.').unwrap_or(&smtp.host);
+    let is_name = name.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    });
+    ensure!(
+        is_name || smtp.host.parse::<std::net::IpAddr>().is_ok(),
+        invalid(
+            "Enter only the name of the mail server, such as smtp.example.com. The port has its own field".into()
+        )
+    );
     let from = if smtp.from.is_empty() {
         &smtp.username
     } else {

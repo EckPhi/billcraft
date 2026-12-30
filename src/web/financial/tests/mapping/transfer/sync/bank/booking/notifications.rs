@@ -523,6 +523,11 @@ async fn the_mail_server_is_saved_with_the_settings_or_not_at_all() {
         ("nobody", json!({"host": "other.example.com"})),
         ("other@example.com", json!({"port": 65536})),
         ("other@example.com", json!({"host": ""})),
+        ("other@example.com", json!({"host": "smtp.example.com:587"})),
+        (
+            "other@example.com",
+            json!({"host": "smtp://smtp.example.com"}),
+        ),
         ("other@example.com", json!({"from": "nobody"})),
         ("other@example.com", json!({"unknown": 1})),
     ] {

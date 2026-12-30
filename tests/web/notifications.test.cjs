@@ -18,7 +18,7 @@ function harness() {
     api: async (method, path, body) => {
       calls.push([method, path, body && JSON.parse(JSON.stringify(body))]);
     },
-    reload: async () => {},
+    S: { settings: {} },
   });
   vm.runInContext(source.slice(source.indexOf('const NOTIFICATION_STATUS ='), source.indexOf('function backupSettings()')), context);
   vm.runInContext(source.slice(source.indexOf('function mailServerForm('), source.indexOf('function serverSettings()')), context);
@@ -72,6 +72,7 @@ test('the mail server is set up on the same page', async () => {
   await button(form, 'Save').attrs.onclick({ currentTarget: {} });
   assert.deepEqual(calls.map((call) => call[1]), ['/api/notifications']);
   assert.deepEqual(calls[0][2].smtp, { host: 'smtp.example.com', password: 'marker' }, 'only what changed');
+  assert.deepEqual({ ...context.S.settings.smtp }, { ...none, host: 'smtp.example.com', password: '********' }, 'the Server page shows it too');
 
   // The form of another organization can still be visible during a switch.
   calls.length = 0;
