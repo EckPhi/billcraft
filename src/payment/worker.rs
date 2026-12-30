@@ -167,6 +167,27 @@ pub async fn analyze(
     }
 }
 
+/// One page that names no real company.
+const SAMPLE: &[u8] = include_bytes!("sample.pdf");
+
+/// Checks the address, the key and the other settings with a sample. The provider can charge for
+/// it like for any other page.
+pub async fn test(setup: &Setup, count: &(dyn Fn() -> Result<()> + Sync)) -> Result<()> {
+    let request = ocr::OcrRequest {
+        pdf: SAMPLE,
+        pages: 1,
+        setup,
+        resume: None,
+        persist: &|_| Ok(()),
+        permit: &|| Ok(()),
+        submit: &|_| count(),
+    };
+    timeout(Duration::from_secs(120), ocr::extract(request))
+        .await
+        .context("The provider did not finish in time")?
+        .map(drop)
+}
+
 async fn scan_codes<F>(analysis: &mut Analysis, budget: Duration, mut scan: impl FnMut(u32) -> F)
 where
     F: Future<Output = Result<Vec<Instruction>>>,

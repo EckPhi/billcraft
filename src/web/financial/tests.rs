@@ -768,3 +768,65 @@ async fn an_installation_without_the_tables_gains_them_and_keeps_its_settings() 
     assert_eq!(store.read(|state| json!(state)), before);
     assert!(service::overview(&store, &org).is_ok());
 }
+
+#[tokio::test]
+async fn a_connection_is_tried_before_it_is_saved() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::new().await;
+    let adapters = fixture.overview().await["adapters"].clone();
+    let input = |origin: &str, credential: Value, revision: &Value| {
+        json!({"package": "mock-erp", "package_revision": revision, "origin": origin,
+            "company": "Example GmbH", "credential": credential})
+    };
+    let path = format!("{PATH}/try");
+    let revision = &adapters[0]["package_revision"];
+    let body = input(&erp.origin, json!(SECRET), revision);
+    let (status, tried) = fixture.call("POST", &path, body).await;
+    assert_eq!(status, StatusCode::OK, "{tried}");
+    assert_eq!(tried["outcome"], "connected");
+    assert_eq!(tried["health"]["provider_version"], "Mock ERP 15");
+    assert_eq!(
+        *erp.seen.lock().unwrap(),
+        [format!("GET /api/health token {SECRET}")]
+    );
+    assert_eq!(fixture.overview().await["connection"], Value::Null);
+    assert_eq!(fixture.credentials(), 0);
+
+    // The person has to see the requests of this package, and enter a key.
+    let outdated = input(&erp.origin, json!(SECRET), &json!("other"));
+    let (status, _) = fixture.call("POST", &path, outdated).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let without = input(&erp.origin, Value::Null, revision);
+    let (status, _) = fixture.call("POST", &path, without.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The saved key only goes to the address it was saved for.
+    fixture.connect(&erp.origin).await;
+    let (_, tried) = fixture.call("POST", &path, without).await;
+    assert_eq!(tried["outcome"], "connected");
+    let other = Erp::answering(200).await;
+    let elsewhere = input(&other.origin, Value::Null, revision);
+    let (status, _) = fixture.call("POST", &path, elsewhere).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(other.requests(), 0);
+
+    let refused = Erp::answering(401).await;
+    let body = input(&refused.origin, json!(SECRET), revision);
+    let (_, tried) = fixture.call("POST", &path, body).await;
+    assert_eq!(tried["outcome"], "credential_rejected");
+}
+
+#[tokio::test]
+async fn a_tried_connection_cannot_reveal_the_credential() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::without_adapter().await;
+    let health = HEALTH.replace("Mock ERP 15", SECRET);
+    fixture.publish(&adapter("1.0.0", &health, "health"));
+    fixture.install().await;
+    let revision = fixture.overview().await["adapters"][0]["package_revision"].clone();
+    let body = json!({"package": "mock-erp", "package_revision": revision, "origin": erp.origin,
+        "company": "Example GmbH", "credential": SECRET});
+    let (_, tried) = fixture.call("POST", &format!("{PATH}/try"), body).await;
+    assert_eq!(tried["outcome"], "adapter_error");
+    assert_eq!(tried["health"], Value::Null);
+}

@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const forms = require('./forms.cjs');
 
 const addresses = {
   mistral: { eu: 'https://eu.example/ocr', global: 'https://global.example/ocr' },
@@ -53,10 +54,11 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
   part('const ocrState =', 'function pluginType(');
   part('const SETUP_SECTIONS =', 'const providerState =');
   part('function ocrSetup(', 'function apiCredentialsSettings(');
+  forms(context);
   const tree = context.ocrSetup(id, { id });
   await new Promise(setImmediate);
   const walk = (node) => node && typeof node === 'object' ? [node, ...node.children.flatMap(walk)] : [];
-  const nodes = () => walk(tree);
+  const nodes = () => [...walk(tree), ...walk(tree.headActions)];
   const control = (label) => nodes().find((node) => node['aria-label'] === label);
   const button = (label) => nodes().find((node) => node.tag === 'button' && node.children.includes(label));
   return {
@@ -74,6 +76,13 @@ test('turning on Mistral approves the shown address and sends the key once', asy
   app.control('Processing location').onchange();
   assert.match(app.text(), /POST https:\/\/global\.example\/ocr/);
   app.control('API key').value = ' secret ';
+  await app.click('Turn on');
+  assert.match(app.text(), /Test the connection first/);
+  assert.equal(app.calls.length, 1);
+  await app.click('Test connection');
+  assert.equal(app.calls[1].url, '/api/payment-ocr/test');
+  assert.deepEqual([app.calls[1].body.key, app.calls[1].body.address], ['secret', 'https://global.example/ocr']);
+  assert.equal(app.control('API key').value, ' secret ', 'a test keeps the input');
   await app.click('Turn on');
   const { body } = app.calls.at(-1);
   assert.equal(body.enabled, true);
@@ -111,6 +120,8 @@ test('a rejected save keeps what was entered', async () => {
   assert.match(app.text(), /This replaces Mistral OCR 4\.1/);
   app.control('Azure resource endpoint').value = 'https://example.com';
   app.control('API key').value = 'secret';
+  // After a failed test, a person can go on.
+  await app.click('Test connection');
   await app.click('Turn on');
   assert.match(app.text(), /Invalid Azure endpoint/);
   assert.equal(app.control('API key').value, 'secret');
@@ -143,12 +154,12 @@ test('switching the organization while a file is read sends nothing', async () =
 test('settings can be saved without turning the provider on, and HTTP is pointed out', async () => {
   const app = await harness('mistral', { enabled: false, plugin: 'mistral', values: { region: 'eu' } }, undefined, false);
   assert.match(app.text(), /This page uses HTTP/);
-  await app.click('Save without turning on');
+  await app.click('Save');
   assert.deepEqual([app.calls.at(-1).body.enabled, app.calls.at(-1).body.draft], [false, true]);
   // It would replace the provider that is on.
   const other = await harness('azure', { enabled: true, plugin: 'mistral', values: { region: 'eu' } });
   assert.doesNotMatch(other.text(), /This page uses HTTP/);
-  assert.equal(other.button('Save without turning on'), undefined);
+  assert.equal(other.button('Save'), undefined);
 });
 
 test('Docling works without a key', async () => {
@@ -244,6 +255,7 @@ test('a plugin that never was part of BillCraft has no environment variable', as
   assert.equal(app.control('Environment variable'), undefined);
   app.control('Server address').value = 'https://ocr.example';
   app.control('API key').value = 'secret';
+  await app.click('Test connection');
   await app.click('Turn on');
   const { body } = app.calls.at(-1);
   assert.deepEqual([body.key_env, body.key, body.values], ['', 'secret', { endpoint: 'https://ocr.example' }]);

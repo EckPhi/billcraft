@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const forms = require('./forms.cjs');
 
 const MASK = '********';
 
@@ -27,6 +28,7 @@ function form(schema, config) {
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function integrationForm('), source.indexOf('async function loadChoices(')), context);
+  forms(context);
   const [, collect] = context.integrationForm({ kind: 'plugin', plugin_id: 'shop', config });
   const settings = inputs.filter(({ el }) => el.value !== undefined || el.checked !== undefined);
   return { settings, config: () => JSON.parse(JSON.stringify(collect().config)) };
@@ -64,12 +66,13 @@ test('hidden destination settings are kept until someone changes them', async ()
     exporterDefinitions: () => new Map([['target', { fields: ['number', 'bool', 'text', 'other'].map((type) => ({ key: type, label: type, type })).concat(['missing', 'empty'].map((key) => ({ key, label: key, type: 'bool', required: true }))) }]]),
     field: (label, el) => { inputs[label] = el; return el; },
     checkbox: (label, checked) => { inputs[label] = h('input', { checked }); return { input: inputs[label] }; },
-    modal: (_title, _body, [action]) => { save = action.onclick; },
+    modal: (_title, _body, actions) => { save = actions.find((action) => action.label === 'Save').onclick; },
     api: async (_method, _url, body) => sent.push(JSON.parse(JSON.stringify(body.fields))),
     toast() {}, reload: async () => {}, render() {},
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function editDestination('), source.indexOf('// ---------- integrations ----------')), context);
+  forms(context);
   context.editDestination({ id: '1', exporter_id: 'target', name: 'Target', fields: { number: MASK, bool: MASK, text: MASK, other: 'same', empty: null } });
   await save();
   assert.deepEqual(sent.pop(), { missing: false, empty: false });
@@ -90,12 +93,13 @@ test('booking settings are sent only after a change', async () => {
     h: (_tag, attrs) => element(attrs), inp: (value) => element({ value }), sel: (value) => element({ value }), exporterAccess: () => null, patternEditor: () => null,
     exporterDefinitions: () => new Map([['folder', { fields: [{ key: 'pattern', type: 'folder_pattern' }] }]]),
     field: (_label, el) => el, checkbox: (label, checked) => { controls[label] = element({ checked }); return { input: controls[label] }; },
-    modal: (_title, _body, [action]) => { save = action.onclick; },
+    modal: (_title, _body, actions) => { save = actions.find((action) => action.label === 'Save').onclick; },
     api: async (_method, _url, body) => sent.push(JSON.parse(JSON.stringify(body))), toast() {}, reload: async () => {}, render() {},
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function editDestination('), source.indexOf('// ---------- integrations ----------')), context);
   // The saved order of the tags differs from the order in the form.
+  forms(context);
   context.editDestination({ id: '1', exporter_id: 'folder', name: 'Folder', fields: {}, booking: { group: 'g', excluded_tags: ['b', 'a'] } });
   await save();
   assert.equal(sent.at(-1).booking, undefined);

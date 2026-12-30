@@ -1,6 +1,7 @@
 //! The web interface: a small JSON API plus the single-page app in `web/`.
 use crate::api_auth::Credential;
 use crate::model::*;
+use crate::notifications::MailServer;
 use crate::plugin_store::package;
 use crate::runner::App;
 use crate::store::IntakeError;
@@ -13,7 +14,7 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -191,6 +192,7 @@ fn router_with_credentials(
         .route("/api/credentials/{id}", delete(credentials_revoke))
         .route("/api/state", get(state))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/settings/mail-test", post(test_mail_server))
         .route("/api/backup", get(download_backup))
         .route("/api/backup/restore", post(restore_backup))
         .route("/api/orgs", get(orgs).post(org_create))
@@ -245,6 +247,7 @@ fn router_with_credentials(
         .route("/api/documents/{id}/pdf", get(doc_pdf))
         .route("/api/documents/{id}/text", get(doc_text))
         .route("/api/pdf-text", get(pdf_text_summary))
+        .route("/api/payment-ocr/test", post(payment::test_settings))
         .route(
             "/api/payment-ocr",
             get(payment::get_settings).put(payment::put_settings),
@@ -304,6 +307,7 @@ fn router_with_credentials(
             put(financial::set_unattended),
         )
         .route("/api/erp-connection/test", post(financial::test))
+        .route("/api/erp-connection/try", post(financial::try_out))
         .route(
             "/api/erp-mappings",
             get(financial::mappings).put(financial::save_mapping),
@@ -400,6 +404,7 @@ fn router_with_credentials(
             "/api/destinations/{id}",
             patch(destination_patch).delete(destination_delete),
         )
+        .route("/api/destinations/test", post(destination_try))
         .route("/api/destinations/{id}/test", post(destination_test))
         .route("/api/export/preview", post(export_preview))
         .route(
@@ -922,35 +927,68 @@ async fn get_settings(State(web): S) -> impl IntoResponse {
     ([(header::CACHE_CONTROL, "no-store")], Json(s))
 }
 
-async fn put_settings(State(web): S, Json(mut v): Json<Value>) -> ApiResult {
+/// Only these programs and pages change them.
+const MANAGED_SETTINGS: [&str; 5] = [
+    "plugin_sources",
+    "remote_instance_url",
+    "use_local_browser",
+    "desktop_instances",
+    "desktop_default_instance",
+];
+
+fn mail_changes(input: Option<Value>) -> Result<MailServer, (StatusCode, Json<Value>)> {
+    let changes = input.map(serde_json::from_value).transpose().map_err(bad)?;
+    Ok(changes.unwrap_or_default())
+}
+
+/// Changes only the settings in the request, so a page that was open for a while cannot undo what
+/// was changed elsewhere.
+async fn put_settings(State(web): S, Json(mut input): Json<Map<String, Value>>) -> ApiResult {
     // Prepare the token before saving enablement; serialize toggles and activation.
     let mut mcp = web.app.mcp.lock().await;
-    let requested: Settings = serde_json::from_value(v.clone()).map_err(bad)?;
-    let prepared = mcp.prepare(&web.app, requested.mcp_enabled).map_err(bad)?;
+    let smtp = mail_changes(input.remove("smtp"))?;
+    input.retain(|name, _| !MANAGED_SETTINGS.contains(&name.as_str()));
+    let mcp_enabled = match input.get("mcp_enabled") {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| bad("mcp_enabled must be true or false"))?,
+        None => web.app.store.read(|s| s.settings.mcp_enabled),
+    };
+    let prepared = mcp.prepare(&web.app, mcp_enabled).map_err(bad)?;
     let saving = web.app.store.try_update(|s| {
-        if v["smtp"]["password"] == json!(MASK) {
-            v["smtp"]["password"] = json!(s.settings.smtp.password);
-        } else {
+        if smtp.apply(&mut s.settings.smtp)? {
             s.secrets.forget(&crate::secrets::smtp_place());
         }
-        let mut new: Settings = serde_json::from_value(v)?;
-        new.plugin_sources = std::mem::take(&mut s.settings.plugin_sources);
-        new.remote_instance_url = std::mem::take(&mut s.settings.remote_instance_url);
-        new.use_local_browser = s.settings.use_local_browser;
-        new.desktop_instances = std::mem::take(&mut s.settings.desktop_instances);
-        new.desktop_default_instance = s.settings.desktop_default_instance.take();
-        s.settings = new;
+        let mut settings = serde_json::to_value(&s.settings)?;
+        for (name, value) in input {
+            match (&mut settings[&name], value) {
+                (Value::Object(saved), Value::Object(changed)) => saved.extend(changed),
+                (saved, value) => *saved = value,
+            }
+        }
+        s.settings = serde_json::from_value(settings)?;
         Ok(())
     });
     saving.map_err(bad)?;
-    let saved = web.app.store.read(|s| s.settings.clone());
-    if saved.mcp_enabled != requested.mcp_enabled {
+    let saved = web.app.store.read(|s| s.settings.mcp_enabled);
+    if saved != mcp_enabled {
         return Err(err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not save MCP settings",
         ));
     }
-    mcp.apply(saved.mcp_enabled, prepared);
+    mcp.apply(saved, prepared);
+    ok()
+}
+
+/// Signs in to the mail server with the entered settings, before they are saved.
+async fn test_mail_server(State(web): S, Json(input): Json<Value>) -> ApiResult {
+    let changes = mail_changes(Some(input))?;
+    let mut smtp = web.app.store.read(|s| s.settings.smtp.clone());
+    changes.apply(&mut smtp).map_err(bad)?;
+    crate::export::host::test_mail_server(&smtp)
+        .await
+        .map_err(bad)?;
     ok()
 }
 
@@ -2926,8 +2964,22 @@ async fn integration_choose(
     ok()
 }
 
-async fn email_test(Json(v): Json<Value>) -> ApiResult {
-    let s: EmailSettings = serde_json::from_value(v).map_err(bad)?;
+/// Signs in with the entered settings, before they are saved. A saved password stays hidden, so the
+/// request then names its integration.
+async fn email_test(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> ApiResult {
+    let id = v["integration"].as_str().map(str::to_owned);
+    let mut s: EmailSettings = serde_json::from_value(v).map_err(bad)?;
+    if s.password == MASK {
+        let org = org_for_write(&web, &headers)?;
+        let saved = web.app.store.read(|state| {
+            let mut integrations = state.integrations.iter();
+            let found = integrations.find(|i| i.org_id == org.id && Some(&i.id) == id.as_ref());
+            found.and_then(|i| i.email.as_ref().map(|email| email.password.clone()))
+        });
+        s.password = saved
+            .filter(|password| !password.is_empty())
+            .ok_or_else(|| bad("Enter the password again to test the connection"))?;
+    }
     match crate::email::test(&s).await {
         Ok(boxes) => Ok(Json(json!({"ok": true, "mailboxes": boxes}))),
         Err(e) => Err(bad(format!("{e:#}"))),
@@ -3324,9 +3376,8 @@ async fn configure_destination(
     Ok(())
 }
 
-async fn destination_create(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
-    let mut dest = Destination {
+fn new_destination(org: &Organization, v: &Value) -> Destination {
+    Destination {
         id: new_id(),
         org_id: org.id.clone(),
         kind: v["type"].as_str().unwrap_or("").into(),
@@ -3340,7 +3391,12 @@ async fn destination_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
         exporter_grant: None,
         booking: None,
         created_at: Utc::now(),
-    };
+    }
+}
+
+async fn destination_create(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let mut dest = new_destination(&org, &v);
     let store = &web.app.store;
     let (entry, manifest) = crate::export::plan(store, &dest).map_err(bad)?;
     check_exporter_version(&v, &entry, false)?;
@@ -3438,6 +3494,13 @@ fn unreadable_fields(
     })
 }
 
+fn unreadable_error(fields: &[String]) -> (StatusCode, Json<Value>) {
+    bad(format!(
+        "BillCraft cannot read these saved settings: {}. Enter them again, or provide their encryption key and restart BillCraft",
+        fields.join(", ")
+    ))
+}
+
 fn is_unreadable_field(state: &crate::model::State, dest: &Destination, key: &str) -> bool {
     let place = crate::secrets::destination_place(&dest.org_id, &dest.id, key);
     state.secrets.is_unreadable(&place)
@@ -3461,14 +3524,7 @@ async fn destination_patch(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     let store = &web.app.store;
-    let previous = store
-        .read(|s| {
-            s.destinations
-                .iter()
-                .find(|d| d.id == id && d.org_id == org.id)
-                .cloned()
-        })
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Destination not found"))?;
+    let previous = saved_destination(store, &org, &id)?;
     let mut dest = previous.clone();
     apply_destination(&mut dest, &v).map_err(bad)?;
     configure_booking(store, &mut dest, &v).map_err(bad)?;
@@ -3476,10 +3532,7 @@ async fn destination_patch(
     let changed =
         dest.booking != previous.booking || changes_fields(store, &previous, &v["fields"]);
     if changed && !unreadable.is_empty() {
-        return Err(bad(format!(
-            "BillCraft cannot read these saved settings: {}. Enter them again, or provide their encryption key and restart BillCraft",
-            unreadable.join(", ")
-        )));
+        return Err(unreadable_error(&unreadable));
     }
     // Without all settings, the exporter cannot check them. Other changes are still possible.
     let configure = unreadable.is_empty() && v.get("fields").is_some();
@@ -3549,21 +3602,57 @@ async fn destination_delete(
     ok()
 }
 
+fn saved_destination(
+    store: &crate::store::Store,
+    org: &Organization,
+    id: &str,
+) -> Result<Destination, (StatusCode, Json<Value>)> {
+    let saved = store.read(|s| {
+        let mut destinations = s.destinations.iter();
+        destinations
+            .find(|d| d.id == id && d.org_id == org.id)
+            .cloned()
+    });
+    saved.ok_or_else(|| err(StatusCode::NOT_FOUND, "Destination not found"))
+}
+
 async fn destination_test(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     let store = &web.app.store;
-    let dest = store
-        .read(|s| {
-            s.destinations
-                .iter()
-                .find(|d| d.id == id && d.org_id == org.id)
-                .cloned()
-        })
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Destination not found"))?;
+    let dest = saved_destination(store, &org, &id)?;
     let (_, manifest) = crate::export::plan(store, &dest).map_err(bad)?;
+    run_destination_test(store, &dest, manifest).await
+}
+
+/// Tries the entered settings of a new or a saved destination, and saves nothing.
+async fn destination_try(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let store = &web.app.store;
+    let mut dest = match v["id"].as_str() {
+        Some(id) => saved_destination(store, &org, id)?,
+        None => new_destination(&org, &v),
+    };
+    let unreadable = unreadable_fields(store, &dest, &v["fields"]);
+    if !unreadable.is_empty() {
+        return Err(unreadable_error(&unreadable));
+    }
+    let (entry, manifest) = crate::export::plan(store, &dest).map_err(bad)?;
+    // The person sees what this version of the exporter may access.
+    check_exporter_version(&v, &entry, true)?;
+    configure_destination(store, &mut dest, manifest.clone(), &v["fields"])
+        .await
+        .map_err(bad)?;
+    run_destination_test(store, &dest, manifest).await
+}
+
+async fn run_destination_test(
+    store: &crate::store::Store,
+    dest: &Destination,
+    manifest: crate::export::package::Manifest,
+) -> ApiResult {
     let message = crate::export::dispatch(
         store,
-        &dest,
+        dest,
         manifest,
         crate::export::runtime::Operation::Test,
         &[],
@@ -4392,6 +4481,115 @@ mod tag_tests {
         let path = "/api/plugins/included%3Abillcraft-email";
         let (status, _) = call(&router, "DELETE", path, &org, Value::Null).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_destination_is_tested_before_it_is_saved() -> anyhow::Result<()> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let service = Router::new().fallback(move |headers: HeaderMap| async move {
+            let token = headers.get(header::AUTHORIZATION);
+            let token = token.map(|token| token.to_str().unwrap().to_owned());
+            log.lock().unwrap().push(token.unwrap_or_default());
+            Json(json!({}))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-paperless"));
+        let (app, _) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        let kind = json!("billcraft-paperless");
+        let version = store.read(|s| {
+            let found = crate::export::package::find(s, "billcraft-paperless").unwrap();
+            found.version.clone()
+        });
+        let body = |id: Value, token: &str| {
+            json!({"id": id, "type": kind, "exporter_version": version,
+                "fields": {"url": url, "apiToken": token}})
+        };
+        let path = "/api/destinations/test";
+        let (status, reply) = call(&router, "POST", path, &org, body(Value::Null, "first")).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert!(store.read(|s| s.destinations.is_empty()));
+
+        let (_, created) = call(
+            &router,
+            "POST",
+            "/api/destinations",
+            &org,
+            body(Value::Null, "saved"),
+        )
+        .await;
+        let id = created["id"].clone();
+        for token in ["other", MASK] {
+            let (status, _) = call(&router, "POST", path, &org, body(id.clone(), token)).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let used = seen.lock().unwrap().clone();
+        for (request, token) in used.iter().zip(["first", "other", "saved"]) {
+            assert!(request.ends_with(token), "{used:?}");
+        }
+        assert_eq!(used.len(), 3);
+        assert_eq!(
+            store.read(|s| s.destinations[0].fields["apiToken"].clone()),
+            "saved"
+        );
+
+        let (_, other) = call(&router, "POST", "/api/orgs", &org, json!({"name": "Other"})).await;
+        let other = other["id"].as_str().unwrap();
+        let (status, _) = call(&router, "POST", path, other, body(id.clone(), MASK)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let mut outdated = body(id, MASK);
+        outdated["exporter_version"] = json!("0.0.1");
+        let (status, _) = call(&router, "POST", path, &org, outdated).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mail_servers_are_tested_with_the_saved_password() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        let (port, _message, _server) = crate::export::tests::smtp_sink().await?;
+        let path = "/api/settings/mail-test";
+        let server = json!({"host": "127.0.0.1", "port": port, "security": "none", "from": "me@example.com"});
+        let (status, reply) = call(&router, "POST", path, "", server).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(store.read(|s| s.settings.smtp.host.clone()), "");
+        for wrong in [
+            json!({}),
+            json!({"host": "127.0.0.1", "port": 9, "security": "none", "from": "me@example.com"}),
+            json!({"host": "127.0.0.1:25", "from": "me@example.com"}),
+        ] {
+            let (status, _) = call(&router, "POST", path, "", wrong).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+
+        let mailbox = json!({"imap_server": "127.0.0.1", "imap_port": 9, "tls": false, "username": "me",
+            "password": "marker-secret", "mailboxes": ["INBOX"]});
+        let new = json!({"kind": "email", "name": "Email", "email": mailbox});
+        let (status, created) = call(&router, "POST", "/api/integrations", &org, new).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let mut masked = mailbox;
+        masked["password"] = json!(MASK);
+        let (_, reply) = call(&router, "POST", "/api/email/test", &org, masked.clone()).await;
+        assert!(
+            reply.to_string().contains("Enter the password again"),
+            "{reply}"
+        );
+        masked["integration"] = created["id"].clone();
+        let (_, reply) = call(&router, "POST", "/api/email/test", &org, masked).await;
+        assert!(reply.to_string().contains("Could not reach"), "{reply}");
         Ok(())
     }
 

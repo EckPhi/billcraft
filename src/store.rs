@@ -191,6 +191,21 @@ impl Store {
             self.ocr_setup_unchanged_in(state, &job.org, used)
         })
     }
+    /// Counts the page of a test. The limit can be one that is not saved yet.
+    pub fn count_ocr_test(&self, org: &str, limit: Option<u32>) -> anyhow::Result<()> {
+        let month = Utc::now().format("%Y-%m").to_string();
+        self.try_update(|state| {
+            let org = state.organizations.iter_mut().find(|entry| entry.id == org);
+            let org = org.ok_or_else(|| anyhow::anyhow!("Unknown organization"))?;
+            let used = org.ocr_page_usage.entry(month).or_default();
+            anyhow::ensure!(
+                limit.is_none_or(|limit| *used < u64::from(limit)),
+                "The monthly page limit is reached, so BillCraft cannot send the sample"
+            );
+            *used += 1;
+            Ok(())
+        })
+    }
     #[cfg(test)]
     pub(crate) fn reserve_payment_pages_at(
         &self,

@@ -2138,3 +2138,32 @@ async fn a_service_period_is_saved_as_a_pair_and_listed_for_clients() -> anyhow:
     });
     Ok(())
 }
+
+#[tokio::test]
+async fn a_key_is_only_tested_at_the_shown_address_and_within_the_limit() -> anyhow::Result<()> {
+    let (_dir, store, router, cookie) = protected(KEY).await?;
+    let org = store.org("").id;
+    let before = json!(store.org(&org).payment_ocr);
+    let test = |extra: Value| {
+        let mut body = mistral("eu");
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let path = "/api/payment-ocr/test";
+        signed_in(&router, &cookie, "POST", path, &org, body)
+    };
+    let elsewhere = json!({"key": "marker-key", "address": "https://elsewhere.example"});
+    assert_eq!(test(elsewhere).await.0, StatusCode::CONFLICT);
+    let (status, reply) = test(json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(reply.to_string().contains("is missing"), "{reply}");
+    let (status, reply) = test(json!({"key": "marker-key", "monthly_page_limit": 0})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(reply.to_string().contains("limit is reached"), "{reply}");
+    assert!(!reply.to_string().contains("marker-key"));
+    assert!(store.org(&org).ocr_page_usage.is_empty());
+    assert_eq!(json!(store.org(&org).payment_ocr), before);
+    store.count_ocr_test(&org, Some(1))?;
+    assert!(store.count_ocr_test(&org, Some(1)).is_err());
+    Ok(())
+}

@@ -559,3 +559,28 @@ async fn the_mail_server_is_saved_with_the_settings_or_not_at_all() {
         );
     });
 }
+
+#[tokio::test]
+async fn entered_settings_are_tested_without_saving_them() {
+    let office = Office::new().await;
+    let (saved, entered) = (Hook::new().await, Hook::new().await);
+    let fixture = &office.world.fixture;
+    office.notify(&saved, json!({"collection": true})).await;
+    let before = fixture.store.read(|state| json!(state));
+    let path = format!("{PATH}/test");
+    let test = |url: &str| {
+        let body = json!({"channel": "webhook", "url": url, "hour": 0});
+        fixture.call("POST", &path, body)
+    };
+    assert_eq!(test(&entered.url).await.0, StatusCode::OK);
+    assert_eq!((saved.take().len(), entered.take().len()), (0, 1));
+    // The page never has the saved address.
+    assert_eq!(test(crate::web::MASK).await.0, StatusCode::OK);
+    assert_eq!((saved.take().len(), entered.take().len()), (1, 0));
+    // Other programs can still test what is saved.
+    let (code, _) = fixture.call("POST", &path, Value::Null).await;
+    assert_eq!((code, saved.take().len()), (StatusCode::OK, 1));
+    entered.answer(403);
+    assert_eq!(test(&entered.url).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(fixture.store.read(|state| json!(state)), before);
+}

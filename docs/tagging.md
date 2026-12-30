@@ -254,6 +254,9 @@ hour of the day.
   organization, vendors, invoice numbers, amounts and account names.
 - Email uses the outgoing mail server. You can enter it on this page or under **Settings → Server**.
   All organizations use the same one.
+- **Send a test** sends a message with the settings as you entered them, before you save. A new
+  address or a changed mail server needs this test before **Save**. If the test fails, you can still
+  choose **Save anyway**.
 - A webhook receives a JSON object by POST with `type` (`open_issues` or `test`), `id`, `counts` and
   `payments_on_hold`, and with details also `organization` and `issues`. The header
   `Idempotency-Key` has the same `id`, which always belongs to the same content. Redirects are not

@@ -105,10 +105,20 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false, retu
     problem.textContent = e.message || String(e);
     footer.before(problem);
   };
-  // An action with a `confirm` checkbox stays disabled until it is ticked.
-  const footer = h("footer", {}, (actions || []).map((a) => {
+  // An action with a `confirm` checkbox stays disabled until it is ticked, and one with a `gate`
+  // until its test ran. An action with `keep` leaves the dialog open.
+  const updates = [];
+  const gate = (actions || []).find((a) => a.gate)?.gate;
+  const gateNote = gate ? h("span", { class: "save-note", role: "status" }) : null;
+  const refresh = () => { updates.forEach((update) => update()); if (gate) Object.assign(gateNote, { textContent: gate.note(), className: `save-note${gate.failed() ? " problem" : ""}` }); };
+  const footer = h("footer", {}, gateNote, (actions || []).map((a) => {
     let pending = false;
-    const update = () => { button.disabled = pending || (!!a.confirm && !a.confirm.checked); };
+    const update = () => {
+      const state = a.gate?.state();
+      button.disabled = pending || (!!a.confirm && !a.confirm.checked) || state === "untested";
+      if (a.gate) button.textContent = state === "failed" ? `${a.label} anyway` : a.label;
+    };
+    updates.push(update);
     const button = h("button", { class: "btn " + (a.class || ""), onclick: async () => {
       pending = true;
       update();
@@ -123,10 +133,10 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false, retu
         heading.focus();
       }
       let failed = false;
-      try { await a.onclick(close); close(); } catch (e) { failed = true; showError(e); }
+      try { await a.onclick(close); if (!a.keep) close(); } catch (e) { failed = true; showError(e); }
       finally {
         pending = false;
-        update();
+        refresh();
         if (a.pending) {
           lock(false);
           if (failed) button.focus();
@@ -139,6 +149,8 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false, retu
   }));
   const cancel = h("button", { class: "btn ghost", onclick: dismissModal }, dismiss || (actions && actions.length ? "Cancel" : "Close"));
   footer.prepend(cancel);
+  if (gate) for (const event of ["input", "change", "click"]) back.addEventListener(event, refresh);
+  refresh();
   const heading = h("header", { tabindex: nativeDialog ? -1 : null, autofocus: nativeDialog }, title);
   back.append(h("div", { class: "modal" + (wide ? " wide" : "") }, heading, h("div", { class: "body" }, body), footer));
   back.addEventListener("mousedown", (e) => { if (e.target === back) dismissModal(); });
@@ -189,6 +201,116 @@ function checkbox(label, checked, hint, isSwitch = false) {
   el.input = c;
   return el;
 }
+
+// ---------- unsaved changes and tests ----------
+// Only what differs, also inside of objects, so saving does not undo a change from another page.
+function changesOf(before, after) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const plain = (value) => value && typeof value === "object" && !Array.isArray(value);
+  return Object.fromEntries(Object.entries(after).filter(([key, value]) => !same(value, before[key]))
+    .map(([key, value]) => [key, plain(value) && plain(before[key]) ? changesOf(before[key], value) : value]));
+}
+function isEmpty(object) { return !Object.keys(object).length; }
+
+// `connection` returns the entered settings that need a test before they are saved, or null. After
+// a failed test a person can still save them, because the other side may only be offline.
+function testGate(connection, run) {
+  let tested = null;
+  const read = () => {
+    try { return JSON.stringify(connection() ?? null); } catch (error) { return `invalid: ${error.message}`; }
+  };
+  const latest = () => (tested?.key === read() ? tested : null);
+  const state = () => (read() === "null" ? "ready" : !latest() ? "untested" : latest().error ? "failed" : "ready");
+  return {
+    state,
+    note: () => latest()?.text ?? (state() === "untested" ? "Test before you save." : ""),
+    failed: () => !!latest()?.error,
+    // The entered values can change during the test, and the result does not apply to those.
+    async test() {
+      const key = read();
+      try { tested = { key, text: (await run()) || "The test passed." }; }
+      catch (error) { tested = { key, text: error.message || String(error), error: true }; }
+    },
+  };
+}
+
+// The buttons of a form in the title bar. Saving is possible as soon as something changed and, for
+// a changed connection, was tested.
+function saveBar(content, { changed, save, connection, test, testLabel = "Test connection", testable = () => true, hint = "Unsaved changes" }) {
+  const gate = testGate(connection || (() => null), test);
+  const bar = h("div", { class: "save-bar" });
+  let busy = "", problem = "";
+  const note = h("span", { class: "save-note", role: "status" });
+  const run = (label, work) => async () => {
+    if (busy) return;
+    busy = label; problem = "";
+    update();
+    try { await work(); } catch (error) { problem = error.message || String(error); } finally { busy = ""; update(); }
+  };
+  const testButton = test ? h("button", { class: "btn", onclick: run("Testing…", () => gate.test()) }, testLabel) : null;
+  // Some forms are only saved together with another step, such as turning a plugin on.
+  const saveButton = !save ? null : h("button", { class: "btn", onclick: run("Saving…", async () => {
+    // What a person enters while saving would be lost afterwards.
+    content.inert = true;
+    try { await save(); } finally { content.inert = false; }
+  }) }, "Save");
+  const update = () => {
+    const unsaved = changed(), state = gate.state();
+    bar.className = `save-bar${unsaved ? " unsaved" : ""}`;
+    if (saveButton) {
+      saveButton.className = `btn${unsaved && state !== "untested" ? " primary" : ""}`;
+      saveButton.textContent = unsaved && state === "failed" ? "Save anyway" : "Save";
+      saveButton.disabled = !!busy || !unsaved || state === "untested";
+    }
+    if (testButton) testButton.disabled = !!busy || !testable();
+    if (testButton) testButton.className = `btn${unsaved && state === "untested" ? " primary" : ""}`;
+    note.className = `save-note${problem || gate.failed() ? " problem" : ""}`;
+    note.textContent = busy || problem || gate.note() || (unsaved ? hint : "");
+  };
+  bar.append(note, ...[testButton, saveButton].filter(Boolean));
+  const edited = () => { problem = ""; update(); };
+  for (const event of ["input", "change"]) content.addEventListener(event, edited);
+  // Some buttons fill in fields or change a list.
+  content.addEventListener("click", () => update());
+  update();
+  return Object.assign(bar, { changed, gate });
+}
+function tracked(values) { const start = JSON.stringify(values()); return () => JSON.stringify(values()) !== start; }
+
+const MASK = "********";
+// A secret stays visible on request until it is saved. A saved one never comes back.
+function secretField(input) {
+  const button = h("button", { class: "btn sm ghost", type: "button", "aria-label": `Show ${input.getAttribute("aria-label") || "the entered text"}`, "aria-pressed": "false", onclick: () => {
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    button.textContent = show ? "Hide" : "Show";
+    button.setAttribute("aria-pressed", String(show));
+  } }, "Show");
+  const update = () => { button.hidden = !input.value || input.value === MASK; };
+  input.addEventListener("input", update);
+  update();
+  return h("span", { class: "secret" }, input, button);
+}
+
+// A file input that looks like the other buttons.
+function filePicker(input) {
+  const name = h("span", { class: "muted small file-name" });
+  const update = () => { name.textContent = input.files?.[0]?.name || "No file chosen"; };
+  input.addEventListener("change", update);
+  update();
+  return Object.assign(h("span", { class: "file-picker" }, h("label", { class: "btn" }, input, icon("folder"), "Choose file"), name), { update });
+}
+
+function mailServerNotice() {
+  const notice = h("p", { class: "notice" }, "No outgoing mail server is set up, so BillCraft cannot send these emails yet. ",
+    h("a", { href: "#/settings/server", onclick: () => $(".modal-back")?.remove() }, "Set it up under Settings → Server"), ".");
+  const show = (settings) => { notice.hidden = !!settings?.smtp?.host; };
+  show(S.settings);
+  // It may have been set up in another tab.
+  api("GET", "/api/settings").then((settings) => { S.settings = settings; show(settings); }, () => {});
+  return notice;
+}
+
 // Loaded when shown: counting reads every invoice, so it is not part of the polled state.
 function pdfTextSummary() {
   const tools = S.state.pdfTools ? "Poppler and Tesseract found" : "Install Poppler and Tesseract, or set BC_PDF_TOOLS_DIR (the Docker image includes them)";
@@ -2826,7 +2948,8 @@ function settingsShell(page, arg, extra) {
   const setupName = page === "plugin" ? installedPlugin(decode(arg || ""))?.name : null;
   const title = page === "plugin" ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, "Plugins"), " / ", setupName || "Not installed")
     : h("h1", {}, SETTINGS_TITLES[page] || "Settings");
-  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, title, page === "plugins" ? pluginActions() : null), (pages[page] || generalSettings)()));
+  const content = (pages[page] || generalSettings)();
+  return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, title, page === "plugins" ? pluginActions() : content.headActions), content));
 }
 
 const ERP_OPERATIONS = {
@@ -2885,6 +3008,7 @@ function erpSettings() {
 function erpSetup(packageId, plugin) {
   const org = currentOrg;
   const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, "Loading…"));
+  wrap.headActions = h("div");
   // What the person entered in the form on screen but has not saved.
   let unsaved = () => ({});
   const draw = ({ connection: saved, adapters }, message, kept = {}) => {
@@ -2892,6 +3016,7 @@ function erpSetup(packageId, plugin) {
     const adapter = adapters.find((a) => a.id === packageId);
     const connection = saved?.package === packageId ? saved : null;
     const other = connection ? null : saved;
+    wrap.headActions.replaceChildren();
     if (!adapter && !connection) { wrap.replaceChildren(...pluginMissing("erp", packageId)); return; }
     const enabled = connection?.status === "enabled";
     const review = connection?.status === "approval_required";
@@ -2916,14 +3041,13 @@ function erpSetup(packageId, plugin) {
     const movedAddress = () => origin.value.trim().replace(/\/$/, "") !== connection.origin.replace(/\/$/, "");
     const edited = () => !connection || company.value.trim() !== connection.company || movedAddress();
     unsaved = () => ({ settings: edited() ? { origin: origin.value, company: company.value } : null, credential: credential.value });
-    const store = async (target) => {
+    const store = async () => {
       const sent = { origin: origin.value, company: company.value, credential: credential.value };
       const rest = (credentialSaved) => ({
         settings: origin.value !== sent.origin || company.value !== sent.company ? { origin: origin.value, company: company.value } : null,
         credential: credentialSaved && credential.value === sent.credential ? "" : credential.value,
       });
       let overview;
-      if (target) target.disabled = true;
       try {
         if (edited()) overview = await api("PUT", "/api/erp-connection", { revision: saved?.revision ?? null, package: packageId, origin: sent.origin, company: sent.company });
         if (sent.credential.trim()) overview = await api("PUT", "/api/erp-connection/credential", { revision: (overview?.connection ?? connection).revision, credential: sent.credential });
@@ -2932,11 +3056,10 @@ function erpSetup(packageId, plugin) {
         // The settings can be saved even if the credential was refused.
         if (overview) draw(overview, `The settings were saved, but not the ${keyLabel}: ${error.message}`, rest(false));
         else if (org === currentOrg) status.textContent = error.message;
-      } finally { if (target) target.disabled = false; }
+      }
     };
-    const save = (event) => {
-      if (!edited() && !credential.value.trim()) { status.textContent = "Nothing has changed."; return; }
-      if (!other && !(connection && movedAddress())) return store(event.currentTarget);
+    const save = () => {
+      if (!other && !(connection && movedAddress())) return store();
       confirmBox("Connect another ERP", "BillCraft treats another address or plugin as a new ERP. It deletes the saved key and mappings, and turns the connection off.", "Continue", () => store());
     };
     // Later steps use the saved settings, so they must match what the person sees.
@@ -2944,6 +3067,29 @@ function erpSetup(packageId, plugin) {
       if (edited() || credential.value.trim()) { status.textContent = "Save the connection first."; return; }
       return action(event);
     };
+    const result = h("div", { class: "setup-test" }, connection?.last_test ? erpTestResult(connection.last_test) : null);
+    const changed = () => connection ? edited() || !!credential.value.trim() : [origin, company, credential].some((input) => input.value.trim());
+    const test = async () => {
+      if (org !== currentOrg) throw new Error("The organization changed, so nothing was tested.");
+      // BillCraft remembers only the test of a connection that is on.
+      if (enabled && !changed()) {
+        const overview = await api("POST", "/api/erp-connection/test", { revision: connection.revision });
+        draw(overview, "Test finished", unsaved());
+        return "Test finished";
+      }
+      const tried = await api("POST", "/api/erp-connection/try", { package: packageId, package_revision: adapter.package_revision,
+        origin: origin.value, company: company.value, credential: credential.value.trim() || null });
+      result.replaceChildren(...erpTestResult(tried).filter(Boolean));
+      if (tried.outcome !== "connected") throw new Error(ERP_OUTCOMES[tried.outcome]);
+      if (tried.health && tried.health.state !== "ready") throw new Error("The credential works, but the ERP reports a problem.");
+      return ERP_OUTCOMES.connected;
+    };
+    if (adapter) wrap.headActions.replaceChildren(saveBar(wrap, {
+      changed, save, test,
+      // Without a key there is nothing to try, and another address does not keep the saved one.
+      connection: () => credential.value.trim() || connection?.credential_saved && edited() && !movedAddress()
+        ? [origin.value, company.value, credential.value] : null,
+    }));
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
     const address = connection?.origin.replace(/\/$/, "") ?? "";
     const request = (endpoint) => [ERP_OPERATIONS[endpoint.operation], `${endpoint.method} ${address}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`];
@@ -2973,11 +3119,10 @@ function erpSetup(packageId, plugin) {
     adapter ? setupSection("connection",
       field("ERP address", origin, "The address where you open the ERP, starting with https://."),
       field("Company", company, "The company's ID or name, as the ERP identifies it."),
-      field(keyLabel, credential, `${adapter.authorization === "token" ? "Enter it as key:secret, without “token”." : "Enter it without “Bearer”."} Use an ERP account with access to this company only.`),
-      h("div", { class: "row" }, button("Save", save, "primary"),
-        enabled ? button("Test connection", afterSaving((event) => { status.textContent = "Testing the connection…"; return send("POST", "/test", { revision: connection.revision }, "Test finished")(event); })) : null,
+      field(keyLabel, secretField(credential), `${adapter.authorization === "token" ? "Enter it as key:secret, without “token”." : "Enter it without “Bearer”."} Use an ERP account with access to this company only.`),
+      h("div", { class: "row" },
         connection?.credential_saved ? button(`Remove ${keyLabel}`, send("PUT", "/credential", { revision: connection.revision, credential: null }, `The ${keyLabel} was removed and the connection is off`)) : null),
-      connection?.last_test ? h("div", { class: "setup-test" }, erpTestResult(connection.last_test)) : null) : null,
+      result) : null,
     adapter ? setupSection("requests", setupRequests(requests),
       folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
     unattended ? setupSection("options", unattended,
@@ -3803,18 +3948,19 @@ const NOTIFICATION_STATUS = {
 function notificationSettings() {
   const org = currentOrg;
   const body = h("div", { class: "content", style: "max-width:820px" }, h("p", { class: "muted" }, "Loading…"));
+  body.headActions = h("div");
   const load = async () => {
     try {
       const [data, server] = await Promise.all([api("GET", "/api/notifications"), api("GET", "/api/settings")]);
       data.smtp = server.smtp;
-      if (org === currentOrg && body.isConnected) body.replaceChildren(...notificationForm(data, load));
+      if (org === currentOrg && body.isConnected) body.replaceChildren(...notificationForm(data, load, body));
     } catch (error) { body.replaceChildren(h("p", { class: "notice", role: "alert" }, error.message)); }
   };
   queueMicrotask(load);
   return body;
 }
 
-function notificationForm(data, redraw) {
+function notificationForm(data, redraw, body) {
   const { settings, history } = data;
   const org = currentOrg;
   const channel = sel(settings.channel, [["email", "Email"], ["service", "Chat or push service"], ["webhook", "Webhook"]], { "aria-label": "Channel" });
@@ -3835,14 +3981,16 @@ function notificationForm(data, redraw) {
   };
   const details = toggle("Name the invoices", "Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers.", settings.details);
   const email = rowItem("Email address", null, recipient);
+  const noServer = h("p", { class: "notice" }, "No outgoing mail server is set up, so BillCraft cannot send emails yet. Enter it below, or choose another channel.");
   const mailServer = h("div", { style: "margin-top:24px" }, h("div", { class: "section-title" }, "Outgoing mail server"),
     h("p", { class: "muted" }, "BillCraft sends the email through this server. All organizations and Email export destinations use it. It is also under ", h("a", { href: "#/settings/server" }, "Settings → Server"), "."),
     h("div", { class: "rows" }, mail.rows));
   const hook = rowItem("Webhook address", "Receives JSON by POST. The address can contain a secret, so BillCraft never shows it again.", url);
   const chat = rowItem("Service address", [`The address contains a token, so BillCraft never shows it again. Supported: ${data.services.join(", ")}. `,
     h("a", { href: "https://github.com/EckPhi/billcraft/blob/main/docs/tagging.md#chat-and-push-services", target: "_blank", rel: "noopener" }, "How to write an address")], service);
-  const draw = () => { email.hidden = mailServer.hidden = channel.value !== "email"; chat.hidden = channel.value !== "service"; hook.hidden = channel.value !== "webhook"; };
+  const draw = () => { email.hidden = mailServer.hidden = channel.value !== "email"; chat.hidden = channel.value !== "service"; hook.hidden = channel.value !== "webhook"; noServer.hidden = channel.value !== "email" || !!mail.host.value.trim(); };
   channel.addEventListener("change", draw);
+  mail.host.addEventListener("input", draw);
   draw();
   const values = () => ({
     channel: channel.value, recipient: recipient.value, url: url.value || settings.url, service: service.value || settings.service || "", hour: Number(hour.value),
@@ -3854,34 +4002,47 @@ function notificationForm(data, redraw) {
     button.disabled = true;
     try { await work(); toast(done); await redraw(); } catch (error) { fail(error); } finally { button.disabled = false; }
   };
+  // Other pages can change the shared server too, so only send what changed here.
+  const entered = () => {
+    const wanted = values(), smtp = changesOf(savedMail, mail.values());
+    return wanted.channel === "email" && !isEmpty(smtp) ? { ...wanted, smtp } : wanted;
+  };
   const save = async () => {
-    const smtp = mail.values();
-    const wanted = values();
-    if (wanted.channel === "email" && !smtp.host && Object.values(kinds).some((kind) => kind.input.checked)) throw new Error("Enter the outgoing mail server.");
+    const wanted = entered();
+    if (wanted.channel === "email" && !mail.values().host && Object.values(kinds).some((kind) => kind.input.checked)) throw new Error("Enter the outgoing mail server.");
     if (org !== currentOrg) throw new Error("The organization changed, so nothing was saved.");
-    // Other pages can change the shared server too, so only send what changed here.
-    const changed = Object.entries(smtp).filter(([key, value]) => value !== savedMail[key]);
-    if (wanted.channel === "email" && changed.length) wanted.smtp = Object.fromEntries(changed);
     const saved = await api("PUT", "/api/notifications", wanted);
     // The Server page shows this copy.
     S.settings.smtp = saved.smtp;
+    toast("Saved");
+    await redraw();
   };
+  const test = async () => {
+    const wanted = entered();
+    if (org !== currentOrg) throw new Error("The organization changed, so no test was sent.");
+    await api("POST", "/api/notifications/test", wanted);
+    return "The test was sent.";
+  };
+  const edited = tracked(entered);
+  body.headActions.replaceChildren(saveBar(body, {
+    save, test, testLabel: "Send a test", changed: () => settings.paused || edited(),
+    hint: settings.paused ? "Save to turn notifications on again" : "Unsaved changes",
+    connection: () => {
+      const wanted = entered();
+      if (wanted.channel === "email") return wanted.smtp && mail.values().host ? [wanted.smtp, wanted.recipient] : null;
+      return wanted.channel === "service" ? service.value || null : url.value || null;
+    },
+  }));
   return [
     h("p", { class: "muted" }, "BillCraft sends one message a day at most, and only if there is something new under ", h("a", { href: "#/attention" }, "Open Issues"), ". It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent."),
     settings.paused ? h("p", { class: "notice" }, "Notifications are paused, because this installation was restored from a backup. Save these settings to turn them on again.") : null,
     h("div", { class: "section-title" }, "Tell me about"),
     h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field("Days before the due date", days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.other),
     h("div", { class: "section-title" }, "How"),
+    noServer,
     h("div", { class: "rows" }, rowItem("Channel", null, channel), email, chat, hook, rowItem("Not before", "Hour of the day, from 0 to 23.", hour)),
     mailServer,
     h("div", { class: "card", style: "margin-top:12px" }, details),
-    h("div", { class: "row", style: "margin-top:12px" },
-      h("button", { class: "btn primary", onclick: run(save, "Saved") }, "Save"),
-      h("button", { class: "btn", onclick: run(async () => {
-        await save();
-        if (org !== currentOrg) throw new Error("The organization changed, so no test was sent.");
-        await api("POST", "/api/notifications/test");
-      }, "Test notification sent") }, "Save and send a test")),
     history.length ? h("div", { class: "section-title" }, "Last notifications") : null,
     history.length ? h("div", { class: "rows" }, history.map((entry) => {
       const [label, color] = NOTIFICATION_STATUS[entry.status];
@@ -3918,6 +4079,7 @@ function backupSettings() {
   updateDownload();
 
   const file = h("input", { type: "file", accept: ".zip,application/zip", "aria-label": "BillCraft backup ZIP" });
+  const picker = filePicker(file);
   const result = h("div", { role: "status", class: "small muted" });
   const restore = h("button", { class: "btn primary", disabled: true, onclick: async () => {
     const archive = file.files[0];
@@ -3933,6 +4095,7 @@ function backupSettings() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not restore the backup.");
       file.value = "";
+      picker.update();
       result.replaceChildren(
         h("p", {}, "Backup restored to ", h("code", {}, data.dataDir), "."),
         h("p", {}, "Start BillCraft with ", h("code", {}, "--data"), " pointing to this folder, or set ", h("code", {}, "BC_DATA_DIR"), " on your server."));
@@ -3954,7 +4117,7 @@ function backupSettings() {
     h("div", { class: "section-title" }, icon("upload"), "Restore"),
     h("div", { class: "card" },
       h("p", {}, "Restore a trusted BillCraft ZIP to a separate data folder. This installation stays active."),
-      h("div", { class: "row" }, file, restore), result));
+      h("div", { class: "row" }, picker, restore), result));
 }
 
 function generalSettings() {
@@ -3962,17 +4125,19 @@ function generalSettings() {
   const name = inp(org.name), vat = inp(org.vat_number, { placeholder: "Enter your VAT number (optional)" }), skip = h("input", { type: "date", value: org.skip_before || "" });
   const zone = inp(org.timezone, { placeholder: "Time zone of the server", list: "time-zones" });
   const grace = h("input", { type: "number", min: 0, max: 365, value: org.overdue_after_days || 0 });
-  const theme = sel(S.settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { onchange: async (e) => { await api("PUT", "/api/settings", { ...S.settings, theme: e.target.value }); await reload("settings"); } });
+  const theme = sel(S.settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { onchange: async (e) => { try { await api("PUT", "/api/settings", { theme: e.target.value }); await reload("settings"); } catch (error) { fail(error); } } });
   const vendorFilters = h("input", { type: "checkbox", role: "switch", checked: S.settings.show_vendor_filters !== false, "aria-label": "Show vendor invoice filters",
     onchange: async (e) => {
       try {
-        await api("PUT", "/api/settings", { ...S.settings, show_vendor_filters: e.target.checked });
+        await api("PUT", "/api/settings", { show_vendor_filters: e.target.checked });
         await reload("settings"); render(); toast("Saved");
       } catch (e) { fail(e); }
     } });
   // Keep the inputs mounted: native date controls can fire change for each year digit.
-  const saveOrg = async () => { try { await api("PATCH", `/api/orgs/${org.id}`, { name: name.value, vat_number: vat.value, skip_before: skip.value, timezone: zone.value, overdue_after_days: Number(grace.value) }); toast("Saved"); await reload("orgs", "state"); } catch (e) { fail(e); } };
-  [name, vat, skip, zone, grace].forEach((el) => el.addEventListener("change", saveOrg));
+  const saveOrg = async (key, value) => { try { await api("PATCH", `/api/orgs/${org.id}`, { [key]: value }); toast("Saved"); await reload("orgs", "state"); } catch (e) { fail(e); } };
+  for (const [key, el] of Object.entries({ name, vat_number: vat, skip_before: skip, timezone: zone, overdue_after_days: grace })) {
+    el.addEventListener("change", () => saveOrg(key, el === grace ? Number(el.value) : el.value));
+  }
   return h("div", { class: "content", style: "max-width:820px" },
     h("div", { class: "section-title" }, icon("building"), "Organization"),
     h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("VAT Number", "It is used to detect if an invoice includes your VAT number.", vat),
@@ -3986,7 +4151,7 @@ function generalSettings() {
       rowItem("App icon", "Grey and purple switch between their dark and light version with the theme.", h("div", { class: "row" },
         [["green", "Green"], ["grey", "Grey"], ["purple", "Purple"]].map(([k, l]) => h("button", {
           class: "tile" + ((S.settings.app_icon || "green") === k ? " on" : ""), style: "flex-direction:column;gap:6px;padding:8px 12px",
-          onclick: async () => { await api("PUT", "/api/settings", { ...S.settings, app_icon: k }); await reload("settings", "state"); render(); toast("App icon changed"); },
+          onclick: async () => { await api("PUT", "/api/settings", { app_icon: k }); await reload("settings", "state"); render(); toast("App icon changed"); },
         }, h("img", { src: iconUrl(k), alt: "", style: "width:44px;height:44px" }), h("span", { class: "small" }, l)))))),
     h("div", { class: "section-title" }, icon("scan"), "Text recognition"),
     h("div", { class: "rows" }, rowItem("Payment slips and invoice fields", "A provider reads them from new PDFs. Every value stays a suggestion until you review it.",
@@ -4003,8 +4168,10 @@ function generalSettings() {
 function ocrSetup(id, plugin) {
   const org = currentOrg;
   const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, "Loading…"));
+  wrap.headActions = h("div");
   const path = "/api/payment-ocr";
   const draw = (settings, message) => {
+    wrap.headActions.replaceChildren();
     const info = settings.plugins[id];
     const chosen = settings.plugin === id;
     const active = chosen && settings.enabled;
@@ -4064,6 +4231,12 @@ function ocrSetup(id, plugin) {
     const limit = inp(settings.monthly_page_limit ?? "", { type: "number", min: 0, max: 4294967295, step: 1, "aria-label": "Monthly page limit", placeholder: "Unlimited" });
     const usage = `${settings.usage_month} (UTC): ${settings.pages_used || 0} pages sent${settings.pages_remaining == null ? "" : `, ${settings.pages_remaining} remaining`}.`;
 
+    const request = (enabled) => {
+      const values = Object.fromEntries(Object.keys(inputs).map((name) => [name, entered(name)]));
+      return { enabled, plugin: id, values, key_env: environment.value.trim() || info.keyVariable || "",
+        ...(info.local ? {} : { monthly_page_limit: limit.value === "" ? null : Number(limit.value), template: draft.template ?? null }),
+        ...(enabled && fixed ? { address: address() } : {}) };
+    };
     const save = async (enabled, draftOnly = false) => {
       if (org !== currentOrg) return;
       const pages = limit.value === "" ? null : Number(limit.value);
@@ -4072,9 +4245,7 @@ function ocrSetup(id, plugin) {
         return;
       }
       try {
-        const values = Object.fromEntries(Object.keys(inputs).map((name) => [name, entered(name)]));
-        const payload = { enabled, plugin: id, values, key_env: environment.value.trim() || info.keyVariable || "", ...(info.local ? {} : { monthly_page_limit: pages, template: draft.template ?? null }) };
-        if (enabled && fixed) payload.address = address();
+        const payload = request(enabled);
         if (draftOnly) payload.draft = true;
         const secret = await enteredKey();
         // Reading a file takes a moment, and requests go to the organization that is open.
@@ -4083,6 +4254,30 @@ function ocrSetup(id, plugin) {
         await send("PUT", path, payload, (updated) => !enabled ? (active ? "Text recognition is off" : "Saved") : !updated.key_configured ? `Saved, but the ${keyName} is missing. BillCraft sends nothing until you enter it.`
           : active ? "Saved" : info.local ? `${info.name} is on.` : `${info.name} is on. BillCraft sends new PDFs to it.`);
       } catch (error) { status.textContent = error.message; }
+    };
+    // The provider can charge for the sample, so only a new connection needs the test.
+    const keyId = () => account ? [...(key?.files || [])].map((file) => [file.name, file.size, file.lastModified]) : key?.value.trim() ? [key.value.trim()] : [];
+    const connectionNow = () => JSON.stringify([Object.keys(inputs).map(entered), environment.value.trim()]);
+    const connectionBefore = connectionNow();
+    const test = async () => {
+      const payload = request(true), secret = await enteredKey();
+      if (org !== currentOrg) throw new Error("The organization changed, so nothing was tested.");
+      if (secret) payload.key = secret;
+      await api("POST", `${path}/test`, payload);
+      return `${info.name} read the sample.`;
+    };
+    const edited = tracked(() => [request(false), keyId()]);
+    // Saving without turning it on would replace a provider that is on.
+    const canSave = active || !settings.enabled && !info.local;
+    const bar = info.local && !active ? null : saveBar(wrap, {
+      changed: () => edited() || !!(active && settings.approval_required), save: canSave && (() => active ? save(true) : save(false, true)),
+      hint: active && settings.approval_required ? "The address needs your approval" : "Unsaved changes",
+      ...(info.local ? {} : { test, connection: () => (keyId().length || saved && connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
+    });
+    if (bar) wrap.headActions.replaceChildren(bar);
+    const turnOn = () => {
+      if (bar?.gate.state() === "untested") { status.textContent = "Test the connection first."; return; }
+      return save(true);
     };
     const removeKey = () => send("DELETE", `${path}/key/${encodeURIComponent(id)}`, undefined, () => `The ${keyName} was removed`);
     const other = settings.enabled && !chosen ? settings.plugins[settings.plugin]?.name || settings.plugin : null;
@@ -4097,8 +4292,9 @@ function ocrSetup(id, plugin) {
       active && settings.problem ? h("p", { class: "notice" }, `${settings.problem}. Until you save valid settings, BillCraft sends nothing.`)
         : active && settings.approval_required ? h("p", { class: "notice" }, "The address of this provider is not approved yet, for example because an update changed it. Check it below and approve it. Until then, BillCraft sends nothing.") : null,
       fields, outdated ? h("p", { class: "notice" }, outdated) : null,
-      key ? field(keyLabel, key, keyHint) : h("p", { class: "notice" }, problem),
+      key ? field(keyLabel, account ? filePicker(key) : secretField(key), keyHint) : h("p", { class: "notice" }, problem),
       key && !window.isSecureContext ? h("p", { class: "notice" }, `This page uses HTTP. Others in your network could read the ${keyName} while you save it. Open BillCraft over HTTPS or on the server itself first.`) : null,
+      h("p", { class: "muted small" }, `Test connection sends a sample invoice with one page to ${info.name}, which counts as a page and may cost as much as one.`),
       saved ? h("div", { class: "row" }, button(`Remove ${keyName}`, removeKey)) : null,
       // Only the providers that were part of BillCraft before can use one.
       info.keyVariable == null ? null : h("details", {}, h("summary", {}, "Use an environment variable instead"),
@@ -4107,10 +4303,10 @@ function ocrSetup(id, plugin) {
     setupSection(info.local ? "localRequests" : "requests", requests, info.about ? h("p", { class: "muted" }, info.about) : null),
     info.local && !(active && fields.length) ? null : setupSection("options", info.local ? null : field("Monthly page limit", limit, `Counts all providers of this organization, and repeated attempts again. 0 stops new requests. ${usage}`),
       info.recognizesFields ? invoiceTemplateEditor(draft, settings.template_fields, info.name, (template) => ({ plugin: id, values: Object.fromEntries(Object.keys(inputs).map((name) => [name, entered(name)])), template })) : null,
-      active ? h("div", { class: "row" }, button(settings.approval_required ? "Approve and save" : "Save", () => save(true), "primary")) : null),
+      active && settings.approval_required ? h("div", { class: "row" }, button("Approve and save", turnOn, "primary")) : null),
     active ? null : setupSection(info.local ? "localEnable" : "enable",
       h("p", {}, info.local ? "BillCraft then reads each new PDF with this plugin." : "BillCraft then sends each new PDF to this provider.", " For earlier invoices, start the analysis in their preview.", other ? ` This replaces ${other}.` : ""),
-      h("div", { class: "row" }, button("Turn on", () => save(true), "primary"), settings.enabled || info.local ? null : button("Save without turning on", () => save(false, true)))),
+      h("div", { class: "row" }, button("Turn on", turnOn, "primary"))),
     plugin && !plugin.included ? setupSection("remove", h("p", { class: "muted" }, "This also deletes the saved keys for it. The settings and the results stay."),
       h("div", { class: "row" }, button("Delete plugin", () => deletePlugin(plugin), "danger"))) : null));
     showAddress();
@@ -4264,26 +4460,24 @@ function mailServerForm(smtp) {
   const from = inp(smtp.from, { placeholder: "invoices@example.com", "aria-label": "From address" });
   const security = sel(smtp.security || "tls", [["tls", "TLS (port 465)"], ["starttls", "STARTTLS (port 587)"], ["none", "None"]], { "aria-label": "Security" });
   return {
-    rows: [rowItem("Server", "Needed for Email export destinations and email notifications.", host), rowItem("Port", null, port), rowItem("Username", null, user), rowItem("Password", null, pass), rowItem("From address", null, from), rowItem("Security", null, security)],
+    host, rows: [rowItem("Server", "Needed for Email export destinations and email notifications.", host), rowItem("Port", null, port), rowItem("Username", null, user), rowItem("Password", null, secretField(pass)), rowItem("From address", null, from), rowItem("Security", null, security)],
     values: () => ({ host: host.value.trim(), port: Number(port.value) || 0, username: user.value, password: pass.value, from: from.value, security: security.value }),
   };
 }
 
 function serverSettings() {
-  const s = JSON.parse(JSON.stringify(S.settings));
+  const s = S.settings;
   const mcpOn = h("input", { type: "checkbox", role: "switch", checked: !!s.mcp_enabled, "aria-label": "Enable MCP server" });
   const mcpUrl = s.mcp?.running ? new URL(instancePath("/mcp"), location.href).href : "";
   const schedOn = h("input", { type: "checkbox", role: "switch", checked: s.schedule.enabled, "aria-label": "Collect automatically" });
   const every = h("input", { type: "number", min: 1, max: 168, value: s.schedule.every_hours });
   const mode = sel(s.schedule.mode, [["smart", "Run all (skip ones that collected today)"], ["ready", "Only ready ones (never wait for a sign-in)"], ["force", "Every integration"]]);
   const mail = mailServerForm(s.smtp);
-  const save = async () => {
-    const next = { ...s, mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() };
-    delete next.mcp;
-    delete next.mcp_port;
-    try { await api("PUT", "/api/settings", next); toast("Settings saved"); await reload("settings", "state"); render(); } catch (e) { fail(e); }
-  };
-  return h("div", { class: "content", style: "max-width:820px" },
+  const values = () => ({ mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() });
+  const saved = values();
+  const changes = () => changesOf(saved, values());
+  const save = async () => { await api("PUT", "/api/settings", changes()); toast("Settings saved"); await reload("settings", "state"); render(); };
+  const content = h("div", { class: "content", style: "max-width:820px" },
     h("div", { class: "section-title" }, icon("radar"), "Automatic collecting"),
     h("div", { class: "rows" },
       rowItem("Collect automatically", "Keeps collecting for all organizations while this server runs, also when nobody has the page open.", schedOn),
@@ -4300,7 +4494,6 @@ function serverSettings() {
         h("div", { class: "t" }, h("label", { for: "mcp-client-config" }, "Client configuration"),
           h("div", { class: "d", id: "mcp-client-config-hint" }, "Copy into a client that supports mcpServers with HTTP headers.")),
         h("textarea", { id: "mcp-client-config", class: "mono", "aria-describedby": "mcp-client-config-hint", readonly: true, rows: 8, value: JSON.stringify({ mcpServers: { "billcraft-plugins": { url: mcpUrl, headers: { Authorization: `Bearer ${s.mcp.token}` } } } }, null, 2), onclick: (event) => event.target.select() })) : null),
-    h("div", { class: "row", style: "margin-top:14px" }, h("button", { class: "btn primary", onclick: save }, "Save")),
     h("div", { class: "section-title" }, icon("server"), "About this server"),
     h("div", { class: "rows" },
       rowItem("Browser for website integrations", S.state.browserFound ? "Found" : "Not found: install Chromium or set CHROME_PATH (the Docker image includes it)", h("span", { class: "badge " + (S.state.browserFound ? "green" : "red") }, S.state.browserFound ? "Ready" : "Missing")),
@@ -4308,6 +4501,12 @@ function serverSettings() {
       rowItem("Web interface password", S.state.passwordProtected ? "Protected with BC_PASSWORD" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
       credentialStorageRow(S.state.credentialStorage),
       rowItem("Version", null, h("span", { class: "muted" }, S.state.version))), apiCredentialsSettings());
+  content.headActions = saveBar(content, {
+    save, changed: () => !isEmpty(changes()), testLabel: "Test mail server", testable: () => !!mail.values().host,
+    connection: () => (mail.values().host ? changes().smtp : null),
+    test: async () => { await api("POST", "/api/settings/mail-test", changes().smtp || {}); return "The mail server works."; },
+  });
+  return content;
 }
 function credentialStorageRow(storage) {
   if (!storage) return null;
@@ -5878,11 +6077,11 @@ function editDestination(d, isNew) {
     }
     const saved = (type === "password" && !!v) || v === "********";
     const el = h("input", { type: type === "password" || type === "number" ? type : "text",
-      value: saved ? "" : v ?? "", placeholder: saved ? "Saved" : undefined, autocomplete: "off" });
+      value: saved ? "" : v ?? "", placeholder: saved ? "Saved" : undefined, autocomplete: "off", "aria-label": label });
     const clear = type === "password" && saved ? checkbox(`Clear saved ${label.toLowerCase()}`, false) : null;
     inputs[k] = () => type === "number" && !(saved && !el.value) ? (el.value === "" ? null : Number(el.value))
       : clear?.input.checked ? "" : saved && !el.value ? undefined : el.value;
-    const input = field(label, el, hint);
+    const input = field(label, type === "password" ? secretField(el) : el, hint);
     return clear ? h("div", {}, input, clear) : input;
   });
   let patternEls = [], bookingEls = [], booking = () => undefined;
@@ -5942,12 +6141,17 @@ function editDestination(d, isNew) {
   const start = h("input", { type: "date", value: d.start_date || "" });
   const types = Object.entries(TYPE_LABELS).map(([k, l]) => { const c = checkbox(l, (d.document_types || []).includes(k)); c.key = k; return c; });
   invoiceOnly.append(manual, field("Only documents from", start, "Empty: all documents."));
-  modal(isNew ? `Add ${d.name}` : `${d.name || d.type} settings`, [field("Name", name), fieldEls, bookingEls, patternEls,
+  const body = () => ({ type: d.type, exporter_version: definition?.version, fields: changedFields() });
+  const secret = fields.some((f) => ["password", "headers"].includes(f.type) || d.fields?.[f.key] === MASK);
+  const gate = testGate(() => (secret && !isEmpty(changedFields()) ? changedFields() : null),
+    async () => (await api("POST", "/api/destinations/test", { ...body(), ...(isNew ? {} : { id: d.id }) })).message);
+  modal(isNew ? `Add ${d.name}` : `${d.name || d.type} settings`, [definition?.hostCapability?.kind === "mail" ? mailServerNotice() : null, field("Name", name), fieldEls, bookingEls, patternEls,
       d.exporter_error ? h("div", { class: "notice" }, d.exporter_error) : null, exporterAccess(definition?.hostCapability, fields),
       invoiceOnly, field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
-    [{ label: "Save", class: "primary", onclick: async () => {
-      const body = { type: d.type, exporter_version: definition?.version, name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), booking: changedBooking(), fields: changedFields() };
-      if (isNew) await api("POST", "/api/destinations", { ...body, enabled: true }); else await api("PATCH", `/api/destinations/${d.id}`, body);
+    [{ label: "Test", keep: true, onclick: () => gate.test() },
+    { label: "Save", class: "primary", gate, onclick: async () => {
+      const wanted = { ...body(), name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), booking: changedBooking() };
+      if (isNew) await api("POST", "/api/destinations", { ...wanted, enabled: true }); else await api("PATCH", `/api/destinations/${d.id}`, wanted);
       toast("Saved"); await reload("destinations", "state"); render();
     } }], true);
 }
@@ -5961,7 +6165,7 @@ function newPluginIntegration(p) {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
   integrationDialog({ kind: "plugin", plugin_id: p.id, name: p.name, in_run_all: true, credentials: {}, config: {} });
 }
-// Form parts for an integration; returns [elements, collect()].
+// Form parts for an integration; returns [elements, collect(), the test of a mailbox].
 function integrationForm(i, section) {
   const plugin = S.plugins.find((p) => p.id === i.plugin_id);
   const def = plugin?.definition || {};
@@ -5970,24 +6174,34 @@ function integrationForm(i, section) {
     const f = {
       server: inp(e.imap_server, { placeholder: "imap.example.com" }), port: h("input", { type: "number", value: e.imap_port || 993 }),
       tls: checkbox("Secure connection (TLS)", e.tls !== false, null, true), user: inp(e.username, { placeholder: "you@example.com" }),
-      pass: h("input", { type: "password", value: e.password || "", placeholder: "Password or app password" }),
+      pass: h("input", { type: "password", value: e.password || "", placeholder: "Password or app password", "aria-label": "Password" }),
       boxes: inp((e.mailboxes || ["INBOX"]).join(", ")), start: h("input", { type: "date", value: e.start_date || "" }), rcpt: inp((e.recipients || []).join(", "), { placeholder: "optional" }),
     };
     const collect = () => ({ email: { imap_server: f.server.value.trim(), imap_port: Number(f.port.value) || 993, tls: f.tls.input.checked, username: f.user.value.trim(), password: f.pass.value,
       mailboxes: f.boxes.value.split(",").map((s) => s.trim()).filter(Boolean), start_date: f.start.value, recipients: f.rcpt.value.split(",").map((s) => s.trim()).filter(Boolean) } });
+    const { mailboxes, start_date, recipients, ...saved } = collect().email;
+    const before = JSON.stringify(saved);
     const preset = (server) => { f.server.value = server; f.port.value = 993; f.tls.input.checked = true; };
     return [[
       h("div", { class: "row", style: "margin-bottom:12px" }, h("span", { class: "muted small" }, "Presets:"),
         ...[["Gmail", "imap.gmail.com"], ["Outlook", "outlook.office365.com"], ["iCloud", "imap.mail.me.com"], ["GMX", "imap.gmx.net"]].map(([l, s]) => h("button", { class: "btn sm", onclick: () => preset(s) }, l))),
       h("div", { class: "grid2" }, field("Mail server (IMAP)", f.server), field("Port", f.port)), f.tls,
-      h("div", { class: "grid2" }, field("Username", f.user), field("Password", f.pass, "Gmail and Outlook need an app password.")),
+      h("div", { class: "grid2" }, field("Username", f.user), field("Password", secretField(f.pass), "Gmail and Outlook need an app password.")),
       field("Mailboxes", f.boxes, "Folders to look through, separated by commas."),
       h("div", { class: "grid2" }, field("Only emails since", f.start, "Empty: the organization's Skip-before date, else the last 90 days."), field("Only emails to", f.rcpt, "Addresses, separated by commas.")),
-      h("button", { class: "btn sm", onclick: async (ev) => { ev.target.disabled = true; try { const body = collect().email; if (body.password === "********") throw new Error("Enter the password again to test the connection"); const r = await api("POST", "/api/email/test", body); toast(`Connected. Mailboxes: ${r.mailboxes.slice(0, 8).join(", ")}`); } catch (er) { fail(er); } ev.target.disabled = false; } }, "Test connection"),
-    ], collect];
+    ], collect, {
+      connection: () => {
+        const { mailboxes, start_date, recipients, ...access } = collect().email;
+        return access.password && (!i.id || JSON.stringify(access) !== before) ? access : null;
+      },
+      test: async () => {
+        const found = await api("POST", "/api/email/test", { ...collect().email, integration: i.id });
+        return `Connected. Mailboxes: ${found.mailboxes.slice(0, 8).join(", ")}`;
+      },
+    }];
   }
   const c = i.credentials || {};
-  const user = inp(c.username, { autocomplete: "off" }), pass = h("input", { type: "password", value: c.password || "", autocomplete: "new-password" }), otp = inp(c.otp_secret || "", { placeholder: "Enter your TOTP secret" });
+  const user = inp(c.username, { autocomplete: "off" }), pass = h("input", { type: "password", value: c.password || "", autocomplete: "new-password", "aria-label": "Password" }), otp = inp(c.otp_secret || "", { placeholder: "Enter your TOTP secret" });
   const cfgInputs = {};
   const loadable = new Set(plugin?.option_keys || []);
   const cfgFields = Object.entries(def.configSchema || {}).filter(([, s]) => !s.hidden).map(([k, s]) => {
@@ -6019,7 +6233,7 @@ function integrationForm(i, section) {
   if (i.id && loadable.size && cfgFields.length) {
     cfgFields.push(h("div", { class: "row", style: "margin-top:4px" }, h("button", { class: "btn sm", disabled: !!S.state?.running, title: "Open the site, sign in and list the values you can choose from", onclick: () => loadChoices(i.id) }, icon("play"), "Load choices")));
   }
-  const autofill = [h("div", { class: "grid2" }, field("Username or email", user), field("Password", pass)),
+  const autofill = [h("div", { class: "grid2" }, field("Username or email", user), field("Password", secretField(pass))),
     field("One-time code secret (2FA)", otp, "Long alphanumeric string from your password manager, not the 6-digit code."),
     h("div", { class: "muted small" }, "🔒 Stored on this server and filled in automatically when the site asks for it.")];
   const config = cfgFields.length ? cfgFields : [h("div", { class: "muted" }, "This plugin has no settings.")];
@@ -6066,11 +6280,13 @@ function choiceDialog(it, again) {
 }
 function integrationDialog(i) {
   const name = inp(i.name);
-  const [els, collect] = integrationForm(i, "all");
+  const [els, collect, mailbox] = integrationForm(i, "all");
+  const gate = mailbox && testGate(mailbox.connection, mailbox.test);
   const body = () => ({ kind: i.kind, plugin_id: i.plugin_id, name: name.value, in_run_all: true, ...collect() });
   modal(`Add ${i.name}`, [field("Name", name), els], [
-    { label: "Save and run", onclick: async () => { const r = await api("POST", "/api/integrations", body()); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; startRun("force", [r.id]); } },
-    { label: "Save", class: "primary", onclick: async () => { const r = await api("POST", "/api/integrations", body()); toast("Saved"); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; render(); } },
+    ...(gate ? [{ label: "Test connection", keep: true, onclick: () => gate.test() }] : []),
+    { label: "Save and run", gate, onclick: async () => { const r = await api("POST", "/api/integrations", body()); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; startRun("force", [r.id]); } },
+    { label: "Save", class: "primary", gate, onclick: async () => { const r = await api("POST", "/api/integrations", body()); toast("Saved"); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; render(); } },
   ], true);
 }
 
@@ -6083,8 +6299,8 @@ function integrationPage(id) {
   const runningThis = S.run?.running && runItemNow && ["queued", "checking", "sign_in", "options", "choosing", "collecting"].includes(runItemNow.status);
   const lr = i.last_run || {};
   const tabs = i.kind === "email" ? [["autofill", "key", "Mailbox"], ["advanced", "doc", "Advanced"]] : [["autofill", "key", "Autofill"], ["config", "gear", "Configuration"], ["advanced", "doc", "Advanced"]];
-  const [els, collect] = integrationForm(i, tab === "config" ? "config" : "autofill");
-  const save = async () => { try { await api("PATCH", `/api/integrations/${i.id}`, collect()); toast("Saved"); await reload("integrations"); render(); } catch (e) { fail(e); } };
+  const [els, collect, mailbox] = integrationForm(i, tab === "config" ? "config" : "autofill");
+  const save = async () => { await api("PATCH", `/api/integrations/${i.id}`, collect()); toast("Saved"); await reload("integrations"); render(); };
   let tabBody;
   if (tab === "advanced") {
     const inRun = h("input", { type: "checkbox", role: "switch", checked: i.in_run_all, "aria-label": "Part of Run all", onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { in_run_all: e.target.checked }); toast("Saved"); await reload("integrations"); } });
@@ -6099,14 +6315,17 @@ function integrationPage(id) {
         rowItem("Remove integration", "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
       plugin ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), "Plugin steps"), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, "Edit plugin")) : null);
   } else {
-    tabBody = h("div", { class: "card", style: "background:var(--muted)" }, els, h("div", { class: "row", style: "margin-top:12px" }, h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: save }, "Save")));
+    tabBody = h("div", { class: "card", style: "background:var(--muted)" }, els);
   }
+  const bar = tab === "advanced" ? null : saveBar(tabBody, { save, changed: tracked(collect), ...mailbox });
+  // A run uses the saved settings.
+  const whenSaved = (action) => () => bar?.changed() ? toast("Save your changes first.", true) : action();
   const testDone = !runningThis && runItemNow && S.run?.run?.mode === "sign-in";
   const optionsDone = !runningThis && runItemNow && S.run?.run?.mode === "options";
   const missing = i.kind === "plugin" && missingPlugin("collector", i.plugin_id);
   const statusText = missing ? "Plugin not installed" : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? runItemNow.reason || "Choices loaded" : "Loading choices: " + (runItemNow.reason || runItemNow.status)) : testDone ? (runItemNow.status === "done" ? runItemNow.reason || "Sign-in works" : "Sign-in test: " + (runItemNow.reason || runItemNow.status)) : lr.status === "success" ? `Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? `Last run failed: ${lr.message}` : lr.status === "needs_sign_in" ? "Needs sign-in" : lr.status === "needs_choice" ? lr.message || "Needs a choice in Configuration" : lr.status ? `Last run ${ago(lr.at)}` : "Ready to run";
   const live = (S.run?.live || []).includes(i.id);
-  return h("div", { class: "content", style: "max-width:900px" },
+  return Object.assign(h("div", { class: "content", style: "max-width:900px" },
     missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, "The settings stay, but nothing is collected until you install it.")) : null,
     h("div", { class: "card", style: "padding:0;overflow:hidden" },
       h("div", { class: "row", style: "padding:18px 20px 6px" }, i.kind === "email" ? h("span", { class: "mini-avatar", style: "width:30px;height:30px" }, icon("mail")) : integrationAvatar(i, "avatar"),
@@ -6118,11 +6337,11 @@ function integrationPage(id) {
         h("span", { class: "dot " + (runningThis ? "green pulse" : lr.status === "failed" ? "red" : ["needs_sign_in", "needs_choice"].includes(lr.status) ? "amber" : "") }), h("span", {}, statusText), h("span", { class: "spacer" }),
         runningThis ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop Run")
           : h("div", { class: "row" },
-            h("button", { class: "btn", disabled: S.state.running || !!missing, title: "Open the site and sign in, without collecting", onclick: () => testSignIn(i.id) }, icon("key"), "Test sign-in"),
-            h("button", { class: "btn primary", disabled: S.state.running || !!missing, onclick: () => startRun("force", [i.id]) }, icon("play"), "Start")))),
+            h("button", { class: "btn", disabled: S.state.running || !!missing, title: "Open the site and sign in, without collecting", onclick: whenSaved(() => testSignIn(i.id)) }, icon("key"), "Test sign-in"),
+            h("button", { class: "btn primary", disabled: S.state.running || !!missing, onclick: whenSaved(() => startRun("force", [i.id])) }, icon("play"), "Start")))),
     runningThis && runItemNow.status === "choosing" && runItemNow.prompt ? h("div", { class: "card row", style: "margin-top:12px" }, h("span", {}, itemText(runItemNow)), h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => choiceDialog(runItemNow, true) }, "Choose")) : null,
     live ? liveView(i.id, runItemNow) : null,
-    runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, "Run log"), h("div", { class: "log mono" }, (runItemNow.log || []).join("\n") || "Nothing yet")) : null);
+    runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, "Run log"), h("div", { class: "log mono" }, (runItemNow.log || []).join("\n") || "Nothing yet")) : null), { headActions: bar });
 }
 
 // ---------- login & start ----------
@@ -6165,7 +6384,7 @@ async function poll() {
     const sig = JSON.stringify([S.state.running, (S.run?.run?.items || []).map((i) => i.status), S.run?.live || []]);
     const vncOpen = !!$(".vnc-frame") && sig === window.__lastSig;
     window.__lastSig = sig;
-    const busy = !!$(".modal-back") || !!$(".menu") || vncOpen;
+    const busy = !!$(".modal-back") || !!$(".menu") || vncOpen || !!$(".save-bar.unsaved");
     if (!typing && !busy && !(a === "settings" && section === "backup") && (a === "collect" || a === "integration" || changed)) {
       const scrollers = [...document.querySelectorAll(".main,.page,.col-body,.pane")].map((el) => el.scrollTop);
       render();

@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const forms = require('./forms.cjs');
 
 const source = fs.readFileSync('web/app.js', 'utf8');
 const walk = (node) => Array.isArray(node) ? node.flatMap(walk) : node && typeof node === 'object' ? [node, ...node.children.flatMap(walk)] : [];
@@ -23,6 +24,13 @@ function harness() {
   });
   vm.runInContext(source.slice(source.indexOf('const NOTIFICATION_STATUS ='), source.indexOf('function backupSettings()')), context);
   vm.runInContext(source.slice(source.indexOf('function mailServerForm('), source.indexOf('function serverSettings()')), context);
+  forms(context);
+  const render = context.notificationForm;
+  context.notificationForm = (data, redraw) => {
+    const body = h('main');
+    body.headActions = { replaceChildren(...nodes) { this.children = nodes; } };
+    return [...render(data, redraw, body), ...body.headActions.children];
+  };
   const button = (tree, label) => walk(tree).find((node) => node.tag === 'button' && node.children.includes(label));
   const labelled = (tree, label) => walk(tree).find((node) => node.attrs['aria-label'] === label);
   return { context, calls, button, labelled };
@@ -40,13 +48,13 @@ test('saving keeps a secret address unless a person enters another one', async (
   const { paused, ...expected } = settings();
   assert.deepEqual(calls, [['PUT', '/api/notifications', expected]]);
   labelled(form, 'Webhook address').value = 'https://example.com/new';
-  await button(form, 'Save and send a test').attrs.onclick({ currentTarget: {} });
-  assert.equal(calls[1][2].url, 'https://example.com/new');
-  assert.equal(calls[2][1], '/api/notifications/test');
-  const saved = context.api;
-  context.api = async (...args) => { context.currentOrg = 'other'; return saved(...args); };
-  await assert.rejects(button(form, 'Save and send a test').attrs.onclick({ currentTarget: {} }), /no test was sent/);
-  assert.equal(calls.length, 4, 'the other organization gets no test');
+  assert.equal(context.bar.connection(), 'https://example.com/new');
+  await button(form, 'Send a test').attrs.onclick();
+  assert.deepEqual(calls[1], ['POST', '/api/notifications/test', { ...expected, url: 'https://example.com/new' }]);
+  assert.equal(labelled(form, 'Webhook address').value, 'https://example.com/new', 'a test keeps the input');
+  context.currentOrg = 'other';
+  await assert.rejects(context.bar.test(), /no test was sent/);
+  assert.equal(calls.length, 2, 'the other organization gets no test');
 });
 
 test('the history explains what may not have arrived', async () => {
