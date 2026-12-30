@@ -245,12 +245,7 @@ pub async fn worker(store: Arc<Store>) {
                         store.ocr_key_unchanged(&job.org, &config)?;
                         store.payment_permitted(&job)
                     },
-                    &|pages| {
-                        store.ocr_key_unchanged(&job.org, &config)?;
-                        store.reserve_payment_pages(&job, pages)?;
-                        // Counting the pages is saved to the disk, and the key can change meanwhile.
-                        store.ocr_key_unchanged(&job.org, &config)
-                    },
+                    &|pages| store.reserve_payment_pages(&job, pages, &config),
                 )
                 .await
             }

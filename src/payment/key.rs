@@ -155,7 +155,11 @@ impl crate::store::Store {
     /// Fails if the key was removed or replaced since the settings were loaded. The fingerprint
     /// of the settings does not show that, because it must not change with the key.
     pub fn ocr_key_unchanged(&self, org: &str, used: &Settings) -> Result<()> {
-        let current = self.ocr_settings(org)?;
+        self.read(|state| self.ocr_key_unchanged_in(state, org, used))
+    }
+
+    pub fn ocr_key_unchanged_in(&self, state: &State, org: &str, used: &Settings) -> Result<()> {
+        let current = self.ocr_settings_in(state, org)?;
         ensure!(
             current.is_some_and(|current| current.saved_key == used.saved_key),
             "The key changed during the analysis. Start it again"

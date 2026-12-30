@@ -178,18 +178,34 @@ impl Store {
     }
 
     /// Reserve before submission; persist before allowing network I/O. Unknown outcomes are not refunded.
+    /// The last step before an upload. It checks the document, the settings and the key, and counts
+    /// the pages, without a gap in which any of them could change.
     pub fn reserve_payment_pages(
         &self,
         job: &crate::payment::storage::PendingJob,
         pages: u32,
+        used: &crate::payment::Settings,
     ) -> anyhow::Result<()> {
-        self.reserve_payment_pages_at(job, pages, &Utc::now().format("%Y-%m").to_string())
+        let month = Utc::now().format("%Y-%m").to_string();
+        self.reserve_payment_pages_if(job, pages, &month, |state| {
+            self.ocr_key_unchanged_in(state, &job.org, used)
+        })
     }
+    #[cfg(test)]
     pub(crate) fn reserve_payment_pages_at(
         &self,
         job: &crate::payment::storage::PendingJob,
         pages: u32,
         month: &str,
+    ) -> anyhow::Result<()> {
+        self.reserve_payment_pages_if(job, pages, month, |_| Ok(()))
+    }
+    fn reserve_payment_pages_if(
+        &self,
+        job: &crate::payment::storage::PendingJob,
+        pages: u32,
+        month: &str,
+        allowed: impl FnOnce(&State) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!((1..=20).contains(&pages), "Invalid OCR page count");
         let mut state = self.lock();
@@ -210,6 +226,7 @@ impl Store {
             org.payment_ocr.enabled && org.payment_ocr.fingerprint() == job.fingerprint,
             "Payment OCR is disabled or configuration changed"
         );
+        allowed(&state)?;
         let used = org.ocr_page_usage.get(month).copied().unwrap_or(0);
         let next = used
             .checked_add(u64::from(pages))

@@ -264,6 +264,14 @@ async fn monthly_page_cap_is_persistent_and_does_not_change_cache_identity() -> 
     store.reserve_payment_pages_at(&job, 1, "2026-12")?;
     assert!(store.reserve_payment_pages_at(&job, 1, "2026-12").is_err());
     store.reserve_payment_pages_at(&job, 3, "2027-01")?;
+    // Pages of an upload that is stopped because of another key do not count.
+    let mut replaced = config.clone();
+    replaced.saved_key = crate::payment::key::SavedKey::Usable("old".into());
+    let counted = || store.read(|s| s.organizations[0].ocr_page_usage.clone());
+    let before = counted();
+    let stopped = store.reserve_payment_pages(&job, 1, &replaced);
+    assert!(stopped.unwrap_err().to_string().contains("key changed"));
+    assert_eq!(counted(), before);
     let mut changed = config.clone();
     changed.monthly_page_limit = Some(0);
     assert_eq!(config.fingerprint(), changed.fingerprint());
