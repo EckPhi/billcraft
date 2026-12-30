@@ -51,3 +51,32 @@ test('other settings are sent as before', () => {
   const view = form({ pin: { type: 'password' }, days: { type: 'number' } }, { pin: MASK, days: 30 });
   assert.deepEqual(view.config(), { pin: MASK, days: 30 });
 });
+
+test('hidden destination settings are kept until someone changes them', async () => {
+  const h = (tag, attrs, ...children) => {
+    const listeners = {};
+    return { tag, ...attrs, append() {}, addEventListener: (name, fn) => { listeners[name] = fn; }, fire: (name) => listeners[name]?.() };
+  };
+  const inputs = {}, sent = [];
+  let save;
+  const context = vm.createContext({
+    S: {}, TYPE_LABELS: {}, h, inp: (value) => h('input', { value }), exporterAccess: () => null,
+    exporterDefinitions: () => new Map([['target', { fields: ['number', 'bool', 'text'].map((type) => ({ key: type, label: type, type })) }]]),
+    field: (label, el) => { inputs[label] = el; return el; },
+    checkbox: (label, checked) => { inputs[label] = h('input', { checked }); return { input: inputs[label] }; },
+    modal: (_title, _body, [action]) => { save = action.onclick; },
+    api: async (_method, _url, body) => sent.push(JSON.parse(JSON.stringify(body.fields))),
+    toast() {}, reload: async () => {}, render() {},
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('function editDestination('), source.indexOf('// ---------- integrations ----------')), context);
+  context.editDestination({ id: '1', exporter_id: 'target', name: 'Target', fields: { number: MASK, bool: MASK, text: MASK } });
+  await save();
+  assert.deepEqual(sent.pop(), {});
+  inputs.number.value = '3';
+  inputs.bool.checked = true;
+  inputs.bool.fire('change');
+  inputs.text.value = 'new';
+  await save();
+  assert.deepEqual(sent.pop(), { number: 3, bool: true, text: 'new' });
+});

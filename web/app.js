@@ -5735,7 +5735,12 @@ function editDestination(d, isNew) {
   const fields = definition?.fields || [];
   const fieldEls = fields.filter((f) => f.type !== "folder_pattern").map(({key: k, label, type, hint}) => {
     const v = d.fields?.[k];
-    if (type === "bool") { const c = checkbox(label, !!v, hint, true); inputs[k] = () => c.input.checked; return c; }
+    if (type === "bool") { const hidden = v === "********", c = checkbox(label, !hidden && !!v, hint, true);
+      let changed = false;
+      c.input.addEventListener("change", () => { changed = true; });
+      inputs[k] = () => (hidden && !changed ? undefined : c.input.checked);
+      return c;
+    }
     if (type === "headers") {
       const ta = h("textarea", { style: "min-height:60px", class: "mono", "aria-label": label });
       const clear = Object.keys(v || {}).length ? checkbox("Clear saved headers", false) : null;
@@ -5754,7 +5759,7 @@ function editDestination(d, isNew) {
     const el = h("input", { type: type === "password" || type === "number" ? type : "text",
       value: saved ? "" : v ?? "", placeholder: saved ? "Saved" : undefined, autocomplete: "off" });
     const clear = type === "password" && saved ? checkbox(`Clear saved ${label.toLowerCase()}`, false) : null;
-    inputs[k] = () => type === "number" ? (el.value === "" ? null : Number(el.value))
+    inputs[k] = () => type === "number" && !(saved && !el.value) ? (el.value === "" ? null : Number(el.value))
       : clear?.input.checked ? "" : saved && !el.value ? undefined : el.value;
     const input = field(label, el, hint);
     return clear ? h("div", {}, input, clear) : input;

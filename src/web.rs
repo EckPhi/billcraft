@@ -2645,16 +2645,12 @@ fn apply_integration(i: &mut Integration, v: &Value) -> Result<(), String> {
         i.fresh_session = b;
     }
     if let Some(c) = v.get("config").and_then(|c| c.as_object()) {
-        // A new value is a password only if the plugin says so.
-        i.secret_config
-            .retain(|key| c.get(key).is_some_and(|value| value == MASK));
-        i.config = c
-            .iter()
-            .map(|(key, value)| {
-                let kept = i.config.get(key).filter(|_| *value == json!(MASK));
-                (key.clone(), kept.unwrap_or(value).clone())
-            })
-            .collect();
+        // Settings that the form does not show are not in the request and stay as they are.
+        for (key, value) in c.iter().filter(|(_, value)| *value != MASK) {
+            i.config.insert(key.clone(), value.clone());
+            // A new value is a password only if the plugin says so.
+            i.secret_config.remove(key);
+        }
     }
     if let Some(c) = v.get("credentials") {
         if let Some(u) = c.get("username").and_then(|x| x.as_str()) {
@@ -3799,7 +3795,9 @@ mod credential_tests {
         let path = format!("/api/integrations/{}", created["id"].as_str().unwrap());
         let changed = json!({"config": {"code": 1234}});
         let changed = send("PATCH", path, changed).await;
-        assert_eq!(changed["config"], json!({"code": MASK}));
+        let expected = json!({"pin": MASK, "region": "Wien", "code": MASK});
+        assert_eq!(changed["config"], expected);
+        store.read(|state| assert_eq!(state.integrations[0].config["pin"], "1234"));
         let state = send("GET", "/api/state".into(), Value::Null).await;
         assert_eq!(state["credentialStorage"]["status"], "unencrypted");
         Ok(())

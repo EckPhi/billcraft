@@ -155,7 +155,8 @@ The default ZIP includes invoices, PDFs, and settings with saved credentials exc
 export credentials, custom plugins and integration configuration. This ZIP is not encrypted,
 even if the data folder is. It can be restored on an installation with another key.
 Without that option, custom plugin definitions, arbitrary integration configuration, and
-connection URLs that may contain secrets are omitted. API keys and access tokens of provider
+connection URLs that may contain secrets are omitted. So are export settings with an address in
+their text, such as an email message with a link. API keys and access tokens of provider
 plugins and of the ERP connection are never included, so enter them again after a restore. A
 backup with invoices contains the ERP address, mappings, record links and bank settings, so that a restored
 installation does not send invoices twice. The [ERP connection stays

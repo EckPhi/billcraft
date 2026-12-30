@@ -13,7 +13,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -239,13 +239,23 @@ mod keychain {
     use super::Key;
     use anyhow::{ensure, Result};
 
+    /// The folder that all programs of the user share, whatever their environment variables are.
+    #[cfg(target_os = "linux")]
+    fn session_dir() -> Option<std::path::PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        let user = std::fs::metadata("/proc/self").ok()?.uid();
+        let dir = std::path::PathBuf::from(format!("/run/user/{user}"));
+        dir.is_dir().then_some(dir)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn session_dir() -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Held while the key is looked up and created. Dropping the file releases it.
     fn lock() -> Result<std::fs::File> {
-        // On Linux, programs in one session share the keychain and this folder.
-        let session = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-        let dir = session
-            .filter(|dir| cfg!(target_os = "linux") && dir.is_dir())
-            .unwrap_or_else(crate::cli::user_data_dir);
+        let dir = session_dir().unwrap_or_else(crate::cli::user_data_dir);
         std::fs::create_dir_all(&dir)?;
         let file = std::fs::File::options()
             .create(true)
@@ -290,8 +300,8 @@ pub struct Secrets {
     pub vault: Arc<Vault>,
     /// Encrypted values without a usable key, by place. They stay until someone replaces them.
     unreadable: BTreeMap<String, Unreadable>,
-    /// The JSON of credentials from before the encryption, while its key is not usable.
-    plain: BTreeSet<String>,
+    /// Credentials from before the encryption by place, while its key is not usable.
+    plain: BTreeMap<String, Value>,
     /// Something was stored unencrypted or with an earlier key.
     outdated: bool,
 }
@@ -399,22 +409,38 @@ pub fn classify(state: &mut crate::model::State) {
     }
 }
 
+/// Allows the unencrypted credentials of a data folder that was just opened to stay, if its key is
+/// not usable. Call this after migrations, which can change where a credential is.
+pub fn keep_existing(state: &mut crate::model::State) -> Result<()> {
+    if state.secrets.vault.accepts_credentials() {
+        return Ok(());
+    }
+    let mut plain = BTreeMap::new();
+    visit(&mut serde_json::to_value(&*state)?, |slot, value| {
+        if slot.secret && !blank(value) {
+            plain.insert(slot.place, value.clone());
+        }
+        Ok(())
+    })?;
+    state.secrets.plain = plain;
+    Ok(())
+}
+
 /// Whether the value is an address that shows a credential.
 pub fn credential_url(value: &Value) -> bool {
-    address(value).is_some_and(|url| {
+    let url = value
+        .as_str()
+        .and_then(|text| reqwest::Url::parse(text).ok());
+    url.is_some_and(|url| {
         !url.username().is_empty() || url.password().is_some() || url.query().is_some()
     })
 }
 
-fn address(value: &Value) -> Option<reqwest::Url> {
-    let url = reqwest::Url::parse(value.as_str()?).ok()?;
-    url.has_host().then_some(url)
-}
-
 /// Whether a setting of a destination cannot contain a credential. Backups without credentials
-/// keep only these. An exporter can use the same names for an address, whose path can have a key.
+/// keep only these. An exporter can use the same names for other content, and any address in it
+/// can have a key.
 pub fn public_destination_field(field: &str, value: &Value) -> bool {
-    if address(value).is_some() {
+    if value.as_str().is_some_and(|text| text.contains("://")) {
         return false;
     }
     matches!(
@@ -541,9 +567,6 @@ impl Secrets {
             let Some(entry) = sealed.remove(&slot.place) else {
                 if slot.secret && !blank(value) {
                     secrets.outdated = true;
-                    if secrets.vault.required {
-                        secrets.plain.insert(value.to_string());
-                    }
                 }
                 return Ok(());
             };
@@ -576,11 +599,12 @@ impl Secrets {
                     next.unreadable.insert(slot.place, kept.clone());
                 }
             } else if slot.secret {
-                let text = value.to_string();
-                if self.plain.contains(&text) {
+                if self.plain.get(&slot.place) == Some(value) {
                     // It was already stored this way, so other settings can still be saved.
-                    next.plain.insert(text);
-                } else if let (data, Some(key)) = self.vault.seal(&slot.place, &text)? {
+                    next.plain.insert(slot.place, value.clone());
+                } else if let (data, Some(key)) =
+                    self.vault.seal(&slot.place, &value.to_string())?
+                {
                     sealed.insert(slot.place, Sealed { key, data });
                     *value = json!("");
                 }

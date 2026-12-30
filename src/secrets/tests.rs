@@ -345,6 +345,8 @@ fn addresses_in_other_destination_fields_are_encrypted() -> Result<()> {
             "filePattern".into(),
             json!("https://example.com/find-me-path"),
         );
+        let message = "Open it at https://example.com/find-me-message";
+        fields.insert("recipientEmail".into(), json!(message));
         fields.insert("subject".into(), json!("Invoice {{invoiceId}}"));
     });
     let db = store.db.lock().unwrap();
@@ -380,6 +382,13 @@ fn a_broken_key_file_never_leads_to_unencrypted_credentials() -> Result<()> {
     assert!(store
         .try_update(|state| {
             state.integrations[0].credentials.password = "find-me-new".into();
+            Ok(())
+        })
+        .is_err());
+    // The same password in another place would be a new copy without encryption.
+    assert!(store
+        .try_update(|state| {
+            state.settings.smtp.password = "find-me-imap".into();
             Ok(())
         })
         .is_err());

@@ -56,6 +56,7 @@ pub fn open(dir: &Path, keys: Keys) -> Result<(Connection, State)> {
             Err(error) => return Err(error.into()),
         };
         crate::store::migrate(&mut state);
+        crate::secrets::keep_existing(&mut state)?;
         let tx = db.transaction()?;
         tx.execute_batch(
             "CREATE TABLE app_state (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
