@@ -404,13 +404,10 @@ async fn run_corpus() -> Result<()> {
             record["local"]["detailed"] = detailed::score(&case.detailed, Some(&layout), None);
         }
         if let Some(key) = &key {
-            let request = if template == "detailed" {
-                detailed::request(&pdf, count)
-            } else {
-                provider::request(&pdf, count)
-            };
+            let request = detailed::request(&pdf, count, template == "detailed")?;
             let started = Instant::now();
-            let response = provider::send_response(
+            let response = provider::send(
+                "Mistral",
                 request,
                 count,
                 "https://api.eu.mistral.ai/v1/ocr",

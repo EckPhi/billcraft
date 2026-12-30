@@ -1,13 +1,39 @@
 //! Detailed schema and evidence scoring for the opt-in benchmark.
-use super::super::{provider, Analysis};
+use super::super::{plugin, provider, Analysis};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
-pub(super) use super::super::mistral_template::request;
 use super::super::mistral_template::{annotations, ValueWithEvidence};
 #[cfg(test)]
 use crate::invoice_details::printed_decimal as decimal;
+
+/// The pilot request, or its standard baseline without the detailed fields.
+pub(super) fn request(pdf: &[u8], pages: u32, detailed: bool) -> anyhow::Result<Value> {
+    let mut wanted = super::super::mistral_template::wanted((!detailed).then_some(&[]));
+    wanted.invoice_fields = super::super::invoice::FIELDS;
+    for group in wanted.detail_groups.as_array_mut().into_iter().flatten() {
+        // Keep the pilot request comparable with its baseline.
+        if group["name"] == "payment_details" {
+            let fields = group["fields"].as_array_mut().unwrap();
+            fields.retain(|field| field["name"] != "remittance");
+        }
+    }
+    let mut body = plugin::mistral()?.prepare(pages, &wanted)?;
+    plugin::insert_pdf(&mut body, pdf)?;
+    Ok(body)
+}
+
+fn detailed_annotations(
+    response: &Value,
+    analysis: &Analysis,
+) -> BTreeMap<String, ValueWithEvidence> {
+    let reading = plugin::mistral().and_then(|plugin| plugin.read(response.clone()));
+    reading.map_or_else(
+        |_| BTreeMap::new(),
+        |reading| annotations(&reading, analysis),
+    )
+}
 
 fn from_standard(analysis: Option<&Analysis>) -> BTreeMap<String, ValueWithEvidence> {
     let Some(analysis) = analysis else {
@@ -75,7 +101,7 @@ pub(super) fn score(truth: &Truth, analysis: Option<&Analysis>, response: Option
     // own detailed predictions so gaps are recorded, not filled by the standard schema.
     let values = match response {
         Some(response) => analysis
-            .map(|analysis| annotations(response, analysis))
+            .map(|analysis| detailed_annotations(response, analysis))
             .unwrap_or_default(),
         None => from_standard(analysis),
     };
@@ -94,12 +120,12 @@ pub(super) fn score(truth: &Truth, analysis: Option<&Analysis>, response: Option
 
 #[test]
 fn detailed_request_preserves_standard_fields_and_requires_nullable_evidence() {
-    let request = request(b"%PDF-1.7", 1);
-    let schema = &request["document_annotation_format"]["json_schema"]["schema"]["properties"];
+    let detailed = request(b"%PDF-1.7", 1, true).unwrap();
+    let standard = request(b"%PDF-1.7", 1, false).unwrap();
+    let schema = &detailed["document_annotation_format"]["json_schema"]["schema"]["properties"];
     assert_eq!(
         schema["invoice"],
-        provider::request(b"%PDF-1.7", 1)["document_annotation_format"]["json_schema"]["schema"]
-            ["properties"]["invoice"]
+        standard["document_annotation_format"]["json_schema"]["schema"]["properties"]["invoice"]
     );
     let detailed = &schema["invoice_detail"]["properties"];
     assert_eq!(
@@ -187,5 +213,5 @@ fn detailed_payment_rows_reject_individually_grounded_cross_account_quotes() {
         "Invoice A\nBank name: A\n{first}\nPayment reference: A-REF\nAlternative bank name: B\n{second}\nPayment reference: B-REF"
     )}],"document_annotation":annotation.to_string()});
     let analysis = provider::parse_response(&response, 1).unwrap();
-    assert!(annotations(&response, &analysis).is_empty());
+    assert!(detailed_annotations(&response, &analysis).is_empty());
 }

@@ -1,6 +1,6 @@
-//! Invoice annotation schema and source validation for Mistral OCR.
-use super::{invoice, provider, Analysis, Evidence};
-use serde_json::{json, Map, Value};
+//! The invoice fields that an OCR plugin can recognize, and the checks of their sources.
+use super::{invoice, plugin, provider, Analysis, Evidence};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Fields = &'static [(&'static str, &'static str)];
@@ -141,91 +141,39 @@ pub(super) fn extraction_fields(configured: Option<&[String]>) -> BTreeSet<Strin
     )
 }
 
-fn object(group: &str, fields: Fields, selected: &BTreeSet<String>) -> Option<Value> {
-    let properties: Map<_, _> = fields.iter().filter(|(name, _)| selected.contains(&format!("{group}.{name}"))).map(|(name, description)| {
-        (name.to_string(), json!({
-            "type":["object","null"], "description":description, "additionalProperties":false,
-            "required":["raw","quote","page"],"properties":{
-                "raw":{"type":"string","description":"Exact value as printed"},
-                "quote":{"type":"string","description":"Exact source excerpt, with the printed label or row when available"},
-                "page":{"type":"integer","minimum":1}
-            }
-        }))
-    }).collect();
-    (!properties.is_empty()).then(|| {
-        json!({"type":"object","additionalProperties":false,
-        "required":properties.keys().collect::<Vec<_>>(), "properties":properties})
-    })
-}
-
-#[cfg(test)]
-pub(super) fn request(pdf: &[u8], pages: u32) -> Value {
-    build_request(pdf, pages, None, true)
-}
-
-pub(super) fn production_request(pdf: &[u8], pages: u32, fields: Option<&[String]>) -> Value {
-    build_request(pdf, pages, fields, false)
-}
-
-pub(crate) fn response_schema(fields: Option<&[String]>) -> Value {
-    let mut request = production_request(&[], 1, fields);
-    std::mem::take(&mut request["document_annotation_format"]["json_schema"]["schema"])
-}
-
-fn build_request(pdf: &[u8], pages: u32, fields: Option<&[String]>, keep_standard: bool) -> Value {
-    let mut request = provider::request(pdf, pages);
-    request["document_annotation_prompt"] = json!(provider::annotation_prompt(keep_standard));
-    let mut selected = extraction_fields(fields);
-    if keep_standard {
-        // Keep the earlier pilot request comparable with its baseline.
-        selected.remove("payment_details.remittance");
-    }
-    let mut properties: Map<_, _> = GROUPS
+/// The selected fields, as OCR plugins get them. A group with `rows` can repeat.
+fn groups(selected: &BTreeSet<String>) -> Value {
+    let group = |name: &str, rows: Option<usize>, fields: Fields| {
+        let fields = fields
+            .iter()
+            .filter(|(field, _)| selected.contains(&format!("{name}.{field}")));
+        json!({
+            "name": name, "rows": rows,
+            "fields": fields.map(|(name, description)| json!({"name": name, "description": description}))
+                .collect::<Vec<_>>()
+        })
+    };
+    let single = GROUPS
         .iter()
-        .filter_map(|(name, fields)| Some((name.to_string(), object(name, fields, &selected)?)))
-        .collect();
-    properties.extend(LISTS.iter().filter_map(|(name, max, fields)| {
-        let row = object(name, fields, &selected)?;
-        Some((
-            name.to_string(),
-            json!({"type":"array","maxItems":max,"items":row}),
-        ))
-    }));
-    let schema = &mut request["document_annotation_format"]["json_schema"]["schema"];
-    if !keep_standard {
-        schema["properties"]
-            .as_object_mut()
-            .expect("standard properties")
-            .remove("invoice");
-        schema["required"]
-            .as_array_mut()
-            .expect("standard requirements")
-            .retain(|field| field != "invoice");
+        .map(|(name, fields)| group(name, None, fields));
+    let lists = LISTS
+        .iter()
+        .map(|(name, rows, fields)| group(name, Some(*rows), fields));
+    single.chain(lists).collect()
+}
+
+pub(super) fn wanted(fields: Option<&[String]>) -> plugin::Wanted<'static> {
+    plugin::Wanted {
+        payment_fields: super::FIELDS,
+        detail_groups: groups(&extraction_fields(fields)),
+        ..Default::default()
     }
-    if properties.is_empty() {
-        return request;
-    }
-    let required = properties.keys().collect::<Vec<_>>();
-    schema["properties"]["invoice_detail"] = json!({
-        "type":"object","additionalProperties":false,"required":required,"properties":properties
-    });
-    schema["required"]
-        .as_array_mut()
-        .expect("required standard fields")
-        .push(json!("invoice_detail"));
-    let prompt = request["document_annotation_prompt"]
-        .as_str()
-        .expect("standard prompt");
-    request["document_annotation_prompt"] = json!(format!("{prompt} {}", concat!(
-        "In invoice_detail, copy only explicit printed values. Extract the explicitly billed recipient only into recipient; keep it separate from issuer and all payment details. ",
-        "Keep line items and tax rows in page and reading order. Give every value in one item or tax row the same full printed row quote. ",
-        "Keep each payment account in its own row and preserve distinct references. A payment method alone ",
-        "can form a row when no account is printed. Do not copy values from slips or QR codes. ",
-        "Do not compute due dates, amounts, taxes, or quantities. Use null for missing or ambiguous fields ",
-        "and empty arrays when there are no rows. On standalone slips return only null fields and empty arrays ",
-        "in invoice_detail. Use the exact value and the source page and excerpt for every claim."
-    )));
-    request
+}
+
+/// The schema that the settings show for the selected fields.
+pub(crate) fn response_schema(fields: Option<&[String]>) -> anyhow::Result<Value> {
+    let mut request = plugin::mistral()?.prepare(1, &wanted(fields))?;
+    Ok(request["document_annotation_format"]["json_schema"]["schema"].take())
 }
 
 #[derive(Clone, Debug)]
@@ -255,7 +203,7 @@ fn normalize(field: &str, raw: &str) -> Option<String> {
 }
 
 pub(super) fn annotations(
-    response: &Value,
+    reading: &plugin::Reading,
     analysis: &Analysis,
 ) -> BTreeMap<String, ValueWithEvidence> {
     if analysis.partial
@@ -266,24 +214,12 @@ pub(super) fn annotations(
     {
         return BTreeMap::new();
     }
-    let annotation: Value = response["document_annotation"]
-        .as_str()
-        .and_then(|json| serde_json::from_str(json).ok())
-        .unwrap_or_default();
-    let pages: BTreeMap<_, _> = response["pages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|page| {
-            let number = u32::try_from(page["index"].as_u64()?)
-                .ok()?
-                .checked_add(1)?;
-            let text = provider::invoice_section(
-                page["markdown"].as_str()?,
-                number,
-                &analysis.instructions,
-            );
-            Some((number, (page, text)))
+    let pages: BTreeMap<_, _> = reading
+        .pages
+        .iter()
+        .map(|page| {
+            let text = provider::invoice_section(&page.text, page.number, &analysis.instructions);
+            (page.number, (page, text))
         })
         .collect();
     let read = |group: &str, row: &Value, fields: Fields| -> BTreeMap<String, ValueWithEvidence> {
@@ -336,7 +272,7 @@ pub(super) fn annotations(
             })
             .collect()
     };
-    let detail = &annotation["invoice_detail"];
+    let detail = &reading.fields["invoice_detail"];
     let mut values = BTreeMap::new();
     for (group, fields) in GROUPS {
         values.extend(read(group, &detail[group], fields));
@@ -397,7 +333,7 @@ fn prefer_parsed_cells<K: Copy + Ord>(
 }
 
 pub(super) fn apply_annotations(
-    response: &Value,
+    reading: &plugin::Reading,
     analysis: &mut Analysis,
     fields: Option<&[String]>,
 ) {
@@ -427,7 +363,7 @@ pub(super) fn apply_annotations(
     let mut items = BTreeMap::new();
     let mut taxes = BTreeMap::new();
     let mut accounts = BTreeMap::new();
-    for (path, value) in annotations(response, analysis) {
+    for (path, value) in annotations(reading, analysis) {
         let Some((group, key)) = path.split_once('.') else {
             continue;
         };
@@ -545,14 +481,22 @@ mod tests {
     use crate::invoice_details::{Field, ItemField};
     use crate::payment::Settings;
 
-    fn schema(request: &Value) -> &Value {
-        &request["document_annotation_format"]["json_schema"]["schema"]
+    fn read(response: &Value) -> plugin::Reading {
+        plugin::mistral().unwrap().read(response.clone()).unwrap()
+    }
+
+    #[test]
+    fn the_request_does_not_change_unnoticed() -> anyhow::Result<()> {
+        let request = plugin::mistral()?.prepare(3, &wanted(None))?;
+        let saved = include_str!("../../tests/fixtures/ocr/mistral-request.json");
+        assert_eq!(request, serde_json::from_str::<Value>(saved)?);
+        Ok(())
     }
 
     #[test]
     fn production_defaults_to_advanced_schema_and_requests_only_selected_fields() {
-        let factory = production_request(b"%PDF-1.7", 1, None);
-        let factory = &schema(&factory)["properties"];
+        let factory = response_schema(None).unwrap();
+        let factory = &factory["properties"];
         assert!(factory.get("invoice").is_none());
         assert!(
             factory["invoice_detail"]["properties"]["items"]["items"]["properties"]["unit_price"]
@@ -561,8 +505,8 @@ mod tests {
         assert!(factory["invoice_detail"]["properties"]["tax_breakdown"].is_object());
 
         let fields = ["items.quantity".into(), "invoice_details.due_date".into()];
-        let custom = production_request(b"%PDF-1.7", 1, Some(&fields));
-        let properties = &schema(&custom)["properties"];
+        let custom = response_schema(Some(&fields)).unwrap();
+        let properties = &custom["properties"];
         assert_eq!(
             properties["invoice_detail"]["properties"]["items"]["items"]["required"],
             json!(["quantity"])
@@ -576,8 +520,8 @@ mod tests {
             .is_none());
         assert!(properties["instructions"].is_object());
         assert!(properties["invoice_payments"].is_object());
-        let empty = production_request(b"%PDF-1.7", 1, Some(&[]));
-        assert!(schema(&empty)["properties"].get("invoice_detail").is_none());
+        let empty = response_schema(Some(&[])).unwrap();
+        assert!(empty["properties"].get("invoice_detail").is_none());
     }
 
     fn analysis(markdown: &str, detail: Value, selected: Option<&[String]>) -> Analysis {
@@ -586,7 +530,7 @@ mod tests {
             "document_annotation": json!({"classification":"ordinary_invoice", "instructions":[], "invoice_detail":detail}).to_string()
         });
         let mut analysis = provider::parse_response(&response, 1).unwrap();
-        apply_annotations(&response, &mut analysis, selected);
+        apply_annotations(&read(&response), &mut analysis, selected);
         analysis
     }
 
@@ -670,7 +614,7 @@ mod tests {
             "items.quantity".into(),
             "items.unit_price".into(),
         ];
-        apply_annotations(&response, &mut analysis, Some(&selected));
+        apply_annotations(&read(&response), &mut analysis, Some(&selected));
         let details = analysis.detailed_invoice.details;
         assert_eq!(
             details.fields[&Field::DueDate].as_ref().unwrap().value,

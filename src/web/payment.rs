@@ -83,9 +83,10 @@ pub(super) async fn template_schema(
     if let Some(fields) = fields.as_deref() {
         crate::payment::mistral_template::validate(fields).map_err(bad)?;
     }
-    Ok(Json(crate::payment::mistral_template::response_schema(
-        fields.as_deref(),
-    )))
+    let schema = tokio::task::spawn_blocking(move || {
+        crate::payment::mistral_template::response_schema(fields.as_deref())
+    });
+    Ok(Json(schema.await.map_err(bad)?.map_err(bad)?))
 }
 
 pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
