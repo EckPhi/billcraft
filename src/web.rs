@@ -3,6 +3,7 @@ use crate::api_auth::Credential;
 use crate::model::*;
 use crate::plugin_store::package;
 use crate::runner::App;
+use crate::store::IntakeError;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -2253,6 +2254,7 @@ async fn upload(
     let org = org_for_write(&web, &headers)?;
     let mut added = 0;
     let mut skipped = 0;
+    let mut duplicates = Vec::new();
     while let Ok(Some(field)) = mp.next_field().await {
         let name = field.file_name().unwrap_or("document.pdf").to_string();
         let Ok(bytes) = field.bytes().await else {
@@ -2269,10 +2271,7 @@ async fn upload(
             date: Utc::now().format("%Y-%m-%d").to_string(),
             vendor: String::new(),
             vendor_id: None,
-            invoice_id: name
-                .trim_end_matches(".pdf")
-                .trim_end_matches(".PDF")
-                .to_string(),
+            invoice_id: String::new(),
             amount: None,
             currency: None,
             note: String::new(),
@@ -2287,18 +2286,35 @@ async fn upload(
             invoice_details: Default::default(),
             payment_review: None,
             email: None,
-            metadata: Default::default(),
+            metadata: file_metadata(&name),
             exports: Default::default(),
             run_id: None,
             tags: Default::default(),
         };
-        if web.app.store.add_document(doc, &bytes).is_some() {
-            added += 1;
-        } else {
-            skipped += 1;
+        match web.app.store.store_document(doc, &bytes) {
+            Ok(_) => added += 1,
+            Err(IntakeError::Duplicate { id, deleted, .. }) => {
+                skipped += 1;
+                let prior = web.app.store.read(|state| {
+                    let prior = state.documents.iter().find(|doc| doc.id == id);
+                    prior.map(|doc| doc.label().to_owned())
+                });
+                duplicates.push(json!({
+                    "file": name, "id": id, "name": prior, "deleted": deleted,
+                }));
+            }
+            Err(IntakeError::Storage(error)) => {
+                eprintln!("Could not store an uploaded PDF: {error}");
+                return Err(err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not store the uploaded PDF",
+                ));
+            }
         }
     }
-    Ok(Json(json!({"added": added, "skipped": skipped})))
+    Ok(Json(
+        json!({"added": added, "skipped": skipped, "duplicates": duplicates}),
+    ))
 }
 
 async fn upload_scan(
@@ -2308,7 +2324,6 @@ async fn upload_scan(
     mut mp: Multipart,
     auto_export: bool,
 ) -> ApiResult {
-    use crate::store::IntakeError;
     if auto_export
         && !has_upload_token(web, headers)
         // require_login already authenticated the bearer and checked its upload scope.
@@ -4310,6 +4325,42 @@ mod tag_tests {
             assert!(state.documents[0].vendor_id.is_none());
             assert_eq!(state.documents[0].metadata["vendor_match_ambiguous"], true);
         });
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uploads_with_the_same_name_are_different_invoices() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let part = |name: &str, content: &str| {
+            format!("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n{content}\r\n")
+        };
+        let body = part("invoice.pdf", "%PDF-1.7 one")
+            + &part("invoice.pdf", "%PDF-1.7 two")
+            + &part("copy.pdf", "%PDF-1.7 one")
+            + &part("note.txt", "text")
+            + "--b--\r\n";
+        let request = Request::post("/api/documents/upload")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .body(Body::from(body))?;
+        let reply = router.oneshot(request).await?;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let reply: Value =
+            serde_json::from_slice(&axum::body::to_bytes(reply.into_body(), 1 << 20).await?)?;
+        assert_eq!((&reply["added"], &reply["skipped"]), (&json!(2), &json!(2)));
+        let first = store.read(|state| {
+            for doc in &state.documents {
+                assert_eq!(doc.invoice_id, "");
+                assert_eq!(doc.metadata["file_name"], "invoice.pdf");
+            }
+            state.documents[0].id.clone()
+        });
+        assert_eq!(
+            reply["duplicates"],
+            json!([{"file": "copy.pdf", "id": first, "name": "invoice.pdf", "deleted": false}])
+        );
         Ok(())
     }
 

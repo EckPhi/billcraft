@@ -175,6 +175,7 @@ pub fn write_document(db: &Connection, doc: &Document, replace: bool) -> Result<
     let search = serde_json::to_string(&[
         doc.vendor.to_lowercase(),
         doc.invoice_id.to_lowercase(),
+        doc.file_name().to_lowercase(),
         doc.note.to_lowercase(),
         doc.email
             .as_ref()
@@ -272,6 +273,8 @@ pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> R
     Ok(())
 }
 
+/// The saved document with the same PDF, or with the same invoice number from the same collector.
+/// Mailed, uploaded and scanned files only count as the same if their content is.
 pub fn duplicate(db: &Connection, doc: &Document, hash: &str) -> Result<Option<Document>> {
     let found: Option<String> = db
         .query_row(
@@ -279,7 +282,7 @@ pub fn duplicate(db: &Connection, doc: &Document, hash: &str) -> Result<Option<D
                SELECT min(candidate) FROM (
                  SELECT rowid AS candidate FROM documents WHERE org_id = ?1 AND pdf_hash = ?2
                  UNION ALL
-                 SELECT rowid FROM documents WHERE org_id = ?1 AND ?3 <> '' AND ?4 <> 'scan'
+                 SELECT rowid FROM documents WHERE org_id = ?1 AND ?3 <> '' AND ?4 NOT IN ('scan', 'email', 'local')
                    AND invoice_id = ?3 AND integration_id IS ?5 AND json_extract(data, '$.provider') = ?4
                )
              )",

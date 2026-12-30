@@ -6,6 +6,9 @@ details** for an existing document, then **Refresh evidence** to see queued or r
 Use **Upload scan** in the Inbox to add a PDF, PNG or JPEG for review. Image uploads are
 stored as a one-page PDF preview with the original orientation applied.
 
+A file from an email or an upload starts without an invoice ID. BillCraft shows the file name instead, but
+never sends it to the ERP as the invoice number.
+
 In the Inbox, invoice OCR can prefill missing vendor, invoice ID, issue date, total and currency
 for review. Page buttons open the evidence. Save the invoice to keep the reviewed values.
 Mistral proposes invoice fields with supporting page text. Azure, Google Document AI, Docling

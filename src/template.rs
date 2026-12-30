@@ -94,11 +94,10 @@ pub fn safe_name(s: &str) -> String {
 pub fn export_vars(doc: &crate::model::Document) -> Value {
     let date = NaiveDate::parse_from_str(&doc.date, "%Y-%m-%d")
         .unwrap_or_else(|_| Utc::now().date_naive());
-    let invoice_id = if doc.invoice_id.is_empty() {
-        doc.id.clone()
-    } else {
-        doc.invoice_id.clone()
-    };
+    let mut invoice_id = doc.label();
+    if doc.invoice_id.is_empty() {
+        invoice_id = without_pdf(invoice_id);
+    }
     serde_json::json!({
         "vendor": if doc.vendor.is_empty() { "Unknown Vendor".to_string() } else { doc.vendor.clone() },
         "invoiceId": invoice_id,
@@ -111,6 +110,16 @@ pub fn export_vars(doc: &crate::model::Document) -> Value {
         "amount": js_number(doc.amount.unwrap_or(0.0)),
         "type": doc.doc_type,
     })
+}
+
+/// A file name without its extension, unless that is all it has.
+fn without_pdf(name: &str) -> &str {
+    let stem = name
+        .len()
+        .checked_sub(4)
+        .and_then(|end| name.split_at_checked(end))
+        .filter(|(stem, end)| !stem.is_empty() && end.eq_ignore_ascii_case(".pdf"));
+    stem.map_or(name, |(stem, _)| stem)
 }
 
 /// Numbers print like JavaScript does: 20 rather than 20.0.
@@ -466,6 +475,18 @@ fn ymd(y: &str, m: &str, d: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_missing_invoice_number_falls_back_to_the_file_name() {
+        let mut doc: crate::model::Document = serde_json::from_value(serde_json::json!({
+            "id":"inv", "org_id":"o", "type":"invoice", "date":"2026-12-01", "provider":"local",
+            "pdf_file":"", "created_at":"2026-12-01T00:00:00Z", "metadata":{"file_name":"Rechnung 12.PDF"}
+        }))
+        .unwrap();
+        assert_eq!(export_vars(&doc)["invoiceId"], "Rechnung 12");
+        doc.metadata.clear();
+        assert_eq!(export_vars(&doc)["invoiceId"], "inv");
+    }
+
     #[test]
     fn classified_patterns_use_stable_groups_and_safe_effective_names() {
         use crate::{classification::Classification, model::*, tags::Catalog};

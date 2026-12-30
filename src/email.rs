@@ -3,6 +3,7 @@
 use crate::model::*;
 use crate::plugin::Outcome;
 use crate::runner::App;
+use crate::store::IntakeError;
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use futures_util::StreamExt;
@@ -319,6 +320,27 @@ pub(crate) fn assign_vendor(state: &State, doc: &mut Document) {
     }
 }
 
+/// The log line for an attachment that is already saved.
+fn skipped(name: &str, prior: &Document) -> String {
+    let name = if name.is_empty() {
+        "an attachment"
+    } else {
+        name
+    };
+    let mut line = format!(
+        "Skipped {name}: the same file is already saved as {}",
+        prior.label()
+    );
+    if !prior.vendor.is_empty() {
+        line += &format!(" from {}", prior.vendor);
+    }
+    line += &format!(" ({})", prior.date);
+    if prior.deleted_at.is_some() {
+        line += ", in the trash";
+    }
+    line
+}
+
 /// Turn every PDF attachment of a message into a document. Returns (found, new).
 fn save_message(
     app: &Arc<App>,
@@ -358,7 +380,7 @@ fn save_message(
         return (0, 0);
     }
     let (mut found, mut new) = (0, 0);
-    for (n, part) in msg.attachments().enumerate() {
+    for part in msg.attachments() {
         let ct = part
             .content_type()
             .map(|c| format!("{}/{}", c.ctype(), c.subtype().unwrap_or("")).to_lowercase())
@@ -372,15 +394,6 @@ fn save_message(
             continue;
         }
         found += 1;
-        let stem = name
-            .trim_end_matches(".pdf")
-            .trim_end_matches(".PDF")
-            .to_string();
-        let invoice_id = if stem.is_empty() {
-            format!("{}-{}", message_id, n + 1)
-        } else {
-            stem
-        };
         let doc = Document {
             id: new_id(),
             org_id: integration.org_id.clone(),
@@ -388,7 +401,7 @@ fn save_message(
             date: date.clone(),
             vendor: String::new(),
             vendor_id: None,
-            invoice_id,
+            invoice_id: String::new(),
             amount: None,
             currency: None,
             note: String::new(),
@@ -410,25 +423,35 @@ fn save_message(
                 message_id: message_id.clone(),
                 forwarded_by: None,
             }),
-            metadata: Default::default(),
+            metadata: file_metadata(&name),
             exports: Default::default(),
             run_id: Some(run_id.to_string()),
             tags: Default::default(),
         };
-        if let Some(saved) = app.store.add_document(doc, bytes) {
-            new += 1;
-            let sender = if saved.vendor.is_empty() {
-                &from_address
-            } else {
-                &saved.vendor
-            };
-            app.item_log(
-                &integration.id,
-                format!("New PDF from {sender} ({subject})"),
-            );
-            if saved.status == DocStatus::Accepted {
-                app.auto_export(saved.id);
+        let line = match app.store.store_document(doc, bytes) {
+            Ok(saved) => {
+                new += 1;
+                let sender = if saved.vendor.is_empty() {
+                    &from_address
+                } else {
+                    &saved.vendor
+                };
+                let line = format!("New PDF from {sender} ({subject})");
+                if saved.status == DocStatus::Accepted {
+                    app.auto_export(saved.id);
+                }
+                line
             }
+            Err(IntakeError::Duplicate { id, .. }) => app.store.read(|state| {
+                let prior = state.documents.iter().find(|doc| doc.id == id);
+                prior.map_or_else(String::new, |prior| skipped(&name, prior))
+            }),
+            Err(IntakeError::Storage(error)) => {
+                format!("Could not save an attachment ({name}): {error}")
+            }
+        };
+        if !line.is_empty() {
+            app.item_log(&integration.id, line);
         }
     }
     (found, new)
@@ -482,5 +505,60 @@ mod tests {
             assert_eq!(invoice.status, DocStatus::Pending);
             assert_eq!(invoice.metadata["vendor_match_ambiguous"], true);
         }
+    }
+
+    /// Receives one message with one PDF and returns (found, new).
+    fn receive(app: &Arc<App>, integration: &Integration, name: &str, pdf: &str) -> (usize, usize) {
+        let raw = format!(
+            "From: billing@example.com\r\nSubject: Your invoice\r\n\
+             Date: Tue, 01 Dec 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\n\
+             Hello\r\n--B\r\nContent-Type: application/pdf; name=\"{name}\"\r\n\
+             Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n%PDF-1.7 {pdf}\r\n--B--\r\n"
+        );
+        save_message(app, integration, raw.as_bytes(), "run")
+    }
+
+    #[test]
+    fn attachments_with_the_same_name_are_different_invoices() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::open(directory.path()).unwrap());
+        let (app, _events) = App::new(store.clone(), true);
+        let integration: Integration = serde_json::from_value(json!({
+            "id": "mail", "org_id": store.org("").id, "kind": "email", "name": "Mail",
+            "created_at": "2026-12-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert_eq!(receive(&app, &integration, "invoice.pdf", "one"), (1, 1));
+        assert_eq!(receive(&app, &integration, "invoice.pdf", "two"), (1, 1));
+        assert_eq!(receive(&app, &integration, "other.pdf", "two"), (1, 0));
+        store.read(|state| {
+            assert_eq!(state.documents.len(), 2);
+            for doc in &state.documents {
+                assert_eq!(doc.invoice_id, "", "A file name is not an invoice number");
+                assert_eq!(doc.metadata["file_name"], "invoice.pdf");
+            }
+        });
+    }
+
+    #[test]
+    fn a_skipped_attachment_names_the_saved_invoice() {
+        let mut doc: Document = serde_json::from_value(json!({
+            "id": "a1", "org_id": "one", "type": "invoice", "date": "2026-12-01", "vendor": "Acme",
+            "provider": "email", "pdf_file": "", "created_at": "2026-12-01T00:00:00Z",
+            "metadata": {"file_name": "invoice.pdf"}
+        }))
+        .unwrap();
+        assert_eq!(
+            skipped("copy.pdf", &doc),
+            "Skipped copy.pdf: the same file is already saved as invoice.pdf from Acme (2026-12-01)"
+        );
+        doc.invoice_id = "R-7".into();
+        doc.vendor.clear();
+        doc.deleted_at = Some(Utc::now());
+        assert_eq!(
+            skipped("", &doc),
+            "Skipped an attachment: the same file is already saved as R-7 (2026-12-01), in the trash"
+        );
     }
 }

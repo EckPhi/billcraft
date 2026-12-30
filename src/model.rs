@@ -144,6 +144,43 @@ pub struct Document {
     pub tags: TagAssignments,
 }
 
+/// Metadata key for the name of a mailed or uploaded file. It is not an invoice number.
+pub const FILE_NAME: &str = "file_name";
+
+impl Document {
+    /// The name of the mailed or uploaded file, or an empty string.
+    pub fn file_name(&self) -> &str {
+        self.metadata
+            .get(FILE_NAME)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
+    /// What people know the document by: its number, else its file name, else its id.
+    pub fn label(&self) -> &str {
+        Some(self.number_or_file())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.id)
+    }
+
+    /// The invoice number for lists, or the file name while there is none. Never send it to the ERP.
+    pub fn number_or_file(&self) -> &str {
+        if self.invoice_id.is_empty() {
+            self.file_name()
+        } else {
+            &self.invoice_id
+        }
+    }
+}
+
+/// The metadata of a file that came without an invoice number.
+pub fn file_metadata(name: &str) -> BTreeMap<String, Value> {
+    let name = Some(name.trim()).filter(|name| !name.is_empty());
+    name.map(|name| (FILE_NAME.into(), name.into()))
+        .into_iter()
+        .collect()
+}
+
 /// The tag layers of one invoice. Rules fill `automatic`; people change the other fields.
 /// Overrides are kept by tag id, so a tag that moves to another group takes them along.
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
