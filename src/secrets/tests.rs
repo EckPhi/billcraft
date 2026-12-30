@@ -296,3 +296,203 @@ fn only_a_valid_key_outside_the_data_folder_is_used() -> Result<()> {
     assert!(key_file(&dir.path().join("missing"), &data).is_err());
     Ok(())
 }
+
+fn broken() -> Keys {
+    Keys::Same(Arc::new(Vault {
+        source: Some(Source::File),
+        problem: Some("The file has no key.".into()),
+        required: true,
+        ..Default::default()
+    }))
+}
+
+fn change_pin_type(state: &mut State) {
+    let field = &mut state.plugins[0].definition["configSchema"]["pin"];
+    *field = json!({"type": "string"});
+}
+
+#[test]
+fn a_password_stays_encrypted_after_its_plugin_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_with(dir.path(), keys(FIRST))?;
+    populate(&store)?;
+    store.update(change_pin_type);
+    drop(store);
+    let store = Store::open_with(dir.path(), keys(FIRST))?;
+    store.update(|state| state.settings.theme = "dark".into());
+    store.read(|state| {
+        let website = &state.integrations[0];
+        assert_eq!(website.config["pin"], "find-me-pin");
+        let place = config_place(&website.org_id, "website", "pin");
+        assert!(state.secrets.is_known(&place));
+    });
+    drop(store);
+    assert_eq!(found(dir.path(), MARK), [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn addresses_in_other_destination_fields_are_encrypted() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_with(dir.path(), keys(FIRST))?;
+    populate(&store)?;
+    store.update(|state| {
+        let fields = &mut state.destinations[0].fields;
+        fields.insert(
+            "body".into(),
+            json!("https://example.com/?key=find-me-body"),
+        );
+        fields.insert("subject".into(), json!("Invoice {{invoiceId}}"));
+    });
+    let db = store.db.lock().unwrap();
+    let data: String = db.query_row("SELECT data FROM app_state", [], |row| row.get(0))?;
+    assert!(data.contains("Invoice {{invoiceId}}"));
+    drop(db);
+    drop(store);
+    assert_eq!(found(dir.path(), MARK), [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn a_broken_key_file_never_leads_to_unencrypted_credentials() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let new = Store::open_with(&dir.path().join("new"), broken())?;
+    assert!(new
+        .try_update(|state| {
+            state.settings.smtp.password = "find-me".into();
+            Ok(())
+        })
+        .is_err());
+
+    // Credentials from before stay usable, and other settings can be saved.
+    let data = dir.path().join("existing");
+    populate(&Store::open(&data)?)?;
+    let store = Store::open_with(&data, broken())?;
+    assert_readable(&store);
+    assert_eq!(store.credential_storage()?["status"], "locked");
+    store.try_update(|state| {
+        state.settings.theme = "dark".into();
+        Ok(())
+    })?;
+    assert!(store
+        .try_update(|state| {
+            state.integrations[0].credentials.password = "find-me-new".into();
+            Ok(())
+        })
+        .is_err());
+    let contents = crate::archive::Contents {
+        documents: true,
+        settings: true,
+        credentials: true,
+    };
+    let backup = crate::archive::backup_file(&store, dir.path(), contents)?;
+    let target = dir.path().join("target");
+    assert!(crate::archive::restore_with(backup.path(), &target, broken()).is_err());
+    assert!(!target.exists());
+    drop(store);
+    assert_readable(&Store::open_with(&data, keys(FIRST))?);
+    assert_eq!(found(&data, MARK), [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn a_backup_with_credentials_needs_all_of_them() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("data");
+    populate(&Store::open_with(&data, keys(FIRST))?)?;
+    let store = Store::open(&data)?;
+    let contents = |credentials| crate::archive::Contents {
+        documents: true,
+        settings: true,
+        credentials,
+    };
+    let refused = crate::archive::backup_file(&store, dir.path(), contents(true));
+    assert!(refused.err().unwrap().to_string().contains("would miss"));
+    crate::archive::backup_file(&store, dir.path(), contents(false))?;
+    Ok(())
+}
+
+#[test]
+fn an_import_records_the_key_with_the_first_credentials() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = Store::open(&dir.path().join("source"))?;
+    populate(&source)?;
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data)?;
+    let state = source.read(serde_json::to_vec)?;
+    std::fs::write(data.join("state.json"), state)?;
+    // As if BillCraft stopped before the cleanup.
+    drop(crate::database::open(&data, keys(FIRST))?);
+    assert_eq!(
+        Store::open(&data)?.credential_storage()?["status"],
+        "locked"
+    );
+    let store = Store::open_with(&data, keys(FIRST))?;
+    store.read(|state| assert_eq!(state.settings.smtp.password, "find-me-smtp"));
+    assert_eq!(found(&data, MARK), [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn a_cleared_credential_does_not_return_with_the_key() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    populate(&Store::open_with(dir.path(), keys(FIRST))?)?;
+    let store = Store::open(dir.path())?;
+    store.try_update(|state| {
+        state.secrets.forget(&smtp_place());
+        Ok(())
+    })?;
+    drop(store);
+    Store::open_with(dir.path(), keys(FIRST))?.read(|state| {
+        assert_eq!(state.settings.smtp.password, "");
+        assert_eq!(
+            state.integrations[0].credentials.password,
+            "find-me-password"
+        );
+    });
+    Ok(())
+}
+
+#[test]
+fn settings_that_look_encrypted_are_kept() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let headers = json!({ SEALED: "find-me" });
+    for keys in [Keys::None, keys(FIRST), keys(FIRST)] {
+        let store = Store::open_with(dir.path(), keys)?;
+        if store.read(|state| state.destinations.is_empty()) {
+            populate(&store)?;
+            store.update(|state| {
+                let fields = &mut state.destinations[0].fields;
+                fields.insert("headers".into(), headers.clone());
+            });
+        }
+        store.read(|state| assert_eq!(state.destinations[0].fields["headers"], headers));
+    }
+    assert_eq!(found(dir.path(), MARK), [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn settings_without_a_description_are_encrypted_but_not_passwords() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_with(dir.path(), keys(FIRST))?;
+    populate(&store)?;
+    let set = |state: &mut State| {
+        let config = &mut state.integrations[0].config;
+        config.insert("extra".into(), json!("find-me-extra"));
+    };
+    store.update(set);
+    drop(store);
+    assert_eq!(found(dir.path(), MARK), [""; 0]);
+    let store = Store::open_with(dir.path(), keys(FIRST))?;
+    store.read(|state| {
+        let website = &state.integrations[0];
+        assert_eq!(website.config["extra"], "find-me-extra");
+        let known = |key| {
+            let place = config_place(&website.org_id, "website", key);
+            state.secrets.is_known(&place)
+        };
+        assert!(known("pin") && !known("extra"));
+    });
+    Ok(())
+}

@@ -281,7 +281,8 @@ fn settings(state: &crate::model::State, org: &str) -> Settings {
 pub(crate) fn view(store: &Store, org: &str) -> Result<Value> {
     store.read(|state| {
         let mut settings = settings(state, org);
-        if !settings.url.is_empty() {
+        let place = crate::secrets::notification_place(org);
+        if !settings.url.is_empty() || state.secrets.is_unreadable(&place) {
             settings.url = crate::web::MASK.into();
         }
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
@@ -313,6 +314,9 @@ pub(crate) fn save(store: &Store, org: &str, mut new: Settings) -> Result<()> {
     store.try_update(|state| {
         if new.url == crate::web::MASK {
             new.url = settings(state, org).url;
+        } else {
+            let place = crate::secrets::notification_place(org);
+            state.secrets.forget(&place);
         }
         new.recipient = new.recipient.trim().into();
         new.url = new.url.trim().into();

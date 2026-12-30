@@ -1,6 +1,7 @@
 //! SQLite storage for invoice records and the application configuration.
 use crate::model::{DocStatus, Document, State};
 use crate::pdf_text::{Extraction, PdfText, TextStatus, EXTRACTOR_VERSION};
+use crate::secrets::{Keys, Secrets};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -12,7 +13,7 @@ const WASM_MODULES: &str = "CREATE TABLE IF NOT EXISTS wasm_modules (
     sha256 TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL
  );";
 
-pub fn open(dir: &Path, keys: crate::secrets::Keys) -> Result<(Connection, State)> {
+pub fn open(dir: &Path, keys: Keys) -> Result<(Connection, State)> {
     let path = dir.join("billcraft.sqlite3");
     #[cfg(unix)]
     {
@@ -35,9 +36,23 @@ pub fn open(dir: &Path, keys: crate::secrets::Keys) -> Result<(Connection, State
     );
     if version == 0 {
         let path = dir.join("state.json");
+        crate::secrets::create_table(&db)?;
+        let vault = crate::secrets::unlock(&db, dir, keys)?;
         let mut state = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("Could not import state.json")?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Ok(bytes) => {
+                let read = || {
+                    let mut data = serde_json::from_slice(&bytes)?;
+                    let secrets = Secrets::open(vault, &mut data)?;
+                    let mut state: State = serde_json::from_value(data)?;
+                    state.secrets = secrets;
+                    anyhow::Ok(state)
+                };
+                read().context("Could not import state.json")?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State {
+                secrets: Secrets::new(vault),
+                ..Default::default()
+            },
             Err(error) => return Err(error.into()),
         };
         crate::store::migrate(&mut state);
@@ -75,10 +90,8 @@ pub fn open(dir: &Path, keys: crate::secrets::Keys) -> Result<(Connection, State
              PRAGMA user_version = 1;",
         )?;
         tx.execute_batch(WASM_MODULES)?;
-        crate::secrets::create_table(&tx)?;
-        // The credentials are never written unencrypted if there is a key.
-        state.secrets.vault = crate::secrets::unlock(&tx, dir, keys)?;
         save_state(&tx, &mut state)?;
+        crate::secrets::mark(&tx, &state.secrets.vault)?;
         for doc in &mut state.documents {
             crate::store::validate_pdf_name(&doc.pdf_file)?;
             ensure!(
@@ -107,7 +120,7 @@ pub fn open(dir: &Path, keys: crate::secrets::Keys) -> Result<(Connection, State
     let data: String = db.query_row("SELECT data FROM app_state WHERE id = 1", [], |r| r.get(0))?;
     let mut data: serde_json::Value = serde_json::from_str(&data)?;
     let vault = crate::secrets::unlock(&db, dir, keys)?;
-    let secrets = crate::secrets::Secrets::open(vault, &mut data)?;
+    let secrets = Secrets::open(vault, &mut data)?;
     let mut state: State = serde_json::from_value(data)?;
     state.secrets = secrets;
     for plugin in &mut state.plugins {

@@ -896,12 +896,15 @@ async fn restore_backup(State(web): S, req: Request) -> ApiResult {
 
 async fn get_settings(State(web): S) -> impl IntoResponse {
     let mcp = web.app.mcp.lock().await;
-    let mut s =
-        serde_json::to_value(web.app.store.read(|s| s.settings.clone())).unwrap_or_default();
-    if s["smtp"]["password"]
-        .as_str()
-        .map(|p| !p.is_empty())
-        .unwrap_or(false)
+    let (settings, unreadable) = web.app.store.read(|s| {
+        let place = crate::secrets::smtp_place();
+        (s.settings.clone(), s.secrets.is_unreadable(&place))
+    });
+    let mut s = serde_json::to_value(settings).unwrap_or_default();
+    if unreadable
+        || s["smtp"]["password"]
+            .as_str()
+            .is_some_and(|p| !p.is_empty())
     {
         s["smtp"]["password"] = json!(MASK);
     }
@@ -917,6 +920,8 @@ async fn put_settings(State(web): S, Json(mut v): Json<Value>) -> ApiResult {
     let saving = web.app.store.try_update(|s| {
         if v["smtp"]["password"] == json!(MASK) {
             v["smtp"]["password"] = json!(s.settings.smtp.password);
+        } else {
+            s.secrets.forget(&crate::secrets::smtp_place());
         }
         let mut new: Settings = serde_json::from_value(v)?;
         new.plugin_sources = std::mem::take(&mut s.settings.plugin_sources);
@@ -2551,28 +2556,48 @@ async fn upload_scan(
 
 // ---------- integrations ----------
 
+const INTEGRATION_SECRETS: [&str; 3] = [
+    "/credentials/password",
+    "/credentials/otp_secret",
+    "/email/password",
+];
+
+/// Removes unreadable passwords that the request replaces or clears.
+fn forget_replaced(state: &mut crate::model::State, org: &str, id: &str, request: &Value) {
+    use crate::secrets::{config_place, integration_place};
+    for pointer in INTEGRATION_SECRETS {
+        if request.pointer(pointer).is_some_and(|value| value != MASK) {
+            let place = integration_place(org, id, pointer);
+            state.secrets.forget(&place);
+        }
+    }
+    for (key, value) in request["config"].as_object().into_iter().flatten() {
+        if value != MASK {
+            state.secrets.forget(&config_place(org, id, key));
+        }
+    }
+}
+
 fn mask_integration(state: &crate::model::State, i: &Integration) -> Value {
+    use crate::secrets::{blank, config_place, integration_place, password_config};
     let mut v = serde_json::to_value(i).unwrap_or_default();
+    let secrets = &state.secrets;
     let plugin = state.plugins.iter().find(|p| p.id == i.plugin_id);
+    let schema = plugin.map(|p| &p.definition["configSchema"]);
     for (key, value) in v["config"].as_object_mut().into_iter().flatten() {
-        let secret =
-            plugin.is_some_and(|p| p.definition["configSchema"][key]["type"] == "password");
-        if secret && value.as_str().is_some_and(|text| !text.is_empty()) {
+        let place = config_place(&i.org_id, &i.id, key);
+        let secret = password_config(schema, key) || secrets.is_known(&place);
+        if secret && !blank(value) || secrets.is_unreadable(&place) {
             *value = json!(MASK);
         }
     }
-    for k in ["password", "otp_secret"] {
-        let p = &mut v["credentials"][k];
-        if p.as_str().map(|s| !s.is_empty()).unwrap_or(false) {
-            *p = json!(MASK);
+    for pointer in INTEGRATION_SECRETS {
+        let unreadable = secrets.is_unreadable(&integration_place(&i.org_id, &i.id, pointer));
+        if let Some(value) = v.pointer_mut(pointer) {
+            if unreadable || !blank(value) {
+                *value = json!(MASK);
+            }
         }
-    }
-    if v["email"]["password"]
-        .as_str()
-        .map(|s| !s.is_empty())
-        .unwrap_or(false)
-    {
-        v["email"]["password"] = json!(MASK);
     }
     if let Some(o) = v.as_object_mut() {
         let n = i.processed.len();
@@ -2744,6 +2769,8 @@ async fn integration_patch(
         let index = s.integrations.iter().position(|i| i.id == id);
         let index = index.ok_or_else(|| anyhow::anyhow!("Not found"))?;
         apply_integration(&mut s.integrations[index], &v).map_err(anyhow::Error::msg)?;
+        let org = s.integrations[index].org_id.clone();
+        forget_replaced(s, &org, &id, &v);
         Ok(Json(mask_integration(s, &s.integrations[index])))
     });
     saved.map_err(bad)
@@ -3123,6 +3150,11 @@ fn mask_destination(state: &crate::model::State, d: &Destination) -> Value {
             let empty = value.is_null()
                 || value.as_str().is_some_and(str::is_empty)
                 || value.as_object().is_some_and(serde_json::Map::is_empty);
+            let place = crate::secrets::destination_place(&d.org_id, &d.id, key);
+            if state.secrets.is_unreadable(&place) {
+                *value = json!(MASK);
+                continue;
+            }
             if empty {
                 continue;
             }
@@ -3396,6 +3428,12 @@ async fn destination_patch(
                 .ok_or_else(|| anyhow::anyhow!("The destination changed. Reopen its settings"))?;
             if let Some(entry) = &entry {
                 check_destination_update(s, &dest, entry, Some(&previous))?;
+            }
+            for (key, value) in v["fields"].as_object().into_iter().flatten() {
+                if value != MASK {
+                    let place = crate::secrets::destination_place(&org.id, &id, key);
+                    s.secrets.forget(&place);
+                }
             }
             let value = mask_destination(s, &dest);
             s.destinations[index] = dest;
@@ -3745,6 +3783,19 @@ mod credential_tests {
         store.read(|state| assert_eq!(state.integrations[0].config["pin"], "1234"));
         let listed = send("GET", "/api/integrations".into(), Value::Null).await;
         assert_eq!(listed[0]["config"]["pin"], MASK);
+        // A plugin update does not reveal it, and numbers are masked as well.
+        store.update(|state| {
+            state.plugins[0].definition["configSchema"]["pin"] = json!({"type": "string"});
+        });
+        let listed = send("GET", "/api/integrations".into(), Value::Null).await;
+        assert_eq!(listed[0]["config"]["pin"], MASK);
+        store.update(|state| {
+            state.plugins[0].definition["configSchema"]["code"] = json!({"type": "password"});
+        });
+        let path = format!("/api/integrations/{}", created["id"].as_str().unwrap());
+        let changed = json!({"config": {"code": 1234}});
+        let changed = send("PATCH", path, changed).await;
+        assert_eq!(changed["config"], json!({"code": MASK}));
         let state = send("GET", "/api/state".into(), Value::Null).await;
         assert_eq!(state["credentialStorage"]["status"], "unencrypted");
         Ok(())

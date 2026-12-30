@@ -587,7 +587,7 @@ function mainSidebar() {
     ),
     h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), "Recently Deleted", a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
     S.state?.credentialStorage?.unreadable.length || S.state?.credentialStorage?.status === "locked"
-      ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, "Some saved credentials cannot be read") : null,
+      ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, S.state.credentialStorage.unreadable.length ? "Some saved credentials cannot be read" : "Credentials cannot be saved") : null,
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
       S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: async () => { await api("POST", "/api/logout"); location.reload(); } }, "Sign out") : null));
 }
@@ -4234,7 +4234,7 @@ function credentialStorageRow(storage) {
   if (!storage) return null;
   const [text, label, color] = {
     encrypted: [storage.source === "keychain" ? "Encrypted. The key is in the system keychain." : "Encrypted with the key from BC_SECRET_KEY_FILE.", "Encrypted", "green"],
-    locked: [`BillCraft cannot read or save credentials without its encryption key. ${storage.problem || ""} Provide the key and restart BillCraft.`, "Locked", "red"],
+    locked: [`BillCraft cannot save credentials, or read encrypted ones, without its encryption key. ${storage.problem || ""} Provide the key and restart BillCraft.`, "Locked", "red"],
     unencrypted: [`Not encrypted. ${storage.problem || ""} To encrypt them, set BC_SECRET_KEY_FILE as described in the setup guide.`, "Not encrypted", "amber"],
   }[storage.status];
   const unreadable = storage.unreadable.length && storage.status !== "locked"

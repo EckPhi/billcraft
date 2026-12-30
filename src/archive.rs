@@ -200,9 +200,9 @@ fn selected_state(mut state: State, contents: Contents) -> State {
             }
         }
         for destination in &mut state.destinations {
-            destination.fields.retain(|field, _| {
+            destination.fields.retain(|field, value| {
                 !destination.secret_fields.contains(field)
-                    && crate::secrets::public_destination_field(field)
+                    && crate::secrets::public_destination_field(field, value)
             });
             if !matches!(
                 crate::export::package::legacy_id(&destination.kind),
@@ -270,7 +270,13 @@ pub(crate) fn backup_file(
         "Credentials require settings"
     );
     let full = contents.documents && contents.settings;
-    store.read(|state| write_backup(store, selected_state(state.clone(), contents), full, dir))
+    store.read(|state| {
+        ensure!(
+            !contents.credentials || !state.secrets.any_unreadable(),
+            "BillCraft cannot read some saved credentials, so the backup would miss them. Provide their encryption key and restart BillCraft, enter them again, or make a backup without credentials."
+        );
+        write_backup(store, selected_state(state.clone(), contents), full, dir)
+    })
 }
 
 fn write_backup(
@@ -393,6 +399,12 @@ pub(crate) fn restore_with(path: &Path, dir: &Path, keys: Keys) -> Result<()> {
     serde_json::to_writer(File::create(&legacy)?, &manifest.state)?;
     let store = Store::open_with(stage.path(), keys)?;
     store.read(|state| {
+        ensure!(
+            state.secrets.vault.accepts_credentials()
+                || !crate::secrets::has_credentials(&mut serde_json::to_value(state)?)?,
+            "The backup has credentials, but the encryption key of this installation is not available. {}",
+            state.secrets.vault.problem().unwrap_or_default()
+        );
         let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         crate::financial::backup::restore(&mut db, state, manifest.erp)?;
         crate::export::booking::storage::restore(&db, &manifest.booking_exports)?;

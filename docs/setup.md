@@ -202,6 +202,10 @@ BillCraft still starts, but it cannot read the credentials or save new ones. It 
 values, so they work again once the key is back. If the key is lost, create a new one and enter the
 credentials again. The settings list which ones are missing.
 
+The same applies from the first start with `BC_SECRET_KEY_FILE`: if BillCraft cannot use the file,
+it does not save new credentials unencrypted. Those from before keep working. A backup that includes
+credentials needs all of them, so BillCraft refuses it while some cannot be read.
+
 To change the key, put the new one on the first line of the file and leave the earlier one on
 the second line. Restart BillCraft, check that the settings show **Encrypted** and no missing credentials,
 and remove the second line.
