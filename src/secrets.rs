@@ -390,8 +390,8 @@ pub fn destination_place(org: &str, id: &str, field: &str) -> String {
     place(&["destination", org, id, field])
 }
 
-pub fn notification_place(org: &str) -> String {
-    place(&["notifications", org, "url"])
+pub fn notification_place(org: &str, field: &str) -> String {
+    place(&["notifications", org, field])
 }
 
 fn described(schema: Option<&Value>, key: &str) -> bool {
@@ -570,13 +570,18 @@ fn visit(state: &mut Value, mut action: impl FnMut(Slot, &mut Value) -> Result<(
         }
     }
     for (org, settings) in fields(state, "notifications") {
-        if let Some(url) = settings.get_mut("url") {
+        for (field, label) in [("url", "webhook address"), ("service", "service address")] {
             let slot = Slot {
-                place: notification_place(org),
-                label: "Notifications: webhook address".into(),
+                place: notification_place(org, field),
+                label: format!("Notifications: {label}"),
                 secret: true,
             };
-            action(slot, url)?;
+            // An empty address can be missing here, but its encrypted value can still exist.
+            let mut address = settings.get(field).cloned().unwrap_or_else(|| json!(""));
+            action(slot, &mut address)?;
+            if settings.get(field).is_some() || !blank(&address) {
+                settings[field] = address;
+            }
         }
     }
     Ok(())

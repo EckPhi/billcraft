@@ -1,0 +1,238 @@
+//! Sends a notification to a chat or push service such as ntfy or Slack. Mercurio knows what each
+//! service expects. BillCraft makes the requests itself, so it knows whether one may have arrived.
+use crate::export::runtime::Failure;
+use crate::model::FailureCode;
+use anyhow::{anyhow, ensure, Result};
+use mercurio::transport::{
+    AsyncTransport, BoxFuture, FileOp, FileOutput, Method, Request, Response,
+};
+use mercurio::{Asset, Error, Target};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+const MAX_ADDRESS: usize = 4096;
+const MAX_RESPONSE: usize = 256 * 1024;
+const MAX_ERROR: usize = 300;
+/// For all requests of one message. A service can need several.
+const TOTAL: Duration = Duration::from_secs(90);
+
+/// How the service calls itself.
+fn name(service: &mercurio::service::ServiceDef) -> &'static str {
+    match service.id {
+        "homeassistant" => "Home Assistant",
+        "signalapi" => "Signal",
+        "workflows" => "Microsoft Teams",
+        _ => service.name,
+    }
+}
+
+/// The names of the services in this build.
+pub(crate) fn names() -> Vec<&'static str> {
+    let mut names: Vec<_> = mercurio::services().iter().map(|def| name(def)).collect();
+    names.sort_unstable_by_key(|name| name.to_lowercase());
+    names
+}
+
+/// Reads an address such as `ntfy://topic`. No error contains it.
+pub(super) fn target(address: &str) -> Result<Target> {
+    ensure!(!address.is_empty(), "Enter the address of the service");
+    ensure!(
+        address.len() <= MAX_ADDRESS && !address.chars().any(char::is_control),
+        "The address of the service is not valid"
+    );
+    let query = address.split_once('?').map_or("", |(_, query)| query);
+    let has = |name: &str| {
+        let mut keys = query.split('&').map(|pair| pair.split('=').next());
+        keys.any(|key| {
+            let key = percent_encoding::percent_decode_str(key.unwrap_or_default());
+            key.decode_utf8_lossy().trim().eq_ignore_ascii_case(name)
+        })
+    };
+    // Mercurio would also repeat a message that may have arrived.
+    ensure!(
+        !has("retry"),
+        "Remove \"retry\" from the address. BillCraft sends a message again by itself"
+    );
+    let mut full = address.to_owned();
+    if !has("overflow") {
+        // Services refuse a message that is too long. The numbers are at its start.
+        full.push(if address.contains('?') { '&' } else { '?' });
+        full.push_str("overflow=truncate");
+    }
+    mercurio::parse(&full).map_err(|error| match error {
+        Error::UnknownScheme(_) | Error::InvalidUrl(_) => anyhow!(
+            "BillCraft does not know this address. It supports {}",
+            names().join(", ")
+        ),
+        error => anyhow!("{}", describe(address, &error)),
+    })
+}
+
+/// What went wrong, without the parts of the address that can be a secret.
+fn describe(address: &str, error: &Error) -> String {
+    let mut text = error.to_string();
+    let mut parts: Vec<String> = address
+        .split(['/', ':', '@', '?', '&', '=', '#', ','])
+        .flat_map(|part| {
+            let plain = percent_encoding::percent_decode_str(part).decode_utf8_lossy();
+            [part.to_owned(), plain.into_owned()]
+        })
+        .filter(|part| part.len() >= 6)
+        .collect();
+    parts.sort_unstable_by_key(|part| std::cmp::Reverse(part.len()));
+    for part in parts {
+        text = text.replace(&part, "[hidden]");
+    }
+    if text.chars().count() > MAX_ERROR {
+        text = text.chars().take(MAX_ERROR).chain(['…']).collect();
+    }
+    text
+}
+
+fn code(error: &Error) -> FailureCode {
+    match error.root() {
+        Error::Transport(_) => FailureCode::ServiceUnavailable,
+        Error::Http { status, .. } | Error::RateLimited { status, .. } => match status {
+            401 | 403 => FailureCode::AuthenticationFailed,
+            429 => FailureCode::RateLimited,
+            408 | 500..=599 => FailureCode::ServiceUnavailable,
+            _ => FailureCode::PermanentFailure,
+        },
+        Error::Unconfirmed(_) => FailureCode::PartialDelivery,
+        Error::Service(_) => FailureCode::PermanentFailure,
+        _ => FailureCode::InvalidConfiguration,
+    }
+}
+
+pub(super) async fn send(address: &str, subject: &str, text: &str) -> Result<()> {
+    let target = target(address).map_err(Failure::with_code(FailureCode::InvalidConfiguration))?;
+    let asset = Asset {
+        app_id: "BillCraft".into(),
+        app_desc: "BillCraft".into(),
+        app_url: "https://github.com/EckPhi/billcraft".into(),
+        http_redirects: false,
+        image_url_mask: None,
+        image_url_logo: None,
+        interpret_emojis: Some(false),
+        ..Asset::default()
+    };
+    // The name of a vendor must not call everybody in a channel, as "@everyone" does.
+    let quiet = |text: &str| text.replace('@', "@\u{200b}");
+    let message = mercurio::Message::new(quiet(text))
+        .title(quiet(subject))
+        .format(mercurio::NotifyFormat::Text);
+    let web = Web::default();
+    let sent = tokio::time::timeout(TOTAL, target.send_async(&message, &web, &asset)).await;
+    let uncertain = web.accepted.load(Ordering::SeqCst);
+    // Some services were signed in to for this message.
+    let _ = tokio::time::timeout(TOTAL, target.close_async(&web, &asset)).await;
+    let name = name(target.service());
+    let Ok(delivery) = sent else {
+        let text = format!("{name} did not answer in time");
+        return Err(Failure::new(FailureCode::PartialDelivery, text).into());
+    };
+    if delivery.is_success() {
+        return Ok(());
+    }
+    let codes: Vec<_> = delivery.errors().map(code).collect();
+    let code = match codes.first() {
+        // With several recipients, one of them can have the message already.
+        _ if uncertain => FailureCode::PartialDelivery,
+        Some(first) => *first,
+        None => FailureCode::PermanentFailure,
+    };
+    let errors: Vec<_> = delivery
+        .errors()
+        .map(|error| describe(address, error))
+        .collect();
+    Err(Failure::new(code, format!("{name}: {}", errors.join("; "))).into())
+}
+
+/// Allows web requests only: no other connections, no files and no programs.
+#[derive(Default)]
+struct Web {
+    /// A service took a request that can have delivered the message, or did not say.
+    accepted: AtomicBool,
+}
+
+impl Web {
+    async fn request(&self, request: &Request) -> mercurio::Result<Response> {
+        let reading = matches!(request.method, Method::Get | Method::Head);
+        let url = crate::export::package::http_url(&request.url)
+            .map_err(|_| Error::Message("the web address is not valid".into()))?;
+        // Mercurio creates a Matrix account if the sign-in fails.
+        if url.path().contains("/_matrix/") && url.path().ends_with("/register") {
+            return Err(Error::Unsupported("BillCraft creates no accounts".into()));
+        }
+        #[cfg(feature = "package-test")]
+        let url = crate::test_endpoints::redirect(url).map_err(Error::transport)?;
+        let method = reqwest::Method::from_bytes(request.method.as_str().as_bytes());
+        let method = method.map_err(Error::transport)?;
+        let mut builder = reqwest::Client::builder()
+            .referer(false)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
+            .user_agent("BillCraft");
+        if !request.verify_tls {
+            // Only with `verify=no` in the address, for a server with its own certificate.
+            builder = builder.danger_accept_invalid_certs(true);
+        }
+        let mut sending = builder
+            .build()
+            .map_err(Error::transport)?
+            .request(method, url)
+            .body(request.body.clone());
+        for (name, value) in &request.headers {
+            sending = sending.header(name, value);
+        }
+        let mut response = sending.send().await.map_err(|error| {
+            // The address can contain a secret.
+            let error = error.without_url();
+            if error.is_builder() || error.is_connect() || reading {
+                return Error::transport(error);
+            }
+            self.accepted.store(true, Ordering::SeqCst);
+            Error::unconfirmed(error)
+        })?;
+        let status = response.status().as_u16();
+        // A service can fail after it did its work, and a gateway after it passed the message on.
+        if !reading && matches!(status, 200..=299 | 500 | 502 | 504 | 524) {
+            self.accepted.store(true, Ordering::SeqCst);
+        }
+        let headers = response.headers().iter().filter_map(|(name, value)| {
+            Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+        });
+        let mut answer = Response::new(status, Vec::new());
+        answer.headers = headers.collect();
+        while let Ok(Some(chunk)) = response.chunk().await {
+            let left = MAX_RESPONSE - answer.body.len();
+            answer
+                .body
+                .extend_from_slice(&chunk[..chunk.len().min(left)]);
+            if answer.body.len() == MAX_RESPONSE {
+                break;
+            }
+        }
+        Ok(answer)
+    }
+}
+
+impl AsyncTransport for Web {
+    fn http<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, mercurio::Result<Response>> {
+        Box::pin(self.request(request))
+    }
+
+    fn file<'a>(&'a self, _: &'a FileOp) -> BoxFuture<'a, mercurio::Result<FileOutput>> {
+        let error = Error::Unsupported("BillCraft reads no files for a notification".into());
+        Box::pin(std::future::ready(Err(error)))
+    }
+
+    fn sleep(&self, time: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(time))
+    }
+}
+
+#[cfg(test)]
+mod tests;

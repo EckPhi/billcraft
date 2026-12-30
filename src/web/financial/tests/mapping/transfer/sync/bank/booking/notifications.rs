@@ -303,6 +303,8 @@ async fn settings_stay_private_and_a_restored_copy_is_silent() {
         json!({"channel": "email", "recipient": "nobody", "overdue": true}),
         json!({"channel": "webhook", "url": "ftp://example.com", "overdue": true}),
         json!({"channel": "webhook", "url": hook.url, "hour": 24}),
+        json!({"channel": "service", "service": "file:///marker-secret", "overdue": true}),
+        json!({"channel": "service", "service": "", "overdue": true}),
         json!({"channel": "webhook", "url": hook.url, "before_due": 61}),
     ] {
         let (code, _) = fixture.call("PUT", PATH, body).await;
@@ -454,4 +456,46 @@ fn an_older_table_gets_the_new_column() {
                 row.get::<_, u32>(0)
             });
     assert_eq!(count.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_service_gets_one_message_and_keeps_its_address_private() {
+    let office = Office::new().await;
+    let hook = Hook::new().await;
+    let fixture = &office.world.fixture;
+    let host = hook.url.strip_prefix("http://").unwrap();
+    // This service posts to `/message` of the address, which the hook does not know.
+    let address = format!(
+        "gotify://{}",
+        host.replace("marker-secret", "marker-secret/token")
+    );
+    let body = json!({"channel": "service", "service": address, "hour": 0, "collection": true});
+    let (code, reply) = fixture.call("PUT", PATH, body).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    assert_eq!(reply["settings"]["service"], crate::web::MASK);
+    let masked = json!({"channel": "service", "service": crate::web::MASK, "hour": 0,
+        "collection": true});
+    assert_eq!(fixture.call("PUT", PATH, masked).await.0, StatusCode::OK);
+    fixture.store.read(|state| {
+        assert_eq!(state.notifications[&fixture.org].service, address);
+    });
+    office.broken(&["Portal"]);
+    office.later(0, 0).await;
+    let (_, view) = fixture.call("GET", PATH, Value::Null).await;
+    let entry = &view["history"][0];
+    assert_eq!(entry["status"], "waiting", "{entry}");
+    let error = entry["error"].as_str().unwrap();
+    assert!(error.starts_with("Gotify: HTTP 404"), "{error}");
+
+    let base = fixture.directory.path();
+    let contents = crate::archive::Contents {
+        documents: false,
+        settings: true,
+        credentials: false,
+    };
+    let backup = crate::archive::backup_file(&fixture.store, base, contents).unwrap();
+    let target = base.join("restored");
+    crate::archive::restore(backup.path(), &target).unwrap();
+    let copy = Store::open(&target).unwrap();
+    copy.read(|state| assert_eq!(state.notifications[&fixture.org].service, ""));
 }

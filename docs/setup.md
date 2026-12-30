@@ -190,7 +190,7 @@ folder available. Point the destination instance at the restored folder with `--
 
 BillCraft can encrypt the credentials in its database: website and mailbox sign-ins with their
 one-time code secrets, the SMTP password, addresses and keys of export destinations, webhook
-addresses of notifications, password settings of collectors, keys of data providers, and the ERP
+and service addresses of notifications, password settings of collectors, keys of data providers, and the ERP
 credential. A copy of the data folder is then not enough to read them. **Settings → Server → About
 this server** shows whether they are encrypted.
 

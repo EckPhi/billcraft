@@ -42,6 +42,7 @@ fn populate(store: &Store) -> Result<()> {
         }))?);
         state.notifications.insert(org.clone(), serde_json::from_value(json!({
             "channel": "webhook", "url": format!("https://example.com/{MARK}-hook"),
+            "service": format!("ntfy://{MARK}-topic"),
         }))?);
         Ok(())
     })?;
@@ -99,8 +100,9 @@ fn assert_readable(store: &Store) {
         let fields = &state.destinations[0].fields;
         assert_eq!(fields["url"], "https://example.com/?token=find-me-url");
         assert_eq!(fields["headers"]["X-Key"], "find-me-header");
-        let hook = &state.notifications.values().next().unwrap().url;
-        assert_eq!(hook, "https://example.com/find-me-hook");
+        let notifications = state.notifications.values().next().unwrap();
+        assert_eq!(notifications.url, "https://example.com/find-me-hook");
+        assert_eq!(notifications.service, "ntfy://find-me-topic");
     });
     assert_eq!(erp(store).as_deref(), Some("find-me-erp"));
     assert_eq!(ocr(store), SavedKey::Usable("find-me-ocr".into()));
@@ -188,7 +190,7 @@ fn credentials_without_their_key_are_kept_until_they_are_replaced() -> Result<()
     let store = Store::open(dir.path())?;
     let status = store.credential_storage()?;
     assert_eq!(status["status"], "locked");
-    assert_eq!(status["unreadable"].as_array().unwrap().len(), 11);
+    assert_eq!(status["unreadable"].as_array().unwrap().len(), 12);
     assert_eq!(erp(&store), None);
     store.try_update(|state| {
         assert_eq!(state.integrations[0].credentials.password, "");
@@ -213,7 +215,7 @@ fn credentials_without_their_key_are_kept_until_they_are_replaced() -> Result<()
         Ok(())
     })?;
     let unreadable = store.credential_storage()?["unreadable"].clone();
-    assert_eq!(unreadable.as_array().unwrap().len(), 9);
+    assert_eq!(unreadable.as_array().unwrap().len(), 10);
     assert!(unreadable
         .as_array()
         .unwrap()
@@ -248,7 +250,7 @@ fn a_changed_key_replaces_the_earlier_one() -> Result<()> {
             .as_array()
             .unwrap()
             .len(),
-        11
+        12
     );
     Ok(())
 }
