@@ -87,7 +87,8 @@ function toast(msg, isError) {
 }
 const uploadSummary = (r) => `${r.added} ${r.added === 1 ? "document" : "documents"} added` + (r.skipped ? `, ${r.skipped} skipped` : "")
   + (r.duplicates || []).slice(0, 3).map((d) => `. ${d.file} is already saved as ${d.name || d.id}${d.deleted ? ", in the trash" : ""}`).join("")
-  + (r.failed?.length ? `. Could not save ${r.failed.join(", ")}. Upload again.` : "");
+  + (r.failed?.length ? `. Could not save ${r.failed.join(", ")}. Upload again.` : "")
+  + (r.incomplete ? ". The upload broke off, so check that no file is missing." : "");
 const fail = (e) => toast(e.message || String(e), true);
 
 function modal(title, body, actions, wide, dismiss, { nativeDialog = false, returnFocus } = {}) {
@@ -714,7 +715,7 @@ function invoicesView() {
     if (!fileInput.files.length) return;
     const fd = new FormData();
     for (const f of fileInput.files) fd.append("file", f, f.name);
-    try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r), Boolean(r.failed?.length)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
+    try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r), Boolean(r.failed?.length || r.incomplete)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
   } });
 
   const search = inp(u.search, { placeholder: "Search invoices", "aria-label": "Search invoices", oninput: (e) => {

@@ -104,18 +104,32 @@ pub fn file_name(doc: &Document, ctx: &ExportContext) -> String {
         .unwrap_or_else(|| format!("{}.pdf", doc.id))
 }
 
+/// `stem-suffix.extension`, with the stem shortened to fit a 255-byte path component.
+fn suffixed(stem: &str, suffix: &str, extension: &str) -> String {
+    let tail = format!("-{suffix}.{extension}");
+    let mut end = stem.len().min(255usize.saturating_sub(tail.len()));
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{tail}", &stem[..end])
+}
+
 /// A name that is not in the archive yet. A taken name gets the document ID and a counter.
 pub(crate) fn unique_name(
     used: &mut std::collections::HashSet<String>,
     name: String,
     id: &str,
 ) -> String {
-    let base = name.trim_end_matches(".pdf").to_owned();
-    let mut candidate = name;
+    let (folder, file) = name.rsplit_once('/').unwrap_or(("", &name));
+    let stem = file.trim_end_matches(".pdf");
+    let mut candidate = name.clone();
     let mut n = 0;
     while !used.insert(candidate.clone()) {
         n += 1;
-        candidate = format!("{base}-{id}-{n}.pdf");
+        candidate = suffixed(stem, &format!("{id}-{n}"), "pdf");
+        if !folder.is_empty() {
+            candidate = format!("{folder}/{candidate}");
+        }
     }
     candidate
 }
@@ -203,13 +217,7 @@ fn write_folder_file(
                 } else {
                     format!("{id}-{collision}")
                 };
-                let tail = format!("-{suffix}.{extension}");
-                // Leave room for the ID, growing counter and extension within a 255-byte component.
-                let mut end = stem.len().min(255usize.saturating_sub(tail.len()));
-                while !stem.is_char_boundary(end) {
-                    end -= 1;
-                }
-                candidate = parent.join(format!("{}{tail}", &stem[..end]));
+                candidate = parent.join(suffixed(&stem, &suffix, &extension));
             }
             Err(error) => return Err(error.error.into()),
         }
@@ -323,6 +331,19 @@ async fn export_one(
 mod classification_tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn archive_collision_names_fit_component_limits_and_preserve_utf8() {
+        let mut used = Default::default();
+        let name = format!("2026/{}.pdf", "ü".repeat(122));
+        assert_eq!(unique_name(&mut used, name.clone(), "a"), name);
+        for id in ["0123456789abcdef", "0123456789abcdef", "fedcba9876543210"] {
+            let other = unique_name(&mut used, name.clone(), id);
+            let part = other.strip_prefix("2026/ü").unwrap();
+            assert!(part.len() <= 253 && part.contains(id) && part.ends_with(".pdf"));
+        }
+        assert_eq!(used.len(), 4);
+    }
 
     #[test]
     fn folder_collision_names_fit_component_limits_and_preserve_utf8() -> Result<()> {

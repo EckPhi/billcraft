@@ -2255,10 +2255,22 @@ async fn upload(
         Some(credential) => credential.scopes.iter().any(|scope| scope == "read"),
         None => !has_upload_token(&web, &headers),
     };
-    while let Ok(Some(field)) = mp.next_field().await {
+    // The connection broke off, so later files may be missing.
+    let mut incomplete = false;
+    loop {
+        let field = match mp.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(_) => {
+                incomplete = true;
+                break;
+            }
+        };
         let name = field.file_name().unwrap_or("document.pdf").to_string();
         let Ok(bytes) = field.bytes().await else {
-            continue;
+            failed.push(name);
+            incomplete = true;
+            break;
         };
         if !bytes.starts_with(b"%PDF") {
             skipped += 1;
@@ -2312,6 +2324,9 @@ async fn upload(
             }
         }
     }
+    if added == 0 && skipped == 0 && incomplete {
+        return Err(bad("The upload broke off. Upload the files again."));
+    }
     if added == 0 && skipped == 0 && !failed.is_empty() {
         return Err(err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2319,7 +2334,7 @@ async fn upload(
         ));
     }
     Ok(Json(
-        json!({"added": added, "skipped": skipped, "duplicates": duplicates, "failed": failed}),
+        json!({"added": added, "skipped": skipped, "duplicates": duplicates, "failed": failed, "incomplete": incomplete}),
     ))
 }
 
@@ -4420,6 +4435,47 @@ mod tag_tests {
         assert_eq!(reply["failed"], json!(["two.pdf"]));
         let (status, _) = send(reader, &["two"]).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_breaks_off_names_the_lost_file() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let head = |name: &str| {
+            format!("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n%PDF-1.7 {name}")
+        };
+        let first = head("first.pdf") + "\r\n";
+        for (body, status, added, failed) in [
+            (
+                first.clone() + &head("second.pdf"),
+                200,
+                json!(1),
+                json!(["second.pdf"]),
+            ),
+            // The name of the next file did not arrive.
+            (
+                head("third.pdf") + "\r\n--b\r\nContent-Dis",
+                200,
+                json!(1),
+                json!([]),
+            ),
+            (head("fourth.pdf"), 400, json!(null), json!(null)),
+        ] {
+            let request = Request::post("/api/documents/upload")
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+                .body(Body::from(body))?;
+            let reply = router.clone().oneshot(request).await?;
+            assert_eq!(reply.status().as_u16(), status);
+            let reply: Value =
+                serde_json::from_slice(&axum::body::to_bytes(reply.into_body(), 1 << 20).await?)?;
+            assert_eq!((&reply["added"], &reply["failed"]), (&added, &failed));
+            if status == 200 {
+                assert_eq!(reply["incomplete"], true);
+            }
+        }
         Ok(())
     }
 
