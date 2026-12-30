@@ -42,6 +42,9 @@ struct Response {
 struct Page {
     page: u64,
     words: Vec<Word>,
+    /// Where BillCraft left out something, as shares of the page height from the top.
+    #[serde(default)]
+    breaks: Vec<f64>,
 }
 
 /// A word as the program read it. `line` numbers its lines on the page.
@@ -64,10 +67,25 @@ struct Line {
 fn read(input: &[u8]) -> Result<Value, &'static str> {
     let input: Input = serde_json::from_slice(input).map_err(|_| "Invalid input")?;
     let pages = input.response.pages.into_iter().map(|page| {
-        let blocks = lines(page.words);
+        let blocks = blocks(lines(page.words), page.breaks);
         json!({"page": page.page, "blocks": blocks})
     });
     Ok(json!({"model": "local", "pages": pages.collect::<Vec<_>>()}))
+}
+
+/// The lines with the breaks between them, because nothing around a break belongs together.
+fn blocks(lines: Vec<Line>, mut breaks: Vec<f64>) -> Vec<Value> {
+    breaks.sort_by(f64::total_cmp);
+    let mut breaks = breaks.into_iter().peekable();
+    let mut blocks = Vec::new();
+    for line in lines {
+        while breaks.next_if(|top| *top <= middle(&line.region)).is_some() {
+            blocks.push(json!({"break": true}));
+        }
+        blocks.push(json!(line));
+    }
+    blocks.extend(breaks.map(|_| json!({"break": true})));
+    blocks
 }
 
 /// The lines from top to bottom, with a value next to its label.
@@ -225,10 +243,14 @@ mod tests {
         let input = json!({"settings": {}, "response": {"pages": [{"page": 2, "words": [
             {"text": "IBAN:", "line": 1, "region": [0.1, 0.1, 0.2, 0.12]},
             {"text": "AT61", "line": 1, "region": [0.21, 0.1, 0.3, 0.13]},
-        ]}]}});
+            {"text": "Ende", "line": 2, "region": [0.1, 0.5, 0.2, 0.52]},
+        ], "breaks": [0.9, 0.3]}]}});
         let output = read(input.to_string().as_bytes()).unwrap();
         let line = json!({"text": "IBAN: AT61", "region": [0.1, 0.1, 0.3, 0.13]});
-        assert_eq!(output["pages"], json!([{"page": 2, "blocks": [line]}]));
+        let end = json!({"text": "Ende", "region": [0.1, 0.5, 0.2, 0.52]});
+        let gap = json!({"break": true});
+        let blocks = json!([line, gap, end, gap]);
+        assert_eq!(output["pages"], json!([{"page": 2, "blocks": blocks}]));
         assert!(read(b"{}").is_err());
     }
 }

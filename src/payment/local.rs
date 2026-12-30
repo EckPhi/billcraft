@@ -23,6 +23,8 @@ const MIN_IMAGE_SHARE: f64 = 0.1;
 struct Page {
     page: u32,
     words: Vec<Word>,
+    /// Where rows are left out, as shares of the page height from the top.
+    breaks: Vec<f64>,
     /// In square points, to compare it with the images on the page.
     #[serde(skip)]
     area: f64,
@@ -158,7 +160,8 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
                     // The image shows the text of the PDF as well, so Tesseract must find some.
                     unread.push(format!("Tesseract found no text on page {number}."));
                 } else {
-                    if !add_from_images(&mut page.words, words) {
+                    page.breaks = add_from_images(&mut page.words, words);
+                    if !page.breaks.is_empty() {
                         unread.push(format!(
                             "Page {number} has rows that are partly text and partly an image. BillCraft left them out."
                         ));
@@ -180,8 +183,8 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
 
 /// Adds the lines that only images contain. The PDF has the exact text of the others. Whether text
 /// and an image at the same height fit together is not certain, so such a row is left out as a
-/// whole. Returns whether there was none.
-fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) -> bool {
+/// whole. Returns where these rows are, because they can contain the heading of another form.
+fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) -> Vec<f64> {
     // How much of the width of a word another one covers.
     let covered = |word: &Word, other: &Word| {
         let ([a, b, c, d], [left, top, right, bottom]) = (word.region, other.region);
@@ -221,6 +224,16 @@ fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) -> bool {
         }
     }
     let first = words.iter().map(|word| word.line + 1).max().unwrap_or(0);
+    let text = words.iter().filter(|word| mixed_text.contains(&word.line));
+    let image = recognized
+        .iter()
+        .filter(|word| mixed_image.contains(&word.line));
+    let mut breaks: Vec<f64> = text
+        .chain(image)
+        .map(|word| (word.region[1] + word.region[3]) / 2.)
+        .collect();
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup_by(|a, b| (*a - *b).abs() < 0.001);
     words.retain(|word| !mixed_text.contains(&word.line));
     let new = recognized
         .into_iter()
@@ -229,7 +242,7 @@ fn add_from_images(words: &mut Vec<Word>, recognized: Vec<Word>) -> bool {
         line: first + word.line,
         ..word
     }));
-    mixed_text.is_empty()
+    breaks
 }
 
 /// The area of all images on each page in square points, from the table of `pdfimages -list`.
@@ -268,6 +281,7 @@ fn embedded(text: &str) -> Vec<Page> {
             pages.push(Page {
                 page: pages.len() as u32 + 1,
                 words: Vec::new(),
+                breaks: Vec::new(),
                 area: size.0 * size.1,
             });
         } else if tag.get(3).is_some() {
@@ -490,7 +504,7 @@ mod tests {
                 word("Betrag:", 4, 0.1, 0.1),
                 word("1", 4, 0.21, 0.1),
             ];
-            let complete = add_from_images(&mut words, recognized);
+            let complete = add_from_images(&mut words, recognized).is_empty();
             let texts = words.iter().map(|word| word.text.clone());
             (texts.collect::<Vec<_>>().join(" "), complete)
         };
@@ -515,9 +529,8 @@ mod tests {
         assert_eq!(merged(other), (format!("{all} IBAN: AT61"), true));
     }
 
-    /// The final amount, with a slip whose amount is partly text.
     #[test]
-    fn an_amount_that_is_partly_an_image_stays_empty() -> Result<()> {
+    fn nothing_around_a_row_that_is_partly_an_image_is_combined() -> Result<()> {
         let word = |text: &str, line, left: f64, top: f64| Word {
             text: text.into(),
             line,
@@ -526,30 +539,48 @@ mod tests {
         let setup = json!({"enabled": true, "plugin": plugin::testing::LOCAL});
         let setup = Setup::new(serde_json::from_value(setup)?, &[]);
         let plugin = setup.installed()?.load()?;
+        let analyze = |mut words: Vec<Word>, image: Vec<Word>| -> Result<Analysis> {
+            let page = Page {
+                page: 1,
+                breaks: add_from_images(&mut words, image),
+                words,
+                area: 1.,
+            };
+            let pages = json!({ "pages": [page] });
+            let Answer::Reading(reading) = plugin.read(&setup.values(), &pages)? else {
+                bail!("The plugin did not read the page");
+            };
+            layout::interpret(reading, 1)
+        };
         for (image, amount) in [(None, Some("1.00")), (Some("234,56"), None)] {
-            let mut words = vec![
+            let words = vec![
                 word("Zahlungsanweisung", 1, 0.1, 0.1),
                 word("Betrag:", 2, 0.1, 0.2),
                 word("1", 2, 0.21, 0.2),
                 word("Referenz:", 3, 0.1, 0.3),
             ];
             let image = image.map(|text| word(text, 1, 0.33, 0.2));
-            let complete = add_from_images(&mut words, image.into_iter().collect());
-            assert_eq!(complete, amount.is_some());
-            let page = Page {
-                page: 1,
-                words,
-                area: 1.,
-            };
-            let Answer::Reading(reading) =
-                plugin.read(&setup.values(), &json!({ "pages": [page] }))?
-            else {
-                bail!("The plugin did not read the page");
-            };
-            let analysis = layout::interpret(reading, 1)?;
+            let analysis = analyze(words, image.into_iter().collect())?;
             let printed = &analysis.instructions[0].printed;
             assert_eq!(printed["amount"].value.as_deref(), amount);
         }
+        // The heading of a second slip is left out, so its amount does not belong to the first.
+        let words = vec![
+            word("Zahlungsanweisung", 1, 0.1, 0.1),
+            word("IBAN:", 2, 0.1, 0.2),
+            word("AT611904300234573201", 2, 0.21, 0.2),
+            word("Zahlschein", 3, 0.1, 0.5),
+            word("Betrag:", 4, 0.1, 0.6),
+            word("12,30", 4, 0.21, 0.6),
+        ];
+        let analysis = analyze(words, vec![word("Kopie", 1, 0.4, 0.5)])?;
+        assert_eq!(analysis.instructions.len(), 1);
+        let printed = &analysis.instructions[0].printed;
+        assert_eq!(
+            printed["iban"].value.as_deref(),
+            Some("AT611904300234573201")
+        );
+        assert_eq!(printed["amount"].value, None);
         Ok(())
     }
 

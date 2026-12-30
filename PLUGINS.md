@@ -1114,6 +1114,7 @@ the page is a scan, and calls only `read`. If a page has text and large images, 
 | --- | --- |
 | `page` | The number of the page, from 1 |
 | `words` | Each word with its `text`, its `region`, and the `line` that the program assigned it to, as a number |
+| `breaks` | Where BillCraft left out a row that was partly text and partly an image, as shares of the page height from the top |
 
 The provider returns the lines as blocks, for example with the value of a field next to its label. BillCraft
 does not count these pages against the monthly limit.
