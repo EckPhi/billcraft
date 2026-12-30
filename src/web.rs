@@ -250,6 +250,10 @@ fn router_with_credentials(
             get(payment::get_settings).put(payment::put_settings),
         )
         .route(
+            "/api/payment-ocr/key/{provider}",
+            delete(payment::remove_key),
+        )
+        .route(
             "/api/payment-ocr/template-schema",
             post(payment::template_schema),
         )

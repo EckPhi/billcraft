@@ -86,6 +86,8 @@ pub struct Vault {
     problem: Option<String>,
     /// The credentials must be encrypted, so none may be saved without a key.
     required: bool,
+    /// The desktop app opened the data folder.
+    window: bool,
 }
 
 impl std::fmt::Debug for Vault {
@@ -119,6 +121,11 @@ impl Vault {
     /// Whether credentials can be saved.
     pub fn accepts_credentials(&self) -> bool {
         self.encrypts() || !self.required
+    }
+
+    /// Whether the desktop app uses this data folder, not a server.
+    pub fn in_window(&self) -> bool {
+        self.window
     }
 
     /// Whether credentials are encrypted when they are saved.
@@ -180,7 +187,10 @@ impl Vault {
             Keys::Same(vault) => return vault,
             Keys::Environment { window } => window,
         };
-        let mut vault = Self::default();
+        let mut vault = Self {
+            window,
+            ..Default::default()
+        };
         let file = std::env::var_os(FILE_VARIABLE);
         if let Some(path) = file {
             vault.source = Some(Source::File);
@@ -738,6 +748,10 @@ pub fn supplier_place(org: &str, plugin: &str, lookup: &str, reconcile: Option<&
     json!(["supplier", org, plugin, lookup, reconcile]).to_string()
 }
 
+pub fn ocr_place(org: &str, provider: &str, address: &str) -> String {
+    place(&["ocr", org, provider, address])
+}
+
 pub fn erp_place(connection: &str) -> String {
     place(&["erp", connection])
 }
@@ -790,6 +804,21 @@ fn rows(db: &Connection) -> Result<Vec<Row>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.extend(erp);
+    let ocr = db
+        .prepare("SELECT rowid, org_id, provider, address, secret, key_id FROM ocr_keys")?
+        .query_map([], |row| {
+            let (org, provider): (String, String) = (row.get(1)?, row.get(2)?);
+            Ok(Row {
+                table: "ocr_keys",
+                rowid: row.get(0)?,
+                place: ocr_place(&org, &provider, &row.get::<_, String>(3)?),
+                label: format!("OCR provider {provider}: key"),
+                secret: row.get(4)?,
+                key: row.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.extend(ocr);
     Ok(rows)
 }
 

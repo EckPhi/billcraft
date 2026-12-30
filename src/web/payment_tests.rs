@@ -1307,6 +1307,180 @@ async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -
     Ok(())
 }
 
+/// Two organizations in a data folder with an encryption key, and a server with a password.
+async fn protected(
+    keys: &str,
+) -> anyhow::Result<(tempfile::TempDir, Arc<crate::store::Store>, Router, String)> {
+    let dir = tempfile::tempdir()?;
+    let vault = crate::secrets::Vault::from_lines(keys)?;
+    let keys = crate::secrets::Keys::Same(Arc::new(vault));
+    let store = Arc::new(crate::store::Store::open_with(dir.path(), keys)?);
+    let mut other = store.org("");
+    other.id = "other".into();
+    store.update(|s| s.organizations.push(other));
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    let login = req("POST", "/api/login", "", json!({"password": "password"}));
+    let login = router.clone().oneshot(login).await?;
+    let cookie = login.headers()[header::SET_COOKIE].to_str()?.to_owned();
+    Ok((dir, store, router, cookie))
+}
+
+const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+async fn signed_in(
+    router: &Router,
+    cookie: &str,
+    method: &str,
+    path: &str,
+    org: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut request = req(method, path, org, body);
+    let cookie = cookie.split(';').next().unwrap().parse().unwrap();
+    request.headers_mut().insert(header::COOKIE, cookie);
+    let response = router.clone().oneshot(request).await.unwrap();
+    (response.status(), self::body(response).await)
+}
+
+fn mistral(region: &str) -> Value {
+    json!({"enabled": true, "provider": "mistral", "region": region, "key_env": "BC_MISTRAL_NOT_SET"})
+}
+
+#[tokio::test]
+async fn a_saved_ocr_key_belongs_to_one_organization_and_address() -> anyhow::Result<()> {
+    let (dir, store, router, cookie) = protected(KEY).await?;
+    let org = store.org("").id;
+    let path = "/api/payment-ocr";
+    let call = |method, path, org, body| signed_in(&router, &cookie, method, path, org, body);
+    let (_, settings) = call("PUT", path, &org, mistral("eu")).await;
+    assert_eq!(settings["key_configured"], false);
+    assert_eq!(settings["key_problem"], Value::Null);
+    let fingerprint = store.org(&org).payment_ocr.fingerprint();
+
+    let mut with_key = mistral("eu");
+    with_key["key"] = json!("  find-me-ocr ");
+    with_key["address"] = json!("https://elsewhere.example");
+    let (status, _) = call("PUT", path, &org, with_key.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    with_key["address"] = settings["addresses"]["mistral"]["eu"].clone();
+    let (status, saved) = call("PUT", path, &org, with_key).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["key_configured"], true);
+    assert_eq!(saved["key_source"], "saved");
+    assert!(!saved.to_string().contains("find-me"));
+    let key = |org: &str| store.ocr_settings(org).unwrap().unwrap().key();
+    assert_eq!(key(&org).as_deref(), Some("find-me-ocr"));
+    // The PDFs that were already read stay so.
+    assert_eq!(store.org(&org).payment_ocr.fingerprint(), fingerprint);
+    for entry in std::fs::read_dir(dir.path())?.flatten() {
+        if entry.path().is_file() {
+            let data = std::fs::read(entry.path())?;
+            assert!(!data.windows(7).any(|part| part == b"find-me"));
+        }
+    }
+
+    let (_, other) = call("PUT", path, "other", mistral("eu")).await;
+    assert_eq!(other["key_configured"], false);
+    assert_eq!(other["saved_keys"], json!({}));
+    assert_eq!(key("other"), None);
+
+    // The key stays for its address, but it is not used for another one.
+    let (_, moved) = call("PUT", path, &org, mistral("global")).await;
+    assert_eq!(moved["key_configured"], false);
+    assert_eq!(moved["saved_keys"]["mistral"]["readable"], true);
+    assert_eq!(key(&org), None);
+    let (_, back) = call("PUT", path, &org, mistral("eu")).await;
+    assert_eq!(back["key_source"], "saved");
+
+    let remove = "/api/payment-ocr/key/mistral";
+    call("DELETE", remove, "other", Value::Null).await;
+    assert!(key(&org).is_some());
+    let (_, removed) = call("DELETE", remove, &org, Value::Null).await;
+    assert_eq!(removed["key_source"], Value::Null);
+    assert_eq!(key(&org), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_update_with_another_ocr_address_needs_a_new_approval() -> anyhow::Result<()> {
+    let (dir, store, router, cookie) = protected(KEY).await?;
+    let org = store.org("").id;
+    let path = "/api/payment-ocr";
+    let call = |method, body| signed_in(&router, &cookie, method, path, &org, body);
+    let mut settings = mistral("eu");
+    settings["key"] = json!("secret");
+    call("PUT", settings.clone()).await;
+    // As if this version had another address than the one that the person allowed.
+    store.update(|state| {
+        state.organizations[0].payment_ocr.approved_address = "https://old.example/ocr".into();
+    });
+    let (_, changed) = call("GET", Value::Null).await;
+    assert_eq!(changed["approval_required"], true);
+    assert_eq!(changed["key_configured"], false);
+    assert_eq!(store.ocr_settings(&org)?.unwrap().key(), None);
+    settings.as_object_mut().unwrap().remove("key");
+    settings["approved_address"] = json!("https://old.example/ocr");
+    let (_, approved) = call("PUT", settings).await;
+    assert_eq!(approved["approval_required"], false);
+    assert_eq!(approved["key_configured"], true);
+
+    // Settings from before addresses were approved keep working.
+    store.update(|state| {
+        state.organizations[0].payment_ocr.approved_address.clear();
+    });
+    drop(router);
+    let vault = store.read(|state| state.secrets.vault.clone());
+    let store = Arc::into_inner(store);
+    drop(store);
+    let store = crate::store::Store::open_with(dir.path(), crate::secrets::Keys::Same(vault))?;
+    let settings = store.ocr_settings(&org)?.unwrap();
+    assert_eq!(Some(settings.approved_address.clone()), settings.address());
+    assert_eq!(settings.key().as_deref(), Some("secret"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ocr_keys_need_a_password_an_encryption_key_and_a_valid_value() -> anyhow::Result<()> {
+    let (_dir, store, router, org) = setup().await?;
+    let mut settings = mistral("eu");
+    settings["key"] = json!("secret");
+    let response = router
+        .oneshot(req("PUT", "/api/payment-ocr", &org, settings.clone()))
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let message = body(response).await;
+    assert!(message["error"].as_str().unwrap().contains("BC_PASSWORD"));
+    assert!(!store.org(&org).payment_ocr.enabled);
+
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    let login = req("POST", "/api/login", "", json!({"password": "password"}));
+    let login = router.clone().oneshot(login).await?;
+    let cookie = login.headers()[header::SET_COOKIE].to_str()?.to_owned();
+    let path = "/api/payment-ocr";
+    let (status, message) = signed_in(&router, &cookie, "PUT", path, &org, settings).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let message = message["error"].as_str().unwrap();
+    assert!(message.contains("BC_SECRET_KEY_FILE"));
+
+    let (_dir, store, router, cookie) = protected(KEY).await?;
+    let org = store.org("").id;
+    for (provider, key) in [
+        ("mistral", json!("two words")),
+        ("mistral", json!("")),
+        ("mistral", json!(5)),
+        // Entering a path must not make BillCraft read a file of the server.
+        ("google", json!("/etc/hostname")),
+        ("google", json!("{}")),
+    ] {
+        let settings = json!({"provider": provider, "region": "eu", "key": key});
+        let (status, _) = signed_in(&router, &cookie, "PUT", path, &org, settings).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{provider}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn mistral_template_validates_saves_and_resets_per_organization() -> anyhow::Result<()> {
     let (_dir, _, router, org) = setup().await?;

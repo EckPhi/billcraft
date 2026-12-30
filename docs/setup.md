@@ -242,15 +242,25 @@ use the web interface.
 
 ### Payment slip recognition providers
 
-Payment recognition is off by default. In **Settings → General → Payment slip recognition**,
-choose **Mistral**, **Microsoft Azure**, **Google Document AI**, or **Docling** for the current organization.
-Only the selected provider receives PDFs; there is no automatic cloud fallback or second
-Mistral request when Azure/Google/Docling is selected. Existing local PDF extraction/tagging continues.
+Payment recognition is off by default. Under **Settings → Plugins → Text recognition**, open
+**Mistral**, **Azure**, **Google** or **Docling** and turn it on for the current organization. The page
+shows the address that gets the PDFs. Only the selected provider receives them. There is no automatic
+cloud fallback. Existing local PDF extraction and tagging continue.
 
-Configure the credential in the server environment and restart BillCraft. Enter the variable's
-**name**, not the secret, in the Organization settings. Use a separate variable per organization.
-In Docker pass it into the container; desktop launches must inherit it. Secret values never
-enter app settings, list responses, document metadata or portable backups.
+Enter the API key, or for Google the service account's JSON file, on the same page. BillCraft stores it
+encrypted for this organization, provider and address, never shows it again, and leaves it out of
+backups. If the address changes, enter the key again. A server accepts a key only with a web password
+(`BC_PASSWORD` or `BC_PASSWORD_FILE`) and an encryption key (`BC_SECRET_KEY_FILE`). The desktop app
+uses the system keychain and needs no password.
+
+Environment variables keep working. Enter the variable's **name** under **Use an environment variable
+instead**, not the key itself, and use a separate variable for each organization. In Docker, pass it
+into the container. A saved key takes precedence, also while BillCraft cannot use it, for example after
+its address changed. Changing from a variable to a saved key does not analyze a PDF again, as long as
+the variable's name stays in the settings.
+
+If a BillCraft update changes the address of the selected provider, BillCraft sends nothing until you
+approve the new address on this page.
 
 Enabling sends **new PDFs** to the selected provider. Existing documents require **Analyze
 payment details** in their preview. Changing provider/configuration keeps manual values and
@@ -261,10 +271,10 @@ already sent. No cloud accounts, processors or billable resources are created by
 
 | Provider | Required configuration | Request limits enforced here |
 | --- | --- | --- |
-| Mistral OCR 4.1 (`mistral-ocr-4-1`) | EU/global endpoint; variable such as `BC_MISTRAL_API_KEY` containing the API key | 20 pages, 20 MiB |
-| Azure Document Intelligence `prebuilt-layout`, API `2024-11-30` | Resource endpoint `https://NAME.cognitiveservices.azure.com`; F0/S0 tier; variable such as `BC_AZURE_DOCUMENT_KEY` containing the resource key | F0: 2 pages, 4 MB; S0: 20 pages, 20 MiB |
-| Docling Serve standard pipeline | Existing server origin, deployment version, optional OCR preset and optional pinned-origin API-key reference | 20 pages, 20 MiB |
-| Google Enterprise Document OCR (`OCR_PROCESSOR`) | EU/US location, project and processor IDs, optional pinned processor version; variable such as `BC_GOOGLE_DOCUMENT_CREDENTIALS` containing service-account JSON or its JSON file path | 15 pages, 20 MiB |
+| Mistral OCR 4.1 (`mistral-ocr-4-1`) | EU/global endpoint; API key, or a variable such as `BC_MISTRAL_API_KEY` | 20 pages, 20 MiB |
+| Azure Document Intelligence `prebuilt-layout`, API `2024-11-30` | Resource endpoint `https://NAME.cognitiveservices.azure.com`; F0/S0 tier; resource key, or a variable such as `BC_AZURE_DOCUMENT_KEY` | F0: 2 pages, 4 MB; S0: 20 pages, 20 MiB |
+| Docling Serve standard pipeline | Existing server origin, deployment version, optional OCR preset and API key | 20 pages, 20 MiB |
+| Google Enterprise Document OCR (`OCR_PROCESSOR`) | EU/US location, project and processor IDs, optional pinned processor version; service-account JSON file, or a variable such as `BC_GOOGLE_DOCUMENT_CREDENTIALS` with the JSON or its path | 15 pages, 20 MiB |
 
 **Free usage, checked 2026-12-15:** Azure lists **500 pages/month** on F0. Its first-two-page
 restriction is why longer PDFs are rejected before upload rather than silently truncated.
@@ -314,7 +324,7 @@ See [payment review](payment-review.md) for user-facing behavior and evidence li
 
 ### Monthly OCR page cap
 
-Set **Monthly OCR page limit** under Organization → Payment slip recognition. The cap is shared
+Set **Monthly page limit** on the page of the provider. The cap is shared
 across all four payment OCR providers for that organization. Blank means unlimited; `0` stops
 new submissions. The settings panel shows submitted and remaining pages for the current UTC
 calendar month. The full PDF page count is reserved atomically and saved before upload; a
@@ -352,7 +362,7 @@ disables picture description/code/formula enrichment. See the official
 [Docling Serve API](https://github.com/docling-project/docling-serve/blob/main/docs/usage.md)
 and [server configuration](https://github.com/docling-project/docling-serve/blob/main/docs/configuration.md).
 
-An unauthenticated local server needs no credential reference. For authenticated Docling,
+An unauthenticated local server needs no key. For authenticated Docling, enter the API key on the page, or
 set a variable such as `BC_DOCLING_TEAM_KEY` and its companion
 `BC_DOCLING_TEAM_KEY_ORIGIN=https://docling.example.com` in BillCraft's server environment.
 Only matching origins can receive that key; changing an imported endpoint cannot forward it

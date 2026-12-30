@@ -9,7 +9,16 @@ pub fn client() -> Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?)
 }
+pub fn check_key(status: reqwest::StatusCode, provider: &str) -> Result<()> {
+    ensure!(
+        ![401, 403].contains(&status.as_u16()),
+        "{provider} rejected the key or its permissions (HTTP {}). Check the key under Settings → Plugins",
+        status.as_u16()
+    );
+    Ok(())
+}
 pub async fn json(mut response: reqwest::Response, provider: &str) -> Result<Value> {
+    check_key(response.status(), provider)?;
     ensure!(
         response.status().is_success(),
         "{provider} returned HTTP {}; verify credentials, quota and configuration before retrying",

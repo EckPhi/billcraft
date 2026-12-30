@@ -3,6 +3,7 @@ pub mod azure;
 pub mod docling;
 pub mod google;
 pub mod invoice;
+pub mod key;
 pub mod layout;
 pub(crate) mod mistral_template;
 mod ocr;
@@ -59,6 +60,12 @@ pub struct Settings {
     pub monthly_page_limit: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mistral_template: Option<Vec<String>>,
+    /// The address that a person allowed. Another one needs a new approval, for example after an
+    /// update. BillCraft sets this, never a client.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub approved_address: String,
+    #[serde(skip)]
+    pub saved_key: key::SavedKey,
 }
 impl Settings {
     pub fn model(&self) -> String {
@@ -78,8 +85,36 @@ impl Settings {
             ),
         }
     }
+    /// Where the provider gets the PDF and the key.
+    pub fn address(&self) -> Option<String> {
+        let address = match self.provider {
+            Provider::Mistral => plugin::mistral_address(&self.region)?.into(),
+            Provider::Azure => self.azure_endpoint.trim_end_matches('/').to_lowercase(),
+            Provider::Google if self.region.is_empty() => return None,
+            Provider::Google => google::address(&self.region),
+            Provider::Docling => self.docling_endpoint.trim_end_matches('/').into(),
+        };
+        (!address.is_empty()).then_some(address)
+    }
+    pub fn approval_required(&self) -> bool {
+        self.enabled
+            && !self.approved_address.is_empty()
+            && self.address().as_ref() != Some(&self.approved_address)
+    }
+    /// Allows the address of settings from before addresses were approved.
+    pub fn approve_existing(&mut self) -> bool {
+        let missing = self.enabled && self.approved_address.is_empty();
+        if missing {
+            self.approved_address = self.address().unwrap_or_default();
+        }
+        missing && !self.approved_address.is_empty()
+    }
     pub fn validate(&self) -> anyhow::Result<()> {
         use anyhow::ensure;
+        ensure!(
+            !self.approval_required(),
+            "The address of the OCR provider changed. Approve it under Settings → Plugins"
+        );
         let prefix = match self.provider {
             Provider::Mistral => "BC_MISTRAL_",
             Provider::Azure => "BC_AZURE_",
@@ -237,6 +272,11 @@ impl Settings {
     }
     pub fn key(&self) -> Option<String> {
         self.validate().ok()?;
+        match &self.saved_key {
+            key::SavedKey::Usable(key) => return Some(key.clone()),
+            key::SavedKey::Unusable => return None,
+            key::SavedKey::None => {}
+        }
         std::env::var(&self.key_env)
             .ok()
             .filter(|s| !s.trim().is_empty() && s.len() <= 1 << 20)

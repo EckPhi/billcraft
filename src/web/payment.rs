@@ -1,5 +1,6 @@
 //! Narrow payment endpoints: do not call the general document patch/export pathways.
 use super::*;
+use crate::payment::key::{self, SavedKey};
 use crate::payment::{storage::Job, Settings as OcrSettings};
 
 fn document(
@@ -18,22 +19,56 @@ fn document(
         })
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown document"))
 }
-fn config(web: &Web, org: &str) -> OcrSettings {
-    web.app.store.read(|s| {
-        s.organizations
-            .iter()
-            .find(|o| o.id == org)
-            .map(|o| o.payment_ocr.clone())
-            .unwrap_or_default()
+fn config(web: &Web, org: &str) -> Result<OcrSettings, (StatusCode, Json<Value>)> {
+    let settings = web.app.store.ocr_settings(org).map_err(storage_failure)?;
+    Ok(settings.unwrap_or_default())
+}
+
+/// Why this installation cannot save keys, if so. Anyone who reaches a server without a password
+/// could otherwise replace them, and a key must never be stored unencrypted.
+fn key_problem(web: &Web) -> Option<String> {
+    web.app.store.read(|state| {
+        let vault = &state.secrets.vault;
+        if web.password.is_none() && !vault.in_window() {
+            return Some("To save a key here, protect the server with BC_PASSWORD or BC_PASSWORD_FILE first.".into());
+        }
+        if vault.encrypts() {
+            return None;
+        }
+        let problem = vault.problem().unwrap_or_default();
+        Some(format!("To save a key here, set up the encryption of saved credentials with {} first. {problem}", crate::secrets::FILE_VARIABLE).trim_end().into())
     })
 }
 pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     let month = chrono::Utc::now().format("%Y-%m").to_string();
     let used = org.ocr_page_usage.get(&month).copied().unwrap_or(0);
-    let settings = org.payment_ocr;
+    let settings = config(&web, &org.id)?;
+    let keys = web.app.store.read(|state| {
+        let db = web
+            .app
+            .store
+            .db
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        key::overview(&db, &state.secrets.vault, &org.id)
+    });
     let mut result = json!(&settings);
     result["key_configured"] = json!(settings.credentials_configured());
+    result["key_source"] = match settings.saved_key {
+        SavedKey::Usable(_) => json!("saved"),
+        SavedKey::None if settings.key().is_some() => json!("server"),
+        _ => Value::Null,
+    };
+    result["address"] = json!(settings.address());
+    result["saved_keys"] = json!(keys.map_err(storage_failure)?);
+    result["key_problem"] = json!(key_problem(&web));
+    result["approval_required"] = json!(settings.approval_required());
+    let google = ["eu", "us"].map(|region| (region, crate::payment::google::address(region)));
+    result["addresses"] = json!({
+        "mistral": crate::payment::plugin::mistral_addresses(),
+        "google": BTreeMap::from(google),
+    });
     result["usage_month"] = json!(month);
     result["pages_used"] = json!(used);
     result["pages_remaining"] = json!(settings
@@ -46,14 +81,49 @@ pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult
 pub(super) async fn put_settings(
     State(web): S,
     headers: HeaderMap,
-    Json(payload): Json<Value>,
+    Json(mut payload): Json<Value>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    let mut take = |name| {
+        payload
+            .as_object_mut()
+            .and_then(|payload| payload.remove(name))
+    };
+    let entered = take("key").filter(|key| !key.is_null());
+    // The address that the person saw when they allowed the requests.
+    let shown = take("address");
     let limit_present = payload.get("monthly_page_limit").is_some();
     let template_present = payload.get("mistral_template").is_some();
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
+    settings.approved_address.clear();
     settings.retain_active().map_err(bad)?;
+    let address = settings.address();
+    if settings.enabled {
+        if shown.is_some_and(|shown| Some(shown) != address.as_ref().map(|address| json!(address)))
+        {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "The address of the provider changed. Reload the page and check it again",
+            ));
+        }
+        settings.approved_address = address.clone().unwrap_or_default();
+    }
+    let entered = match entered {
+        None => None,
+        Some(entered) => {
+            if uses_bearer(&headers) {
+                return Err(err(StatusCode::FORBIDDEN, "Sign in to save a key"));
+            }
+            if let Some(problem) = key_problem(&web) {
+                return Err(err(StatusCode::FORBIDDEN, problem));
+            }
+            let address = address.ok_or_else(|| bad("Enter the address of the provider first"))?;
+            let entered = entered.as_str().unwrap_or_default();
+            let entered = key::check(settings.provider, entered).map_err(bad)?;
+            Some((settings.provider, address, entered.to_owned()))
+        }
+    };
     web.app
         .store
         .update_documents(|s| {
@@ -70,8 +140,33 @@ pub(super) async fn put_settings(
             }
         })
         .map_err(storage_failure)?;
+    if let Some((provider, address, entered)) = entered {
+        let store = &web.app.store;
+        store
+            .read(|state| {
+                let vault = &state.secrets.vault;
+                let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+                key::save(&db, vault, &org.id, provider, &address, &entered)
+            })
+            .map_err(storage_failure)?;
+    }
     get_settings(State(web), headers).await
 }
+
+pub(super) async fn remove_key(
+    State(web): S,
+    headers: HeaderMap,
+    Path(provider): Path<crate::payment::Provider>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    {
+        let db = web.app.store.db.lock();
+        let db = db.unwrap_or_else(|error| error.into_inner());
+        key::remove(&db, &org.id, provider).map_err(|error| storage_failure(error.into()))?;
+    }
+    get_settings(State(web), headers).await
+}
+
 pub(super) async fn template_schema(
     State(web): S,
     headers: HeaderMap,
@@ -95,7 +190,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
 }
 
 pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCode, Json<Value>)> {
-    let settings = config(web, &doc.org_id);
+    let settings = config(web, &doc.org_id)?;
     let fingerprint = settings.fingerprint();
     let job = web
         .app
@@ -201,7 +296,7 @@ pub(super) async fn analyze(
     Path(id): Path<String>,
 ) -> ApiResult {
     let doc = document(&web, &headers, &id)?;
-    let settings = config(&web, &doc.org_id);
+    let settings = config(&web, &doc.org_id)?;
     web.app
         .store
         .queue_payment(&doc.org_id, &doc.pdf_sha256, &settings.fingerprint(), true)
@@ -240,7 +335,7 @@ pub(super) async fn source(
     Path((id, page)): Path<(String, u32)>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let doc = document(&web, &headers, &id)?;
-    let settings = config(&web, &doc.org_id);
+    let settings = config(&web, &doc.org_id)?;
     let job = web
         .app
         .store

@@ -93,6 +93,7 @@ async fn run(
                     "Azure submission outcome unknown; retry manually to avoid duplicate charges"
                 )
             })?;
+        transport::check_key(response.status(), "Azure")?;
         ensure!(
             response.status() == reqwest::StatusCode::ACCEPTED,
             "Azure returned HTTP {}; verify credentials, quota and configuration before retrying",

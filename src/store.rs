@@ -66,7 +66,11 @@ impl Store {
         let cleaned = crate::export::package::remove_saved_copies(&mut state);
         state.included_exporters = crate::export::package::included()?;
         crate::secrets::keep_existing(&mut state)?;
-        if migrated || cleaned {
+        let mut approved = false;
+        for org in &mut state.organizations {
+            approved |= org.payment_ocr.approve_existing();
+        }
+        if migrated || cleaned || approved {
             database::save_state(&db, &mut state)?;
         }
         crate::secrets::secure(&mut db, dir, &mut state)?;

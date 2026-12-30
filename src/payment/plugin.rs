@@ -2,7 +2,7 @@
 //! the key, sends the request, and decides which of the recognized fields are supported by the
 //! text. PLUGINS.md describes the contract.
 use anyhow::{bail, ensure, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -116,8 +116,23 @@ pub struct Plugin {
     module: Module,
 }
 
-static MISTRAL: LazyLock<Result<Plugin>> =
-    LazyLock::new(|| Plugin::from_archive(include_bytes!("bundled/billcraft-mistral-ocr.zip")));
+const MISTRAL_ARCHIVE: &[u8] = include_bytes!("bundled/billcraft-mistral-ocr.zip");
+static MISTRAL: LazyLock<Result<Plugin>> = LazyLock::new(|| Plugin::from_archive(MISTRAL_ARCHIVE));
+/// Preparing the module takes a moment, and settings only need its addresses.
+static MISTRAL_ADDRESSES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    crate::plugin_store::wasm_archive::Package::included(MISTRAL_ARCHIVE)
+        .and_then(|package| Manifest::parse(package.definition))
+        .map(|manifest| manifest.endpoints)
+        .unwrap_or_default()
+});
+
+pub fn mistral_addresses() -> &'static BTreeMap<String, String> {
+    &MISTRAL_ADDRESSES
+}
+
+pub fn mistral_address(region: &str) -> Option<&'static str> {
+    MISTRAL_ADDRESSES.get(region).map(String::as_str)
+}
 
 /// The included plugin for Mistral.
 pub fn mistral() -> Result<&'static Plugin> {
@@ -186,7 +201,16 @@ impl Plugin {
     }
 
     pub fn read(&self, response: Value) -> Result<Reading> {
-        let output = self.run(Operation::Read, &json!({ "response": response }))?;
+        #[derive(Serialize)]
+        struct Answer<'a> {
+            response: &'a Value,
+        }
+        let output = self.run(
+            Operation::Read,
+            &Answer {
+                response: &response,
+            },
+        )?;
         let mut reading: Reading = serde_json::from_slice(&output)
             .map_err(|_| anyhow::anyhow!("{} returned an invalid result", self.name()))?;
         ensure!(
@@ -204,7 +228,7 @@ impl Plugin {
         Ok(reading)
     }
 
-    fn run(&self, operation: Operation, input: &Value) -> Result<Vec<u8>> {
+    fn run(&self, operation: Operation, input: &impl Serialize) -> Result<Vec<u8>> {
         #[derive(Deserialize)]
         struct Failure {
             error: Option<Value>,
@@ -373,6 +397,18 @@ mod tests {
         // Positions are optional, so only those over the limit are missing.
         assert_eq!(reading.pages[0].blocks.len(), 4_950);
         assert!(reading.pages[19].blocks.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn positions_that_are_no_numbers_are_left_out() -> Result<()> {
+        let block = json!({"content": "Invoice", "top_left_x": 1, "top_left_y": 1,
+            "bottom_right_x": 2, "bottom_right_y": 2});
+        let reading = mistral()?.read(json!({"model": "m", "document_annotation": "{}",
+            "pages": [{"index": 0, "markdown": "Invoice", "blocks": [block],
+                "dimensions": {"width": 1e-310, "height": 10}}]}))?;
+        assert_eq!(reading.pages[0].text, "Invoice");
+        assert_eq!(reading.pages[0].blocks[0].region, None);
         Ok(())
     }
 

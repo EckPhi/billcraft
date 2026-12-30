@@ -1,5 +1,6 @@
 //! Docling Serve standard pipeline adapter. No fallback to a hosted provider.
 use super::{
+    key::SavedKey,
     layout::{self, Line, Page},
     ocr::{OcrProvider, OcrRequest},
     transport, Analysis, Settings,
@@ -39,8 +40,15 @@ pub fn endpoint(raw: &str) -> Result<reqwest::Url> {
     );
     Ok(url)
 }
-/// A referenced API key is pinned to its server-controlled origin, independent of imported settings.
+/// Whether the server needs a key. Without one, it gets no key.
+fn needs_key(settings: &Settings) -> bool {
+    settings.saved_key != SavedKey::None || !settings.key_env.is_empty()
+}
+/// A saved key has its own address. A referenced API key is pinned to its server-controlled origin, independent of imported settings.
 fn key_origin_matches(settings: &Settings) -> bool {
+    if settings.saved_key != SavedKey::None {
+        return true;
+    }
     let Ok(url) = endpoint(&settings.docling_endpoint) else {
         return false;
     };
@@ -51,7 +59,7 @@ fn key_origin_matches(settings: &Settings) -> bool {
 }
 pub fn credentials_configured(settings: &Settings) -> bool {
     settings.validate().is_ok()
-        && (settings.key_env.is_empty() || key_origin_matches(settings) && settings.key().is_some())
+        && (!needs_key(settings) || key_origin_matches(settings) && settings.key().is_some())
 }
 pub(super) struct Docling;
 
@@ -65,7 +73,7 @@ impl OcrProvider for Docling {
             submit,
             ..
         } = request;
-        ensure!(settings.key_env.is_empty() || key_origin_matches(settings), "Docling credential origin is not configured; set the credential variable's _ORIGIN companion on the server");
+        ensure!(!needs_key(settings) || key_origin_matches(settings), "Docling credential origin is not configured; set the credential variable's _ORIGIN companion on the server");
         let url = endpoint(&settings.docling_endpoint)?.join("/v1/convert/file")?;
         let part = reqwest::multipart::Part::bytes(pdf.to_vec())
             .file_name("document.pdf")
@@ -89,7 +97,7 @@ impl OcrProvider for Docling {
             form = form.text("ocr_preset", settings.docling_preset.clone());
         }
         let mut request = transport::client()?.post(url).multipart(form);
-        if !settings.key_env.is_empty() {
+        if needs_key(settings) {
             request = request.header(
                 "X-Api-Key",
                 settings
