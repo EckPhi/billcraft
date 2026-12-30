@@ -345,6 +345,10 @@ fn addresses_in_other_destination_fields_are_encrypted() -> Result<()> {
             "filePattern".into(),
             json!("https://example.com/find-me-path"),
         );
+        fields.insert(
+            "body".into(),
+            json!("https:/example.com/?key=find-me-slash"),
+        );
         let message = "Open it at https://example.com/find-me-message";
         fields.insert("recipientEmail".into(), json!(message));
         fields.insert("subject".into(), json!("Invoice {{invoiceId}}"));
@@ -552,4 +556,11 @@ fn a_state_without_organizations_is_imported_with_a_broken_key_file() -> Result<
         assert_eq!(state.integrations[0].config["pin"], "find-me-pin");
     });
     Ok(())
+}
+
+#[test]
+fn a_subject_is_not_an_address() {
+    let subject = json!("Reminder: Have you received this invoice?");
+    assert!(!credential_url(&subject));
+    assert!(public_destination_field("subject", &subject));
 }

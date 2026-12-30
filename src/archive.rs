@@ -402,7 +402,7 @@ pub(crate) fn restore_with(path: &Path, dir: &Path, keys: Keys) -> Result<()> {
     store.read(|state| {
         ensure!(
             state.secrets.vault.accepts_credentials()
-                || !crate::secrets::has_credentials(&mut serde_json::to_value(state)?)?,
+                || !crate::secrets::has_credentials(state)?,
             "The backup has credentials, but the encryption key of this installation is not available. {}",
             state.secrets.vault.problem().unwrap_or_default()
         );

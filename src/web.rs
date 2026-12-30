@@ -3378,6 +3378,42 @@ fn check_destination_update(
     Ok(())
 }
 
+/// Saved settings that cannot be read and that the request does not replace.
+fn unreadable_fields(
+    store: &crate::store::Store,
+    dest: &Destination,
+    request: &Value,
+) -> Vec<String> {
+    let kept = |key: &&String| request.get(*key).is_none_or(|value| value == MASK);
+    store.read(|state| {
+        let keys = dest.fields.keys().filter(kept);
+        keys.filter(|key| is_unreadable_field(state, dest, key))
+            .cloned()
+            .collect()
+    })
+}
+
+fn is_unreadable_field(state: &crate::model::State, dest: &Destination, key: &str) -> bool {
+    let place = crate::secrets::destination_place(&dest.org_id, &dest.id, key);
+    state.secrets.is_unreadable(&place)
+}
+
+fn changes_fields(store: &crate::store::Store, dest: &Destination, request: &Value) -> bool {
+    // The form also sends settings that were never set.
+    let unset = |value: &Value| crate::secrets::blank(value) || *value == json!(false);
+    let mut fields = request.as_object().into_iter().flatten();
+    store.read(|state| {
+        fields.any(|(key, value)| {
+            let same = match dest.fields.get(key) {
+                Some(_) if is_unreadable_field(state, dest, key) => false,
+                Some(saved) => saved == value || unset(saved) && unset(value),
+                None => unset(value),
+            };
+            value != MASK && !same
+        })
+    })
+}
+
 async fn destination_patch(
     State(web): S,
     headers: HeaderMap,
@@ -3397,7 +3433,18 @@ async fn destination_patch(
     let mut dest = previous.clone();
     apply_destination(&mut dest, &v).map_err(bad)?;
     configure_booking(store, &mut dest, &v).map_err(bad)?;
-    let entry = if v.get("fields").is_some() || dest.booking != previous.booking {
+    let unreadable = unreadable_fields(store, &previous, &v["fields"]);
+    let changed =
+        dest.booking != previous.booking || changes_fields(store, &previous, &v["fields"]);
+    if changed && !unreadable.is_empty() {
+        return Err(bad(format!(
+            "BillCraft cannot read these saved settings: {}. Enter them again, or provide their encryption key and restart BillCraft",
+            unreadable.join(", ")
+        )));
+    }
+    // Without all settings, the exporter cannot check them. Other changes are still possible.
+    let configure = unreadable.is_empty() && v.get("fields").is_some();
+    let entry = if configure || dest.booking != previous.booking {
         let (entry, manifest) = crate::export::plan(store, &dest).map_err(bad)?;
         check_exporter_version(
             &v,
@@ -4113,6 +4160,54 @@ mod tag_tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    #[tokio::test]
+    async fn a_destination_with_unreadable_settings_can_be_renamed() -> anyhow::Result<()> {
+        use crate::secrets::{Keys, Vault};
+        let key = |digit: &str| Keys::Same(Arc::new(Vault::from_lines(&digit.repeat(64)).unwrap()));
+        let directory = tempfile::tempdir()?;
+        let fields = json!({"url": "https://example.test/?token=url", "headers": {"X-Key": "a"}});
+        let store = crate::store::Store::open_with(directory.path(), key("1"))?;
+        let org = store.org("").id;
+        let destination = json!({
+            "id": "hook", "org_id": org, "type": "billcraft-webhook", "name": "Hook",
+            "enabled": true, "fields": fields, "secret_fields": ["headers"],
+            "created_at": Utc::now(),
+        });
+        store.update(|state| {
+            let destination = serde_json::from_value(destination).unwrap();
+            state.destinations.push(destination);
+        });
+        drop(store);
+
+        let store = Arc::new(crate::store::Store::open_with(directory.path(), key("2"))?);
+        let (app, _) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let masked = json!({"url": MASK, "headers": MASK});
+        let path = "/api/destinations/hook";
+        let rename = json!({"name": "Renamed", "fields": {"url": MASK}});
+        let (status, renamed) = call(&router, "PATCH", path, &org, rename).await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(renamed["name"], "Renamed");
+        assert_eq!(renamed["fields"], masked);
+
+        // The exporter cannot check a new address without the other settings.
+        let url = "https://example.test/new";
+        let partial = json!({"fields": {"url": url}});
+        let (status, error) = call(&router, "PATCH", path, &org, partial).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error.to_string().contains("headers"), "{error}");
+        let version = store.read(|state| {
+            let mut exporters = state.included_exporters.iter();
+            let webhook = exporters.find(|entry| entry.definition["id"] == "billcraft-webhook");
+            webhook.map(|entry| entry.version.clone())
+        });
+        let complete = json!({"exporter_version": version, "fields": {"url": url, "headers": {}}});
+        let (status, saved) = call(&router, "PATCH", path, &org, complete).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["fields"], json!({"url": url, "headers": {}}));
+        Ok(())
     }
 
     #[tokio::test]

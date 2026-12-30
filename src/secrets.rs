@@ -253,9 +253,17 @@ mod keychain {
         None
     }
 
+    /// `XDG_DATA_HOME` can differ between two windows, so the usual folder is not enough on Linux.
+    fn home() -> Option<std::path::PathBuf> {
+        let home = std::env::home_dir().filter(|_| cfg!(target_os = "linux"))?;
+        home.is_dir().then_some(home)
+    }
+
     /// Held while the key is looked up and created. Dropping the file releases it.
     fn lock() -> Result<std::fs::File> {
-        let dir = session_dir().unwrap_or_else(crate::cli::user_data_dir);
+        let dir = session_dir()
+            .or_else(home)
+            .unwrap_or_else(crate::cli::user_data_dir);
         std::fs::create_dir_all(&dir)?;
         let file = std::fs::File::options()
             .create(true)
@@ -416,7 +424,7 @@ pub fn keep_existing(state: &mut crate::model::State) -> Result<()> {
         return Ok(());
     }
     let mut plain = BTreeMap::new();
-    visit(&mut serde_json::to_value(&*state)?, |slot, value| {
+    visit(&mut credentials(state), |slot, value| {
         if slot.secret && !blank(value) {
             plain.insert(slot.place, value.clone());
         }
@@ -428,19 +436,22 @@ pub fn keep_existing(state: &mut crate::model::State) -> Result<()> {
 
 /// Whether the value is an address that shows a credential.
 pub fn credential_url(value: &Value) -> bool {
-    let url = value
-        .as_str()
-        .and_then(|text| reqwest::Url::parse(text).ok());
-    url.is_some_and(|url| {
+    address(value).is_some_and(|url| {
         !url.username().is_empty() || url.password().is_some() || url.query().is_some()
     })
+}
+
+/// The address, if the value is one. Texts such as "Reminder: Paid?" also parse, without a host.
+fn address(value: &Value) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(value.as_str()?).ok()?;
+    url.has_host().then_some(url)
 }
 
 /// Whether a setting of a destination cannot contain a credential. Backups without credentials
 /// keep only these. An exporter can use the same names for other content, and any address in it
 /// can have a key.
 pub fn public_destination_field(field: &str, value: &Value) -> bool {
-    if value.as_str().is_some_and(|text| text.contains("://")) {
+    if address(value).is_some() || value.as_str().is_some_and(|text| text.contains("://")) {
         return false;
     }
     matches!(
@@ -536,10 +547,23 @@ fn visit(state: &mut Value, mut action: impl FnMut(Slot, &mut Value) -> Result<(
     Ok(())
 }
 
-/// Whether the JSON form of a state has any credential.
-pub fn has_credentials(state: &mut Value) -> Result<bool> {
+/// The JSON form of a state as [`visit`] needs it, without invoices and plugin modules.
+fn credentials(state: &crate::model::State) -> Value {
+    let plugins = state.plugins.iter().map(|plugin| {
+        json!({"id": plugin.id, "definition": {"configSchema": plugin.definition["configSchema"]}})
+    });
+    json!({
+        "settings": state.settings,
+        "plugins": plugins.collect::<Vec<_>>(),
+        "integrations": state.integrations,
+        "destinations": state.destinations,
+        "notifications": state.notifications,
+    })
+}
+
+pub fn has_credentials(state: &crate::model::State) -> Result<bool> {
     let mut found = false;
-    visit(state, |slot, value| {
+    visit(&mut credentials(state), |slot, value| {
         found |= slot.secret && !blank(value);
         Ok(())
     })?;
