@@ -42,9 +42,6 @@ struct Response {
 struct Page {
     page: u64,
     words: Vec<Word>,
-    /// Where BillCraft left out something, as shares of the page height from the top.
-    #[serde(default)]
-    breaks: Vec<f64>,
 }
 
 /// A word as the program read it. `line` numbers its lines on the page.
@@ -67,27 +64,10 @@ struct Line {
 fn read(input: &[u8]) -> Result<Value, &'static str> {
     let input: Input = serde_json::from_slice(input).map_err(|_| "Invalid input")?;
     let pages = input.response.pages.into_iter().map(|page| {
-        let blocks = blocks(page.words, page.breaks);
+        let blocks = lines(page.words);
         json!({"page": page.page, "blocks": blocks})
     });
     Ok(json!({"model": "local", "pages": pages.collect::<Vec<_>>()}))
-}
-
-/// The lines with the breaks between them. Nothing around a break belongs together, so the words
-/// are separated there before any of them are joined.
-fn blocks(mut words: Vec<Word>, mut breaks: Vec<f64>) -> Vec<Value> {
-    breaks.sort_by(f64::total_cmp);
-    let mut blocks = Vec::new();
-    for top in breaks {
-        let (above, below) = words
-            .into_iter()
-            .partition(|word| middle(&word.region) < top);
-        words = below;
-        blocks.extend(lines(above).into_iter().map(|line| json!(line)));
-        blocks.push(json!({"break": true}));
-    }
-    blocks.extend(lines(words).into_iter().map(|line| json!(line)));
-    blocks
 }
 
 /// The lines from top to bottom, with a value next to its label.
@@ -245,30 +225,10 @@ mod tests {
         let input = json!({"settings": {}, "response": {"pages": [{"page": 2, "words": [
             {"text": "IBAN:", "line": 1, "region": [0.1, 0.1, 0.2, 0.12]},
             {"text": "AT61", "line": 1, "region": [0.21, 0.1, 0.3, 0.13]},
-            {"text": "Ende", "line": 2, "region": [0.1, 0.5, 0.2, 0.52]},
-        ], "breaks": [0.9, 0.3]}]}});
+        ]}]}});
         let output = read(input.to_string().as_bytes()).unwrap();
         let line = json!({"text": "IBAN: AT61", "region": [0.1, 0.1, 0.3, 0.13]});
-        let end = json!({"text": "Ende", "region": [0.1, 0.5, 0.2, 0.52]});
-        let gap = json!({"break": true});
-        let expected = json!([line, gap, end, gap]);
-        assert_eq!(output["pages"], json!([{"page": 2, "blocks": expected}]));
-        // A break in the middle of a row separates it as well.
-        let word = |text: &str, line, left, top| Word {
-            text: text.into(),
-            line,
-            region: [left, top, left + 0.1, top + 0.02],
-        };
-        let close = || {
-            vec![
-                word("Betrag:", 1, 0.1, 0.485),
-                word("12,30", 2, 0.25, 0.492),
-            ]
-        };
-        assert_eq!(blocks(close(), vec![]).len(), 1);
-        let separated = blocks(close(), vec![0.5]);
-        assert_eq!(separated.len(), 3);
-        assert_eq!(separated[1], gap);
+        assert_eq!(output["pages"], json!([{"page": 2, "blocks": [line]}]));
         assert!(read(b"{}").is_err());
     }
 }
