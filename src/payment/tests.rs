@@ -315,22 +315,12 @@ fn deleted_jobs_are_not_claimed_and_inflight_results_finish_safely() -> anyhow::
 #[test]
 fn restored_settings_and_unsupported_substrings_cannot_authorize_suggestions() -> anyhow::Result<()>
 {
-    assert!(Settings {
-        enabled: true,
-        region: String::new(),
-        key_env: "BC_MISTRAL_KEY".into(),
-        ..Default::default()
-    }
-    .validate()
-    .is_err());
-    assert!(Settings {
-        enabled: true,
-        region: "eu".into(),
-        key_env: "PATH".into(),
-        ..Default::default()
-    }
-    .key()
-    .is_none());
+    let setup = |region: &str, key_env: &str| {
+        plugin::testing::setup(json!({"enabled": true, "region": region, "key_env": key_env}))
+    };
+    assert!(setup("eu", "BC_MISTRAL_KEY").validate().is_ok());
+    assert!(setup("", "BC_MISTRAL_KEY").validate().is_err());
+    assert!(setup("eu", "PATH").key().is_none());
     let mut response: Value = serde_json::from_str(include_str!(
         "../../tests/fixtures/payment-slips/standalone.json"
     ))?;
@@ -718,7 +708,7 @@ async fn local_scan_reads_multiple_codes_alongside_native_pdf_text() -> anyhow::
     assert_eq!(extracted.ocr_pages, 0);
     let analysis = worker::analyze(
         pdf,
-        &Settings::default(),
+        &Setup::new(Settings::default(), &[]),
         None,
         |_| panic!("unexpected OCR operation"),
         &|| panic!("unexpected OCR permission check"),
@@ -758,16 +748,11 @@ async fn local_scan_reads_multiple_codes_alongside_native_pdf_text() -> anyhow::
 async fn provider_permission_failure_preserves_local_qr() -> anyhow::Result<()> {
     let img = include_bytes!("../../tests/fixtures/payment-slips/epc-qr.png");
     let pdf = crate::scan::image_to_pdf(img)?;
-    let settings = Settings {
-        enabled: true,
-        provider: Provider::Docling,
-        docling_endpoint: "http://localhost:5001".into(),
-        docling_version: "test".into(),
-        ..Default::default()
-    };
+    let setup = plugin::testing::setup(json!({"enabled": true, "provider": "docling",
+        "docling_endpoint": "http://localhost:5001", "docling_version": "test"}));
     let analysis = worker::analyze(
         &pdf,
-        &settings,
+        &setup,
         None,
         |_| panic!("unexpected OCR operation"),
         &|| anyhow::bail!("test permission denied"),
@@ -893,7 +878,7 @@ async fn local_qr_retry_preserves_cached_printed_evidence() -> anyhow::Result<()
 
     let local = worker::analyze(
         pdf,
-        &settings,
+        &Setup::new(settings, &[]),
         None,
         |_| panic!("unexpected OCR operation"),
         &|| panic!("unexpected OCR permission check"),

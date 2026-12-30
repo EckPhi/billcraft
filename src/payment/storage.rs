@@ -18,6 +18,54 @@ pub struct PendingJob {
     pub fingerprint: String,
     pub operation: Option<String>,
 }
+const INTERRUPTED: &str =
+    "Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges.";
+
+/// Moves the PDFs that wait for text recognition to the identity of changed settings, because
+/// nothing was sent for them. An entry that is already there only waits again when certainly
+/// nothing was ever sent for it. Everything else is left to a person, because the provider may
+/// have charged for it.
+pub fn carry_payments(db: &rusqlite::Connection, org: &str, old: &str, new: &str) -> Result<()> {
+    const WAITING: &str =
+        "org_id = ?1 AND fingerprint = ?2 AND status = 'queued' AND operation IS NULL";
+    if old == new {
+        return Ok(());
+    }
+    db.execute(
+        &format!(
+            "INSERT INTO payment_analysis (org_id, pdf_sha256, fingerprint, status, unsent, updated_at)
+             SELECT org_id, pdf_sha256, ?3, 'queued', 1, datetime('now') FROM payment_analysis WHERE {WAITING}
+             ON CONFLICT DO UPDATE SET status = 'queued', error = NULL, updated_at = excluded.updated_at
+             WHERE status IN ('failed', 'completed') AND unsent"
+        ),
+        params![org, old, new],
+    )?;
+    // A repeated analysis keeps the result of the one before, or that it may have been sent.
+    db.execute(
+        &format!("DELETE FROM payment_analysis WHERE {WAITING} AND result IS NULL AND unsent"),
+        params![org, old],
+    )?;
+    db.execute(
+        &format!(
+            "UPDATE payment_analysis SET status = iif(result IS NULL, 'failed', 'completed'),
+                 error = iif(result IS NULL, ?3, NULL)
+             WHERE {WAITING}"
+        ),
+        params![org, old, INTERRUPTED],
+    )?;
+    Ok(())
+}
+
+/// Right before a PDF is sent. From then on, only a person repeats the request.
+pub fn mark_sent(db: &rusqlite::Connection, job: &PendingJob) -> Result<()> {
+    db.execute(
+        "UPDATE payment_analysis SET unsent = 0
+         WHERE org_id = ?1 AND pdf_sha256 = ?2 AND fingerprint = ?3",
+        params![job.org, job.hash, job.fingerprint],
+    )?;
+    Ok(())
+}
+
 impl Store {
     pub fn payment_job(&self, org: &str, hash: &str, fingerprint: &str) -> Result<Option<Job>> {
         let db = self.db.lock().unwrap();
@@ -73,10 +121,10 @@ impl Store {
     ) -> Result<()> {
         let db = self.db.lock().unwrap();
         let sql = if retry {
-            "INSERT INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,updated_at) VALUES (?1,?2,?3,'queued',NULL,NULL,datetime('now'))
+            "INSERT INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,unsent,updated_at) VALUES (?1,?2,?3,'queued',NULL,NULL,1,datetime('now'))
              ON CONFLICT(org_id,pdf_sha256,fingerprint) DO UPDATE SET status='queued',error=NULL,updated_at=datetime('now') WHERE status NOT IN ('queued','processing')"
         } else {
-            "INSERT OR IGNORE INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,updated_at) VALUES (?1,?2,?3,'queued',NULL,NULL,datetime('now'))"
+            "INSERT OR IGNORE INTO payment_analysis (org_id,pdf_sha256,fingerprint,status,result,error,unsent,updated_at) VALUES (?1,?2,?3,'queued',NULL,NULL,1,datetime('now'))"
         };
         db.execute(sql, params![org, hash, fingerprint])?;
         drop(db);
@@ -220,11 +268,23 @@ impl Store {
             Ok(review)
         })?
     }
+    /// The next jobs. Those of an organization whose OCR provider needs a person first wait.
     pub fn pending_payments(&self) -> Result<Vec<PendingJob>> {
+        let waiting: Vec<String> = self.read(|state| {
+            let orgs = state.organizations.iter();
+            orgs.map(|org| &org.id)
+                .filter(|org| {
+                    let setup = self.ocr_setup_in(state, org).ok().flatten();
+                    setup.is_some_and(|setup| setup.waits())
+                })
+                .cloned()
+                .collect()
+        });
+        let waiting = serde_json::to_string(&waiting)?;
         let db = self.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT p.org_id,p.pdf_sha256,min(json_extract(d.data,'$.pdf_file')),p.fingerprint,p.operation FROM payment_analysis p JOIN documents d ON d.org_id=p.org_id AND d.pdf_hash=p.pdf_sha256 WHERE p.status='queued' AND d.deleted_at IS NULL GROUP BY p.org_id,p.pdf_sha256,p.fingerprint LIMIT 10")?;
+        let mut stmt = db.prepare("SELECT p.org_id,p.pdf_sha256,min(json_extract(d.data,'$.pdf_file')),p.fingerprint,p.operation FROM payment_analysis p JOIN documents d ON d.org_id=p.org_id AND d.pdf_hash=p.pdf_sha256 WHERE p.status='queued' AND d.deleted_at IS NULL AND p.org_id NOT IN (SELECT value FROM json_each(?1)) GROUP BY p.org_id,p.pdf_sha256,p.fingerprint LIMIT 10")?;
         let jobs = stmt
-            .query_map([], |r| {
+            .query_map([waiting], |r| {
                 Ok(PendingJob {
                     org: r.get(0)?,
                     hash: r.get(1)?,
@@ -236,8 +296,72 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         Ok(jobs)
     }
+    /// Saves the outcome of a job, unless it only has local results and should start again with
+    /// another setup. No setup can change in between.
+    pub fn finish_payment(
+        &self,
+        job: &PendingJob,
+        used: &Option<Setup>,
+        sent: bool,
+        result: Result<Analysis>,
+    ) -> Result<()> {
+        self.read(|state| {
+            let entry = state.organizations.iter().find(|org| org.id == job.org);
+            let current = entry.map(|org| org.payment_ocr.fingerprint());
+            let local = !result
+                .as_ref()
+                .is_ok_and(|analysis| analysis.model != worker::LOCAL_MODEL);
+            if local && !sent && self.payment_setup_changed(state, job, used) {
+                self.unclaim_payment(job)?;
+                let db = self.db.lock().unwrap();
+                let current = current.unwrap_or_default();
+                return carry_payments(&db, &job.org, &job.fingerprint, &current);
+            }
+            let analysis = match result {
+                Ok(analysis) => analysis,
+                Err(error) => return self.fail_payment(job, &error.to_string()),
+            };
+            // A disabled/deleted organization or changed configuration discards in-flight output.
+            let enabled = used.as_ref().is_some_and(|used| used.settings.enabled);
+            let valid = entry.is_some_and(|org| org.payment_ocr.enabled == enabled)
+                && current.as_ref() == Some(&job.fingerprint)
+                && state.documents.iter().any(|d| {
+                    d.org_id == job.org && d.pdf_sha256 == job.hash && d.deleted_at.is_none()
+                });
+            if !valid {
+                let reason = "Payment OCR configuration changed while processing";
+                return self.fail_payment(job, reason);
+            }
+            self.save_payment_analysis(&job.org, &job.hash, &job.fingerprint, &analysis)
+        })
+    }
+    fn payment_setup_changed(
+        &self,
+        state: &crate::model::State,
+        job: &PendingJob,
+        used: &Option<Setup>,
+    ) -> bool {
+        let current = self.ocr_setup_in(state, &job.org).ok().flatten();
+        let (Some(used), Some(current)) = (used, current) else {
+            return false;
+        };
+        let same_settings = current.settings.fingerprint() == job.fingerprint;
+        used.settings.enabled
+            && current.settings.enabled
+            // A request that the provider still works on belongs to the old settings.
+            && (same_settings || job.operation.is_none())
+            && (!same_settings
+                || current.waits()
+                || current.saved_key != used.saved_key
+                || current.plugin != used.plugin
+                || current.settings.approved_address != used.settings.approved_address)
+    }
     pub fn claim_payment(&self, job: &PendingJob) -> Result<bool> {
         Ok(self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='processing',updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='queued' AND EXISTS (SELECT 1 FROM documents d WHERE d.org_id=?1 AND d.pdf_hash=?2 AND d.deleted_at IS NULL)",params![job.org,job.hash,job.fingerprint])? == 1)
+    }
+    pub fn unclaim_payment(&self, job: &PendingJob) -> Result<()> {
+        self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='queued' WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3 AND status='processing'",params![job.org,job.hash,job.fingerprint])?;
+        Ok(())
     }
     pub fn fail_payment(&self, job: &PendingJob, error: &str) -> Result<()> {
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='failed',error=?4,updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3",params![job.org,job.hash,job.fingerprint,error])?;
@@ -253,7 +377,10 @@ impl Store {
     }
     pub fn recover_payments(&self) -> Result<()> {
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='queued',error=NULL WHERE status='processing' AND operation IS NOT NULL",[])?;
-        self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='failed',error='Interrupted analysis; request outcome unknown. Retry manually to avoid duplicate charges.' WHERE status='processing'",[])?;
+        self.db.lock().unwrap().execute(
+            "UPDATE payment_analysis SET status='failed',error=?1 WHERE status='processing'",
+            [INTERRUPTED],
+        )?;
         Ok(())
     }
     pub fn payment_permitted(&self, job: &PendingJob) -> Result<()> {

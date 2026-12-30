@@ -7,6 +7,21 @@ const addresses = {
   mistral: { eu: 'https://eu.example/ocr', global: 'https://global.example/ocr' },
   google: { eu: 'https://eu.google.example', us: 'https://us.google.example' },
 };
+const choice = (id, label, ...options) => ({ id, label, type: 'choice', options, default: '', hint: '' });
+const text = (id, label, more = {}) => ({ id, label, type: 'text', options: [], default: '', hint: '', ...more });
+const origin = (id, label, more = {}) => text(id, label, { type: 'origin', ...more });
+const definition = (id, name, keyVariable, more) => ({ id, name, version: '1.0.0', keyVariable, about: '', recognizesFields: false, ...more });
+const plugins = {
+  mistral: definition('mistral', 'Mistral OCR 4.1', 'BC_MISTRAL_API_KEY', { recognizesFields: true, key: { type: 'bearer' },
+    settings: [choice('region', 'Processing location', ['eu', 'EU endpoint'], ['global', 'Global endpoint'])], address: { setting: 'region', values: addresses.mistral } }),
+  azure: definition('azure', 'Azure Document Intelligence', 'BC_AZURE_DOCUMENT_KEY', { key: { type: 'header' },
+    settings: [origin('endpoint', 'Azure resource endpoint'), choice('tier', 'Azure pricing tier', ['f0', 'F0'], ['s0', 'S0'])], address: { setting: 'endpoint', values: {} } }),
+  google: definition('google', 'Google Document AI', 'BC_GOOGLE_DOCUMENT_CREDENTIALS', { key: { type: 'google-service-account' },
+    settings: [choice('region', 'Processing location', ['eu', 'EU'], ['us', 'US']), text('project', 'Google project ID'), text('processor', 'Google OCR processor ID'), text('version', 'Google processor version')],
+    address: { setting: 'region', values: addresses.google } }),
+  docling: definition('docling', 'Docling', '', { key: { type: 'header', optional: true },
+    settings: [origin('endpoint', 'Docling server address', { privateHttp: true, default: 'http://localhost:5001' }), text('version', 'Docling version'), text('preset', 'Docling OCR preset')], address: { setting: 'endpoint', values: {} } }),
+};
 async function harness(id, settings, respond = (body) => ({ ...settings, ...body }), secure = true) {
   const calls = [];
   let focused;
@@ -17,9 +32,10 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
     focus() { focused = this; },
     set textContent(text) { this.children = [text]; },
   });
-  settings = { addresses, saved_keys: {}, key_problem: null, key_source: null, ...settings };
+  settings = { plugins, values: {}, template_fields: [], saved_keys: {}, key_problem: null, key_source: null, ...settings };
   const context = vm.createContext({
-    window: { isSecureContext: secure }, currentOrg: 'org', S: { plugins: [], state: { organization: 'My Company' } }, h, icon: () => '', avatar: () => null, pluginMissing: () => [],
+    window: { isSecureContext: secure }, currentOrg: 'org', S: { plugins: [], state: { organization: 'My Company' } }, h, icon: () => '', avatar: () => null, displayVersion: (version) => version, deletePlugin() {},
+    pluginMissing: (type, id, effect) => [h('p', {}, `${type} ${id} is not installed. ${effect}`)],
     inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, options, ...attrs }),
     rowItem: (...items) => h('div', {}, ...items), field: (...items) => h('div', {}, ...items),
     api: async (method, url, body) => {
@@ -33,10 +49,10 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   const part = (from, to) => vm.runInContext(source.slice(source.indexOf(from), source.indexOf(to)), context);
-  part('const OCR_PROVIDERS =', 'function pluginType(');
+  part('const ocrState =', 'function pluginType(');
   part('const SETUP_SECTIONS =', 'const providerState =');
   part('function ocrSetup(', 'function apiCredentialsSettings(');
-  const tree = context.ocrSetup(id);
+  const tree = context.ocrSetup(id, { id });
   await new Promise(setImmediate);
   const walk = (node) => node && typeof node === 'object' ? [node, ...node.children.flatMap(walk)] : [];
   const nodes = () => walk(tree);
@@ -50,7 +66,7 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
 }
 
 test('turning on Mistral approves the shown address and sends the key once', async () => {
-  const app = await harness('mistral', { provider: 'mistral', region: 'eu', key_env: 'BC_MISTRAL_KEY' },
+  const app = await harness('mistral', { plugin: 'mistral', values: { region: 'eu' }, key_env: 'BC_MISTRAL_KEY' },
     (body) => ({ enabled: true, key_configured: true, key_source: 'saved', saved_keys: { mistral: { address: body.address, readable: true } }, address: body.address }));
   assert.match(app.text(), /POST https:\/\/eu\.example\/ocr/);
   app.control('Processing location').value = 'global';
@@ -71,7 +87,7 @@ test('turning on Mistral approves the shown address and sends the key once', asy
 });
 
 test('the page says what a server needs before it accepts a key', async () => {
-  const app = await harness('mistral', { provider: 'mistral', region: '', key_env: '', key_problem: 'Protect the server first.' });
+  const app = await harness('mistral', { plugin: 'mistral', values: {}, key_env: '', key_problem: 'Protect the server first.' });
   assert.equal(app.control('API key'), undefined);
   assert.match(app.text(), /Protect the server first\./);
   // The environment variable still works.
@@ -80,7 +96,7 @@ test('the page says what a server needs before it accepts a key', async () => {
 });
 
 test('a changed address is explained and needs an approval', async () => {
-  const app = await harness('mistral', { enabled: true, provider: 'mistral', region: 'eu', address: addresses.mistral.eu, approval_required: true,
+  const app = await harness('mistral', { enabled: true, plugin: 'mistral', values: { region: 'eu' }, address: addresses.mistral.eu, approval_required: true,
     saved_keys: { mistral: { address: 'https://old.example/ocr', readable: true } } });
   assert.match(app.text(), /Needs approval/);
   assert.match(app.text(), /is for https:\/\/old\.example\/ocr/);
@@ -90,7 +106,7 @@ test('a changed address is explained and needs an approval', async () => {
 });
 
 test('a rejected save keeps what was entered', async () => {
-  const app = await harness('azure', { provider: 'mistral', enabled: true, region: 'eu', key_env: 'BC_MISTRAL_KEY' }, () => new Error('Invalid Azure endpoint'));
+  const app = await harness('azure', { plugin: 'mistral', enabled: true, region: 'eu', key_env: 'BC_MISTRAL_KEY' }, () => new Error('Invalid Azure endpoint'));
   assert.match(app.text(), /This replaces Mistral OCR 4\.1/);
   app.control('Azure resource endpoint').value = 'https://example.com';
   app.control('API key').value = 'secret';
@@ -98,53 +114,53 @@ test('a rejected save keeps what was entered', async () => {
   assert.match(app.text(), /Invalid Azure endpoint/);
   assert.equal(app.control('API key').value, 'secret');
   const { body } = app.calls.at(-1);
-  assert.equal(body.provider, 'azure');
-  assert.equal(body.azure_tier, 'f0');
+  assert.equal(body.plugin, 'azure');
+  assert.deepEqual(body.values, { endpoint: 'https://example.com', tier: 'f0' });
   assert.equal(body.key_env, 'BC_AZURE_DOCUMENT_KEY');
-  assert.equal(body.region, undefined);
-  assert.equal(body.mistral_template, undefined);
+  // The person entered this address, so there is nothing to compare.
+  assert.equal(body.address, undefined);
 });
 
 test('Google takes the content of the service account file', async () => {
-  const app = await harness('google', { enabled: true, provider: 'google', region: 'us', key_env: 'BC_GOOGLE_COMPANY_X', google_project: 'project', google_processor: 'abc', google_version: 'v1' });
+  const app = await harness('google', { enabled: true, plugin: 'google', values: { region: 'us', project: 'project', processor: 'abc', version: 'v1' }, key_env: 'BC_GOOGLE_COMPANY_X' });
   app.control('Service account (JSON file)').files = [{ text: async () => '{"type":"service_account"}' }];
   await app.click('Save');
   const { body } = app.calls.at(-1);
   assert.equal(body.key, '{"type":"service_account"}');
   assert.equal(body.address, 'https://us.google.example');
-  assert.deepEqual([body.google_project, body.google_processor, body.google_version, body.region, body.key_env],
-    ['project', 'abc', 'v1', 'us', 'BC_GOOGLE_COMPANY_X']);
+  assert.deepEqual(body.values, { region: 'us', project: 'project', processor: 'abc', version: 'v1' });
+  assert.equal(body.key_env, 'BC_GOOGLE_COMPANY_X');
 });
 
 test('switching the organization while a file is read sends nothing', async () => {
-  const app = await harness('google', { enabled: true, provider: 'google', region: 'eu' });
+  const app = await harness('google', { enabled: true, plugin: 'google', values: { region: 'eu' } });
   app.control('Service account (JSON file)').files = [{ text: async () => { app.context.currentOrg = 'other'; return '{}'; } }];
   await app.click('Save');
   assert.equal(app.calls.length, 1);
 });
 
 test('settings can be saved without turning the provider on, and HTTP is pointed out', async () => {
-  const app = await harness('mistral', { enabled: false, provider: 'mistral', region: 'eu' }, undefined, false);
+  const app = await harness('mistral', { enabled: false, plugin: 'mistral', values: { region: 'eu' } }, undefined, false);
   assert.match(app.text(), /This page uses HTTP/);
   await app.click('Save without turning on');
   assert.deepEqual([app.calls.at(-1).body.enabled, app.calls.at(-1).body.draft], [false, true]);
   // It would replace the provider that is on.
-  const other = await harness('azure', { enabled: true, provider: 'mistral', region: 'eu' });
+  const other = await harness('azure', { enabled: true, plugin: 'mistral', values: { region: 'eu' } });
   assert.doesNotMatch(other.text(), /This page uses HTTP/);
   assert.equal(other.button('Save without turning on'), undefined);
 });
 
 test('Docling works without a key', async () => {
-  const app = await harness('docling', { enabled: true, provider: 'docling', key_env: '', docling_endpoint: 'http://localhost:5001', docling_version: '2.0', monthly_page_limit: 500 });
+  const app = await harness('docling', { enabled: true, plugin: 'docling', key_env: '', values: { endpoint: 'http://localhost:5001', version: '2.0' }, monthly_page_limit: 500 });
   app.control('Monthly page limit').value = '0';
   await app.click('Save');
   const { body } = app.calls.at(-1);
-  assert.deepEqual([body.docling_endpoint, body.docling_version, body.key_env, body.monthly_page_limit, body.region, body.key],
-    ['http://localhost:5001', '2.0', '', 0, undefined, undefined]);
+  assert.deepEqual([body.values, body.key_env, body.monthly_page_limit, body.address, body.key],
+    [{ endpoint: 'http://localhost:5001', version: '2.0', preset: '' }, '', 0, undefined, undefined]);
 });
 
 test('the monthly page limit is a whole number or empty', async () => {
-  const app = await harness('mistral', { enabled: true, provider: 'mistral', region: 'eu', monthly_page_limit: 500 });
+  const app = await harness('mistral', { enabled: true, plugin: 'mistral', values: { region: 'eu' }, monthly_page_limit: 500 });
   const limit = app.control('Monthly page limit');
   limit.value = '1.5';
   await app.click('Save');
@@ -158,10 +174,10 @@ test('the monthly page limit is a whole number or empty', async () => {
   assert.equal(app.calls.at(-1).body.monthly_page_limit, null);
 });
 
-test('Mistral template supports removing, adding, reordering and restoring factory fields', async () => {
+test('The invoice template supports removing, adding, reordering and restoring factory fields', async () => {
   const org = await harness('mistral', {
-    enabled: true, provider: 'mistral', region: 'eu',
-    mistral_template_fields: [
+    enabled: true, plugin: 'mistral', values: { region: 'eu' },
+    template_fields: [
       ['invoice_details.due_date', 'Explicit due date'],
       ['items.quantity', 'Line item quantity'],
       ['totals.subtotal', 'Invoice subtotal'],
@@ -173,18 +189,19 @@ test('Mistral template supports removing, adding, reordering and restoring facto
   control('Move Totals section up').onclick();
   await control('Show response schema').onclick();
   assert.equal(org.calls.at(-1).url, '/api/payment-ocr/template-schema');
+  assert.deepEqual([org.calls.at(-1).body.plugin, org.calls.at(-1).body.values], ['mistral', { region: 'eu' }]);
   await org.click('Save');
-  assert.deepEqual(Array.from(org.calls.at(-1).body.mistral_template),
+  assert.deepEqual(Array.from(org.calls.at(-1).body.template),
     ['totals.subtotal', 'invoice_details.due_date', 'items.quantity']);
   control('Reset to factory defaults').onclick();
   await org.click('Save');
-  assert.equal(org.calls.at(-1).body.mistral_template, null);
+  assert.equal(org.calls.at(-1).body.template, null);
 });
 
-test('Mistral template keeps focus on the moved section or field at either boundary', async () => {
+test('The invoice template keeps focus on the moved section or field at either boundary', async () => {
   const org = await harness('mistral', {
-    enabled: true, provider: 'mistral', region: 'eu',
-    mistral_template_fields: [
+    enabled: true, plugin: 'mistral', values: { region: 'eu' },
+    template_fields: [
       ['issuer.name', 'Vendor name'],
       ['invoice_details.issue_date', 'Issue date'],
       ['invoice_details.due_date', 'Explicit due date'],
@@ -201,4 +218,38 @@ test('Mistral template keeps focus on the moved section or field at either bound
     assert.equal(control(down).disabled, true);
     assert.equal(org.focused, control(up));
   }
+});
+
+test('a configured plugin that is not installed can only be turned off', async () => {
+  const app = await harness('mistral', { plugins: { azure: plugins.azure }, plugin_missing: true, enabled: true, plugin: 'mistral', values: { region: 'eu' } });
+  assert.match(app.text(), /ocr mistral is not installed\. The settings stay\. New PDFs wait/);
+  assert.equal(app.control('API key'), undefined);
+  await app.click('Turn off');
+  assert.deepEqual(app.calls.at(-1).body, { enabled: false, plugin: 'mistral' });
+  // Another provider can replace it, and the page names it by its ID.
+  const other = await harness('azure', { plugins: { azure: plugins.azure }, plugin_missing: true, enabled: true, plugin: 'mistral', values: { region: 'eu' } });
+  assert.match(other.text(), /This replaces mistral\./);
+});
+
+test('an updated plugin that needs more settings says so', async () => {
+  const app = await harness('azure', { enabled: true, plugin: 'azure', values: {}, problem: 'Enter Azure resource endpoint' });
+  assert.match(app.text(), /Needs attention/);
+  assert.match(app.text(), /Enter Azure resource endpoint\. Until you save valid settings/);
+});
+
+test('a plugin that never was part of BillCraft has no environment variable', async () => {
+  const app = await harness('custom', { plugin: 'mistral', plugins: { ...plugins, custom: definition('custom', 'Custom OCR', null, {
+    key: { type: 'bearer' }, settings: [origin('endpoint', 'Server address')], address: { setting: 'endpoint', values: {} } }) } });
+  assert.equal(app.control('Environment variable'), undefined);
+  app.control('Server address').value = 'https://ocr.example';
+  app.control('API key').value = 'secret';
+  await app.click('Turn on');
+  const { body } = app.calls.at(-1);
+  assert.deepEqual([body.key_env, body.key, body.values], ['', 'secret', { endpoint: 'https://ocr.example' }]);
+});
+
+test('after a new installation, the page says that PDFs wait for the key', async () => {
+  const open = async (id) => (await harness(id, { enabled: true, plugin: id, key_removed: true })).text();
+  assert.match(await open('azure'), /deleted together with the plugin\. PDFs wait until you enter one\./);
+  assert.match(await open('docling'), /until you enter one or save without one\./);
 });

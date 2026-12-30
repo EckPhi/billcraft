@@ -117,7 +117,8 @@ pub(super) fn insert(instruction: &mut Instruction, name: &str, c: Candidate) {
 }
 pub(crate) const SECTION_BREAK: &str = "\0";
 
-pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysis> {
+/// `partial` says that the provider did not return everything.
+pub fn analyze(pages: Vec<Page>, expected: u32, model: String, partial: bool) -> Result<Analysis> {
     ensure!(
         (1..=20).contains(&expected) && pages.len() <= 20,
         "Invalid OCR page coverage"
@@ -126,7 +127,7 @@ pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysi
     let mut result = Analysis {
         classification: "uncertain".into(),
         pages: expected,
-        partial: false,
+        partial,
         model,
         instructions: vec![],
         detailed_invoice: Default::default(),
@@ -266,6 +267,188 @@ pub fn analyze(pages: Vec<Page>, expected: u32, model: String) -> Result<Analysi
     }
     Ok(result)
 }
+/// Interprets text that comes without recognized fields.
+pub(super) fn interpret(reading: plugin::Reading, expected: u32) -> Result<Analysis> {
+    let mut writer = Writer::default();
+    let mut uncertain = reading.uncertain;
+    let mut pages = Vec::new();
+    for page in reading.pages {
+        writer.lines = Vec::new();
+        if page.blocks.is_empty() {
+            uncertain |= !writer.markdown(&page.text)?;
+        }
+        for block in page.blocks {
+            if block.missing {
+                writer.line(SECTION_BREAK, None)?;
+            } else if let Some(table) = block.table {
+                uncertain |= !writer.table(&table)?;
+            } else {
+                writer.line(&block.text, block.region)?;
+            }
+        }
+        pages.push(Page {
+            number: page.number,
+            lines: std::mem::take(&mut writer.lines),
+        });
+    }
+    let mut analysis = analyze(pages, expected, reading.model, reading.uncertain)?;
+    if uncertain {
+        analysis.partial = true;
+        analysis.classification = "uncertain".into();
+        analysis.warnings.push("The provider returned incomplete text or unclear positions; check original pages and omitted tables".into());
+    }
+    Ok(analysis)
+}
+
+#[derive(Default)]
+struct Writer {
+    lines: Vec<Line>,
+    /// Counts all pages.
+    size: usize,
+}
+
+impl Writer {
+    fn line(&mut self, text: &str, region: Option<[f64; 4]>) -> Result<()> {
+        self.size += text.len() + 64;
+        ensure!(
+            self.size <= 8 << 20 && text.len() <= 4096 && self.lines.len() < 10_000,
+            "The recognized text exceeds the limits"
+        );
+        self.lines.push(Line {
+            text: text.into(),
+            region: region.and_then(|[left, top, right, bottom]| {
+                bounds(&[(left, top), (right, bottom)], 1., 1.)
+            }),
+        });
+        Ok(())
+    }
+
+    /// Writes a page that has no blocks. Returns whether everything in it could be kept.
+    fn markdown(&mut self, text: &str) -> Result<bool> {
+        let mut complete = true;
+        let mut table = plugin::Table {
+            rows: Vec::new(),
+            region: None,
+        };
+        // The empty line at the end closes a table.
+        for line in text.lines().chain([""]) {
+            if let Some(row) = line.trim().strip_prefix('|') {
+                let cells = row.strip_suffix('|').unwrap_or(row).split('|');
+                let cells = cells.enumerate().map(|(column, text)| plugin::Cell {
+                    text: Some(text.replace("**", "").trim().to_owned()),
+                    column: Some(column as u64),
+                    spans: false,
+                    region: None,
+                });
+                // An empty header and the line below it say nothing.
+                if !row.chars().all(|c| " |:-".contains(c)) {
+                    table.rows.push(cells.collect());
+                }
+                continue;
+            }
+            if !table.rows.is_empty() {
+                complete &= self.table(&table)?;
+                table.rows.clear();
+            }
+            if line.len() > 4096 {
+                complete = false;
+                self.line(SECTION_BREAK, None)?;
+            } else {
+                self.line(line.replace("**", "").trim(), None)?;
+            }
+        }
+        Ok(complete)
+    }
+
+    /// Writes a table so that no value gets the label of another one. Returns whether everything
+    /// in it could be kept.
+    fn table(&mut self, table: &plugin::Table) -> Result<bool> {
+        let mut complete = true;
+        let mut invoice_columns = None;
+        self.line("", None)?;
+        for cells in &table.rows {
+            if let Some(row) = invoice_row(cells) {
+                let columns = (cells[0].column, row.len());
+                if super::invoice::is_table_header(&row) {
+                    invoice_columns = Some(columns);
+                }
+                if invoice_columns == Some(columns) {
+                    self.line(&row.join(" | "), table.region)?;
+                    continue;
+                }
+            }
+            invoice_columns = None;
+            if let Some((text, region)) = labeled_value(cells) {
+                self.line(&text, region)?;
+                self.line("", None)?;
+            } else if let [cell] = cells.as_slice() {
+                if let Some(text) = &cell.text {
+                    self.line(text, cell.region)?;
+                    self.line("", None)?;
+                }
+            } else {
+                complete = false;
+                // Keep visible boundaries before the section ends.
+                for cell in cells {
+                    if let Some(text) = cell.text.as_ref().filter(|t| invoice(t) || form(t)) {
+                        self.line(text, cell.region)?;
+                    }
+                }
+                self.line(SECTION_BREAK, None)?;
+            }
+        }
+        if invoice_columns.is_some() {
+            self.line(SECTION_BREAK, None)?;
+        }
+        Ok(complete)
+    }
+}
+
+/// The texts of a row without gaps or cells that cover several columns.
+fn invoice_row(cells: &[plugin::Cell]) -> Option<Vec<&str>> {
+    let start = cells.first()?.column?;
+    if !(2..=64).contains(&cells.len()) {
+        return None;
+    }
+    let texts = cells.iter().enumerate().map(|(index, cell)| {
+        let text = cell.text.as_deref()?.trim();
+        (cell.column == start.checked_add(index as u64)
+            && !cell.spans
+            && !text.contains(['|', '\n', '\r'])
+            && !form(text)
+            && !invoice(text))
+        .then_some(text)
+    });
+    texts.collect()
+}
+
+/// A known label with its value in the next cell, as one line.
+fn labeled_value(cells: &[plugin::Cell]) -> Option<(String, Option<[f64; 4]>)> {
+    let [first, second] = cells else {
+        return None;
+    };
+    let label = first.text.as_deref()?.trim().trim_end_matches(':').trim();
+    let value = second.text.as_deref()?;
+    let next = first.column?.checked_add(1);
+    let valid = (field(label).is_some() || super::invoice::is_detail_label(label))
+        && next.is_some()
+        && next == second.column
+        && !first.spans
+        && !second.spans
+        && field(value).is_none()
+        && !form(value)
+        && !invoice(value);
+    let region = first.region.zip(second.region).map(|(a, b)| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    });
+    valid.then(|| (format!("{label}: {value}"), region))
+}
+
 /// Normalize provider polygon coordinates; malformed coordinates yield page-only evidence.
 pub fn bounds(points: &[(f64, f64)], width: f64, height: f64) -> Option<[f64; 4]> {
     if points.len() < 2 || width <= 0. || height <= 0. {

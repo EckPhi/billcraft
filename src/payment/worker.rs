@@ -3,6 +3,7 @@ use super::*;
 use crate::store::Store;
 use anyhow::{ensure, Context, Result};
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{timeout, timeout_at, Instant};
@@ -90,7 +91,7 @@ pub(super) fn with_cached_printed(local: &Analysis, mut prior: Analysis) -> Anal
 
 pub async fn analyze(
     pdf: &[u8],
-    settings: &Settings,
+    setup: &Setup,
     resume: Option<&str>,
     persist: impl Fn(&str) -> Result<()> + Sync,
     permit: ocr::Permit<'_>,
@@ -118,9 +119,9 @@ pub async fn analyze(
     })
     .await;
 
-    if !settings.enabled || !settings.credentials_configured() {
-        let reason = if settings.approval_required() {
-            "The address of the OCR provider changed. Approve it under Settings → Plugins."
+    if !setup.settings.enabled || !setup.credentials_configured() {
+        let reason = if setup.approval_required() {
+            "The address of the OCR provider is not approved. Approve it under Settings → Plugins."
         } else {
             "Printed OCR is unavailable."
         };
@@ -135,7 +136,7 @@ pub async fn analyze(
         ocr::extract(ocr::OcrRequest {
             pdf,
             pages,
-            settings,
+            setup,
             resume,
             persist: &persist,
             permit,
@@ -218,14 +219,23 @@ pub async fn worker(store: Arc<Store>) {
             if !matches!(store.claim_payment(&job), Ok(true)) {
                 continue;
             }
-            let config = store.ocr_settings(&job.org).unwrap_or_else(|error| {
+            let config = store.ocr_setup(&job.org).unwrap_or_else(|error| {
                 eprintln!("Could not load the OCR settings: {error:#}");
                 None
             });
-            let enabled = config.as_ref().is_some_and(|c| c.enabled);
+            // For example, the plugin was deleted a moment ago. The job waits like the others.
+            if config.as_ref().is_some_and(Setup::waits) {
+                if let Err(error) = store.unclaim_payment(&job) {
+                    eprintln!("Could not keep a payment job: {error}");
+                }
+                continue;
+            }
+            // The settings, the key or the plugin can change while the pages are searched for codes.
+            let used = config.clone();
+            let submitted = AtomicBool::new(false);
             let result = async {
                 let config = config
-                    .filter(|c| c.fingerprint() == job.fingerprint)
+                    .filter(|c| c.settings.fingerprint() == job.fingerprint)
                     .context("Payment configuration changed")?;
                 crate::store::validate_pdf_name(&job.file)?;
                 let path = store.pdf_path(&job.file);
@@ -242,47 +252,20 @@ pub async fn worker(store: Arc<Store>) {
                     job.operation.as_deref(),
                     |url| store.set_payment_operation(&job, url),
                     &|| {
-                        store.ocr_key_unchanged(&job.org, &config)?;
+                        store.ocr_setup_unchanged(&job.org, &config)?;
                         store.payment_permitted(&job)
                     },
-                    &|pages| store.reserve_payment_pages(&job, pages, &config),
+                    &|pages| {
+                        store.reserve_payment_pages(&job, pages, &config)?;
+                        submitted.store(true, Ordering::Relaxed);
+                        Ok(())
+                    },
                 )
                 .await
             }
             .await;
-            match result {
-                Ok(analysis) => {
-                    // A disabled/deleted organization or changed configuration discards in-flight output.
-                    let valid = store.read(|s| {
-                        s.organizations.iter().any(|o| {
-                            o.id == job.org
-                                && o.payment_ocr.enabled == enabled
-                                && o.payment_ocr.fingerprint() == job.fingerprint
-                        }) && s.documents.iter().any(|d| {
-                            d.org_id == job.org
-                                && d.pdf_sha256 == job.hash
-                                && d.deleted_at.is_none()
-                        })
-                    });
-                    if valid {
-                        if let Err(error) = store.save_payment_analysis(
-                            &job.org,
-                            &job.hash,
-                            &job.fingerprint,
-                            &analysis,
-                        ) {
-                            eprintln!("Could not save payment analysis: {error}");
-                        }
-                    } else {
-                        let _ = store.fail_payment(
-                            &job,
-                            "Payment OCR configuration changed while processing",
-                        );
-                    }
-                }
-                Err(error) => {
-                    let _ = store.fail_payment(&job, &error.to_string());
-                }
+            if let Err(error) = store.finish_payment(&job, &used, submitted.into_inner(), result) {
+                eprintln!("Could not save payment analysis: {error}");
             }
         }
     }
@@ -371,13 +354,12 @@ mod tests {
         let store = Store::open(dir.path())?;
         let org = store.org("").id;
         store.update(|s| {
-            s.organizations[0].payment_ocr = Settings {
-                enabled: true,
-                region: "eu".into(),
-                key_env: "BC_MISTRAL_TEST".into(),
-                ..Default::default()
-            }
+            s.organizations[0].payment_ocr = crate::payment::plugin::testing::setup(
+                serde_json::json!({"enabled": true, "region": "eu"}),
+            )
+            .settings
         });
+        plugin::testing::install(&store);
         let doc = serde_json::from_value(
             serde_json::json!({"id":"a","org_id":org,"type":"invoice","date":"","provider":"scan","pdf_file":"","created_at":"2026-12-01T00:00:00Z"}),
         )?;

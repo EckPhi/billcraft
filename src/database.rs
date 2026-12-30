@@ -570,6 +570,18 @@ fn migrate(db: &mut Connection) -> Result<()> {
     if !has_operation {
         tx.execute_batch("ALTER TABLE payment_analysis ADD COLUMN operation TEXT;")?;
     }
+    let has_unsent: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('payment_analysis') WHERE name = 'unsent'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_unsent {
+        // Set while certainly nothing was sent to the provider with these settings. For earlier
+        // entries nobody knows.
+        tx.execute_batch(
+            "ALTER TABLE payment_analysis ADD COLUMN unsent INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     let has_ocr_text_pages: bool = tx.query_row(
         "SELECT count(*) > 0 FROM pragma_table_info('document_text') WHERE name = 'ocr_text_pages'",
         [],

@@ -13,6 +13,7 @@ pub enum Kind {
     Provider,
     Erp,
     Exporter,
+    Ocr,
 }
 
 impl Kind {
@@ -22,6 +23,7 @@ impl Kind {
             Self::Provider => "data provider",
             Self::Erp => "ERP plugin",
             Self::Exporter => "exporter",
+            Self::Ocr => "text recognition plugin",
         }
     }
 }
@@ -109,6 +111,13 @@ pub fn missing(state: &State, db: &Connection, org: &str) -> rusqlite::Result<Ve
     for id in crate::supplier::storage::activated(db, org)? {
         if !state.plugins.iter().any(|plugin| plugin.id == id) {
             add(Kind::Provider, &id, None, true);
+        }
+    }
+    let mut orgs = state.organizations.iter();
+    if let Some(entry) = orgs.find(|entry| entry.id == org && entry.payment_ocr.enabled) {
+        let id = &entry.payment_ocr.plugin;
+        if crate::payment::plugin::installed(&state.plugins, id).is_none() {
+            add(Kind::Ocr, id, None, true);
         }
     }
     found.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));

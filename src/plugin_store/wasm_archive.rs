@@ -33,12 +33,6 @@ impl Package {
         Self::unpack(bytes, definition)
     }
 
-    /// A package in the BillCraft binary whose kind cannot be installed yet. The caller checks
-    /// the manifest.
-    pub fn included(bytes: &[u8]) -> Result<Self> {
-        Self::unpack(bytes, Self::read_manifest(bytes)?)
-    }
-
     fn unpack(bytes: &[u8], definition: Value) -> Result<Self> {
         let mut archive = open(bytes)?;
         ensure!(

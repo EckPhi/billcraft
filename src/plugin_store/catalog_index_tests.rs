@@ -137,7 +137,7 @@ fn parse(value: &Value) -> anyhow::Result<Index> {
 fn mixed_catalog(minimum: &str) -> Value {
     let mut value = catalog();
     value["plugins"].as_array_mut().unwrap().push(json!({
-        "id": "scanner", "name": "Scanner", "kind": "ocr-provider",
+        "id": "scanner", "name": "Scanner", "kind": "future-provider",
         "releases": [{
             "version": "1.0.0",
             "minBillCraftVersion": minimum,
@@ -169,14 +169,14 @@ fn unknown_kinds_are_listed_as_incompatible_next_to_supported_plugins() -> anyho
             .compatible(&Version::new(999, 0, 0))
             .is_none());
         let row = &index.rows()[1];
-        assert_eq!(row.kind.as_deref(), Some("ocr-provider"));
+        assert_eq!(row.kind.as_deref(), Some("future-provider"));
         assert_eq!(row.incompatibility.as_deref(), Some(reason));
         assert_eq!((&row.version, &row.sha256), (&None, &None));
         assert_eq!(row.location, format!("https://github.com/{REPOSITORY}"));
     }
     // Even fields that match a supported kind do not make an unknown one installable.
     let mut value = catalog();
-    value["plugins"][0]["kind"] = json!("ocr-provider");
+    value["plugins"][0]["kind"] = json!("future-provider");
     assert!(parse(&value)?.plugins[0]
         .compatible(&Version::new(999, 0, 0))
         .is_none());
@@ -283,7 +283,7 @@ fn reports_skipped_releases_that_this_version_should_support() -> anyhow::Result
     let unknown = parse(&mixed_catalog("2.8.0"))?.unexpected_skips(&host);
     assert_eq!(
         unknown.last().unwrap()["reason"],
-        "Unknown plugin kind ocr-provider"
+        "Unknown plugin kind future-provider"
     );
     Ok(())
 }

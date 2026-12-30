@@ -1,20 +1,24 @@
 //! Runs OCR plugins. A plugin prepares a request and reads the answer. BillCraft adds the PDF and
 //! the key, sends the request, and decides which of the recognized fields are supported by the
 //! text. PLUGINS.md describes the contract.
+use super::Settings;
+use crate::model::PluginEntry;
+use crate::plugin_store::package::OCR_PROVIDER;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wasmtime::{Engine, ExternType, Linker, Module, Store, StoreLimitsBuilder, ValType};
 
-/// The plugin puts this where the request needs the PDF.
+/// The plugin puts one of these where the request needs the PDF.
 const PDF_DATA_URL: &str = "{{pdfDataUrl}}";
+const PDF_BASE64: &str = "{{pdfBase64}}";
 /// The answer of a provider has at most 8 MiB, but numbers can get longer when they are rewritten.
 const MAX_MESSAGE: usize = 64 << 20;
 const MAX_MEMORY: usize = 256 << 20;
-/// More blocks are only left out, because a field does not need a position.
+/// More blocks are only left out if they are just positions of text that BillCraft has anyway.
 const MAX_BLOCKS: usize = 20_000;
 const BASE_FUEL: u64 = 50_000_000;
 const FUEL_PER_BYTE: u64 = 2_000;
@@ -26,63 +30,419 @@ enum Operation {
     Read,
 }
 
-/// Later versions can add fields. The contract version changes if BillCraft must not ignore one.
-#[derive(Debug, Deserialize)]
+/// The manifest. Later versions can add fields. The contract version changes if BillCraft must not
+/// ignore one. The parts that decide where a key goes accept no unknown fields.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Manifest {
-    name: String,
-    kind: String,
-    schema_version: u32,
-    contract_version: u32,
-    wasm_abi_version: u32,
-    model: String,
-    endpoints: BTreeMap<String, String>,
+pub struct Definition {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub homepage: String,
+    /// What people should know before they send documents to this provider.
+    #[serde(default)]
+    pub about: String,
+    /// The provider recognizes invoice fields itself, so people can choose them.
+    #[serde(default)]
+    pub recognizes_fields: bool,
+    #[serde(default)]
+    pub settings: Vec<Setting>,
+    address: Address,
+    pub key: Key,
+    #[serde(default)]
+    limits: Vec<Limit>,
 }
 
-impl Manifest {
-    fn parse(definition: Value) -> Result<Self> {
-        let manifest: Self = serde_json::from_value(definition).context("Invalid OCR plugin")?;
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Setting {
+    pub id: String,
+    label: String,
+    #[serde(rename = "type")]
+    kind: SettingKind,
+    #[serde(default)]
+    hint: String,
+    #[serde(default)]
+    default: String,
+    #[serde(default)]
+    optional: bool,
+    /// Values and labels of a choice.
+    #[serde(default)]
+    options: Vec<(String, String)>,
+    /// The hosts that an address can have. A `*.` at the start stands for one more name.
+    #[serde(default)]
+    hosts: Vec<String>,
+    /// The address can use HTTP if it is in a local or private network.
+    #[serde(default)]
+    private_http: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SettingKind {
+    Choice,
+    Text,
+    Origin,
+}
+
+/// Where the requests go: to the address in a setting, or to one that belongs to its value.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Address {
+    setting: String,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Key {
+    #[serde(rename = "type")]
+    pub kind: KeyKind,
+    /// The header for the key.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyKind {
+    Bearer,
+    Header,
+    GoogleServiceAccount,
+}
+
+/// What the provider accepts, so that BillCraft does not send documents in vain.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Limit {
+    /// The limit is only for these settings.
+    #[serde(default)]
+    when: BTreeMap<String, String>,
+    pages: Option<u32>,
+    bytes: Option<usize>,
+    message: String,
+}
+
+impl Definition {
+    pub fn parse(definition: &Value) -> Result<Self> {
+        let version = |name: &str| definition[name].as_u64();
         ensure!(
-            manifest.kind == "ocr-provider"
-                && [
-                    manifest.schema_version,
-                    manifest.contract_version,
-                    manifest.wasm_abi_version
-                ] == [1; 3],
+            definition["kind"] == OCR_PROVIDER
+                && ["schemaVersion", "contractVersion", "wasmAbiVersion"]
+                    .iter()
+                    .all(|name| version(name) == Some(1)),
             "Unsupported OCR plugin version"
         );
+        let result: Self =
+            serde_json::from_value(definition.clone()).context("Invalid OCR plugin")?;
+        result.validate()?;
+        Ok(result)
+    }
+
+    fn validate(&self) -> Result<()> {
         ensure!(
-            label(&manifest.name) && label(&manifest.model) && !manifest.endpoints.is_empty(),
-            "OCR plugins need a name, a model and an address"
+            crate::plugin_store::package::valid_release_id(&self.id)
+                && super::settings::plugin_of_place(&self.id) == self.id,
+            "Invalid OCR plugin ID"
         );
-        for endpoint in manifest.endpoints.values() {
-            let url = reqwest::Url::parse(endpoint).context("Invalid OCR address")?;
+        ensure!(label(&self.name), "OCR plugins need a name");
+        ensure!(
+            self.settings.len() <= 20 && self.limits.len() <= 20,
+            "The OCR plugin has too many settings"
+        );
+        for (index, setting) in self.settings.iter().enumerate() {
+            let earlier = &self.settings[..index];
+            ensure!(
+                identifier(&setting.id)
+                    && label(&setting.label)
+                    && earlier.iter().all(|other| other.id != setting.id),
+                "Invalid setting in the OCR plugin"
+            );
+            let options = &setting.options;
+            let valid = match setting.kind {
+                SettingKind::Choice => {
+                    !options.is_empty()
+                        && options.len() <= 50
+                        && options
+                            .iter()
+                            .all(|(value, text)| word(value) && label(text))
+                }
+                SettingKind::Origin => setting.hosts.iter().all(|host| !host.is_empty()),
+                SettingKind::Text => true,
+            };
+            ensure!(valid, "Invalid setting {} in the OCR plugin", setting.id);
+        }
+        let setting = self.setting(&self.address.setting);
+        let setting = setting.context("The OCR plugin has no setting for its address")?;
+        ensure!(
+            !setting.optional,
+            "The setting for the address of the OCR plugin cannot be optional"
+        );
+        if setting.kind == SettingKind::Origin {
+            ensure!(
+                self.address.values.is_empty(),
+                "The address of the OCR plugin is a setting, so it cannot have others"
+            );
+        } else {
+            let complete = setting.kind == SettingKind::Choice
+                && setting
+                    .options
+                    .iter()
+                    .all(|(value, _)| self.address.values.contains_key(value));
+            ensure!(complete, "The OCR plugin needs an address for each choice");
+        }
+        for address in self.address.values.values() {
+            let url = reqwest::Url::parse(address).context("Invalid OCR address")?;
             ensure!(
                 url.scheme() == "https"
                     && url.has_host()
                     && url.username().is_empty()
                     && url.password().is_none()
                     && url.query().is_none()
-                    && url.fragment().is_none(),
-                "OCR addresses must use HTTPS and have no credentials or query"
+                    && url.fragment().is_none()
+                    && !address.ends_with('/'),
+                "OCR addresses must use HTTPS and have no credentials, query or slash at the end"
             );
         }
-        Ok(manifest)
+        let header = &self.key.name;
+        ensure!(
+            match self.key.kind {
+                KeyKind::Header => {
+                    reqwest::header::HeaderName::from_bytes(header.as_bytes()).is_ok()
+                }
+                _ => header.is_empty(),
+            },
+            "The key of the OCR plugin needs a header name exactly if it goes into one"
+        );
+        Ok(())
     }
+
+    fn setting(&self, id: &str) -> Option<&Setting> {
+        self.settings.iter().find(|setting| setting.id == id)
+    }
+
+    pub fn address(&self, settings: &Settings) -> Option<String> {
+        let value = settings.value(&self.address.setting);
+        if self.address.values.is_empty() {
+            return origin(value);
+        }
+        self.address.values.get(value).cloned()
+    }
+
+    /// The addresses that do not depend on what a person enters, by the value of a setting.
+    pub fn addresses(&self) -> &BTreeMap<String, String> {
+        &self.address.values
+    }
+
+    /// Returns the values of the known settings as they are saved.
+    pub fn check_values(
+        &self,
+        values: &BTreeMap<String, String>,
+        complete: bool,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut result = BTreeMap::new();
+        for setting in &self.settings {
+            let value = values.get(&setting.id).map_or("", |value| value.trim());
+            if value.is_empty() {
+                ensure!(
+                    !complete || setting.optional,
+                    "Enter a value for {}",
+                    setting.label
+                );
+                continue;
+            }
+            let value = setting.check(value)?;
+            result.insert(setting.id.clone(), value);
+        }
+        Ok(result)
+    }
+
+    pub fn check_document(&self, settings: &Settings, pages: u32, bytes: usize) -> Result<()> {
+        for limit in &self.limits {
+            let applies = limit
+                .when
+                .iter()
+                .all(|(setting, value)| settings.value(setting) == value);
+            ensure!(
+                !applies
+                    || limit.pages.is_none_or(|most| pages <= most)
+                        && limit.bytes.is_none_or(|most| bytes <= most),
+                "{}",
+                printable(&limit.message)
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Setting {
+    fn check(&self, value: &str) -> Result<String> {
+        let label = &self.label;
+        match self.kind {
+            SettingKind::Choice => ensure!(
+                self.options.iter().any(|(option, _)| option == value),
+                "Choose one of the options for {label}"
+            ),
+            // These values can become part of an address.
+            SettingKind::Text => ensure!(
+                word(value),
+                "{label} can only have letters, digits, dots, hyphens and underscores"
+            ),
+            SettingKind::Origin => return self.check_origin(value),
+        }
+        Ok(value.to_owned())
+    }
+
+    fn check_origin(&self, value: &str) -> Result<String> {
+        let label = &self.label;
+        let url = origin(value).and_then(|value| reqwest::Url::parse(&value).ok());
+        let url = url.with_context(|| {
+            format!("{label}: enter the address of a server without a path, query or credentials")
+        })?;
+        ensure!(
+            url.scheme() == "https" || self.private_http && private(&url),
+            if self.private_http {
+                format!("{label}: use HTTPS, or HTTP on localhost or in a private network")
+            } else {
+                format!("{label}: use HTTPS")
+            }
+        );
+        let host = url.host_str().unwrap_or_default();
+        let matches = |allowed: &String| match allowed.strip_prefix('*') {
+            Some(end) => host.strip_suffix(end).is_some_and(identifier),
+            None => host == allowed,
+        };
+        ensure!(
+            self.hosts.is_empty() || url.port().is_none() && self.hosts.iter().any(matches),
+            "{label}: use an address with {}",
+            self.hosts.join(" or ")
+        );
+        Ok(url.as_str().trim_end_matches('/').to_owned())
+    }
+}
+
+/// The address of a server in its usual form, if it has nothing else.
+pub fn origin(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    let plain = matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && ["", "/"].contains(&url.path());
+    plain.then(|| url.as_str().trim_end_matches('/').to_owned())
+}
+
+/// Whether HTTP is acceptable: only in the network of the person, or where the server allows it.
+fn private(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or("");
+    let local = host == "localhost"
+        || host == "host.docker.internal"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| match ip {
+                std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+                std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+            });
+    let allowed = || {
+        let origins = std::env::var("BC_DOCLING_HTTP_ORIGINS").unwrap_or_default();
+        let origin = url.origin().ascii_serialization();
+        origins.split(',').any(|allowed| allowed.trim() == origin)
+    };
+    local || allowed()
 }
 
 fn label(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= 120 && !text.chars().any(char::is_control)
 }
 
-/// What a plugin read in an answer. The fields are only claims until BillCraft finds each of
-/// them in the text of its page.
+fn identifier(text: &str) -> bool {
+    (1..=128).contains(&text.len())
+        && text
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+}
+
+fn word(text: &str) -> bool {
+    (1..=128).contains(&text.len())
+        && ![".", ".."].contains(&text)
+        && text
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
+/// A message of a plugin as BillCraft shows it.
+pub(super) fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
+/// The request without the PDF and the key.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// Follows the address.
+    #[serde(default)]
+    pub path: String,
+    /// JSON with the place for the PDF, or else a form with the PDF as a file.
+    pub body: Option<Value>,
+    #[serde(default)]
+    pub form: Vec<(String, String)>,
+    pub file: Option<String>,
+    /// Something to look up before the PDF is sent.
+    pub check: Option<Check>,
+    /// The provider only accepts the request, and has the result later.
+    pub operation: Option<Pending>,
+    /// Where the body says which fields it asks for.
+    #[serde(default)]
+    pub schema: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub path: String,
+    pub expect: serde_json::Map<String, Value>,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pending {
+    /// The header with the address of the result.
+    pub header: String,
+    /// This address starts with this path and has this query.
+    pub path: String,
+    #[serde(default)]
+    pub query: String,
+}
+
+/// What a plugin read in an answer.
+#[derive(Debug)]
+pub enum Answer {
+    Reading(Reading),
+    Pending,
+    Failed(String),
+}
+
+/// The fields are only claims until BillCraft finds each of them in the text of its page.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reading {
     pub model: String,
     pub pages: Vec<Page>,
-    pub fields: Value,
+    /// The values that the provider recognized. Without them, BillCraft looks for printed labels.
+    #[serde(default)]
+    pub fields: Option<Value>,
+    #[serde(default)]
+    pub uncertain: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,16 +450,41 @@ pub struct Reading {
 pub struct Page {
     #[serde(rename = "page")]
     pub number: u32,
+    #[serde(default)]
     pub text: String,
+    /// In reading order.
     #[serde(default)]
     pub blocks: Vec<Block>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A line of text, a table, or a break where something is missing.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Block {
     pub text: String,
     /// Left, top, right and bottom as shares of the page.
+    pub region: Option<[f64; 4]>,
+    pub table: Option<Table>,
+    #[serde(rename = "break")]
+    pub missing: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Table {
+    /// The cells of each row from left to right.
+    pub rows: Vec<Vec<Cell>>,
+    pub region: Option<[f64; 4]>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cell {
+    pub text: Option<String>,
+    pub column: Option<u64>,
+    /// The cell covers several rows or columns.
+    #[serde(default)]
+    pub spans: bool,
     pub region: Option<[f64; 4]>,
 }
 
@@ -111,121 +496,171 @@ pub struct Wanted<'a> {
     pub detail_groups: Value,
 }
 
+/// An installed OCR plugin. Its module is only prepared when it is needed.
+#[derive(Clone)]
+pub struct Installed {
+    pub definition: Definition,
+    digest: String,
+    module: Arc<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Installed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.definition.id, self.definition.version)
+    }
+}
+
+impl PartialEq for Installed {
+    fn eq(&self, other: &Self) -> bool {
+        self.definition == other.definition && self.digest == other.digest
+    }
+}
+
+fn read_entry(entry: &PluginEntry) -> Option<Installed> {
+    if entry.definition["kind"] != OCR_PROVIDER {
+        return None;
+    }
+    let digest = crate::plugin_store::wasm_archive::manifest_digest(&entry.definition).ok()?;
+    Some(Installed {
+        definition: Definition::parse(&entry.definition).ok()?,
+        digest: digest.to_owned(),
+        module: entry.wasm_module.clone(),
+    })
+}
+
+pub fn installed(plugins: &[PluginEntry], id: &str) -> Option<Installed> {
+    let mut plugins = plugins.iter();
+    let entry = plugins
+        .find(|entry| entry.definition["kind"] == OCR_PROVIDER && entry.definition["id"] == id)?;
+    read_entry(entry)
+}
+
+pub fn all(plugins: &[PluginEntry]) -> Vec<Installed> {
+    plugins.iter().filter_map(read_entry).collect()
+}
+
+/// Preparing a module takes a moment, so the last few are kept.
+static MODULES: Mutex<Vec<(String, Module)>> = Mutex::new(Vec::new());
+
+impl Installed {
+    /// This can take a moment, so it must not run in an async task.
+    pub fn load(&self) -> Result<Plugin> {
+        let cached = {
+            let modules = MODULES.lock().unwrap_or_else(|error| error.into_inner());
+            let mut modules = modules.iter();
+            let found = modules.find(|(digest, _)| *digest == self.digest);
+            found.map(|(_, module)| module.clone())
+        };
+        let module = match cached {
+            Some(module) => module,
+            None => {
+                crate::plugin_store::wasm_archive::verify_module(&self.module, &self.digest)?;
+                let module = compile(&self.module)?;
+                let mut modules = MODULES.lock().unwrap_or_else(|error| error.into_inner());
+                if modules.len() >= 8 {
+                    modules.remove(0);
+                }
+                modules.push((self.digest.clone(), module.clone()));
+                module
+            }
+        };
+        Ok(Plugin {
+            name: self.definition.name.clone(),
+            module,
+        })
+    }
+}
+
+/// Checks a package before it is installed.
+pub fn check(definition: &Value, module: &[u8]) -> Result<()> {
+    Definition::parse(definition)?;
+    compile(module).map(|_| ())
+}
+
+fn compile(module: &[u8]) -> Result<Module> {
+    use crate::supplier::wasm::{engine, signature};
+    let engine: &Engine = engine()?;
+    let module = Module::new(engine, module).context("Invalid OCR module")?;
+    ensure!(
+        module.imports().next().is_none(),
+        "OCR plugins cannot import functions"
+    );
+    let function = |name, params, result| {
+        let export = module.get_export(name);
+        export.is_some_and(|export| signature(export, params, result))
+    };
+    ensure!(
+        function("alloc", 1, ValType::I32)
+            && function("invoke", 3, ValType::I64)
+            && matches!(module.get_export("memory"), Some(ExternType::Memory(memory)) if !memory.is_64() && !memory.is_shared()),
+        "The OCR module is missing required exports"
+    );
+    Ok(module)
+}
+
 pub struct Plugin {
-    manifest: Manifest,
+    pub name: String,
     module: Module,
 }
 
-const MISTRAL_ARCHIVE: &[u8] = include_bytes!("bundled/billcraft-mistral-ocr.zip");
-static MISTRAL: LazyLock<Result<Plugin>> = LazyLock::new(|| Plugin::from_archive(MISTRAL_ARCHIVE));
-/// Preparing the module takes a moment, and settings only need its addresses.
-static MISTRAL_ADDRESSES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-    crate::plugin_store::wasm_archive::Package::included(MISTRAL_ARCHIVE)
-        .and_then(|package| Manifest::parse(package.definition))
-        .map(|manifest| manifest.endpoints)
-        .unwrap_or_default()
-});
-
-pub fn mistral_addresses() -> &'static BTreeMap<String, String> {
-    &MISTRAL_ADDRESSES
-}
-
-pub fn mistral_address(region: &str) -> Option<&'static str> {
-    MISTRAL_ADDRESSES.get(region).map(String::as_str)
-}
-
-/// The included plugin for Mistral.
-pub fn mistral() -> Result<&'static Plugin> {
-    MISTRAL
-        .as_ref()
-        .map_err(|error| anyhow::anyhow!("The Mistral plugin is not available: {error:#}"))
-}
-
 impl Plugin {
-    fn from_archive(archive: &[u8]) -> Result<Self> {
-        let package = crate::plugin_store::wasm_archive::Package::included(archive)?;
-        Self::new(package.definition, &package.module)
-    }
-
-    fn new(definition: Value, module: &[u8]) -> Result<Self> {
-        use crate::supplier::wasm::{engine, signature};
-        let manifest = Manifest::parse(definition)?;
-        let engine: &Engine = engine()?;
-        let module = Module::new(engine, module).context("Invalid OCR module")?;
-        ensure!(
-            module.imports().next().is_none(),
-            "OCR plugins cannot import functions"
-        );
-        let function = |name, params, result| {
-            let export = module.get_export(name);
-            export.is_some_and(|export| signature(export, params, result))
-        };
-        ensure!(
-            function("alloc", 1, ValType::I32)
-                && function("invoke", 3, ValType::I64)
-                && matches!(module.get_export("memory"), Some(ExternType::Memory(memory)) if !memory.is_64() && !memory.is_shared()),
-            "The OCR module is missing required exports"
-        );
-        Ok(Self { manifest, module })
-    }
-
-    pub fn name(&self) -> &str {
-        &self.manifest.name
-    }
-
-    #[cfg(test)]
-    pub fn model(&self) -> &str {
-        &self.manifest.model
-    }
-
-    pub fn endpoint(&self, name: &str) -> Result<&str> {
-        let endpoint = self.manifest.endpoints.get(name).map(String::as_str);
-        endpoint.with_context(|| format!("{} has no address for this region", self.name()))
-    }
-
-    /// The request without the PDF.
-    pub fn prepare(&self, pages: u32, wanted: &Wanted) -> Result<Value> {
+    pub fn prepare(&self, pages: u32, settings: &Value, wanted: &Wanted) -> Result<Request> {
         let input = json!({
-            "model": self.manifest.model,
             "pages": pages,
+            "settings": settings,
             "paymentFields": wanted.payment_fields,
             "invoiceFields": wanted.invoice_fields,
             "detailGroups": wanted.detail_groups,
             "qrLocations": super::qr::LOCATION_LIMIT,
         });
         let output = self.run(Operation::Prepare, &input)?;
-        let mut output: Value = serde_json::from_slice(&output)?;
-        let body = output["body"].take();
-        ensure!(body.is_object(), "{} prepared no request", self.name());
-        Ok(body)
+        let request: Request = serde_json::from_slice(&output)
+            .map_err(|_| anyhow::anyhow!("{} prepared no valid request", self.name))?;
+        let form = request.file.is_some() && request.body.is_none();
+        let json = request.file.is_none()
+            && request.form.is_empty()
+            && request.body.as_ref().is_some_and(Value::is_object);
+        ensure!(form || json, "{} prepared no valid request", self.name);
+        Ok(request)
     }
 
-    pub fn read(&self, response: Value) -> Result<Reading> {
+    pub fn read(&self, settings: &Value, response: &Value) -> Result<Answer> {
         #[derive(Serialize)]
-        struct Answer<'a> {
+        struct Input<'a> {
+            settings: &'a Value,
             response: &'a Value,
         }
-        let output = self.run(
-            Operation::Read,
-            &Answer {
-                response: &response,
-            },
-        )?;
-        let mut reading: Reading = serde_json::from_slice(&output)
-            .map_err(|_| anyhow::anyhow!("{} returned an invalid result", self.name()))?;
+        #[derive(Deserialize)]
+        struct State {
+            #[serde(default)]
+            pending: bool,
+            failed: Option<String>,
+        }
+        let output = self.run(Operation::Read, &Input { settings, response })?;
+        let invalid = || anyhow::anyhow!("{} returned an invalid result", self.name);
+        let state: State = serde_json::from_slice(&output).map_err(|_| invalid())?;
+        if let Some(message) = state.failed {
+            return Ok(Answer::Failed(printable(&message)));
+        }
+        if state.pending {
+            return Ok(Answer::Pending);
+        }
+        let mut reading: Reading = serde_json::from_slice(&output).map_err(|_| invalid())?;
+        let model = &reading.model;
         ensure!(
-            label(&reading.model),
-            "{} returned an invalid result",
-            self.name()
+            !model.trim().is_empty() && model.len() <= 300 && !model.chars().any(char::is_control),
+            invalid()
         );
-        let mut blocks = 0;
-        for page in &mut reading.pages {
-            blocks += page.blocks.len();
-            if blocks > MAX_BLOCKS {
-                page.blocks.clear();
+        if reading.fields.is_some() {
+            let mut blocks = 0;
+            for page in &mut reading.pages {
+                blocks += page.blocks.len();
+                if blocks > MAX_BLOCKS {
+                    page.blocks.clear();
+                }
             }
         }
-        Ok(reading)
+        Ok(Answer::Reading(reading))
     }
 
     fn run(&self, operation: Operation, input: &impl Serialize) -> Result<Vec<u8>> {
@@ -233,7 +668,7 @@ impl Plugin {
         struct Failure {
             error: Option<Value>,
         }
-        let failed = || anyhow::anyhow!("The {} plugin failed", self.name());
+        let failed = || anyhow::anyhow!("The {} plugin failed", self.name);
         // The details can contain parts of the document.
         let output = self
             .invoke(operation, &serde_json::to_vec(input)?)
@@ -241,12 +676,7 @@ impl Plugin {
         let failure: Failure = serde_json::from_slice(&output).map_err(|_| failed())?;
         if let Some(error) = failure.error {
             let error = error.as_str().unwrap_or("Unknown error");
-            let error: String = error
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(200)
-                .collect();
-            bail!("{}: {error}", self.name());
+            bail!("{}: {}", self.name, printable(error));
         }
         Ok(output)
     }
@@ -291,12 +721,16 @@ pub fn insert_pdf(body: &mut Value, pdf: &[u8]) -> Result<()> {
         bail!("The OCR request must contain the PDF once");
     };
     let pdf = base64::engine::general_purpose::STANDARD.encode(pdf);
-    **place = json!(format!("data:application/pdf;base64,{pdf}"));
+    **place = if **place == PDF_DATA_URL {
+        json!(format!("data:application/pdf;base64,{pdf}"))
+    } else {
+        json!(pdf)
+    };
     Ok(())
 }
 
 fn find_pdf<'a>(value: &'a mut Value, places: &mut Vec<&'a mut Value>) {
-    if value == PDF_DATA_URL {
+    if value == PDF_DATA_URL || value == PDF_BASE64 {
         places.push(value);
         return;
     }
@@ -310,54 +744,149 @@ fn find_pdf<'a>(value: &'a mut Value, places: &mut Vec<&'a mut Value>) {
 }
 
 #[cfg(test)]
+pub mod testing;
+
+#[cfg(test)]
 mod tests {
+    use super::testing::*;
     use super::*;
 
-    fn definition() -> Value {
-        let path = "ocr-plugins/manifests/billcraft-mistral-ocr.json";
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    fn definition(id: &str) -> Value {
+        entry(id).definition
     }
 
     #[test]
-    fn the_included_plugin_uses_the_saved_model_and_addresses() -> Result<()> {
-        let plugin = mistral()?;
-        // The model is part of the identity of saved analyses.
-        assert_eq!(plugin.model(), super::super::MODEL);
-        assert_eq!(plugin.endpoint("eu")?, "https://api.eu.mistral.ai/v1/ocr");
-        assert_eq!(plugin.endpoint("global")?, "https://api.mistral.ai/v1/ocr");
-        assert!(plugin.endpoint("us").is_err());
-        Ok(())
+    fn the_former_providers_keep_their_addresses() {
+        for (id, setting, value, address) in [
+            (MISTRAL, "region", "eu", "https://api.eu.mistral.ai/v1/ocr"),
+            (MISTRAL, "region", "global", "https://api.mistral.ai/v1/ocr"),
+            (
+                GOOGLE,
+                "region",
+                "us",
+                "https://us-documentai.googleapis.com",
+            ),
+            (
+                AZURE,
+                "endpoint",
+                "https://TEST.cognitiveservices.azure.com/",
+                "https://test.cognitiveservices.azure.com",
+            ),
+            (
+                DOCLING,
+                "endpoint",
+                "http://localhost:5001/",
+                "http://localhost:5001",
+            ),
+        ] {
+            let mut settings = Settings {
+                enabled: true,
+                plugin: id.into(),
+                values: BTreeMap::from([(setting.into(), value.into())]),
+                ..Default::default()
+            };
+            let used = package(id).definition.address(&settings);
+            assert_eq!(used.as_deref(), Some(address));
+            // Approved at the first start, when no plugin is installed yet.
+            assert!(settings.approve_existing());
+            assert_eq!(settings.approved_address, address);
+        }
     }
 
     #[test]
     fn manifests_need_https_addresses_and_a_known_contract() {
-        assert!(Manifest::parse(definition()).is_ok());
-        for (key, value) in [
-            ("contractVersion", json!(2)),
-            ("kind", json!("exporter")),
-            ("model", json!("")),
-            ("endpoints", json!({})),
-            ("endpoints", json!({"eu": "http://ocr.example"})),
-            ("endpoints", json!({"eu": "https://key@ocr.example"})),
-            ("endpoints", json!({"eu": "https://ocr.example?key=1"})),
+        assert!(Definition::parse(&definition(MISTRAL)).is_ok());
+        for (path, value) in [
+            ("/contractVersion", json!(2)),
+            ("/kind", json!("exporter")),
+            ("/name", json!("")),
+            ("/id", json!("mistral")),
+            ("/address/setting", json!("other")),
+            ("/address/values", json!({})),
+            ("/address/values/eu", json!("http://ocr.example")),
+            ("/address/values/eu", json!("https://key@ocr.example")),
+            ("/address/values/eu", json!("https://ocr.example?key=1")),
+            ("/address/values/eu", json!("https://ocr.example/")),
+            ("/key", json!({"type": "header"})),
+            ("/key", json!({"type": "bearer", "name": "X-Key"})),
+            ("/key", json!({"type": "bearer", "extra": true})),
+            ("/settings/0/options", json!([])),
+            ("/settings/0/optional", json!(true)),
         ] {
-            let mut definition = definition();
-            definition[key] = value;
-            assert!(Manifest::parse(definition).is_err(), "{key}");
+            let mut definition = definition(MISTRAL);
+            let (parent, name) = path.rsplit_once('/').unwrap();
+            let target = definition.pointer_mut(parent).unwrap();
+            match name.parse::<usize>() {
+                Ok(index) => target[index] = value.clone(),
+                Err(_) => target[name] = value.clone(),
+            }
+            assert!(Definition::parse(&definition).is_err(), "{path} {value}");
         }
+    }
+
+    #[test]
+    fn settings_only_accept_values_that_the_manifest_allows() {
+        let check = |id: &str, setting: &str, value: &str| {
+            let values = BTreeMap::from([(setting.to_owned(), value.to_owned())]);
+            package(id).definition.check_values(&values, false)
+        };
+        let azure = "https://test.cognitiveservices.azure.com";
+        assert_eq!(
+            check(AZURE, "endpoint", &format!("{azure}/")).unwrap()["endpoint"],
+            azure
+        );
+        for value in [
+            "http://test.cognitiveservices.azure.com",
+            "https://test.cognitiveservices.azure.com.evil.invalid",
+            "https://a.b.cognitiveservices.azure.com",
+            "https://cognitiveservices.azure.com",
+            "https://test.cognitiveservices.azure.com:444",
+            "https://test.cognitiveservices.azure.com/path",
+            "https://user:pass@test.cognitiveservices.azure.com",
+        ] {
+            assert!(check(AZURE, "endpoint", value).is_err(), "{value}");
+        }
+        for value in [
+            "http://public.example.com",
+            "https://key:secret@example.com",
+            "https://example.com?token=secret",
+            "ftp://localhost",
+        ] {
+            assert!(check(DOCLING, "endpoint", value).is_err(), "{value}");
+        }
+        for value in [
+            "http://localhost:5001",
+            "http://192.168.1.5:5001",
+            "http://[::1]:5001",
+            "https://docling.example.com",
+        ] {
+            assert!(check(DOCLING, "endpoint", value).is_ok(), "{value}");
+        }
+        assert!(check(GOOGLE, "version", "pretrained-ocr-v2.1-2024-08-07").is_ok());
+        for value in [".", "..", "../v1", "v1?secret", "v1/other"] {
+            assert!(check(GOOGLE, "version", value).is_err(), "{value}");
+        }
+        assert!(check(MISTRAL, "region", "us").is_err());
+        // Settings that the plugin does not know are not kept.
+        assert!(check(MISTRAL, "endpoint", "x").unwrap().is_empty());
+        let complete = |id| package(id).definition.check_values(&BTreeMap::new(), true);
+        assert!(complete(DOCLING).is_err());
     }
 
     #[test]
     fn a_module_cannot_import_functions_or_run_forever() -> Result<()> {
         let import = br#"(module (import "billcraft" "call" (func)))"#;
-        assert!(Plugin::new(definition(), &wat::parse_bytes(import)?).is_err());
+        assert!(compile(&wat::parse_bytes(import)?).is_err());
         let endless = br#"(module
             (memory (export "memory") 1)
             (func (export "alloc") (param i32) (result i32) i32.const 0)
             (func (export "invoke") (param i32 i32 i32) (result i64) (loop br 0) i64.const 0))"#;
-        let plugin = Plugin::new(definition(), &wat::parse_bytes(endless)?)?;
-        let error = plugin.read(json!({})).unwrap_err();
-        assert_eq!(error.to_string(), "The Mistral plugin failed");
+        let plugin = Plugin {
+            name: "Endless".into(),
+            module: compile(&wat::parse_bytes(endless)?)?,
+        };
+        let error = plugin.read(&json!({}), &json!({})).unwrap_err();
+        assert_eq!(error.to_string(), "The Endless plugin failed");
         Ok(())
     }
 
@@ -367,9 +896,9 @@ mod tests {
             json!({"private": "text"}),
             json!({"document_annotation": "private", "pages": [], "model": "m"}),
             json!({"document_annotation": "{}", "pages": [{}], "model": "m"}),
-            json!({"document_annotation": "{}", "pages": [], "model": "m".repeat(121)}),
+            json!({"document_annotation": "{}", "pages": [], "model": "m".repeat(301)}),
         ] {
-            let error = mistral()?.read(response).unwrap_err().to_string();
+            let error = reading(MISTRAL, &response).unwrap_err().to_string();
             assert!(
                 error.starts_with("Mistral") && !error.contains("private"),
                 "{error}"
@@ -389,11 +918,11 @@ mod tests {
         let pages: Vec<_> = (0..20).map(page).collect();
         let response = json!({"document_annotation": "{\"classification\":\"uncertain\"}",
             "pages": pages, "model": "m"});
-        let reading = mistral()?.read(response)?;
+        let reading = reading(MISTRAL, &response)?;
         assert_eq!(reading.pages.len(), 20);
         assert_eq!(reading.pages[19].number, 20);
         assert_eq!(reading.pages[19].text, "Invoice");
-        assert_eq!(reading.fields["classification"], "uncertain");
+        assert_eq!(reading.fields.unwrap()["classification"], "uncertain");
         // Positions are optional, so only those over the limit are missing.
         assert_eq!(reading.pages[0].blocks.len(), 4_950);
         assert!(reading.pages[19].blocks.is_empty());
@@ -404,9 +933,12 @@ mod tests {
     fn positions_that_are_no_numbers_are_left_out() -> Result<()> {
         let block = json!({"content": "Invoice", "top_left_x": 1, "top_left_y": 1,
             "bottom_right_x": 2, "bottom_right_y": 2});
-        let reading = mistral()?.read(json!({"model": "m", "document_annotation": "{}",
+        let reading = reading(
+            MISTRAL,
+            &json!({"model": "m", "document_annotation": "{}",
             "pages": [{"index": 0, "markdown": "Invoice", "blocks": [block],
-                "dimensions": {"width": 1e-310, "height": 10}}]}))?;
+                "dimensions": {"width": 1e-310, "height": 10}}]}),
+        )?;
         assert_eq!(reading.pages[0].text, "Invoice");
         assert_eq!(reading.pages[0].blocks[0].region, None);
         Ok(())
@@ -421,8 +953,11 @@ mod tests {
             json!(true),
             json!(null),
         ] {
-            let reading = mistral()?.read(json!({"model": "m", "document_annotation": "{}",
-                "pages": [{"index": 0, "markdown": "Invoice", "blocks": blocks}]}))?;
+            let reading = reading(
+                MISTRAL,
+                &json!({"model": "m", "document_annotation": "{}",
+                "pages": [{"index": 0, "markdown": "Invoice", "blocks": blocks}]}),
+            )?;
             assert_eq!(reading.pages[0].text, "Invoice");
             assert!(reading.pages[0].blocks.is_empty());
         }
@@ -445,7 +980,7 @@ mod tests {
         ] {
             let answer = answer(block);
             assert!((7 << 20..8 << 20).contains(&answer.len()));
-            let reading = mistral()?.read(serde_json::from_str(&answer)?)?;
+            let reading = reading(MISTRAL, &serde_json::from_str(&answer)?)?;
             assert_eq!(reading.pages.len(), 20);
             assert_eq!(reading.pages[19].text, "x");
         }
@@ -458,6 +993,9 @@ mod tests {
         insert_pdf(&mut body, b"%PDF-")?;
         assert_eq!(body["a"][0], "data:application/pdf;base64,JVBERi0=");
         assert_eq!(body["b"], "about {{pdfDataUrl}}");
+        let mut encoded = json!({"a": PDF_BASE64});
+        insert_pdf(&mut encoded, b"%PDF-")?;
+        assert_eq!(encoded["a"], "JVBERi0=");
         assert!(insert_pdf(&mut body, b"%PDF-").is_err());
         assert!(insert_pdf(&mut json!([PDF_DATA_URL, PDF_DATA_URL]), b"%PDF-").is_err());
         Ok(())

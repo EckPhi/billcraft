@@ -19,7 +19,9 @@ pub(super) fn request(pdf: &[u8], pages: u32, detailed: bool) -> anyhow::Result<
             fields.retain(|field| field["name"] != "remittance");
         }
     }
-    let mut body = plugin::mistral()?.prepare(pages, &wanted)?;
+    let mistral = plugin::testing::package(plugin::testing::MISTRAL);
+    let request = mistral.load()?.prepare(pages, &json!({}), &wanted)?;
+    let mut body = request.body.unwrap_or_default();
     plugin::insert_pdf(&mut body, pdf)?;
     Ok(body)
 }
@@ -168,7 +170,7 @@ fn detailed_scores_reject_cross_row_quotes_and_claimed_pages_without_evidence() 
         ],
         "document_annotation":annotation.to_string()
     });
-    let reading = plugin::mistral().unwrap().read(response).unwrap();
+    let reading = plugin::testing::reading(plugin::testing::MISTRAL, &response).unwrap();
     let analysis = provider::interpret(&reading, 2).unwrap();
     let truth: Truth = serde_json::from_value(json!({
         "invoice_details.due_date":{"value":"2026-12-15","page":1},
@@ -206,7 +208,7 @@ fn detailed_payment_rows_reject_individually_grounded_cross_account_quotes() {
     let response = json!({"model":"fixture","pages":[{"index":0,"markdown":format!(
         "Invoice A\nBank name: A\n{first}\nPayment reference: A-REF\nAlternative bank name: B\n{second}\nPayment reference: B-REF"
     )}],"document_annotation":annotation.to_string()});
-    let reading = plugin::mistral().unwrap().read(response).unwrap();
+    let reading = plugin::testing::reading(plugin::testing::MISTRAL, &response).unwrap();
     let analysis = provider::interpret(&reading, 1).unwrap();
     assert!(annotations(&reading, &analysis).is_empty());
 }

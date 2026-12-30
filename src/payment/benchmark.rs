@@ -1,5 +1,5 @@
 //! Manual paired benchmark. Routine test runs never submit documents.
-use super::{layout, provider, qr, worker, Analysis, Instruction, MODEL};
+use super::{layout, plugin, provider, qr, worker, Analysis, Instruction, MODEL};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -375,6 +375,7 @@ async fn run_corpus() -> Result<()> {
             layout_pages(&pages),
             count,
             "poppler-tesseract-layout".into(),
+            false,
         )?;
         let (qr, codes) = exact_qr(&pdf, case).await?;
         worker::attach_codes(&mut layout, codes.clone());
@@ -406,15 +407,18 @@ async fn run_corpus() -> Result<()> {
         if let Some(key) = &key {
             let request = detailed::request(&pdf, count, template == "detailed")?;
             let started = Instant::now();
-            let response = provider::send(
-                "Mistral",
-                request,
-                count,
-                "https://api.eu.mistral.ai/v1/ocr",
-                key.clone(),
-                &|_| Ok(()),
-            )
-            .await;
+            let client = super::transport::client()?;
+            let response = client
+                .post("https://api.eu.mistral.ai/v1/ocr")
+                .bearer_auth(key)
+                .json(&request)
+                .send()
+                .await
+                .map_err(|_| anyhow::anyhow!("Mistral request outcome unknown"));
+            let response = match response {
+                Ok(response) => super::transport::json(response, "Mistral").await,
+                Err(error) => Err(error),
+            };
             let latency_ms = started.elapsed().as_millis();
             record["hosted"] = match response {
                 Ok(response) => {
@@ -431,7 +435,8 @@ async fn run_corpus() -> Result<()> {
                             ))
                         })
                         .collect();
-                    let reading = super::plugin::mistral()?.read(response.clone()).ok();
+                    let reading =
+                        plugin::testing::reading(plugin::testing::MISTRAL, &response).ok();
                     let mut analysis = reading
                         .as_ref()
                         .and_then(|reading| provider::interpret(reading, count).ok());
@@ -486,7 +491,12 @@ async fn assisted_qr_retry_scores_recovered_bytes_and_attaches_them() -> Result<
     let pdf = include_bytes!("../../tests/fixtures/payment-slips/matched.pdf");
     let (_, decoded) = exact_qr(pdf, case).await?;
     let evidence = &decoded[0].evidence;
-    let mut analysis = layout::analyze(Vec::new(), case.transcript.len() as u32, "fixture".into())?;
+    let mut analysis = layout::analyze(
+        Vec::new(),
+        case.transcript.len() as u32,
+        "fixture".into(),
+        false,
+    )?;
     analysis.qr_locations.push(qr::Location {
         page: evidence.page,
         region: evidence.region.unwrap(),
@@ -520,7 +530,7 @@ fn ordinary_account_scoring_matches_accounts_by_iban_and_penalizes_misses() {
             fields: fields("DE89370400440532013000", "B-REF"),
         },
     ];
-    let mut analysis = layout::analyze(Vec::new(), 1, "fixture".into()).unwrap();
+    let mut analysis = layout::analyze(Vec::new(), 1, "fixture".into(), false).unwrap();
     let mut row = Instruction::new(1, "Bank B".into());
     row.invoice_text = true;
     row.printed.insert(

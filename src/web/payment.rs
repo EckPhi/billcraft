@@ -1,7 +1,7 @@
 //! Narrow payment endpoints: do not call the general document patch/export pathways.
 use super::*;
 use crate::payment::key::{self, SavedKey};
-use crate::payment::{storage::Job, Settings as OcrSettings};
+use crate::payment::{plugin, storage::Job, Settings as OcrSettings, Setup};
 
 fn document(
     web: &Web,
@@ -19,9 +19,9 @@ fn document(
         })
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown document"))
 }
-fn config(web: &Web, org: &str) -> Result<OcrSettings, (StatusCode, Json<Value>)> {
-    let settings = web.app.store.ocr_settings(org).map_err(storage_failure)?;
-    Ok(settings.unwrap_or_default())
+fn config(web: &Web, org: &str) -> Result<Setup, (StatusCode, Json<Value>)> {
+    let setup = web.app.store.ocr_setup(org).map_err(storage_failure)?;
+    setup.ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown organization"))
 }
 
 /// Why this installation cannot save keys, if so. Anyone who reaches a server without a password
@@ -56,39 +56,47 @@ pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult
     let org = org_for_write(&web, &headers)?;
     let month = chrono::Utc::now().format("%Y-%m").to_string();
     let used = org.ocr_page_usage.get(&month).copied().unwrap_or(0);
-    let settings = config(&web, &org.id)?;
-    let keys = web.app.store.read(|state| {
+    let setup = config(&web, &org.id)?;
+    let (plugins, keys) = web.app.store.read(|state| {
         let db = web
             .app
             .store
             .db
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        key::overview(&db, &state.secrets.vault, &org.id)
+        let keys = key::overview(&db, &state.secrets.vault, &org.id);
+        (plugin::all(&state.plugins), keys)
     });
-    let mut result = json!(&settings);
-    result["key_configured"] = json!(settings.credentials_configured());
-    result["key_source"] = match settings.saved_key {
+    let mut result = json!(&setup.settings);
+    result["key_configured"] = json!(setup.credentials_configured());
+    result["key_source"] = match setup.saved_key {
         SavedKey::Usable(_) => json!("saved"),
-        SavedKey::None if settings.key().is_some() => json!("server"),
+        SavedKey::None if setup.key().is_some() => json!("server"),
         _ => Value::Null,
     };
-    result["address"] = json!(settings.address());
+    result["plugin_missing"] = json!(setup.plugin_missing());
+    result["address"] = json!(setup.address());
     result["saved_keys"] = json!(keys.map_err(storage_failure)?);
     result["key_problem"] = json!(key_problem(&web));
-    result["approval_required"] = json!(settings.approval_required());
-    let google = ["eu", "us"].map(|region| (region, crate::payment::google::address(region)));
-    result["addresses"] = json!({
-        "mistral": crate::payment::plugin::mistral_addresses(),
-        "google": BTreeMap::from(google),
+    result["approval_required"] = json!(setup.approval_required());
+    // An updated plugin can need more than the saved settings have.
+    let problem = setup.clone().check().err();
+    let problem = problem.filter(|_| setup.settings.enabled && setup.plugin.is_some());
+    result["problem"] = json!(problem.map(|problem| problem.to_string()));
+    let plugins = plugins.into_iter().map(|plugin| {
+        let id = plugin.definition.id.clone();
+        let mut definition = json!(plugin.definition);
+        definition["keyVariable"] = json!(crate::payment::default_variable(&id));
+        (id, definition)
     });
+    result["plugins"] = json!(plugins.collect::<BTreeMap<_, _>>());
     result["usage_month"] = json!(month);
     result["pages_used"] = json!(used);
-    result["pages_remaining"] = json!(settings
+    result["pages_remaining"] = json!(setup
+        .settings
         .monthly_page_limit
         .map(|n| u64::from(n).saturating_sub(used)));
-    result["model"] = json!(settings.model());
-    result["mistral_template_fields"] = json!(crate::payment::mistral_template::catalog());
+    result["template_fields"] = json!(crate::payment::mistral_template::catalog());
     Ok(Json(result))
 }
 
@@ -104,16 +112,16 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// Whether a person allowed requests to this address. `settings` has the address that was allowed
+/// Whether a person allowed requests to this address. `setup` has the address that was allowed
 /// before.
-fn approve(settings: &OcrSettings, shown: Option<&Value>, address: &str) -> Result<(), Refused> {
-    use crate::payment::Provider::{Google, Mistral};
-    // The person enters the address of the other providers. These come from BillCraft, so a client
-    // that does not send the address did not show it to anyone.
-    let ours = matches!(settings.provider, Mistral | Google);
+fn approve(setup: &Setup, shown: Option<&Value>, address: &str) -> Result<(), Refused> {
+    // Some addresses come from the plugin. A client that does not send such an address did not
+    // show it to anyone.
+    let definition = setup.plugin.as_ref().map(|plugin| &plugin.definition);
+    let entered = definition.is_some_and(|definition| definition.addresses().is_empty());
     let known = match shown {
         Some(shown) => shown == address,
-        None => !ours || settings.approved_address == address,
+        None => entered || setup.settings.approved_address == address,
     };
     let message =
         "The address of the provider is new. Check and approve it under Settings → Plugins";
@@ -139,12 +147,20 @@ pub(super) async fn put_settings(
     // Only a draft, so it must not turn off what somebody else turned on meanwhile.
     let draft = take("draft") == Some(json!(true));
     let limit_present = payload.get("monthly_page_limit").is_some();
-    let template_present = payload.get("mistral_template").is_some();
+    let template_present = ["template", "mistral_template"]
+        .iter()
+        .any(|name| payload.get(name).is_some());
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
     settings.approved_address.clear();
-    settings.retain_active().map_err(bad)?;
-    let address = settings.address();
+    settings.key_removed = false;
+    let mut setup = web.app.store.read(|s| Setup::new(settings, &s.plugins));
+    // Turning text recognition off must work without the plugin, and changes nothing else.
+    let only_off = setup.plugin.is_none() && !setup.settings.enabled && entered.is_none();
+    if !only_off {
+        setup.check().map_err(bad)?;
+    }
+    let address = setup.address();
     let allowed = address.clone();
     let entered = match entered {
         None => None,
@@ -157,15 +173,32 @@ pub(super) async fn put_settings(
             }
             let address = address.ok_or_else(|| bad("Enter the address of the provider first"))?;
             let entered = entered.as_str().unwrap_or_default();
-            let entered = key::check(settings.provider, entered).map_err(bad)?;
-            Some((settings.provider, address, entered.to_owned()))
+            let kind = setup.installed().map_err(bad)?.definition.key.kind;
+            let entered = key::check(kind, entered).map_err(bad)?;
+            Some((address, entered.to_owned()))
         }
     };
+    let key_entered = entered.is_some();
+    let key_optional = setup
+        .plugin
+        .as_ref()
+        .is_some_and(|plugin| plugin.definition.key.optional);
+    // The identities of the settings before and after, if PDFs can wait for them.
+    let carried = std::cell::RefCell::new(None);
+    let plugin = setup.settings.plugin.clone();
     // Together, so that nothing is ever sent with the new settings but another key.
     web.app
         .store
         .try_update_with(
             |s| {
+                let current = plugin::installed(&s.plugins, &plugin);
+                if current.as_ref() != setup.plugin.as_deref() {
+                    return Err(Refused(
+                        StatusCode::CONFLICT,
+                        "The plugin changed meanwhile. Reload the page",
+                    )
+                    .into());
+                }
                 let org = s.organizations.iter_mut().find(|o| o.id == org.id);
                 let org = org.ok_or(Refused(StatusCode::NOT_FOUND, "Unknown organization"))?;
                 let before = &org.payment_ocr;
@@ -176,44 +209,66 @@ pub(super) async fn put_settings(
                     )
                     .into());
                 }
-                settings
+                if only_off {
+                    if before.plugin != plugin {
+                        return Err(Refused(
+                            StatusCode::CONFLICT,
+                            "The plugin for these settings is not installed",
+                        )
+                        .into());
+                    }
+                    org.payment_ocr.enabled = false;
+                    return Ok(());
+                }
+                setup
+                    .settings
                     .approved_address
                     .clone_from(&before.approved_address);
-                if settings.enabled {
+                setup.settings.key_removed =
+                    before.key_removed && before.plugin == plugin && !key_entered && !key_optional;
+                if setup.settings.enabled {
                     let allowed = allowed.unwrap_or_default();
-                    approve(&settings, shown.as_ref(), &allowed)?;
-                    settings.approved_address = allowed;
+                    approve(&setup, shown.as_ref(), &allowed)?;
+                    setup.settings.approved_address = allowed;
                 }
+                let mut settings = setup.settings;
                 if !limit_present {
                     settings.monthly_page_limit = before.monthly_page_limit;
                 }
                 if !template_present {
-                    settings
-                        .mistral_template
-                        .clone_from(&before.mistral_template);
+                    settings.template.clone_from(&before.template);
+                }
+                if before.enabled && settings.enabled {
+                    let identities = (before.fingerprint(), settings.fingerprint());
+                    *carried.borrow_mut() = Some(identities);
                 }
                 org.payment_ocr = settings;
                 Ok(())
             },
-            |db, state| match &entered {
-                None => Ok(()),
-                Some((provider, address, entered)) => {
-                    let vault = &state.secrets.vault;
-                    key::save(db, vault, &org.id, *provider, address, entered)
+            |db, state| {
+                if let Some((old, new)) = &*carried.borrow() {
+                    crate::payment::storage::carry_payments(db, &org.id, old, new)?;
                 }
+                let Some((address, entered)) = &entered else {
+                    return Ok(());
+                };
+                let vault = &state.secrets.vault;
+                key::save(db, vault, &org.id, &plugin, address, entered)
             },
         )
         .map_err(|error| match error.downcast_ref::<Refused>() {
             Some(Refused(status, message)) => err(*status, *message),
             None => storage_failure(error),
         })?;
+    // PDFs may have waited for these settings or the key.
+    web.app.store.payment_wanted.notify_one();
     get_settings(State(web), headers).await
 }
 
 pub(super) async fn remove_key(
     State(web): S,
     headers: HeaderMap,
-    Path(provider): Path<crate::payment::Provider>,
+    Path(plugin): Path<String>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     password_problem(&web).map_err(|problem| err(StatusCode::FORBIDDEN, problem))?;
@@ -221,9 +276,11 @@ pub(super) async fn remove_key(
     let removed = web.app.store.read(|_| {
         let db = web.app.store.db.lock();
         let db = db.unwrap_or_else(|error| error.into_inner());
-        key::remove(&db, &org.id, provider)
+        key::remove(&db, &org.id, &plugin)
     });
     removed.map_err(|error| storage_failure(error.into()))?;
+    // Without a key that does not fit any more, PDFs may continue.
+    web.app.store.payment_wanted.notify_one();
     get_settings(State(web), headers).await
 }
 
@@ -232,14 +289,30 @@ pub(super) async fn template_schema(
     headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> ApiResult {
+    #[derive(Deserialize)]
+    struct Input {
+        plugin: String,
+        #[serde(default)]
+        values: BTreeMap<String, String>,
+        template: Option<Vec<String>>,
+    }
     org_for_write(&web, &headers)?;
-    let fields = serde_json::from_value::<Option<Vec<String>>>(payload["mistral_template"].clone())
-        .map_err(bad)?;
-    if let Some(fields) = fields.as_deref() {
+    let input: Input = serde_json::from_value(payload).map_err(bad)?;
+    if let Some(fields) = input.template.as_deref() {
         crate::payment::mistral_template::validate(fields).map_err(bad)?;
     }
+    let plugin = web
+        .app
+        .store
+        .read(|state| plugin::installed(&state.plugins, &input.plugin));
+    let plugin = plugin.ok_or_else(|| bad("The plugin is not installed"))?;
     let schema = tokio::task::spawn_blocking(move || {
-        crate::payment::mistral_template::response_schema(fields.as_deref())
+        let settings = json!(input.values);
+        crate::payment::mistral_template::response_schema(
+            &plugin,
+            &settings,
+            input.template.as_deref(),
+        )
     });
     Ok(Json(schema.await.map_err(bad)?.map_err(bad)?))
 }
@@ -250,17 +323,19 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
 }
 
 pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCode, Json<Value>)> {
-    let settings = config(web, &doc.org_id)?;
-    let fingerprint = settings.fingerprint();
+    let setup = config(web, &doc.org_id)?;
+    let fingerprint = setup.settings.fingerprint();
     let job = web
         .app
         .store
         .payment_job(&doc.org_id, &doc.pdf_sha256, &fingerprint)
         .map_err(storage_failure)?;
     let mut job = job.unwrap_or_else(|| Job {
-        status: if !settings.enabled {
+        status: if !setup.settings.enabled {
             "disabled"
-        } else if !settings.credentials_configured() {
+        } else if setup.plugin_missing() {
+            "plugin_missing"
+        } else if !setup.credentials_configured() {
             "unavailable"
         } else {
             "not_analyzed"
@@ -269,6 +344,15 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
         analysis: None,
         error: None,
     });
+    if job.status == "queued" && setup.waits() {
+        let missing = setup.plugin_missing();
+        job.status = if missing {
+            "plugin_missing"
+        } else {
+            "setup_needed"
+        }
+        .into();
+    }
     let local_text = web.app.store.pdf_text(doc);
     if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
         crate::payment::invoice::include_local_payments(&mut job.analysis, text);
@@ -346,8 +430,15 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
             )
         })
         .collect();
+    // Without the plugin, only the former settings say whether it recognizes fields.
+    let definition = setup.plugin.as_ref().map(|plugin| &plugin.definition);
+    let recognizes = definition.map_or_else(
+        || crate::payment::key_place(&setup.settings.plugin) == "mistral",
+        |definition| definition.recognizes_fields,
+    );
+    let template = setup.settings.template.as_ref().filter(|_| recognizes);
     Ok(
-        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"mistral_template":if settings.provider == crate::payment::Provider::Mistral { &settings.mistral_template } else { &None },"invoice_detail_suggestions":job.analysis.as_ref().map(|analysis| &analysis.detailed_invoice),"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":settings.enabled,"key_configured":settings.credentials_configured(),"model":settings.model(),"provider":settings.provider}),
+        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"invoice_detail_suggestions":job.analysis.as_ref().map(|analysis| &analysis.detailed_invoice),"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
     )
 }
 pub(super) async fn analyze(
@@ -356,10 +447,15 @@ pub(super) async fn analyze(
     Path(id): Path<String>,
 ) -> ApiResult {
     let doc = document(&web, &headers, &id)?;
-    let settings = config(&web, &doc.org_id)?;
+    let setup = config(&web, &doc.org_id)?;
     web.app
         .store
-        .queue_payment(&doc.org_id, &doc.pdf_sha256, &settings.fingerprint(), true)
+        .queue_payment(
+            &doc.org_id,
+            &doc.pdf_sha256,
+            &setup.settings.fingerprint(),
+            true,
+        )
         .map_err(storage_failure)?;
     Ok(Json(json!({"status":"queued"})))
 }
@@ -395,11 +491,11 @@ pub(super) async fn source(
     Path((id, page)): Path<(String, u32)>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let doc = document(&web, &headers, &id)?;
-    let settings = config(&web, &doc.org_id)?;
+    let setup = config(&web, &doc.org_id)?;
     let job = web
         .app
         .store
-        .payment_job(&doc.org_id, &doc.pdf_sha256, &settings.fingerprint())
+        .payment_job(&doc.org_id, &doc.pdf_sha256, &setup.settings.fingerprint())
         .map_err(storage_failure)?;
     let saved_payment_pages = doc
         .payment_review

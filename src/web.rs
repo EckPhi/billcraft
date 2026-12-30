@@ -1827,8 +1827,9 @@ fn pdf_text_for_rules(store: &crate::store::Store, doc: &Document) -> crate::pdf
 }
 
 /// Send automatic exports that waited for a tag or an exporter once nothing blocks them any more.
-/// Returns how many were queued.
+/// Returns how many were queued. PDFs that waited for a text recognition plugin continue as well.
 pub fn requeue_unblocked(app: &App) -> usize {
+    app.store.payment_wanted.notify_one();
     requeue(app, |_| true)
 }
 

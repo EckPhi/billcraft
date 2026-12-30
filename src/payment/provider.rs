@@ -1,71 +1,6 @@
-//! Sends the requests of OCR plugins and checks the fields they recognized against the text of
-//! each page.
-use super::{
-    ocr::{OcrProvider, OcrRequest, Submit},
-    plugin::Reading,
-    *,
-};
+//! Checks the fields that a provider recognized against the text of each page.
+use super::{plugin::Reading, *};
 use anyhow::{ensure, Context, Result};
-
-pub(super) struct Mistral;
-
-impl OcrProvider for Mistral {
-    async fn extract(request: OcrRequest<'_>) -> Result<Analysis> {
-        let OcrRequest {
-            pdf,
-            pages,
-            settings,
-            permit,
-            submit,
-            ..
-        } = request;
-        permit()?;
-        let plugin = plugin::mistral()?;
-        let key = settings
-            .key()
-            .with_context(|| format!("{} API key is not configured", plugin.name()))?;
-        let fields = settings.mistral_template.clone();
-        // The plugin runs before BillCraft counts the pages, so its failure costs nothing.
-        let mut body = tokio::task::spawn_blocking(move || {
-            plugin.prepare(pages, &mistral_template::wanted(fields.as_deref()))
-        })
-        .await??;
-        plugin::insert_pdf(&mut body, pdf)?;
-        let endpoint = plugin.endpoint(&settings.region)?;
-        let response = send(plugin.name(), body, pages, endpoint, key, submit).await?;
-        let reading = tokio::task::spawn_blocking(move || plugin.read(response)).await??;
-        let mut analysis = interpret(&reading, pages)?;
-        mistral_template::apply_annotations(
-            &reading,
-            &mut analysis,
-            settings.mistral_template.as_deref(),
-        );
-        Ok(analysis)
-    }
-}
-
-/// Response bodies and transport errors are never shown to the user (may contain secrets).
-pub(super) async fn send(
-    name: &str,
-    body: Value,
-    pages: u32,
-    endpoint: &str,
-    key: String,
-    submit: Submit<'_>,
-) -> Result<Value> {
-    let client = transport::client()?;
-    let request = client
-        .post(endpoint)
-        .bearer_auth(key)
-        .json(&body)
-        .build()
-        .with_context(|| format!("Could not prepare the {name} request"))?;
-    submit(pages)?;
-    let response = client.execute(request).await.map_err(|_| {
-        anyhow::anyhow!("{name} request outcome unknown; retry manually to avoid duplicate charges")
-    })?;
-    transport::json(response, name).await
-}
 
 pub(super) fn text_key(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -100,7 +35,8 @@ fn slip_section(markdown: &str, label: &str, other_labels: &[&str]) -> Option<St
 }
 
 pub fn interpret(reading: &Reading, expected_pages: u32) -> Result<Analysis> {
-    let annotation = &reading.fields;
+    let annotation = reading.fields.as_ref();
+    let annotation = annotation.context("Missing recognized fields")?;
     let pages = &reading.pages;
     ensure!(pages.len() <= 20, "Too many OCR pages");
     let mut page_map = BTreeMap::new();
@@ -111,7 +47,8 @@ pub fn interpret(reading: &Reading, expected_pages: u32) -> Result<Analysis> {
             "Invalid or repeated OCR page"
         );
     }
-    let partial = page_map.len() != expected_pages as usize
+    let partial = reading.uncertain
+        || page_map.len() != expected_pages as usize
         || pages.iter().any(|page| page.text.trim().is_empty());
     let classification = annotation["classification"]
         .as_str()
@@ -474,7 +411,8 @@ pub(super) fn region_for(page: &plugin::Page, quote: &str) -> Option<[f64; 4]> {
 /// Read a recorded answer of Mistral like a new one.
 #[cfg(test)]
 pub fn parse_response(response: &Value, expected_pages: u32) -> Result<Analysis> {
-    interpret(&plugin::mistral()?.read(response.clone())?, expected_pages)
+    use super::plugin::testing::{analyze, MISTRAL};
+    analyze(MISTRAL, response, expected_pages)
 }
 
 pub(super) fn exact_value_in_quote(quote: &str, raw: &str, monetary: bool) -> bool {
@@ -494,12 +432,7 @@ pub(super) fn exact_value_in_quote(quote: &str, raw: &str, monetary: bool) -> bo
 #[cfg(test)]
 mod transport_tests {
     use super::*;
-    use axum::{routing::post, Json, Router};
     use serde_json::json;
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    };
     #[test]
     fn invoice_annotations_require_their_value_on_the_claimed_page() -> Result<()> {
         let annotation = json!({
@@ -622,64 +555,6 @@ mod transport_tests {
         let result = parse_response(&response, 1)?;
         assert_eq!(result.qr_locations.len(), 1);
         assert!(result.instructions.is_empty());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn sends_pinned_schema_and_redacts_errors_without_replaying() -> Result<()> {
-        let count = Arc::new(AtomicUsize::new(0));
-        let requests = count.clone();
-        let router = Router::new().route(
-            "/ocr",
-            post(
-                move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
-                    let requests = requests.clone();
-                    async move {
-                        requests.fetch_add(1, Ordering::SeqCst);
-                        assert_eq!(headers["authorization"], "Bearer fixture-secret");
-                        assert_eq!(body["model"], MODEL);
-                        assert_eq!(body["pages"], json!([0]));
-                        assert!(body["document"]["document_url"]
-                            .as_str()
-                            .unwrap()
-                            .starts_with("data:application/pdf;base64,"));
-                        assert_eq!(
-                            body["document_annotation_format"]["json_schema"]["schema"]
-                                ["additionalProperties"],
-                            false
-                        );
-                        let detailed = &body["document_annotation_format"]["json_schema"]["schema"]
-                            ["properties"]["invoice_detail"]["properties"];
-                        assert_eq!(detailed["items"]["items"]["required"], json!(["quantity"]));
-                        assert!(detailed.get("totals").is_none());
-                        (
-                            axum::http::StatusCode::TOO_MANY_REQUESTS,
-                            "fixture-secret reflected remote error",
-                        )
-                    }
-                },
-            ),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let fields = ["items.quantity".into()];
-        let mut body = plugin::mistral()?.prepare(1, &mistral_template::wanted(Some(&fields)))?;
-        plugin::insert_pdf(&mut body, b"%PDF-1.7")?;
-        let error = send(
-            "Mistral",
-            body,
-            1,
-            &format!("http://{addr}/ocr"),
-            "fixture-secret".into(),
-            &|_| Ok(()),
-        )
-        .await
-        .unwrap_err();
-        task.abort();
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        assert!(error.to_string().contains("429"));
-        assert!(!error.to_string().contains("fixture-secret"));
         Ok(())
     }
 }
