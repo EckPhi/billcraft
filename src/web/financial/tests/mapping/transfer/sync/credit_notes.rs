@@ -214,3 +214,53 @@ async fn a_credit_note_is_not_linked_to_an_erp_invoice() {
     let (code, reply) = world.post("/api/erp-links", body).await;
     assert_eq!(code, StatusCode::OK, "{reply}");
 }
+
+#[tokio::test]
+async fn credit_notes_queued_by_an_earlier_version_need_the_backfill() {
+    let world = World::new().await;
+    world.map_vendor().await;
+    world.unattended(true).await;
+    credit_note(&world, "old", 10.0, None);
+    world.invoice("invoice", &[]);
+    save_pdf(&world.fixture, "invoice", b"%PDF-1.7 invoice");
+    let save = |state: &mut crate::model::State| {
+        let mut docs = state.documents.iter_mut();
+        docs.find(|doc| doc.id == "old").unwrap().note = "saved".into();
+    };
+    world.fixture.store.update_documents(save).unwrap();
+    {
+        // It queued every accepted document, even if no adapter could send it.
+        let db = world.fixture.store.db.lock().unwrap();
+        db.execute_batch("PRAGMA user_version = 9;").unwrap();
+    }
+    let world = world.restart().await;
+    let _worker = worker(&world.fixture);
+    credit_note(&world, "new", 10.0, None);
+    world.link("new", |view| !view.is_null()).await;
+    world.is("invoice", "in_sync").await;
+    settle().await;
+    let old = world.link("old", |_| true).await;
+    assert!(old.is_null(), "{old}");
+    let backfill = start_backfill(&world, Value::Null).await;
+    assert!(row(&backfill, "old")["token"].is_string());
+}
+
+#[tokio::test]
+async fn a_changed_type_is_noticed_even_if_the_document_cannot_be_sent() {
+    let world = World::new().await;
+    let _worker = worker(&world.fixture);
+    let id = "mistyped";
+    world.sent(id, &[]).await;
+    world.edit(id, |doc| {
+        doc.doc_type = "refund".into();
+        doc.vendor_id = None;
+    });
+    let view = world.is(id, "other_kind").await;
+    assert_eq!(field(&view["changes"], "kind")["after"], "credit_note");
+    assert_eq!(view["can_send"], false);
+    world.in_erp(id, |row| row.state = InvoiceState::Posted);
+    world.recheck(id).await;
+    let view = world.is(id, "correct_in_erp").await;
+    assert_eq!(view["attention"], true);
+    assert_eq!(field(&view["changes"], "kind")["before"], "invoice");
+}

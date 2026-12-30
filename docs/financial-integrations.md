@@ -70,7 +70,7 @@ The ERP needs a certificate from a public certificate authority. BillCraft does 
 
 A document with the type **Credit Note** follows the same rules as an invoice for the preview, sending, updates, changes in the ERP, the review of existing invoices and the unattended sync. It becomes a draft credit note in the ERP. The adapter and the BillCraft module in the ERP must support `upsert_credit_note`. Otherwise the credit note stays blocked, and the preview says why. The unattended sync leaves out credit notes accepted before the update that adds the support. Send them yourself or use the review of existing invoices.
 
-- Suppliers print credit notes with positive or negative amounts. BillCraft sends both as positive amounts. A tax line that corrects the others keeps the opposite sign.
+- Suppliers print credit notes with positive or negative amounts. BillCraft sends both as positive amounts. A tax line that corrects the others keeps the opposite sign. If the tax is negative and neither the subtotal nor the taxable base shows whether that is a correction, the credit note stays blocked until you enter one of them.
 - BillCraft sends the number of the credited invoice if the credit note names exactly one and a person reviewed it. The accountant assigns the credit note to an invoice in the ERP. BillCraft never assigns or posts it.
 - After the assignment, the payment status of the credited invoice includes the credit. The credit note itself has no payment status, and is not listed as open or overdue.
 - If someone changes the type after the transfer, BillCraft does not turn the record into the other kind. Delete the draft in the ERP, choose **Check now** and send the document again. If it is posted, correct it in the ERP.

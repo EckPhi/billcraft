@@ -405,6 +405,17 @@ pub(in crate::financial) fn hold(
     Ok(())
 }
 
+/// Earlier versions queued credit notes that no adapter could send. Like other documents from before
+/// the opt-in, they need the backfill, where a person sees them.
+pub(crate) fn dequeue_credit_notes(db: &Connection) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM erp_queue WHERE document IN
+         (SELECT id FROM documents WHERE json_extract(data, '$.type') = 'refund')",
+        [],
+    )?;
+    Ok(())
+}
+
 /// Takes a document out of the unattended sync. The backfill still offers it.
 pub(in crate::financial) fn dequeue(
     db: &Connection,

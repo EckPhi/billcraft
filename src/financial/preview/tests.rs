@@ -164,6 +164,56 @@ fn credit_notes_have_positive_amounts_however_they_are_printed() {
 }
 
 #[test]
+fn a_tax_correction_on_a_credit_note_keeps_its_sign() {
+    let tax = |total: &str, subtotal: Option<&str>, taxable: Option<&str>, tax: &str| {
+        let doc = invoice(json!({
+            "type": "refund", "currency": "EUR",
+            "invoice_details": {
+                "fields": {"subtotal": subtotal},
+                "tax_breakdown": [{"rate": "20", "taxable_amount": taxable, "tax_amount": tax}],
+            },
+        }));
+        draft_amounts(&doc, InvoiceKind::CreditNote, total, "EUR")
+            .map(|(_, _, taxes)| taxes[0].amount.clone().unwrap().amount)
+    };
+    let amount = |text: &str| Ok(text.to_owned());
+    // The subtotal and the total tell a correction from an amount that is printed negative.
+    assert_eq!(
+        tax("100.00", Some("120.00"), None, "-20.00"),
+        amount("-20.00")
+    );
+    assert_eq!(
+        tax("-100.00", Some("-120.00"), None, "20.00"),
+        amount("-20.00")
+    );
+    assert_eq!(
+        tax("120.00", Some("100.00"), None, "-20.00"),
+        amount("20.00")
+    );
+    assert_eq!(
+        tax("-120.00", Some("-100.00"), None, "-20.00"),
+        amount("20.00")
+    );
+    // So does the taxable base, which has the direction of the credit note.
+    assert_eq!(
+        tax("100.00", None, Some("120.00"), "-20.00"),
+        amount("-20.00")
+    );
+    assert_eq!(
+        tax("120.00", None, Some("-100.00"), "-20.00"),
+        amount("20.00")
+    );
+    // Without them, the printed signs have to agree.
+    assert_eq!(tax("120.00", None, None, "20.00"), amount("20.00"));
+    assert_eq!(tax("-120.00", None, None, "20.00"), amount("20.00"));
+    assert_eq!(tax("-120.00", None, None, "-20.00"), amount("20.00"));
+    assert_eq!(
+        tax("100.00", None, None, "-20.00"),
+        Err(AmountError::UnclearTaxSigns)
+    );
+}
+
+#[test]
 fn an_invoice_keeps_its_signs() {
     let doc = invoice(json!({"currency": "EUR", "invoice_details": {
         "tax_breakdown": [{"rate": "20", "taxable_amount": "-5.00", "tax_amount": "-1.00"}]}}));

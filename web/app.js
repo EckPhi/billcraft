@@ -1355,6 +1355,19 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   const fields = () => Object.entries(scalarInputs).filter(([name, input]) =>
     changedFields.has(name) || input.value !== (savedFields[name] ?? ""));
   let isCreditNote = false;
+  let latest;
+  // Fills in a suggestion until someone confirms or changes the field.
+  const prefill = (name) => {
+    const input = scalarInputs[name];
+    const period = Object.hasOwn(PERIOD, name) && Object.keys(PERIOD).some((key) => changedFields.has(key));
+    if (d.status !== "pending" || changedFields.has(name) || period || input.value !== (prefilled[name] ?? "")) return;
+    // The number of an original invoice means nothing for an ordinary invoice.
+    const candidate = name === "credited_invoice" && !isCreditNote ? null : latest.candidate(name);
+    // A later analysis can change or withdraw a suggestion that nobody confirmed.
+    input.value = prefilled[name] = candidate?.value ?? "";
+    if (candidate) selected[`fields.${name}`] = invoiceCandidateSource(candidate);
+    else delete selected[`fields.${name}`];
+  };
   const showCredited = () => {
     scalarControls[scalarPaths.credited_invoice].hidden = !isCreditNote && !scalarInputs.credited_invoice.value;
   };
@@ -1362,6 +1375,10 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     form, accounts: accountsSlot,
     creditNote(value) {
       isCreditNote = value;
+      if (latest && !Object.hasOwn(latest.saved, "credited_invoice")) {
+        prefill("credited_invoice");
+        scalarSources.credited_invoice.paint();
+      }
       showCredited();
     },
     receive(data, org) {
@@ -1375,18 +1392,17 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       }
       const saved = data.invoice_details || {};
       const candidates = review ? data.invoice_detail_suggestions?.details || {} : {};
+      latest = { saved: saved.fields || {},
+        candidate: (name) => layout && !layout.includes(scalarPaths[name]) ? null : candidates.fields?.[name] };
       for (const [name, input] of Object.entries(scalarInputs)) {
         const { label, suggestions, paint } = scalarSources[name];
-        const candidate = layout && !layout.includes(scalarPaths[name]) ? null : candidates.fields?.[name];
+        const candidate = latest.candidate(name);
         if (!changedFields.has(name)) {
           if (Object.hasOwn(saved.fields || {}, name)) {
             savedFields[name] = saved.fields[name];
             input.value = savedFields[name] ?? "";
-          } else if (d.status === "pending" && !(Object.hasOwn(PERIOD, name) && Object.keys(PERIOD).some((key) => changedFields.has(key))) && input.value === (prefilled[name] ?? "")) {
-            // A later analysis can change or withdraw a suggestion that nobody confirmed.
-            input.value = prefilled[name] = candidate?.value ?? "";
-            if (candidate) selected[`fields.${name}`] = invoiceCandidateSource(candidate);
-            else delete selected[`fields.${name}`];
+          } else {
+            prefill(name);
           }
         }
         const source = selected[`fields.${name}`];
@@ -3020,6 +3036,7 @@ function erpFinding(found) {
     missing_date: () => "The invoice date is missing.",
     missing_total: () => "The total is missing.",
     missing_currency: () => "The currency is missing.",
+    unclear_tax_signs: () => "The tax of this credit note is negative. It is unclear whether that corrects an earlier tax. Enter the subtotal or the taxable base, so that BillCraft can tell.",
     invalid_tax_or_subtotal: () => "The saved subtotal or tax details cannot be sent as exact ERP amounts. Check these values in the invoice.",
     missing_vendor: () => "Choose a vendor for the invoice.",
     missing_group: () => `A tag from ${found.group} is missing.`,

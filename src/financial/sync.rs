@@ -104,7 +104,7 @@ fn scan(state: &State, db: &mut rusqlite::Connection, org: &str) -> Result<(), E
         let changed = local
             .draft
             .as_ref()
-            .is_some_and(|draft| link.outdated(draft) && !link.other_kind(draft));
+            .is_some_and(|draft| link.outdated(draft) && !link.other_kind(draft.kind));
         if changed
             && !local.undecided()
             && link.held(local.stamp.as_ref()).is_none()

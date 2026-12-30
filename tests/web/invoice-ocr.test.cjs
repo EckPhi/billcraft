@@ -358,3 +358,22 @@ test('the credited invoice is offered for credit notes, also with a Mistral temp
   await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
   assert.equal(requests.at(-1).body.invoice_details.fields.credited_invoice, 'RE-1');
 });
+
+test('a credited invoice is filled in only once the document is a credit note', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const input = () => nodes.findLast((n) => n.attrs['aria-label'] === 'Credited invoice number' && n.tag === 'input');
+  const control = () => nodes.findLast((n) => n.tag === 'div' && n.children[0] === input());
+  const save = () => nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  const result = { invoice_details: {}, invoice_detail_suggestions: { credit_note: { page: 1, quote: 'Gutschrift' },
+    details: { fields: { credited_invoice: { value: 'RE-1', evidence: { page: 1 } } } } } };
+  ctx.docPane({ id: 'ordinary', status: 'pending', type: 'invoice', metadata: {} }, undefined, {});
+  receive(result);
+  assert.equal(control().hidden, true);
+  await save();
+  assert.equal(requests.at(-1).body.invoice_details?.fields?.credited_invoice, undefined);
+  nodes.findLast((n) => n.children.includes('Change to credit note')).attrs.onclick();
+  assert.equal(input().value, 'RE-1');
+  assert.equal(control().hidden, false);
+  await save();
+  assert.equal(requests.at(-1).body.invoice_details.fields.credited_invoice, 'RE-1');
+});

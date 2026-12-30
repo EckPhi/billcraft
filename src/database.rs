@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 9;
+const SCHEMA_VERSION: u32 = 10;
 /// Plugin modules by SHA-256, so saving the state does not rewrite them.
 const WASM_MODULES: &str = "CREATE TABLE IF NOT EXISTS wasm_modules (
     sha256 TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL
@@ -491,6 +491,7 @@ fn fill_checksums(db: &mut Connection, dir: &Path) -> Result<()> {
 
 /// Tables added after the first version. Each step is idempotent.
 fn migrate(db: &mut Connection) -> Result<()> {
+    let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let tx = db.transaction()?;
     tx.execute_batch(&format!(
         "CREATE TABLE IF NOT EXISTS api_credentials (
@@ -523,6 +524,9 @@ fn migrate(db: &mut Connection) -> Result<()> {
     tx.execute_batch(crate::attention::SCHEMA)?;
     tx.execute_batch(crate::notifications::SCHEMA)?;
     crate::financial::link::storage::migrate(&tx)?;
+    if version < 10 {
+        crate::financial::link::storage::dequeue_credit_notes(&tx)?;
+    }
     crate::financial::storage::migrate(&tx)?;
     let has_operation: bool = tx.query_row(
         "SELECT count(*) > 0 FROM pragma_table_info('payment_analysis') WHERE name = 'operation'",

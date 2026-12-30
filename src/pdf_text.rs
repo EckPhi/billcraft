@@ -716,7 +716,7 @@ mod tests {
                 .unwrap()
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(version, 9);
+            assert_eq!(version, 10);
             assert_eq!(store.text_rows().unwrap(), 0);
         }
     }

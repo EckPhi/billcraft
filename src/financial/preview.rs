@@ -124,6 +124,8 @@ pub(super) enum Reason {
     MissingTotal,
     MissingCurrency,
     InvalidTaxOrSubtotal,
+    /// The tax of a credit note is negative, as a correction or because everything is printed so.
+    UnclearTaxSigns,
     MissingVendor,
     MissingGroup {
         group: String,
@@ -314,8 +316,10 @@ fn judge(state: &State, doc: &Document, credit_notes: bool, text: &dyn Fn() -> P
         Some(amount) if kind.is_invoice() && is_negative(&amount) => {
             findings.push(block(Reason::NegativeTotal));
         }
-        Some(amount) if known_currency && draft_amounts(doc, kind, &amount, currency).is_none() => {
-            findings.push(block(Reason::InvalidTaxOrSubtotal));
+        Some(amount) if known_currency => {
+            if let Err(error) = draft_amounts(doc, kind, &amount, currency) {
+                findings.push(block(error.into()));
+            }
         }
         Some(_) => {}
     }
@@ -827,7 +831,7 @@ impl Lookups {
         let kind = InvoiceKind::of(&doc.doc_type)?;
         let amount = total(doc)?;
         let currency = doc.currency.as_deref()?;
-        let (total, subtotal, taxes) = draft_amounts(doc, kind, &amount, currency)?;
+        let (total, subtotal, taxes) = draft_amounts(doc, kind, &amount, currency).ok()?;
         let credited = doc.invoice_details.fields.get(&Field::CreditedInvoice);
         Some(InvoiceDraft {
             kind,
@@ -930,11 +934,106 @@ impl Lookups {
 #[cfg(test)]
 mod tests;
 
+/// Why the reviewed amounts cannot be sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AmountError {
+    Invalid,
+    UnclearTaxSigns,
+}
+
+impl From<AmountError> for Reason {
+    fn from(error: AmountError) -> Self {
+        match error {
+            AmountError::Invalid => Self::InvalidTaxOrSubtotal,
+            AmountError::UnclearTaxSigns => Self::UnclearTaxSigns,
+        }
+    }
+}
+
 /// The amounts in the direction of the contract. Suppliers print credit notes with positive or
 /// negative amounts, and sometimes only the total is negative.
 fn draft_amounts(
     doc: &Document,
     kind: InvoiceKind,
+    amount: &str,
+    currency: &str,
+) -> Result<(Money, Option<Money>, Vec<TaxLine>), AmountError> {
+    let unusable = || AmountError::Invalid;
+    let (mut total, mut subtotal, mut taxes) =
+        read_amounts(doc, amount, currency).ok_or_else(unusable)?;
+    if kind == InvoiceKind::CreditNote {
+        let printed_negative = is_negative(&total.amount);
+        for money in std::iter::once(&mut total).chain(&mut subtotal) {
+            if money.amount.starts_with('-') {
+                *money = opposite(money).ok_or_else(unusable)?;
+            }
+        }
+        let reversed = tax_signs(printed_negative, &total, subtotal.as_ref(), &taxes)
+            .ok_or_else(unusable)?
+            .ok_or(AmountError::UnclearTaxSigns)?;
+        // The tax lines keep their signs among each other, because one can be a correction.
+        if reversed {
+            for money in taxes
+                .iter_mut()
+                .flat_map(|line| line.taxable.iter_mut().chain(&mut line.amount))
+            {
+                *money = opposite(money).ok_or_else(unusable)?;
+            }
+        }
+    }
+    Ok((total, subtotal, taxes))
+}
+
+/// Whether the tax lines of a credit note have the opposite sign of its positive total. The inner
+/// `None` means that they can be a correction as well. The outer one is an overflow.
+fn tax_signs(
+    printed_negative: bool,
+    total: &Money,
+    subtotal: Option<&Money>,
+    taxes: &[TaxLine],
+) -> Option<Option<bool>> {
+    let sum = |amounts: &[&Money]| {
+        amounts
+            .iter()
+            .try_fold(Exact::ZERO, |sum, money| sum.plus(Exact::of(money)?))
+    };
+    let amounts: Vec<_> = taxes
+        .iter()
+        .filter_map(|line| line.amount.as_ref())
+        .collect();
+    let bases: Vec<_> = taxes
+        .iter()
+        .filter_map(|line| line.taxable.as_ref())
+        .collect();
+    let tax = sum(&amounts)?;
+    if let Some(subtotal) = subtotal.filter(|_| amounts.len() == taxes.len()) {
+        let expected = Exact::of(total)?.minus(Exact::of(subtotal)?)?;
+        if tax.sign().is_ne() {
+            if tax.compare(expected)?.is_eq() {
+                return Some(Some(false));
+            }
+            if tax.negated().compare(expected)?.is_eq() {
+                return Some(Some(true));
+            }
+        }
+    }
+    let negative = bases
+        .iter()
+        .filter(|base| is_negative(&base.amount))
+        .count();
+    let one_direction = negative == 0 || negative == bases.len();
+    let base = sum(&bases)?.sign();
+    if base.is_ne() && (one_direction || bases.len() == taxes.len()) {
+        return Some(Some(base.is_lt()));
+    }
+    Some(match tax.sign().is_lt() {
+        false => Some(false),
+        true => printed_negative.then_some(true),
+    })
+}
+
+fn read_amounts(
+    doc: &Document,
     amount: &str,
     currency: &str,
 ) -> Option<(Money, Option<Money>, Vec<TaxLine>)> {
@@ -999,30 +1098,7 @@ fn draft_amounts(
         }
         taxes.push(line);
     }
-    let (mut total, mut subtotal) = (money(amount)?, optional_money(optional)?);
-    if kind == InvoiceKind::CreditNote {
-        for money in std::iter::once(&mut total).chain(&mut subtotal) {
-            if money.amount.starts_with('-') {
-                *money = opposite(money)?;
-            }
-        }
-        // The tax lines keep their signs among each other, because one can be a correction.
-        let amounts = || {
-            taxes
-                .iter()
-                .flat_map(|line| line.taxable.iter().chain(&line.amount))
-        };
-        let sum = amounts().try_fold(Exact::ZERO, |sum, money| sum.plus(Exact::of(money)?))?;
-        if sum.sign().is_lt() {
-            for money in taxes
-                .iter_mut()
-                .flat_map(|line| line.taxable.iter_mut().chain(&mut line.amount))
-            {
-                *money = opposite(money)?;
-            }
-        }
-    }
-    Some((total, subtotal, taxes))
+    Some((money(amount)?, optional_money(optional)?, taxes))
 }
 
 fn opposite(money: &Money) -> Option<Money> {
