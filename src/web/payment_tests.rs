@@ -154,7 +154,8 @@ async fn payment_routes_enforce_organization_and_bearer_boundaries() -> anyhow::
 #[tokio::test]
 async fn settings_are_opt_in_and_only_credential_references_are_stored() -> anyhow::Result<()> {
     let (_dir, store, router, org) = setup().await?;
-    let config = json!({"enabled":true,"region":"eu","key_env":"BC_MISTRAL_EXAMPLE"});
+    let config = json!({"enabled":true,"region":"eu","key_env":"BC_MISTRAL_EXAMPLE",
+        "address": crate::payment::plugin::mistral_address("eu")});
     let response = router
         .clone()
         .oneshot(req("PUT", "/api/payment-ocr", &org, config))
@@ -222,7 +223,7 @@ async fn provider_settings_drop_inactive_fields_and_preserve_manual_review() -> 
         0,
         &json!({"fields":{"amount":"12.30","reference":null}}),
     )?;
-    let response=router.clone().oneshot(req("PUT","/api/payment-ocr",&org,json!({"enabled":true,"provider":"google","region":"us","key_env":"BC_GOOGLE_COMPANY","google_project":"project-123","google_processor":"abc","google_version":"pretrained-ocr-v2.1-2024-08-07","azure_endpoint":"https://user:fixture-secret@not-azure.invalid"}))).await?;
+    let response=router.clone().oneshot(req("PUT","/api/payment-ocr",&org,json!({"enabled":true,"provider":"google","region":"us","address":crate::payment::google::address("us"),"key_env":"BC_GOOGLE_COMPANY","google_project":"project-123","google_processor":"abc","google_version":"pretrained-ocr-v2.1-2024-08-07","azure_endpoint":"https://user:fixture-secret@not-azure.invalid"}))).await?;
     assert_eq!(response.status(), StatusCode::OK);
     let settings = body(response).await;
     assert_eq!(settings["provider"], "google");
@@ -1344,7 +1345,8 @@ async fn signed_in(
 }
 
 fn mistral(region: &str) -> Value {
-    json!({"enabled": true, "provider": "mistral", "region": region, "key_env": "BC_MISTRAL_NOT_SET"})
+    json!({"enabled": true, "provider": "mistral", "region": region, "key_env": "BC_MISTRAL_NOT_SET",
+        "address": crate::payment::plugin::mistral_address(region)})
 }
 
 #[tokio::test]
@@ -1443,13 +1445,37 @@ async fn an_update_with_another_ocr_address_needs_a_new_approval() -> anyhow::Re
     assert_eq!(store.ocr_settings(&org)?.unwrap().key(), None);
     settings.as_object_mut().unwrap().remove("key");
     settings["approved_address"] = json!("https://old.example/ocr");
-    // A client that does not show the address cannot approve it.
+    // A client that does not show the address cannot approve it, also not in another way.
+    settings.as_object_mut().unwrap().remove("address");
+    let (status, _) = call("PUT", settings.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    settings["region"] = json!("global");
+    let (status, _) = call("PUT", settings.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    settings["region"] = json!("eu");
+    settings["enabled"] = json!(false);
+    let (status, _) = call("PUT", settings.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    settings["enabled"] = json!(true);
     let (status, _) = call("PUT", settings.clone()).await;
     assert_eq!(status, StatusCode::CONFLICT);
     settings["address"] = changed["addresses"]["mistral"]["eu"].clone();
     let (_, approved) = call("PUT", settings).await;
     assert_eq!(approved["approval_required"], false);
     assert_eq!(approved["key_configured"], true);
+    // The allowed address stays allowed while it is off. A draft never turns anything off.
+    let mut later = mistral("eu");
+    later.as_object_mut().unwrap().remove("address");
+    for (enabled, draft, expected) in [
+        (false, true, StatusCode::CONFLICT),
+        (false, false, StatusCode::OK),
+        (false, true, StatusCode::OK),
+        (true, false, StatusCode::OK),
+    ] {
+        later["enabled"] = json!(enabled);
+        later["draft"] = json!(draft);
+        assert_eq!(call("PUT", later.clone()).await.0, expected);
+    }
 
     // Settings from before addresses were approved keep working.
     store.update(|state| {

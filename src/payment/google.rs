@@ -131,19 +131,17 @@ async fn send(
     permit: Permit<'_>,
     submit: Submit<'_>,
 ) -> Result<Analysis> {
-    permit()?;
-    submit(pages)?;
-    let response = client
+    let request = client
         .post(url)
         .bearer_auth(token)
         .json(&request(pdf))
-        .send()
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "Google request outcome unknown; retry manually to avoid duplicate charges"
-            )
-        })?;
+        .build()
+        .context("Could not prepare the Google request")?;
+    permit()?;
+    submit(pages)?;
+    let response = client.execute(request).await.map_err(|_| {
+        anyhow::anyhow!("Google request outcome unknown; retry manually to avoid duplicate charges")
+    })?;
     let value = transport::json(response, "Google Document AI").await?;
     parse_response(&value, pages, model)
 }

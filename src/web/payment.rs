@@ -91,6 +91,37 @@ pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult
     result["mistral_template_fields"] = json!(crate::payment::mistral_template::catalog());
     Ok(Json(result))
 }
+
+/// Settings that no longer fit to what is stored.
+#[derive(Debug)]
+struct Refused(StatusCode, &'static str);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Whether a person allowed requests to this address. `settings` has the address that was allowed
+/// before.
+fn approve(settings: &OcrSettings, shown: Option<&Value>, address: &str) -> Result<(), Refused> {
+    use crate::payment::Provider::{Google, Mistral};
+    // The person enters the address of the other providers. These come from BillCraft, so a client
+    // that does not send the address did not show it to anyone.
+    let ours = matches!(settings.provider, Mistral | Google);
+    let known = match shown {
+        Some(shown) => shown == address,
+        None => !ours || settings.approved_address == address,
+    };
+    let message =
+        "The address of the provider is new. Check and approve it under Settings → Plugins";
+    known
+        .then_some(())
+        .ok_or(Refused(StatusCode::CONFLICT, message))
+}
+
 pub(super) async fn put_settings(
     State(web): S,
     headers: HeaderMap,
@@ -104,32 +135,17 @@ pub(super) async fn put_settings(
     };
     let entered = take("key").filter(|key| !key.is_null());
     // The address that the person saw when they allowed the requests.
-    let shown = take("address");
+    let shown = take("address").filter(|address| !address.is_null());
+    // Only a draft, so it must not turn off what somebody else turned on meanwhile.
+    let draft = take("draft") == Some(json!(true));
     let limit_present = payload.get("monthly_page_limit").is_some();
     let template_present = payload.get("mistral_template").is_some();
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
-    let before = &org.payment_ocr;
     settings.approved_address.clear();
     settings.retain_active().map_err(bad)?;
     let address = settings.address();
-    if settings.enabled {
-        // An update changed the address, and this client did not show it to anyone.
-        if shown.is_none() && before.approval_required() && before.address() == address {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "The address of the provider changed. Approve it under Settings → Plugins",
-            ));
-        }
-        if shown.is_some_and(|shown| Some(shown) != address.as_ref().map(|address| json!(address)))
-        {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "The address of the provider changed. Reload the page and check it again",
-            ));
-        }
-        settings.approved_address = address.clone().unwrap_or_default();
-    }
+    let allowed = address.clone();
     let entered = match entered {
         None => None,
         Some(entered) => {
@@ -150,17 +166,33 @@ pub(super) async fn put_settings(
         .store
         .try_update_with(
             |s| {
-                if let Some(org) = s.organizations.iter_mut().find(|o| o.id == org.id) {
-                    if !limit_present {
-                        settings.monthly_page_limit = org.payment_ocr.monthly_page_limit;
-                    }
-                    if !template_present {
-                        settings
-                            .mistral_template
-                            .clone_from(&org.payment_ocr.mistral_template);
-                    }
-                    org.payment_ocr = settings;
+                let org = s.organizations.iter_mut().find(|o| o.id == org.id);
+                let org = org.ok_or(Refused(StatusCode::NOT_FOUND, "Unknown organization"))?;
+                let before = &org.payment_ocr;
+                if draft && before.enabled {
+                    return Err(Refused(
+                        StatusCode::CONFLICT,
+                        "Text recognition was turned on meanwhile. Reload the page",
+                    )
+                    .into());
                 }
+                settings
+                    .approved_address
+                    .clone_from(&before.approved_address);
+                if settings.enabled {
+                    let allowed = allowed.unwrap_or_default();
+                    approve(&settings, shown.as_ref(), &allowed)?;
+                    settings.approved_address = allowed;
+                }
+                if !limit_present {
+                    settings.monthly_page_limit = before.monthly_page_limit;
+                }
+                if !template_present {
+                    settings
+                        .mistral_template
+                        .clone_from(&before.mistral_template);
+                }
+                org.payment_ocr = settings;
                 Ok(())
             },
             |db, state| match &entered {
@@ -171,7 +203,10 @@ pub(super) async fn put_settings(
                 }
             },
         )
-        .map_err(storage_failure)?;
+        .map_err(|error| match error.downcast_ref::<Refused>() {
+            Some(Refused(status, message)) => err(*status, *message),
+            None => storage_failure(error),
+        })?;
     get_settings(State(web), headers).await
 }
 

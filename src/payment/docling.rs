@@ -96,7 +96,8 @@ impl OcrProvider for Docling {
         if !settings.docling_preset.is_empty() {
             form = form.text("ocr_preset", settings.docling_preset.clone());
         }
-        let mut request = transport::client()?.post(url).multipart(form);
+        let client = transport::client()?;
+        let mut request = client.post(url).multipart(form);
         if needs_key(settings) {
             request = request.header(
                 "X-Api-Key",
@@ -105,10 +106,13 @@ impl OcrProvider for Docling {
                     .context("Docling API key is not configured")?,
             );
         }
+        let request = request
+            .build()
+            .context("Could not prepare the Docling request")?;
         permit()?;
         submit(pages)?;
-        let response = request
-            .send()
+        let response = client
+            .execute(request)
             .await
             .map_err(|_| anyhow::anyhow!("Docling submission outcome unknown; retry manually"))?;
         let response = transport::json(response, "Docling").await?;

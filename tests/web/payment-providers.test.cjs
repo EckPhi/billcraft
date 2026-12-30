@@ -127,7 +127,7 @@ test('settings can be saved without turning the provider on, and HTTP is pointed
   const app = await harness('mistral', { enabled: false, provider: 'mistral', region: 'eu' }, undefined, false);
   assert.match(app.text(), /This page uses HTTP/);
   await app.click('Save without turning on');
-  assert.equal(app.calls.at(-1).body.enabled, false);
+  assert.deepEqual([app.calls.at(-1).body.enabled, app.calls.at(-1).body.draft], [false, true]);
   // It would replace the provider that is on.
   const other = await harness('azure', { enabled: true, provider: 'mistral', region: 'eu' });
   assert.doesNotMatch(other.text(), /This page uses HTTP/);

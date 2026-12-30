@@ -4030,7 +4030,7 @@ function ocrSetup(id) {
     const limit = inp(settings.monthly_page_limit ?? "", { type: "number", min: 0, max: 4294967295, step: 1, "aria-label": "Monthly page limit", placeholder: "Unlimited" });
     const usage = `${settings.usage_month} (UTC): ${settings.pages_used || 0} pages sent${settings.pages_remaining == null ? "" : `, ${settings.pages_remaining} remaining`}.`;
 
-    const save = async (enabled) => {
+    const save = async (enabled, draftOnly = false) => {
       if (org !== currentOrg) return;
       const pages = limit.value === "" ? null : Number(limit.value);
       if (limit.validity?.badInput || (pages !== null && (!Number.isInteger(pages) || pages < 0 || pages > 4294967295))) {
@@ -4043,6 +4043,7 @@ function ocrSetup(id) {
         payload.key_env ||= info.keyEnv;
         if (id === "mistral") payload.mistral_template = draft.mistral_template ?? null;
         if (enabled && info.regions) payload.address = address();
+        if (draftOnly) payload.draft = true;
         const entered = await enteredKey();
         // Reading a file takes a moment, and requests go to the organization that is open.
         if (org !== currentOrg) return;
@@ -4085,7 +4086,7 @@ function ocrSetup(id) {
       active ? h("div", { class: "row" }, button(settings.approval_required ? "Approve and save" : "Save", () => save(true), "primary")) : null),
     active ? null : setupSection("enable",
       h("p", {}, "BillCraft then sends each new PDF to this provider. For earlier invoices, start the analysis in their preview.", other ? ` This replaces ${other}.` : ""),
-      h("div", { class: "row" }, button("Turn on", () => save(true), "primary"), settings.enabled ? null : button("Save without turning on", () => save(false))))));
+      h("div", { class: "row" }, button("Turn on", () => save(true), "primary"), settings.enabled ? null : button("Save without turning on", () => save(false, true))))));
     showAddress();
     return status;
   };
