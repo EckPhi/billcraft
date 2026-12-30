@@ -178,7 +178,8 @@ impl Plugin {
             "detailGroups": wanted.detail_groups,
             "qrLocations": super::qr::LOCATION_LIMIT,
         });
-        let mut output = self.run(Operation::Prepare, &input)?;
+        let output = self.run(Operation::Prepare, &input)?;
+        let mut output: Value = serde_json::from_slice(&output)?;
         let body = output["body"].take();
         ensure!(body.is_object(), "{} prepared no request", self.name());
         Ok(body)
@@ -186,7 +187,7 @@ impl Plugin {
 
     pub fn read(&self, response: Value) -> Result<Reading> {
         let output = self.run(Operation::Read, &json!({ "response": response }))?;
-        let mut reading: Reading = serde_json::from_value(output)
+        let mut reading: Reading = serde_json::from_slice(&output)
             .map_err(|_| anyhow::anyhow!("{} returned an invalid result", self.name()))?;
         ensure!(
             label(&reading.model),
@@ -203,12 +204,18 @@ impl Plugin {
         Ok(reading)
     }
 
-    fn run(&self, operation: Operation, input: &Value) -> Result<Value> {
+    fn run(&self, operation: Operation, input: &Value) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        struct Failure {
+            error: Option<Value>,
+        }
+        let failed = || anyhow::anyhow!("The {} plugin failed", self.name());
+        // The details can contain parts of the document.
         let output = self
             .invoke(operation, &serde_json::to_vec(input)?)
-            // The details can contain parts of the document.
-            .map_err(|_| anyhow::anyhow!("The {} plugin failed", self.name()))?;
-        if let Some(error) = output.get("error") {
+            .map_err(|_| failed())?;
+        let failure: Failure = serde_json::from_slice(&output).map_err(|_| failed())?;
+        if let Some(error) = failure.error {
             let error = error.as_str().unwrap_or("Unknown error");
             let error: String = error
                 .chars()
@@ -220,7 +227,7 @@ impl Plugin {
         Ok(output)
     }
 
-    fn invoke(&self, operation: Operation, input: &[u8]) -> Result<Value> {
+    fn invoke(&self, operation: Operation, input: &[u8]) -> Result<Vec<u8>> {
         ensure!(input.len() <= MAX_MESSAGE, "Input exceeds limit");
         let limits = StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY)
@@ -247,7 +254,7 @@ impl Plugin {
             .data(&store)
             .get(offset..offset.saturating_add(size))
             .context("Invalid output")?;
-        Ok(serde_json::from_slice(bytes)?)
+        Ok(bytes.to_vec())
     }
 }
 
@@ -366,6 +373,23 @@ mod tests {
         // Positions are optional, so only those over the limit are missing.
         assert_eq!(reading.pages[0].blocks.len(), 4_950);
         assert!(reading.pages[19].blocks.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn blocks_that_are_not_a_list_are_ignored() -> Result<()> {
+        for blocks in [
+            json!({"a": [1]}),
+            json!("x"),
+            json!(1.5),
+            json!(true),
+            json!(null),
+        ] {
+            let reading = mistral()?.read(json!({"model": "m", "document_annotation": "{}",
+                "pages": [{"index": 0, "markdown": "Invoice", "blocks": blocks}]}))?;
+            assert_eq!(reading.pages[0].text, "Invoice");
+            assert!(reading.pages[0].blocks.is_empty());
+        }
         Ok(())
     }
 
