@@ -1,5 +1,6 @@
 use super::*;
 use crate::model::{Destination, Integration, State};
+use crate::payment::{key::SavedKey, Provider};
 use crate::store::Store;
 
 const FIRST: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -59,7 +60,28 @@ fn populate(store: &Store) -> Result<()> {
             "INSERT INTO erp_credentials (connection_id, secret, key_id) VALUES ('erp', ?1, ?2)",
             params![secret, key],
         )?;
+        let key = format!("{MARK}-ocr");
+        crate::payment::key::save(&db, vault, &org, Provider::Mistral, &ocr_address(), &key)?;
         Ok(())
+    })
+}
+
+fn ocr_address() -> String {
+    crate::payment::plugin::mistral_address("eu")
+        .unwrap()
+        .into()
+}
+
+fn ocr(store: &Store) -> SavedKey {
+    store.read(|state| {
+        let mut settings = crate::payment::Settings {
+            region: "eu".into(),
+            ..Default::default()
+        };
+        let db = store.db.lock().unwrap();
+        let org = &state.organizations[0].id;
+        crate::payment::key::load(&db, &state.secrets.vault, org, &mut settings).unwrap();
+        settings.saved_key
     })
 }
 
@@ -86,6 +108,7 @@ fn assert_readable(store: &Store) {
         assert_eq!(hook, "https://example.com/find-me-hook");
     });
     assert_eq!(erp(store).as_deref(), Some("find-me-erp"));
+    assert_eq!(ocr(store), SavedKey::Usable("find-me-ocr".into()));
     let status = store.credential_storage().unwrap();
     assert_eq!(status["unreadable"], json!([]));
 }
@@ -170,7 +193,7 @@ fn credentials_without_their_key_are_kept_until_they_are_replaced() -> Result<()
     let store = Store::open(dir.path())?;
     let status = store.credential_storage()?;
     assert_eq!(status["status"], "locked");
-    assert_eq!(status["unreadable"].as_array().unwrap().len(), 10);
+    assert_eq!(status["unreadable"].as_array().unwrap().len(), 11);
     assert_eq!(erp(&store), None);
     store.try_update(|state| {
         assert_eq!(state.integrations[0].credentials.password, "");
@@ -195,7 +218,7 @@ fn credentials_without_their_key_are_kept_until_they_are_replaced() -> Result<()
         Ok(())
     })?;
     let unreadable = store.credential_storage()?["unreadable"].clone();
-    assert_eq!(unreadable.as_array().unwrap().len(), 8);
+    assert_eq!(unreadable.as_array().unwrap().len(), 9);
     assert!(unreadable
         .as_array()
         .unwrap()
@@ -230,7 +253,7 @@ fn a_changed_key_replaces_the_earlier_one() -> Result<()> {
             .as_array()
             .unwrap()
             .len(),
-        10
+        11
     );
     Ok(())
 }

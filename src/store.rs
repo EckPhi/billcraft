@@ -66,7 +66,11 @@ impl Store {
         let cleaned = crate::export::package::remove_saved_copies(&mut state);
         state.included_exporters = crate::export::package::included()?;
         crate::secrets::keep_existing(&mut state)?;
-        if migrated || cleaned {
+        let mut approved = false;
+        for org in &mut state.organizations {
+            approved |= org.payment_ocr.approve_existing();
+        }
+        if migrated || cleaned || approved {
             database::save_state(&db, &mut state)?;
         }
         crate::secrets::secure(&mut db, dir, &mut state)?;
@@ -127,6 +131,15 @@ impl Store {
         &self,
         f: impl FnOnce(&mut State) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
+        self.try_update_with(f, |_, _| Ok(()))
+    }
+
+    /// Saves the state and other rows in one transaction.
+    pub fn try_update_with<T>(
+        &self,
+        f: impl FnOnce(&mut State) -> anyhow::Result<T>,
+        save: impl FnOnce(&rusqlite::Connection, &State) -> anyhow::Result<()>,
+    ) -> anyhow::Result<T> {
         let mut state = self.lock();
         let documents = std::mem::take(&mut state.documents);
         let before = state.clone();
@@ -134,6 +147,7 @@ impl Store {
         let result = f(&mut state).and_then(|value| {
             let mut db = self.db.lock().unwrap();
             let tx = db.transaction()?;
+            save(&tx, &state)?;
             database::save_state(&tx, &mut state)?;
             tx.commit()?;
             Ok(value)
@@ -164,18 +178,34 @@ impl Store {
     }
 
     /// Reserve before submission; persist before allowing network I/O. Unknown outcomes are not refunded.
+    /// The last step before an upload. It checks the document, the settings and the key, and counts
+    /// the pages, without a gap in which any of them could change.
     pub fn reserve_payment_pages(
         &self,
         job: &crate::payment::storage::PendingJob,
         pages: u32,
+        used: &crate::payment::Settings,
     ) -> anyhow::Result<()> {
-        self.reserve_payment_pages_at(job, pages, &Utc::now().format("%Y-%m").to_string())
+        let month = Utc::now().format("%Y-%m").to_string();
+        self.reserve_payment_pages_if(job, pages, &month, |state| {
+            self.ocr_key_unchanged_in(state, &job.org, used)
+        })
     }
+    #[cfg(test)]
     pub(crate) fn reserve_payment_pages_at(
         &self,
         job: &crate::payment::storage::PendingJob,
         pages: u32,
         month: &str,
+    ) -> anyhow::Result<()> {
+        self.reserve_payment_pages_if(job, pages, month, |_| Ok(()))
+    }
+    fn reserve_payment_pages_if(
+        &self,
+        job: &crate::payment::storage::PendingJob,
+        pages: u32,
+        month: &str,
+        allowed: impl FnOnce(&State) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!((1..=20).contains(&pages), "Invalid OCR page count");
         let mut state = self.lock();
@@ -196,6 +226,7 @@ impl Store {
             org.payment_ocr.enabled && org.payment_ocr.fingerprint() == job.fingerprint,
             "Payment OCR is disabled or configuration changed"
         );
+        allowed(&state)?;
         let used = org.ocr_page_usage.get(month).copied().unwrap_or(0);
         let next = used
             .checked_add(u64::from(pages))

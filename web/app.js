@@ -2807,7 +2807,7 @@ function settingsRoute(page = "general", arg, extra) {
 const SETTINGS_TITLES = { notifications: "Notifications", plugins: "Plugins", erp: "ERP", "erp-mappings": "ERP Mappings", "erp-sync": "ERP Sync", "erp-bank": "ERP Bank Data" };
 
 function settingsShell(page, arg, extra) {
-  const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p || (p === "plugins" && ["plugin", "erp"].includes(page)));
+  const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p || (p === "plugins" && ["plugin", "erp", "ocr"].includes(page)));
   const side = h("aside", { class: "side" },
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
@@ -2819,8 +2819,9 @@ function settingsShell(page, arg, extra) {
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
       destinationNav()),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-bank": erpBank, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
-  const title = page === "plugin" ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, "Plugins"), " / ", installedPlugin(decode(arg || ""))?.name || "Not installed")
+  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), ocr: () => ocrSetup(arg), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-bank": erpBank, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  const setupName = page === "plugin" ? installedPlugin(decode(arg || ""))?.name : OCR_PROVIDERS[arg]?.name;
+  const title = ["plugin", "ocr"].includes(page) ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, "Plugins"), " / ", setupName || "Not installed")
     : h("h1", {}, SETTINGS_TITLES[page] || "Settings");
   return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, title, page === "plugins" ? pluginActions() : null), (pages[page] || generalSettings)()));
 }
@@ -3963,7 +3964,9 @@ function generalSettings() {
           class: "tile" + ((S.settings.app_icon || "green") === k ? " on" : ""), style: "flex-direction:column;gap:6px;padding:8px 12px",
           onclick: async () => { await api("PUT", "/api/settings", { ...S.settings, app_icon: k }); await reload("settings", "state"); render(); toast("App icon changed"); },
         }, h("img", { src: iconUrl(k), alt: "", style: "width:44px;height:44px" }), h("span", { class: "small" }, l)))))),
-    paymentOcrSettings(),
+    h("div", { class: "section-title" }, icon("scan"), "Text recognition"),
+    h("div", { class: "rows" }, rowItem("Payment slips and invoice fields", "A provider reads them from new PDFs. Every value stays a suggestion until you review it.",
+      h("a", { class: "btn", href: "#/settings/plugins/ocr" }, "Choose provider"))),
     h("div", { class: "section-title" }, icon("trash"), "Danger Zone"),
     h("div", { class: "rows" }, rowItem("Delete organization", "Permanently delete this organization with its invoices, vendors, integrations and export destinations.",
       h("button", { class: "btn danger", disabled: S.orgs.length < 2, title: S.orgs.length < 2 ? "The last organization can't be removed" : "", onclick: () => confirmBox("Delete organization", `Delete ${org.name} and everything in it? This can't be undone.`, "Delete", async () => {
@@ -3972,86 +3975,124 @@ function generalSettings() {
   );
 }
 
-function paymentOcrSettings() {
-  const section = h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("scan"), "Payment slip recognition"));
-  api("GET", "/api/payment-ocr").then((settings) => {
-    if (!settings) return;
-    let active = settings.provider || "mistral";
-    const drafts = {
-      mistral: { provider: "mistral", mistral_template: settings.mistral_template },
-      [active]: { ...settings, provider: active },
+// The key is stored encrypted for one address, and BillCraft never shows it again.
+function ocrSetup(id) {
+  const info = OCR_PROVIDERS[id];
+  if (!info) return h("div", { class: "content" }, pluginMissing());
+  const org = currentOrg;
+  const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, "Loading…"));
+  const path = "/api/payment-ocr";
+  const draw = (settings, message) => {
+    const chosen = settings.provider === id;
+    const active = chosen && settings.enabled;
+    const draft = chosen ? { ...settings } : { mistral_template: settings.mistral_template };
+    const saved = settings.saved_keys?.[id];
+    const status = setupStatus(message);
+    const inputs = {};
+    const input = (name, label, value, hint, attrs = {}) => {
+      inputs[name] = inp(value || "", { "aria-label": label, ...attrs });
+      return field(label, inputs[name], hint);
     };
-    const enabled = h("input", { type: "checkbox", role: "switch", checked: settings.enabled, "aria-label": "Enable payment OCR" });
-    const provider = sel(active, [["mistral", "Mistral OCR 4.1"], ["azure", "Microsoft Azure Document Intelligence"], ["google", "Google Document AI OCR"], ["docling", "Docling (self-hosted)"]], { "aria-label": "OCR provider", onchange: () => { capture(); active = provider.value; showFields(); status.textContent = "Credential availability will be checked when settings are saved."; } });
-    const limit = inp(settings.monthly_page_limit ?? "", { type: "number", min: 0, max: 4294967295, step: 1, "aria-label": "Monthly OCR page limit", placeholder: "Unlimited" });
-    const usage = h("p", { class: "muted small", role: "status" });
-    const showUsage = (value) => { usage.textContent = `${value.usage_month} (UTC): ${value.pages_used || 0} pages submitted${value.pages_remaining == null ? " · no monthly cap" : ` · ${value.pages_remaining} pages remaining`}.`; };
-    showUsage(settings);
-    const fields = h("div", { class: "rows" });
-    const help = h("p", { class: "muted small" });
-    const status = h("p", { class: "muted small", role: "status" }, settings.key_configured ? "Credential reference is available on this server" : "Configure credentials in the server environment, then restart BillCraft.");
-    let inputs = {};
-    function capture() { const draft = drafts[active]; for (const [name,input] of Object.entries(inputs)) draft[name] = input.value; }
-    function showFields() {
-      const draft = drafts[active] ||= { provider: active };
-      inputs = {};
-      const rows = [];
-      const text = (name,label,value,explanation) => {
-        const input = inp(value || "", { "aria-label": label }); inputs[name] = input; rows.push(rowItem(label, explanation, input));
-      };
-      const choice = (name,label,value,options) => { const input = sel(value, options, { "aria-label": label }); inputs[name] = input; rows.push(rowItem(label,null,input)); };
-      const prefixes = { mistral: "BC_MISTRAL_", azure: "BC_AZURE_", google: "BC_GOOGLE_", docling: "BC_DOCLING_" };
-      const defaults = { mistral: "BC_MISTRAL_API_KEY", azure: "BC_AZURE_DOCUMENT_KEY", google: "BC_GOOGLE_DOCUMENT_CREDENTIALS", docling: "" };
-      const key = draft.key_env?.startsWith(prefixes[draft.provider]) ? draft.key_env : defaults[draft.provider];
-      text("key_env", "Credential environment variable", key, draft.provider === "docling" ? "Optional BC_DOCLING_ variable for the server API key. Configure its _ORIGIN companion on the server. Leave blank for an unauthenticated local server." : draft.provider === "google" ? "Variable containing service-account JSON or the path to its JSON file. No pasted access tokens." : "Variable containing this organization's provider API key. Enter its name, not the secret value.");
-      if (draft.provider === "docling") {
-        text("docling_endpoint", "Docling server endpoint", draft.docling_endpoint || "http://localhost:5001", "Server origin, reachable from BillCraft. HTTP allowed on local/private networks; Docker hostnames require BC_DOCLING_HTTP_ORIGINS. Use HTTPS remotely.");
-        text("docling_version", "Docling deployment version", draft.docling_version, "Version or deployment label. Change after updating server models to distinguish cached results.");
-        text("docling_preset", "Docling OCR preset", draft.docling_preset, "Optional preset ID configured on your Docling server. Empty uses its default.");
-        help.textContent = "Uses the Docling Serve standard pipeline. For a local comparison, disable remote services on that server and choose a local OCR preset. BillCraft does not install Docling or fall back to cloud OCR.";
-      } else if (draft.provider === "azure") {
-        text("azure_endpoint", "Azure resource endpoint", draft.azure_endpoint, "HTTPS resource endpoint ending .cognitiveservices.azure.com");
-        choice("azure_tier", "Azure pricing tier", draft.azure_tier || "f0", [["f0", "F0 — free tier"], ["s0", "S0 — standard billing"]]);
-        help.textContent = "Uses Azure prebuilt-layout. F0 lists 500 free pages/month and limits each request to 2 pages and 4 MB. Larger PDFs are rejected before upload. S0 incurs standard charges. Set quota/billing limits in Azure; this app cannot guarantee free usage.";
-      } else {
-        const google = draft.provider === "google";
-        choice("region", "Processing location", ["eu", google ? "us" : "global"].includes(draft.region) ? draft.region : "eu", google ? [["eu", "EU"], ["us", "US"]] : [["eu", "EU endpoint"], ["global", "Global endpoint"]]);
-        if (google) {
-          text("google_project", "Google project ID", draft.google_project);
-          text("google_processor", "Google OCR processor ID", draft.google_processor, "Create an Enterprise Document OCR (OCR_PROCESSOR), not an Invoice or Form Parser.");
-          text("google_version", "Google processor version", draft.google_version, "Optional pinned version. Empty uses the processor's deployed default; analyze again after changing that default.");
-          help.textContent = "Enterprise Document OCR currently lists its first 1,000 pages free. A Google Cloud project, billing, enabled Document AI API, OCR processor and authorized service account are required. Other processor types have different prices. Synchronous requests are limited here to 15 pages; check Google's current allowance and quotas.";
-        } else help.textContent = "Uses Mistral OCR 4.1 with structured annotations. Requests use your Mistral account's billing, region and retention settings.";
+    const choice = (name, label, value, options) => {
+      inputs[name] = sel(value, options, { "aria-label": label, onchange: () => showAddress() });
+      return field(label, inputs[name]);
+    };
+    const requests = h("div");
+    // The provider's own addresses are fixed. The others are what the person enters.
+    const address = () => info.regions ? settings.addresses[id][inputs.region.value]
+      : (inputs.azure_endpoint || inputs.docling_endpoint).value.trim();
+    const showAddress = () => requests.replaceChildren(setupRequests([["Recognize a PDF", `POST ${address() || "the address above"}`],
+      ...(id === "google" ? [["Sign in with the service account", "POST https://oauth2.googleapis.com/token"]] : [])]));
+    const fields = [];
+    if (info.regions) fields.push(choice("region", "Processing location", info.regions.some(([region]) => region === draft.region) ? draft.region : "eu", info.regions));
+    if (id === "google") fields.push(input("google_project", "Google project ID", draft.google_project),
+      input("google_processor", "Google OCR processor ID", draft.google_processor, "Create an Enterprise Document OCR processor (OCR_PROCESSOR), not an invoice or form parser."),
+      input("google_version", "Google processor version", draft.google_version, "Optional. Without one, the processor uses its default version."));
+    if (id === "azure") fields.push(input("azure_endpoint", "Azure resource endpoint", draft.azure_endpoint, "The HTTPS address that ends with .cognitiveservices.azure.com.", { oninput: () => showAddress() }),
+      choice("azure_tier", "Azure pricing tier", draft.azure_tier || "f0", [["f0", "F0 (free)"], ["s0", "S0 (standard)"]]));
+    if (id === "docling") fields.push(input("docling_endpoint", "Docling server address", draft.docling_endpoint || "http://localhost:5001", "HTTP is allowed only in local and private networks. Docker host names need BC_DOCLING_HTTP_ORIGINS.", { oninput: () => showAddress() }),
+      input("docling_version", "Docling version", draft.docling_version, "Change this label after you update the models, so that BillCraft does not mix the results."),
+      input("docling_preset", "Docling OCR preset", draft.docling_preset, "Optional. Without one, the server uses its default."));
+
+    const keyLabel = id === "google" ? "Service account (JSON file)" : "API key";
+    const keyName = id === "google" ? "service account" : "API key";
+    const problem = settings.key_problem;
+    const placeholder = saved ? "Saved. Enter a new one to replace it." : chosen && settings.key_source === "server" ? "Provided by the server" : "";
+    const key = problem ? null : id === "google" ? h("input", { type: "file", accept: ".json,application/json", "aria-label": keyLabel })
+      : h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel, placeholder });
+    const keyHint = [id === "docling" ? "Only if your server needs one. An HTTP address receives it unencrypted." : "", "Stored encrypted for this organization and address. BillCraft never shows it again.", id === "google" ? placeholder : ""].filter(Boolean).join(" ");
+    const enteredKey = async () => id === "google" ? key?.files?.[0]?.text() : key?.value.trim();
+    const outdated = !saved ? null : !saved.readable ? `BillCraft cannot decrypt the saved ${keyName}. Enter it again or remove it.`
+      : chosen && settings.address !== saved.address ? `The saved ${keyName} is for ${saved.address}, so BillCraft does not use it. Enter it again or remove it.` : null;
+    const environment = inp(draft.key_env || info.keyEnv, { "aria-label": "Environment variable" });
+    inputs.key_env = environment;
+
+    const limit = inp(settings.monthly_page_limit ?? "", { type: "number", min: 0, max: 4294967295, step: 1, "aria-label": "Monthly page limit", placeholder: "Unlimited" });
+    const usage = `${settings.usage_month} (UTC): ${settings.pages_used || 0} pages sent${settings.pages_remaining == null ? "" : `, ${settings.pages_remaining} remaining`}.`;
+
+    const save = async (enabled, draftOnly = false) => {
+      if (org !== currentOrg) return;
+      const pages = limit.value === "" ? null : Number(limit.value);
+      if (limit.validity?.badInput || (pages !== null && (!Number.isInteger(pages) || pages < 0 || pages > 4294967295))) {
+        status.textContent = "Enter a whole number of pages, or leave the field empty for no limit.";
+        return;
       }
-      if (draft.provider === "mistral" && settings.mistral_template_fields) {
-        rows.push(mistralTemplateEditor(draft, settings.mistral_template_fields));
-      }
-      fields.replaceChildren(...rows);
-    }
-    showFields();
-    const save = h("button", { class: "btn sm primary", onclick: async () => {
-      save.disabled = true; capture();
-      const draft = drafts[active];
       try {
-        if (limit.validity?.badInput) throw new Error("Enter a whole monthly page limit, or clear the field for unlimited.");
-        if (limit.value !== "" && (!Number.isInteger(Number(limit.value)) || Number(limit.value) < 0 || Number(limit.value) > 4294967295)) throw new Error("Enter a whole monthly page limit of zero or more, or leave blank for unlimited.");
-        const payload = { enabled: enabled.checked, provider: active, key_env: draft.key_env || "", monthly_page_limit: limit.value === "" ? null : Number(limit.value) };
-        if (active === "azure") Object.assign(payload, { azure_endpoint: draft.azure_endpoint || "", azure_tier: draft.azure_tier || "f0" });
-        else if (active !== "docling") payload.region = draft.region || "eu";
-        if (active === "docling") Object.assign(payload, { docling_endpoint: draft.docling_endpoint || "", docling_version: draft.docling_version || "", docling_preset: draft.docling_preset || "" });
-        if (active === "google") Object.assign(payload, { google_project: draft.google_project || "", google_processor: draft.google_processor || "", google_version: draft.google_version || "" });
-        if (active === "mistral" && Object.hasOwn(draft, "mistral_template")) {
-          payload.mistral_template = draft.mistral_template;
-        }
-        const saved = await api("PUT", "/api/payment-ocr", payload);
-        showUsage(saved);
-        status.textContent = saved.key_configured ? "Saved. Credential reference is available; new PDFs will use this provider." : "Saved. Configure this provider's credentials on the server before processing. Existing user values are preserved.";
-      } catch (error) { status.textContent = error.message; fail(error); } finally { save.disabled = false; }
-    } }, "Save recognition settings");
-    section.append(h("p", { class: "muted small" }, "Choose one OCR provider for this organization. Enabling sends new PDFs to that provider only; existing documents require an explicit analysis request. There is no automatic cloud fallback. Provider retention follows your account agreement."),
-      h("div", { class: "rows" }, rowItem("Enable for this organization", "Original PDFs remain here. Every suggestion requires review.", enabled), rowItem("OCR provider", null, provider), rowItem("Monthly OCR page limit", "Across all providers for this organization. Blank is unlimited; 0 stops new submissions. Retries count again; uncertain outcomes keep their reservation. Other apps using your provider account are excluded.", limit)), usage, fields, help, status, save);
-  }).catch((error) => { section.append(h("p", { class: "notice" }, error.message)); });
-  return section;
+        const payload = { enabled, provider: id, monthly_page_limit: pages };
+        for (const [name, control] of Object.entries(inputs)) payload[name] = control.value.trim();
+        payload.key_env ||= info.keyEnv;
+        if (id === "mistral") payload.mistral_template = draft.mistral_template ?? null;
+        if (enabled && info.regions) payload.address = address();
+        if (draftOnly) payload.draft = true;
+        const entered = await enteredKey();
+        // Reading a file takes a moment, and requests go to the organization that is open.
+        if (org !== currentOrg) return;
+        if (entered) payload.key = entered;
+        const updated = await api("PUT", path, payload);
+        if (org !== currentOrg) return;
+        draw(updated, !enabled ? (active ? "Text recognition is off" : "Saved") : !updated.key_configured ? `Saved, but the ${keyName} is missing. BillCraft sends nothing until you enter it.`
+          : active ? "Saved" : `${info.name} is on. BillCraft sends new PDFs to it.`);
+      } catch (error) { status.textContent = error.message; }
+    };
+    const removeKey = async () => {
+      if (org !== currentOrg) return;
+      try {
+        const updated = await api("DELETE", `${path}/key/${id}`);
+        if (org === currentOrg) draw(updated, `The ${keyName} was removed`);
+      } catch (error) { status.textContent = error.message; }
+    };
+    const button = (label, action, kind = "") => h("button", { class: `btn ${kind}`, onclick: async (event) => {
+      const target = event.currentTarget;
+      target.disabled = true;
+      try { await action(); } finally { target.disabled = false; }
+    } }, label);
+    const other = settings.enabled && !chosen ? OCR_PROVIDERS[settings.provider]?.name : null;
+    wrap.replaceChildren(...setupLayout({
+      name: info.name, website: info.website, description: info.description,
+      meta: ["Text recognition", "Included with BillCraft"], state: ocrState(settings, id),
+      action: active ? button("Turn off", () => save(false)) : null, status,
+    },
+    setupSection("connection",
+      active && settings.approval_required ? h("p", { class: "notice" }, "The address of this provider changed. Check it below and approve it. Until then, BillCraft sends nothing.") : null,
+      fields, outdated ? h("p", { class: "notice" }, outdated) : null,
+      key ? field(keyLabel, key, keyHint) : h("p", { class: "notice" }, problem),
+      key && !window.isSecureContext ? h("p", { class: "notice" }, `This page uses HTTP. Others in your network could read the ${keyName} while you save it. Open BillCraft over HTTPS or on the server itself first.`) : null,
+      saved ? h("div", { class: "row" }, button(`Remove ${keyName}`, removeKey)) : null,
+      h("details", {}, h("summary", {}, "Use an environment variable instead"),
+        field("Environment variable", environment, ["The name of a variable on the server, not the key itself. A saved key takes precedence.", id === "docling" ? "It also needs a variable with the same name and _ORIGIN that contains the server address." : id === "google" ? "It contains the JSON or the path of its file." : ""].filter(Boolean).join(" ")))),
+    setupSection("requests", requests, h("p", { class: "muted" }, id === "mistral" ? "The request contains the PDF and the names of the wanted fields. " : "The request contains the PDF. ", info.about)),
+    setupSection("options", field("Monthly page limit", limit, `Counts all providers of this organization, and repeated attempts again. 0 stops new requests. ${usage}`),
+      id === "mistral" && settings.mistral_template_fields ? mistralTemplateEditor(draft, settings.mistral_template_fields) : null,
+      active ? h("div", { class: "row" }, button(settings.approval_required ? "Approve and save" : "Save", () => save(true), "primary")) : null),
+    active ? null : setupSection("enable",
+      h("p", {}, "BillCraft then sends each new PDF to this provider. For earlier invoices, start the analysis in their preview.", other ? ` This replaces ${other}.` : ""),
+      h("div", { class: "row" }, button("Turn on", () => save(true), "primary"), settings.enabled ? null : button("Save without turning on", () => save(false, true))))));
+    showAddress();
+    return status;
+  };
+  api("GET", path).then((settings) => { if (org === currentOrg) draw(settings); },
+    (error) => { if (org === currentOrg) wrap.replaceChildren(h("p", { class: "notice" }, error.message)); });
+  return wrap;
 }
 
 function mistralTemplateEditor(draft, catalog) {
@@ -4251,7 +4292,24 @@ let drawPluginCatalogs = null;
 const isInvoiceCollector = (p) => p.collector ?? ((p.kind ?? p.definition?.kind ?? "invoice-collector") === "invoice-collector");
 const catalogIsCollector = (p) => (p.kind ?? (p.file.startsWith("plugins-v2/") ? "" : "invoice-collector")) === "invoice-collector";
 const isExporter = (p) => (p.kind ?? p.definition?.kind) === "exporter";
-const PLUGIN_TYPES = { collector: "Collectors", provider: "Data providers", erp: "ERP", exporter: "Exporters" };
+const PLUGIN_TYPES = { collector: "Collectors", provider: "Data providers", erp: "ERP", ocr: "Text recognition", exporter: "Exporters" };
+const OCR_PROVIDERS = {
+  mistral: { name: "Mistral OCR 4.1", website: "https://mistral.ai", keyEnv: "BC_MISTRAL_API_KEY", regions: [["eu", "EU endpoint"], ["global", "Global endpoint"]],
+    description: "Reads payment slips and the invoice fields that you choose.",
+    about: "Requests use your Mistral account's billing, region and retention settings." },
+  azure: { name: "Azure Document Intelligence", website: "https://azure.microsoft.com", keyEnv: "BC_AZURE_DOCUMENT_KEY",
+    description: "Reads payment slips with the prebuilt-layout model.",
+    about: "F0 lists 500 free pages per month and limits each request to 2 pages and 4 MB. BillCraft rejects larger PDFs before the upload. S0 has standard charges. Set quotas in Azure, because BillCraft cannot guarantee free usage." },
+  google: { name: "Google Document AI", website: "https://cloud.google.com", keyEnv: "BC_GOOGLE_DOCUMENT_CREDENTIALS", regions: [["eu", "EU"], ["us", "US"]],
+    description: "Reads payment slips with an Enterprise Document OCR processor.",
+    about: "Google lists the first 1,000 pages as free. You need a Google Cloud project with billing, the Document AI API, an OCR processor and a service account. A request can have up to 15 pages." },
+  docling: { name: "Docling", website: "https://docling.ai", keyEnv: "",
+    description: "Reads payment slips on your own Docling server.",
+    about: "BillCraft uses the standard pipeline of Docling Serve and does not install Docling. To keep PDFs local, disable remote services on that server." },
+};
+const ocrState = (settings, id) => settings.provider !== id || !settings.enabled ? ["Off", ""]
+  : settings.approval_required ? ["Needs approval", "warn"] : settings.key_configured ? ["On", "on"] : ["Key missing", "warn"];
+
 function pluginType(p, collector) {
   if (isExporter(p)) return "exporter";
   if (collector(p)) return "collector";
@@ -4413,11 +4471,13 @@ let pluginStates = { org: null, states: new Map() };
 async function loadPluginStates() {
   const org = currentOrg;
   const has = (type) => S.plugins.some((p) => pluginType(p, isInvoiceCollector) === type);
-  const [providers, erp] = await Promise.all([
+  const [ocr, providers, erp] = await Promise.all([
+    api("GET", "/api/payment-ocr").catch(() => null),
     has("provider") ? api("GET", "/api/supplier-providers").catch(() => null) : null,
     has("erp") ? api("GET", "/api/erp-connection").catch(() => null) : null,
   ]);
   const states = new Map();
+  if (ocr) for (const id of Object.keys(OCR_PROVIDERS)) states.set(`ocr/${id}`, ocrState(ocr, id));
   for (const provider of providers ?? []) states.set(provider.id, providerState(provider));
   if (erp) {
     for (const p of S.plugins.filter((plugin) => pluginType(plugin, isInvoiceCollector) === "erp")) {
@@ -4517,8 +4577,10 @@ function pluginsSettings(type = "", focus = "") {
     } }, "•••");
   };
   const stateControls = new Map();
+  const ocrProviderState = (id) => [pluginStates.org === org ? pluginStates.states.get(`ocr/${id}`) : null,
+    h("a", { class: "btn sm", href: `#/settings/ocr/${id}` }, "Settings")];
   const drawState = (p, target) => {
-    const [state, action] = pluginState(p);
+    const [state, action] = typeof p === "string" ? ocrProviderState(p) : pluginState(p);
     target.replaceChildren(...[state ? h("span", { class: `pill ${state[1]}` }, state[0]) : null, action].filter(Boolean));
   };
   const drawInstalled = () => {
@@ -4547,6 +4609,16 @@ function pluginsSettings(type = "", focus = "") {
       rows.push(h("div", { class: "rowi plugin-row" }, h("span", { class: "avatar" }, icon("mail")),
         h("div", { class: "t" }, h("b", {}, "Email"), h("div", { class: "d" }, "Invoice collector for an IMAP inbox · Included with BillCraft")),
         h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), pluginButton("Add integration", newEmailIntegration))));
+    }
+    if (!type || type === "ocr") {
+      for (const [id, provider] of Object.entries(OCR_PROVIDERS).filter(([, info]) => matches(info.name, "Text recognition OCR"))) {
+        const state = h("div", { class: "row" });
+        drawState(id, state);
+        stateControls.set(id, state);
+        rows.push(h("div", { class: "rowi plugin-row" }, avatar(provider.name, "avatar", provider.website),
+          h("div", { class: "t" }, h("b", {}, provider.name), h("div", { class: "d" }, "Text recognition · Included with BillCraft")),
+          h("div", { class: "row plugin-actions" }, state)));
+      }
     }
     installed.replaceChildren(h("h2", {}, "Installed"), rows.length ? h("div", { class: "plugin-list" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
   };
@@ -4620,13 +4692,11 @@ function pluginsSettings(type = "", focus = "") {
       pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
         h("p", {}, "Some plugins could not be checked. Try checking them again."),
         h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
-    installed, available);
+    installed, type === "ocr" ? null : available);
   drawPluginCatalogs = drawAvailable;
   drawInstalled();
   drawAvailable();
-  if (S.plugins.some((p) => ["provider", "erp"].includes(pluginType(p, isInvoiceCollector)))) {
-    loadPluginStates().then(() => { if (org === currentOrg) for (const [p, target] of stateControls) drawState(p, target); });
-  }
+  loadPluginStates().then(() => { if (org === currentOrg) for (const [p, target] of stateControls) drawState(p, target); });
   return wrap;
 }
 

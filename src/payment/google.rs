@@ -10,11 +10,20 @@ use gcp_auth::TokenProvider;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+pub fn address(region: &str) -> String {
+    format!("https://{region}-documentai.googleapis.com")
+}
+fn resource(settings: &Settings) -> String {
+    format!(
+        "{}/v1/projects/{}/locations/{}/processors/{}",
+        address(&settings.region),
+        settings.google_project,
+        settings.region,
+        settings.google_processor
+    )
+}
 pub fn endpoint(settings: &Settings) -> String {
-    let resource = format!(
-        "https://{}-documentai.googleapis.com/v1/projects/{}/locations/{}/processors/{}",
-        settings.region, settings.google_project, settings.region, settings.google_processor
-    );
+    let resource = resource(settings);
     if settings.google_version.is_empty() {
         format!("{resource}:process")
     } else {
@@ -93,11 +102,7 @@ impl OcrProvider for Google {
         })?;
         permit()?;
         let client = transport::client()?;
-        let resource = format!(
-            "https://{}-documentai.googleapis.com/v1/projects/{}/locations/{}/processors/{}",
-            settings.region, settings.google_project, settings.region, settings.google_processor
-        );
-        verify_processor(&client, &resource, token.as_str()).await?;
+        verify_processor(&client, &resource(settings), token.as_str()).await?;
         send(
             &client,
             &endpoint(settings),
@@ -126,19 +131,17 @@ async fn send(
     permit: Permit<'_>,
     submit: Submit<'_>,
 ) -> Result<Analysis> {
-    permit()?;
-    submit(pages)?;
-    let response = client
+    let request = client
         .post(url)
         .bearer_auth(token)
         .json(&request(pdf))
-        .send()
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "Google request outcome unknown; retry manually to avoid duplicate charges"
-            )
-        })?;
+        .build()
+        .context("Could not prepare the Google request")?;
+    permit()?;
+    submit(pages)?;
+    let response = client.execute(request).await.map_err(|_| {
+        anyhow::anyhow!("Google request outcome unknown; retry manually to avoid duplicate charges")
+    })?;
     let value = transport::json(response, "Google Document AI").await?;
     parse_response(&value, pages, model)
 }

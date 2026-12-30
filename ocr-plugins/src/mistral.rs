@@ -297,5 +297,9 @@ fn region(corners: Option<[f64; 4]>, size: (Option<f64>, Option<f64>)) -> Option
         return None;
     }
     let [left, top, right, bottom] = corners?;
-    Some([left / width, top / height, right / width, bottom / height])
+    let region = [left / width, top / height, right / width, bottom / height];
+    region
+        .iter()
+        .all(|share| share.is_finite())
+        .then_some(region)
 }

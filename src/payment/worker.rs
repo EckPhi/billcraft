@@ -119,9 +119,14 @@ pub async fn analyze(
     .await;
 
     if !settings.enabled || !settings.credentials_configured() {
+        let reason = if settings.approval_required() {
+            "The address of the OCR provider changed. Approve it under Settings → Plugins."
+        } else {
+            "Printed OCR is unavailable."
+        };
         local
             .warnings
-            .push("Printed OCR is unavailable. Showing local QR evidence.".into());
+            .push(format!("{reason} Showing local QR evidence."));
         return Ok(local);
     }
 
@@ -213,11 +218,9 @@ pub async fn worker(store: Arc<Store>) {
             if !matches!(store.claim_payment(&job), Ok(true)) {
                 continue;
             }
-            let config = store.read(|s| {
-                s.organizations
-                    .iter()
-                    .find(|o| o.id == job.org)
-                    .map(|o| o.payment_ocr.clone())
+            let config = store.ocr_settings(&job.org).unwrap_or_else(|error| {
+                eprintln!("Could not load the OCR settings: {error:#}");
+                None
             });
             let enabled = config.as_ref().is_some_and(|c| c.enabled);
             let result = async {
@@ -238,8 +241,11 @@ pub async fn worker(store: Arc<Store>) {
                     &config,
                     job.operation.as_deref(),
                     |url| store.set_payment_operation(&job, url),
-                    &|| store.payment_permitted(&job),
-                    &|pages| store.reserve_payment_pages(&job, pages),
+                    &|| {
+                        store.ocr_key_unchanged(&job.org, &config)?;
+                        store.payment_permitted(&job)
+                    },
+                    &|pages| store.reserve_payment_pages(&job, pages, &config),
                 )
                 .await
             }

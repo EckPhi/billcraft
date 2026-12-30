@@ -54,18 +54,16 @@ pub(super) async fn send(
     submit: Submit<'_>,
 ) -> Result<Value> {
     let client = transport::client()?;
-    submit(pages)?;
-    let response = client
+    let request = client
         .post(endpoint)
         .bearer_auth(key)
         .json(&body)
-        .send()
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "{name} request outcome unknown; retry manually to avoid duplicate charges"
-            )
-        })?;
+        .build()
+        .with_context(|| format!("Could not prepare the {name} request"))?;
+    submit(pages)?;
+    let response = client.execute(request).await.map_err(|_| {
+        anyhow::anyhow!("{name} request outcome unknown; retry manually to avoid duplicate charges")
+    })?;
     transport::json(response, name).await
 }
 

@@ -80,19 +80,22 @@ async fn run(
         let url = root.join(
             "/documentintelligence/documentModels/prebuilt-layout:analyze?api-version=2024-11-30",
         )?;
-        permit()?;
-        submit(pages)?;
-        let response = client
+        let content = base64::engine::general_purpose::STANDARD.encode(pdf);
+        let request = client
             .post(url)
             .header("Ocp-Apim-Subscription-Key", key)
-            .json(&json!({"base64Source":base64::engine::general_purpose::STANDARD.encode(pdf)}))
-            .send()
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "Azure submission outcome unknown; retry manually to avoid duplicate charges"
-                )
-            })?;
+            .json(&json!({"base64Source": content}))
+            .build()
+            .context("Could not prepare the Azure request")?;
+        // Encoding a PDF takes a moment, so these checks come right before it is sent.
+        permit()?;
+        submit(pages)?;
+        let response = client.execute(request).await.map_err(|_| {
+            anyhow::anyhow!(
+                "Azure submission outcome unknown; retry manually to avoid duplicate charges"
+            )
+        })?;
+        transport::check_key(response.status(), "Azure")?;
         ensure!(
             response.status() == reqwest::StatusCode::ACCEPTED,
             "Azure returned HTTP {}; verify credentials, quota and configuration before retrying",

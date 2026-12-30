@@ -24,6 +24,7 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
     avatar: () => null, newEmailIntegration() {}, managePluginSources() {}, render() {}, reload: async (...keys) => reloads.push(keys), toast: (message) => messages.push(message),
     fail: (error) => errors.push(error),
     api: async (method, path, body) => {
+      if (path === '/api/payment-ocr') return responses.ocr;
       calls.push({ method, path, body: body && JSON.parse(JSON.stringify(body)) });
       if (method === 'POST' && path.endsWith('/check')) return check(path);
       if (method === 'GET') {
@@ -532,4 +533,16 @@ test('links to the former plugin pages open the matching filter', () => {
   assert.deepEqual(route('provider-plugins'), ['plugins', 'provider']);
   assert.deepEqual(route('exporter-plugins', 'billcraft-webhook'), ['plugins', 'exporter', 'billcraft-webhook']);
   assert.deepEqual(route('plugins', 'erp').slice(0, 2), ['plugins', 'erp']);
+});
+
+test('text recognition lists every provider and which one is on', async () => {
+  const ocr = { provider: 'azure', enabled: true, key_configured: false };
+  const app = harness('all', { ...catalogs, ocr });
+  const view = app.context.pluginsSettings('ocr');
+  await app.settle();
+  const rows = nodes(view).filter((node) => node.attrs.class === 'rowi plugin-row').map(text);
+  assert.equal(rows.length, 4);
+  assert.match(rows[0], /Mistral.*Off/);
+  assert.match(rows[1], /Azure.*Key missing/);
+  assert.equal(nodes(view).find((node) => node.attrs.href === '#/settings/ocr/azure') !== undefined, true);
 });

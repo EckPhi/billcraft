@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 11;
+const SCHEMA_VERSION: u32 = 12;
 /// Plugin modules by SHA-256, so saving the state does not rewrite them.
 const WASM_MODULES: &str = "CREATE TABLE IF NOT EXISTS wasm_modules (
     sha256 TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL
@@ -291,6 +291,7 @@ pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> R
         crate::export::booking::storage::remove_org(&tx, &org.id)?;
         crate::attention::remove_org(&tx, &org.id)?;
         crate::notifications::remove_org(&tx, &org.id)?;
+        crate::payment::key::remove_org(&tx, &org.id)?;
         crate::financial::transfer::storage::remove_org(&tx, &org.id)?;
         crate::financial::storage::remove(&tx, &org.id)?;
     }
@@ -554,6 +555,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
     tx.execute_batch(crate::export::booking::schedule::SCHEMA)?;
     tx.execute_batch(crate::attention::SCHEMA)?;
     tx.execute_batch(crate::notifications::SCHEMA)?;
+    tx.execute_batch(crate::payment::key::SCHEMA)?;
     crate::financial::link::storage::migrate(&tx)?;
     if version < 10 {
         crate::financial::link::storage::dequeue_credit_notes(&tx)?;
