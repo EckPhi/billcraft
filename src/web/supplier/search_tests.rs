@@ -197,7 +197,7 @@ async fn a_vendor_keeps_its_register_source_until_it_is_replaced_or_removed() ->
     assert_eq!(note, Value::Null);
 
     // A corrected spelling is a change, not a replacement, even in a name of one word.
-    for (original, corrected) in [("Müller", "Mueller"), ("Linz", "Lins")] {
+    for (original, corrected) in [("Müller", "Mueller"), ("Linz", "Lins"), ("ÖB", "OB")] {
         let mut only_name = source.clone();
         only_name["name"] = json!(original);
         only_name.as_object_mut().unwrap().remove("postal_address");

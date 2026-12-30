@@ -5289,23 +5289,30 @@ function registerDetails(inputs, source) {
       changes ? h("div", {}, h("strong", {}, changes), h("div", { class: "small" }, "When you save, the note goes away if the values were replaced completely.")) : null,
       h("button", { type: "button", class: "btn sm", onclick: () => { source = null; draw(); } }, "Remove note")));
   };
-  const settle = (key) => { filledIn.delete(key); beside[key].replaceChildren(); };
+  // An empty field needs no answer, but Undo can bring the value back, so its entry stays.
+  const unresolved = (key) => !!filledIn.get(key)?.carried && !!inputs[key].value.trim();
+  const settle = (key) => { filledIn.delete(key); warn(key); };
   // Only the person knows whether an edited value is their own or still that of the previous company.
-  const carry = (key, entry) => {
+  const warn = (key) => {
     const label = REGISTER_FIELDS[key];
-    entry.carried = true;
+    if (!unresolved(key)) return beside[key].replaceChildren();
+    if (beside[key].childElementCount) return;
     beside[key].replaceChildren(h("div", { class: "notice register-source" },
-      h("div", {}, `This ${label} was filled in from ${entry.from} and then edited. The company that you selected now has no ${label}. Clear it, unless you entered another one yourself.`),
+      h("div", {}, `This ${label} was filled in from ${filledIn.get(key).from} and then edited. The company that you selected now has no ${label}. Clear it, unless you entered another one yourself.`),
       h("div", { class: "row" },
         h("button", { type: "button", class: "btn sm", onclick: () => { inputs[key].value = ""; settle(key); } }, `Clear ${label}`),
         h("button", { type: "button", class: "btn sm", onclick: () => settle(key) }, "I entered it myself"))));
   };
   const fill = (record, values) => {
     for (const [key, entry] of [...filledIn]) {
-      const value = inputs[key].value;
-      if (value === entry.value) inputs[key].value = "";
-      if (!inputs[key].value.trim() || values[key]) settle(key);
-      else carry(key, entry);
+      // Undo does not bring back a value that a script cleared.
+      if (inputs[key].value === entry.value) inputs[key].value = "";
+      else if (!values[key]) {
+        entry.carried = true;
+        warn(key);
+        continue;
+      }
+      settle(key);
     }
     for (const [key, value] of Object.entries(values)) {
       inputs[key].value = value;
@@ -5316,11 +5323,11 @@ function registerDetails(inputs, source) {
     draw();
   };
   for (const key of Object.keys(REGISTER_FIELDS)) inputs[key].addEventListener("input", () => {
-    if (filledIn.get(key)?.carried && !inputs[key].value.trim()) settle(key);
+    warn(key);
     draw();
   });
   draw();
-  return { note, beside, fill, source: () => source, unresolved: () => [...filledIn].find(([, entry]) => entry.carried)?.[0] };
+  return { note, beside, fill, source: () => source, unresolved: () => Object.keys(REGISTER_FIELDS).find(unresolved) };
 }
 
 const SUPPLIER_MATCH = { valid: "confirmed by the source", invalid: "rejected by the source", not_processed: "not compared by the source" };

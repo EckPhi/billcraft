@@ -312,7 +312,10 @@ pub struct RegisterSource {
 
 /// A value still comes from the register while it shares a word or number with the original, or has
 /// a similar word, such as a corrected spelling. In doubt the source stays, and the user can remove it.
-fn from_register(value: &str, original: &str) -> bool {
+///
+/// `allowed_edits` is how many characters of a word can always differ. Names need one, because
+/// `ÖB` and `OB` are half different. Addresses have too many short words for that.
+fn from_register(value: &str, original: &str, allowed_edits: usize) -> bool {
     // This runs while the store is locked, so the limit bounds the work for all words together.
     let words = |text: &str| -> Vec<String> {
         let text: String = text.chars().take(1024).collect();
@@ -330,15 +333,18 @@ fn from_register(value: &str, original: &str) -> bool {
     words(value).iter().any(|word| {
         original
             .iter()
-            .any(|other| word == other || (has_letter(word) && similar(word, other)))
+            .any(|other| word == other || (has_letter(word) && similar(word, other, allowed_edits)))
     })
 }
 
-/// Whether at most a third of the characters differ (Levenshtein distance).
-fn similar(a: &str, b: &str) -> bool {
+/// Whether at most a third of the characters, or `allowed_edits` of them, differ (Levenshtein
+/// distance). Words without a common character are never similar.
+fn similar(a: &str, b: &str, allowed_edits: usize) -> bool {
     let b: Vec<char> = b.chars().collect();
     let length = a.chars().count();
-    if length.abs_diff(b.len()) * 3 > length.max(b.len()) {
+    let longest = length.max(b.len());
+    let allowed = (longest / 3).max(allowed_edits.min(longest - 1));
+    if length.abs_diff(b.len()) > allowed {
         return false;
     }
     let mut row: Vec<usize> = (0..=b.len()).collect();
@@ -351,7 +357,7 @@ fn similar(a: &str, b: &str) -> bool {
             row[j + 1] = substituted.min(diagonal + 1).min(row[j] + 1);
         }
     }
-    row[b.len()] * 3 <= length.max(b.len())
+    row[b.len()] <= allowed
 }
 
 impl Vendor {
@@ -362,10 +368,10 @@ impl Vendor {
         };
         source
             .name
-            .take_if(|original| !from_register(&self.name, original));
+            .take_if(|original| !from_register(&self.name, original, 1));
         source
             .postal_address
-            .take_if(|original| !from_register(&self.profile.postal_address, original));
+            .take_if(|original| !from_register(&self.profile.postal_address, original, 0));
         if source.name.is_none() && source.postal_address.is_none() {
             self.register_source = None;
         }
@@ -905,6 +911,9 @@ mod tests {
             ("Mueller", "Müller", true),
             ("Lins", "Linz", true),
             ("Exapmle", "Example", true),
+            ("OB", "ÖB", true),
+            ("ÖBB", "ÖB", true),
+            ("B", "A", false),
             ("Beta GmbH", "Alpha GmbH", true),
             ("24/7 Shop", "24/7", true),
             ("Hauptplaz 2, 4020 Linz", address, true),
@@ -913,10 +922,17 @@ mod tests {
             // Many addresses have the same house number or a similar postal code.
             ("Ringstraße 1, 1010 Wien", address, false),
             ("Ring 1, 4030 Graz", address, false),
+            ("Au 5, Wien", "Am 1, Linz", false),
             ("Other", "Example", false),
             ("", "Example", false),
         ] {
-            assert_eq!(from_register(value, original), kept, "{value} / {original}");
+            // As in `settle_register_source`: one for names, none for addresses.
+            let allowed_edits = usize::from(!original.contains(','));
+            assert_eq!(
+                from_register(value, original, allowed_edits),
+                kept,
+                "{value} / {original}"
+            );
         }
     }
 
@@ -929,7 +945,7 @@ mod tests {
             format!("{} ", "b".repeat(1000)).repeat(2000),
         ] {
             let started = std::time::Instant::now();
-            assert!(!from_register(&value, &original));
+            assert!(!from_register(&value, &original, 1));
             assert!(started.elapsed() < std::time::Duration::from_secs(1));
         }
     }

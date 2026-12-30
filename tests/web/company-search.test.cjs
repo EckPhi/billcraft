@@ -10,7 +10,7 @@ const text = (tree) => walk(tree).flatMap((node) => node.children.filter((child)
 function harness(replies) {
   const calls = [];
   const h = (tag, attrs = {}, ...children) => {
-    const node = { isConnected: true, tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity).filter((child) => child != null), listeners: {}, addEventListener(event, listener) { node.listeners[event] = listener; },
+    const node = { isConnected: true, get childElementCount() { return node.children.length; }, tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity).filter((child) => child != null), listeners: {}, addEventListener(event, listener) { node.listeners[event] = listener; },
       append(...nodes) { for (const child of nodes) { child.parent = node; node.children.push(child); } },
       replaceChildren(...nodes) { node.children = nodes.map((child) => child ?? String(child)); for (const child of node.children) if (typeof child === 'object') child.parent = node; },
       querySelectorAll: (tag) => walk(node).filter((entry) => entry.tag === tag),
@@ -133,9 +133,18 @@ test('an edited value of the previous company blocks saving until the person res
   assert.deepEqual([form.inputs.postal_address.value, form.register.unresolved(), form.warning()], ['Ringstraße 1, 1010 Wien', undefined, '']);
 
   form = await start('Ringstraße 1, 1010 Wien');
-  form.inputs.postal_address.value = '';
-  form.inputs.postal_address.listeners.input();
-  assert.equal(form.register.unresolved(), undefined);
+  const type = (value) => { form.inputs.postal_address.value = value; form.inputs.postal_address.listeners.input(); };
+  type('');
+  assert.deepEqual([form.register.unresolved(), form.warning()], [undefined, '']);
+  type('Ringstraße 1, 1010 Wien');
+  assert.equal(form.register.unresolved(), 'postal_address', 'Undo brings the value back, and the warning with it');
+  assert.match(form.warning(), /filled in from register 1/);
+
+  // The same if the field was emptied before the next selection.
+  form = await start('');
+  assert.deepEqual([form.register.unresolved(), form.warning()], [undefined, '']);
+  type('Hauptplatz 1, 4020 Linz');
+  assert.equal(form.register.unresolved(), 'postal_address');
 });
 
 test('only the selected record counts, and a replaced form changes nothing', async () => {
