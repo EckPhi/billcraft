@@ -1824,6 +1824,14 @@ mod failures {
             failure.reference, None,
             "the upload's ID is not an existing record"
         );
+
+        // The upload alone is no delivery, but a later request may have failed after it.
+        service.answer([CREATED]);
+        let failure = service.failure(1, r#"{"reference":"voucher-42"}"#).await;
+        assert!(failure.message.contains("did not perform a delivery"));
+        service.answer([CREATED, Some((408, "no"))]);
+        let failure = service.failure(2, r#"{"error":"no"}"#).await;
+        assert_eq!(failure.code, Some(PartialDelivery));
         Ok(())
     }
 

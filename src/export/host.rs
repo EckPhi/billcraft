@@ -67,6 +67,9 @@ pub struct Invocation {
     response_ids: BTreeMap<String, String>,
     /// The ID in the first successful reply: the record that later requests complete.
     created_id: Option<String>,
+    /// A request succeeded, even if it was only a temporary upload.
+    accepted: bool,
+    /// A request that can create the record succeeded.
     delivered: bool,
     /// A delivery was sent, but its outcome is unknown.
     uncertain: bool,
@@ -159,6 +162,7 @@ impl Invocation {
             used: BTreeSet::new(),
             response_ids: BTreeMap::new(),
             created_id: None,
+            accepted: false,
             delivered: false,
             uncertain: false,
             record_uncertain: false,
@@ -208,7 +212,7 @@ impl Invocation {
 
     /// Did the recipient get a delivery request, or might it have?
     pub fn may_have_delivered(&self) -> bool {
-        self.delivered || self.uncertain
+        self.accepted || self.delivered || self.uncertain
     }
 
     pub fn created_id(&self) -> Option<String> {
@@ -401,7 +405,8 @@ impl Invocation {
         self.uncertain |= uncertain;
         self.record_uncertain |= uncertain && !temporary;
         if (200..300).contains(&status) && endpoint.method == Method::Post {
-            self.delivered = true;
+            self.accepted = true;
+            self.delivered |= !temporary;
             if let Ok(value) = serde_json::from_str::<Value>(&text) {
                 if let Some(id) = value["id"].as_str().filter(|id| valid_segment(id)) {
                     self.response_ids.insert(name.to_owned(), id.to_owned());

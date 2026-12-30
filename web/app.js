@@ -1236,6 +1236,22 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       const printed = (names) => JSON.stringify(names.map(([fieldName]) => valueOf(candidate[fieldName])));
       return { index, exact: printed(columns), key: printed(columns.filter(([fieldName]) => !["service_start", "service_end"].includes(fieldName))), name: valueOf(candidate[columns[0][0]]) };
     };
+    // Rows were saved, but a person has changed the group since. Unchanged cells get their saved sources.
+    const keepSaved = (stored) => {
+      const current = [...rows.values()];
+      const same = (row, values, fieldName) => row.inputs[fieldName].value.trim() === (values[fieldName] ?? "");
+      const left = new Set(stored.keys());
+      current.forEach((row, position) => {
+        row.untouched = false;
+        const index = current.length === stored.length ? position
+          : [...left].find((index) => columns.every(([fieldName]) => same(row, stored[index], fieldName)));
+        if (index === undefined) return;
+        left.delete(index);
+        for (const [fieldName] of columns) {
+          if (same(row, stored[index], fieldName)) row.origins[fieldName] = savedSources[`${name}.${index}.${fieldName}`];
+        }
+      });
+    };
     // An untouched row follows the latest analysis. A person decided about every other row.
     const refreshRows = (candidates) => {
       const places = candidates.map(placeOf);
@@ -1254,22 +1270,16 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         free.delete(place);
         found.set(entry, place);
       };
-      for (const entry of entries) {
-        const place = [...free].find((place) => place.exact === entry.place.exact);
-        if (place) claim(entry, place);
-      }
-      // Rows that differ only in their dates keep their order. Another number of them has no clear match.
-      const open = entries.filter((entry) => !found.has(entry)).sort((a, b) => a.place.index - b.place.index);
-      for (const key of new Set(open.map((entry) => entry.place.key))) {
-        const waiting = open.filter((entry) => entry.place.key === key);
-        const matches = [...free].filter((place) => place.key === key);
-        if (waiting.length === matches.length) waiting.forEach((entry, index) => claim(entry, matches[index]));
-      }
-      // Another reading can correct an amount. The first column, such as the description, still tells the row.
-      for (const entry of open.filter((entry) => !found.has(entry) && entry.place.name)) {
-        const same = (place) => place.name === entry.place.name;
-        const matches = [...free].filter(same);
-        if (matches.length === 1 && open.filter((other) => !found.has(other) && same(other.place)).length === 1) claim(entry, matches[0]);
+      // First rows that are printed as before, then rows with other dates. Equal rows keep their order, and
+      // another number of them has no clear match. Another reading can also correct an amount. Then the first
+      // column, such as the description, still tells the row, unless several rows share it.
+      for (const [part, most] of [["exact", Infinity], ["key", Infinity], ["name", 1]]) {
+        const open = entries.filter((entry) => !found.has(entry) && entry.place[part]).sort((a, b) => a.place.index - b.place.index);
+        for (const value of new Set(open.map((entry) => entry.place[part]))) {
+          const waiting = open.filter((entry) => entry.place[part] === value);
+          const matches = [...free].filter((place) => place[part] === value);
+          if (waiting.length === matches.length && matches.length <= most) waiting.forEach((entry, index) => claim(entry, matches[index]));
+        }
       }
       for (const entry of entries) entry.place = found.get(entry) ?? entry.place;
       for (const row of current) {
@@ -1322,7 +1332,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
         if (Array.isArray(stored) && !saved) {
           // Also after a save from this editor. Saved rows no longer follow the analysis.
           saved = true;
-          if (changed) for (const row of rows.values()) row.untouched = false;
+          if (changed) keepSaved(stored);
           else {
             for (const row of [...rows.values()]) row.drop();
             stored.forEach((row, index) => addStored(row, index, savedSources));

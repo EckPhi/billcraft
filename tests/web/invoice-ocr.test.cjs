@@ -494,3 +494,34 @@ test('an untouched line item next to an edited one follows a corrected amount', 
   assert.equal(sources['items.1.amount'].kind, 'pdf_text');
   assert.equal(sources['items.2.amount'].kind, 'manual', 'two rows with one description have no clear match');
 });
+
+test('identical line items keep their order when one is removed', async () => {
+  const { receive, open, remove, save } = itemEditor();
+  const rent = (month, page) => item('Rent', `2026-0${month}-01`, `2026-0${month}-28`, page);
+  open('identical');
+  receive(analysis(rent(1, 1), rent(1, 2)));
+  remove(1);
+  receive(analysis(rent(1, 1), rent(1, 2)));
+  assert.equal((await save()).sources['items.0.service_start'].page, 2);
+  receive(analysis(rent(1, 1), rent(2, 2)));
+  assert.deepEqual(dates((await save()).items), [['Rent', '2026-02-01', '2026-02-28']]);
+});
+
+test('an edit during the first save keeps the saved sources of the other cells', async () => {
+  const { receive, open, type, remove, save } = itemEditor();
+  for (const drop of [false, true]) {
+    open(`during-save-${drop}`);
+    receive(analysis(item('Setup'), item('Power', '2026-01-01', '2026-01-31', 2), item('Water', '2026-01-01', '2026-01-31', 2)));
+    const { items, sources } = await save();
+    type('Description 2', 'Electricity');
+    if (drop) remove(1);
+    // The server leaves out empty sources.
+    const stored = Object.fromEntries(Object.entries(sources).filter(([, source]) => source));
+    receive({ ...analysis(item('Setup')), invoice_details: { items }, invoice_field_sources: stored });
+    const saved = await save();
+    const [power, water] = drop ? [0, 1] : [1, 2];
+    assert.deepEqual(saved.sources[`items.${water}.service_start`], { kind: 'pdf_text', page: 2 });
+    assert.equal(saved.sources[`items.${power}.description`].kind, 'manual');
+    if (!drop) assert.deepEqual(saved.sources[`items.${power}.service_start`], { kind: 'pdf_text', page: 2 });
+  }
+});

@@ -913,7 +913,8 @@ answer, BillCraft records a possible partial delivery even if the exporter retur
 
 If a request can never leave a record, such as a temporary upload that a later request uses, name its
 endpoint in the manifest's top-level `temporaryEndpoints`, for example `"temporaryEndpoints": ["upload"]`.
-The codes above then stay as the exporter returned them. Earlier versions of BillCraft ignore the field.
+The codes above then stay as the exporter returned them, and such a request alone does not count as a delivery.
+Earlier versions of BillCraft ignore the field.
 
 HTTP endpoints name an exact `url` or a destination `urlField`. They can append a fixed
 `suffix` or, for a multipart follow-up, insert a prior response's `id` path segment using
