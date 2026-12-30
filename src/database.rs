@@ -123,6 +123,7 @@ pub fn open(dir: &Path, keys: Keys) -> Result<(Connection, State)> {
     let secrets = Secrets::open(vault, &mut data)?;
     let mut state: State = serde_json::from_value(data)?;
     state.secrets = secrets;
+    crate::secrets::classify(&mut state);
     for plugin in &mut state.plugins {
         let Some(hash) = module_hash(plugin) else {
             continue;
@@ -152,6 +153,7 @@ fn module_hash(plugin: &crate::model::PluginEntry) -> Option<String> {
 }
 
 pub fn save_state(db: &Connection, state: &mut State) -> Result<()> {
+    crate::secrets::classify(state);
     let mut hashes = Vec::new();
     // Add modules before the state that refers to them, and drop unused ones after it.
     for plugin in state.plugins.iter().filter(|p| !p.wasm_module.is_empty()) {

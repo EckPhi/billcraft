@@ -194,6 +194,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
         for integration in &mut state.integrations {
             integration.credentials = Credentials::default();
             integration.config.clear();
+            integration.secret_config.clear();
             if let Some(email) = &mut integration.email {
                 email.username.clear();
                 email.password.clear();

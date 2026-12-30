@@ -2566,7 +2566,8 @@ const INTEGRATION_SECRETS: [&str; 3] = [
 fn forget_replaced(state: &mut crate::model::State, org: &str, id: &str, request: &Value) {
     use crate::secrets::{config_place, integration_place};
     for pointer in INTEGRATION_SECRETS {
-        if request.pointer(pointer).is_some_and(|value| value != MASK) {
+        let value = request.pointer(pointer).and_then(Value::as_str);
+        if value.is_some_and(|value| value != MASK) {
             let place = integration_place(org, id, pointer);
             state.secrets.forget(&place);
         }
@@ -2586,7 +2587,7 @@ fn mask_integration(state: &crate::model::State, i: &Integration) -> Value {
     let schema = plugin.map(|p| &p.definition["configSchema"]);
     for (key, value) in v["config"].as_object_mut().into_iter().flatten() {
         let place = config_place(&i.org_id, &i.id, key);
-        let secret = password_config(schema, key) || secrets.is_known(&place);
+        let secret = password_config(schema, key) || i.secret_config.contains(key);
         if secret && !blank(value) || secrets.is_unreadable(&place) {
             *value = json!(MASK);
         }
@@ -2602,6 +2603,7 @@ fn mask_integration(state: &crate::model::State, i: &Integration) -> Value {
     if let Some(o) = v.as_object_mut() {
         let n = i.processed.len();
         o.remove("processed");
+        o.remove("secret_config");
         o.insert("processedCount".into(), json!(n));
     }
     v
@@ -2643,6 +2645,9 @@ fn apply_integration(i: &mut Integration, v: &Value) -> Result<(), String> {
         i.fresh_session = b;
     }
     if let Some(c) = v.get("config").and_then(|c| c.as_object()) {
+        // A new value is a password only if the plugin says so.
+        i.secret_config
+            .retain(|key| c.get(key).is_some_and(|value| value == MASK));
         i.config = c
             .iter()
             .map(|(key, value)| {
@@ -2723,6 +2728,7 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
         kind: kind.clone(),
         plugin_id,
         config: Default::default(),
+        secret_config: Default::default(),
         config_options: Default::default(),
         config_options_at: None,
         credentials: Default::default(),
@@ -3158,20 +3164,10 @@ fn mask_destination(state: &crate::model::State, d: &Destination) -> Value {
             if empty {
                 continue;
             }
+            let mut fields = manifest.fields.iter();
             if d.secret_fields.contains(key)
-                || manifest.fields.iter().any(|field| {
-                    field.key == *key
-                        && (field.kind.secret()
-                            || (field.kind == exporter::FieldType::Url
-                                && value
-                                    .as_str()
-                                    .and_then(|value| exporter::http_url(value).ok())
-                                    .is_some_and(|url| {
-                                        !url.username().is_empty()
-                                            || url.password().is_some()
-                                            || url.query().is_some()
-                                    })))
-                })
+                || fields.any(|field| field.key == *key && field.kind.secret())
+                || crate::secrets::credential_url(value)
             {
                 *value = json!(MASK);
             }
@@ -3783,6 +3779,14 @@ mod credential_tests {
         store.read(|state| assert_eq!(state.integrations[0].config["pin"], "1234"));
         let listed = send("GET", "/api/integrations".into(), Value::Null).await;
         assert_eq!(listed[0]["config"]["pin"], MASK);
+        // Values that the update ignores do not change it.
+        let path = format!("/api/integrations/{}", created["id"].as_str().unwrap());
+        let ignored = json!({"credentials": {"password": "secret"}});
+        send("PATCH", path.clone(), ignored).await;
+        let ignored = json!({"credentials": {"password": null, "otp_secret": 1}});
+        let ignored = send("PATCH", path, ignored).await;
+        assert_eq!(ignored["credentials"]["password"], MASK);
+        assert_eq!(ignored.get("secret_config"), None);
         // A plugin update does not reveal it, and numbers are masked as well.
         store.update(|state| {
             state.plugins[0].definition["configSchema"]["pin"] = json!({"type": "string"});

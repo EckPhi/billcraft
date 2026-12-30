@@ -323,8 +323,7 @@ fn a_password_stays_encrypted_after_its_plugin_changes() -> Result<()> {
     store.read(|state| {
         let website = &state.integrations[0];
         assert_eq!(website.config["pin"], "find-me-pin");
-        let place = config_place(&website.org_id, "website", "pin");
-        assert!(state.secrets.is_known(&place));
+        assert!(website.secret_config.contains("pin"));
     });
     drop(store);
     assert_eq!(found(dir.path(), MARK), [""; 0]);
@@ -341,6 +340,10 @@ fn addresses_in_other_destination_fields_are_encrypted() -> Result<()> {
         fields.insert(
             "body".into(),
             json!("https://example.com/?key=find-me-body"),
+        );
+        fields.insert(
+            "filePattern".into(),
+            json!("https://example.com/find-me-path"),
         );
         fields.insert("subject".into(), json!("Invoice {{invoiceId}}"));
     });
@@ -456,7 +459,7 @@ fn a_cleared_credential_does_not_return_with_the_key() -> Result<()> {
 #[test]
 fn settings_that_look_encrypted_are_kept() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let headers = json!({ SEALED: "find-me" });
+    let headers = json!({ "$bc_sealed": {"key": "find-me", "data": "find-me"} });
     for keys in [Keys::None, keys(FIRST), keys(FIRST)] {
         let store = Store::open_with(dir.path(), keys)?;
         if store.read(|state| state.destinations.is_empty()) {
@@ -488,11 +491,56 @@ fn settings_without_a_description_are_encrypted_but_not_passwords() -> Result<()
     store.read(|state| {
         let website = &state.integrations[0];
         assert_eq!(website.config["extra"], "find-me-extra");
-        let known = |key| {
-            let place = config_place(&website.org_id, "website", key);
-            state.secrets.is_known(&place)
-        };
-        assert!(known("pin") && !known("extra"));
+        assert_eq!(website.secret_config, ["pin".to_owned()].into());
+    });
+    Ok(())
+}
+
+#[test]
+fn a_restored_password_stays_one_after_its_plugin_changed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = Store::open(&dir.path().join("source"))?;
+    populate(&source)?;
+    source.update(change_pin_type);
+    drop(source);
+    // Without a key, too, the classification outlives a restart.
+    let source = Store::open(&dir.path().join("source"))?;
+    let contents = crate::archive::Contents {
+        documents: true,
+        settings: true,
+        credentials: true,
+    };
+    let backup = crate::archive::backup_file(&source, dir.path(), contents)?;
+    let target = dir.path().join("target");
+    crate::archive::restore_with(backup.path(), &target, keys(FIRST))?;
+    assert_eq!(found(&target, MARK), [""; 0]);
+    let store = Store::open_with(&target, keys(FIRST))?;
+    store.read(|state| {
+        assert!(state.integrations[0].secret_config.contains("pin"));
+        assert_eq!(state.integrations[0].config["pin"], "find-me-pin");
+    });
+    Ok(())
+}
+
+#[test]
+fn a_state_without_organizations_is_imported_with_a_broken_key_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = Store::open(&dir.path().join("source"))?;
+    populate(&source)?;
+    let mut state = source.read(|state| serde_json::to_value(state))?;
+    state["organizations"] = json!([]);
+    for list in ["integrations", "destinations"] {
+        for item in items(&mut state, list) {
+            item["org_id"] = json!("");
+        }
+    }
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data)?;
+    std::fs::write(data.join("state.json"), state.to_string())?;
+    let store = Store::open_with(&data, broken())?;
+    store.read(|state| {
+        assert_ne!(state.integrations[0].org_id, "");
+        assert_eq!(state.integrations[0].config["pin"], "find-me-pin");
     });
     Ok(())
 }

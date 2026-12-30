@@ -2,7 +2,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Document types, as in Invoice Radar's plugin schema (`invoice`, `refund`, `receipt`, `other`,
 /// `outgoing_invoice`, `outgoing_credit_note`).
@@ -503,6 +503,9 @@ pub struct Integration {
     pub plugin_id: String,
     #[serde(default)]
     pub config: BTreeMap<String, Value>,
+    /// Keys in `config` with a password, even if a plugin update changed the type of the setting.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub secret_config: BTreeSet<String>,
     /// Choices the plugin's "getConfigOptions" steps found, by config key (empty list: none found).
     #[serde(default)]
     pub config_options: BTreeMap<String, Vec<ConfigOption>>,

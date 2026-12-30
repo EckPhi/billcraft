@@ -1,0 +1,53 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const MASK = '********';
+
+// Real DOM elements are not needed: only values and events matter here.
+function form(schema, config) {
+  const inputs = [];
+  const h = (tag, attrs = {}) => {
+    const listeners = {};
+    const element = { tag, ...attrs, addEventListener: (name, fn) => { listeners[name] = fn; }, fire: (name) => listeners[name]?.() };
+    return element;
+  };
+  const wrap = (el) => {
+    const outer = h('div');
+    inputs.push({ el, change: (values) => { Object.assign(el, values); outer.fire('change'); } });
+    return outer;
+  };
+  const context = vm.createContext({
+    S: { plugins: [{ id: 'shop', definition: { configSchema: schema } }] },
+    h, inp: (value) => h('input', { value }), icon: () => null,
+    sel: (value) => h('select', { value }),
+    field: (_label, el) => (el.tag === 'input' || el.tag === 'select' ? wrap(el) : h('div')),
+    checkbox: (_label, checked) => { const el = h('input', { checked }); const outer = wrap(el); outer.input = el; return outer; },
+  });
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('function integrationForm('), source.indexOf('async function loadChoices(')), context);
+  const [, collect] = context.integrationForm({ kind: 'plugin', plugin_id: 'shop', config });
+  const settings = inputs.filter(({ el }) => el.value !== undefined || el.checked !== undefined);
+  return { settings, config: () => JSON.parse(JSON.stringify(collect().config)) };
+}
+
+for (const [type, edit, expected] of [
+  ['number', { value: '7' }, 7],
+  ['boolean', { checked: true }, true],
+  ['string', { value: 'north' }, 'north'],
+]) {
+  test(`a hidden value survives when its setting is now a ${type}`, () => {
+    const view = form({ pin: { type } }, { pin: MASK });
+    assert.deepEqual(view.config(), { pin: MASK });
+    const setting = view.settings.find(({ el }) => ('checked' in edit ? 'checked' in el : el.type !== undefined && el.type !== 'password'));
+    assert.notEqual(setting.el.value, MASK);
+    setting.change(edit);
+    assert.deepEqual(view.config(), { pin: expected });
+  });
+}
+
+test('other settings are sent as before', () => {
+  const view = form({ pin: { type: 'password' }, days: { type: 'number' } }, { pin: MASK, days: 30 });
+  assert.deepEqual(view.config(), { pin: MASK, days: 30 });
+});

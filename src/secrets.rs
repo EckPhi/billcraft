@@ -18,8 +18,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub const FILE_VARIABLE: &str = "BC_SECRET_KEY_FILE";
-/// The only field of the JSON object that replaces an encrypted value.
-const SEALED: &str = "$bc_sealed";
+/// Where the saved state has its encrypted values, by place. They are not in the settings, which
+/// can contain any JSON.
+const SEALED: &str = "sealed_credentials";
 const NONCE: usize = 24;
 
 struct Key {
@@ -180,7 +181,7 @@ impl Vault {
             Keys::Environment { window } => window,
         };
         let mut vault = Self::default();
-        let file = std::env::var_os(FILE_VARIABLE).filter(|path| !path.is_empty());
+        let file = std::env::var_os(FILE_VARIABLE);
         if let Some(path) = file {
             vault.source = Some(Source::File);
             match key_file(Path::new(&path), dir) {
@@ -221,6 +222,7 @@ fn parse_keys(text: &str) -> Result<Vec<Key>> {
 /// The current key is on the first line. Earlier ones can follow, so that a key can be changed.
 fn key_file(path: &Path, dir: &Path) -> Result<Vec<Key>> {
     use std::io::Read;
+    ensure!(!path.as_os_str().is_empty(), "The path is empty");
     let path = path.canonicalize().context("Cannot read the file")?;
     if dir.canonicalize().is_ok_and(|dir| path.starts_with(dir)) {
         bail!("The file must not be in the data folder, because a copy of the folder would then contain the key");
@@ -239,13 +241,17 @@ mod keychain {
 
     /// Held while the key is looked up and created. Dropping the file releases it.
     fn lock() -> Result<std::fs::File> {
-        let dir = crate::cli::user_data_dir();
+        // On Linux, programs in one session share the keychain and this folder.
+        let session = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+        let dir = session
+            .filter(|dir| cfg!(target_os = "linux") && dir.is_dir())
+            .unwrap_or_else(crate::cli::user_data_dir);
         std::fs::create_dir_all(&dir)?;
         let file = std::fs::File::options()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(dir.join(".keychain.lock"))?;
+            .open(dir.join(".billcraft-keychain.lock"))?;
         file.lock()?;
         Ok(file)
     }
@@ -284,11 +290,8 @@ pub struct Secrets {
     pub vault: Arc<Vault>,
     /// Encrypted values without a usable key, by place. They stay until someone replaces them.
     unreadable: BTreeMap<String, Unreadable>,
-    /// Where credentials are saved. A plugin update can change the type of a setting, but not
-    /// what a person entered.
-    known: BTreeSet<String>,
-    /// Credentials from before the encryption, while its key is not usable.
-    plain: BTreeMap<String, Value>,
+    /// The JSON of credentials from before the encryption, while its key is not usable.
+    plain: BTreeSet<String>,
     /// Something was stored unencrypted or with an earlier key.
     outdated: bool,
 }
@@ -296,7 +299,13 @@ pub struct Secrets {
 #[derive(Clone, Debug)]
 struct Unreadable {
     label: String,
-    value: Value,
+    entry: Sealed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Sealed {
+    key: String,
+    data: String,
 }
 
 /// A value in the saved state that is, or could be, a credential.
@@ -304,8 +313,6 @@ struct Slot {
     place: String,
     label: String,
     secret: bool,
-    /// Only a precaution, because the plugin does not describe the setting.
-    undescribed: bool,
 }
 
 /// An unambiguous name for where a credential is saved.
@@ -376,15 +383,38 @@ fn fields<'a>(
     map.into_iter().flatten()
 }
 
-/// Whether a setting of a destination cannot contain a credential. Backups without credentials
-/// keep only these. An exporter can use the same names for other fields, such as an address.
-pub fn public_destination_field(field: &str, value: &Value) -> bool {
-    let address = value
-        .as_str()
-        .and_then(|text| reqwest::Url::parse(text).ok());
-    if address.is_some_and(|url| {
+/// Remembers which settings of collectors are passwords. A plugin update can change the type of a
+/// setting, but not what a person entered.
+pub fn classify(state: &mut crate::model::State) {
+    for integration in &mut state.integrations {
+        let plugin = state.plugins.iter().find(|p| p.id == integration.plugin_id);
+        let schema = plugin.map(|plugin| &plugin.definition["configSchema"]);
+        let (org, id) = (&integration.org_id, &integration.id);
+        let passwords = &integration.secret_config;
+        let passwords = integration.config.iter().filter(|(key, value)| {
+            (password_config(schema, key) || passwords.contains(*key))
+                && (!blank(value) || state.secrets.is_unreadable(&config_place(org, id, key)))
+        });
+        integration.secret_config = passwords.map(|(key, _)| key.clone()).collect();
+    }
+}
+
+/// Whether the value is an address that shows a credential.
+pub fn credential_url(value: &Value) -> bool {
+    address(value).is_some_and(|url| {
         !url.username().is_empty() || url.password().is_some() || url.query().is_some()
-    }) {
+    })
+}
+
+fn address(value: &Value) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(value.as_str()?).ok()?;
+    url.has_host().then_some(url)
+}
+
+/// Whether a setting of a destination cannot contain a credential. Backups without credentials
+/// keep only these. An exporter can use the same names for an address, whose path can have a key.
+pub fn public_destination_field(field: &str, value: &Value) -> bool {
+    if address(value).is_some() {
         return false;
     }
     matches!(
@@ -418,7 +448,6 @@ fn visit(state: &mut Value, mut action: impl FnMut(Slot, &mut Value) -> Result<(
             place: smtp_place(),
             label: "Outgoing email (SMTP): password".into(),
             secret: true,
-            undescribed: false,
         };
         action(slot, password)?;
     }
@@ -437,18 +466,18 @@ fn visit(state: &mut Value, mut action: impl FnMut(Slot, &mut Value) -> Result<(
                     place: integration_place(&org, &id, pointer),
                     label: format!("{name}: {label}"),
                     secret: true,
-                    undescribed: false,
                 };
                 action(slot, value)?;
             }
         }
+        let passwords: Vec<String> =
+            serde_json::from_value(integration["secret_config"].clone()).unwrap_or_default();
         let config = fields(integration, "config");
         for (key, value) in config {
             let slot = Slot {
                 place: config_place(&org, &id, key),
                 label: format!("{name}: {key}"),
-                secret: secret_config(schema.as_ref(), key),
-                undescribed: !described(schema.as_ref(), key),
+                secret: passwords.contains(key) || secret_config(schema.as_ref(), key),
             };
             action(slot, value)?;
         }
@@ -464,7 +493,6 @@ fn visit(state: &mut Value, mut action: impl FnMut(Slot, &mut Value) -> Result<(
                 place: destination_place(&org, &id, key),
                 label: format!("{name}: {key}"),
                 secret: secret.contains(key) || !public_destination_field(key, value),
-                undescribed: false,
             };
             action(slot, value)?;
         }
@@ -475,31 +503,11 @@ fn visit(state: &mut Value, mut action: impl FnMut(Slot, &mut Value) -> Result<(
                 place: notification_place(org),
                 label: "Notifications: webhook address".into(),
                 secret: true,
-                undescribed: false,
             };
             action(slot, url)?;
         }
     }
     Ok(())
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Sealed {
-    key: String,
-    data: String,
-    /// See [`Slot::undescribed`].
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    undescribed: bool,
-}
-
-/// The content if the value is one that BillCraft encrypted. Settings can
-/// contain any JSON, so the whole form has to match.
-fn sealed(value: &Value) -> Option<Sealed> {
-    if value.as_object()?.len() != 1 {
-        return None;
-    }
-    serde_json::from_value(value.get(SEALED)?.clone()).ok()
 }
 
 /// Whether the JSON form of a state has any credential.
@@ -524,39 +532,31 @@ impl Secrets {
     pub fn open(vault: Arc<Vault>, state: &mut Value) -> Result<Self> {
         let mut secrets = Self::new(vault);
         let current = secrets.vault.current().map(|key| key.id.clone());
+        let sealed = state.as_object_mut().and_then(|state| state.remove(SEALED));
+        let mut sealed: BTreeMap<String, Sealed> = match sealed {
+            Some(sealed) => serde_json::from_value(sealed)?,
+            None => BTreeMap::new(),
+        };
         visit(state, |slot, value| {
-            let Some(Sealed {
-                key,
-                data,
-                undescribed,
-            }) = sealed(value)
-            else {
+            let Some(entry) = sealed.remove(&slot.place) else {
                 if slot.secret && !blank(value) {
                     secrets.outdated = true;
                     if secrets.vault.required {
-                        secrets.plain.insert(slot.place.clone(), value.clone());
-                    }
-                    if !slot.undescribed {
-                        secrets.known.insert(slot.place);
+                        secrets.plain.insert(value.to_string());
                     }
                 }
                 return Ok(());
             };
             let opened = secrets
                 .vault
-                .open(&slot.place, &data, Some(&key))
+                .open(&slot.place, &entry.data, Some(&entry.key))
                 .and_then(|text| serde_json::from_str(&text).ok());
-            secrets.outdated |= opened.is_some() && Some(&key) != current.as_ref();
-            if !undescribed {
-                secrets.known.insert(slot.place.clone());
-            }
             if let Some(opened) = opened {
+                secrets.outdated |= Some(&entry.key) != current.as_ref();
                 *value = opened;
             } else {
-                let entry = Unreadable {
-                    label: slot.label,
-                    value: std::mem::replace(value, json!("")),
-                };
+                let label = slot.label;
+                let entry = Unreadable { label, entry };
                 secrets.unreadable.insert(slot.place, entry);
             }
             Ok(())
@@ -565,41 +565,32 @@ impl Secrets {
     }
 
     /// Encrypts the credentials in a state that is about to be saved, and returns what the state
-    /// needs once that succeeded.
+    /// needs once that succeeded. The settings themselves become empty.
     pub fn seal(&self, state: &mut Value) -> Result<Self> {
         let mut next = Self::new(self.vault.clone());
+        let mut sealed = BTreeMap::new();
         visit(state, |slot, value| {
             if blank(value) {
                 if let Some(kept) = self.unreadable.get(&slot.place) {
-                    *value = kept.value.clone();
-                    if self.known.contains(&slot.place) {
-                        next.known.insert(slot.place.clone());
-                    }
+                    sealed.insert(slot.place.clone(), kept.entry.clone());
                     next.unreadable.insert(slot.place, kept.clone());
                 }
-            } else if slot.secret || self.known.contains(&slot.place) {
-                let undescribed = slot.undescribed && !self.known.contains(&slot.place);
-                if self.plain.get(&slot.place) == Some(value) {
+            } else if slot.secret {
+                let text = value.to_string();
+                if self.plain.contains(&text) {
                     // It was already stored this way, so other settings can still be saved.
-                    next.plain.insert(slot.place.clone(), value.clone());
-                } else {
-                    let text = serde_json::to_string(value)?;
-                    if let (data, Some(key)) = self.vault.seal(&slot.place, &text)? {
-                        *value = json!({ SEALED: Sealed { key, data, undescribed } });
-                    }
-                }
-                if !undescribed {
-                    next.known.insert(slot.place);
+                    next.plain.insert(text);
+                } else if let (data, Some(key)) = self.vault.seal(&slot.place, &text)? {
+                    sealed.insert(slot.place, Sealed { key, data });
+                    *value = json!("");
                 }
             }
             Ok(())
         })?;
+        if !sealed.is_empty() {
+            state[SEALED] = serde_json::to_value(sealed)?;
+        }
         Ok(next)
-    }
-
-    /// Whether the saved value is a credential, even if its plugin no longer says so.
-    pub fn is_known(&self, place: &str) -> bool {
-        self.known.contains(place)
     }
 
     /// Whether an encrypted value is saved that cannot be read. Its setting looks empty.

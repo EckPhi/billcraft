@@ -5750,7 +5750,7 @@ function editDestination(d, isNew) {
       };
       return h("div", {}, field(label, ta, hint), clear);
     }
-    const saved = (type === "password" && !!v) || (type === "url" && v === "********");
+    const saved = (type === "password" && !!v) || v === "********";
     const el = h("input", { type: type === "password" || type === "number" ? type : "text",
       value: saved ? "" : v ?? "", placeholder: saved ? "Saved" : undefined, autocomplete: "off" });
     const clear = type === "password" && saved ? checkbox(`Clear saved ${label.toLowerCase()}`, false) : null;
@@ -5856,8 +5856,19 @@ function integrationForm(i, section) {
   const cfgInputs = {};
   const loadable = new Set(plugin?.option_keys || []);
   const cfgFields = Object.entries(def.configSchema || {}).filter(([, s]) => !s.hidden).map(([k, s]) => {
-    const v = (i.config || {})[k] ?? s.default ?? "";
-    if (s.type === "boolean") { const el = checkbox(s.title || k, !!v, s.description, true); cfgInputs[k] = () => el.input.checked; return el; }
+    const saved = (i.config || {})[k];
+    // The plugin changed the type of a saved password. It stays until someone changes the setting.
+    const hidden = saved === "********" && s.type !== "password";
+    const v = (hidden ? null : saved) ?? s.default ?? "";
+    const keepHidden = (el) => {
+      if (!hidden) return el;
+      const read = cfgInputs[k];
+      let changed = false;
+      for (const event of ["input", "change"]) el.addEventListener(event, () => { changed = true; });
+      cfgInputs[k] = () => (changed ? read() : saved);
+      return h("div", {}, el, h("div", { class: "muted small" }, "A hidden value is saved. Change this setting to replace it."));
+    };
+    if (s.type === "boolean") { const el = checkbox(s.title || k, !!v, s.description, true); cfgInputs[k] = () => el.input.checked; return keepHidden(el); }
     const found = (i.config_options || {})[k];
     const choices = found?.length ? configChoices(v, found) : s.options ? s.options.map((o) => [o.value, o.label]) : null;
     const el = choices ? sel(v, choices) : h("input", { type: s.type === "password" ? "password" : s.type === "number" ? "number" : "text", value: v, placeholder: s.example || "" });
@@ -5868,7 +5879,7 @@ function integrationForm(i, section) {
       const note = !i.id ? "The choices are loaded from the site after the first sign-in." : !found ? "Use “Load choices” to pick from your accounts on the site." : !found.length ? `No choices were found on the site (${ago(i.config_options_at)}); enter the value yourself.` : `${found.length} ${found.length === 1 ? "choice" : "choices"} loaded from the site ${ago(i.config_options_at)}.`;
       hint = [s.description, note].filter(Boolean).join(" ");
     }
-    return field((s.title || k) + (s.required ? " *" : ""), el, hint);
+    return keepHidden(field((s.title || k) + (s.required ? " *" : ""), el, hint));
   });
   if (i.id && loadable.size && cfgFields.length) {
     cfgFields.push(h("div", { class: "row", style: "margin-top:4px" }, h("button", { class: "btn sm", disabled: !!S.state?.running, title: "Open the site, sign in and list the values you can choose from", onclick: () => loadChoices(i.id) }, icon("play"), "Load choices")));
