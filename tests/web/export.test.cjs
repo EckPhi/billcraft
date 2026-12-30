@@ -245,8 +245,8 @@ test('an export names the destinations whose exporter is not installed', async (
   const report = {blocked:[],warnings:[],partial:[],eligible_ids:['ok'],validation_required:false};
   const started = harness(report);
   await started.context.runInvoiceExport({ids:['ok']});
-  assert.deepEqual(started.toasts, [['Export started']]);
+  assert.deepEqual(started.toasts, [['Export started', false]]);
   const missing = harness({...report, unavailable_destinations:[{id:'folder',name:'Archive',error:'The exporter gone is not installed'}]});
   await missing.context.runInvoiceExport({ids:['ok']});
-  assert.deepEqual(missing.toasts, [['Not sent to Archive: The exporter gone is not installed', true]]);
+  assert.deepEqual(missing.toasts, [['Export started. Archive: The exporter gone is not installed', true]]);
 });

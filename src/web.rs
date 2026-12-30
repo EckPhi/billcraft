@@ -1420,7 +1420,8 @@ fn export_selection(
         report["validation_token"] = json!(token);
         // Nothing can be sent there now, which the saved export status does not always show.
         let unavailable: Vec<_> = dests.iter()
-            .filter(|dest| !b.for_zip && docs.iter().any(|d| crate::export::applies(d, dest, true)))
+            .filter(|dest| !b.for_zip && docs.iter().any(|d| crate::export::applies(d, dest, true)
+                && !(b.skip_partial && d.exports.get(&dest.id).is_some_and(|e| e.is_partial()))))
             .filter_map(|dest| Some(json!({"id": dest.id, "name": dest.name,
                 "error": crate::plugin_store::missing::exporter_missing(s, &dest.kind)?})))
             .collect();
@@ -5432,6 +5433,10 @@ mod tag_tests {
         let expected =
             json!([{"id":"one", "name":"Archive", "error":"The exporter gone is not installed"}]);
         assert_eq!(sent["unavailable_destinations"], expected);
+        // Nothing was asked of that destination here.
+        let (_, sent) = export(json!({"ids":["partial"], "skip_partial":true})).await;
+        assert_eq!(sent["queued"], true);
+        assert_eq!(sent["unavailable_destinations"], json!([]));
 
         // A ZIP download delivers nothing.
         let zip = json!({"ids":["partial"], "for_zip":true});

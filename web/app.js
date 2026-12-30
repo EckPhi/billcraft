@@ -1642,8 +1642,7 @@ async function runInvoiceExport(request, confirmation = null) {
   const report = await api("POST", "/api/documents/export", body);
   if (report.validation_required || !report.queued) { exportReport(report, request); return; }
   const unavailable = report.unavailable_destinations || [];
-  if (unavailable.length) toast(`Not sent to ${unavailable.map((d) => `${d.name || "a destination without a name"}: ${d.error}`).join("; ")}`, true);
-  else toast("Export started");
+  toast(["Export started", ...unavailable.map((d) => `${d.name || "Destination without a name"}: ${d.error}`)].join(". "), unavailable.length > 0);
   setTimeout(async () => { await reload("docs", "destinations"); render(); }, 2500);
 }
 
