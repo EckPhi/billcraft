@@ -106,7 +106,7 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false, retu
     footer.before(problem);
   };
   // An action with a `confirm` checkbox stays disabled until it is ticked, and one with a `gate`
-  // until its test ran. An action with `keep` leaves the dialog open.
+  // says that its test did not pass. An action with `keep` leaves the dialog open.
   const updates = [];
   const gate = (actions || []).find((a) => a.gate)?.gate;
   const gateNote = gate ? h("span", { class: "save-note", role: "status" }) : null;
@@ -115,8 +115,11 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false, retu
     let pending = false;
     const update = () => {
       const state = a.gate?.state();
-      button.disabled = pending || (!!a.confirm && !a.confirm.checked) || state === "untested";
-      if (a.gate) button.textContent = state === "failed" ? `${a.label} anyway` : a.label;
+      button.disabled = pending || (!!a.confirm && !a.confirm.checked);
+      if (a.gate) {
+        button.textContent = state === "ready" ? a.label : `${a.label} untested`;
+        button.className = `btn ${state === "ready" ? a.class || "" : ""}`;
+      }
     };
     updates.push(update);
     const button = h("button", { class: "btn " + (a.class || ""), onclick: async () => {
@@ -221,8 +224,8 @@ function keptTest(id, saved) {
   return testResults.get(id);
 }
 
-// `connection` returns the entered settings that need a test before they are saved, or null. After
-// a failed test a person can still save them, because the other side may only be offline.
+// `connection` returns the entered settings that should be tested before they are saved, or null.
+// A person can still save them untested, for example because the other side is offline.
 // `kept` holds the result of a test without changes while a page is drawn again. `values` returns
 // other entered values that a result depends on.
 function testGate(connection, run, kept = {}, values = () => null) {
@@ -235,7 +238,7 @@ function testGate(connection, run, kept = {}, values = () => null) {
   const state = () => (read() === "null" ? "ready" : !latest() ? "untested" : latest().error ? "failed" : "ready");
   return {
     state,
-    note: () => latest()?.text ?? (state() === "untested" ? "Test before you save." : ""),
+    note: () => latest()?.text ?? (state() === "untested" ? "Not tested yet" : ""),
     failed: () => !!latest()?.error,
     // The entered values can change during the test, and the result does not apply to those.
     async test() {
@@ -247,8 +250,8 @@ function testGate(connection, run, kept = {}, values = () => null) {
   };
 }
 
-// The Save button of a form in the title bar. Saving is possible as soon as something changed and,
-// for a changed connection, was tested. The page puts `testRow` below the fields that the test uses.
+// The Save button of a form in the title bar. Saving is possible as soon as something changed. A
+// changed connection that did not pass a test is saved with another, plain button. The page puts `testRow` below the fields that the test uses.
 function saveBar(content, { changed, save, connection, test, testLabel = "Test connection", testable = () => true, hint = "Unsaved changes", kept, tested }) {
   const gate = testGate(connection || (() => null), test, kept, tested);
   const bar = h("div", { class: "save-bar" });
@@ -274,14 +277,14 @@ function saveBar(content, { changed, save, connection, test, testLabel = "Test c
     const unsaved = changed(), state = gate.state();
     bar.className = `save-bar${unsaved ? " unsaved" : ""}`;
     if (saveButton) {
-      saveButton.className = `btn${unsaved && state !== "untested" ? " primary" : ""}`;
-      saveButton.textContent = unsaved && state === "failed" ? "Save anyway" : "Save";
-      saveButton.disabled = !!busy || !unsaved || state === "untested";
+      saveButton.className = `btn${unsaved && state === "ready" ? " primary" : ""}`;
+      saveButton.textContent = unsaved && state !== "ready" ? "Save untested" : "Save";
+      saveButton.disabled = !!busy || !unsaved;
     }
     if (testButton) testButton.disabled = !!busy || !testable();
     if (testButton) testButton.className = `btn${unsaved && state === "untested" ? " primary" : ""}`;
     note.className = `save-note${problem ? " problem" : ""}`;
-    note.textContent = (busy !== "Testing…" && busy) || problem || (!unsaved ? "" : state === "untested" ? "Test before you save." : hint);
+    note.textContent = (busy !== "Testing…" && busy) || problem || (!unsaved ? "" : state === "untested" ? "Not tested yet" : hint);
     testNote.className = `save-note${gate.failed() ? " problem" : ""}`;
     testNote.textContent = busy === "Testing…" ? busy : state === "untested" ? "" : gate.note();
     if (testRow) testRow.className = `test-row${busy === "Testing…" ? " testing" : testNote.textContent ? " tested" : ""}`;
@@ -4270,16 +4273,14 @@ function ocrSetup(id, plugin) {
         return;
       }
       try {
-        // Turning it off must always work, so it does not save anything that was not tested.
-        const turnOff = active && !enabled;
-        const payload = turnOff ? { ...request(false), values: settings.values, key_env: settings.key_env || info.keyVariable || "", ...(info.local ? {} : { monthly_page_limit: settings.monthly_page_limit ?? null, template: settings.template ?? null }) } : request(enabled);
+        const payload = request(enabled);
         if (draftOnly) payload.draft = true;
-        const secret = turnOff ? "" : await enteredKey();
+        const secret = await enteredKey();
         // Reading a file takes a moment, and requests go to the organization that is open.
         if (org !== currentOrg) return;
         if (secret) payload.key = secret;
         testResults.delete(id);
-        await send("PUT", path, payload, (updated) => !enabled ? (active ? "Text recognition is off" : "Saved") : !updated.key_configured ? `Saved, but the ${keyName} is missing. BillCraft sends nothing until you enter it.`
+        await send("PUT", path, payload, (updated) => !enabled ? "Saved" : !updated.key_configured ? `Saved, but the ${keyName} is missing. BillCraft sends nothing until you enter it.`
           : active ? "Saved" : info.local ? `${info.name} is on.` : `${info.name} is on. BillCraft sends new PDFs to it.`);
       } catch (error) { status.textContent = error.message; }
     };
@@ -4309,6 +4310,8 @@ function ocrSetup(id, plugin) {
       if (bar?.gate.state() === "untested") { status.textContent = "Test the connection first."; return; }
       return save(true);
     };
+    // It must always work, so it does not depend on other settings and changes none.
+    const turnOff = () => send("PUT", path, { enabled: false, plugin: id }, () => "Text recognition is off");
     const removeKey = () => {
       testResults.delete(id);
       return send("DELETE", `${path}/key/${encodeURIComponent(id)}`, undefined, () => `The ${keyName} was removed`);
@@ -4317,7 +4320,7 @@ function ocrSetup(id, plugin) {
     wrap.replaceChildren(...setupLayout({
       name: info.name, website: info.homepage, description: info.description,
       meta: ["Text recognition", plugin?.included ? "Included with BillCraft" : `Version ${displayVersion(info.version)}`], state: ocrState(settings, id),
-      action: active ? button("Turn off", () => save(false)) : null, status,
+      action: active ? button("Turn off", turnOff) : null, status,
     },
     info.local ? setupSection("programs", settings.local_problem ? h("p", { class: "notice" }, `${settings.local_problem}.`)
       : h("p", {}, "Poppler and Tesseract are installed."), fields)

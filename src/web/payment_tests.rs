@@ -1559,6 +1559,22 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
     assert_eq!(store.pending_payments()?.len(), 1);
     let setup = store.ocr_setup(&org)?.unwrap();
     assert_eq!(setup.key().as_deref(), Some("secret"));
+    // An update can remove a saved choice, and a page can show settings that somebody changed.
+    store.update(|state| {
+        let ocr = &mut state.organizations[0].payment_ocr;
+        ocr.values.insert("region".into(), "removed".into());
+        ocr.monthly_page_limit = Some(7);
+    });
+    let off = json!({"enabled": false, "plugin": "billcraft-mistral-ocr"});
+    let (status, off) = call("PUT", path, off).await;
+    assert_eq!((status, &off["enabled"]), (StatusCode::OK, &json!(false)));
+    assert_eq!(off["monthly_page_limit"], 7);
+    assert_eq!(off["values"]["region"], "removed");
+    store.update(|state| {
+        let ocr = &mut state.organizations[0].payment_ocr;
+        ocr.values.insert("region".into(), "eu".into());
+        ocr.enabled = true;
+    });
     // Deleting the plugin removes its keys, like those of other plugins.
     crate::plugin_store::delete(&store, "billcraft-mistral-ocr")?;
     let (_, deleted) = call("GET", path, Value::Null).await;

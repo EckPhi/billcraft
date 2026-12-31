@@ -152,13 +152,19 @@ pub(super) async fn put_settings(
     let template_present = ["template", "mistral_template"]
         .iter()
         .any(|name| payload.get(name).is_some());
+    let only_state = payload.as_object().is_some_and(|payload| {
+        let mut names = payload.keys();
+        !draft && names.all(|name| ["enabled", "plugin"].contains(&name.as_str()))
+    });
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
     settings.approved_address.clear();
     settings.key_removed = false;
     let mut setup = web.app.store.read(|s| Setup::new(settings, &s.plugins));
-    // Turning text recognition off must work without the plugin, and changes nothing else.
-    let only_off = setup.plugin.is_none() && !setup.settings.enabled && entered.is_none();
+    // Turning text recognition off must work without the plugin or with settings that it does not
+    // accept any more, and changes nothing else.
+    let only_off =
+        (only_state || setup.plugin.is_none()) && !setup.settings.enabled && entered.is_none();
     if !only_off {
         setup.check().map_err(bad)?;
     }
@@ -201,11 +207,12 @@ pub(super) async fn put_settings(
                 }
                 if only_off {
                     if before.plugin != plugin {
-                        return Err(Refused(
-                            StatusCode::CONFLICT,
-                            "The plugin for these settings is not installed",
-                        )
-                        .into());
+                        let message = if setup.plugin.is_none() {
+                            "The plugin for these settings is not installed"
+                        } else {
+                            "Another plugin is in use meanwhile. Reload the page"
+                        };
+                        return Err(Refused(StatusCode::CONFLICT, message).into());
                     }
                     org.payment_ocr.enabled = false;
                     return Ok(());

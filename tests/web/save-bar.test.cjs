@@ -39,26 +39,26 @@ test('saving is only possible while something is not saved', async () => {
   assert.deepEqual([app.saveButton.disabled, app.content.inert], [false, false]);
 });
 
-test('a new secret has to be tested, and tested again after a change', async () => {
+test('a new secret that is not tested is saved with a plain button', async () => {
   const app = harness();
   app.enter({ secret: 'one' });
-  assert.deepEqual([app.saveButton.disabled, app.note.textContent], [true, 'Test before you save.']);
+  assert.deepEqual([app.saveButton.disabled, app.saveButton.textContent, app.saveButton.className, app.note.textContent], [false, 'Save untested', 'btn', 'Not tested yet']);
   await app.testButton.onclick();
   assert.deepEqual([app.saveButton.disabled, app.saveButton.textContent, app.testNote.textContent, app.note.textContent], [false, 'Save', 'Connected.', 'Unsaved changes']);
   app.enter({ secret: 'two' });
-  assert.equal(app.saveButton.disabled, true);
+  assert.equal(app.saveButton.textContent, 'Save untested');
   // What is entered during a test was not tested.
   app.answers(async () => { app.enter({ secret: 'three' }); return 'Connected.'; });
   await app.testButton.onclick();
-  assert.equal(app.saveButton.disabled, true);
+  assert.equal(app.saveButton.textContent, 'Save untested');
 });
 
-test('after a failed test, saving is a deliberate choice', async () => {
+test('after a failed test, saving stays possible', async () => {
   const app = harness();
   app.answers(async () => { throw new Error('Offline'); });
   app.enter({ secret: 'one' });
   await app.testButton.onclick();
-  assert.deepEqual([app.saveButton.disabled, app.saveButton.textContent, app.testNote.textContent], [false, 'Save anyway', 'Offline']);
+  assert.deepEqual([app.saveButton.disabled, app.saveButton.textContent, app.testNote.textContent], [false, 'Save untested', 'Offline']);
   assert.match(app.testNote.className, /problem/);
   await app.saveButton.onclick();
   assert.equal(app.saved.length, 1);
