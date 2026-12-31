@@ -282,11 +282,27 @@ pub fn find_chrome() -> Option<PathBuf> {
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
         "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
         "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     ];
-    candidates.iter().map(PathBuf::from).find(|p| p.exists())
+    candidates
+        .iter()
+        .map(PathBuf::from)
+        .chain(windows_browsers())
+        .find(|p| p.exists())
+}
+
+/// Chrome can be installed for everybody or only for one person.
+fn windows_browsers() -> impl Iterator<Item = PathBuf> {
+    let browsers = [
+        r"Google\Chrome\Application\chrome.exe",
+        r"Chromium\Application\chrome.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+    ];
+    let folders = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"];
+    browsers.into_iter().flat_map(move |browser| {
+        let folders = folders.into_iter().filter(|_| cfg!(windows));
+        folders.filter_map(move |name| Some(PathBuf::from(std::env::var_os(name)?).join(browser)))
+    })
 }
 
 /// A deadline expiry, distinct from browser/transport errors for best-effort waits.
@@ -400,6 +416,10 @@ impl Browser {
             .stdout(std::process::Stdio::null())
             .kill_on_drop(true);
         let mut child = cmd.spawn().context("Could not start the browser")?;
+        #[cfg(windows)]
+        if let Some(process) = child.raw_handle() {
+            crate::windows::stop_with_billcraft(process);
+        }
         let stderr = child
             .stderr
             .take()

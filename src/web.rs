@@ -1426,7 +1426,7 @@ async fn org_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
         web.app.store.remove_files(&f);
     }
     for p in profiles {
-        let _ = std::fs::remove_dir_all(web.app.store.profile_dir(&p));
+        let _ = web.app.store.remove_profile(&p).await;
     }
     ok()
 }
@@ -3345,7 +3345,7 @@ async fn integration_delete(
             crate::test_invoices::apply_permission(s, &id);
         })
         .map_err(storage_failure)?;
-    let _ = std::fs::remove_dir_all(web.app.store.profile_dir(&id));
+    let _ = web.app.store.remove_profile(&id).await;
     ok()
 }
 
@@ -3358,7 +3358,11 @@ async fn integration_forget(
     if web.app.live.lock().unwrap().contains_key(&id) {
         return Err(bad("Wait until this integration has finished running"));
     }
-    let _ = std::fs::remove_dir_all(web.app.store.profile_dir(&id));
+    web.app
+        .store
+        .remove_profile(&id)
+        .await
+        .map_err(|error| bad(format!("Could not remove the saved sign-in: {error}")))?;
     web.app.store.update(|s| {
         if let Some(i) = s.integrations.iter_mut().find(|i| i.id == id) {
             i.processed.clear();

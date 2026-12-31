@@ -13,7 +13,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import start_release  # noqa: E402
 
-ASSETS = ["BillCraft-macOS-arm64.dmg", "BillCraft-Linux-x86_64.tar.gz"]
+ASSETS = [
+    "BillCraft-macOS-arm64.dmg",
+    "BillCraft-Windows-x86_64.exe",
+    "BillCraft-Linux-x86_64.tar.gz",
+]
 FAKE_GH = r"""#!/bin/bash
 set -e
 echo "$*" >> "$STATE/calls"
@@ -94,7 +98,8 @@ class ReleaseStepTest(unittest.TestCase):
             for name in ("billcraft", "billcraft-cosign", "Cosign-LICENSE.txt", "Noto-Sans-LICENSE.txt"):
                 (root / "linux-build" / name).write_text("x")
             (root / "release-assets").mkdir()
-            (root / "release-assets" / ASSETS[0]).write_text("x")
+            for name in ASSETS[:-1]:
+                (root / "release-assets" / name).write_text("x")
             if release:
                 (root / "release.json").write_text(json.dumps(release))
             output = root / "output"

@@ -3,6 +3,12 @@
 //! * `billcraft` on a computer: opens the desktop window; the web interface runs alongside.
 //! * `billcraft serve` (or in Docker): only the server with the web interface.
 //! * `billcraft --headless`: server and workers, without a desktop window.
+// Without this, Windows opens a console window with the app. Tests need the console.
+#![cfg_attr(
+    all(windows, feature = "desktop", not(test)),
+    windows_subsystem = "windows"
+)]
+
 mod api_auth;
 mod api_client;
 mod archive;
@@ -58,6 +64,8 @@ mod totp;
 mod type_check;
 mod vnc;
 mod web;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(all(feature = "package-test", feature = "desktop"))]
 compile_error!("package-test is only for headless test builds. Add --no-default-features");
@@ -130,6 +138,8 @@ fn start_workers(
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(feature = "desktop", windows))]
+    windows::use_terminal();
     if cli_commands::run_cli()? {
         return Ok(());
     }
@@ -139,6 +149,15 @@ fn main() -> anyhow::Result<()> {
     let opts = cli::parse_args()?;
     #[cfg(feature = "package-test")]
     test_endpoints::check()?;
+    #[cfg(all(feature = "desktop", windows))]
+    if !opts.serve_only {
+        windows::leave_terminal();
+        return run(opts).inspect_err(windows::show_error);
+    }
+    run(opts)
+}
+
+fn run(opts: cli::Options) -> anyhow::Result<()> {
     let store = Arc::new(store::Store::open_with(
         &opts.data_dir,
         secrets::Keys::Environment {

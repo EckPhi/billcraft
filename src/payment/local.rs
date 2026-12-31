@@ -717,6 +717,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_scan_gives_words_to_pick_or_says_what_is_missing() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
@@ -892,7 +893,8 @@ mod tests {
         };
         assert!(problem(&tools).await.unwrap().starts_with("Poppler"));
         for name in ["pdfinfo", "pdftotext", "pdftoppm", "pdfimages"] {
-            std::fs::write(dir.path().join(name), "")?;
+            let program = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+            std::fs::write(dir.path().join(program), "")?;
         }
         assert!(problem(&tools)
             .await
