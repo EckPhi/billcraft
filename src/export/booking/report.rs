@@ -1,5 +1,6 @@
 //! `reconciliation_report.pdf`. The same run always gives the same bytes.
 use super::Run;
+use crate::financial::contract::InvoiceKind;
 use anyhow::{anyhow, Context, Result};
 use chrono::{Datelike, Timelike};
 use krilla::color::rgb;
@@ -77,6 +78,14 @@ const SOURCES: &[Column] = &[
 ];
 const OBSOLETE: &[Column] = &[left("Status", 80.0), left("File", 690.0)];
 
+/// The number of a document. The heading of the column says that it is an invoice.
+fn number(kind: InvoiceKind, number: &str) -> String {
+    match kind {
+        InvoiceKind::Invoice => number.to_owned(),
+        InvoiceKind::CreditNote => format!("Credit note {number}").trim_end().to_owned(),
+    }
+}
+
 fn blocks(run: &Run, org: &str) -> Vec<Block> {
     let content = &run.content;
     let money =
@@ -141,7 +150,7 @@ fn blocks(run: &Run, org: &str) -> Vec<Block> {
                 .collect::<Vec<_>>()
                 .join(" "),
             item.vendor.clone(),
-            item.invoice_number.clone(),
+            number(item.kind, &item.invoice_number),
             item.tag.name.clone(),
             money(&item.paid),
             item.total.as_ref().map(money).unwrap_or_default(),
@@ -152,14 +161,17 @@ fn blocks(run: &Run, org: &str) -> Vec<Block> {
     let notes = content.items.iter().flat_map(|item| {
         item.notes
             .iter()
-            .map(|note| (&item.vendor, &item.invoice_number, note))
+            .map(|note| (&item.vendor, number(item.kind, &item.invoice_number), note))
     });
     let excluded: Vec<_> = content
         .excluded
         .iter()
-        .map(|entry| (&entry.vendor, &entry.invoice_number, &entry.reason))
+        .map(|entry| {
+            let number = number(entry.kind, &entry.invoice_number);
+            (&entry.vendor, number, &entry.reason)
+        })
         .chain(notes)
-        .map(|(vendor, number, reason)| vec![vendor.clone(), number.clone(), reason.clone()])
+        .map(|(vendor, number, reason)| vec![vendor.clone(), number, reason.clone()])
         .collect();
     blocks.push(Block::Heading(format!(
         "Excluded invoices and payments ({})",

@@ -47,6 +47,7 @@ test out of public issues.
    | Invoices only in one package | Each one has a known reason |
    | Sum of `allocated_amount` for each tag and currency | The same as before |
    | Outgoing bookings under **ERP Bank Data** | Each one is matched, or has a known reason such as a bank fee |
+   | Refunds from suppliers under **ERP Bank Data** | Each one is matched with its credit note |
    | Invoices with an unknown payment | None |
    | Private invoices | Not in the package, the manifest or the report |
 
@@ -65,11 +66,14 @@ that. Keep your previous process for one more month and compare again.
 3. **ERP.** Resolve possible duplicates and changed records under **Settings → ERP Sync**. Post the drafts
    in the ERP.
 4. **Match.** Import the bank statement in the ERP and match every payment there. Handle payments without
-   an invoice there as well, and get the missing invoices. Under **ERP Bank Data**, every outgoing booking
-   of the month is matched or has a known reason.
+   an invoice there as well, and get the missing invoices. Match a refund from a supplier with its credit
+   note. Under **ERP Bank Data**, every outgoing booking of the month is matched or has a known reason.
 5. **Check.** Open **Export month**. The package is complete if nothing is listed as incomplete. The
-   manifest and the report name every payment in it. This is about invoices only. BillCraft does not
-   check bookings without an invoice, so a complete package does not mean that step 4 is done.
+   manifest and the report name every payment in it. A credit note that the supplier refunded is in the
+   month of the refund with its own PDF and a negative amount, and is marked as a credit note. One that is
+   assigned to an invoice is not in the package, because no money came in for it. This is about invoices
+   and credit notes only. BillCraft does not check other bookings, so a complete package does not mean
+   that step 4 is done.
 6. **Deliver.** The automatic export writes a complete package on the day that you chose, whether step 4
    is done or not. Finish step 4 before that day, or before you pass the package on. If the package is
    not complete, it waits and then shows **Needs your review**. You can export it as it is. The manifest
@@ -78,7 +82,8 @@ that. Keep your previous process for one more month and compare again.
 ## Corrections
 
 A package that was delivered never changes. If a payment, tag or invoice of the month changes later,
-the history shows **Changed since the export**, and **Open Issues** lists the month.
+the history shows **Changed since the export**, and **Open Issues** lists the month. This also happens once
+after an update of the ERP plugin that adds refunds, for each delivered month with a refunded credit note.
 
 1. Open **Export month** and check the preview of the correction.
 2. Export it. It adds new files with `_r2` in the names of the manifest and the report. Earlier files stay.

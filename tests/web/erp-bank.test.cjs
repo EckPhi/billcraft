@@ -46,7 +46,7 @@ test('every state that the server can report has a label', () => {
   const snake = (name) => name.replace(/(?!^)([A-Z])/g, '_$1').toLowerCase();
   const variants = (name) => [...rust.slice(rust.indexOf(`enum ${name} {`)).split('\n}')[0].matchAll(/^    ([A-Z]\w+),/gm)].map((match) => snake(match[1]));
   const keys = (name) => copy(vm.runInContext(`Object.keys(${name})`, app.context)).sort();
-  for (const [type, labels, count] of [['Status', 'ERP_PAYMENT_STATUS', 6], ['Doubt', 'ERP_PAYMENT_DOUBT', 11], ['Standing', 'ERP_PAYMENT_STANDING', 6], ['Matching', 'ERP_BOOKING_STATUS', 7]]) {
+  for (const [type, labels, count] of [['Status', 'ERP_PAYMENT_STATUS', 10], ['Doubt', 'ERP_PAYMENT_DOUBT', 11], ['Standing', 'ERP_PAYMENT_STANDING', 6], ['Matching', 'ERP_BOOKING_STATUS', 7]]) {
     assert.equal(variants(type).length, count, type);
     assert.deepEqual(variants(type).sort(), keys(labels), type);
   }
@@ -75,6 +75,27 @@ test('a payment status without the open amount says what is not known', () => {
   assert.match(contradiction, /contradict each other/);
   assert.doesNotMatch(contradiction, /open amount/);
   assert.doesNotMatch(app.text(app.context.erpPaymentContent(payment({ status: 'paid', paid: eur('100.00') }))), /did not report/);
+});
+
+test('a credit note shows refunds, and what is assigned to invoices', () => {
+  const app = harness();
+  const text = (extra) => app.text(app.context.erpPaymentContent(payment({ kind: 'credit_note', ...extra })));
+  const open = text({ status: 'open', credited: eur('30.00'), remaining: eur('70.00') });
+  assert.match(open, /Refund open.*0\.00 EUR of 100\.00 EUR refunded.*Assigned to invoices: 30\.00 EUR.*Still to come: 70\.00 EUR.*No refund up to 2026-12-20/);
+  const part = text({ status: 'partly_refunded', paid: eur('60.00'), remaining: eur('40.00'), payments: [row({ bank_amount: eur('60.00') })] });
+  assert.match(part, /Partly refunded.*Still to come: 40\.00 EUR.*Confirmed.*Booked 2026-12-02 · 60\.00 EUR · Giro/);
+  assert.match(text({ status: 'unknown', doubt: 'credit_note', paid: null, credited: null, remaining: null }), /Unknown.*nothing is known about a refund.*update/);
+  assert.match(text({ status: 'unknown', doubt: 'not_posted', paid: null }), /The credit note is not posted/);
+  assert.match(text({ status: 'unknown', doubt: 'stale' }), /The bank data is not recent/);
+  for (const status of ['open', 'partly_refunded', 'refunded', 'assigned']) assert.doesNotMatch(text({ status }), /[Pp]aid|payment/);
+});
+
+test('a booking names the kind of its record', async () => {
+  const invoices = [{ kind: 'credit_note', record: 'R1', document: 'd', vendor: 'Acme', invoice_number: 'GS-7' }, { kind: 'credit_note', record: 'R2', document: null }];
+  const app = harness((method, path) => path.includes('/entries') ? [entry({ incoming: true, matching: 'matched', invoices })] : overview());
+  const page = app.context.erpBank();
+  await settle();
+  assert.match(app.text(page), /Credit note: Acme GS-7.*ERP credit note R2, which is not in BillCraft/);
 });
 
 test('the bookings of the current month are shown without asking for a decision', async () => {

@@ -8,7 +8,7 @@ pub(crate) mod storage;
 use super::package::{self, Access};
 use crate::classification::Classification;
 use crate::financial::bank::{self, Booked, BookedInvoice, Gap, Standing};
-use crate::financial::contract::{DateRange, Money};
+use crate::financial::contract::{DateRange, InvoiceKind, Money};
 use crate::model::*;
 use crate::pdf_text::PdfText;
 use crate::store::{hex, validate_pdf_name, Store};
@@ -46,6 +46,8 @@ struct TagRef {
 /// An invoice in the package, as it was when the package was made.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Item {
+    #[serde(default, skip_serializing_if = "InvoiceKind::is_invoice")]
+    kind: InvoiceKind,
     document: String,
     record: String,
     vendor: String,
@@ -56,6 +58,7 @@ struct Item {
     tag: TagRef,
     /// Names of recommended groups without a tag.
     missing_groups: Vec<String>,
+    /// Negative for a credit note, like its refunds.
     total: Option<Money>,
     /// The sum of `payments`.
     paid: Money,
@@ -71,6 +74,8 @@ struct Item {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Excluded {
+    #[serde(default, skip_serializing_if = "InvoiceKind::is_invoice")]
+    kind: InvoiceKind,
     document: String,
     vendor: String,
     invoice_number: String,
@@ -121,6 +126,9 @@ struct Content {
     /// they alone never lead to a correction. Missing in packages of earlier versions.
     #[serde(default)]
     sources: Option<BTreeMap<String, VendorSource>>,
+    /// The manifest names the type of each document. Packages of earlier versions had only invoices.
+    #[serde(default)]
+    typed: bool,
 }
 
 #[derive(Serialize)]
@@ -434,7 +442,7 @@ struct Plan {
     content: Content,
     blocked: usize,
     hidden: Vec<Excluded>,
-    /// Paid ERP invoices that BillCraft does not have.
+    /// Paid ERP invoices and refunded credit notes that BillCraft does not have.
     unknown: usize,
     previous: Option<Run>,
     /// Exported invoices that the destination leaves out by now.
@@ -551,6 +559,7 @@ impl Selector<'_> {
     fn choose(&self, invoice: &BookedInvoice, doc: &Document) -> anyhow::Result<Choice> {
         let catalog = Catalog::of(self.state);
         let refused = |code: &str, reason: String| Excluded {
+            kind: invoice.kind,
             document: doc.id.clone(),
             vendor: doc.vendor.clone(),
             invoice_number: doc.invoice_id.clone(),
@@ -710,7 +719,12 @@ impl Selector<'_> {
         other_months.sort_unstable();
         other_months.dedup();
         let wanted = format!("{}/{path}", self.dates.from.format("%Y-%m"));
+        let total = match (invoice.kind, &invoice.total) {
+            (InvoiceKind::CreditNote, Some(total)) => bank::negated(total),
+            (_, total) => total.clone(),
+        };
         Ok(Choice::Take(Box::new(Item {
+            kind: invoice.kind,
             document: doc.id.clone(),
             record: invoice.record.clone(),
             vendor: doc.vendor.clone(),
@@ -727,7 +741,7 @@ impl Selector<'_> {
                 .into_iter()
                 .map(|group| group.name)
                 .collect(),
-            total: invoice.total.clone(),
+            total,
             paid,
             payments,
             notes,
@@ -881,7 +895,7 @@ fn plan_from(
     };
     let mut items = Vec::new();
     let (mut blocked, mut skipped, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut unknown, mut foreign, mut unconfirmed) = (0, 0, 0);
+    let (mut unknown, mut foreign, mut foreign_credits, mut unconfirmed) = (0, 0, 0, 0);
     let mut undecided = false;
     for invoice in &invoices {
         let doc = invoice
@@ -895,7 +909,11 @@ fn plan_from(
             let paid = usize::from(invoice.payments.iter().any(paid));
             unknown += paid;
             // A person deleted the others for good, so they are not missing.
-            foreign += paid * usize::from(!invoice.deleted);
+            let missing = paid * usize::from(!invoice.deleted);
+            match invoice.kind {
+                InvoiceKind::Invoice => foreign += missing,
+                InvoiceKind::CreditNote => foreign_credits += missing,
+            }
             let open = |payment: &&bank::BookedPayment| {
                 !matches!(
                     payment.standing,
@@ -935,6 +953,7 @@ fn plan_from(
         count,
         unconfirmed + items.iter().map(|item| item.notes.len()).sum::<usize>(),
         foreign,
+        foreign_credits,
         undecided || hidden.iter().any(|entry| entry.code == UNDECIDED),
     );
     blocked.extend(skipped);
@@ -963,6 +982,7 @@ fn plan_from(
             covered,
             open: Some(open),
             sources: Some(sources),
+            typed: true,
         },
         blocked: count,
         hidden,
@@ -977,6 +997,7 @@ fn open_reasons(
     blocked: usize,
     unconfirmed: usize,
     unknown: usize,
+    unknown_credits: usize,
     undecided: bool,
 ) -> Vec<String> {
     let count = |n: usize, one: &str, many: &str| match n {
@@ -995,6 +1016,11 @@ fn open_reasons(
             unknown,
             "paid invoice of the ERP is not in BillCraft",
             "paid invoices of the ERP are not in BillCraft",
+        ),
+        count(
+            unknown_credits,
+            "refunded credit note of the ERP is not in BillCraft",
+            "refunded credit notes of the ERP are not in BillCraft",
         ),
         undecided.then(|| "BillCraft has not finished checking every invoice".into()),
     ]
@@ -1481,6 +1507,7 @@ mod tests {
                 covered: vec!["giro".into()],
                 open: Some(vec![]),
                 sources: Some(BTreeMap::new()),
+                typed: true,
             },
             obsolete: vec![],
         }
@@ -1565,10 +1592,14 @@ mod tests {
             text.lines().map(str::to_owned).collect::<Vec<_>>()
         };
         let new = lines(&run);
+        assert!(new[0].ends_with(",document_type"), "{new:?}");
+        run.content.typed = false;
+        let untyped = lines(&run);
         assert!(
-            new[0].ends_with(",supplier_name_changed") && new.len() == 3,
-            "{new:?}"
+            untyped[0].ends_with(",supplier_name_changed") && untyped.len() == 3,
+            "{untyped:?}"
         );
+        assert_eq!(format!("{},invoice", untyped[1]), new[1]);
         run.content.sources = None;
         let new = lines(&run);
         assert!(new[0].ends_with(",path,note") && new.len() == 3, "{new:?}");
@@ -1597,10 +1628,10 @@ mod tests {
         });
         let text = String::from_utf8(manifest::render(&run)).unwrap();
         let ends = [
-            ",supplier_source,supplier_source_reference,supplier_source_date,supplier_name_changed",
-            ",\"Data: Register, CC BY\",firmenbuch 123a,2027-01-15,yes",
-            ",,,,",
-            ",Other,firmenbuch 123a,2027-01-15,no",
+            ",supplier_source,supplier_source_reference,supplier_source_date,supplier_name_changed,document_type",
+            ",\"Data: Register, CC BY\",firmenbuch 123a,2027-01-15,yes,invoice",
+            ",,,,,invoice",
+            ",Other,firmenbuch 123a,2027-01-15,no,",
         ];
         assert_eq!(text.lines().count(), ends.len());
         for (line, end) in text.lines().zip(ends) {

@@ -4938,12 +4938,13 @@ function erpSync() {
 // ---------- bank data from the ERP ----------
 const ERP_PAYMENT_STATUS = {
   unpaid: ["Unpaid", "amber"], partial: ["Partly paid", "amber"], paid: ["Paid", "green"], overpaid: ["Overpaid", "red"],
-  credited: ["Settled by credit", "green"], unknown: ["Unknown", ""],
+  credited: ["Settled by credit", "green"], open: ["Refund open", "amber"], partly_refunded: ["Partly refunded", "amber"], refunded: ["Refunded", "green"],
+  assigned: ["Assigned to invoices", "green"], unknown: ["Unknown", ""],
 };
 const ERP_PAYMENT_DOUBT = {
   not_linked: "The invoice has no ERP record.",
   not_posted: "The invoice is not posted in the ERP.",
-  credit_note: "A credit note is not paid. Once it is assigned in the ERP, the credited invoice shows its amount.",
+  credit_note: "The ERP did not report how much of this credit note is still open, so nothing is known about a refund. Older ERP plugins cannot report it. Check for an update of the plugin and of the BillCraft module in the ERP.",
   not_imported: "The bookings are still being read for the first time.",
   stale: "The bank data is not recent. Check the ERP connection, and the bank import in the ERP.",
   no_amounts: "The ERP did not report the invoice's total or open amount.",
@@ -4952,6 +4953,16 @@ const ERP_PAYMENT_DOUBT = {
   currency: "A payment has another currency, and the ERP did not report its amount in the invoice's currency.",
   unconfirmed: "The ERP has a payment that no booking confirms yet. Check it before you pay.",
   coverage: "No payment was found, but the bookings since the invoice date may be incomplete.",
+};
+// For a credit note, the money comes in.
+const ERP_REFUND_DOUBT = {
+  not_linked: "The credit note has no ERP record.",
+  not_posted: "The credit note is not posted in the ERP.",
+  no_longer_reported: "The ERP stopped reporting a refund without saying why. Check the match in the ERP.",
+  mismatch: "The amounts of the credit note, its refunds and their bookings contradict each other. Check them in the ERP.",
+  currency: "A refund has another currency, and the ERP did not report its amount in the currency of the credit note.",
+  unconfirmed: "The ERP has a refund that no booking confirms yet.",
+  coverage: "No refund was found, but the bookings since the date of the credit note may be incomplete.",
 };
 const ERP_PAYMENT_STANDING = {
   confirmed: ["Confirmed", "green"], reversed: ["Reversed", ""], retracted: ["Undone in the ERP", ""],
@@ -4968,6 +4979,18 @@ const erpMoney = (value) => `${value.amount} ${value.currency}`;
 // Evidence from the bank only. The invoice date, due date and payment details are shown elsewhere.
 function erpPaymentContent(view) {
   const [label, color] = ERP_PAYMENT_STATUS[view.status];
+  if (view.kind === "credit_note") return [
+    h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
+      view.paid ? h("span", {}, `${erpMoney(view.paid)} of ${erpMoney(view.total)} refunded according to the bank`) : null,
+      view.observed_at ? h("span", { class: "muted" }, `Bank data from ${new Date(view.observed_at * 1000).toLocaleString()}`) : null),
+    view.doubt ? h("div", {}, ERP_REFUND_DOUBT[view.doubt] || ERP_PAYMENT_DOUBT[view.doubt]) : null,
+    view.credited && Number(view.credited.amount) ? h("div", {}, `Assigned to invoices: ${erpMoney(view.credited)}`) : null,
+    ["open", "partly_refunded"].includes(view.status) && view.remaining ? h("div", {}, `Still to come: ${erpMoney(view.remaining)}`) : null,
+    view.pending ? h("div", {}, `The ERP counts ${erpMoney(view.pending)} as settled, but no booking confirms a refund.`) : null,
+    view.status !== "unknown" && !view.credited ? h("div", {}, `The ERP did not report the open amount.${view.status === "partly_refunded" ? " The rest can be assigned to an invoice, or still to come." : ""}`) : null,
+    view.status === "open" ? h("div", { class: "muted" }, `No refund up to ${fmtDate(view.covered_through)}.`) : null,
+    erpPaymentRows(view.payments),
+  ];
   return [
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
       view.paid ? h("span", {}, `${erpMoney(view.paid)} of ${erpMoney(view.total)} confirmed by the bank`) : null,
@@ -4977,12 +5000,14 @@ function erpPaymentContent(view) {
     view.pending ? h("div", {}, `The ERP counts ${erpMoney(view.pending)} as settled, but no booking confirms a payment. It can be on its way, or a discount.`) : null,
     view.status !== "unknown" && !view.credited ? h("div", {}, `The ERP did not report the open amount. ${view.status === "partial" ? "The rest can be a discount or credit, or still open." : "A credit note could be missing here."}`) : null,
     view.status === "unpaid" ? h("div", { class: "muted" }, `No payment up to ${fmtDate(view.covered_through)}.`) : null,
-    view.payments.map((row) => h("div", { class: "row" },
-      h("span", { class: `badge ${ERP_PAYMENT_STANDING[row.standing][1]}` }, ERP_PAYMENT_STANDING[row.standing][0]),
-      h("span", {}, `Booked ${fmtDate(row.booking_date)}${row.value_date ? `, value date ${fmtDate(row.value_date)}` : ""} · ${erpMoney(row.bank_amount)}${row.invoice_amount && row.invoice_amount.currency !== row.bank_amount.currency ? ` (${erpMoney(row.invoice_amount)})` : ""} · ${row.account}`),
-      row.url ? h("a", { href: row.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null)),
+    erpPaymentRows(view.payments),
   ];
 }
+
+const erpPaymentRows = (rows) => rows.map((row) => h("div", { class: "row" },
+  h("span", { class: `badge ${ERP_PAYMENT_STANDING[row.standing][1]}` }, ERP_PAYMENT_STANDING[row.standing][0]),
+  h("span", {}, `Booked ${fmtDate(row.booking_date)}${row.value_date ? `, value date ${fmtDate(row.value_date)}` : ""} · ${erpMoney(row.bank_amount)}${row.invoice_amount && row.invoice_amount.currency !== row.bank_amount.currency ? ` (${erpMoney(row.invoice_amount)})` : ""} · ${row.account}`),
+  row.url ? h("a", { href: row.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null));
 
 function erpPaymentLine(id) {
   const org = currentOrg;
@@ -4991,7 +5016,7 @@ function erpPaymentLine(id) {
     const view = await api("GET", `/api/erp-payments/${encodeURIComponent(id)}`).catch(() => null);
     if (!view || org !== currentOrg || !panel.isConnected) return;
     panel.hidden = false;
-    panel.replaceChildren(field("Payment according to the bank", h("div", {}, erpPaymentContent(view))));
+    panel.replaceChildren(field(view.kind === "credit_note" ? "Refund according to the bank" : "Payment according to the bank", h("div", {}, erpPaymentContent(view))));
   });
   return panel;
 }
@@ -5030,7 +5055,7 @@ function erpBank() {
       h("div", { class: "d" }, `Booked ${fmtDate(entry.booking_date)}${entry.value_date ? `, value date ${fmtDate(entry.value_date)}` : ""} · ${account?.label || entry.account}${entry.incoming ? " · Incoming" : ""}`),
       entry.description ? h("div", { class: "d" }, entry.description) : null,
       entry.matching === "partial" && entry.allocated ? h("div", { class: "d" }, `${erpMoney(entry.allocated)} is matched`) : null,
-      entry.invoices.map((invoice) => h("div", { class: "d" }, invoice.document ? `Invoice: ${invoice.vendor || "Unknown Vendor"} ${invoice.invoice_number || ""}` : `ERP invoice ${invoice.record}, which is not in BillCraft`))),
+      entry.invoices.map((invoice) => h("div", { class: "d" }, invoice.document ? `${ERP_KINDS[invoice.kind]}: ${invoice.vendor || "Unknown Vendor"} ${invoice.invoice_number || ""}` : `ERP ${ERP_KINDS[invoice.kind].toLowerCase()} ${invoice.record}, which is not in BillCraft`))),
       entry.url ? h("a", { href: entry.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
       h("span", { class: `badge ${color}` }, label));
   };
@@ -7562,7 +7587,7 @@ function bookingHistory(data, actions) {
 }
 
 function bookingReport(report, note, deliver) {
-  const who = (x) => [h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_number || fmtDate(x.invoice_date)];
+  const who = (x) => [h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_number || fmtDate(x.invoice_date), x.kind === "credit_note" ? h("span", { class: "pill", style: "margin-left:6px" }, "Credit note") : null];
   const reasons = (title, rows, open) => rows.length ? h("details", { open }, h("summary", {}, `${title} (${rows.length})`),
     h("ul", {}, rows.map((x) => h("li", {}, who(x), h("span", { class: "muted" }, " · " + x.reason))))) : null;
   const attention = report.blocked;
@@ -7590,7 +7615,7 @@ function bookingReport(report, note, deliver) {
     reasons("Skipped", report.skipped, false),
     reasons("Left out by tag, and not mentioned in the package", report.left_out, true),
     correction && report.obsolete.length ? h("details", {}, h("summary", {}, `Earlier files that no longer count (${report.obsolete.length})`), h("ul", {}, report.obsolete.map((x) => h("li", { class: "small mono" }, x.path, x.withheld ? h("span", { class: "muted" }, " · not named in the package") : null)))) : null,
-    report.unknown_invoices ? h("p", { class: "small muted" }, `The ERP has ${report.unknown_invoices} more paid ${report.unknown_invoices === 1 ? "invoice" : "invoices"} in this month without an invoice in BillCraft.`) : null,
+    report.unknown_invoices ? h("p", { class: "small muted" }, `The ERP has ${report.unknown_invoices} more paid ${report.unknown_invoices === 1 ? "invoice or refunded credit note" : "invoices or refunded credit notes"} in this month that BillCraft does not have.`) : null,
     h("div", { class: "row", style: "margin-top:12px" },
       report.exportable ? [button(`${verb} to folder`, "folder", null, true), button(`${verb} as ZIP`, "zip", null)] : h("span", { class: "muted" }, "There is nothing to export for this month."),
       correction ? button(`Repeat revision ${previous.revision} as ZIP`, "zip", previous.id) : null,

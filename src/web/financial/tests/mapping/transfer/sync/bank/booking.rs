@@ -318,7 +318,7 @@ async fn a_supplier_name_from_a_register_keeps_its_source() {
     let out = files(&office.folder);
     let manifest = lines(&out[&format!("{}/export_manifest.csv", name(day(2, 1)))]);
     assert!(manifest[0].contains(",Acme,"), "{manifest:?}");
-    let end = ",Data: Register,firmenbuch 123a,2026-12-01,no";
+    let end = ",Data: Register,firmenbuch 123a,2026-12-01,no,invoice";
     assert!(manifest[0].ends_with(end), "{manifest:?}");
     // The record of the package has nothing of an invoice that it leaves out.
     let row = &rows(&world.fixture.store)[0];
@@ -333,6 +333,67 @@ async fn a_supplier_name_from_a_register_keeps_its_source() {
         assert_eq!(office.saved(dest, day(2, 1)).await, run);
         assert_eq!(files(&office.folder), out);
     }
+}
+
+#[tokio::test]
+async fn a_refunded_credit_note_is_part_of_its_booking_month() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let invoice = office.invoice("invoice").await;
+    let credit = office.invoice("credit").await;
+    world.edit("credit", |doc| doc.doc_type = "refund".into());
+    world.in_erp("credit", |row| row.content.kind = InvoiceKind::CreditNote);
+    office.pay("p1", day(1, 3), &invoice, "-100.00");
+    world.refresh().await;
+    world.recheck("credit").await;
+    world.paid("invoice", "paid").await;
+    let dest = office.adviser().await;
+    assert_eq!(office.saved(&dest, day(1, 1)).await["revision"], 1);
+
+    // The refund arrives after the month was delivered.
+    let refund = office.pay("p2", day(1, 9), &credit, "100.00");
+    office.pay("p3", day(1, 10), "foreign", "5.00");
+    for item in &mut world.books().allocations {
+        if item.version.record.id != "p1" {
+            item.kind = InvoiceKind::CreditNote;
+        }
+    }
+    world.refresh().await;
+    world.paid("credit", "refunded").await;
+    let view = office.preview(&dest, day(1, 1)).await;
+    assert_eq!(view["change"], "correction", "{view}");
+    let item = &view["items"][1];
+    assert_eq!(item["document"], "credit");
+    assert_eq!(item["kind"], "credit_note");
+    assert_eq!(item["paid"]["amount"], "-100.00");
+    assert_eq!(item["total"]["amount"], "-100.00");
+    assert_eq!(view["totals"][0]["amount"], "0.00");
+    let missing = json!(["1 refunded credit note of the ERP is not in BillCraft"]);
+    assert_eq!(view["incomplete"], missing);
+
+    assert_eq!(office.saved(&dest, day(1, 1)).await["revision"], 2);
+    let (month, out) = (name(day(1, 1)), files(&office.folder));
+    let file = format!("{month}/House 1/{}_Acme_refund-100.00.pdf", day(1, 9));
+    assert_eq!(out[&file], b"%PDF-1.7 credit");
+    let manifest = lines(&out[&format!("{month}/export_manifest_r2.csv")]);
+    let of = |id: &str| {
+        let part = format!(",{id},");
+        manifest.iter().find(|line| line.contains(&part)).unwrap()
+    };
+    assert!(of("invoice").ends_with(",invoice"), "{manifest:?}");
+    assert!(of("credit").ends_with(",credit_note"), "{manifest:?}");
+    assert!(of("credit").contains(",-100.00,EUR,100.00,EUR,-100.00,"));
+
+    // Without the refund, the credit note leaves the month again.
+    let mut undone = refund;
+    undone.kind = InvoiceKind::CreditNote;
+    undone.status = BankStatus::Retracted;
+    undone.provenance = provenance();
+    world.books().allocations[1] = undone;
+    world.refresh().await;
+    let view = office.preview(&dest, day(1, 1)).await;
+    assert_eq!(view["items"].as_array().unwrap().len(), 1, "{view}");
+    assert_eq!(view["skipped"][0]["kind"], "credit_note");
 }
 
 #[tokio::test]

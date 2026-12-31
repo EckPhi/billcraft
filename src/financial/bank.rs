@@ -9,15 +9,15 @@ use self::status::{booking_standing, Feed};
 pub(crate) use self::status::{Doubt, Gap, Standing, Status};
 use self::storage::{Account, Batch, Confirmation, Filter, Known, Window};
 use super::contract::{
-    Allocation, BankQuery, BankTransaction, CoverageState, Data, DateRange, Money, Operation,
-    RecordKind, Request, Scope,
+    Allocation, BankQuery, BankTransaction, CoverageState, Data, DateRange, InvoiceKind, Money,
+    Operation, RecordKind, Request, Scope,
 };
 use super::link;
 use super::mapping::{self, Found};
 use super::service::{self, scope, with_org, Error, Session};
 use super::storage::Record;
 use super::transfer::{now, StepFailure};
-use crate::model::{new_id, DocStatus, PluginEntry, State};
+use crate::model::{new_id, DocStatus, Document, PluginEntry, State};
 use crate::store::Store;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -500,9 +500,10 @@ pub struct Entry {
     invoices: Vec<InvoiceRef>,
 }
 
-/// An ERP invoice that the booking pays.
+/// An ERP invoice that the booking pays, or a credit note that it refunds.
 #[derive(Serialize)]
 struct InvoiceRef {
+    kind: InvoiceKind,
     record: String,
     /// The BillCraft invoice, if there is one.
     document: Option<String>,
@@ -600,6 +601,7 @@ fn entries_in(
             }
             let doc = links.get(id).and_then(|id| documents.get(id.as_str()));
             invoices.push(InvoiceRef {
+                kind: part.item.kind,
                 record: id.clone(),
                 document: doc.map(|doc| doc.id.clone()),
                 vendor: doc.map(|doc| doc.vendor.clone()),
@@ -632,12 +634,15 @@ fn entries_in(
 /// only requests to pay, so they are not part of this.
 #[derive(Serialize)]
 pub struct PaymentView {
+    /// What the ERP says that the record is, or else the type of the document.
+    kind: InvoiceKind,
     status: Status,
     /// Why the status is unknown.
     doubt: Option<Doubt>,
     total: Option<Money>,
+    /// For a credit note, what is assigned to invoices.
     credited: Option<Money>,
-    /// Confirmed by bookings.
+    /// Confirmed by bookings. For a credit note, what the supplier refunded.
     paid: Option<Money>,
     remaining: Option<Money>,
     pending: Option<Money>,
@@ -675,7 +680,7 @@ pub fn payment(store: &Store, org: &str, document: &str) -> Result<Option<Paymen
         let Some(record) = super::storage::connection(db, org)? else {
             return Ok(None);
         };
-        payment_in(db, &record, org, document, doc.date.parse().ok())
+        payment_in(db, &record, org, doc)
     })
 }
 
@@ -683,19 +688,20 @@ fn payment_in(
     db: &rusqlite::Connection,
     record: &Record,
     org: &str,
-    document: &str,
-    date: Option<NaiveDate>,
+    doc: &Document,
 ) -> Result<Option<PaymentView>, Error> {
     let scope = scope(org, record);
     let feeds = Feed::all(db, &scope)?;
     if feeds.is_empty() {
         return Ok(None);
     }
-    let link = link::storage::get(db, &scope, document)?;
+    let link = link::storage::get(db, &scope, &doc.id)?;
+    let kind = link.as_ref().and_then(link::Link::kind);
     let payments = match &link {
-        Some(link) => status::payments(db, &scope, &link.record)?,
+        Some(link) => status::payments(db, &scope, &link.record, kind)?,
         None => Vec::new(),
     };
+    let date = doc.date.parse().ok();
     let verdict = status::verdict(link.as_ref(), date, &payments, &feeds, now(), today());
     let settled = link.and_then(|link| link.settled);
     let labels: HashMap<_, _> = feeds
@@ -725,6 +731,9 @@ fn payment_in(
         }
     });
     Ok(Some(PaymentView {
+        kind: kind
+            .or_else(|| InvoiceKind::of(&doc.doc_type))
+            .unwrap_or_default(),
         status: verdict.status.unwrap_or(Status::Unknown),
         doubt: verdict.doubt,
         paid: verdict.paid,
@@ -747,8 +756,10 @@ pub(crate) struct Booked {
     pub invoices: Vec<BookedInvoice>,
 }
 
-/// An ERP invoice for which the ERP reported a payment in the month, in whatever standing.
+/// An ERP invoice for which the ERP reported a payment in the month, or a credit note with a refund,
+/// in whatever standing.
 pub(crate) struct BookedInvoice {
+    pub kind: InvoiceKind,
     pub record: String,
     /// The linked BillCraft invoice.
     pub document: Option<String>,
@@ -837,7 +848,12 @@ pub(crate) fn booked(
             .or_else(|| doc?.currency.clone())
             .unwrap_or_default();
         let scale = total.as_ref().map_or(0, |total| total.scale);
-        let payments = status::payments(db, scope, &record)?
+        let known = link.and_then(link::Link::kind);
+        let payments = status::payments(db, scope, &record, known)?;
+        let kind = known
+            .or_else(|| Some(payments.last()?.allocation.kind))
+            .unwrap_or_default();
+        let payments = payments
             .into_iter()
             .map(|payment| {
                 let scale = scale.max(payment.allocation.bank_amount.scale);
@@ -861,6 +877,7 @@ pub(crate) fn booked(
             })
             .collect();
         invoices.push(BookedInvoice {
+            kind,
             deleted: link.is_some() && doc.is_none(),
             document: doc.map(|doc| doc.id.clone()),
             void: link.is_some_and(|link| {
@@ -932,7 +949,7 @@ pub(crate) fn payments(
         let Some(date) = dates.get(link.document.as_str()) else {
             continue;
         };
-        let payments = status::payments(db, &scope, &link.record)?;
+        let payments = status::payments(db, &scope, &link.record, link.kind())?;
         let verdict = status::verdict(
             Some(&link),
             date.parse().ok(),
@@ -986,6 +1003,13 @@ pub(crate) fn payments(
         accounts: accounts.collect(),
         invoices,
     }))
+}
+
+/// The same amount in the other direction.
+pub(crate) fn negated(amount: &Money) -> Option<Money> {
+    Exact::of(amount)?
+        .negated()
+        .money(&amount.currency, amount.scale)
 }
 
 /// The exact sum of amounts in one currency.
