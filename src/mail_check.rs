@@ -765,7 +765,7 @@ pub fn stop_auto_accept(doc: &mut Document) {
     if let Some(check) = doc.email.as_mut().and_then(|email| email.check.as_mut()) {
         check.auto_accept = false;
     }
-    crate::same_invoice::stop_accept(doc);
+    crate::same_invoice::stop_auto_accept(doc);
 }
 
 /// The vendor's Auto Accept reaches a document in the Inbox. Returns whether it is accepted now.

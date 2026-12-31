@@ -6,7 +6,8 @@ use crate::model::{DocStatus, Document, State};
 use crate::pdf_text::PdfText;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -19,7 +20,8 @@ const OLDER: usize = 50;
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct SameInvoice {
-    /// What BillCraft read in a document whose number nobody saved. Missing until it was read.
+    /// What BillCraft read in the PDF, for documents whose number nobody saved, and for collected
+    /// ones, because a website can have its own number. Missing until it was read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read: Option<Values>,
     /// The documents that a person has to compare with this one.
@@ -28,9 +30,21 @@ pub struct SameInvoice {
     /// A person said that these are other invoices.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub different: Vec<String>,
-    /// The document was accepted already, or Auto Accept would take it. The answer accepts it.
+    /// The document was accepted before the question came. The answer accepts it again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub accept: bool,
+    pub accepted: bool,
+    /// Auto Accept takes the document after the answer, unless a person changes it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto_accept: bool,
+    /// Accepted before BillCraft compared documents. Those are not compared with each other.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub older: bool,
+}
+
+impl SameInvoice {
+    fn accepts(&self) -> bool {
+        self.accepted || self.auto_accept
+    }
 }
 
 /// The values in the PDF, where they are known.
@@ -93,25 +107,64 @@ pub fn hold(doc: &Document) -> Option<&'static str> {
     open(doc).then_some(REASON)
 }
 
-/// A new document without a number, whose text was not read yet.
+/// A website has its own data. The number can be an ID that the PDF does not show.
+fn collected(doc: &Document) -> bool {
+    !matches!(doc.provider.as_str(), "email" | "local" | "scan")
+}
+
+/// Whether the values in the PDF count. A number that a person saved in a file replaces them.
+fn needs_reading(doc: &Document) -> bool {
+    doc.invoice_id.trim().is_empty() || collected(doc)
+}
+
+/// A new document whose text was not read yet.
 pub fn unread(doc: &Document) -> bool {
     let same = doc.same_invoice.as_ref();
-    doc.invoice_id.trim().is_empty() && same.is_some_and(|same| same.read.is_none())
+    needs_reading(doc) && same.is_some_and(|same| same.read.is_none())
 }
 
 /// Auto Accept reaches the document. While the question is open, it is only remembered.
 pub fn accept_later(doc: &mut Document) -> bool {
     let waits = open(doc) && doc.deleted_at.is_none();
     if let Some(same) = doc.same_invoice.as_mut().filter(|_| waits) {
-        same.accept = true;
+        same.auto_accept = true;
     }
     waits
 }
 
-/// A person changed the document, so the answer does not accept it any more.
+/// A person changed the document, so Auto Accept does not take it any more.
+pub fn stop_auto_accept(doc: &mut Document) {
+    if let Some(same) = &mut doc.same_invoice {
+        same.auto_accept = false;
+    }
+}
+
+/// A person chose the status, so the answer does not change it.
 pub fn stop_accept(doc: &mut Document) {
     if let Some(same) = &mut doc.same_invoice {
-        same.accept = false;
+        (same.accepted, same.auto_accept) = (false, false);
+    }
+}
+
+/// Only the letters and digits, because spaces and dashes are often lost.
+fn key(number: &str) -> String {
+    let known = number.chars().filter(|c| c.is_alphanumeric());
+    known.flat_map(char::to_uppercase).collect()
+}
+
+/// The number for people: the printed one, if the website's own ID contains it.
+pub fn shown_number(doc: &Document) -> &str {
+    let read = doc
+        .same_invoice
+        .as_ref()
+        .and_then(|same| same.read.as_ref());
+    let printed = read.map(|read| read.number.as_str());
+    let printed = printed.filter(|number| !key(number).is_empty() && needs_reading(doc));
+    let part = |number: &&str| key(&doc.invoice_id).contains(&key(number));
+    if doc.invoice_id.trim().is_empty() {
+        printed.unwrap_or_default()
+    } else {
+        printed.filter(part).unwrap_or(&doc.invoice_id)
     }
 }
 
@@ -121,10 +174,10 @@ struct Facts<'a> {
     org: &'a str,
     credit_note: bool,
     outgoing: bool,
-    /// Only the letters and digits, because spaces and dashes are often lost.
-    number: String,
-    /// A person or a website gave the number. Otherwise BillCraft read it in the PDF.
-    saved: bool,
+    /// From a person or a website.
+    saved: String,
+    /// What BillCraft read in the PDF, if it is another number.
+    read: String,
     vendor: Option<&'a str>,
     dates: Vec<&'a str>,
     total: Option<f64>,
@@ -145,22 +198,17 @@ impl<'a> Facts<'a> {
             .same_invoice
             .as_ref()
             .and_then(|same| same.read.as_ref());
-        let saved = !doc.invoice_id.trim().is_empty();
-        let number = if saved {
-            &doc.invoice_id
-        } else {
-            &read?.number
-        };
-        let number: String = number
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_uppercase)
-            .collect();
-        if number.is_empty() {
+        let saved = key(&doc.invoice_id);
+        let printed = read.filter(|_| needs_reading(doc));
+        let mut number = printed.map(|read| key(&read.number)).unwrap_or_default();
+        if number == saved {
+            number.clear();
+        }
+        if saved.is_empty() && number.is_empty() {
             return None;
         }
         // Until a person saves the values, the date is the day of the email or the upload.
-        let dates = saved.then_some(doc.date.as_str());
+        let dates = (!doc.invoice_id.trim().is_empty()).then_some(doc.date.as_str());
         let dates = dates.into_iter().chain(read.map(|read| read.date.as_str()));
         let currency = doc.currency.as_deref().filter(|code| !code.is_empty());
         let currency = currency.or(read.map(|read| read.currency.as_str()));
@@ -168,13 +216,18 @@ impl<'a> Facts<'a> {
             org: &doc.org_id,
             credit_note: matches!(doc.doc_type.as_str(), "refund" | "outgoing_credit_note"),
             outgoing: doc.doc_type.starts_with("outgoing_"),
-            number,
             saved,
+            read: number,
             vendor: doc.vendor_id.as_deref(),
             dates: dates.filter(|date| !date.is_empty()).collect(),
             total: doc.amount.or(read.and_then(|read| read.total)),
             currency: currency.unwrap_or_default(),
         })
+    }
+
+    fn numbers(&self) -> impl Iterator<Item = &str> {
+        let known = [self.saved.as_str(), self.read.as_str()].into_iter();
+        known.filter(|number| !number.is_empty())
     }
 
     /// `None` if a date is missing.
@@ -193,8 +246,11 @@ impl<'a> Facts<'a> {
 
     /// Whether a person has to compare them.
     fn matches(&self, other: &Self) -> bool {
-        if (self.org, self.credit_note, self.outgoing, &self.number)
-            != (other.org, other.credit_note, other.outgoing, &other.number)
+        if (self.org, self.credit_note, self.outgoing)
+            != (other.org, other.credit_note, other.outgoing)
+            || !self
+                .numbers()
+                .any(|number| other.numbers().any(|known| known == number))
         {
             return false;
         }
@@ -204,7 +260,7 @@ impl<'a> Facts<'a> {
             // the sender of an email and the name of a website.
             return date == Some(true) && total == Some(true);
         }
-        if !self.saved || !other.saved {
+        if self.saved.is_empty() || self.saved != other.saved {
             // It can be a customer number, which is on every invoice.
             return date != Some(false);
         }
@@ -217,7 +273,7 @@ impl<'a> Facts<'a> {
 /// accepted it, it counts.
 fn no_invoice(doc: &Document) -> bool {
     let check = doc.email.as_ref().and_then(|email| email.check.as_ref());
-    let accept = doc.same_invoice.as_ref().is_some_and(|same| same.accept);
+    let accept = doc.same_invoice.as_ref().is_some_and(SameInvoice::accepts);
     doc.status == DocStatus::Pending
         && !accept
         && check.is_some_and(|check| check.verdict == Verdict::NotInvoice)
@@ -226,8 +282,6 @@ fn no_invoice(doc: &Document) -> bool {
 /// Whether something changed that the comparison uses.
 fn changed(before: &Document, after: &Document) -> bool {
     let read = |doc: &Document| doc.same_invoice.as_ref().and_then(|same| same.read.clone());
-    // Accepted documents from before this check are only read to compare new ones with them.
-    let first = before.same_invoice.is_none() && before.status == DocStatus::Accepted;
     before.invoice_id != after.invoice_id
         || before.vendor_id != after.vendor_id
         || before.date != after.date
@@ -237,7 +291,7 @@ fn changed(before: &Document, after: &Document) -> bool {
         || before.deleted_at.is_some() != after.deleted_at.is_some()
         || (before.status == DocStatus::Ignored) != (after.status == DocStatus::Ignored)
         || no_invoice(before) != no_invoice(after)
-        || !first && read(before) != read(after)
+        || read(before) != read(after)
 }
 
 /// Whether the document is known outside BillCraft: at a destination, in a monthly export or in the
@@ -284,11 +338,8 @@ fn asked(doc: &Document, other: &Document) -> bool {
 
 /// Compares a new document with the saved ones.
 pub fn at_intake(state: &State, db: &Connection, doc: &mut Document) -> anyhow::Result<()> {
-    if doc.invoice_id.trim().is_empty() {
-        // The worker reads the number first.
-        doc.same_invoice.get_or_insert_default();
-        return Ok(());
-    }
+    // The worker also compares the number in the PDF.
+    doc.same_invoice.get_or_insert_default();
     let with: Vec<String> = {
         let Some(facts) = Facts::of(doc) else {
             return Ok(());
@@ -311,7 +362,7 @@ pub fn at_intake(state: &State, db: &Connection, doc: &mut Document) -> anyhow::
 fn ask(db: &Connection, doc: &mut Document) -> anyhow::Result<()> {
     if doc.status == DocStatus::Accepted && !sent(db, doc)? {
         doc.status = DocStatus::Pending;
-        doc.same_invoice.get_or_insert_default().accept = true;
+        doc.same_invoice.get_or_insert_default().accepted = true;
     }
     Ok(())
 }
@@ -340,42 +391,72 @@ pub fn refresh(
         return Ok(Vec::new());
     }
     let changed: Vec<bool> = docs.iter().map(is_changed).collect();
+    let older = |doc: &Document| doc.same_invoice.as_ref().is_none_or(|same| same.older);
+    // The first reading of an older document is no reason to compare it with another older one.
+    let first_reading = |doc: &Document| {
+        let previous = known.get(doc.id.as_str());
+        let read = |doc: &Document| {
+            doc.same_invoice
+                .as_ref()
+                .is_some_and(|same| same.read.is_some())
+        };
+        older(doc) && read(doc) && previous.is_some_and(|previous| !read(previous))
+    };
+    let edited: Vec<bool> = docs
+        .iter()
+        .map(|doc| is_changed(doc) && !first_reading(doc))
+        .collect();
+    let was_edited = |a: usize, b: usize| edited[a] || edited[b];
     let mut results = Vec::new();
     {
-        let facts: Vec<_> = docs.iter().map(|doc| Facts::of(doc)).collect();
+        let facts: Vec<_> = docs.iter().map(Facts::of).collect();
         let mut groups: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
         for (index, facts) in facts.iter().enumerate() {
-            if let Some(facts) = facts {
-                let group = groups.entry((facts.org, &facts.number)).or_default();
-                group.push(index);
+            let Some(facts) = facts else { continue };
+            for number in facts.numbers() {
+                groups.entry((facts.org, number)).or_default().push(index);
             }
         }
-        let mut found: HashMap<usize, Vec<String>> = HashMap::new();
-        for group in groups.values().filter(|group| group.len() > 1) {
-            let concerns = |index: &usize| changed[*index] || open(&docs[*index]);
-            if !group.iter().any(concerns) {
-                continue;
-            }
-            // What already left BillCraft stays, and otherwise the first document does.
-            let mut order = Vec::new();
-            for index in group {
-                order.push((!sent(db, &docs[*index])?, *index));
-            }
-            order.sort_unstable();
-            for (position, (_, later)) in order.iter().enumerate() {
-                for (_, earlier) in &order[..position] {
-                    let (a, b) = (&docs[*earlier], &docs[*later]);
-                    let wanted = changed[*earlier] || changed[*later] || asked(a, b) || asked(b, a);
-                    let mut pair = facts[*earlier].iter().zip(&facts[*later]);
-                    if wanted && !said_different(a, b) && pair.any(|(a, b)| a.matches(b)) {
-                        found.entry(*later).or_default().push(a.id.clone());
+        let mut pairs = BTreeSet::new();
+        for group in groups.values() {
+            for (position, b) in group.iter().enumerate() {
+                for a in &group[..position] {
+                    let (first, second) = (&docs[*a], &docs[*b]);
+                    let new = (changed[*a] || changed[*b]) && !(older(first) && older(second));
+                    let mut both = facts[*a].iter().zip(&facts[*b]);
+                    if (new || was_edited(*a, *b) || asked(first, second) || asked(second, first))
+                        && !said_different(first, second)
+                        && both.any(|(a, b)| a.matches(b))
+                    {
+                        pairs.insert((*a, *b));
                     }
                 }
             }
         }
+        let mut left = HashMap::new();
+        let mut found: HashMap<usize, Vec<String>> = HashMap::new();
+        for (a, b) in pairs {
+            // The first document goes on, unless only the other one already left BillCraft. An open
+            // question stays where it is.
+            let first_waits = if asked(&docs[a], &docs[b]) {
+                true
+            } else if asked(&docs[b], &docs[a]) {
+                false
+            } else {
+                for index in [a, b] {
+                    if let Entry::Vacant(entry) = left.entry(index) {
+                        entry.insert(sent(db, &docs[index])?);
+                    }
+                }
+                left[&b] && !left[&a]
+            };
+            let (waits, other) = if first_waits { (a, b) } else { (b, a) };
+            let with = found.entry(waits).or_default();
+            with.push(docs[other].id.clone());
+        }
         for (index, doc) in docs.iter().enumerate() {
             let with = found.remove(&index).unwrap_or_default();
-            let waits = doc.same_invoice.as_ref().is_some_and(|same| same.accept);
+            let waits = doc.same_invoice.as_ref().is_some_and(SameInvoice::accepts);
             if with != others(doc).unwrap_or_default() || waits && with.is_empty() {
                 results.push((index, with));
             }
@@ -392,9 +473,9 @@ pub fn refresh(
                 ask(db, doc)?;
             }
         } else if doc.deleted_at.is_none() {
-            let accept = doc.same_invoice.as_mut();
-            let accept = accept.is_some_and(|same| std::mem::take(&mut same.accept));
+            let accept = doc.same_invoice.as_ref().is_some_and(SameInvoice::accepts);
             let accepted = accept && doc.status == DocStatus::Pending;
+            stop_accept(doc);
             if accepted {
                 doc.status = DocStatus::Accepted;
             }
@@ -405,7 +486,7 @@ pub fn refresh(
     Ok(released)
 }
 
-/// Reads the numbers of documents that have none. Runs before anything is released or accepted.
+/// Reads the numbers in the PDFs. Runs before anything is released or accepted.
 pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
     let again = std::mem::take(&mut *lock(&store.same_invoice.again));
     let done = store.same_invoice.older_done.load(Ordering::Relaxed);
@@ -416,7 +497,7 @@ pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
                 .same_invoice
                 .as_ref()
                 .and_then(|same| same.read.as_ref());
-            doc.invoice_id.trim().is_empty()
+            needs_reading(doc)
                 && doc.deleted_at.is_none()
                 && (read.is_none() && !(done && is_older(doc))
                     || !again.is_empty()
@@ -432,8 +513,6 @@ pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
     wanted.extend(older);
     for (index, doc) in wanted.iter().enumerate() {
         if index >= count && left == 0 {
-            // The rest follows with the next round.
-            store.rules_wanted.notify_one();
             complete = false;
             break;
         }
@@ -449,22 +528,30 @@ pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
             Err(error) => eprintln!("Could not read the number of a document: {error:#}"),
         }
     }
-    store
-        .same_invoice
-        .older_done
-        .store(done || complete, Ordering::Relaxed);
     if found.is_empty() {
+        store
+            .same_invoice
+            .older_done
+            .store(done || complete, Ordering::Relaxed);
         return Ok(());
     }
     let saved = store.update_documents(|state| {
         for doc in &mut state.documents {
             if let Some(values) = found.remove(&doc.id) {
-                doc.same_invoice.get_or_insert_default().read = Some(values);
+                let older = is_older(doc);
+                let same = doc.same_invoice.get_or_insert_default();
+                same.older |= older;
+                same.read = Some(values);
             }
         }
     });
     if saved.is_err() {
         lock(&store.same_invoice.again).extend(again);
+    } else if complete {
+        store.same_invoice.older_done.store(true, Ordering::Relaxed);
+    } else {
+        // The rest follows with the next round.
+        store.rules_wanted.notify_one();
     }
     saved
 }

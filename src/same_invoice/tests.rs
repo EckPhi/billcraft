@@ -194,6 +194,7 @@ async fn only_documents_that_can_be_the_same_are_compared() {
             DocStatus::Accepted
         };
         assert_eq!(world.doc(&id).status, status, "{change}");
+        assert_eq!(world.doc("a").status, DocStatus::Accepted);
         let purge = |state: &mut State| state.documents.retain(|doc| doc.id == "a");
         world.store.update_documents(purge).unwrap();
         assert!(!open(&world.doc("a")));
@@ -383,4 +384,85 @@ async fn a_document_that_left_billcraft_stays_accepted_and_is_listed() {
         .ask("POST", "/api/documents/export-validation", export)
         .await;
     assert_eq!(report["blocked"][0]["reason"], REASON);
+}
+
+#[tokio::test]
+async fn an_id_of_the_website_does_not_hide_the_printed_number() {
+    let world = World::new();
+    world.add("mail", json!({"provider": "email"}));
+    let id = json!({"invoice_id": "4711:0815:RE-2026-17"});
+    world.add("portal", id);
+    assert!(!open(&world.doc("portal")) && unread(&world.doc("portal")));
+    world.read("portal", INVOICE);
+    assert_eq!(world.with("portal"), ["mail"]);
+    assert_eq!(shown_number(&world.doc("portal")), "RE-2026-17");
+    // Another month with the same customer number.
+    world.add(
+        "next",
+        json!({"invoice_id": "4711:0815:18", "date": "2027-01-01"}),
+    );
+    world.read("next", &INVOICE.replace("01.12.2026", "01.01.2027"));
+    assert!(!open(&world.doc("next")));
+}
+
+#[tokio::test]
+async fn a_new_vendor_only_stops_auto_accept() {
+    let world = World::new();
+    world.add("portal", json!({}));
+    world.add("mail", json!({"vendor_id": "other"}));
+    assert!(open(&world.doc("mail")));
+    world.edit("mail", |doc| {
+        doc.vendor_id = Some("acme".into());
+        crate::mail_check::stop_auto_accept(doc);
+    });
+    assert!(open(&world.doc("mail")));
+    world.answer("mail", "portal", "different").await;
+    assert_eq!(world.doc("mail").status, DocStatus::Accepted);
+}
+
+#[tokio::test]
+async fn accepting_an_attachment_that_was_no_invoice_can_ask() {
+    let world = World::new();
+    world.add("portal", json!({}));
+    let email = json!({"from_name": "", "to": "", "message_id": "", "date": "", "from_address": "a@example.com", "subject": "", "check": {"verdict": "not_invoice", "by_person": true}});
+    world.add(
+        "mail",
+        json!({"provider": "email", "status": "pending", "email": email}),
+    );
+    assert!(!open(&world.doc("mail")));
+    let accept = json!({"ids": ["mail"], "status": "accepted"});
+    let (_, answer) = world.ask("POST", "/api/documents/status", accept).await;
+    assert_eq!(answer["asked"], json!(["mail"]));
+    assert_eq!(world.with("mail"), ["portal"]);
+    world.answer("mail", "portal", "different").await;
+    assert_eq!(world.doc("mail").status, DocStatus::Accepted);
+}
+
+#[tokio::test]
+async fn text_that_was_read_in_the_trash_is_compared_after_the_restore() {
+    let world = World::new();
+    world.add("portal", json!({}));
+    world.upload("upload");
+    world.edit("upload", |doc| doc.deleted_at = Some(chrono::Utc::now()));
+    world.read("upload", INVOICE);
+    assert!(unread(&world.doc("upload")));
+    let restore = json!({"ids": ["upload"]});
+    world.ask("POST", "/api/documents/restore", restore).await;
+    let wake = world.store.rules_wanted.notified();
+    let wake = tokio::time::timeout(std::time::Duration::from_secs(1), wake);
+    assert!(wake.await.is_ok(), "The worker runs");
+    world.settle();
+    assert_eq!(world.with("upload"), ["portal"]);
+}
+
+#[tokio::test]
+async fn an_older_upload_that_is_read_late_is_compared_with_new_documents() {
+    let world = World::new();
+    world.upload("old");
+    let reset = |state: &mut State| state.documents[0].same_invoice = None;
+    world.store.update_documents(reset).unwrap();
+    world.add("new", json!({}));
+    assert!(!open(&world.doc("new")));
+    world.read("old", INVOICE);
+    assert_eq!(world.with("new"), ["old"]);
 }

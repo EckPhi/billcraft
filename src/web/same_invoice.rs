@@ -1,6 +1,6 @@
 //! Two documents that seem to be the same invoice, and the answer of a person.
 use super::*;
-use crate::same_invoice::{differ, exported, in_erp, keep, monthly_exports, others};
+use crate::same_invoice::{differ, exported, in_erp, keep, monthly_exports, others, shown_number};
 
 /// The document and those to compare it with, as far as they differ.
 pub(super) async fn compare(
@@ -58,7 +58,7 @@ pub(super) async fn compare(
         };
         list.push(json!({
             "id": doc.id, "vendor": doc.vendor, "type": doc.doc_type,
-            "number": text(&doc.invoice_id, read.map(|read| &read.number)),
+            "number": shown_number(doc),
             "date": text(&doc.date, read.map(|read| &read.date)),
             "total": doc.amount.or(read.and_then(|read| read.total)),
             "currency": text(doc.currency.as_deref().unwrap_or_default(), read.map(|read| &read.currency)),

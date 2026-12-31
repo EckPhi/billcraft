@@ -85,10 +85,11 @@ answer too.
 
 A supplier can email an invoice that a plugin also downloads from the website, often as a slightly different PDF.
 Identical files are recognized by their content. For other files, BillCraft compares the invoice numbers of emails,
-uploads, scans and collected documents in the organization, without spaces and punctuation. It asks **Is this the same
+uploads, scans and collected documents in the organization, without spaces and punctuation. For collected documents, it
+also reads the number in the PDF, because some websites use another ID. It asks **Is this the same
 invoice?** in these cases:
 
-- The vendor and the number are the same. If BillCraft only read a number in the PDF and nobody saved it, a different
+- The vendor and the number are the same. If BillCraft only read the number in the PDF, a different
   date rules the question out, because the number can be a customer number.
 - The number, the date and the total are the same, but the vendor is missing or another one.
 

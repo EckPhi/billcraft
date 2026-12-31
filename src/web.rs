@@ -1586,6 +1586,8 @@ async fn docs_restore(State(web): S, headers: HeaderMap, Json(b): Json<Ids>) -> 
             }
         })
         .map_err(storage_failure)?;
+    // The text may have been read in the trash.
+    web.app.store.rules_wanted.notify_one();
     web.app.store.payment_wanted.notify_one();
     ok()
 }
@@ -1621,23 +1623,29 @@ struct StatusBody {
 /// Accept or ignore Inbox documents.
 async fn docs_status(State(web): S, headers: HeaderMap, Json(b): Json<StatusBody>) -> ApiResult {
     org_of_documents(&web, &headers, &b.ids)?;
-    let asked = web
-        .app
+    web.app
         .store
         .update_documents(|s| {
-            let mut asked = Vec::new();
             for d in s.documents.iter_mut().filter(|d| b.ids.contains(&d.id)) {
                 // A person compares the documents first, and nothing hides the question.
                 if b.status == DocStatus::Accepted && crate::same_invoice::open(d) {
-                    asked.push(d.id.clone());
                     continue;
                 }
                 d.status = b.status.clone();
                 crate::mail_check::stop_auto_accept(d);
+                crate::same_invoice::stop_accept(d);
             }
-            asked
         })
         .map_err(storage_failure)?;
+    // Accepting a document can also lead to the question.
+    let asked: Vec<String> = web.app.store.read(|s| {
+        let docs = s.documents.iter().filter(|d| {
+            b.status == DocStatus::Accepted
+                && b.ids.contains(&d.id)
+                && d.status == DocStatus::Pending
+        });
+        docs.map(|d| d.id.clone()).collect()
+    });
     if b.status == DocStatus::Accepted {
         for id in b.ids.into_iter().filter(|id| !asked.contains(id)) {
             web.app.auto_export(id);

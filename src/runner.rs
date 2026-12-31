@@ -743,12 +743,26 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                     .read(|s| s.destinations.iter().find(|d| d.id == dest.id).cloned());
                 let Some(dest) = current else { break };
                 todo.retain(|d| crate::export::applies(d, &dest, manual));
-                // Someone can stop the export of test invoices in the meantime.
-                let held: HashSet<String> = app.store.read(|s| {
-                    let docs = s.documents.iter().filter(|d| crate::test_invoices::held(d));
-                    docs.map(|d| d.id.clone()).collect()
+                // Someone can delete a document or stop the export of test invoices in the
+                // meantime, and another document can turn out to be the same invoice.
+                let (held, asked): (HashSet<String>, Vec<String>) = app.store.read(|s| {
+                    let docs = s.documents.iter();
+                    let docs = docs.filter(|d| todo.iter().any(|todo| todo.id == d.id));
+                    let held = |d: &&Document| {
+                        crate::same_invoice::open(d) || crate::export::hold(d).is_some()
+                    };
+                    let held: Vec<_> = docs.filter(held).collect();
+                    let asked = held.iter().filter(|d| crate::same_invoice::open(d));
+                    let asked = asked.map(|d| d.id.clone()).collect();
+                    (held.iter().map(|d| d.id.clone()).collect(), asked)
                 });
                 todo.retain(|d| !held.contains(&d.id));
+                for id in asked.iter().filter(|_| !manual) {
+                    let reason = Progress::Blocked(crate::same_invoice::REASON.into());
+                    mark(&app, &contexts, std::slice::from_ref(id), &dest.id, reason);
+                    // The answer may have come just before the record was saved.
+                    crate::web::requeue_document(&app, id);
+                }
                 let plugin = crate::export::plan(&app.store, &dest).map(|(_, manifest)| manifest);
                 let batch = todo.len() > 1
                     && plugin
