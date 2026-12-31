@@ -237,7 +237,7 @@ test('an administrator turns the open work on, with an address for its links', a
   const live = (overview) => ({ status: { condition: 'connected' }, heard_at: null, uploads: false, overview });
   const at = (overview) => ({ connection: { ...connection, status: 'enabled', live: live(overview) }, adapters: [adapter] });
   const path = '/api/erp-connection/overview', label = 'Show open work in the ERP';
-  const page = await harness(at({ enabled: false, address: null, delivery: null }), { [path]: at({ enabled: true, address: 'https://bc.example.com/app', delivery: { condition: 'sent', at: 1 } }) });
+  const page = await harness(at({ enabled: false, address: null, delivery: null }), { [path]: at({ enabled: true, address: 'https://bc.example.com/app', delivery: { condition: 'sent', at: 1, on: true } }) });
   assert.equal(page.input(label).attrs.checked, false);
   assert.equal(page.input('Address for links'), undefined);
   await page.input(label).onchange({ currentTarget: page.input(label) });
@@ -247,10 +247,18 @@ test('an administrator turns the open work on, with an address for its links', a
   const address = page.input('Address for links');
   address.value = ' ';
   await address.onchange({ currentTarget: address });
-  assert.deepEqual(page.calls.at(-1).body, { revision: 'r1', enabled: true, address: null });
+  assert.deepEqual(page.calls.at(-1).body, { revision: 'r1', enabled: true, address: '' });
 
   const old = await harness(at({ enabled: true, address: null, delivery: { condition: 'module_outdated' } }));
   assert.match(old.text(), /Update it there/);
+  const stuck = await harness(at({ enabled: false, address: '', delivery: { condition: 'failed', outcome: 'erp_error', http_status: 500 } }), { [path]: at({ enabled: true, address: '', delivery: null }) });
+  assert.match(stuck.text(), /may still show earlier entries/);
+  await stuck.input(label).onchange({ currentTarget: stuck.input(label) });
+  assert.equal(stuck.calls.at(-1).body.address, '', 'links that were turned off stay off');
+  const typing = await harness(at({ enabled: true, address: 'https://a.example.com', delivery: null }), { '/api/erp-connection/requests': at({ enabled: true, address: 'https://a.example.com', delivery: null }) });
+  typing.input('Address for links').value = 'https://b.example.com';
+  await typing.input('Accept PDFs uploaded in the ERP').onchange({ currentTarget: typing.input('Accept PDFs uploaded in the ERP') });
+  assert.equal(typing.input('Address for links').value, 'https://b.example.com');
   const none = await harness(at(null));
   assert.equal(none.input(label), undefined, 'an older adapter cannot send it');
 });

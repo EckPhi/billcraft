@@ -56,10 +56,8 @@ async fn nothing_is_sent_until_an_administrator_turns_it_on() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert_eq!(world.overviews(), [None]);
     let live = world.live(|_| true).await;
-    assert_eq!(
-        live["overview"],
-        json!({"enabled": false, "address": null, "delivery": null})
-    );
+    assert_eq!(live["overview"]["enabled"], false);
+    assert_eq!(live["overview"]["delivery"]["on"], false);
 
     assert_eq!(world.share(true, json!(ADDRESS)).await, StatusCode::OK);
     let work = world.overview(|work| waiting(work) == 2).await;
@@ -316,9 +314,79 @@ async fn the_address_must_be_one_that_people_can_open() {
     for (address, saved) in [
         ("http://127.0.0.1:8080/", json!("http://127.0.0.1:8080")),
         (" https://example.com/a/ ", json!("https://example.com/a")),
-        ("  ", Value::Null),
+        ("  ", json!("")),
     ] {
         assert_eq!(world.share(true, json!(address)).await, StatusCode::OK);
         assert_eq!(world.live(|_| true).await["overview"]["address"], saved);
     }
+}
+
+#[tokio::test]
+async fn a_failed_removal_is_shown_and_repeated_at_once_after_a_change() {
+    let world = World::new().await;
+    assert_eq!(world.share(true, json!(ADDRESS)).await, StatusCode::OK);
+    let _live = world.open().await;
+    world.overview(|_| true).await;
+    // Each attempt repeats a failed request, and the pauses between the attempts grow.
+    let down = (0..90).map(|_| plan(Operation::SendOverview, 503, false));
+    world.books().plans.extend(down);
+    assert_eq!(world.share(false, Value::Null).await, StatusCode::OK);
+    let failed = |live: &Value| live["overview"]["delivery"]["condition"] == "failed";
+    let live = world.live(failed).await;
+    assert_eq!(live["overview"]["enabled"], false);
+    wait_for(|| (world.count(Operation::SendOverview) > 12).then_some(())).await;
+    world.books().plans.clear();
+    let start = Instant::now();
+    assert_eq!(world.share(true, json!("")).await, StatusCode::OK);
+    let sent = world.overviews().len();
+    wait_for(|| (world.overviews().len() > sent).then_some(())).await;
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn bank_accounts_stay_unnamed() {
+    let (world, _worker, _) = bank_world().await;
+    assert_eq!(world.share(true, json!(ADDRESS)).await, StatusCode::OK);
+    let _live = world.open().await;
+    let bank = |work: &OpenWork| {
+        let issues = section(work, SectionId::Issues).entries;
+        issues.into_iter().find(|entry| entry.kind == "bank_data")
+    };
+    world.books().status = None;
+    world
+        .books()
+        .plans
+        .extend((0..60).map(|_| plan(Operation::BookedTransactions, 503, false)));
+    let request = "UPDATE erp_bank_windows SET due=0";
+    world
+        .fixture
+        .store
+        .db
+        .lock()
+        .unwrap()
+        .execute(request, [])
+        .unwrap();
+    world.fixture.store.erp_wanted.notify_one();
+    let work = world.overview(|work| bank(work).is_some()).await;
+    let entry = bank(&work).unwrap();
+    assert!(!json!(entry).to_string().contains(ACCOUNT), "{entry:?}");
+    assert_eq!(entry.title, None);
+    assert!(entry.url.unwrap().ends_with("/issues"), "only the list");
+}
+
+#[tokio::test]
+async fn an_older_adapter_gets_nothing() {
+    let world = World::new().await;
+    world.fixture.store.update(|state| {
+        for plugin in &mut state.plugins {
+            if let Some(endpoints) = plugin.definition["endpoints"].as_array_mut() {
+                endpoints.retain(|endpoint| endpoint["operation"] != "send_overview");
+            }
+        }
+    });
+    world.fixture.enable().await;
+    let _live = world.open().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(world.count(Operation::SendOverview), 0);
+    assert_eq!(world.live(|_| true).await["overview"], Value::Null);
 }

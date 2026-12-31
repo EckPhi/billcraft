@@ -463,6 +463,7 @@ window.addEventListener("hashchange", async () => {
   testResults.clear();
   try {
     if (await openFromErp()) return;
+    S.ui.opened = null;
     if (usesFullDocumentList()) await reload("docs");
     applyHash();
     render();
@@ -475,6 +476,7 @@ window.addEventListener("hashchange", async () => {
 async function openFromErp() {
   const [page, org, section, id] = parts().map(decode);
   if (page !== "open" || !S.state) return false;
+  const asked = location.hash;
   const show = (hash) => { history.replaceState(null, "", hash); applyHash(); render(); return true; };
   if (!S.orgs.some((known) => known.id === org)) {
     toast("This organization is not in this BillCraft", true);
@@ -482,6 +484,8 @@ async function openFromErp() {
   }
   if (org !== currentOrg) await switchOrg(org, false);
   await reload("docs");
+  // The person has already gone somewhere else.
+  if (location.hash !== asked) return true;
   if (section === "inbox") {
     const doc = id && S.docs.find((entry) => entry.id === id);
     if (doc && !doc.deleted_at && doc.status === "pending") inboxView = { org, selected: id, reviewing: true, listTop: 0, sourceKey: "all", others: notAnInvoice(doc) };
@@ -493,7 +497,7 @@ async function openFromErp() {
     } else if (id) toast(doc?.status === "ignored" || doc?.deleted_at ? "This invoice was ignored or deleted" : "This invoice is no longer in BillCraft", true);
     return show("#/inbox");
   }
-  S.ui.opened = id ? { org, id } : null;
+  S.ui.opened = id ? { org, section, id } : null;
   if (section === "erp_records") {
     show("#/settings/erp-sync");
     await refreshDestinations();
@@ -506,11 +510,12 @@ async function openFromErp() {
   return show("#/invoices");
 }
 // Shows the entry of a list that a link asked for, once.
-function showOpened(rows, solved) {
-  const wanted = S.ui.opened;
-  if (!wanted || wanted.org !== currentOrg) return;
+const openedEntry = (section) => S.ui.opened?.org === currentOrg && S.ui.opened.section === section ? S.ui.opened.id : null;
+function showOpened(section, list, solved) {
+  const id = openedEntry(section);
+  if (!id) return;
   S.ui.opened = null;
-  const row = rows.find((entry) => entry.dataset.entry === wanted.id);
+  const row = [...list.querySelectorAll("[data-entry]")].find((entry) => entry.dataset.entry === id);
   if (!row) { toast(solved); return; }
   row.classList.add("opened");
   row.tabIndex = -1;
@@ -3811,8 +3816,11 @@ function attentionPage() {
     try {
       const data = await api("GET", "/api/attention");
       if (!active()) return;
+      // A link can lead to an issue that somebody has acknowledged meanwhile.
+      const wanted = data.issues.find((issue) => issue.id === openedEntry("issues"));
+      if (wanted) view.show = wanted.state;
       show(data);
-      showOpened([...body.querySelectorAll("[data-entry]")], "This issue is already solved");
+      showOpened("issues", body, "This issue is already solved");
     } catch (error) { if (active()) body.replaceChildren(h("p", { class: "notice", role: "alert" }, error.message)); }
   };
   const decide = async (issue, action, reason = "") => {
@@ -4180,18 +4188,19 @@ function erpLiveState({ status, heard_at }) {
 }
 
 // Whether people in the ERP see what is open here, and the address for the links there.
-function erpOverviewSetting(overview, save) {
+function erpOverviewSetting(overview, save, typed) {
   const suggested = () => location.origin + instancePath("/").replace(/\/$/, "");
   const toggle = checkbox("Show open work in the ERP", overview.enabled,
     "The BillCraft page in the ERP then lists invoices waiting for review, ERP records that need a decision, and open issues. Everybody who can read this company's vendor bills there sees vendors, numbers, dates and amounts. Bank details and error messages stay here.", true);
-  toggle.input.onchange = (event) => save(!overview.enabled, overview.address || suggested(),
-    overview.enabled ? "The ERP no longer shows the open work" : "The ERP shows the open work")(event);
-  const address = overview.enabled ? inp(overview.address || "", { type: "url", placeholder: suggested(), "aria-label": "Address for links" }) : null;
-  if (address) address.onchange = (event) => save(true, address.value.trim() || null, address.value.trim() ? "The links use this address" : "The entries have no links")(event);
+  toggle.input.onchange = (event) => save(!overview.enabled, overview.enabled ? overview.address : overview.address ?? suggested(),
+    overview.enabled ? "BillCraft tells the ERP to remove the open work" : "BillCraft sends the open work to the ERP")(event);
+  const address = overview.enabled ? inp(typed ?? overview.address ?? "", { type: "url", placeholder: suggested(), "aria-label": "Address for links" }) : null;
+  let sent;
+  if (address) address.onchange = (event) => { sent = address.value; return save(true, address.value.trim(), address.value.trim() ? "The links use this address" : "The entries have no links")(event); };
   const state = h("div", {});
-  const follow = ({ delivery } = {}) => {
+  const follow = ({ enabled, delivery } = {}) => {
     const failure = delivery?.outcome && ERP_OUTCOMES[delivery.outcome] + (delivery.http_status ? ` (HTTP ${delivery.http_status})` : "");
-    state.replaceChildren(...[{
+    state.replaceChildren(...[!enabled ? delivery?.condition === "failed" && h("p", { class: "notice" }, `BillCraft could not tell the ERP yet that this is off, so it may still show earlier entries. ${failure} BillCraft tries again by itself.`) : {
       sent: () => h("p", { class: "small muted" }, `Last sent: ${fmtTime(delivery.at * 1000)}`),
       module_outdated: () => h("p", { class: "notice" }, "The BillCraft module in the ERP has no page for the open work yet. Update it there."),
       failed: () => h("p", { class: "notice" }, `The open work could not be sent. ${failure} BillCraft tries again by itself.`),
@@ -4199,7 +4208,7 @@ function erpOverviewSetting(overview, save) {
   };
   follow(overview);
   return Object.assign(h("div", {}, toggle,
-    address ? field("Address for links", address, "Where people open BillCraft in their browser. Leave it empty to show the entries without links.") : null, state), { follow });
+    address ? field("Address for links", address, "Where people open BillCraft in their browser. Leave it empty to show the entries without links.") : null, state), { follow, typed: () => address && address.value !== sent && address.value.trim() !== (overview.address ?? "") ? address.value : undefined });
 }
 
 // Opens the setup page of the organization's ERP plugin, or the ERP plugins if none is connected.
@@ -4249,12 +4258,14 @@ function erpSetup(packageId, plugin) {
     const credential = h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel, value: kept.credential, placeholder: connection?.credential_saved ? "Saved. Enter a new one to replace it." : "" });
     const movedAddress = () => origin.value.trim().replace(/\/$/, "") !== connection.origin.replace(/\/$/, "");
     const edited = () => !connection || company.value.trim() !== connection.company || movedAddress();
-    unsaved = () => ({ settings: edited() ? { origin: origin.value, company: company.value } : null, credential: credential.value });
+    let links = () => undefined;
+    unsaved = () => ({ settings: edited() ? { origin: origin.value, company: company.value } : null, credential: credential.value, links: links() });
     const store = async () => {
       const sent = { origin: origin.value, company: company.value, credential: credential.value };
       const rest = (credentialSaved) => ({
         settings: origin.value !== sent.origin || company.value !== sent.company ? { origin: origin.value, company: company.value } : null,
         credential: credentialSaved && credential.value === sent.credential ? "" : credential.value,
+        links: links(),
       });
       let overview;
       try {
@@ -4331,7 +4342,8 @@ function erpSetup(packageId, plugin) {
     if (uploads) uploads.input.onchange = (event) => send("PUT", "/requests", { revision: connection.revision, uploads: !connection.live.uploads },
       connection.live.uploads ? "Uploads from the ERP are off" : "Uploads from the ERP are on")(event);
     const share = live && connection.live.overview ? erpOverviewSetting(connection.live.overview, (enabled, address, done) =>
-      send("PUT", "/overview", { revision: connection.revision, enabled, address }, done)) : null;
+      send("PUT", "/overview", { revision: connection.revision, enabled, address }, done), kept?.links) : null;
+    links = () => share?.typed();
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
     const address = connection?.origin.replace(/\/$/, "") ?? "";
     const request = (endpoint) => [ERP_OPERATIONS[endpoint.operation], `${endpoint.method} ${address}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`];
@@ -4896,7 +4908,7 @@ function erpSync() {
       const sync = await api("GET", "/api/erp-sync");
       if (!active() || sequence !== request) return;
       show(sync);
-      showOpened([...body.querySelectorAll("[data-entry]")], "This ERP record no longer needs a decision");
+      showOpened("erp_records", body, "This ERP record no longer needs a decision");
     } catch (error) {
       if (!active() || sequence !== request) return;
       status.textContent = error.message;

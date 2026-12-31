@@ -82,6 +82,8 @@ fn setting_of(db: &Connection, org: &str, revision: &str) -> Result<Setting, Err
 pub(super) enum Delivery {
     Sent {
         at: i64,
+        /// Otherwise the ERP was told to delete the previous one.
+        on: bool,
     },
     /// The module in the ERP has no page yet.
     ModuleOutdated,
@@ -94,8 +96,9 @@ pub(super) enum Delivery {
 #[derive(Serialize)]
 pub(super) struct View {
     enabled: bool,
+    /// `null` until somebody decides about it, and empty for no links.
     address: Option<String>,
-    /// Missing until the first attempt.
+    /// Missing until the first attempt with this setting.
     delivery: Option<Delivery>,
 }
 
@@ -113,7 +116,8 @@ pub(super) fn view(
     Ok(View {
         enabled: setting.on,
         address: setting.address,
-        delivery: delivery.filter(|_| setting.on),
+        delivery: delivery
+            .filter(|delivery| !matches!(delivery, Delivery::Sent { on, .. } if *on != setting.on)),
     })
 }
 
@@ -122,7 +126,7 @@ pub(super) fn view(
 pub struct Input {
     pub revision: String,
     pub enabled: bool,
-    /// Without it, the entries in the ERP have no links.
+    /// If it is empty, the entries in the ERP have no links.
     pub address: Option<String>,
 }
 
@@ -142,8 +146,10 @@ fn clean_address(address: &str) -> Option<String> {
 pub fn configure(store: &Store, org: &str, input: &Input) -> Result<service::Overview, Error> {
     let address = input.address.as_deref().map(str::trim);
     let address = address
-        .filter(|address| !address.is_empty())
         .map(|address| {
+            if address.is_empty() {
+                return Ok(String::new());
+            }
             clean_address(address).ok_or(Error::Invalid(
                 "Enter the address where people open BillCraft, starting with https:// or http://",
             ))
@@ -180,12 +186,8 @@ impl Links<'_> {
                 })
                 .collect()
         };
-        let mut url = format!(
-            "{}/#/open/{}/{}",
-            self.address?,
-            part(self.org),
-            section.name()
-        );
+        let address = self.address.filter(|address| !address.is_empty())?;
+        let mut url = format!("{address}/#/open/{}/{}", part(self.org), section.name());
         if let Some(id) = id {
             url = format!("{url}/{}", part(id));
         }
@@ -243,6 +245,14 @@ fn issue(links: &Links<'_>, state: &State, issue: &Issue) -> OpenEntry {
         (SectionId::ErpRecords, _) => issue.id.split_once(':').map_or("", |(_, id)| id),
         _ => &issue.id,
     };
+    // This ID contains the one of a bank account, which can even be its number.
+    let (id, linked) = match issue.kind {
+        Kind::BankData => {
+            let digest = hex(&Sha256::digest(id));
+            (format!("bank_data:{}", &digest[..16]), None)
+        }
+        _ => (id.to_owned(), Some(id)),
+    };
     // What the issue is about, if not an invoice. `issue.detail` can contain texts of other services.
     let title = short(&issue.vendor).or_else(|| {
         let destination = issue.destination.as_ref().and_then(|id| {
@@ -257,7 +267,7 @@ fn issue(links: &Links<'_>, state: &State, issue: &Issue) -> OpenEntry {
         short(destination.or(integration).or(plugin)?)
     });
     OpenEntry {
-        id: id.to_owned(),
+        id,
         title,
         invoice_number: short(&issue.invoice_number),
         invoice_date: issue.invoice_date.parse().ok(),
@@ -268,7 +278,7 @@ fn issue(links: &Links<'_>, state: &State, issue: &Issue) -> OpenEntry {
             .cloned(),
         amount: issue.amount.clone(),
         due: issue.due,
-        url: links.to(section, Some(id)),
+        url: links.to(section, linked),
         kind,
     }
 }
@@ -331,7 +341,11 @@ fn collect(
 
 /// A number that changes with everything that BillCraft saves.
 fn saved_changes(store: &Store) -> Option<i64> {
-    let db = store.db.try_lock().ok()?;
+    let db = match store.db.try_lock() {
+        Ok(db) => db,
+        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
     db.query_row("SELECT total_changes()", [], |row| row.get(0))
         .ok()
 }
@@ -372,6 +386,7 @@ pub(super) async fn keep_sent(store: Arc<Store>, org: String, revision: String, 
             Err(error) => error,
         };
         failures += 1;
+        let mut least = Duration::ZERO;
         let mut pause = seconds((1_u64 << failures.min(9)).min(300));
         let delivery = match error {
             // The settings changed, or the live connection reports it.
@@ -386,6 +401,7 @@ pub(super) async fn keep_sent(store: Arc<Store>, org: String, revision: String, 
             }
             Error::RateLimited(wait) => {
                 pause = pause.max(wait);
+                least = wait;
                 Some(Delivery::Failed {
                     outcome: Outcome::RateLimited,
                     http_status: Some(429),
@@ -401,7 +417,16 @@ pub(super) async fn keep_sent(store: Arc<Store>, org: String, revision: String, 
             }
         };
         store.erp_live.deliver(&org, &revision, delivery);
-        tokio::time::sleep(pause).await;
+        let start = Instant::now();
+        let now = || {
+            let setting = with_org(&store, &org, |_, db| setting_of(db, &org, &revision)).ok();
+            (setting, store.erp_live.contact(&org, &revision))
+        };
+        let before = now();
+        // A person who changes the setting does not have to wait, and the ERP may have been updated.
+        while start.elapsed() < pause && (start.elapsed() < least || now() == before) {
+            tokio::time::sleep(LOOK).await;
+        }
     }
 }
 
@@ -430,6 +455,7 @@ async fn converse(
             continue;
         };
         let setting = with_org(store, org, |_, db| setting_of(db, org, revision))?;
+        let on = setting.on;
         let current = sent.is_current(contact, &setting);
         if current && !(setting.on && sent.is_due(changes)) {
             continue;
@@ -477,6 +503,26 @@ async fn converse(
         let at = super::transfer::now();
         store
             .erp_live
-            .deliver(org, revision, Some(Delivery::Sent { at }));
+            .deliver(org, revision, Some(Delivery::Sent { at, on }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_from_before_the_overview_gets_its_columns_once() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(super::super::live::SCHEMA).unwrap();
+        let old = "INSERT INTO erp_live(connection, company, position, uploads) VALUES('c', 'x', 'e:1', 1)";
+        db.execute(old, []).unwrap();
+        for _ in 0..2 {
+            migrate(&db).unwrap();
+        }
+        assert_eq!(setting(&db, "c", "x").unwrap(), Setting::default());
+        let kept = "SELECT position || uploads FROM erp_live";
+        let kept: String = db.query_row(kept, [], |row| row.get(0)).unwrap();
+        assert_eq!(kept, "e:11");
     }
 }

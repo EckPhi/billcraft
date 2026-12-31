@@ -281,7 +281,7 @@ These three operations are optional and belong together. An adapter without them
 - `id` stays the same while the entry is open, and is unique in its section.
 - `kind` is `review` in the Inbox, `erp_sync` for ERP records, and one of these for issues: `overdue`, `partly_paid`, `no_due_date`, `overpaid`, `payment_unknown`, `type_question`, `missing_tag`, `missing_pdf`, `export_failed`, `monthly_export`, `bank_data`, `collection` or `plugin_missing`.
 - `title` is the vendor, or else the name of the export destination, integration or plugin. `invoice_number` is the file name if there is no number yet. `month` belongs to a monthly export. `amount` is the total in the Inbox, and the open or overpaid amount of an issue. Everything except `id`, `kind`, `count` and `entries` can be null.
-- `url` starts with http or https and contains no credential. It is null without an address.
+- `url` starts with http or https and contains no credential. It is null without an address. For `bank_data` it opens the list.
 
 ### Reading invoices back
 
@@ -370,7 +370,7 @@ A successful empty page and unsupported operations are distinct:
 
 ### Compatibility
 
-The bank details of a transaction, `settlement` and the record kind `bank_account` were added to contract version 1 after BillCraft 2.10.0. They are optional, so earlier adapters still work. Earlier BillCraft versions reject replies that contain them, so an adapter that sends them must set `minBillCraftVersion` to the first release that supports them. The same applies to `read_changes`, `read_upload` and `answer_requests`, to `upsert_credit_note` and to the fields `kind` and `credited_invoice`. An adapter without them receives no credit notes and only sees requests that it already knows.
+The bank details of a transaction, `settlement` and the record kind `bank_account` were added to contract version 1 after BillCraft 2.10.0. They are optional, so earlier adapters still work. Earlier BillCraft versions reject replies that contain them, so an adapter that sends them must set `minBillCraftVersion` to the first release that supports them. The same applies to `read_changes`, `read_upload`, `answer_requests` and `send_overview`, to `upsert_credit_note` and to the fields `kind` and `credited_invoice`. An adapter without them receives no credit notes and only sees requests that it already knows.
 
 ## Adapter conformance
 
