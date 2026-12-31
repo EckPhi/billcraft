@@ -8299,7 +8299,7 @@ function testInvoicesForm(config) {
   return [[
     h("p", { class: "muted small", style: "margin-top:0" }, "Random invoices from made-up suppliers, marked with TEST. If text recognition uses a paid service, it also reads them."),
     field("Make", f.content), single, series,
-    field("Files", f.files, "BillCraft needs text recognition (OCR) for scans."),
+    field("Files", f.files, "BillCraft needs text recognition (OCR) for scans. In a mix, a monthly series has one kind, chosen at random."),
     h("div", { class: "grid2" }, field("Language", f.language), field("They arrive", f.arrival)), f.allow_export,
   ], collect];
 }

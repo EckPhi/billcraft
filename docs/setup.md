@@ -237,7 +237,8 @@ Collectors**, and click **Start**.
   twice, and one can be much more expensive than the others.
 
 **Files** sets what kind of file the invoices are: PDFs with text, scans, PDFs with e-invoice data
-(like ZUGFeRD and Factur-X), e-invoices as XML (like XRechnung), or a mix of all. Scans need the
+(like ZUGFeRD and Factur-X), e-invoices as XML (like XRechnung), or a mix of all. A monthly
+series has only one kind, which a mix chooses at random. Scans need the
 program `pdftoppm` (Poppler). The e-invoice files are simplified, so a strict validator may reject them.
 
 The invoices arrive in the Inbox like emails, so BillCraft has to read their values. **Values read**

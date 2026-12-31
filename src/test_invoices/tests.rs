@@ -128,7 +128,10 @@ fn the_e_invoice_data_says_the_same_as_the_known_values() {
             assert_eq!(credit, invoice.credit);
             assert_eq!(data.items.len(), invoice.items.len());
             let iban = data.accounts.first().map(|account| account.iban.clone());
-            for (field, value) in [
+            let (start, end) = data.period.unzip();
+            let read = [
+                ("service_start", start),
+                ("service_end", end),
                 ("vendor", data.supplier),
                 ("invoice_id", Some(data.number)),
                 ("date", data.date),
@@ -138,7 +141,12 @@ fn the_e_invoice_data_says_the_same_as_the_known_values() {
                 ("currency", data.currency),
                 ("iban", iban),
                 ("credited_invoice", data.credited_invoice),
-            ] {
+            ];
+            for field in known.as_object().unwrap().keys() {
+                let checked = read.iter().any(|(name, _)| name == field);
+                assert!(checked || field == "type", "{field}");
+            }
+            for (field, value) in read {
                 assert_eq!(known.get(field), value.map(Value::from).as_ref(), "{field}");
             }
         }
