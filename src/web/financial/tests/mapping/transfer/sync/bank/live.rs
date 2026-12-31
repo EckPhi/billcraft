@@ -2,7 +2,7 @@
 use super::*;
 use crate::financial::contract::{BankQuery, ErpRequest, RequestOutcome, RequestResult};
 
-struct Live(#[allow(dead_code)] tokio::task::JoinSet<()>);
+pub(super) struct Live(#[allow(dead_code)] tokio::task::JoinSet<()>);
 
 impl Live {
     fn start(world: &World) -> Self {
@@ -14,7 +14,7 @@ impl Live {
 
 impl World {
     /// The settings page's view of the live connection, once it looks as expected.
-    async fn live(&self, filter: impl Fn(&Value) -> bool) -> Value {
+    pub(super) async fn live(&self, filter: impl Fn(&Value) -> bool) -> Value {
         let mut last = Value::Null;
         for _ in 0..500 {
             last = self.fixture.overview().await["connection"]["live"].clone();
@@ -31,7 +31,7 @@ impl World {
             .await
     }
 
-    async fn open(&self) -> Live {
+    pub(super) async fn open(&self) -> Live {
         let live = Live::start(self);
         self.condition("connected").await;
         wait_for(|| self.waiting().then_some(())).await;

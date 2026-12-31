@@ -25,7 +25,7 @@ The manifest's required `endpoints` array lists every request that the adapter c
 ]
 ```
 
-Names are unique. A path is absolute and in its final form, without a host, query, fragment or `..` segments. `upsert_invoice`, `upsert_credit_note` and `attach_original` use POST, and `lookup_invoice_write` uses GET. `read_changes` and `answer_requests` use POST, and `read_upload` uses GET, see [Live connection](#live-connection). Other operations use either method, but a POST must be read-only at the ERP. `queryFields` lists the query keys that the adapter may set. An endpoint serves only the operation it declares, so repeat a path under another name to share it. The manifest never contains an origin, credential or company.
+Names are unique. A path is absolute and in its final form, without a host, query, fragment or `..` segments. `upsert_invoice`, `upsert_credit_note` and `attach_original` use POST, and `lookup_invoice_write` uses GET. `read_changes`, `answer_requests` and `send_overview` use POST, and `read_upload` uses GET, see [Live connection](#live-connection). Other operations use either method, but a POST must be read-only at the ERP. `queryFields` lists the query keys that the adapter may set. An endpoint serves only the operation it declares, so repeat a path under another name to share it. The manifest never contains an origin, credential or company.
 
 ### Authorization
 
@@ -160,6 +160,14 @@ Scheduled reads continue at the same intervals. They are cheap, and they find wh
 
 BillCraft answers requests of an unknown kind as unsupported. It remembers finished requests for 90 days, so a request that arrives twice is carried out once.
 
+**Open work in the ERP.** The BillCraft page in the ERP can show what is open in BillCraft. An administrator turns this on with **Show open work in the ERP** on the ERP plugin's page. It is off by default, and off again for another company or ERP.
+
+- It lists invoices waiting for review, ERP records that need a decision, and open issues. Issues that somebody acknowledged or ignored, and unpaid invoices that are not due yet, are left out.
+- The ERP shows it to everybody who can read supplier invoices of this company. An entry has the vendor or name, invoice number, date, amount, due date and a link. Bank details, error messages and credentials stay in BillCraft. See [the exact fields](#open-work).
+- BillCraft sends it after a change, at most every 30 seconds, and again after an interruption. It sends 50 entries of each list with the complete count.
+- **Address for links** is where people open BillCraft. The links work only where that address does. People sign in to BillCraft as usual.
+- Turning it off deletes the overview in the ERP. If the connection is turned off or removed first, the ERP keeps the last one until BillCraft has been away for a week.
+
 The plugin's page shows whether the connection works and when a change or request last arrived.
 
 - Turning the connection off, another credential or another company ends the open request at once.
@@ -253,6 +261,27 @@ These three operations are optional and belong together. An adapter without them
 `read_upload` returns the file of a request. The endpoint sends the raw PDF, up to 20 MiB. The host keeps it, and gives the adapter only `{"sha256": "<hex digest>", "size": 1234}`. The adapter returns the digest, and the host accepts only the one in the request.
 
 `answer_requests` reports results. An outcome is `done`, `known` for a file that BillCraft already has, `refused`, `not_allowed` or `unsupported`. `document` is the BillCraft document, and `reason` is a short code. The ERP must accept the same result more than once, and ignore results of requests that it no longer has.
+
+### Open work
+
+`send_overview` tells the ERP what is open in BillCraft. It is optional and needs the three operations above. `reader` is the one of `read_changes`. `overview` replaces the previous one, and is null while an administrator has not turned it on. The ERP then deletes what it has.
+
+```json
+{"reader": "1f0c", "overview": {"version": 1, "made_at": "2026-12-31T10:00:00Z", "sections": [
+  {"id": "inbox", "count": 63, "url": "https://billcraft.example.com/#/open/<organization>/inbox", "entries": [
+    {"id": "<document>", "kind": "review", "title": "Example Energy", "invoice_number": "R-1", "invoice_date": "2026-12-01",
+     "month": null, "amount": {"amount": "120.10", "currency": "EUR", "scale": 2}, "due": null,
+     "url": "https://billcraft.example.com/#/open/<organization>/inbox/<document>"}]},
+  {"id": "erp_records", "count": 0, "url": "…", "entries": []},
+  {"id": "issues", "count": 0, "url": "…", "entries": []}]}}
+```
+
+- `version` rises only with a change that an ERP module could misunderstand. The ERP must ignore sections and fields that it does not know, and show an unknown `kind` in a general way.
+- `count` is complete. `entries` holds the first 50.
+- `id` stays the same while the entry is open, and is unique in its section.
+- `kind` is `review` in the Inbox, `erp_sync` for ERP records, and one of these for issues: `overdue`, `partly_paid`, `no_due_date`, `overpaid`, `payment_unknown`, `type_question`, `missing_tag`, `missing_pdf`, `export_failed`, `monthly_export`, `bank_data`, `collection` or `plugin_missing`.
+- `title` is the vendor, or else the name of the export destination, integration or plugin. `invoice_number` is the file name if there is no number yet. `month` belongs to a monthly export. `amount` is the total in the Inbox, and the open or overpaid amount of an issue. Everything except `id`, `kind`, `count` and `entries` can be null.
+- `url` starts with http or https and contains no credential. It is null without an address.
 
 ### Reading invoices back
 

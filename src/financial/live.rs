@@ -9,7 +9,7 @@
 use super::contract::{ChangeBatch, Data, ErpRequest, Operation, RequestOutcome, RequestResult};
 use super::contract::{Request, Scope};
 use super::service::{self, scope, with_org, Error, Outcome, Session};
-use super::{bank, link, notify, storage, transfer, transport, valid_digest};
+use super::{bank, link, notify, overview, storage, transfer, transport, valid_digest};
 use crate::model::DocStatus;
 use crate::store::{IntakeError, Store};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -61,14 +61,14 @@ const RESERVED: Duration = seconds(90);
 const ANSWERS: usize = 50;
 const REMEMBERED: i64 = 90 * 24 * 3600;
 
-const fn seconds(count: u64) -> Duration {
+pub(super) const fn seconds(count: u64) -> Duration {
     Duration::from_millis(count * if cfg!(test) { 20 } else { 1000 })
 }
 
-/// Withdraws what people in the ERP may ask for. The permission belongs to one company.
+/// Withdraws what people in the ERP may ask for and see. The permission belongs to one company.
 pub(super) fn revoke(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE erp_live SET uploads=0 WHERE connection IN
+        "UPDATE erp_live SET uploads=0, overview=0, address=NULL WHERE connection IN
          (SELECT id FROM erp_connections WHERE org_id=?1)",
         [org],
     )?;
@@ -100,9 +100,36 @@ struct Status {
     http_status: Option<u16>,
     /// When the ERP last answered.
     contact_at: Option<i64>,
+    /// Counts the times that the ERP answered after an interruption, or lost its list.
+    #[serde(skip)]
+    contacts: u32,
+    #[serde(skip)]
+    overview: Option<overview::Delivery>,
 }
 
 impl Board {
+    /// Which contact with the ERP this is, while the connection works.
+    pub(super) fn contact(&self, org: &str, revision: &str) -> Option<u32> {
+        let status = self.get(org, revision)?;
+        (status.condition == Condition::Connected).then_some(status.contacts)
+    }
+
+    pub(super) fn deliver(&self, org: &str, revision: &str, delivery: Option<overview::Delivery>) {
+        self.change(org, revision, |status| status.overview = delivery);
+    }
+
+    fn connected(&self, org: &str, revision: &str, reset: bool) {
+        self.change(org, revision, |seen| {
+            if reset || seen.condition != Condition::Connected {
+                seen.contacts += 1;
+            }
+            seen.condition = Condition::Connected;
+            seen.outcome = None;
+            seen.http_status = None;
+            seen.contact_at = Some(transfer::now());
+        });
+    }
+
     fn change(&self, org: &str, revision: &str, change: impl FnOnce(&mut Status)) {
         let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let status = all.entry(org.to_owned()).or_insert_with(|| Status {
@@ -111,6 +138,8 @@ impl Board {
             outcome: None,
             http_status: None,
             contact_at: None,
+            contacts: 0,
+            overview: None,
         });
         if status.revision != revision {
             status.revision = revision.to_owned();
@@ -118,6 +147,7 @@ impl Board {
             status.outcome = None;
             status.http_status = None;
             status.contact_at = None;
+            status.overview = None;
         }
         change(status);
     }
@@ -136,15 +166,13 @@ pub(super) struct View {
     status: Option<Status>,
     heard_at: Option<i64>,
     uploads: bool,
+    /// `null` if the adapter cannot send the overview.
+    overview: Option<overview::View>,
 }
 
 /// Whether the adapter can wait for changes.
 pub(super) fn supported(definition: &serde_json::Value) -> bool {
-    transport::declared(definition).is_ok_and(|endpoints| {
-        endpoints
-            .iter()
-            .any(|endpoint| endpoint.operation == Operation::ReadChanges)
-    })
+    transport::offers(definition, Operation::ReadChanges)
 }
 
 pub(super) fn view(
@@ -152,11 +180,17 @@ pub(super) fn view(
     db: &Connection,
     org: &str,
     record: &storage::Record,
+    definition: &serde_json::Value,
     enabled: bool,
 ) -> rusqlite::Result<View> {
     let saved = saved(db, &scope(org, record))?;
+    let status = enabled.then(|| board.get(org, &record.revision)).flatten();
+    let delivery = status.as_ref().and_then(|status| status.overview);
     Ok(View {
-        status: enabled.then(|| board.get(org, &record.revision)).flatten(),
+        overview: overview::supported(definition)
+            .then(|| overview::view(db, record, delivery))
+            .transpose()?,
+        status,
         heard_at: saved.heard_at,
         uploads: saved.uploads,
     })
@@ -245,6 +279,12 @@ pub async fn run(store: Arc<Store>) {
                 .or_insert_with(crate::model::new_id);
             open.entry(org.clone()).or_insert_with(|| {
                 let mut task = tokio::task::JoinSet::new();
+                task.spawn(overview::keep_sent(
+                    store.clone(),
+                    org.clone(),
+                    revision.clone(),
+                    reader.clone(),
+                ));
                 task.spawn(keep_open(
                     store.clone(),
                     org,
@@ -472,13 +512,9 @@ async fn converse(
             _ => return Err((Error::Erp(Outcome::AdapterError, None), took)),
         };
         let pause = pace.answered(&batch, took);
+        let reset = batch.reset;
         receive(store, revision, &scope, batch).map_err(at_once)?;
-        store.erp_live.change(org, revision, |seen| {
-            seen.condition = Condition::Connected;
-            seen.outcome = None;
-            seen.http_status = None;
-            seen.contact_at = Some(transfer::now());
-        });
+        store.erp_live.connected(org, revision, reset);
         // The next request in line does not wait.
         if due != Some(0) {
             tokio::time::sleep(pause).await;
@@ -515,7 +551,8 @@ fn receive(store: &Store, revision: &str, scope: &Scope, batch: ChangeBatch) -> 
         tx.execute(
             "INSERT INTO erp_live(connection, company, position, heard_at) VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(connection, company) DO UPDATE
-             SET position=excluded.position, heard_at=coalesce(excluded.heard_at, heard_at)",
+             SET position=excluded.position, heard_at=coalesce(excluded.heard_at, heard_at)
+             WHERE position IS NOT excluded.position OR excluded.heard_at IS NOT NULL",
             params![
                 scope.connection,
                 scope.company,

@@ -716,6 +716,7 @@ async fn api_tokens_cannot_use_the_connection() {
         ("POST", "/api/erp-preview"),
         ("PUT", "/api/erp-connection/unattended"),
         ("PUT", "/api/erp-connection/requests"),
+        ("PUT", "/api/erp-connection/overview"),
         ("GET", "/api/erp-links"),
         ("POST", "/api/erp-links"),
         ("POST", "/api/erp-links/x"),

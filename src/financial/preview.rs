@@ -348,7 +348,7 @@ fn judge(state: &State, doc: &Document, credit_notes: bool, text: &dyn Fn() -> P
 }
 
 /// The reviewed total as an exact decimal, if the contract can carry it.
-fn total(doc: &Document) -> Option<String> {
+pub(super) fn total(doc: &Document) -> Option<String> {
     let exact = doc.invoice_details.fields.get(&Field::Total).cloned();
     let text = exact.flatten().or_else(|| {
         doc.amount

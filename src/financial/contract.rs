@@ -355,6 +355,8 @@ pub enum Operation {
     ReadChanges,
     ReadUpload,
     AnswerRequests,
+    /// Tells the ERP what is open in BillCraft. See [`super::overview`].
+    SendOverview,
 }
 
 impl Operation {
@@ -437,6 +439,75 @@ pub enum Request {
     AnswerRequests {
         results: Vec<RequestResult>,
     },
+    /// Replaces the previous overview. Repeating it changes nothing.
+    SendOverview {
+        /// The same as for `ReadChanges`.
+        reader: String,
+        /// `None` if an administrator has not turned it on. The ERP then forgets the previous one.
+        overview: Option<OpenWork>,
+    },
+}
+
+/// What is open in BillCraft. People in the ERP see it, so it names every field that they get.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenWork {
+    pub version: u32,
+    /// UTC, RFC 3339.
+    pub made_at: String,
+    pub sections: Vec<OpenSection>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionId {
+    /// Invoices that wait for their review.
+    Inbox,
+    /// ERP records that need a decision in BillCraft.
+    ErpRecords,
+    /// Everything else that needs a person.
+    Issues,
+}
+
+impl SectionId {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Inbox => "inbox",
+            Self::ErpRecords => "erp_records",
+            Self::Issues => "issues",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenSection {
+    pub id: SectionId,
+    /// All of them, although `entries` is limited.
+    pub count: u32,
+    pub url: Option<String>,
+    pub entries: Vec<OpenEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenEntry {
+    /// Unique in its section, and the same as long as the entry is open.
+    pub id: String,
+    /// A code that the ERP translates. An ERP must expect new ones.
+    pub kind: String,
+    /// The vendor of an invoice, or else the name of the destination, integration or plugin.
+    pub title: Option<String>,
+    /// The file name if the number is not known yet.
+    pub invoice_number: Option<String>,
+    pub invoice_date: Option<NaiveDate>,
+    /// The month of an export (YYYY-MM).
+    pub month: Option<String>,
+    /// The total of an invoice in the Inbox, or else what the issue is about, such as the open amount.
+    pub amount: Option<Money>,
+    pub due: Option<NaiveDate>,
+    /// Opens the entry in BillCraft.
+    pub url: Option<String>,
 }
 
 /// What a person in the ERP wants from BillCraft.
@@ -516,6 +587,7 @@ impl Request {
             Self::ReadChanges { .. } => Operation::ReadChanges,
             Self::ReadUpload { .. } => Operation::ReadUpload,
             Self::AnswerRequests { .. } => Operation::AnswerRequests,
+            Self::SendOverview { .. } => Operation::SendOverview,
         }
     }
 
@@ -687,6 +759,7 @@ pub enum Data {
     /// The digest of the file that the host received.
     ReadUpload(String),
     AnswerRequests(()),
+    SendOverview(()),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

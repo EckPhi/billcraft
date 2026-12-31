@@ -7,6 +7,7 @@ use std::io::Read;
 mod attention;
 mod month;
 mod notifications;
+mod overview;
 
 const PREVIEW: &str = "/api/booking-exports/preview";
 const EXPORT: &str = "/api/booking-exports";
