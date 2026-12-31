@@ -133,6 +133,21 @@ uses current classifications and may leave an older file in its previous folder.
 never overwrite a different PDF at the same path: a filename collision adds the invoice ID
 (and a counter if needed). Repeating an export with identical content reuses its existing path.
 
+### Tags at the destination
+
+Some destinations have tags of their own. Since BillCraft 2.15.0, they get the tags that an invoice shows:
+
+| Destination | Tags |
+| --- | --- |
+| Paperless-ngx (plugin 1.2.0) | As tags of the document. Missing ones are added. |
+| sevdesk (plugin 1.3.0) | As tags of the voucher |
+| Webhook | In [`classification`](#webhook-payload-and-api) |
+| Folder and ZIP | As folders, see above |
+
+Lexware Office and email have no tags. Tags never make an export fail: if the destination does not accept
+some, the invoice's export says which ones are missing and why. An invoice that was already exported does not get
+later tag changes.
+
 ### Monthly packages by bank booking date
 
 A folder destination can receive whole months instead of single invoices, for example for a tax

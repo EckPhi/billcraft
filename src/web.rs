@@ -438,6 +438,8 @@ fn router_with_credentials(
             post(financial::confirm_bank_period).delete(financial::withdraw_bank_period),
         )
         .route("/api/erp-bank/entries", get(financial::bank_entries))
+        .route("/api/v1/invoices", get(financial::records::invoices))
+        .route("/api/v1/payments", get(financial::records::payments))
         .route("/api/erp-payments/{id}", get(financial::invoice_payment))
         .route("/api/credit-links/{id}", get(financial::credit_links))
         .route(
@@ -638,6 +640,8 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
             ["", "api", "documents", _, "payment", "pages", _]
             | ["", "api", "documents", _, "payment", "pages", _, "boxes" | "place"],
         ) => &["read"],
+        // Bank data has its own scope, so earlier credentials never gain access to it.
+        (&Method::GET, ["", "api", "v1", "invoices" | "payments"]) => &["finance"],
         (&Method::POST, ["", "api", "documents", "upload"]) => &["upload"],
         (&Method::POST, ["", "api", "erp-changes"]) => &["notify"],
         (&Method::POST, ["", "api", "run"]) => &["collect"],
