@@ -266,7 +266,7 @@ BillCraft then checks every linked record. A draft that changed after the backup
 
 ## ERPNext and Odoo Community
 
-Both adapters support the same operations, so neither ERP has an operation that the other lacks. They differ in what the ERP itself can store or prove:
+Both adapters support the same operations, so neither ERP has an operation that the other lacks. Version 0.8.0 of both has no [vendor sync](#vendor-sync) yet. The ERPs differ in what the ERP itself can store or prove:
 
 | | ERPNext | Odoo Community |
 | --- | --- | --- |
@@ -275,8 +275,9 @@ Both adapters support the same operations, so neither ERP has an operation that 
 | Invoice, credit note | Draft purchase invoice, also with **Is Return** | Draft vendor bill, draft vendor credit note |
 | Vendor | Supplier | Contact |
 | Tag | One cost center. A draft with several is refused | Analytic accounts, at most one of each plan |
-| Tax | One tax row for each tax that fits exactly one account | One purchase tax, only for an invoice with a single rate |
+| Tax | One tax row for each tax that fits exactly one account | One purchase tax, only for an invoice with a single rate and if exactly one purchase tax fits it. That is rare with the German and Austrian charts of accounts |
 | Tax does not fit | Gross total on one line, and the reviewed taxes as text for the accountant | The same |
+| No posting date reviewed | The day on which someone submits the invoice | The invoice date |
 | Credited invoice | Linked if ERPNext accepts the reference, without assigning it | Only the number, because Odoo would reconcile a linked bill on posting |
 | One payment for several invoices, matched with several bookings | Not reported, because the ERP does not record the shares | The same |
 | Booking matched directly with an invoice | Not reported. It needs a Payment Entry | Reported |
@@ -285,7 +286,7 @@ Both adapters support the same operations, so neither ERP has an operation that 
 
 Any tag can be mapped, whatever its group stands for. Cost centers and analytic accounts are only the ERP's side of a mapping.
 
-If an adapter or module lacks an operation, **Test connection** lists it, and the functions that need it stay off. If the ERP cannot prove a payment or an amount, the adapter leaves it out, and BillCraft shows the payment status as **Unknown** instead of guessing. The README of each module has the full list of rules.
+If an adapter lacks an operation, **Test connection** lists it, and the functions that need it stay off. The test does not notice an outdated module in the ERP. That shows as an error when the function is used, so update the module before the adapter. If the ERP cannot prove a payment or an amount, the adapter leaves it out, and BillCraft follows the rules under [Bank data and payments](#bank-data-and-payments) instead of guessing. The README of each module has the full list of rules.
 
 ## Guest ABI
 
