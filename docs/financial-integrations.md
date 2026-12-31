@@ -25,7 +25,7 @@ The manifest's required `endpoints` array lists every request that the adapter c
 ]
 ```
 
-Names are unique. A path is absolute and in its final form, without a host, query, fragment or `..` segments. `upsert_invoice`, `upsert_credit_note` and `attach_original` use POST, and `lookup_invoice_write` uses GET. Other operations use either method, but a POST must be read-only at the ERP. `queryFields` lists the query keys that the adapter may set. An endpoint serves only the operation it declares, so repeat a path under another name to share it. The manifest never contains an origin, credential or company.
+Names are unique. A path is absolute and in its final form, without a host, query, fragment or `..` segments. `upsert_invoice`, `upsert_credit_note` and `attach_original` use POST, and `lookup_invoice_write` uses GET. `read_changes` and `answer_requests` use POST, and `read_upload` uses GET, see [Live connection](#live-connection). Other operations use either method, but a POST must be read-only at the ERP. `queryFields` lists the query keys that the adapter may set. An endpoint serves only the operation it declares, so repeat a path under another name to share it. The manifest never contains an origin, credential or company.
 
 ### Authorization
 
@@ -144,7 +144,33 @@ The invoice details show the **payment according to the bank**, separately from 
 
 Removing an account deletes its bookings and confirmations from BillCraft. Another ERP address or adapter deletes all of them. Another company starts without accounts, and the previous ones return with the previous company.
 
+### Live connection
+
+BillCraft keeps one request open to the ERP for each organization whose connection is on. The ERP answers as soon as something changed, or after about 25 seconds without a change, and BillCraft asks again. BillCraft opens this connection, so it also works where the ERP cannot reach BillCraft, for example the desktop app. It needs an adapter with `read_changes` and a current BillCraft module in the ERP, but no setup of its own.
+
+The ERP keeps an ordered list of changes. BillCraft reads what a change names, as with [notifications](#notifications-from-the-erp), and saves the position in the list together with that work. It sends the saved position with the next request, and the ERP then deletes what came before it. If BillCraft, the ERP or the network stops in between, the same changes arrive again, which only causes another read. If the ERP does not know the position, for example after a restore or after BillCraft was off for more than a week, BillCraft reads everything again.
+
+Scheduled reads continue at the same intervals. They are cheap, and they find what the list cannot contain, such as records that were imported directly into the ERP's database.
+
+**Requests from the ERP.** People in the ERP can also ask BillCraft to do something, and the ERP shows them the result. An administrator allows each kind of request on the ERP plugin's page. All are off at first, and off again for another company or ERP.
+
+| Request | What BillCraft does |
+| --- | --- |
+| Upload | Fetches a PDF that was uploaded in the ERP and adds it to the Inbox, like an [upload with an automation credential](automation.md). A person still reviews it |
+
+BillCraft answers requests of an unknown kind as unsupported. It remembers finished requests for 90 days, so a request that arrives twice is carried out once.
+
+The plugin's page shows whether the connection works and when a change or request last arrived.
+
+- Turning the connection off, another credential or another company ends the open request at once.
+- After an error BillCraft waits longer before each new attempt, up to five minutes. If a proxy ends requests early, BillCraft asks the ERP to answer sooner. Allow requests of at least 40 seconds in the ERP's web server to avoid this.
+- Only one BillCraft can use the live connection of a company. A second one, such as a copy of the same data, shows that it is in use and continues with scheduled reads.
+- While the live connection works, the ERP does not also send notifications for the same changes.
+- An open request holds up no transfers, bank reads or shutdown.
+
 ### Notifications from the ERP
+
+If the ERP can reach BillCraft over HTTPS, it can also send notifications by itself. They are not necessary with a [live connection](#live-connection), which the ERP prefers while it works.
 
 The BillCraft module in the ERP can say that something changed, so BillCraft does not have to wait for its next scheduled read. Scheduled reads continue, because a notification can get lost and the ERP cannot always reach BillCraft, for example the desktop app.
 
@@ -175,7 +201,7 @@ BillCraft reads only the months and records that were named. Repeated notificati
 
 ### Backups
 
-Backups that include invoices also include the ERP address, adapter, company, mappings, record links, unfinished transfers, selected bank accounts and confirmed periods, even without settings. Mappings and links of companies that the connection used before are included, because they apply again if it returns to that company. They never contain the credential or the bookings, which BillCraft reads again. After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
+Backups that include invoices also include the ERP address, adapter, company, mappings, record links, unfinished transfers, selected bank accounts and confirmed periods, even without settings. Mappings and links of companies that the connection used before are included, because they apply again if it returns to that company. They never contain the credential, the bookings, which BillCraft reads again, or the position and permissions of the [live connection](#live-connection). After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
 
 BillCraft then checks every linked record. A draft that changed after the backup counts as edited, so you decide which version to keep. Unfinished transfers first look up their original key. Unattended ones then wait for a person while unattended sync is off. Invoices that were sent after the backup have no link, but the ERP preview finds them by their document ID, and you can link them again. Do not let the original and the restored installation use the same ERP at the same time.
 
@@ -204,6 +230,29 @@ If lookup finds no recorded result, the caller can explicitly replay the identic
 The host refuses to send a file that is missing, larger than 25 MiB or different from the reviewed document. An upload may take up to 100 seconds. The endpoint must verify the digest, store the file at most once per key and never replace another file. It replies with the file's ID and digest, and the host accepts only the digest it sent.
 
 After `uncertain_write`, read the invoice and look for the digest in `attachments`, or repeat the request with the same key.
+
+### Changes and requests
+
+These three operations are optional and belong together. An adapter without them works with scheduled reads.
+
+`read_changes` returns what changed after `position`, and may wait up to `wait_seconds` for something. `reader` is a random ID of this BillCraft process, so the ERP can tell two installations apart. `accepts` lists the kinds of requests that the administrator allowed, such as `upload`. The host allows this call 40 seconds, and does not repeat it by itself.
+
+```json
+{"position": "k3v9:118", "reset": false,
+ "bank_periods": [{"account": "bank-a", "from": "2026-11-01", "through": "2026-11-30"}],
+ "invoices": ["ACC-PINV-2026-00012"],
+ "requests": [{"id": "8f1c", "kind": "upload", "input": {"file_name": "invoice.pdf", "sha256": "<hex digest>"}}]}
+```
+
+- The next call with the returned position confirms the batch. Until then, the ERP must return it again. Repeat a request until it has a result.
+- Assign positions in the order in which changes become visible, not in which they were made. Otherwise a transaction that commits late can be skipped.
+- `reset` means that the ERP cannot tell what happened since `position`. BillCraft then reads everything again.
+- Return at most 500 periods, invoices and requests each. The rest follows with the next call.
+- The ERP refuses a second reader of the same company with HTTP 409.
+
+`read_upload` returns the file of a request. The endpoint sends the raw PDF, up to 20 MiB. The host keeps it, and gives the adapter only `{"sha256": "<hex digest>", "size": 1234}`. The adapter returns the digest, and the host accepts only the one in the request.
+
+`answer_requests` reports results. An outcome is `done`, `known` for a file that BillCraft already has, `refused`, `not_allowed` or `unsupported`. `document` is the BillCraft document, and `reason` is a short code. The ERP must accept the same result more than once, and ignore results of requests that it no longer has.
 
 ### Reading invoices back
 
@@ -292,7 +341,7 @@ A successful empty page and unsupported operations are distinct:
 
 ### Compatibility
 
-The bank details of a transaction, `settlement` and the record kind `bank_account` were added to contract version 1 after BillCraft 2.10.0. They are optional, so earlier adapters still work. Earlier BillCraft versions reject replies that contain them, so an adapter that sends them must set `minBillCraftVersion` to the first release that supports them. The same applies to `upsert_credit_note` and the fields `kind` and `credited_invoice`. An adapter without them receives no credit notes and only sees requests that it already knows.
+The bank details of a transaction, `settlement` and the record kind `bank_account` were added to contract version 1 after BillCraft 2.10.0. They are optional, so earlier adapters still work. Earlier BillCraft versions reject replies that contain them, so an adapter that sends them must set `minBillCraftVersion` to the first release that supports them. The same applies to `read_changes`, `read_upload` and `answer_requests`, to `upsert_credit_note` and to the fields `kind` and `credited_invoice`. An adapter without them receives no credit notes and only sees requests that it already knows.
 
 ## Adapter conformance
 
