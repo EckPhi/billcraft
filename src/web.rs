@@ -317,6 +317,10 @@ fn router_with_credentials(
             "/api/erp-connection/unattended",
             put(financial::set_unattended),
         )
+        .route(
+            "/api/erp-connection/requests",
+            put(financial::allow_requests),
+        )
         .route("/api/erp-connection/test", post(financial::test))
         .route("/api/erp-connection/try", post(financial::try_out))
         .route(
@@ -2695,59 +2699,11 @@ async fn upload_scan(
             metadata.fill_missing(&text);
         }
     }
-    let vendor = metadata
-        .vendor
-        .as_deref()
-        .and_then(|name| web.app.store.vendor_for(&org.id, name, None));
-    let ambiguous_vendor = metadata.vendor.is_some() && vendor.is_none();
-    let accepted = accepted && !ambiguous_vendor;
-    let doc = Document {
-        id: new_id(),
-        org_id: org.id,
-        doc_type: "invoice".into(),
-        date: metadata.date.unwrap_or_default(),
-        vendor: vendor
-            .as_ref()
-            .map(|v| v.name.clone())
-            .or(metadata.vendor)
-            .unwrap_or_default(),
-        vendor_id: vendor.map(|v| v.id),
-        invoice_id: metadata.invoice_id.unwrap_or_default(),
-        amount: metadata.amount,
-        currency: metadata.currency,
-        note: String::new(),
-        provider: "scan".into(),
-        integration_id: None,
-        status: if accepted {
-            DocStatus::Accepted
-        } else {
-            DocStatus::Pending
-        },
-        created_at: Utc::now(),
-        deleted_at: None,
-        exported_at: None,
-        pdf_file: String::new(),
-        pdf_sha256: String::new(),
-        invoice_details: crate::invoice_details::Details {
-            fields: metadata
-                .exact_amount
-                .map(|amount| (crate::invoice_details::Field::Total, Some(amount)))
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        },
-        payment_review: None,
-        email: None,
-        metadata: if ambiguous_vendor {
-            BTreeMap::from([("vendor_match_ambiguous".into(), true.into())])
-        } else {
-            Default::default()
-        },
-        exports: Default::default(),
-        run_id: None,
-        tags: Default::default(),
-        type_check: None,
-    };
+    let mut doc = crate::scan::document(&web.app.store, &org.id, metadata);
+    let accepted = accepted && !doc.metadata.contains_key("vendor_match_ambiguous");
+    if accepted {
+        doc.status = DocStatus::Accepted;
+    }
     let (id, status, duplicate, deleted, export_queued, awaiting_text) =
         match web.app.store.store_document(doc, &pdf) {
             Ok(saved) => {

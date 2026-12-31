@@ -6,9 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(super) const MAX_BODY: usize = 512 * 1024;
+/// The largest file that the Inbox accepts from an upload.
+pub(super) const MAX_UPLOAD: usize = 20 << 20;
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
 /// Uploading an original takes longer than exchanging JSON.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(100);
+/// The ERP holds a request for changes for up to 25 seconds before it answers.
+const WAITING_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 40 });
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize)]
@@ -33,6 +37,20 @@ pub enum CallResult {
 pub struct Original {
     pub bytes: axum::body::Bytes,
     pub sha256: [u8; 32],
+}
+
+/// The file of a `read_upload` request. The adapter only sees its digest.
+pub(super) type Received = Arc<Mutex<Option<Vec<u8>>>>;
+
+/// Ends requests as soon as the sender is dropped.
+pub(super) type Lifeline = tokio::sync::watch::Receiver<()>;
+
+async fn cut(lifeline: Option<Lifeline>) {
+    match lifeline {
+        // Nothing is ever sent, so this returns when the sender is gone.
+        Some(mut lifeline) => while lifeline.changed().await.is_ok() {},
+        None => std::future::pending().await,
+    }
 }
 
 pub trait Exchange: Send + Sync {
@@ -225,8 +243,15 @@ fn check_endpoints(origin: &Url, endpoints: &[Endpoint]) -> anyhow::Result<()> {
                     .query_pairs()
                     .all(|(name, _)| !endpoint.query_fields.contains(name.as_ref()))
                 && (!endpoint.operation.is_write() || endpoint.method == Method::POST)
-                && (endpoint.operation != Operation::LookupInvoiceWrite
-                    || endpoint.method == Method::GET),
+                && (!matches!(
+                    endpoint.operation,
+                    Operation::LookupInvoiceWrite | Operation::ReadUpload
+                ) || endpoint.method == Method::GET)
+                // These change what the ERP remembers, so a cache must not answer them.
+                && (!matches!(
+                    endpoint.operation,
+                    Operation::ReadChanges | Operation::AnswerRequests
+                ) || endpoint.method == Method::POST),
             "Invalid financial integration endpoint grant"
         );
     }
@@ -244,6 +269,8 @@ pub struct Https {
     authorize: Authorize,
     observations: Observations,
     checkpoint: Option<WriteCheckpoint>,
+    lifeline: Option<Lifeline>,
+    received: Received,
 }
 
 impl Https {
@@ -274,7 +301,16 @@ impl Https {
             authorize,
             observations,
             checkpoint: None,
+            lifeline: None,
+            received: Received::default(),
         })
+    }
+
+    /// For the live connection, which must end at once and receives files.
+    pub(super) fn with_lifeline(mut self, lifeline: Lifeline, received: Received) -> Self {
+        self.lifeline = Some(lifeline);
+        self.received = received;
+        self
     }
 
     pub(super) fn with_checkpoint(mut self, checkpoint: Option<WriteCheckpoint>) -> Self {
@@ -332,12 +368,18 @@ impl Https {
         deadline: Instant,
     ) -> CallResult {
         let write = endpoint.operation.is_write();
-        let attempt_timeout = if original.is_some() {
-            UPLOAD_TIMEOUT
-        } else {
-            ATTEMPT_TIMEOUT
+        let attempt_timeout = match endpoint.operation {
+            Operation::ReadUpload => UPLOAD_TIMEOUT,
+            Operation::ReadChanges => WAITING_TIMEOUT,
+            _ if original.is_some() => UPLOAD_TIMEOUT,
+            _ => ATTEMPT_TIMEOUT,
         };
-        let attempts = if write { 1 } else { 3 };
+        // The live connection decides itself when to ask again.
+        let attempts = if write || endpoint.operation == Operation::ReadChanges {
+            1
+        } else {
+            3
+        };
         for attempt in 0..attempts {
             let time = deadline.saturating_duration_since(Instant::now());
             if time.is_zero() {
@@ -373,7 +415,7 @@ impl Https {
             let (error, delay) = match request.send().await {
                 Ok(response) if response.status().is_success() => {
                     self.observe(|seen| seen.may_have_written = write);
-                    match read_body(response).await {
+                    match self.receive(endpoint.operation, response).await {
                         Ok(body) => {
                             self.observe(|seen| {
                                 *seen = Observed {
@@ -433,6 +475,24 @@ impl Https {
         }
         CallResult::Error(ProviderError::Unavailable)
     }
+
+    /// The text for the adapter. A file stays here, and only its digest and size go on.
+    async fn receive(
+        &self,
+        operation: Operation,
+        response: reqwest::Response,
+    ) -> Result<String, Failure> {
+        if operation != Operation::ReadUpload {
+            return String::from_utf8(read_body(response, MAX_BODY).await?)
+                .map_err(|_| Failure::UnreadableBody);
+        }
+        use sha2::{Digest, Sha256};
+        let file = read_body(response, MAX_UPLOAD).await?;
+        let sha256 = crate::store::hex(&Sha256::digest(&file));
+        let about = serde_json::json!({"sha256": sha256, "size": file.len()});
+        *self.received.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+        Ok(about.to_string())
+    }
 }
 
 fn http_failure(status: StatusCode, write: bool) -> ProviderError {
@@ -464,13 +524,16 @@ impl Exchange for Https {
             Ok(endpoint) => endpoint,
             Err(error) => return CallResult::Error(error),
         };
-        tokio::runtime::Handle::current().block_on(self.request(
-            endpoint,
-            idempotency_key,
-            original,
-            &call,
-            deadline,
-        ))
+        tokio::runtime::Handle::current().block_on(async {
+            tokio::select! {
+                biased;
+                () = cut(self.lifeline.clone()) => {
+                    self.failed(Failure::Revoked);
+                    CallResult::Error(ProviderError::Unavailable)
+                }
+                result = self.request(endpoint, idempotency_key, original, &call, deadline) => result,
+            }
+        })
     }
 }
 
@@ -577,19 +640,19 @@ fn transfer_failure(error: &reqwest::Error) -> Failure {
     }
 }
 
-async fn read_body(mut response: reqwest::Response) -> Result<String, Failure> {
+async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, Failure> {
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|error| transfer_failure(&error))?
     {
-        if chunk.len() > MAX_BODY - body.len() {
+        if chunk.len() > limit - body.len() {
             return Err(Failure::UnreadableBody);
         }
         body.extend_from_slice(&chunk);
     }
-    String::from_utf8(body).map_err(|_| Failure::UnreadableBody)
+    Ok(body)
 }
 
 #[cfg(test)]

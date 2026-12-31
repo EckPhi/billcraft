@@ -115,6 +115,7 @@ fn start_workers(
     // An exporter can be installed again right before BillCraft stops.
     web::requeue_unblocked(app);
     tokio::spawn(financial::transfer::run(app.store.clone()));
+    tokio::spawn(financial::live::run(app.store.clone()));
     tokio::spawn(pdf_text::worker(app.store.clone()));
     tokio::spawn(payment::worker::worker(app.store.clone()));
     tokio::spawn(rules::worker(app.clone()));

@@ -1,8 +1,10 @@
 use crate::invoice_details::{printed_decimal, total_label};
+use crate::model::{new_id, DocStatus, Document};
 use crate::pdf_text::Tools;
 use crate::template::{parse_amount, parse_date};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -155,6 +157,58 @@ pub async fn recognize(pdf: &[u8]) -> Option<String> {
         .await
         .ok()
         .and_then(text)
+}
+
+/// An unreviewed invoice for the Inbox, with what the scan or its sender says about it.
+pub(crate) fn document(store: &crate::store::Store, org: &str, metadata: Metadata) -> Document {
+    let vendor = metadata
+        .vendor
+        .as_deref()
+        .and_then(|name| store.vendor_for(org, name, None));
+    let ambiguous_vendor = metadata.vendor.is_some() && vendor.is_none();
+    Document {
+        id: new_id(),
+        org_id: org.to_owned(),
+        doc_type: "invoice".into(),
+        date: metadata.date.unwrap_or_default(),
+        vendor: vendor
+            .as_ref()
+            .map(|v| v.name.clone())
+            .or(metadata.vendor)
+            .unwrap_or_default(),
+        vendor_id: vendor.map(|v| v.id),
+        invoice_id: metadata.invoice_id.unwrap_or_default(),
+        amount: metadata.amount,
+        currency: metadata.currency,
+        note: String::new(),
+        provider: "scan".into(),
+        integration_id: None,
+        status: DocStatus::Pending,
+        created_at: chrono::Utc::now(),
+        deleted_at: None,
+        exported_at: None,
+        pdf_file: String::new(),
+        pdf_sha256: String::new(),
+        invoice_details: crate::invoice_details::Details {
+            fields: metadata
+                .exact_amount
+                .map(|amount| (crate::invoice_details::Field::Total, Some(amount)))
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
+        payment_review: None,
+        email: None,
+        metadata: if ambiguous_vendor {
+            BTreeMap::from([("vendor_match_ambiguous".into(), true.into())])
+        } else {
+            Default::default()
+        },
+        exports: Default::default(),
+        run_id: None,
+        tags: Default::default(),
+        type_check: None,
+    }
 }
 
 pub(crate) fn decode_image(bytes: &[u8]) -> Result<image::DynamicImage> {

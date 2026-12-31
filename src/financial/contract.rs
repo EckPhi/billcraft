@@ -351,6 +351,10 @@ pub enum Operation {
     BookedTransactions,
     ConfirmedAllocations,
     Coverage,
+    /// Waits until the ERP has something new. See [`super::live`].
+    ReadChanges,
+    ReadUpload,
+    AnswerRequests,
 }
 
 impl Operation {
@@ -413,6 +417,75 @@ pub enum Request {
     BookedTransactions(BankQuery),
     ConfirmedAllocations(BankQuery),
     Coverage(BankQuery),
+    /// What is new since `position`. Asking also confirms everything up to it.
+    ReadChanges {
+        /// Identifies this running BillCraft, because only one at a time can read the list.
+        reader: String,
+        /// From the previous batch, or `None` if BillCraft has none.
+        position: Option<String>,
+        /// How long the ERP may hold the request while nothing is new.
+        wait_seconds: u16,
+        /// The kinds of requests that an administrator allows.
+        accepts: Vec<String>,
+    },
+    /// The PDF of an upload request. The host keeps the file, and the adapter only sees its digest.
+    ReadUpload {
+        request: String,
+        sha256: String,
+    },
+    /// Repeating a result changes nothing in the ERP.
+    AnswerRequests {
+        results: Vec<RequestResult>,
+    },
+}
+
+/// What a person in the ERP wants from BillCraft.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErpRequest {
+    /// Stays the same if the ERP sends the request again.
+    pub id: String,
+    /// Text instead of an enum, so that BillCraft can refuse a kind that it does not know.
+    pub kind: String,
+    pub input: serde_json::Value,
+}
+
+/// Everything new since a position, in one step.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeBatch {
+    /// Opaque. Send it with the next `ReadChanges`, once this batch is saved.
+    pub position: String,
+    /// The ERP does not know the requested position, so changes may be missing. Read everything.
+    pub reset: bool,
+    pub bank_periods: Vec<BankQuery>,
+    pub invoices: Vec<RecordId>,
+    pub requests: Vec<ErpRequest>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestOutcome {
+    Done,
+    /// BillCraft already had it.
+    Known,
+    /// It cannot succeed as it is.
+    Refused,
+    /// An administrator has not allowed this kind of request.
+    NotAllowed,
+    /// This BillCraft does not know this kind of request.
+    Unsupported,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestResult {
+    pub request: String,
+    pub outcome: RequestOutcome,
+    /// The BillCraft document that the request created or found.
+    pub document: Option<String>,
+    /// A code for more detail, such as where a known document is.
+    pub reason: Option<String>,
 }
 
 impl Request {
@@ -440,6 +513,9 @@ impl Request {
             Self::BookedTransactions(_) => Operation::BookedTransactions,
             Self::ConfirmedAllocations(_) => Operation::ConfirmedAllocations,
             Self::Coverage(_) => Operation::Coverage,
+            Self::ReadChanges { .. } => Operation::ReadChanges,
+            Self::ReadUpload { .. } => Operation::ReadUpload,
+            Self::AnswerRequests { .. } => Operation::AnswerRequests,
         }
     }
 
@@ -607,6 +683,10 @@ pub enum Data {
     BookedTransactions(Page<BankTransaction>),
     ConfirmedAllocations(Page<Allocation>),
     Coverage(Coverage),
+    ReadChanges(ChangeBatch),
+    /// The digest of the file that the host received.
+    ReadUpload(String),
+    AnswerRequests(()),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

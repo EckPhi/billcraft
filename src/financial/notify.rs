@@ -1,6 +1,6 @@
 //! The ERP's hint that something changed. It carries no accounting data: BillCraft marks what it
 //! already follows as due and reads it through the adapter, so checks and scoping stay in one place.
-use super::contract::DateRange;
+use super::contract::{DateRange, Scope};
 use super::service::{scope, with_org, Error};
 use super::{bank, link, storage, transfer, valid_id};
 use crate::store::Store;
@@ -59,17 +59,15 @@ pub fn receive(store: &Store, org: &str, changes: &Changes) -> Result<(), Error>
         let scope = scope(org, &record);
         let time = transfer::now();
         let tx = db.transaction()?;
-        let mut marked = 0;
-        for period in &changes.bank_periods {
+        let periods = changes.bank_periods.iter().map(|period| {
             let dates = DateRange {
                 from: period.from,
                 through: period.through,
             };
-            marked += bank::storage::changed(&tx, &scope, &period.bank_account, dates, time)?;
-        }
-        for invoice in &changes.invoices {
-            marked += link::storage::changed(&tx, &scope, invoice, time)?;
-        }
+            (period.bank_account.as_str(), dates)
+        });
+        let invoices = changes.invoices.iter().map(String::as_str);
+        let marked = mark(&tx, &scope, periods, invoices, time)?;
         tx.commit()?;
         Ok(marked > 0)
     })?;
@@ -79,11 +77,28 @@ pub fn receive(store: &Store, org: &str, changes: &Changes) -> Result<(), Error>
     Ok(())
 }
 
+/// Marks followed months and invoices as due. Returns how many there were.
+pub(super) fn mark<'a>(
+    db: &rusqlite::Connection,
+    scope: &Scope,
+    periods: impl Iterator<Item = (&'a str, DateRange)>,
+    invoices: impl Iterator<Item = &'a str>,
+    time: i64,
+) -> rusqlite::Result<usize> {
+    let mut marked = 0;
+    for (account, dates) in periods {
+        marked += bank::storage::changed(db, scope, account, dates, time)?;
+    }
+    for invoice in invoices {
+        marked += link::storage::changed(db, scope, invoice, time)?;
+    }
+    Ok(marked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::financial::bank::storage::{self as months, Account, Batch, Window};
-    use crate::financial::contract::Scope;
 
     #[test]
     fn a_change_during_a_read_causes_another_one() {

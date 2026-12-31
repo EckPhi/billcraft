@@ -95,6 +95,7 @@ pub fn connection(db: &Connection, org: &str) -> rusqlite::Result<Option<Record>
 pub fn save(db: &mut Connection, org: &str, record: &Record) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     super::bank::storage::forget(&tx, org, Some(&record.id))?;
+    super::live::forget(&tx, org, Some(&record.id))?;
     tx.execute(
         "DELETE FROM erp_credentials WHERE connection_id IN
          (SELECT id FROM erp_connections WHERE org_id = ?1 AND id <> ?2)",
@@ -178,6 +179,7 @@ pub fn has_credential(db: &Connection, vault: &Vault, connection: &str) -> rusql
 /// Removes the organization's connection, credential, mappings and bank data. The caller provides the transaction.
 pub fn remove(tx: &rusqlite::Transaction<'_>, org: &str) -> rusqlite::Result<()> {
     super::bank::storage::forget(tx, org, None)?;
+    super::live::forget(tx, org, None)?;
     tx.execute(
         "DELETE FROM erp_credentials WHERE connection_id IN
          (SELECT id FROM erp_connections WHERE org_id = ?1)",

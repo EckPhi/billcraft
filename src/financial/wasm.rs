@@ -15,12 +15,16 @@ const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Leaves time for the adapter to report an upload that used its whole attempt.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// A little longer than the request that waits for changes in the ERP.
+const WAITING_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_READ_CALLS: u8 = 8;
 const BASE_FUEL: u64 = 25_000_000;
 const FUEL_PER_BYTE: u64 = 1_000;
 pub(super) const MAX_RUNS: u32 = 4;
 pub(super) static RUNS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(MAX_RUNS as usize);
+/// Requests that wait for changes or a file spend their time idle, so they must not use up the runs above.
+pub(super) static WAITING_RUNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
 pub type Permit = tokio::sync::SemaphorePermit<'static>;
 
 pub fn module(definition: &Value, bytes: &[u8]) -> Result<Module> {
@@ -155,10 +159,11 @@ fn run(
     original: Option<Original>,
 ) -> Reply {
     let operation = request.request.operation();
-    let timeout = if original.is_some() {
-        UPLOAD_TIMEOUT
-    } else {
-        TIMEOUT
+    let timeout = match operation {
+        Operation::ReadUpload => UPLOAD_TIMEOUT,
+        Operation::ReadChanges => WAITING_TIMEOUT,
+        _ if original.is_some() => UPLOAD_TIMEOUT,
+        _ => TIMEOUT,
     };
     let idempotency_key = match request.request.write_identity() {
         Some((document, key)) => {
