@@ -538,3 +538,38 @@ async fn entered_settings_are_tested_without_saving_them() {
     assert_eq!(test(&entered.url).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(fixture.store.read(|state| json!(state)), before);
 }
+
+#[tokio::test]
+async fn a_missing_invoice_is_only_told_on_request() {
+    let office = Office::new().await;
+    let hook = Hook::new().await;
+    let fixture = &office.world.fixture;
+    let mut vendor = crate::model::Vendor::new(&fixture.org, "Example Energy");
+    vendor.id = "energy".into();
+    fixture.store.update(|state| state.vendors.push(vendor));
+    let today = Utc::now().date_naive();
+    for months in 2..=6 {
+        let doc = json!({
+            "id": format!("energy {months}"), "org_id": fixture.org, "type": "invoice",
+            "date": today - chrono::Months::new(months), "vendor_id": "energy",
+            "provider": "local", "status": "pending", "pdf_file": "",
+            "created_at": "2026-12-01T00:00:00Z",
+        });
+        let doc = serde_json::from_value(doc).unwrap();
+        let add = |state: &mut crate::model::State| state.documents.push(doc);
+        fixture.store.update_documents(add).unwrap();
+    }
+    let others = json!({"collection": true, "other": false, "overdue": true});
+    office.notify(&hook, others).await;
+    office.later(0, 0).await;
+    let told = |body: &Value| body.to_string().contains("missing_invoice");
+    assert!(!hook.take().iter().any(|(_, body)| told(body)));
+    office
+        .notify(&hook, json!({"missing_invoices": true}))
+        .await;
+    office.later(1, 0).await;
+    let messages = hook.take();
+    assert_eq!(messages.len(), 1);
+    let count = json!([{"kind": "missing_invoice", "count": 1}]);
+    assert_eq!(messages[0].1["counts"], count);
+}

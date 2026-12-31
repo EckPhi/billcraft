@@ -414,3 +414,20 @@ async fn umlauts_ignore_case_and_an_invoice_on_its_way_finds_the_vendor() {
         (Some("a"), "Müller GmbH")
     );
 }
+
+#[tokio::test]
+async fn a_chosen_rhythm_survives_the_merge() {
+    use crate::missing_invoices::Rhythm;
+    let world = Merge::new(|_, _| {});
+    let edit = |rhythm: &'static str, seen: &'static str| json!({"rhythm": rhythm, "expected": {"rhythm": seen}});
+    let path = "/api/vendors/b";
+    let change = |body| world.ask("PATCH", path, &world.org, body);
+    let (status, _) = change(edit("quarterly", "automatic")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = change(edit("off", "automatic")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, merged) = world.merge(json!({"name": "keep"}), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    let rhythm = world.store.read(|state| state.vendors[0].rhythm);
+    assert_eq!(rhythm, Rhythm::Quarterly);
+}
