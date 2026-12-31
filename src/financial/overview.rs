@@ -172,6 +172,8 @@ pub fn configure(store: &Store, org: &str, input: &Input) -> Result<service::Ove
 struct Links<'a> {
     address: Option<&'a str>,
     org: &'a str,
+    /// Never leaves BillCraft, so an ID that is hashed with it cannot be guessed.
+    secret: &'a str,
 }
 
 impl Links<'_> {
@@ -248,7 +250,7 @@ fn issue(links: &Links<'_>, state: &State, issue: &Issue) -> OpenEntry {
     // This ID contains the one of a bank account, which can even be its number.
     let (id, linked) = match issue.kind {
         Kind::BankData => {
-            let digest = hex(&Sha256::digest(id));
+            let digest = hex(&Sha256::digest(format!("{}:{id}", links.secret)));
             (format!("bank_data:{}", &digest[..16]), None)
         }
         _ => (id.to_owned(), Some(id)),
@@ -295,9 +297,14 @@ fn collect(
     store: &Store,
     org: &str,
     address: Option<&str>,
+    secret: &str,
     now: DateTime<Utc>,
 ) -> anyhow::Result<OpenWork> {
-    let links = Links { address, org };
+    let links = Links {
+        address,
+        org,
+        secret,
+    };
     let mut open = attention::overview(store, org, now)?.issues;
     // Nobody has to do anything about an invoice before it is due.
     open.retain(|issue| issue.state == Action::Open && issue.kind != Kind::NotDue);
@@ -377,14 +384,19 @@ impl Sent {
     }
 }
 
+/// The setting and the contact that an attempt used.
+type Basis = (Option<Setting>, Option<u32>);
+
 /// Sends the overview while the live connection works. Ends if the adapter cannot.
 pub(super) async fn keep_sent(store: Arc<Store>, org: String, revision: String, reader: String) {
     let mut failures = 0_u32;
     loop {
-        let error = match converse(&store, &org, &revision, &reader, &mut failures).await {
-            Ok(()) => return,
-            Err(error) => error,
-        };
+        let mut tried = None;
+        let error =
+            match converse(&store, &org, &revision, &reader, &mut failures, &mut tried).await {
+                Ok(()) => return,
+                Err(error) => error,
+            };
         failures += 1;
         let mut least = Duration::ZERO;
         let mut pause = seconds((1_u64 << failures.min(9)).min(300));
@@ -422,7 +434,8 @@ pub(super) async fn keep_sent(store: Arc<Store>, org: String, revision: String, 
             let setting = with_org(&store, &org, |_, db| setting_of(db, &org, &revision)).ok();
             (setting, store.erp_live.contact(&org, &revision))
         };
-        let before = now();
+        // The attempt can have taken long, so compare with what it used.
+        let before = tried.unwrap_or_else(now);
         // A person who changes the setting does not have to wait, and the ERP may have been updated.
         while start.elapsed() < pause && (start.elapsed() < least || now() == before) {
             tokio::time::sleep(LOOK).await;
@@ -436,6 +449,7 @@ async fn converse(
     revision: &str,
     reader: &str,
     failures: &mut u32,
+    tried: &mut Option<Basis>,
 ) -> Result<(), Error> {
     let able = with_org(store, org, |state, db| {
         Ok(service::usable(state, db, org)?.is_some_and(|(_, entry)| supported(&entry.definition)))
@@ -445,6 +459,7 @@ async fn converse(
     }
     let (_alive, lifeline) = tokio::sync::watch::channel(());
     let session = Session::open_live(store, org, revision, lifeline).await?;
+    let connection = with_org(store, org, |_, db| Ok(service::seen(db, org, revision)?.id))?;
     let mut sent = Sent::default();
     loop {
         tokio::time::sleep(LOOK).await;
@@ -460,11 +475,13 @@ async fn converse(
         if current && !(setting.on && sent.is_due(changes)) {
             continue;
         }
+        *tried = Some((Some(setting.clone()), Some(contact)));
         let work = if setting.on {
             let (store, org, address) = (store.clone(), org.to_owned(), setting.address.clone());
+            let secret = connection.clone();
             // Reading every invoice must not block other tasks.
             let work = tokio::task::spawn_blocking(move || {
-                collect(&store, &org, address.as_deref(), Utc::now())
+                collect(&store, &org, address.as_deref(), &secret, Utc::now())
             });
             let work = work.await.map_err(|error| Error::Storage(error.into()))?;
             Some(work.map_err(Error::Storage)?)

@@ -473,8 +473,11 @@ window.addEventListener("hashchange", async () => {
 
 // A link from the BillCraft page in the ERP: #/open/<organization>/<section>/<entry>. It replaces
 // itself in the history, so the Back button does not lead here again.
+let switching = null;
 async function openFromErp() {
   const [page, org, section, id] = parts().map(decode);
+  // Another page must not show what is still loaded from the previous organization.
+  if (page !== "open") await switching?.catch(() => {});
   if (page !== "open" || !S.state) return false;
   const asked = location.hash;
   const show = (hash) => { history.replaceState(null, "", hash); applyHash(); render(); return true; };
@@ -482,7 +485,10 @@ async function openFromErp() {
     toast("This organization is not in this BillCraft", true);
     return show("#/invoices");
   }
-  if (org !== currentOrg) await switchOrg(org, false);
+  if (org !== currentOrg) {
+    const own = switching = switchOrg(org, false).finally(() => { if (switching === own) switching = null; });
+  }
+  await switching;
   await reload("docs");
   // The person has already gone somewhere else.
   if (location.hash !== asked) return true;
@@ -4197,10 +4203,16 @@ function erpOverviewSetting(overview, save, typed) {
   const address = overview.enabled ? inp(typed ?? overview.address ?? "", { type: "url", placeholder: suggested(), "aria-label": "Address for links" }) : null;
   let sent;
   if (address) address.onchange = (event) => { sent = address.value; return save(true, address.value.trim(), address.value.trim() ? "The links use this address" : "The entries have no links")(event); };
+  const typedNow = () => address && address.value !== sent && address.value.trim() !== (overview.address ?? "") ? address.value : undefined;
+  // A redrawn page keeps what somebody typed, but then the browser reports no change.
+  if (address) {
+    address.onblur = (event) => { if (typedNow() !== undefined) address.onchange(event); };
+    address.onkeydown = (event) => { if (event.key === "Enter") address.blur(); };
+  }
   const state = h("div", {});
   const follow = ({ enabled, delivery } = {}) => {
     const failure = delivery?.outcome && ERP_OUTCOMES[delivery.outcome] + (delivery.http_status ? ` (HTTP ${delivery.http_status})` : "");
-    state.replaceChildren(...[!enabled ? delivery?.condition === "failed" && h("p", { class: "notice" }, `BillCraft could not tell the ERP yet that this is off, so it may still show earlier entries. ${failure} BillCraft tries again by itself.`) : {
+    state.replaceChildren(...[!enabled ? delivery?.condition === "failed" && overview.address !== null && h("p", { class: "notice" }, `BillCraft could not tell the ERP yet that this is off, so it may still show earlier entries. ${failure} BillCraft tries again by itself.`) : {
       sent: () => h("p", { class: "small muted" }, `Last sent: ${fmtTime(delivery.at * 1000)}`),
       module_outdated: () => h("p", { class: "notice" }, "The BillCraft module in the ERP has no page for the open work yet. Update it there."),
       failed: () => h("p", { class: "notice" }, `The open work could not be sent. ${failure} BillCraft tries again by itself.`),
@@ -4208,7 +4220,7 @@ function erpOverviewSetting(overview, save, typed) {
   };
   follow(overview);
   return Object.assign(h("div", {}, toggle,
-    address ? field("Address for links", address, "Where people open BillCraft in their browser. Leave it empty to show the entries without links.") : null, state), { follow, typed: () => address && address.value !== sent && address.value.trim() !== (overview.address ?? "") ? address.value : undefined });
+    address ? field("Address for links", address, `Where people open BillCraft in their browser. Leave it empty to show the entries without links.${typedNow() !== undefined ? " This address is not saved yet. Select it and press Enter to save it." : ""}`) : null, state), { follow, typed: typedNow });
 }
 
 // Opens the setup page of the organization's ERP plugin, or the ERP plugins if none is connected.

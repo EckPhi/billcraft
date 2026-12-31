@@ -15,7 +15,7 @@ function harness(hash, docs = [], extra = {}) {
     parts: () => location.hash.replace(/^#\/?/, '').split('?')[0].split('/'), decode: decodeURIComponent, reload: async (what) => { reloads.push(what); },
     switchOrg: async (id) => { context.currentOrg = id; }, currentFilters: () => ({}), applyFilters(filters) { context.filters = filters; }, hashFromFilters: () => '#/invoices', ...extra,
   });
-  vm.runInContext(source.slice(source.indexOf('async function openFromErp()'), source.indexOf('// ---------- invoice filters in the URL')), context);
+  vm.runInContext(source.slice(source.indexOf('let switching = null;'), source.indexOf('// ---------- invoice filters in the URL')), context);
   return { context, location, toasts };
 }
 const doc = (extra) => ({ id: 'd1', status: 'pending', deleted_at: null, invoice_id: 'R-1', ...extra });
@@ -79,4 +79,20 @@ test('somebody who went elsewhere meanwhile stays there', async () => {
   app.context.reload = async () => { app.location.hash = '#/vendors'; };
   assert.equal(await app.context.openFromErp(), true);
   assert.equal(app.location.hash, '#/vendors');
+});
+
+test('nothing is shown while the other organization still loads', async () => {
+  let loaded;
+  const app = harness('#/open/two/inbox/d1', [doc()], { switchOrg: (id) => { app.context.currentOrg = id; return new Promise((done) => { loaded = done; }); } });
+  const link = app.context.openFromErp();
+  app.location.hash = '#/vendors';
+  let shown = false;
+  const page = app.context.openFromErp().then((handled) => { shown = true; return handled; });
+  const second = (app.location.hash = '#/open/two/issues', app.context.openFromErp());
+  await new Promise(setImmediate);
+  assert.equal(shown, false);
+  assert.equal(app.location.hash, '#/open/two/issues');
+  loaded();
+  assert.deepEqual(await Promise.all([link, page, second]), [true, false, true]);
+  assert.equal(app.location.hash, '#/attention');
 });

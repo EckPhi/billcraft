@@ -259,6 +259,11 @@ test('an administrator turns the open work on, with an address for its links', a
   typing.input('Address for links').value = 'https://b.example.com';
   await typing.input('Accept PDFs uploaded in the ERP').onchange({ currentTarget: typing.input('Accept PDFs uploaded in the ERP') });
   assert.equal(typing.input('Address for links').value, 'https://b.example.com');
+  assert.match(typing.text(), /not saved yet/);
+  await typing.input('Address for links').onblur({ currentTarget: typing.input('Address for links') });
+  assert.equal(typing.calls.at(-1).body.address, 'https://b.example.com');
+  const never = await harness(at({ enabled: false, address: null, delivery: { condition: 'failed', outcome: 'erp_error', http_status: 500 } }));
+  assert.doesNotMatch(never.text(), /may still show earlier entries/);
   const none = await harness(at(null));
   assert.equal(none.input(label), undefined, 'an older adapter cannot send it');
 });
