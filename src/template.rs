@@ -328,8 +328,8 @@ pub fn parse_amount(raw: &str) -> Option<(f64, Option<String>)> {
     if s.is_empty() {
         return None;
     }
-    let code_re = Regex::new(r"\b([A-Z]{3})\b").unwrap();
-    let mut currency = code_re.captures(&s).map(|c| c[1].to_string());
+    static CODE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Z]{3})\b").unwrap());
+    let mut currency = CODE_RE.captures(&s).map(|c| c[1].to_string());
     if currency.is_none() {
         for (sym, code) in [
             ("€", "EUR"),
@@ -352,14 +352,16 @@ pub fn parse_amount(raw: &str) -> Option<(f64, Option<String>)> {
     }
     // "12,-" has a dash instead of the cents. Accountants write a negative amount in brackets,
     // with at most a currency code or symbol in front.
-    let cents = Regex::new(r"\d[.,]\s*[-\u{2013}\u{2014}\u{2212}]+").unwrap();
-    let brackets =
-        Regex::new(r"^(?:[A-Z]{2,3})?[^\p{L}\d(]*\([^\d()]*\d[\d.,' ’]*[^\d()]*\)").unwrap();
-    let negative = cents.replace_all(&s, "").contains(['-', '\u{2212}'])
+    static CENTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\d[.,]\s*[-\u{2013}\u{2014}\u{2212}]+").unwrap());
+    static BRACKETS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[A-Z]{2,3})?[^\p{L}\d(]*\([^\d()]*\d[\d.,' ’]*[^\d()]*\)").unwrap()
+    });
+    let negative = CENTS.replace_all(&s, "").contains(['-', '\u{2212}'])
         || s.starts_with('\u{2013}')
-        || brackets.is_match(&s);
-    let num_re = Regex::new(r"\d[\d.,' ’]*").unwrap();
-    let m = num_re.find(&s)?;
+        || BRACKETS.is_match(&s);
+    static NUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d[\d.,' ’]*").unwrap());
+    let m = NUM_RE.find(&s)?;
     let mut n: String = m
         .as_str()
         .trim()

@@ -315,6 +315,11 @@ Gesamtbetrag brutto   -12,00 €
             ("currency", "EUR"),
         ],
     );
+    // The heading is not clear, so neither is the number.
+    check(
+        "Gutschrift    Seite 1\nGutschriftsnummer    GS-9    Datum    01.12.2026\nRechnungsnummer    RE-7\n",
+        &[("date", "2026-12-01")],
+    );
     check(
         "Gutschrift\nRechnungsnummer: RE-7\nZu Rechnung: RE-7\n",
         &[("credited", "RE-7")],
@@ -349,6 +354,10 @@ fn a_sum_before_tax_is_not_the_total() {
         "Gesamtbetrag  120,00\nUSt  0,00\n",
         "Gesamtbetrag: 120\n",
         "Netto gesamt  100,00\n20% USt  20,00\nGesamtbetrag  120,00\n",
+        // A summary of the tax below the total.
+        "Nettobetrag  107,00\n10% USt  7,00\n20% USt  6,00\nGesamtbetrag  120,00\n\n10% USt  7,00\n20% USt  6,00\n",
+        "Gesamtbetrag  120,00\n\n10% USt  70,00  7,00\n20% USt  35,83  7,17\n",
+        "Gesamtbetrag  120,00 €\n\nUSt 20%  100,00  20,00  120,00\n",
     ] {
         let total = ("total".to_owned(), "120".to_owned());
         assert!(read(text).contains(&total), "{text}");
@@ -381,6 +390,9 @@ fn the_website_of_the_customer_does_not_make_it_the_supplier() {
         "Webhosting für www.hausverwaltung-donau.at    1    120,00",
         "Domain hausverwaltung-donau.at",
         "office@hausverwaltung-donau.at",
+        "Per E-Mail: buchhaltung@hausverwaltung-donau.at",
+        "rechnung@hausverwaltung-donau.at",
+        "office@webagentur-huber.at    support@hausverwaltung-donau.at",
         "www.webagentur-huber.at    www.hausverwaltung-donau.at",
     ] {
         check(&format!("Webagentur Huber\n{customer}{line}\n"), &[]);

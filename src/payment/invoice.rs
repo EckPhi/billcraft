@@ -387,6 +387,7 @@ fn printed_fields(
     pair: &columns::Pair,
     near_heading: bool,
     credit_note: bool,
+    invoice: bool,
 ) -> Vec<(&'static str, u8, String)> {
     use columns::Number;
     let mut found = Vec::new();
@@ -400,7 +401,8 @@ fn printed_fields(
             // Next to it, the number of the credited invoice can have the usual label.
             Number::Credit if credit_note => 0,
             Number::Invoice => 1,
-            Number::Credit => 3,
+            Number::Credit if invoice => 3,
+            Number::Credit => 1,
             Number::Plain if near_heading => 2,
             Number::Plain => return found,
         };
@@ -507,12 +509,12 @@ pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
     let mut suggestions = Found::default();
     let mut senders = sender::Senders::default();
     let mut credited = BTreeSet::new();
-    let credit_note = pages.first().is_some_and(|page| {
-        let lines = details::invoice_lines(page).map(|line| line.text.as_str());
-        let lines: Vec<_> = lines.collect();
-        lines.iter().any(|line| credit::title(line))
-            && !lines.iter().any(|line| invoice_title(line))
-    });
+    let on_first_page = |title: fn(&str) -> bool| {
+        let page = pages.first();
+        page.is_some_and(|page| details::invoice_lines(page).any(|line| title(&line.text)))
+    };
+    let invoice = on_first_page(invoice_title);
+    let credit_note = !invoice && on_first_page(credit::title);
     for (page_index, page) in pages.iter().enumerate() {
         let texts: Vec<_> = details::invoice_lines(page)
             .map(|line| line.text.as_str())
@@ -563,7 +565,8 @@ pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
             credited.extend(credit::credited_invoice(&line.text));
             for pair in &pairs[index] {
                 credited.extend(credit::credited_by(pair));
-                for (field, rank, value) in printed_fields(pair, near_invoice_heading, credit_note)
+                for (field, rank, value) in
+                    printed_fields(pair, near_invoice_heading, credit_note, invoice)
                 {
                     suggestions.add(field, rank, value, &evidence);
                 }

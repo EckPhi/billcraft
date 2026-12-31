@@ -90,7 +90,8 @@ impl Metadata {
                         continue;
                     };
                     let below = lines[index + 1..].iter().copied();
-                    if bare_total_label(label) && crate::payment::invoice::before_tax(&exact, below)
+                    if bare_total_label(label)
+                        && crate::payment::invoice::before_tax(&exact, None, below)
                     {
                         continue;
                     }

@@ -429,51 +429,85 @@ static TAIL: LazyLock<Regex> = LazyLock::new(|| {
     .expect("date of a number")
 });
 
-/// Whether the total is the sum before tax, or if that is not clear, from the lines below it.
-pub(crate) fn before_tax<'a>(total: &str, below: impl IntoIterator<Item = &'a str>) -> bool {
-    // Tax that the amounts above already contain has other words, such as "inkl." or "davon".
+fn cents(raw: &str) -> Option<f64> {
+    printed_decimal(raw)?.parse::<f64>().ok().map(f64::abs)
+}
+
+/// The rate, the amount before tax and the tax of a line that is about tax. Tax that the amounts
+/// above already contain has other words, such as "inkl." or "davon".
+fn tax_line(line: &str) -> Option<(Option<f64>, Option<f64>, f64)> {
     static TAX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?ix)^[\s|*_]*(?:(?:zzgl\.?|zuzüglich|plus|\+|add)\s*(?:[^\d\s]+\s+){0,3}?)?(?:gesetzl\.?\s+)?",
-            r"(?:(?P<before>\d{1,2}(?:[.,]\d+)?)\s?%\s*)?(?:ust|mwst|umsatzsteuer|mehrwertsteuer|steuer|vat|gst|(?:sales\s+)?tax)\b",
-            r"[^%]*?(?:(?P<after>\d{1,2}(?:[.,]\d+)?)\s?%.*?)?",
-            r"(?P<tax>-?\s?[€$£]?\s?-?\d[\d.,'\x20]*[.,]\d{2})\s*(?:€|\$|£|[a-z]{3})?[\s|*_]*$"
+            r"(?:\d{1,2}(?:[.,]\d+)?\s?%\s*)?(?:ust|mwst|umsatzsteuer|mehrwertsteuer|steuer|vat|gst|(?:sales\s+)?tax)\b",
+            r".*[.,]\d{2}\s*(?:€|\$|£|[a-z]{3})?[\s|*_]*$"
         ))
         .expect("tax line")
     });
-    let read = |raw: &str| printed_decimal(raw)?.parse::<f64>().ok().map(f64::abs);
-    let Some(total) = read(total) else {
+    static RATE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(\d{1,2}(?:[.,]\d+)?)\s?%").expect("tax rate"));
+    static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\d{1,3}(?:[.'\x20]\d{3})+,\d{2}|\d{1,3}(?:[,'\x20]\d{3})+\.\d{2}|\d+[.,]\d{2}")
+            .expect("amount")
+    });
+    if !TAX.is_match(line) {
+        return None;
+    }
+    let rate = RATE.captures(line);
+    let rate = rate.and_then(|rate| rate[1].replace(',', ".").parse().ok());
+    let plain = RATE.replace_all(line, " % ");
+    let amounts: Vec<_> = AMOUNT
+        .find_iter(&plain)
+        .filter_map(|raw| cents(raw.as_str()))
+        .collect();
+    match amounts[..] {
+        [.., net, tax, gross] if (net + tax - gross).abs() < 0.02 => Some((rate, Some(net), tax)),
+        [.., net, tax] if tax < net => Some((rate, Some(net), tax)),
+        [.., tax] => Some((rate, None, tax)),
+        [] => None,
+    }
+}
+
+/// Whether the total is the sum before tax, or if that is not clear. The lines below it tell, and the
+/// sum before tax if the page has one.
+pub(crate) fn before_tax<'a>(
+    total: &str,
+    net: Option<f64>,
+    below: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let Some(total) = cents(total) else {
         return false;
     };
+    let mut taxes = Vec::new();
     for line in below
         .into_iter()
         .filter(|line| !line.trim().is_empty())
         .take(8)
     {
-        if let Some(found) = TAX.captures(line) {
-            // Without columns, the last of several amounts is the tax.
-            let raw = found["tax"].trim();
-            let raw = raw.rsplit("  ").next().unwrap_or(raw);
-            let last = || raw.rsplit(' ').next().and_then(read);
-            let Some(tax) = read(raw).filter(|tax| *tax < total).or_else(last) else {
-                return true;
-            };
-            if tax == 0. {
-                continue;
-            }
-            let rate = found.name("before").or(found.name("after"));
-            let rate = rate.and_then(|rate| rate.as_str().replace(',', ".").parse::<f64>().ok());
-            // The rate tells whether the total already contains the tax.
-            return rate.is_none_or(|rate| (total * rate / (100. + rate) - tax).abs() > 0.02);
+        if let Some(found) = tax_line(line) {
+            taxes.push(found);
+            continue;
         }
         let ends = beside(&cells(line)).iter().any(|pair| {
             total_label(&pair.label) && !bare_total_label(&pair.label) || balance_label(&pair.label)
         });
         if ends {
-            return false;
+            break;
         }
     }
-    false
+    taxes.retain(|(_, _, tax)| *tax > 0.);
+    if taxes.is_empty() {
+        return false;
+    }
+    let tax: f64 = taxes.iter().map(|(_, _, tax)| tax).sum();
+    let bases: Option<f64> = taxes.iter().map(|(_, net, _)| *net).sum();
+    let adds_up = |net: f64| (net + tax - total).abs() < 0.03;
+    // The rate tells as well whether the total already contains the tax.
+    let contained = match taxes[..] {
+        [(Some(rate), _, tax)] => (total * rate / (100. + rate) - tax).abs() < 0.02,
+        _ => false,
+    };
+    !(contained || bases.is_some_and(adds_up) || net.is_some_and(adds_up))
 }
 
 pub(super) fn pairs_of_quote(quote: &str) -> Vec<Pair<'_>> {
@@ -554,7 +588,10 @@ pub(super) fn pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {
             found[below].extend(values);
         }
     }
+    let mut net = None;
     for (index, pairs) in found.iter_mut().enumerate() {
+        let subtotal = pairs.iter().find(|pair| subtotal_label(&pair.label));
+        net = subtotal.and_then(|pair| cents(&pair.amount()?)).or(net);
         pairs.retain(|pair| {
             if due_label(&pair.label) {
                 return !discount(lines[index]);
@@ -567,7 +604,7 @@ pub(super) fn pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {
             };
             // "Total 3" can be a count.
             let count = matches!(pair.label.as_str(), "total" | "gesamt") && !money(&raw);
-            !count && !before_tax(&raw, lines[index + 1..].iter().copied())
+            !count && !before_tax(&raw, net, lines[index + 1..].iter().copied())
         });
     }
     found

@@ -139,12 +139,19 @@ fn sites(text: &str) -> impl Iterator<Item = String> + '_ {
     SITE.captures_iter(text).map(|site| domain(&site[1]))
 }
 
-fn mails(text: &str) -> impl Iterator<Item = String> + '_ {
+/// The domains of email addresses, and whether the mailbox is one that only a supplier prints.
+/// Customers give addresses such as "rechnung@" for their invoices.
+fn mails(text: &str) -> impl Iterator<Item = (String, bool)> + '_ {
     static MAIL: LazyLock<Regex> = LazyLock::new(|| {
-        // "office@" can be the address of the recipient, for example in "Login: ...".
-        Regex::new(r"(?i)\b(?:billing|invoices?|rechnung(?:en)?|buchhaltung|accounting|support|sales|help|service|kundenservice|no-?reply)@((?:[a-z0-9äöü-]+\.)+[a-z]{2,})").expect("email address")
+        Regex::new(r"(?i)([a-z0-9._%+-]+)@((?:[a-z0-9äöü-]+\.)+[a-z]{2,})").expect("email address")
     });
-    MAIL.captures_iter(text).map(|mail| domain(&mail[1]))
+    MAIL.captures_iter(text).map(|mail| {
+        let supplier = matches!(
+            mail[1].to_lowercase().as_str(),
+            "support" | "sales" | "help" | "service" | "kundenservice" | "noreply" | "no-reply"
+        );
+        (domain(&mail[2]), supplier)
+    })
 }
 
 /// The part of a domain that a company chooses.
@@ -279,10 +286,13 @@ impl Senders {
             .map(|row| row.iter().any(|cell| super::columns::money(cell.text)))
             .collect();
         let unpriced = places().filter(|((line, _), _)| !priced[*line]);
-        let domains: BTreeSet<_> = unpriced
-            .flat_map(|(_, text)| sites(text))
-            .chain(places().flat_map(|(_, text)| mails(text)))
-            .collect();
+        let sites: BTreeSet<_> = unpriced.flat_map(|(_, text)| sites(text)).collect();
+        let mails: Vec<_> = places().flat_map(|(_, text)| mails(text)).collect();
+        // If the page names its recipient, the other addresses are not the ones of the customer.
+        let signs =
+            !sites.is_empty() || !ignored.is_empty() || mails.iter().any(|(_, supplier)| *supplier);
+        let mut domains = sites;
+        domains.extend(mails.into_iter().map(|(domain, _)| domain));
         let first = rows.iter().position(|row| !row.is_empty());
         let tops: BTreeSet<_> = (names.iter())
             .filter(|name| Some(name.line) == first)
@@ -291,7 +301,7 @@ impl Senders {
         for name in &names {
             let owns = |domain: &String| owns(name.name, domain) || owns(name.text, domain);
             // With the website of someone else, it is not clear whose the others are.
-            let named = (1..=8).contains(&domains.len()) && domains.iter().all(owns);
+            let named = signs && (1..=8).contains(&domains.len()) && domains.iter().all(owns);
             if named
                 || !bank(name.name) && footer(&rows, name.line)
                 || return_address(&rows, &tops, name)
