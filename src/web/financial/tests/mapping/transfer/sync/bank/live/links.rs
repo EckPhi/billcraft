@@ -445,3 +445,31 @@ async fn an_overwritten_record_keeps_who_linked_it() {
     assert_eq!(view["record"], "R1");
     assert_eq!(view["linked"]["person"], "Ada Example");
 }
+
+#[tokio::test]
+async fn an_invoice_that_goes_away_during_the_search_is_left_out() {
+    let world = world().await;
+    let _live = world.open().await;
+    world.allow_links(true).await;
+    // The first two are searched together, and the last one after them.
+    for id in ["1-gone", "2-stays", "3-stays"] {
+        world.invoice(id, &[]);
+    }
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let search = || plan(Operation::FindInvoices, 200, true);
+    let slow = ResponsePlan {
+        gate: Some(gate.clone()),
+        ..search()
+    };
+    world.books().plans.extend([search(), search(), slow]);
+    let list = world.find("list", json!({}));
+    let change = async {
+        wait_for(|| (world.count(Operation::FindInvoices) == 3).then_some(())).await;
+        world.edit("1-gone", |doc| doc.deleted_at = Some(chrono::Utc::now()));
+        gate.notify_one();
+    };
+    let (found, ()) = tokio::join!(list, change);
+    let entries = found["entries"].as_array().unwrap().iter();
+    let ids: Vec<_> = entries.map(|entry| &entry["id"]).collect();
+    assert_eq!(ids, ["2-stays", "3-stays"]);
+}
