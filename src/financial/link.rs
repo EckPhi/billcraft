@@ -235,9 +235,10 @@ pub(super) fn after_step(
     if wrote {
         if let Some(mut link) = Link::sent(job) {
             let previous = storage::get(db, &scope, job.document())?;
-            link.url = previous
-                .filter(|previous| previous.record == link.record)
-                .and_then(|previous| previous.url);
+            if let Some(previous) = previous.filter(|found| found.record == link.record) {
+                link.url = previous.url;
+                link.linked = previous.linked;
+            }
             storage::save(db, &scope, &link, Some(time))?;
         }
     }

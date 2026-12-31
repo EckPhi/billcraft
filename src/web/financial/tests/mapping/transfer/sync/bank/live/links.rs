@@ -1,6 +1,9 @@
 //! People in the ERP link invoices that both sides already have.
 use super::*;
 
+/// How often BillCraft sends one read.
+const TRIES: usize = 3;
+
 impl World {
     async fn allow_links(&self, on: bool) {
         let mut body = self.fixture.revision().await;
@@ -148,6 +151,13 @@ async fn every_possible_match_is_listed_and_none_is_chosen() {
     let found = world.find("blocked", json!({})).await;
     assert_eq!(found["count"], 2);
     assert_eq!(entry(&found, "none")["obstacle"], "vendor");
+
+    // A tagging rule can still keep this one out of the ERP. A cancelled record is no match.
+    world.edit("none", |doc| doc.tags.awaiting_text = true);
+    world.books().drafts.get_mut("R1").unwrap().state = InvoiceState::Cancelled;
+    let found = world.find("left-out", json!({})).await;
+    assert_eq!(found["count"], 1);
+    assert_eq!(records(&entry(&found, "one")), []);
 }
 
 #[tokio::test]
@@ -344,4 +354,94 @@ async fn uploads_and_links_are_allowed_separately() {
     world.fixture.save(&origin, "Another GmbH").await;
     world.fixture.save(&origin, "Example GmbH").await;
     assert_eq!(world.live(|_| true).await["links"], false);
+}
+
+#[tokio::test]
+async fn one_failing_invoice_does_not_spoil_the_others() {
+    let world = world().await;
+    let _live = world.open().await;
+    world.allow_links(true).await;
+    for (id, date) in [("first", "2026-12-03"), ("second", "2026-12-02")] {
+        world.invoice(id, &[]);
+        world.edit(id, |doc| doc.date = date.into());
+        world.by_hand(id, "V1", &format!("INV-{id}")).await;
+    }
+    // Each search is tried several times, first for all invoices together and then for each one.
+    let fail = (0..2 * TRIES).map(|_| plan(Operation::FindInvoices, 500, false));
+    world.books().plans.extend(fail);
+    let found = world.find("list", json!({})).await;
+    assert_eq!(entry(&found, "first")["obstacle"], "not_checked");
+    assert_eq!(records(&entry(&found, "second")), [("second", false)]);
+}
+
+#[tokio::test]
+async fn found_invoices_are_not_kept_or_sent_too_late() {
+    let world = world().await;
+    let _live = world.open().await;
+    world.allow_links(true).await;
+    world.invoice("doc", &[]);
+    let kept = || {
+        let db = world.fixture.store.db.lock().unwrap();
+        let count = "SELECT count(result) FROM erp_requests";
+        db.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    world.find("sent", json!({})).await;
+    wait_for(|| (kept() == 0).then_some(())).await;
+
+    // The ERP does not take the result, and the permission is withdrawn meanwhile.
+    let refuse = (0..200).map(|_| plan(Operation::AnswerRequests, 500, false));
+    world.books().plans.extend(refuse);
+    let request = ErpRequest {
+        id: "late".into(),
+        kind: "find_unlinked".into(),
+        input: json!({}),
+    };
+    world
+        .books()
+        .feed
+        .batches
+        .push(batch(&[], &[], &[request.clone()]));
+    wait_for(|| (kept() == 1).then_some(())).await;
+    world.allow_links(false).await;
+    wait_for(|| {
+        let db = world.fixture.store.db.lock().unwrap();
+        let refused = "SELECT 1 FROM erp_requests WHERE id='late' AND result LIKE '%not_allowed%'";
+        db.query_row(refused, [], |_| Ok(())).ok()
+    })
+    .await;
+    world.books().plans.clear();
+    let late = world.result("late").await;
+    assert_eq!(late.outcome, RequestOutcome::NotAllowed);
+    assert_eq!(late.data, None);
+
+    // The ERP did not store that answer, and asks again under the same ID.
+    world.allow_links(true).await;
+    world.books().feed.results.clear();
+    world.books().feed.batches.push(batch(&[], &[], &[request]));
+    assert_eq!(world.result("late").await.data.unwrap()["count"], 1);
+}
+
+#[tokio::test]
+async fn an_overwritten_record_keeps_who_linked_it() {
+    let world = world().await;
+    let _worker = worker(&world.fixture);
+    let _live = world.open().await;
+    world.allow_links(true).await;
+    world.invoice("doc", &[]);
+    save_pdf(&world.fixture, "doc", b"%PDF-1.7 doc");
+    world.by_hand("R1", "V1", "INV-doc").await;
+    world.books().drafts.get_mut("R1").unwrap().state = InvoiceState::Draft;
+    let seen = world.unlinked("list", "doc").await;
+    assert_eq!(
+        world.links("link", &seen, "R1").await.0,
+        RequestOutcome::Done
+    );
+    let view = world
+        .link("doc", |view| view["overwrite"][0].is_object())
+        .await;
+    let (code, reply) = world.act_on("doc", "overwrite", &view["version"]).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    let view = world.link("doc", |view| view["kept"] == false).await;
+    assert_eq!(view["record"], "R1");
+    assert_eq!(view["linked"]["person"], "Ada Example");
 }

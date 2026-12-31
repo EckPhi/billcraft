@@ -77,7 +77,8 @@ impl Row {
         self.findings.iter().any(Finding::undecided)
     }
 
-    /// The ERP records that may already be this invoice, and why.
+    /// The ERP records that may already be this invoice, and why. Nothing can be linked to a
+    /// cancelled one.
     pub fn matches(&self) -> impl Iterator<Item = (MatchBasis, &str)> {
         self.findings.iter().flat_map(|finding| {
             let (basis, records) = match &finding.reason {
@@ -85,7 +86,10 @@ impl Row {
                 Reason::SameNumber { records } => (MatchBasis::InvoiceNumber, &records[..]),
                 _ => (MatchBasis::InvoiceNumber, &[][..]),
             };
-            records.iter().map(move |record| (basis, &*record.id))
+            let usable = records
+                .iter()
+                .filter(|record| record.state != InvoiceState::Cancelled);
+            usable.map(move |record| (basis, &*record.id))
         })
     }
 
@@ -94,11 +98,10 @@ impl Row {
         let has = |test: fn(&Reason) -> bool| self.findings.iter().any(|found| test(&found.reason));
         if has(|reason| matches!(reason, Reason::MissingVendor | Reason::Vendor { .. })) {
             Some("vendor")
-        } else if self
-            .findings
-            .iter()
-            .any(|found| found.level == Status::Blocked)
-        {
+        } else if self.findings.iter().any(|found| {
+            // The ERP was searched all the same.
+            found.level == Status::Blocked && !matches!(found.reason, Reason::Tag { .. })
+        }) {
             Some("blocked")
         } else if has(|reason| matches!(reason, Reason::DuplicatesNotChecked)) {
             Some("not_checked")
@@ -1260,6 +1263,17 @@ impl Local<'_> {
     /// A tagging rule could still change the tags, so nothing is sent without a person.
     pub fn undecided(&self) -> bool {
         self.findings.iter().any(Finding::undecided)
+    }
+
+    /// It has a tag that keeps it out of the ERP, or could still get one.
+    pub fn may_be_excluded(&self) -> bool {
+        let open = |finding: &Finding| {
+            matches!(
+                finding.reason,
+                Reason::AwaitingText | Reason::UndecidedRules { exclusion: Some(_) }
+            )
+        };
+        self.status == Status::Excluded || self.findings.iter().any(open)
     }
 
     pub fn unsupported_type(&self) -> bool {

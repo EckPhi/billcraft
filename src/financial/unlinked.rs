@@ -5,7 +5,7 @@
 use super::contract::{InvoiceKind, MatchBasis, Money, Scope};
 use super::link::{self, AttachInput, Refusal, Remote, State as RecordState};
 use super::mapping::Choices;
-use super::preview::{self, Local, Locals, Purpose, Status};
+use super::preview::{self, Local, Locals, Purpose};
 use super::service::{seen, with_org, Error, Outcome};
 use super::{overview, transfer};
 use crate::model::DocStatus;
@@ -68,7 +68,7 @@ impl Described {
     fn of(local: &Local<'_>, choices: &Choices) -> Option<Self> {
         let doc = local.doc;
         let kind = InvoiceKind::of(&doc.doc_type)?;
-        if local.status == Status::Excluded {
+        if local.may_be_excluded() {
             return None;
         }
         let mut total = overview::total(doc);
@@ -159,12 +159,23 @@ fn candidates(
     Ok(found)
 }
 
-/// Whether the ERP refused or misunderstood one search. Others can still work.
+/// After this many failures in a row, the ERP is the problem, and not single invoices.
+const FAILURES: usize = 3;
+
+/// Whether the ERP refused, misunderstood or failed one search. Others can still work.
 const fn concerns_one(error: &Error) -> bool {
     matches!(
         error,
         Error::Erp(Outcome::UnexpectedResponse | Outcome::AdapterError, _)
             | Error::Erp(_, Some(400 | 409))
+    ) || unclear(error)
+}
+
+/// The ERP failed, because of this invoice or altogether.
+const fn unclear(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Erp(Outcome::TimedOut, _) | Error::Erp(Outcome::ErpError, Some(500))
     )
 }
 
@@ -190,6 +201,7 @@ pub(super) async fn find(
     let count = all.len();
     let page: Vec<_> = all.drain(input.skip.min(count)..).take(PAGE).collect();
     let mut rows = HashMap::new();
+    let mut failures = 0;
     for chunk in page.chunks(CHUNK) {
         let ids: Vec<_> = chunk.iter().map(|found| found.id.clone()).collect();
         let result = examine(ids.clone()).await;
@@ -200,9 +212,11 @@ pub(super) async fn find(
                 for id in ids {
                     match examine(vec![id]).await {
                         Ok(found) => {
+                            failures = 0;
                             rows.extend(found.into_iter().map(|row| (row.id.clone(), row)))
                         }
-                        Err(error) if concerns_one(&error) => {}
+                        Err(error) if unclear(&error) && failures + 1 < FAILURES => failures += 1,
+                        Err(error) if concerns_one(&error) && !unclear(&error) => failures = 0,
                         Err(error) => return Err(error),
                     }
                 }

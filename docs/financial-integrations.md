@@ -164,7 +164,7 @@ BillCraft answers requests of an unknown kind as unsupported. It remembers finis
 
 **Links from the ERP.** **Let people link invoices in the ERP** does the same as **Link to** in the [review of existing invoices](#existing-invoices), but on the BillCraft page in the ERP.
 
-- BillCraft lists the invoices with the possible ERP records and the reason for each: the same invoice number from the mapped vendor, or the BillCraft document ID on the ERP record. It never chooses one. Invoices with a tag that excludes them are left out.
+- BillCraft lists the invoices with the possible ERP records and the reason for each: the same invoice number from the mapped vendor, or the BillCraft document ID on the ERP record. It never chooses one. Invoices with a tag that excludes them are left out, and so are those that could still get one because a tagging rule has not seen the whole PDF.
 - The rules are those of the web interface: an ERP record belongs to one invoice, nothing is written to the ERP, and the PDF is not uploaded. BillCraft refuses the link if the invoice or the ERP record has changed since the person saw it.
 - The ERP checks what a person may do. BillCraft saves the time and the name that the ERP reports, and shows both with the ERP record. The connection is the one of the link.
 - A link cannot be undone, neither here nor in the web interface. If it is wrong, correct the invoice in BillCraft or its record in the ERP. If the ERP record is deleted, the invoice can be linked or sent again.
@@ -290,9 +290,9 @@ New kinds of requests need no new operation. So an adapter passes `input` and ea
    "matches": [{"record": "ACC-3", "basis": "invoice_number", "linked": false}]}]}
 ```
 
-- `count` is the number of all accepted invoices without an ERP record. BillCraft searches the ERP for 50 of them at a time. Those with a match come first.
-- `matches` holds IDs only, so that the ERP can check what a person may see. `basis` is `invoice_number` or `document`. `linked` means that another invoice has this record.
-- `obstacle` explains why the search is not complete: `vendor` if the vendor has no usable ERP record, `blocked` if the invoice lacks other data or a required tag, and `not_checked` if the ERP could not search.
+- `count` is the number of all accepted invoices without an ERP record. BillCraft searches the ERP for 50 of them at a time. Those with a match come first. `skip` counts in the current list, which gets shorter with each link. So subtract the invoices that were linked since the first part, or start again.
+- `matches` holds IDs only, so that the ERP can check what a person may see. Cancelled records are left out. `basis` is `invoice_number` or `document`. `linked` means that another invoice has this record.
+- `obstacle` explains why the search is not complete: `vendor` if the vendor has no usable ERP record, `blocked` if the invoice lacks other data or a tag from a required group, and `not_checked` if the ERP could not search.
 - The top-level `linked` holds those of the requested `records` that belong to a BillCraft invoice, because a link is not visible in the ERP.
 - `link_invoice` is refused with one of these reasons: `invoice_changed`, `record_changed`, `invoice_linked`, `record_linked`, `record_gone`, `cancelled`, `other_kind`, `not_accepted`, `transfer_open`, `rejected` or `unavailable`.
 

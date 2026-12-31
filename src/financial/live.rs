@@ -59,6 +59,8 @@ const SLICE: Duration = Duration::from_secs(5);
 /// The ERP keeps the list this long for a BillCraft that was just closed.
 const RESERVED: Duration = seconds(90);
 const ANSWERS: usize = 50;
+/// Lists of invoices are long, and a request to the ERP may have 512 KiB.
+const ANSWER_BYTES: usize = 256 * 1024;
 const REMEMBERED: i64 = 90 * 24 * 3600;
 
 pub(super) const fn seconds(count: u64) -> Duration {
@@ -71,6 +73,17 @@ pub(super) fn revoke(db: &Connection, org: &str) -> rusqlite::Result<()> {
         "UPDATE erp_live SET uploads=0, links=0, overview=0, address=NULL WHERE connection IN
          (SELECT id FROM erp_connections WHERE org_id=?1)",
         [org],
+    )?;
+    forget_found(db, org)
+}
+
+/// Drops lists of invoices that are still on their way. They are made again if that is allowed.
+pub(super) fn forget_found(db: &Connection, org: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE erp_requests SET result=NULL, attempts=0, due=0
+         WHERE kind=?2 AND result IS NOT NULL AND connection IN
+         (SELECT id FROM erp_connections WHERE org_id=?1)",
+        [org, unlinked::FIND],
     )?;
     Ok(())
 }
@@ -268,6 +281,9 @@ pub fn allow(store: &Store, org: &str, input: &RequestsInput) -> Result<service:
              SET uploads=coalesce(?3, uploads), links=coalesce(?4, links)",
             params![record.id, record.company, input.uploads, input.links],
         )?;
+        if input.links == Some(false) {
+            forget_found(db, org)?;
+        }
         Ok(())
     })?;
     service::overview(store, org)
@@ -685,12 +701,17 @@ async fn work(
                 )
             }
         };
+        let found = result.as_ref().is_some_and(|result| result.data.is_some());
         let result = result
             .map(|result| serde_json::to_string(&result))
             .transpose()
             .map_err(|error| Error::Storage(error.into()))?;
         let retry = transfer::now() + (10 << pending.attempts.min(6));
         with_org(store, &scope.organization, |_, db| {
+            // An administrator can have changed it meanwhile. Then it is carried out again, and refused.
+            if found && !saved(db, scope)?.links {
+                return Ok(());
+            }
             db.execute(
                 "UPDATE erp_requests SET result=?4, attempts=attempts+1, due=?5
                  WHERE connection=?1 AND company=?2 AND id=?3",
@@ -720,11 +741,17 @@ async fn answer(session: &Session<'_>, store: &Store, scope: &Scope) -> Result<(
                 params![scope.connection, scope.company, ANSWERS as i64],
                 |row| row.get::<_, String>(0),
             )?;
-            rows.map(|row| {
-                serde_json::from_str::<RequestResult>(&row?)
-                    .map_err(|error| Error::Storage(error.into()))
-            })
-            .collect::<Result<Vec<_>, _>>()
+            let (mut results, mut size) = (Vec::new(), 0);
+            for row in rows {
+                let row = row?;
+                size += row.len();
+                if size > ANSWER_BYTES && !results.is_empty() {
+                    break;
+                }
+                let result = serde_json::from_str::<RequestResult>(&row);
+                results.push(result.map_err(|error| Error::Storage(error.into()))?);
+            }
+            Ok(results)
         })?;
         if results.is_empty() {
             return Ok(());
@@ -736,10 +763,13 @@ async fn answer(session: &Session<'_>, store: &Store, scope: &Scope) -> Result<(
         };
         with_org(store, &scope.organization, |_, db| {
             for id in &ids {
+                // A list of invoices is not kept. If the ERP asks for it again, it is made again.
                 db.execute(
-                    "UPDATE erp_requests SET answered=1
+                    "UPDATE erp_requests SET answered=1, due=0,
+                         attempts=CASE kind WHEN ?4 THEN 0 ELSE attempts END,
+                         result=CASE kind WHEN ?4 THEN NULL ELSE result END
                      WHERE connection=?1 AND company=?2 AND id=?3",
-                    [&scope.connection, &scope.company, id],
+                    [&*scope.connection, &*scope.company, &**id, unlinked::FIND],
                 )?;
             }
             Ok(())
