@@ -1031,7 +1031,7 @@ function pdfTextLabel(t) {
 }
 
 function fieldSource(d, selected, label, org, title = "Invoice source") {
-  if (!selected) return null;
+  if (!selected) return ""; // replaceChildren(null) would print "null"
   const name = { manual: "Manual", ocr: "OCR", qr: "QR", e_invoice: "E-invoice" }[selected.kind];
   // Invoice data is in a file and not at a place on a page.
   const evidence = selected.kind === "e_invoice" ? null : selected.evidence || (selected.page ? { page: selected.page } : null);
@@ -1368,7 +1368,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     const indicator = h("div", { class: "invoice-source" });
     const suggestions = h("div", { class: "invoice-source" });
     const paint = () => indicator.replaceChildren(review ? fieldSource(d,
-      Object.hasOwn(selected, path) ? selected[path] : savedSources[path], label, sourceOrg) : null);
+      Object.hasOwn(selected, path) ? selected[path] : savedSources[path], label, sourceOrg) : "");
     const input = makeInput(label, kind, draft?.fields?.[name] ?? "", () => {
       // The dates of a period belong together, so a later suggestion must not replace only one.
       // Before the saved details arrive, the other date is still empty.
@@ -1409,7 +1409,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       const inputs = {};
       const slots = {};
       const paint = () => {
-        for (const [fieldName, label] of columns) slots[fieldName].replaceChildren(review ? fieldSource(d, origins[fieldName], label, sourceOrg) : null);
+        for (const [fieldName, label] of columns) slots[fieldName].replaceChildren(review ? fieldSource(d, origins[fieldName], label, sourceOrg) : "");
       };
       const controls = Object.fromEntries(columns.map(([fieldName, label, kind]) => {
           const evidence = slots[fieldName] = h("div", { class: "invoice-source" });
@@ -5274,7 +5274,7 @@ function inboxVendorPicker(doc, assign, detected) {
     const evidence = candidate?.evidence;
     suggestion.replaceChildren();
     if (detectedName && (detectedName !== current?.name || evidence)) {
-      suggestion.append(`Detected vendor: ${detectedName}`, candidate?.ocr ? h("span", { class: "badge", "data-field-source": "ocr" }, "OCR") : null);
+      suggestion.append(`Detected vendor: ${detectedName}`, candidate?.ocr ? h("span", { class: "badge", "data-field-source": "ocr" }, "OCR") : "");
     }
     if (evidence) {
       suggestion.append(" ", h("button", { class: "btn sm", "aria-label": `Source for detected vendor, page ${evidence.page}`,
