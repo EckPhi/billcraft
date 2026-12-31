@@ -25,7 +25,7 @@ const plugins = {
   local: definition('local', 'Local OCR', null, { local: true, settings: [] }),
 };
 async function harness(id, settings, respond = (body) => ({ ...settings, ...body }), secure = true) {
-  const calls = [];
+  const calls = [], confirmations = [];
   let focused;
   const h = (tag, attrs = {}, ...children) => ({
     tag, attrs, ...attrs, value: attrs.value ?? '', children: children.flat(Infinity),
@@ -36,7 +36,7 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
   });
   settings = { plugins, values: {}, template_fields: [], saved_keys: {}, key_problem: null, key_source: null, ...settings };
   const context = vm.createContext({
-    window: { isSecureContext: secure }, currentOrg: 'org', S: { plugins: [], state: { organization: 'My Company' } }, h, icon: () => '', avatar: () => null, displayVersion: (version) => version, deletePlugin() {},
+    window: { isSecureContext: secure }, currentOrg: 'org', S: { plugins: [], state: { organization: 'My Company' } }, h, icon: () => '', avatar: () => null, displayVersion: (version) => version, deletePlugin() {}, confirmBox: (title, message, label, action) => confirmations.push(action),
     pluginMissing: (type, id, effect) => [h('p', {}, `${type} ${id} is not installed. ${effect}`)],
     inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, options, ...attrs }),
     rowItem: (...items) => h('div', {}, ...items), field: (...items) => h('div', {}, ...items),
@@ -62,7 +62,7 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
   const control = (label) => nodes().find((node) => node['aria-label'] === label);
   const button = (label) => nodes().find((node) => node.tag === 'button' && node.children.includes(label));
   return {
-    page: tree, context, calls, control, button, get focused() { return focused; },
+    page: tree, confirmations, context, calls, control, button, get focused() { return focused; },
     text: () => nodes().flatMap((node) => node.children.filter((child) => typeof child === 'string')).join(' '),
     click: async (label) => { const target = button(label); await target.onclick({ currentTarget: target }); },
   };
@@ -292,6 +292,8 @@ test('turning off keeps the saved key, and an address to approve is marked as un
   app.control('API key').value = 'untested';
   app.control('Processing location').value = 'global';
   await app.click('Turn off');
+  assert.equal(app.calls.length, 1, 'unsaved changes need a confirmation');
+  await app.confirmations[0]();
   assert.deepEqual(app.calls.at(-1).body, { enabled: false, plugin: 'mistral' });
   const updated = await harness('mistral', { plugin: 'mistral', enabled: true, approval_required: true, key_configured: false, values: { region: 'eu' } });
   assert.ok(updated.button('Approve and save untested'));
@@ -304,4 +306,15 @@ test('nothing else can be pressed while a change is sent', async () => {
     (body) => { during.push(app.page.inert, app.page.headActions.inert); return { ...body }; });
   await app.click('Turn off');
   assert.deepEqual([during, app.page.inert], [[true, true], false]);
+});
+
+test('the page is locked while a key file is read, so that turning off cannot be overtaken', async () => {
+  const app = await harness('google', { plugin: 'google', enabled: true, approval_required: true, values: { region: 'eu', project: 'p', processor: 'x', version: 'v' } });
+  let read;
+  app.control('Service account (JSON file)').files = [{ name: 'key.json', size: 1, lastModified: 1, text: () => new Promise((resolve) => { read = resolve; }) }];
+  const pending = app.click('Approve and save untested');
+  assert.deepEqual([app.page.inert, app.page.headActions.inert, app.calls.length], [true, true, 1]);
+  read('{}');
+  await pending;
+  assert.deepEqual([app.page.inert, app.calls.at(-1).body.enabled], [false, true]);
 });

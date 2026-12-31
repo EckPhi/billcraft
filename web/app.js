@@ -4205,21 +4205,25 @@ function ocrSetup(id, plugin) {
     const chosen = settings.plugin === id;
     const active = chosen && settings.enabled;
     const status = setupStatus(message);
+    // One change at a time, from the click to the answer, because turning it off must not race with
+    // saving. `send` unlocks the page before it draws the answer, so that the message gets the focus.
+    const lock = (on) => { wrap.inert = wrap.headActions.inert = on; };
+    const locked = async (work) => {
+      lock(true);
+      try { await work(); } finally { lock(false); }
+    };
     const button = (label, action, kind = "") => h("button", { class: `btn ${kind}`, onclick: async (event) => {
       const target = event.currentTarget;
       target.disabled = true;
-      try { await action(); } finally { target.disabled = false; }
+      try { await locked(action); } finally { target.disabled = false; }
     } }, label);
     const send = async (method, url, payload, done) => {
       if (org !== currentOrg) return;
-      // One request at a time, because turning it off must not race with saving.
-      const lock = (on) => { wrap.inert = wrap.headActions.inert = on; };
-      lock(true);
       try {
         const updated = await api(method, url, payload);
         lock(false);
         if (org === currentOrg) draw(updated, done(updated));
-      } catch (error) { status.textContent = error.message; } finally { lock(false); }
+      } catch (error) { status.textContent = error.message; }
     };
     // Everything except the switch stays as it is until the plugin is back.
     if (!info) {
@@ -4306,7 +4310,7 @@ function ocrSetup(id, plugin) {
     const turnOnLabel = active ? "Approve and save" : "Turn on", turnOn = button(turnOnLabel, () => save(true), "primary");
     const bar = info.local && !active ? null : saveBar(wrap, {
       onState: (state) => { turnOn.textContent = state === "ready" ? turnOnLabel : `${turnOnLabel} untested`; turnOn.className = `btn${state === "ready" ? " primary" : ""}`; },
-      changed: () => edited() || !!(active && settings.approval_required), save: canSave && (() => active ? save(true) : save(false, true)),
+      changed: () => edited() || !!(active && settings.approval_required), save: canSave && (() => locked(() => active ? save(true) : save(false, true))),
       hint: active && settings.approval_required ? "The address needs your approval" : "Unsaved changes",
       ...(info.local ? {} : { test, kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), tested: connectionNow,
         // The new address of an updated plugin needs a test too.
@@ -4314,7 +4318,9 @@ function ocrSetup(id, plugin) {
     });
     if (bar) wrap.headActions.replaceChildren(bar);
     // It must always work, so it does not depend on other settings and changes none.
-    const turnOff = () => send("PUT", path, { enabled: false, plugin: id }, () => "Text recognition is off");
+    const sendOff = () => send("PUT", path, { enabled: false, plugin: id }, () => "Text recognition is off");
+    const turnOff = () => !edited() ? sendOff()
+      : confirmBox("Turn off text recognition", "This drops the changes on this page that are not saved.", "Turn off", () => locked(sendOff));
     const removeKey = () => {
       testResults.delete(id);
       return send("DELETE", `${path}/key/${encodeURIComponent(id)}`, undefined, () => `The ${keyName} was removed`);
