@@ -239,7 +239,12 @@ fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
     }
     let named = at.checked_sub(1).is_some_and(|index| {
         let name = words[index].text.trim_end_matches(['.', ':']);
-        NUMBER_NAME.is_match(name)
+        // "Rechnung: 1187 Datum: 17.12.2026" has a label on both sides.
+        let label = |index: usize| {
+            let word = words.get(index);
+            word.is_some_and(|word| word.text.ends_with(':'))
+        };
+        NUMBER_NAME.is_match(name) || (label(index) && label(at + 1))
     });
     // A date or an amount after a number is not a part of it.
     let other_value = |start: usize| {
@@ -267,8 +272,11 @@ fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
     }
     let digits = text.bytes().filter(u8::is_ascii_digit).count();
     // Postal codes stay in their address, as in "Springfield, IL 62704" and "Ring 5, A-4020 Linz".
-    static COUNTRY: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[A-Z]{1,3}-\d{4,5}$").expect("valid pattern"));
+    // "RE-20418" is an invoice number.
+    static COUNTRY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:A|B|CH|CZ|D|DE|DK|F|FL|H|I|L|LI|LU|SK|SI|SLO)-\d{4,5}$")
+            .expect("valid pattern")
+    });
     static ZIP: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\d{5}(?:-\d{4})?$").expect("valid pattern"));
     let last = at + 1 == words.len();
@@ -278,7 +286,10 @@ fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
     });
     let postal = (state && ZIP.is_match(&text)) || (!last && COUNTRY.is_match(&text));
     let code = digits >= 3
-        && (named || (text.chars().count() >= 5 && !postal && (digits < text.len() || last)));
+        && (named
+            || (text.chars().count() >= 5
+                && !postal
+                && (digits < text.len() || digits > 5 || last)));
     let values = phone(&text).map(|phone| ("phone", phone)).into_iter();
     (code && !text.contains(',')).then(|| found(1, text, values.collect()))?
 }
@@ -432,6 +443,16 @@ mod tests {
             plain("Rechnung Nr. 1187 17. Dezember 2026"),
             ["1187", "17. Dezember 2026"]
         );
+        for (line, number) in [
+            ("Rechnung RE-20418 vom 17.12.2026", "RE-20418"),
+            ("Invoice INV-1042 from 17.12.2026", "INV-1042"),
+            ("Invoice: INV-1042 Date: 17.12.2026", "INV-1042"),
+            ("Rechnung 2026001187 vom 17.12.2026", "2026001187"),
+            ("Rechnung: 2026001187 Datum: 17.12.2026", "2026001187"),
+            ("Rechnung: 1187 Datum: 17.12.2026", "1187"),
+        ] {
+            assert!(plain(line).iter().any(|text| text == number), "{line}");
+        }
         for address in [
             "Springfield, IL 62704",
             "Springfield, IL 62704-1234",
