@@ -129,6 +129,16 @@ test('another plugin keeps its connection until a person switches', async () => 
   assert.match(page.text(), /Other ERP is also set up in this organization, but off/);
 });
 
+test('a switch is confirmed while the other connection collects invoices', async () => {
+  const other = { ...connection, id: 'c2', package: 'other-erp', unattended: true };
+  const page = await harness({ connection: other, parked: [{ ...connection, unattended: true }], adapters: [adapter] });
+  assert.match(page.text(), /This applies again once this ERP is on/);
+  await page.click('Turn on');
+  assert.equal(page.calls.length, 1);
+  await page.confirmations[0]();
+  assert.equal(page.calls.at(-1).body.turns_off, 'c2');
+});
+
 test('an enabled connection folds the request list and an unapproved one shows all of it', async () => {
   const many = { ...adapter, endpoints: Array.from({ length: 6 }, (_, i) => ({ ...adapter.endpoints[0], path: `/api/${i}` })) };
   assert.match((await harness({ connection: { ...connection, status: 'enabled' }, adapters: [many] })).text(), /Show 3 more requests/);

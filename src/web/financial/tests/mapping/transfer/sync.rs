@@ -1223,6 +1223,8 @@ async fn a_switch_to_another_erp_and_back_keeps_everything_and_sends_nothing_twi
         .call("GET", "/api/erp-links/first", Value::Null)
         .await;
     assert_eq!(link, Value::Null);
+    let transfer = status(&world.fixture, "first", |_| true).await;
+    assert_eq!(transfer["other_erp"], "Mock ERP");
     settle().await;
     let calls = world.books().seen.len();
     world.edit("first", |doc| doc.amount = Some(5.0));
@@ -1250,6 +1252,27 @@ async fn a_switch_to_another_erp_and_back_keeps_everything_and_sends_nothing_twi
     let rows = backfill["rows"].as_array().unwrap();
     assert_eq!((rows.len(), &rows[0]["document"]), (1, &json!("meanwhile")));
     assert_eq!(world.books().drafts.len(), 1);
+
+    // While it is off, unattended sync still collects invoices, so a switch must be confirmed.
+    world.fixture.disable().await;
+    let (code, _) = world.fixture.turn_on("other-erp", Value::Null).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    let id = before["id"].clone();
+    let (code, _) = world.fixture.turn_on("other-erp", id.clone()).await;
+    assert_eq!(code, StatusCode::OK);
+    // The only connection that is left is the current one again, and stays off.
+    let revision = world.fixture.revision().await;
+    let (code, left) = world.fixture.call("DELETE", PATH, revision).await;
+    assert_eq!(code, StatusCode::OK, "{left}");
+    assert_eq!(
+        (&left["connection"]["id"], &left["connection"]["status"]),
+        (&id, &json!("disabled"))
+    );
+    assert_eq!(left["parked"], json!([]));
+    assert_eq!(
+        world.link("first", |_| true).await["record"],
+        linked["record"]
+    );
 }
 
 fn restored_overview(world: &World) -> Value {

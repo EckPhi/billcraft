@@ -4304,7 +4304,9 @@ function erpSetup(packageId, plugin) {
     const isCurrent = !!connection && connection === current;
     const nameOf = (saved) => adapters.find((a) => a.id === saved.package)?.name || saved.package;
     const other = [current, ...parked].filter((saved) => saved && saved !== connection);
-    const otherOn = !isCurrent && ["enabled", "approval_required"].includes(current?.status) ? current : null;
+    const isOn = (saved) => ["enabled", "approval_required"].includes(saved?.status);
+    // Turning this one on needs a confirmation if that ends something. Unattended sync collects invoices even while its connection is off.
+    const replaced = !isCurrent && (isOn(current) || current?.unattended) ? current : null;
     wrap.headActions.replaceChildren();
     if (!adapter && !connection) { wrap.replaceChildren(...pluginMissing("erp", packageId)); return; }
     const enabled = connection?.status === "enabled";
@@ -4432,7 +4434,8 @@ function erpSetup(packageId, plugin) {
     const folded = enabled && requests.length > 4 ? requests.splice(3) : [];
     // Without the plugin, unattended sync still queues invoices, so it must be possible to turn it off.
     const unattended = connection && (adapter || connection.unattended) ? checkbox("Send accepted invoices automatically", connection.unattended,
-      !adapter ? "While this is on, accepted invoices wait for the plugin and can be sent once it is installed and approved. You need the plugin to turn this on again."
+      !adapter && isCurrent ? "While this is on, accepted invoices wait for the plugin and can be sent once it is installed and approved. You need the plugin to turn this on again."
+        : !isCurrent ? "This applies again once this ERP is on. Until then, accepted invoices do not wait for it."
         : connection.unattended || connection.can_sync_unattended ? "Unattended sync sends invoices accepted from now on as drafts, and updates drafts that nobody edited in the ERP. Possible duplicates wait for your review."
         : enabled ? "This plugin cannot update drafts and read them back, so you send drafts yourself." : "Available after you turn the connection on.", true) : null;
     if (unattended) {
@@ -4441,10 +4444,16 @@ function erpSetup(packageId, plugin) {
         connection.unattended ? "Unattended sync is off" : "Unattended sync is on")(event);
     }
     const turnOn = (event) => {
-      const start = send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision, turns_off: otherOn?.id ?? null }, otherOn
-        ? `${adapter.name} is on, and ${nameOf(otherOn)} is off` : "The connection is on");
-      if (!otherOn) return start(event);
-      confirmBox(`Switch to ${adapter.name}`, `Only one ERP can be on in an organization, so this turns ${nameOf(otherOn)} off. It keeps its settings, key, mappings and linked invoices, and you can switch back at any time. While it is off, BillCraft sends it nothing. You can send invoices from that time later under ERP Sync.`,
+      const start = send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision, turns_off: replaced?.id ?? null }, replaced
+        ? `${adapter.name} is on, and ${nameOf(replaced)} is off` : "The connection is on");
+      if (!replaced) return start(event);
+      const name = nameOf(replaced);
+      confirmBox(`Switch to ${adapter.name}`, [
+        isOn(replaced) ? `Only one ERP can be on in an organization, so this turns ${name} off.` : `${name} is off already.`,
+        `It keeps its settings, key, mappings and linked invoices, and you can switch back.`,
+        `Invoices that wait for ${name} now, and those accepted before you switch back, are not sent there automatically. After switching back, send them under ERP Sync → Preview existing invoices.`,
+        replaced.live?.vendors ? "Its vendor sync also has to be started again for each vendor." : null,
+      ].filter(Boolean).join(" "),
         `Switch to ${adapter.name}`, () => start());
     };
     wrap.replaceChildren(...setupLayout({
@@ -4456,7 +4465,7 @@ function erpSetup(packageId, plugin) {
     },
     connection?.status === "adapter_missing" ? h("div", { class: "row" }, pluginMissing("erp", packageId, "Install it again to use the connection. The settings stay.")) : null,
     connection && !enabled && ERP_STATUS[connection.status] ? h("p", { class: "notice" }, ERP_STATUS[connection.status]) : null,
-    other.map((saved) => h("p", { class: "notice" }, saved === otherOn ? `${nameOf(saved)} is on in this organization. You can set up ${adapter?.name || packageId} without changing it. Only one ERP can be on, so turning this one on turns ${nameOf(saved)} off.`
+    other.map((saved) => h("p", { class: "notice" }, isOn(saved) ? `${nameOf(saved)} is on in this organization. You can set up ${adapter?.name || packageId} without changing it. Only one ERP can be on, so turning this one on turns ${nameOf(saved)} off.`
       : `${nameOf(saved)} is also set up in this organization, but off. Its settings stay. Only one ERP can be on at a time.`)),
     adapter ? setupSection("connection",
       field("ERP address", origin, "The address where you open the ERP, starting with https://."),
@@ -5446,6 +5455,7 @@ function erpTransferContent(transfer, act) {
   const [label, color] = transfer.paused ? ["ERP connection paused", "amber"] : transfer.update && ERP_UPDATE_PHASES[transfer.phase] || ERP_TRANSFER_PHASES[transfer.phase];
   const retry = transfer.retry_at ? new Date(transfer.retry_at * 1000).toLocaleString() : null;
   return [
+    transfer.other_erp != null ? h("div", { class: "muted" }, `This transfer belongs to ${transfer.other_erp || "an earlier ERP connection"}, not to the ERP that is in use now.`) : null,
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
       transfer.url ? h("a", { href: transfer.url, target: "_blank", rel: "noreferrer" }, "Open in ERP")
         : transfer.record ? h("span", { class: "muted" }, `ERP record ${transfer.record}`) : null),

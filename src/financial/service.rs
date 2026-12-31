@@ -63,7 +63,8 @@ pub struct EnabledInput {
     pub revision: String,
     /// Enabling approves the endpoints of this package revision.
     pub package_revision: Option<String>,
-    /// The connection that is on, if the person agreed to turn it off for this one.
+    /// The current connection, if it is on or collects invoices for the unattended sync, and the person
+    /// agreed to turn it off for this one.
     pub turns_off: Option<String>,
 }
 
@@ -406,13 +407,13 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
             if !storage::has_credential(db, &state.secrets.vault, &record.id)? {
                 return Err(Error::Invalid("Save the credential first"));
             }
-            // Without its plugin, a connection does nothing, so there is nothing to agree to.
-            let on = other.as_ref().filter(|other| {
-                other.approval.is_some() && adapter(state, &other.package).is_some()
-            });
-            if on.is_some_and(|on| input.turns_off.as_ref() != Some(&on.id)) {
+            // Even while it is off, unattended sync collects invoices, which the switch forgets.
+            let used = other
+                .as_ref()
+                .filter(|other| other.approval.is_some() || other.unattended);
+            if used.is_some_and(|used| input.turns_off.as_ref() != Some(&used.id)) {
                 return Err(Error::Changed(
-                    "Another ERP connection is on in this organization. Reload the page and try again.",
+                    "This organization uses another ERP connection. Reload the page and try again.",
                 ));
             }
             Some(current)
@@ -471,6 +472,13 @@ pub fn remove(store: &Store, org: &str, input: RevisionInput) -> Result<Overview
         let tx = db.transaction()?;
         leave(&tx, org, &record.id)?;
         storage::remove_connection(&tx, org, &record.id)?;
+        // With only one left, it is clear which ERP the mappings, links and bank data belong to.
+        if let (None, [left]) = (
+            storage::connection(&tx, org)?,
+            storage::parked(&tx, org)?.as_slice(),
+        ) {
+            storage::switch(&tx, org, left)?;
+        }
         tx.commit()?;
         overview_in(&store.erp_live, state, db, org)
     })

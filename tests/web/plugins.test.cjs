@@ -517,6 +517,7 @@ test('the list shows whether providers and ERP plugins are set up', async () => 
     { id: 'e2', name: 'Second ERP', kind: 'financial-integration', version: '1', definition: { id: 'second', ...wasm } },
     { id: 'e3', name: 'Third ERP', kind: 'financial-integration', version: '1', definition: { id: 'third', ...wasm } },
   ];
+  const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('const erpConnectionOf ='), source.indexOf('// The setup page of an ERP plugin.')), app.context);
   const { api } = app.context;
   app.context.api = async (method, path, body) => path === '/api/supplier-providers' ? [{ id: 'p1', active: true }, { id: 'p2', active: false, credential_source: null }]

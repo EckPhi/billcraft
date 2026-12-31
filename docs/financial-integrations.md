@@ -47,7 +47,7 @@ An organization can set up several ERP plugins, and one of them can be on. Open 
 Open the page of the ERP plugin that you want to use and select **Turn on**. The confirmation names the ERP that this turns off.
 
 - Mappings, ERP Sync, ERP Vendors, ERP Bank Data and the status in the invoice details always show the ERP that was turned on last. Nothing is sent to another one or read from it.
-- An invoice that was sent to one ERP has no ERP record in the other one, so you can send it there, too. After you switch back, BillCraft still knows the record, and does not send the invoice again. Until you send it to the new ERP, its details still show the last transfer to the previous one.
+- An invoice that was sent to one ERP has no ERP record in the other one, so you can send it there, too. After you switch back, BillCraft still knows the record, and does not send the invoice again. Until you send it to the new ERP, its details show the last transfer to the previous one, with its name.
 - A transfer that is not finished holds up the switch, so that BillCraft always learns its result. Wait for it, or cancel or resolve it in the invoice details.
 - Invoices that wait for the unattended sync leave the queue. Those, and invoices that you accept while an ERP is off, are not sent there by themselves after you switch back. Use the [review of existing invoices](#existing-invoices).
 - After you switch back, start the [vendor sync](#vendor-sync) of each vendor again, because its details can have changed meanwhile.
