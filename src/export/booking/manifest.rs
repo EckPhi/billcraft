@@ -1,8 +1,9 @@
 //! `export_manifest.csv`: one line per payment, one per file that no longer counts, and one
 //! per reason why the month is incomplete.
 use super::Run;
+use crate::model::VendorSource;
 
-const COLUMNS: [&str; 23] = [
+const COLUMNS: [&str; 27] = [
     "run_id",
     "revision",
     "status",
@@ -26,7 +27,23 @@ const COLUMNS: [&str; 23] = [
     "missing_groups",
     "path",
     "note",
+    "supplier_source",
+    "supplier_source_reference",
+    "supplier_source_date",
+    "supplier_name_changed",
 ];
+
+/// The last columns: where the supplier's name comes from.
+fn credit(source: Option<&VendorSource>) -> [String; 4] {
+    source.map_or_else(Default::default, |source| {
+        [
+            text(&source.source),
+            text(&source.reference()),
+            source.date(),
+            if source.name_changed { "yes" } else { "no" }.into(),
+        ]
+    })
+}
 
 /// Quotes a value, and keeps spreadsheets from running text of an invoice as a formula.
 fn text(value: &str) -> String {
@@ -43,9 +60,14 @@ fn text(value: &str) -> String {
 pub(super) fn render(run: &Run) -> Vec<u8> {
     // The mark tells Excel that the file is UTF-8.
     let mut out = String::from("\u{feff}");
-    // Packages of earlier versions had no notes. A repetition gives exactly the same file.
-    let columns = COLUMNS.len() - usize::from(run.content.open.is_none());
-    let mut line = |fields: [String; 23]| {
+    // Packages of earlier versions had no sources, and before that no notes. A repetition gives
+    // exactly the same file.
+    let columns = match (&run.content.open, &run.content.sources) {
+        (_, Some(_)) => COLUMNS.len(),
+        (Some(_), None) => COLUMNS.len() - 4,
+        (None, None) => COLUMNS.len() - 5,
+    };
+    let mut line = |fields: [String; 27]| {
         out.push_str(&fields[..columns].join(","));
         out.push_str("\r\n");
     };
@@ -55,6 +77,7 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
     for item in &content.items {
         let total = item.total.as_ref();
         for payment in &item.payments {
+            let [source, reference, date, changed] = credit(content.source(&item.document));
             line([
                 text(&run.id),
                 revision.clone(),
@@ -80,11 +103,15 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
                 text(&item.missing_groups.join("; ")),
                 text(&item.path),
                 String::new(),
+                source,
+                reference,
+                date,
+                changed,
             ]);
         }
     }
     for file in &run.obsolete {
-        let mut fields = [const { String::new() }; 23];
+        let mut fields = [const { String::new() }; 27];
         fields[0] = text(&run.id);
         fields[1] = revision.clone();
         fields[2] = file.status(content).into();
@@ -94,12 +121,13 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
             fields[9] = text(&file.vendor);
             fields[10] = text(&file.invoice_number);
             fields[21] = text(&file.path);
+            fields[23..].clone_from_slice(&credit(file.source.as_ref()));
         }
         line(fields);
     }
     let reasons = content.open.is_some().then(|| content.reasons());
     for reason in reasons.into_iter().flatten() {
-        let mut fields = [const { String::new() }; 23];
+        let mut fields = [const { String::new() }; 27];
         fields[0] = text(&run.id);
         fields[1] = revision.clone();
         fields[2] = "incomplete".into();

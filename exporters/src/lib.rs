@@ -74,14 +74,15 @@ fn run(operation: i32, input: &Value) -> Reply {
         "folder" => reference(exchange(json!({"op":"folder_write"}))?),
         "email" => email(input),
         "webhook" => {
-            let response = http(
-                "send",
-                json!({
-                    "id": doc["id"], "documentId": id, "type": doc["type"],
-                    "amount": doc["amount"], "currency": doc["currency"], "vendor": doc["vendor"],
-                    "date": doc["date"], "classification": doc["classification"],
-                }),
-            )?;
+            let mut request = json!({
+                "id": doc["id"], "documentId": id, "type": doc["type"],
+                "amount": doc["amount"], "currency": doc["currency"], "vendor": doc["vendor"],
+                "date": doc["date"], "classification": doc["classification"],
+            });
+            if doc["vendorSource"].is_object() {
+                request["vendorSource"] = doc["vendorSource"].clone();
+            }
+            let response = http("send", request)?;
             let body = text(&response["text"]);
             let code = status(&response);
             if !(200..300).contains(&code) {
@@ -128,8 +129,42 @@ fn email(input: &Value) -> Reply {
         .join("\n");
     reference(exchange(json!({
         "op":"mail_send", "subject": subject,
-        "body": format!("{count} document(s) from BillCraft.\n\n{rows}"),
+        "body": format!("{count} document(s) from BillCraft.\n\n{rows}{}", credits(docs)),
     }))?)
+}
+
+/// Names the company registers that vendor names come from, each with its names.
+fn credits(docs: &[Value]) -> String {
+    let mut sources: Vec<(&str, Vec<String>)> = Vec::new();
+    for doc in docs {
+        let source = &doc["vendorSource"];
+        if !source.is_object() {
+            continue;
+        }
+        let changed = if source["nameChanged"] == true {
+            ", name changed in BillCraft"
+        } else {
+            ""
+        };
+        let name = format!(
+            "- {} ({} {}, {}{changed})",
+            text(&doc["vendor"]),
+            text(&source["namespace"]),
+            text(&source["id"]),
+            // The date of the timestamp.
+            text(&source["retrievedAt"]).get(..10).unwrap_or_default(),
+        );
+        let credit = text(&source["source"]);
+        match sources.iter_mut().find(|(known, _)| *known == credit) {
+            Some((_, names)) if names.contains(&name) => {}
+            Some((_, names)) => names.push(name),
+            None => sources.push((credit, vec![name])),
+        }
+    }
+    sources
+        .iter()
+        .map(|(credit, names)| format!("\n\nSource of these names: {credit}\n{}", names.join("\n")))
+        .collect()
 }
 
 fn exchange(request: Value) -> Result<Value, Failure> {
