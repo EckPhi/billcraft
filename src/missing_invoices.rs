@@ -418,16 +418,16 @@ impl Vendor {
             return (vec![series], Vec::new());
         }
         let mut found = Vec::new();
-        for step in [
-            Self::by_tags,
-            Self::by_price,
-            |vendor: &Self, pool: &[usize]| vendor.main(pool).into_iter().collect(),
-        ] {
+        for step in [Self::by_tags, Self::by_price] {
             let more = step(self, &rest);
             rest.retain(|item| !more.iter().any(|series| series.items.contains(item)));
             found.extend(more);
         }
-        let found = self.continued(found, &mut rest);
+        // Known contracts take what follows them before the rest is seen as one of its own.
+        found = self.continued(found, &mut rest);
+        found.extend(self.main(&rest));
+        rest.retain(|item| !found.iter().any(|series| series.items.contains(item)));
+        found = self.continued(found, &mut rest);
         (found, rest)
     }
 
@@ -515,12 +515,17 @@ impl Vendor {
             let (periods, days) = link.unwrap_or((1, 0));
             grace = grace.max(days + 3);
             if periods > 1 && !series.unsure.contains(&pair[0]) {
-                // One with a very late date may be the missing one.
+                // One with a very late date may be the missing one, but not a purchase while the
+                // price of the contract stays the same.
+                let (one, next) = (&self.list[pair[0]], &self.list[pair[1]]);
+                let same_price = similar(one, next);
                 let tolerance = Days::new(rhythm.tolerance().unsigned_abs());
                 let since = rhythm.after(from, 1) - tolerance;
                 let between = others.iter().filter(|item| {
                     let date = self.list[**item].date;
-                    since <= date && date <= to + tolerance
+                    let purchase =
+                        ratio(one, &self.list[**item]).is_some_and(|ratio| ratio >= JUMP);
+                    since <= date && date <= to + tolerance && !(same_price && purchase)
                 });
                 if between.count() < periods as usize - 1 {
                     add(pair[0]);

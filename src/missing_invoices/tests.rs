@@ -384,3 +384,27 @@ fn a_later_copy_with_an_earlier_date_changes_nothing() {
     list.push(copy);
     assert_eq!(found(&list, "2026-07-20"), before);
 }
+
+#[test]
+fn a_purchase_does_not_replace_a_missing_invoice() {
+    let mut list = every(1, "2026-01-05", 8, 20.0);
+    list.remove(6);
+    list.extend(every(1, "2026-07-22", 1, 300.0));
+    let june = list[5].id.clone();
+    for rhythm in [Rhythm::Automatic, Rhythm::Monthly] {
+        let late = chosen(&list, rhythm, "2026-08-10");
+        assert_eq!(late, one(&june, "2026-07-05"));
+    }
+}
+
+#[test]
+fn a_purchase_does_not_hide_that_a_contract_goes_on() {
+    let mut list = every(1, "2026-01-15", 7, 50.0);
+    list.extend(every(1, "2026-07-18", 1, 79.0));
+    list.extend(every(1, "2026-08-15", 4, 68.0));
+    for today in ["2026-09-01", "2026-10-16", "2026-11-10", "2026-11-16"] {
+        let known = list.iter().filter(|entry| entry.date <= day(today));
+        let known: Vec<_> = known.cloned().collect();
+        assert_eq!(found(&known, today), [], "{today}");
+    }
+}
