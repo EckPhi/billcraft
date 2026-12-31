@@ -486,3 +486,94 @@ fn the_header_of_a_table_is_not_a_value() {
         assert!(found.fields.is_empty(), "{text}");
     }
 }
+
+#[test]
+fn totals_that_do_not_add_up_are_left_out() {
+    for text in [
+        // A stamp hides "1." or another part.
+        "Nettobetrag  877,69 €\n20% USt  175,54 €\nGesamtbetrag  53,23 €\n",
+        "Nettobetrag  77,69 €\n20% USt  175,54 €\nGesamtbetrag  1.053,23 €\n",
+        "Nettobetrag  877,69 €\nzzgl. 20% USt\nGesamtbetrag  53,23 €\n",
+        "Rechnungsbetrag  53,23 €\nNettobetrag  877,69 €\n20% USt  175,54 €\n",
+        "Subtotal  £500.00\nDiscount  -£50.00\nVAT 20%  £90.00\nTotal  £40.00\n",
+    ] {
+        let found = read(text);
+        let sums = ["amount", "subtotal", "total"];
+        assert!(
+            !found.iter().any(|(field, _)| sums.contains(&&**field)),
+            "{text}: {found:?}"
+        );
+    }
+    for text in [
+        "Nettobetrag  € 5\u{a0}405,00\n20 % USt  € 1\u{a0}081,00\nGesamtbetrag  € 6\u{a0}486,00\n",
+        "Nettobetrag  5’405.00\nMwSt 20 %  1’081.00\nGesamtbetrag  6’486.00\n",
+    ] {
+        assert!(
+            read(text).contains(&("total".into(), "6486".into())),
+            "{text}"
+        );
+    }
+    let refund =
+        "Nettobetrag  1.000,00\nUSt  200,00\nAnzahlung  -1.500,00\nRechnungsbetrag  -300,00\n";
+    assert!(read(refund).contains(&("total".into(), "-300".into())));
+    // Only one of the sums can be read.
+    for text in [
+        "Rechnungsbetrag  807,29 €\ninkl. 20 % USt  634,55 €\n",
+        "Nettobetrag  565,23 €\nUSt 20 %  313,05 €\nGesamtbetrag  BEZAHLT\n",
+    ] {
+        let found = read(text);
+        assert!(
+            !found.iter().any(|(field, _)| field.contains("total")),
+            "{text}: {found:?}"
+        );
+    }
+
+    let cut = read("Nettobetrag  877,69 €\nGesamtbetrag  053,23 €\n");
+    assert!(cut.contains(&("subtotal".into(), "877.69".into())));
+    assert!(!cut
+        .iter()
+        .any(|(field, _)| field == "amount" || field == "total"));
+
+    for text in [
+        "Nettobetrag  100,00\n20% USt  20,00\nGesamtbetrag  120,00\n",
+        "Zwischensumme  110,00\nRabatt  10,00\n20% USt  20,00\nGesamtbetrag  120,00\n",
+        "Zwischensumme  110,00\nabzgl. 10% Rabatt\n20% USt  19,80\nGesamtbetrag  120,00\n",
+        "Nettobetrag  105,00\n10% USt  5,00\n20% USt  9,98\nRundung  0,02\nGesamtbetrag  120,00\n",
+        "Nettobetrag  200,00\n20% USt  40,00\nabzgl. Anzahlung  -120,00\nGesamtbetrag  120,00\n",
+        "Nettobetrag  95,00\nVersand  5,00\nzzgl. 20% MwSt  100,00  20,00  120,00\nGesamtbetrag  120,00\n",
+        "Zwischensumme  60,00\nSchrauben  40,00\nZwischensumme  40,00\n20% USt  20,00\nGesamtbetrag  120,00\n",
+        "Zwischensumme  120,00\ninkl. 20% USt  20,00\nGesamtbetrag  120,00\n",
+        "Gesamtbetrag  120,00\nNettobetrag  100,00\n20% USt  20,00\n",
+        "Nettobetrag  95,00\nVersand  5,00\nzzgl. 20 % USt\nGesamtbetrag  120,00\n",
+        "Nettosumme  105,00\nzzgl. 7 % MwSt.\nzzgl. 19 % MwSt.\nGesamtbetrag  120,00\n",
+        "Subtotal  $95\nShipping  $5\nVAT 20%  $20\nTotal  $120.00\n",
+        "Nettobetrag  95,00\nVersand  5,-\nUSt 20 %  20,00\nGesamtbetrag  120,00\n",
+        "Nettobetrag  100,00\nUSt 10 %: 5,00 €   USt 20 %: 15,00 €\nGesamtbetrag  120,00\n",
+        "Nettobetrag  95,00\nUSt 20 % von 100,00: 20,00      Versand 5,00 €\nGesamtbetrag  120,00\n",
+        "Rechnungsbetrag  120,00\nInkl. 20 % USt  20,00\n",
+        "Beratung inkl. 20 % USt  120,00 €\nGesamtbetrag  120,00 €\n",
+        "Rechnungsbetrag  120,00 €\nNetto ohne 20 % MwSt  100,00 €\n",
+        "Gesamtbetrag  120,00 €\ninkl. MwSt 10 %  5,00 €\n20 %  10,83 €\n",
+        "Rechnungsbetrag  120,00 €\ninkl. 20 % USt  18,00 €\n",
+    ] {
+        let total = ("total".to_owned(), "120".to_owned());
+        assert!(read(text).contains(&total), "{text}");
+    }
+}
+
+#[test]
+fn a_date_of_the_box_beside_is_not_taken() {
+    let found = read(
+        "\
+                              Fälligkeitsdatum
+Rechnungsdatum                21.9.2026
+20.10.2026
+",
+    );
+    let wrong = ("date".to_owned(), "2026-09-21".to_owned());
+    assert!(!found.contains(&wrong), "{found:?}");
+    let services = "Datum:    01.12.2026\n\n28.11.2026    Beratung vor Ort    120,00\n";
+    assert!(read(services).contains(&("date".into(), "2026-12-01".into())));
+    let list = "Rechnungsdatum    20.10.2026\nFällig am         03.11.2026\n";
+    check(list, &[("date", "2026-10-20"), ("due", "2026-11-03")]);
+}
