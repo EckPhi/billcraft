@@ -29,6 +29,7 @@ mod export;
     reason = "The invoice transfer and booking import workflows consume this host in #42 and #43"
 )]
 mod financial;
+mod iban_check;
 mod instances;
 mod invoice_details;
 mod mail_check;

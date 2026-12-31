@@ -11,6 +11,11 @@ pub(crate) use details::{
 pub(crate) fn credit_note_heading(text: &str) -> bool {
     credit::heading(text)
 }
+/// Whether the text mentions a direct debit or an earlier payment, so that a printed account can be
+/// the customer's own.
+pub(crate) fn mentions_collection(text: &str) -> bool {
+    details::collection_notice(text)
+}
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
