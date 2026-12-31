@@ -81,6 +81,16 @@ test('drawing a form again replaces the listeners of the earlier one', () => {
   assert.deepEqual([earlier, latest], [0, 1]);
 });
 
+test('a result is only for the values that were tested', async () => {
+  const { context } = harness();
+  let address = 'one';
+  const gate = context.testGate(() => null, async () => 'Connected.', {}, () => address);
+  await gate.test();
+  assert.equal(gate.note(), 'Connected.');
+  address = 'two';
+  assert.equal(gate.note(), '');
+});
+
 test('a result without changes stays when the page is drawn again, but never an entered secret', async () => {
   const { context } = harness();
   const kept = {};

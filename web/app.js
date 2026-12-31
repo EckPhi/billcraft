@@ -223,13 +223,15 @@ function keptTest(id, saved) {
 
 // `connection` returns the entered settings that need a test before they are saved, or null. After
 // a failed test a person can still save them, because the other side may only be offline.
-// `kept` holds the result of a test without changes while a page is drawn again.
-function testGate(connection, run, kept = {}) {
+// `kept` holds the result of a test without changes while a page is drawn again. `values` returns
+// other entered values that a result depends on.
+function testGate(connection, run, kept = {}, values = () => null) {
   let tested = kept.result || null;
   const read = () => {
     try { return JSON.stringify(connection() ?? null); } catch (error) { return `invalid: ${error.message}`; }
   };
-  const latest = () => (tested?.key === read() ? tested : null);
+  const current = () => read() + JSON.stringify(values());
+  const latest = () => (tested?.key === current() ? tested : null);
   const state = () => (read() === "null" ? "ready" : !latest() ? "untested" : latest().error ? "failed" : "ready");
   return {
     state,
@@ -237,18 +239,18 @@ function testGate(connection, run, kept = {}) {
     failed: () => !!latest()?.error,
     // The entered values can change during the test, and the result does not apply to those.
     async test() {
-      const key = read();
+      const key = current(), needed = read() !== "null";
       try { tested = { key, text: (await run()) || "The test passed." }; }
       catch (error) { tested = { key, text: error.message || String(error), error: true }; }
-      kept.result = key === "null" ? tested : null;
+      kept.result = needed ? null : tested;
     },
   };
 }
 
 // The Save button of a form in the title bar. Saving is possible as soon as something changed and,
 // for a changed connection, was tested. The page puts `testRow` below the fields that the test uses.
-function saveBar(content, { changed, save, connection, test, testLabel = "Test connection", testable = () => true, hint = "Unsaved changes", kept }) {
-  const gate = testGate(connection || (() => null), test, kept);
+function saveBar(content, { changed, save, connection, test, testLabel = "Test connection", testable = () => true, hint = "Unsaved changes", kept, tested }) {
+  const gate = testGate(connection || (() => null), test, kept, tested);
   const bar = h("div", { class: "save-bar" });
   let busy = "", problem = "";
   const note = h("span", { class: "save-note", role: "status" }), testNote = h("span", { class: "save-note", role: "status" });
@@ -264,6 +266,8 @@ function saveBar(content, { changed, save, connection, test, testLabel = "Test c
   const saveButton = !save ? null : h("button", { class: "btn", onclick: run("Saving…", async () => {
     // What a person enters while saving would be lost afterwards.
     content.inert = true;
+    // Another page can have changed a hidden secret, so earlier results do not count after saving.
+    testResults.clear();
     try { await save(); } finally { content.inert = false; }
   }) }, "Save");
   const update = () => {
@@ -3090,7 +3094,11 @@ function erpSetup(packageId, plugin) {
     const result = h("div", { class: "setup-test" });
     const changed = () => connection ? edited() || !!credential.value.trim() : [origin, company, credential].some((input) => input.value.trim());
     // A result does not describe values that were entered later.
-    const showLast = () => result.replaceChildren(...(connection?.last_test && !changed() ? erpTestResult(connection.last_test).filter(Boolean) : []));
+    const lastTried = keptTest("erp", connection);
+    const showLast = () => {
+      const last = !changed() && (lastTried.details || connection?.last_test);
+      result.replaceChildren(...(last ? erpTestResult(last).filter(Boolean) : []));
+    };
     origin.oninput = company.oninput = credential.oninput = showLast;
     showLast();
     const test = async () => {
@@ -3104,13 +3112,14 @@ function erpSetup(packageId, plugin) {
       const values = () => ({ origin: origin.value, company: company.value, credential: credential.value.trim() || null });
       const sent = values();
       const tried = await api("POST", "/api/erp-connection/try", { package: packageId, package_revision: adapter.package_revision, ...sent });
+      if (!changed()) lastTried.details = tried;
       if (JSON.stringify(sent) === JSON.stringify(values())) result.replaceChildren(...erpTestResult(tried).filter(Boolean));
       if (tried.outcome !== "connected") throw new Error(ERP_OUTCOMES[tried.outcome]);
       if (tried.health && tried.health.state !== "ready") throw new Error("The credential works, but the ERP reports a problem.");
       return ERP_OUTCOMES.connected;
     };
     const bar = adapter && saveBar(wrap, {
-      changed, save, test, kept: keptTest("erp", connection),
+      changed, save, test, kept: lastTried, tested: () => [origin.value, company.value],
       // Without a key there is nothing to try, and another address does not keep the saved one.
       connection: () => credential.value.trim() || connection?.credential_saved && edited() && !movedAddress()
         ? [origin.value, company.value, credential.value] : null,
@@ -4291,7 +4300,10 @@ function ocrSetup(id, plugin) {
       if (bar?.gate.state() === "untested") { status.textContent = "Test the connection first."; return; }
       return save(true);
     };
-    const removeKey = () => send("DELETE", `${path}/key/${encodeURIComponent(id)}`, undefined, () => `The ${keyName} was removed`);
+    const removeKey = () => {
+      testResults.delete(id);
+      return send("DELETE", `${path}/key/${encodeURIComponent(id)}`, undefined, () => `The ${keyName} was removed`);
+    };
     const other = settings.enabled && !chosen ? settings.plugins[settings.plugin]?.name || settings.plugin : null;
     wrap.replaceChildren(...setupLayout({
       name: info.name, website: info.homepage, description: info.description,
@@ -6320,7 +6332,7 @@ function integrationPage(id) {
   const lr = i.last_run || {};
   const tabs = i.kind === "email" ? [["autofill", "key", "Mailbox"], ["advanced", "doc", "Advanced"]] : [["autofill", "key", "Autofill"], ["config", "gear", "Configuration"], ["advanced", "doc", "Advanced"]];
   const [els, collect, mailbox] = integrationForm(i, tab === "config" ? "config" : "autofill");
-  const save = async () => { await api("PATCH", `/api/integrations/${i.id}`, collect()); testResults.delete(i.id); toast("Saved"); await reload("integrations"); render(); };
+  const save = async () => { await api("PATCH", `/api/integrations/${i.id}`, collect()); toast("Saved"); await reload("integrations"); render(); };
   let tabBody;
   if (tab === "advanced") {
     const inRun = h("input", { type: "checkbox", role: "switch", checked: i.in_run_all, "aria-label": "Part of Run all", onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { in_run_all: e.target.checked }); toast("Saved"); await reload("integrations"); } });
