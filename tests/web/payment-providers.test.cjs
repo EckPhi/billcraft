@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const forms = require('./forms.cjs');
 
 const addresses = {
   mistral: { eu: 'https://eu.example/ocr', global: 'https://global.example/ocr' },
@@ -24,7 +25,7 @@ const plugins = {
   local: definition('local', 'Local OCR', null, { local: true, settings: [] }),
 };
 async function harness(id, settings, respond = (body) => ({ ...settings, ...body }), secure = true) {
-  const calls = [];
+  const calls = [], confirmations = [];
   let focused;
   const h = (tag, attrs = {}, ...children) => ({
     tag, attrs, ...attrs, value: attrs.value ?? '', children: children.flat(Infinity),
@@ -35,7 +36,7 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
   });
   settings = { plugins, values: {}, template_fields: [], saved_keys: {}, key_problem: null, key_source: null, ...settings };
   const context = vm.createContext({
-    window: { isSecureContext: secure }, currentOrg: 'org', S: { plugins: [], state: { organization: 'My Company' } }, h, icon: () => '', avatar: () => null, displayVersion: (version) => version, deletePlugin() {},
+    window: { isSecureContext: secure }, currentOrg: 'org', S: { plugins: [], state: { organization: 'My Company' } }, h, icon: () => '', avatar: () => null, displayVersion: (version) => version, deletePlugin() {}, confirmBox: (title, message, label, action) => confirmations.push(action),
     pluginMissing: (type, id, effect) => [h('p', {}, `${type} ${id} is not installed. ${effect}`)],
     inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, options, ...attrs }),
     rowItem: (...items) => h('div', {}, ...items), field: (...items) => h('div', {}, ...items),
@@ -43,7 +44,7 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
       calls.push({ method, url, body: body && JSON.parse(JSON.stringify(body)) });
       if (method === 'GET') return settings;
       if (url.endsWith('template-schema')) return {};
-      const response = respond(body, method);
+      const response = await respond(body, method);
       if (response instanceof Error) throw response;
       return { ...settings, ...response };
     },
@@ -53,14 +54,15 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
   part('const ocrState =', 'function pluginType(');
   part('const SETUP_SECTIONS =', 'const providerState =');
   part('function ocrSetup(', 'function apiCredentialsSettings(');
+  forms(context);
   const tree = context.ocrSetup(id, { id });
   await new Promise(setImmediate);
   const walk = (node) => node && typeof node === 'object' ? [node, ...node.children.flatMap(walk)] : [];
-  const nodes = () => walk(tree);
+  const nodes = () => [...walk(tree), ...walk(tree.headActions)];
   const control = (label) => nodes().find((node) => node['aria-label'] === label);
   const button = (label) => nodes().find((node) => node.tag === 'button' && node.children.includes(label));
   return {
-    context, calls, control, button, get focused() { return focused; },
+    page: tree, confirmations, context, calls, control, button, get focused() { return focused; },
     text: () => nodes().flatMap((node) => node.children.filter((child) => typeof child === 'string')).join(' '),
     click: async (label) => { const target = button(label); await target.onclick({ currentTarget: target }); },
   };
@@ -74,6 +76,10 @@ test('turning on Mistral approves the shown address and sends the key once', asy
   app.control('Processing location').onchange();
   assert.match(app.text(), /POST https:\/\/global\.example\/ocr/);
   app.control('API key').value = ' secret ';
+  await app.click('Test connection');
+  assert.equal(app.calls[1].url, '/api/payment-ocr/test');
+  assert.deepEqual([app.calls[1].body.key, app.calls[1].body.address], ['secret', 'https://global.example/ocr']);
+  assert.equal(app.control('API key').value, ' secret ', 'a test keeps the input');
   await app.click('Turn on');
   const { body } = app.calls.at(-1);
   assert.equal(body.enabled, true);
@@ -101,7 +107,7 @@ test('a changed address is explained and needs an approval', async () => {
     saved_keys: { mistral: { address: 'https://old.example/ocr', readable: true } } });
   assert.match(app.text(), /Needs approval/);
   assert.match(app.text(), /is for https:\/\/old\.example\/ocr/);
-  assert.ok(app.button('Approve and save'));
+  assert.ok(app.button('Approve and save untested'));
   await app.click('Remove API key');
   assert.deepEqual(app.calls.at(-1), { method: 'DELETE', url: '/api/payment-ocr/key/mistral', body: undefined });
 });
@@ -111,6 +117,8 @@ test('a rejected save keeps what was entered', async () => {
   assert.match(app.text(), /This replaces Mistral OCR 4\.1/);
   app.control('Azure resource endpoint').value = 'https://example.com';
   app.control('API key').value = 'secret';
+  // After a failed test, a person can go on.
+  await app.click('Test connection');
   await app.click('Turn on');
   assert.match(app.text(), /Invalid Azure endpoint/);
   assert.equal(app.control('API key').value, 'secret');
@@ -143,12 +151,15 @@ test('switching the organization while a file is read sends nothing', async () =
 test('settings can be saved without turning the provider on, and HTTP is pointed out', async () => {
   const app = await harness('mistral', { enabled: false, plugin: 'mistral', values: { region: 'eu' } }, undefined, false);
   assert.match(app.text(), /This page uses HTTP/);
-  await app.click('Save without turning on');
+  await app.click('Save');
   assert.deepEqual([app.calls.at(-1).body.enabled, app.calls.at(-1).body.draft], [false, true]);
+  const on = await harness('mistral', { enabled: true, plugin: 'mistral', values: { region: 'eu' }, revision: 'seen' });
+  await on.click('Save');
+  assert.deepEqual([on.calls.at(-1).body.enabled, on.calls.at(-1).body.revision], [true, 'seen'], 'the server refuses it if the settings changed meanwhile');
   // It would replace the provider that is on.
   const other = await harness('azure', { enabled: true, plugin: 'mistral', values: { region: 'eu' } });
   assert.doesNotMatch(other.text(), /This page uses HTTP/);
-  assert.equal(other.button('Save without turning on'), undefined);
+  assert.equal(other.button('Save'), undefined);
 });
 
 test('Docling works without a key', async () => {
@@ -244,6 +255,7 @@ test('a plugin that never was part of BillCraft has no environment variable', as
   assert.equal(app.control('Environment variable'), undefined);
   app.control('Server address').value = 'https://ocr.example';
   app.control('API key').value = 'secret';
+  await app.click('Test connection');
   await app.click('Turn on');
   const { body } = app.calls.at(-1);
   assert.deepEqual([body.key_env, body.key, body.values], ['', 'secret', { endpoint: 'https://ocr.example' }]);
@@ -266,4 +278,64 @@ test('local text recognition needs no key and says what is not installed', async
   assert.deepEqual([body.enabled, body.plugin, body.values, body.key_env, body.address], [true, 'local', {}, '', undefined]);
   // Its page does not show the settings of the hosted providers, so it must not save them.
   assert.equal('monthly_page_limit' in body || 'template' in body, false);
+});
+
+test('another address needs a new test, also with a key from the server', async () => {
+  const app = await harness('mistral', { plugin: 'mistral', enabled: true, key_configured: true, key_source: 'server', values: { region: 'eu' } });
+  assert.equal(app.context.bar.connection(), null);
+  const before = app.context.bar.tested();
+  app.control('Processing location').value = 'global';
+  assert.ok(app.context.bar.connection());
+  assert.notEqual(app.context.bar.tested(), before);
+});
+
+test('turning off keeps the saved key, and an address to approve is marked as untested', async () => {
+  const saved = { mistral: { address: 'https://eu.example/ocr', readable: true } };
+  const app = await harness('mistral', { plugin: 'mistral', enabled: true, key_configured: true, key_source: 'saved', saved_keys: saved, address: saved.mistral.address, values: { region: 'eu' } });
+  app.control('API key').value = 'untested';
+  app.control('Processing location').value = 'global';
+  await app.click('Turn off');
+  assert.equal(app.calls.length, 1, 'unsaved changes need a confirmation');
+  await app.confirmations[0]();
+  assert.deepEqual(app.calls.at(-1).body, { enabled: false, plugin: 'mistral' });
+  const updated = await harness('mistral', { plugin: 'mistral', enabled: true, approval_required: true, key_configured: false, values: { region: 'eu' } });
+  assert.ok(updated.button('Approve and save untested'));
+});
+
+test('nothing else can be pressed while a change is sent', async () => {
+  const during = [];
+  let app;
+  app = await harness('mistral', { plugin: 'mistral', enabled: true, key_configured: true, key_source: 'server', values: { region: 'eu' } },
+    (body) => { during.push(app.page.inert, app.page.headActions.inert); return { ...body }; });
+  await app.click('Turn off');
+  assert.deepEqual([during, app.page.inert], [[true, true], false]);
+});
+
+test('the page is locked while a key file is read, so that turning off cannot be overtaken', async () => {
+  const app = await harness('google', { plugin: 'google', enabled: true, approval_required: true, values: { region: 'eu', project: 'p', processor: 'x', version: 'v' } });
+  let read;
+  app.control('Service account (JSON file)').files = [{ name: 'key.json', size: 1, lastModified: 1, text: () => new Promise((resolve) => { read = resolve; }) }];
+  const pending = app.click('Approve and save untested');
+  await new Promise(setImmediate);
+  assert.deepEqual([app.page.inert, app.page.headActions.inert, app.calls.length], [true, true, 1]);
+  const off = app.click('Turn off');
+  read('{}');
+  await Promise.all([pending, off]);
+  await app.confirmations[0]?.();
+  assert.deepEqual([app.page.inert, app.calls.slice(1).map((call) => call.body.enabled)], [false, [true, false]], 'the last click wins');
+});
+
+test('a page that is opened again waits for the change of the one before', async () => {
+  let answer;
+  const app = await harness('mistral', { plugin: 'mistral', enabled: true, key_configured: true, key_source: 'server', values: { region: 'eu' } },
+    (body) => new Promise((resolve) => { answer = () => resolve({ ...body }); }));
+  const pending = app.click('Turn off');
+  await new Promise(setImmediate);
+  app.context.ocrSetup('mistral', { id: 'mistral' });
+  await new Promise(setImmediate);
+  assert.deepEqual(app.calls.map((call) => call.method), ['GET', 'PUT']);
+  answer();
+  await pending;
+  await new Promise(setImmediate);
+  assert.deepEqual(app.calls.map((call) => call.method), ['GET', 'PUT', 'GET']);
 });

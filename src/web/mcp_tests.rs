@@ -163,7 +163,8 @@ async fn settings(router: &TestWeb, body: Option<Value>) -> (StatusCode, Value) 
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
-    let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+    // The rejection of a malformed body is plain text.
+    let mut value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     if let Some(path) = value["mcp"]["url"].as_str().filter(|p| p.starts_with('/')) {
         value["mcp"]["url"] = json!(format!("{}{}", router.origin, path));
     }
@@ -553,4 +554,58 @@ async fn mcp_live_browser_evaluates_interacts_and_returns_images() -> anyhow::Re
 async fn config_disabled(router: &TestWeb, mut config: Value) {
     config["mcp_enabled"] = json!(false);
     assert_eq!(settings(router, Some(config)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_page_saves_only_the_settings_that_changed() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(dir.path())?);
+    let source = crate::model::PluginSource {
+        id: "own".into(),
+        name: "Own".into(),
+        source_type: "http".into(),
+        location: "https://plugins.example/".into(),
+    };
+    store.update(|state| state.settings.plugin_sources.push(source.clone()));
+    let (app, _rx) = App::new(store.clone(), true);
+    let router = serve(router_with_credentials(app, None, None)).await?;
+    let save = |changes| settings(&router, Some(changes));
+    let smtp = json!({"host": "smtp.example.com", "port": 465, "password": "marker-secret"});
+    for changes in [
+        json!({"smtp": smtp, "mcp_enabled": true}),
+        json!({"schedule": {"every_hours": 5}}),
+        json!({"schedule": {"enabled": true}}),
+        json!({"theme": "dark"}),
+        json!({"smtp": {"port": 587, "password": "marker-secret"}}),
+        json!({"smtp": {"port": 587, "password": MASK, "from": "me@example.com"}}),
+        // Only plugin sources and the desktop app change these.
+        json!({"plugin_sources": [], "remote_instance_url": "https://other.example"}),
+    ] {
+        let (status, reply) = save(changes).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+    let before = store.read(|state| state.settings.clone());
+    assert!(before.mcp_enabled && before.schedule.enabled);
+    assert_eq!((before.schedule.every_hours, &*before.theme), (5, "dark"));
+    let smtp = &before.smtp;
+    assert_eq!((&*smtp.host, smtp.port), ("smtp.example.com", 587));
+    assert_eq!(smtp.password, "marker-secret");
+    assert_eq!(before.remote_instance_url, "");
+    assert_eq!(before.plugin_sources, [source]);
+
+    for changes in [
+        json!([]),
+        json!({"mcp_enabled": "yes"}),
+        json!({"theme": "light", "schedule": {"every_hours": "often"}}),
+        json!({"theme": "light", "smtp": {"host": "smtp.example.com:587"}}),
+        // The saved password is for another server.
+        json!({"theme": "light", "smtp": {"host": "other.example.com", "password": MASK}}),
+        json!({"theme": "light", "smtp": {"security": "none"}}),
+    ] {
+        let (status, _) = save(changes).await;
+        assert!(status.is_client_error());
+    }
+    let after = store.read(|state| json!(state.settings));
+    assert_eq!(after, json!(before));
+    Ok(())
 }

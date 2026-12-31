@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const forms = require('./forms.cjs');
 
 const adapter = { id: 'erp', name: 'ERP', version: '1.0.0', package_revision: 'package-1', authorization: 'token',
   endpoints: [{ name: 'draft', operation: 'upsert_invoice', method: 'POST', path: '/api/draft', queryFields: ['site', 'company'] }] };
@@ -35,9 +36,10 @@ async function harness(overview, responses = {}, open = (context) => context.erp
   vm.runInContext(source.slice(source.indexOf('const pluginSetupPath ='), source.indexOf('function deletePlugin(')), context);
   vm.runInContext(source.slice(source.indexOf('const missingPlugin ='), source.indexOf('function pluginSetup(')), context);
   vm.runInContext(source.slice(source.indexOf('const SETUP_SECTIONS ='), source.indexOf('const providerState =')), context);
+  forms(context);
   const tree = open(context);
   await new Promise(setImmediate);
-  const nodes = () => walk(tree);
+  const nodes = () => [...walk(tree), ...walk(tree.headActions)];
   const text = () => nodes().flatMap((node) => node.children.filter((child) => typeof child === 'string')).join(' ');
   const button = (label) => nodes().find((node) => node.tag === 'button' && node.children.includes(label));
   const input = (label) => nodes().find((node) => node.attrs['aria-label'] === label);
@@ -134,7 +136,6 @@ test('the unattended switch needs an enabled connection that supports it', async
 test('enabling approves the listed endpoints of the reviewed package', async () => {
   const page = await harness({ connection, adapters: [adapter] });
   assert.match(page.text(), /Create and update drafts POST https:\/\/erp\.example\.com\/api\/draft/);
-  assert.equal(page.button('Test connection'), undefined);
   await page.click('Turn on');
   assert.deepEqual(page.calls.at(-1), { method: 'PUT', path: '/api/erp-connection/enabled',
     body: { enabled: true, revision: 'r1', package_revision: 'package-1' } });
@@ -169,6 +170,10 @@ test('test results list unsupported operations apart from failures', async () =>
   assert.deepEqual(lists.find((list) => list.includes('Supported: ')), ['Create and update drafts', 'Supported: ']);
   assert.match(lists.find((list) => list.includes('Not supported: '))[0], /Upload original PDFs/);
   assert.ok(page.button('Test connection'));
+  const company = page.nodes().find((node) => (node['aria-label'] ?? node.attrs?.['aria-label']) === 'Company');
+  company.value = 'Other';
+  company.oninput();
+  assert.doesNotMatch(page.text(), /rejected the credential/, 'the result is for the saved settings');
 });
 
 test('a changed adapter asks for a new approval', async () => {

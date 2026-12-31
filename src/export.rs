@@ -13,7 +13,7 @@ pub(crate) mod host;
 pub mod package;
 pub mod runtime;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 fn f(dest: &Destination, key: &str) -> String {
     dest.fields
@@ -270,7 +270,8 @@ pub async fn dispatch(
     let permit = runtime::acquire().await?;
     let (smtp, bytes) = store
         .read(|state| -> Result<_> {
-            if operation != Validate {
+            // A person can test a destination before they save it.
+            if !matches!(operation, Validate | Test) {
                 ensure!(
                     state.destinations.iter().any(|current| current == dest),
                     "Destination changed before export began"

@@ -52,6 +52,13 @@ fn password_problem(web: &Web) -> Result<(), &'static str> {
     }
     Err("To manage keys here, protect the server with BC_PASSWORD or BC_PASSWORD_FILE first.")
 }
+
+/// Changes with every change of the settings.
+fn revision_of(settings: &OcrSettings) -> String {
+    use sha2::{Digest, Sha256};
+    crate::store::hex(&Sha256::digest(json!(settings).to_string()))
+}
+
 pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     let month = chrono::Utc::now().format("%Y-%m").to_string();
@@ -69,6 +76,7 @@ pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult
     });
     let local_problem = crate::payment::local::problem(&crate::pdf_text::Tools::from_env()).await;
     let mut result = json!(&setup.settings);
+    result["revision"] = json!(revision_of(&setup.settings));
     result["local_problem"] = json!(local_problem);
     result["key_configured"] = json!(setup.credentials_configured());
     result["key_source"] = match setup.saved_key {
@@ -148,41 +156,33 @@ pub(super) async fn put_settings(
     let shown = take("address").filter(|address| !address.is_null());
     // Only a draft, so it must not turn off what somebody else turned on meanwhile.
     let draft = take("draft") == Some(json!(true));
+    // The settings that the page showed. It sends all of them, so it must not undo later changes.
+    let revision = take("revision").filter(|revision| !revision.is_null());
     let limit_present = payload.get("monthly_page_limit").is_some();
     let template_present = ["template", "mistral_template"]
         .iter()
         .any(|name| payload.get(name).is_some());
+    let only_state = payload.as_object().is_some_and(|payload| {
+        let mut names = payload.keys();
+        !draft && names.all(|name| ["enabled", "plugin"].contains(&name.as_str()))
+    });
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
     settings.approved_address.clear();
     settings.key_removed = false;
     let mut setup = web.app.store.read(|s| Setup::new(settings, &s.plugins));
-    // Turning text recognition off must work without the plugin, and changes nothing else.
-    let only_off = setup.plugin.is_none() && !setup.settings.enabled && entered.is_none();
+    // Turning text recognition off must work without the plugin or with settings that it does not
+    // accept any more, and changes nothing else.
+    let only_off =
+        (only_state || setup.plugin.is_none()) && !setup.settings.enabled && entered.is_none();
     if !only_off {
         setup.check().map_err(bad)?;
     }
     let address = setup.address();
     let allowed = address.clone();
-    let entered = match entered {
-        None => None,
-        Some(entered) => {
-            if uses_bearer(&headers) {
-                return Err(err(StatusCode::FORBIDDEN, "Sign in to save a key"));
-            }
-            if let Some(problem) = key_problem(&web) {
-                return Err(err(StatusCode::FORBIDDEN, problem));
-            }
-            let address = address.ok_or_else(|| bad("Enter the address of the provider first"))?;
-            let entered = entered.as_str().unwrap_or_default();
-            let used = setup.installed().map_err(bad)?.definition.key.as_ref();
-            let kind = used
-                .ok_or_else(|| bad("This plugin does not use a key"))?
-                .kind;
-            let entered = key::check(kind, entered).map_err(bad)?;
-            Some((address, entered.to_owned()))
-        }
-    };
+    let entered = entered
+        .map(|entered| check_entered_key(&web, &headers, &setup, &entered))
+        .transpose()?;
     let key_entered = entered.is_some();
     let key_optional = setup
         .plugin
@@ -215,13 +215,21 @@ pub(super) async fn put_settings(
                     )
                     .into());
                 }
+                if revision.is_some_and(|revision| revision != revision_of(before)) {
+                    return Err(Refused(
+                        StatusCode::CONFLICT,
+                        "Somebody else changed these settings meanwhile. Reload the page",
+                    )
+                    .into());
+                }
                 if only_off {
                     if before.plugin != plugin {
-                        return Err(Refused(
-                            StatusCode::CONFLICT,
-                            "The plugin for these settings is not installed",
-                        )
-                        .into());
+                        let message = if setup.plugin.is_none() {
+                            "The plugin for these settings is not installed"
+                        } else {
+                            "Another plugin is in use meanwhile. Reload the page"
+                        };
+                        return Err(Refused(StatusCode::CONFLICT, message).into());
                     }
                     org.payment_ocr.enabled = false;
                     return Ok(());
@@ -269,6 +277,79 @@ pub(super) async fn put_settings(
     // PDFs may have waited for these settings or the key.
     web.app.store.payment_wanted.notify_one();
     get_settings(State(web), headers).await
+}
+
+/// The address and the key that a person entered for it.
+fn check_entered_key(
+    web: &Web,
+    headers: &HeaderMap,
+    setup: &Setup,
+    entered: &Value,
+) -> Result<(String, String), (StatusCode, Json<Value>)> {
+    if uses_bearer(headers) {
+        return Err(err(StatusCode::FORBIDDEN, "Sign in to save a key"));
+    }
+    if let Some(problem) = key_problem(web) {
+        return Err(err(StatusCode::FORBIDDEN, problem));
+    }
+    let address = setup
+        .address()
+        .ok_or_else(|| bad("Enter the address of the provider first"))?;
+    let used = setup.installed().map_err(bad)?.definition.key.as_ref();
+    let kind = used
+        .ok_or_else(|| bad("This plugin does not use a key"))?
+        .kind;
+    let entered = key::check(kind, entered.as_str().unwrap_or_default()).map_err(bad)?;
+    Ok((address, entered.to_owned()))
+}
+
+/// Sends the included sample invoice with the entered settings, before they are saved. It counts
+/// as one page.
+pub(super) async fn test_settings(
+    State(web): S,
+    headers: HeaderMap,
+    Json(mut payload): Json<Value>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let mut take = |name| {
+        let removed = payload
+            .as_object_mut()
+            .and_then(|payload| payload.remove(name));
+        removed.filter(|value| !value.is_null())
+    };
+    let (entered, shown) = (take("key"), take("address"));
+    let mut settings: OcrSettings = serde_json::from_value(payload)
+        .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
+    settings.enabled = true;
+    settings.key_removed = false;
+    settings
+        .approved_address
+        .clone_from(&org.payment_ocr.approved_address);
+    let limit = settings.monthly_page_limit;
+    let store = &web.app.store;
+    let mut setup = store.read(|s| Setup::new(settings, &s.plugins));
+    setup.check().map_err(bad)?;
+    let address = setup
+        .address()
+        .ok_or_else(|| bad("This plugin sends nothing, so there is nothing to test"))?;
+    approve(&setup, shown.as_ref(), &address).map_err(|Refused(status, why)| err(status, why))?;
+    setup.settings.approved_address = address;
+    match entered {
+        Some(entered) => {
+            let (_, key) = check_entered_key(&web, &headers, &setup, &entered)?;
+            setup.saved_key = SavedKey::Usable(key);
+        }
+        None => store
+            .read(|state| {
+                let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+                key::load(&db, &state.secrets.vault, &org.id, &mut setup)
+            })
+            .map_err(storage_failure)?,
+    }
+    crate::payment::worker::test(&setup, &|| store.count_ocr_test(&org.id, limit))
+        .await
+        .map_err(|error| bad(format!("{error:#}")))?;
+    ok()
 }
 
 pub(super) async fn remove_key(

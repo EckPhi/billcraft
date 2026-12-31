@@ -863,8 +863,34 @@ pub(crate) async fn post_json(url: reqwest::Url, id: &str, body: &Value) -> Resu
     .into())
 }
 
+/// Connects and signs in without sending anything.
+pub(crate) async fn test_mail_server(smtp: &SmtpSettings) -> Result<()> {
+    mail_sender(smtp)?;
+    #[cfg(feature = "package-test")]
+    crate::test_endpoints::ensure_loopback(&smtp.host)?;
+    let transport = mail_transport(smtp)?;
+    let connected = tokio::time::timeout(Duration::from_secs(30), transport.test_connection());
+    match connected.await {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => bail!("The mail server did not accept the connection"),
+        Ok(Err(error)) => bail!("The mail server refused the test: {error}"),
+        Err(_) => bail!("The mail server did not answer in time"),
+    }
+}
+
 async fn deliver_mail(smtp: &SmtpSettings, email: lettre::Message) -> Result<String> {
-    use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+    use lettre::AsyncTransport;
+    let resp = mail_transport(smtp)?
+        .send(email)
+        .await
+        .map_err(mail_error)?;
+    Ok(resp.message().collect::<Vec<_>>().join(" "))
+}
+
+fn mail_transport(
+    smtp: &SmtpSettings,
+) -> Result<lettre::AsyncSmtpTransport<lettre::Tokio1Executor>> {
+    use lettre::{AsyncSmtpTransport, Tokio1Executor};
     let builder = match smtp.security.as_str() {
         "none" => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host),
         "starttls" => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host)?,
@@ -880,8 +906,7 @@ async fn deliver_mail(smtp: &SmtpSettings, email: lettre::Message) -> Result<Str
             smtp.password.clone(),
         ));
     }
-    let resp = builder.build().send(email).await.map_err(mail_error)?;
-    Ok(resp.message().collect::<Vec<_>>().join(" "))
+    Ok(builder.build())
 }
 
 #[cfg(test)]

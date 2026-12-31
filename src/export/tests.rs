@@ -866,7 +866,7 @@ async fn network_exporters_keep_legacy_request_shapes_and_host_injects_credentia
 }
 
 /// An SMTP server that accepts one message and hands it over.
-async fn smtp_sink() -> Result<(
+pub(crate) async fn smtp_sink() -> Result<(
     u16,
     tokio::sync::oneshot::Receiver<Vec<u8>>,
     tokio::task::JoinHandle<()>,

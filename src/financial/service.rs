@@ -9,6 +9,7 @@ use crate::store::Store;
 use chrono::{DateTime, Utc};
 use reqwest::{header::HeaderValue, Url};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -258,18 +259,24 @@ pub fn connected(store: &Store, org: &str) -> bool {
     .unwrap_or(false)
 }
 
-pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, Error> {
-    let origin = Url::parse(input.origin.trim())
-        .ok()
-        .filter(transport::is_origin)
-        .ok_or(Error::Invalid(
-            "Enter the ERP address as https:// and a host name, without a path",
-        ))?
-        .to_string();
-    let company = input.company.trim().to_owned();
-    if !super::valid_id(&company) {
+fn entered_origin(origin: &str) -> Result<Url, Error> {
+    let origin = Url::parse(origin.trim()).ok();
+    origin.filter(transport::is_origin).ok_or(Error::Invalid(
+        "Enter the ERP address as https:// and a host name, without a path",
+    ))
+}
+
+fn entered_company(company: &str) -> Result<String, Error> {
+    let company = company.trim();
+    if !super::valid_id(company) {
         return Err(Error::Invalid("Enter the company as the ERP identifies it"));
     }
+    Ok(company.to_owned())
+}
+
+pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, Error> {
+    let origin = entered_origin(&input.origin)?.to_string();
+    let company = entered_company(&input.company)?;
     with_org(store, org, |state, db| {
         let current = storage::connection(db, org)?;
         if current.as_ref().map(|record| &record.revision) != input.revision.as_ref() {
@@ -482,8 +489,113 @@ pub async fn test(store: &Arc<Store>, org: &str, input: RevisionInput) -> Result
         prepare(state, db, org, &input.revision)
     })?;
     let observations = Observations::default();
-    let probe = probe(store, org, &record.revision, settings, &observations).await;
+    let authorize = saved_credential(store, org, &record.revision);
+    let probe = probe(store, authorize, settings, &observations).await;
     let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
+    with_org(store, org, |state, db| {
+        let (mut current, _) = usable(state, db, org)?
+            .filter(|(current, _)| {
+                current.revision == record.revision
+                    && current.approval.as_ref() == Some(&package_revision)
+            })
+            .ok_or(Error::Changed(
+                "The connection changed during the test. Test it again.",
+            ))?;
+        let secret = storage::credential(db, &state.secrets.vault, &current.id)?;
+        let secret = secret.unwrap_or_default();
+        let result = test_result(probe, observed, package_revision, &secret);
+        current.last_test =
+            Some(serde_json::to_string(&result).map_err(|error| Error::Storage(error.into()))?);
+        storage::save(db, org, &current)?;
+        overview_in(state, db, org)
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrialInput {
+    pub package: String,
+    /// The package whose requests the person saw.
+    pub package_revision: String,
+    pub origin: String,
+    pub company: String,
+    /// Without one, the saved credential of the same ERP is used.
+    pub credential: Option<String>,
+}
+
+const ADAPTER_CHANGED: Error =
+    Error::Changed("The ERP adapter changed. Reload the page and review its endpoints again.");
+
+/// Tests settings that are not saved yet. Pressing the button allows only the two harmless
+/// questions of a test, and only this time. It saves nothing.
+pub async fn try_out(store: &Arc<Store>, org: &str, input: TrialInput) -> Result<Value, Error> {
+    let origin = entered_origin(&input.origin)?;
+    let company = entered_company(&input.company)?;
+    let (settings, secret, header) = with_org(store, org, |state, db| {
+        let entry = adapter(state, &input.package)
+            .ok_or(Error::Invalid("Install the ERP adapter first"))?;
+        if package_revision(entry) != input.package_revision {
+            return Err(ADAPTER_CHANGED);
+        }
+        let entered = input.credential.as_deref().map(str::trim);
+        let secret = match entered.filter(|secret| !secret.is_empty()) {
+            Some(secret) => secret.to_owned(),
+            None => {
+                let same_erp = storage::connection(db, org)?.filter(|record| {
+                    record.origin == origin.as_str() && record.package == input.package
+                });
+                let saved = same_erp
+                    .map(|record| storage::credential(db, &state.secrets.vault, &record.id))
+                    .transpose()?;
+                saved
+                    .flatten()
+                    .ok_or(Error::Invalid("Enter the credential first"))?
+            }
+        };
+        let header = scheme(entry)?
+            .header(&secret)
+            .map_err(|_| Error::Invalid("Enter a valid credential"))?;
+        let settings = ConnectionSettings {
+            enabled: true,
+            scope: Scope {
+                organization: org.to_owned(),
+                connection: new_id(),
+                company,
+            },
+            origin,
+            accounts: Default::default(),
+            package: entry.id.clone(),
+        };
+        Ok((settings, secret, header))
+    })?;
+    let observations = Observations::default();
+    // An update of the adapter must not get the credential, because nobody reviewed its endpoints.
+    let reviewed = {
+        let (store, package) = (store.clone(), input.package);
+        let revision = input.package_revision.clone();
+        move || {
+            store.read(|state| {
+                adapter(state, &package).is_some_and(|entry| package_revision(entry) == revision)
+            })
+        }
+    };
+    let allowed = reviewed.clone();
+    let authorize = Box::new(move || allowed().then(|| header.clone()));
+    let probe = probe(store, authorize, settings, &observations).await;
+    if !reviewed() {
+        return Err(ADAPTER_CHANGED);
+    }
+    let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
+    let result = test_result(probe, observed, input.package_revision, &secret);
+    serde_json::to_value(result).map_err(|error| Error::Storage(error.into()))
+}
+
+fn test_result(
+    probe: Probe,
+    observed: Observed,
+    package_revision: String,
+    secret: &str,
+) -> TestResult {
     let (outcome, http_status) = outcome(probe.error, observed);
     let mut result = TestResult {
         tested_at: Utc::now(),
@@ -493,30 +605,16 @@ pub async fn test(store: &Arc<Store>, org: &str, input: RevisionInput) -> Result
         operations: probe.operations,
         health: probe.health,
     };
-    with_org(store, org, |state, db| {
-        let (mut current, _) = usable(state, db, org)?
-            .filter(|(current, _)| {
-                current.revision == record.revision
-                    && current.approval.as_ref() == Some(&result.package_revision)
-            })
-            .ok_or(Error::Changed(
-                "The connection changed during the test. Test it again.",
-            ))?;
-        // The version is the only text from the ERP, which could repeat what it received.
-        if let (Some(health), Some(secret)) = (
-            &result.health,
-            storage::credential(db, &state.secrets.vault, &current.id)?,
-        ) {
-            if reveals(&health.provider_version, &secret) {
-                result.health = None;
-                result.outcome = Outcome::AdapterError;
-            }
-        }
-        current.last_test =
-            Some(serde_json::to_string(&result).map_err(|error| Error::Storage(error.into()))?);
-        storage::save(db, org, &current)?;
-        overview_in(state, db, org)
-    })
+    // The version is the only text from the ERP, which could repeat what it received.
+    let version = result
+        .health
+        .as_ref()
+        .map(|health| &health.provider_version);
+    if version.is_some_and(|version| !secret.is_empty() && reveals(version, secret)) {
+        result.health = None;
+        result.outcome = Outcome::AdapterError;
+    }
+    result
 }
 
 /// Whether the text contains the credential, or either half of a `key:secret` pair.
@@ -541,20 +639,22 @@ enum ProbeError {
     Host(HostError),
 }
 
+/// Reads the credential right before each request.
+fn saved_credential(store: &Arc<Store>, org: &str, revision: &str) -> transport::Authorize {
+    let (store, org, revision) = (store.clone(), org.to_owned(), revision.to_owned());
+    Box::new(move || authorize(&store, &org, &revision))
+}
+
 async fn open(
     store: &Arc<Store>,
-    org: &str,
-    revision: &str,
+    authorize: transport::Authorize,
     settings: ConnectionSettings,
     observations: &Observations,
     checkpoint: Option<transport::WriteCheckpoint>,
 ) -> Result<Connection, HostError> {
     let (store, observations) = (store.clone(), observations.clone());
-    let (org, revision) = (org.to_owned(), revision.to_owned());
     // Compiling the adapter takes a moment.
     tokio::task::spawn_blocking(move || {
-        let reader = store.clone();
-        let authorize = Box::new(move || authorize(&reader, &org, &revision));
         Connection::open_https_with_checkpoint(
             &store,
             settings,
@@ -593,7 +693,8 @@ impl<'a> Session<'a> {
     ) -> Result<Self, Error> {
         let (_, _, settings) = with_org(store, org, |state, db| prepare(state, db, org, revision))?;
         let observations = Observations::default();
-        let connection = open(store, org, revision, settings, &observations, checkpoint)
+        let authorize = saved_credential(store, org, revision);
+        let connection = open(store, authorize, settings, &observations, checkpoint)
             .await
             .map_err(|_| Error::Erp(Outcome::AdapterError, None))?;
         Ok(Self {
@@ -724,13 +825,12 @@ fn reveals_in_text(text: &str, credential: &str) -> bool {
 
 async fn probe(
     store: &Arc<Store>,
-    org: &str,
-    revision: &str,
+    authorize: transport::Authorize,
     settings: ConnectionSettings,
     observations: &Observations,
 ) -> Probe {
     let mut probe = Probe::default();
-    let connection = match open(store, org, revision, settings, observations, None).await {
+    let connection = match open(store, authorize, settings, observations, None).await {
         Ok(connection) => connection,
         Err(error) => {
             probe.error = Some(ProbeError::Host(error));

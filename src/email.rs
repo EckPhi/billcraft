@@ -14,6 +14,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 /// How many messages are fetched at once.
 pub const CHUNK: usize = 200;
+/// How long a test of the connection may take.
+const TEST_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub fn tls_config() -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
@@ -48,6 +50,12 @@ pub async fn run(app: Arc<App>, integration: Integration, run_id: String) -> Out
 
 /// Try to sign in to the mailbox; used by "Test connection".
 pub async fn test(settings: &EmailSettings) -> Result<Vec<String>> {
+    tokio::time::timeout(TEST_TIME, sign_in(settings))
+        .await
+        .unwrap_or_else(|_| Err(anyhow!("The mail server did not answer in time")))
+}
+
+async fn sign_in(settings: &EmailSettings) -> Result<Vec<String>> {
     let host = settings.imap_server.trim().to_string();
     let tcp = tokio::net::TcpStream::connect((host.as_str(), settings.imap_port))
         .await

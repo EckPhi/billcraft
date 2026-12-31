@@ -5,7 +5,7 @@ use crate::financial::mapping::{self, CheckInput, ExclusionInput, MappingInput, 
 use crate::financial::notify::{self, Changes};
 use crate::financial::preview::{self, PreviewInput};
 use crate::financial::service::{
-    self, CredentialInput, EnabledInput, Error, RevisionInput, SettingsInput,
+    self, CredentialInput, EnabledInput, Error, RevisionInput, SettingsInput, TrialInput,
 };
 use crate::financial::sync;
 
@@ -79,6 +79,16 @@ pub(super) async fn test(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     reply(service::test(&web.app.store, &org.id, input).await)
+}
+
+/// Tries an address and a credential before they are saved.
+pub(super) async fn try_out(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<TrialInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(service::try_out(&web.app.store, &org.id, input).await)
 }
 
 pub(super) async fn remove(

@@ -347,18 +347,18 @@ pub(crate) struct MailServer {
 }
 
 impl MailServer {
-    fn apply(self, state: &mut crate::model::State) -> Result<()> {
-        let smtp = &mut state.settings.smtp;
+    /// Returns whether there is a new password. A saved one that cannot be read now is `unreadable`.
+    pub(crate) fn apply(self, smtp: &mut SmtpSettings, unreadable: bool) -> Result<bool> {
         // Other organizations use this server, even if this one gets no notifications.
         let host = self.host.as_deref().unwrap_or_default();
         if !host.is_empty() && host != smtp.host {
             host::check_mail_host(host)?;
         }
+        let server = |smtp: &SmtpSettings| (smtp.host.clone(), smtp.port, smtp.security.clone());
+        let before = server(smtp);
         smtp.port = self.port.unwrap_or(smtp.port);
         let password = self.password.filter(|value| value != crate::web::MASK);
-        if password.is_some() {
-            state.secrets.forget(&crate::secrets::smtp_place());
-        }
+        let replaced = password.is_some();
         for (value, new) in [
             (&mut smtp.host, self.host),
             (&mut smtp.username, self.username),
@@ -370,28 +370,41 @@ impl MailServer {
                 *value = new;
             }
         }
-        Ok(())
+        // Another server must not get the saved password.
+        let saved = unreadable || !smtp.password.is_empty();
+        let kept = !replaced && saved && !smtp.host.is_empty();
+        ensure!(
+            !kept || server(smtp) == before,
+            "The mail server changed, so enter its password again or clear it"
+        );
+        Ok(replaced)
     }
 }
 
-/// Saves both or nothing.
-pub(crate) fn save(store: &Store, org: &str, mut new: Settings, smtp: MailServer) -> Result<()> {
-    let change = |state: &mut crate::model::State| {
-        smtp.apply(state)?;
-        let old = settings(state, org);
-        for (field, value, saved) in [
-            ("url", &mut new.url, old.url),
-            ("service", &mut new.service, old.service),
-        ] {
-            if value == crate::web::MASK {
-                *value = saved;
-            } else {
-                let place = crate::secrets::notification_place(org, field);
-                state.secrets.forget(&place);
-                *value = value.trim().into();
-            }
+/// Fills in the saved addresses that a person did not replace. Returns the fields that they did.
+fn complete(new: &mut Settings, old: Settings) -> Vec<&'static str> {
+    let mut replaced = vec![];
+    for (field, value, saved) in [
+        ("url", &mut new.url, old.url),
+        ("service", &mut new.service, old.service),
+    ] {
+        if value == crate::web::MASK {
+            *value = saved;
+        } else {
+            *value = value.trim().into();
+            replaced.push(field);
         }
-        new.recipient = new.recipient.trim().into();
+    }
+    new.recipient = new.recipient.trim().into();
+    replaced
+}
+
+pub(crate) fn save(store: &Store, org: &str, mut new: Settings) -> Result<()> {
+    let change = |state: &mut crate::model::State| {
+        for field in complete(&mut new, settings(state, org)) {
+            let place = crate::secrets::notification_place(org, field);
+            state.secrets.forget(&place);
+        }
         new.paused = false;
         new.check()?;
         if new.channel == Channel::Email && new.active() {
@@ -406,10 +419,21 @@ pub(crate) fn save(store: &Store, org: &str, mut new: Settings, smtp: MailServer
     })
 }
 
-/// Sends a message without any issue, to try the saved settings.
-pub(crate) async fn test(store: &Store, org: &Organization) -> Result<()> {
-    let (settings, smtp) =
-        store.read(|state| (settings(state, &org.id), state.settings.smtp.clone()));
+/// Sends a message without any issue, to try the entered settings, or the saved ones. It saves
+/// nothing.
+pub(crate) async fn test(
+    store: &Store,
+    org: &Organization,
+    entered: Option<Settings>,
+) -> Result<()> {
+    let (saved, smtp) = store.read(|state| (settings(state, &org.id), state.settings.smtp.clone()));
+    let settings = match entered {
+        None => saved,
+        Some(mut new) => {
+            complete(&mut new, saved);
+            new
+        }
+    };
     let id = new_id();
     let mut body = json!({"type": "test", "id": id, "counts": [], "payments_on_hold": false});
     if settings.details {
