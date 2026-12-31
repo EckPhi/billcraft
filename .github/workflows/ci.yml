@@ -428,6 +428,24 @@ jobs:
             echo "::warning::Could not start the store update. The store finds this build within about an hour."
           fi
 
+  clean-test-builds:
+    name: Delete old test builds
+    needs: release
+    runs-on: ubuntu-24.04
+    # A leftover test build must not fail CI, because releases need a passed run on main.
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Delete all but the newest test builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/clean_test_builds.py
+
   bump-version:
     name: Set the next version on main
     needs: release
