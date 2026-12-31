@@ -159,6 +159,29 @@ class StartReleaseTest(unittest.TestCase):
         self.github.commits["bump"] = bump("bump", "old")
         self.refuse("Nothing new", "2.13.0", "bump")
 
+    def test_nothing_new_is_refused_without_waiting(self):
+        self.github.commits["bump"] = bump("bump", "old")
+        self.github.main_runs["old"] = RUNNING
+        self.refuse("Nothing new", "2.13.0", "bump")
+        self.assertEqual(self.waits, [])
+
+    def test_tags_pushed_during_the_wait_count(self):
+        for tag, sha, message in (
+            ("v2.14.0", "other", "lower than v2.14.0"),
+            ("v2.12.1", "new", "Nothing new"),
+        ):
+            with self.subTest(tag):
+                self.setUp()
+                self.github.main_runs["new"] = RUNNING
+
+                def push_tag(_, tag=tag, sha=sha):
+                    self.github.tag_commits[tag] = sha
+                    self.github.published.add(tag)
+                    return PASSED
+
+                self.github.run = push_tag
+                self.refuse(message)
+
     def test_changes_merged_during_the_last_release_can_be_released(self):
         self.github.commits["bump"] = bump("bump", "new")
         self.start("2.13.0", "bump")

@@ -132,7 +132,12 @@ def find_ci_run(github, commit, sleep):
 def wait_for_ci(github, run, sleep):
     """Wait until a CI run has ended, and return its final state."""
     if run["status"] != "completed":
-        print(f"Waiting for CI on main: {run['html_url']}", flush=True)
+        print(
+            f"Waiting for CI on main: {run['html_url']}\n"
+            "Changes merged from now on are not part of this release. "
+            "To include them, cancel this run and start a new one.",
+            flush=True,
+        )
     failures = 0
     for _ in range(CI_POLLS):
         if run["status"] == "completed":
@@ -153,21 +158,37 @@ def wait_for_ci(github, run, sleep):
     )
 
 
-def check_main(github, sha, tags, sleep):
-    """Wait for CI on main. Refuse if it fails, or if nothing changed since the last release."""
+def check_tags(github, version, seen):
+    """Refuse a version below an existing one, or a release without changes since the last one."""
+    tags = [tag for tag in github.tags() if order(tag[1:]) and not TEST_BUILD.fullmatch(tag)]
+    if not tags:
+        return
+    newest = max(tags, key=lambda tag: order(tag[1:]))
+    if order(newest[1:]) > order(version):
+        raise ReleaseError(f"v{version} is lower than {newest}. Enter a higher version.")
+    stable = [tag for tag in tags if order(tag[1:])[1]]
+    if stable:
+        latest = max(stable, key=lambda tag: order(tag[1:]))
+        if github.commit(latest)["sha"] in seen and github.is_published(latest):
+            raise ReleaseError(f"Nothing new to release: main has no changes since {latest}.")
+
+
+def check_main(github, version, sha, sleep):
+    """Wait for CI on main. Refuse if it fails, or if the version does not suit the other tags."""
+    check_tags(github, version, set())
     commit = github.commit(sha)
     seen = {sha}
     while (run := find_ci_run(github, commit, sleep)) is None:
         commit = github.commit(commit["parents"][0]["sha"])
         seen.add(commit["sha"])
-    stable = [tag for tag in tags if (key := order(tag[1:])) and key[1]]
-    if stable:
-        latest = max(stable, key=lambda tag: order(tag[1:]))
-        if github.commit(latest)["sha"] in seen and github.is_published(latest):
-            raise ReleaseError(f"Nothing new to release: main has no changes since {latest}.")
+    check_tags(github, version, seen)
+    waited = run["status"] != "completed"
     run = wait_for_ci(github, run, sleep)
     if run["conclusion"] != "success":
         raise ReleaseError(f"CI did not pass on main: {run['html_url']}")
+    if waited:
+        # Someone can push a release tag by hand during the wait.
+        check_tags(github, version, seen)
 
 
 def start(github, version, sha, sleep=time.sleep):
@@ -177,8 +198,7 @@ def start(github, version, sha, sleep=time.sleep):
             f"Not a release version: {version!r}. Use a form such as 2.13.1 or 2.13.0-rc.1."
         )
     tag = f"v{version}"
-    tags = github.tags()
-    if tag in tags:
+    if tag in github.tags():
         if github.is_published(tag):
             raise ReleaseError(f"{tag} is already released. Enter a higher version.")
         run = github.ci_run(branch=tag)
@@ -194,23 +214,13 @@ def start(github, version, sha, sleep=time.sleep):
             )
         # An earlier attempt created the tag but could not start CI.
     else:
-        newer = [
-            other
-            for other in tags
-            if not TEST_BUILD.fullmatch(other)
-            and (key := order(other[1:]))
-            and key > order(version)
-        ]
-        if newer:
-            latest = max(newer, key=lambda other: order(other[1:]))
-            raise ReleaseError(f"{tag} is lower than {latest}. Enter a higher version.")
         # A re-run keeps the commit of the first attempt.
         if github.commit("heads/main")["sha"] != sha:
             raise ReleaseError(
                 "main has changed since this run was started. Start a new one with Run workflow."
             )
         # If main changes during the wait, this still releases the commit it was started for.
-        check_main(github, sha, tags, sleep)
+        check_main(github, version, sha, sleep)
         github.create_tag(tag, sha)
     # GitHub starts no workflow for a tag created with the workflow's token, so start CI directly.
     for attempt in range(1, 4):
