@@ -213,7 +213,7 @@ pub(super) async fn edit(
         } else {
             Default::default()
         };
-    let (accepted, waiting, other_iban) = web
+    let (accepted, waiting, other_iban, same_invoice) = web
         .app
         .store
         .update_documents(|state| {
@@ -248,6 +248,7 @@ pub(super) async fn edit(
                 vendor.acceptance = acceptance.clone();
             }
             let (mut accepted, mut waiting, mut other_iban) = (Vec::new(), 0, 0);
+            let mut same_invoice = 0;
             if name_changed || input.acceptance.is_some() {
                 for doc in state.documents.iter_mut().filter(|doc| {
                     doc.org_id == org.id && doc.vendor_id.as_deref() == Some(id.as_str())
@@ -270,6 +271,11 @@ pub(super) async fn edit(
                                     && iban == Comparison::Differs
                                 {
                                     other_iban += 1;
+                                } else if doc.deleted_at.is_none()
+                                    && invoice
+                                    && crate::same_invoice::open(doc)
+                                {
+                                    same_invoice += 1;
                                 } else if doc.deleted_at.is_none() {
                                     waiting += 1;
                                 }
@@ -281,7 +287,7 @@ pub(super) async fn edit(
                 }
             }
             state.vendors[index] = vendor;
-            Ok((accepted, waiting, other_iban))
+            Ok((accepted, waiting, other_iban, same_invoice))
         })
         .map_err(storage_failure)??;
     let count = accepted.len();
@@ -292,7 +298,7 @@ pub(super) async fn edit(
         web.app.store.rules_wanted.notify_one();
     }
     Ok(Json(
-        json!({"ok": true, "accepted": count, "waiting": waiting, "other_iban": other_iban}),
+        json!({"ok": true, "accepted": count, "waiting": waiting, "other_iban": other_iban, "same_invoice": same_invoice}),
     ))
 }
 

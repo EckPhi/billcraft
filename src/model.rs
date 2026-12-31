@@ -151,6 +151,9 @@ pub struct Document {
     /// Whether it is an invoice or a credit note; see `crate::type_check`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_check: Option<crate::type_check::TypeCheck>,
+    /// Other documents that seem to be the same invoice; see `crate::same_invoice`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_invoice: Option<crate::same_invoice::SameInvoice>,
 }
 
 /// Metadata key for the name of a mailed or uploaded file. It is not an invoice number.

@@ -149,6 +149,7 @@ impl Settings {
                 Kind::BankData => self.other || self.payments(),
                 Kind::NoDueDate
                 | Kind::TypeQuestion
+                | Kind::SameInvoice
                 | Kind::MissingTag
                 | Kind::MissingPdf
                 | Kind::ExportFailed
@@ -170,6 +171,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::Overpaid => "Overpaid invoices",
         Kind::PaymentUnknown => "Invoices with an unknown payment",
         Kind::TypeQuestion => "Documents that may be credit notes",
+        Kind::SameInvoice => "Invoices that may have arrived twice",
         Kind::MissingTag => "Invoices without a needed tag",
         Kind::MissingPdf => "Invoices without a PDF",
         Kind::ExportFailed => "Failed exports",

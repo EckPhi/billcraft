@@ -1193,6 +1193,63 @@ function typeCheckNote(d, beforeAnswer) {
       h("button", { type: "button", class: "btn sm", onclick: () => answer("invoice") }, "Invoice")));
 }
 
+/** Shows a document beside the ones that seem to be the same invoice, and saves what a person decides. */
+function sameInvoiceNote(d, beforeAnswer) {
+  if (d.deleted_at || !sameInvoiceIds(d).length) return null;
+  const box = h("div", { class: "notice same-invoice", role: "group", "aria-label": "Is this the same invoice?" },
+    h("b", {}, "Is this the same invoice?"), h("p", { class: "small" }, "Loading the other document…"));
+  const org = currentOrg;
+  const rows = [
+    ["Source", (x) => [S.integrations.find((i) => i.id === x.integration_id)?.name || providerLabel(x), fmtTime(x.created_at)].join(" · "), false],
+    ["File", (x) => x.file, false],
+    ["Vendor", (x) => x.vendor, true], ["Invoice number", (x) => x.number, true], ["Invoice date", (x) => x.date && fmtDate(x.date), true],
+    ["Total", (x) => x.total == null ? "" : money({ amount: x.total, currency: x.currency }), true], ["Type", (x) => TYPE_LABELS[x.type] || x.type, true],
+  ];
+  const paint = ({ document: mine, others }) => {
+    const answer = async (other, choice, message) => {
+      let done;
+      try {
+        done = beforeAnswer();
+        await api("POST", `/api/documents/${d.id}/same-invoice`, { other: other.id, answer: choice });
+        toast(message);
+        await reload("docs", "state");
+        render();
+      } catch (error) { fail(error); }
+      finally { done?.(); }
+    };
+    const sent = (x, name) => x.sent.length ? h("p", { class: "small" }, h("b", {}, `${name} was already sent to ${x.sent.join(", ")}.`), " Deleting it here does not remove it there.") : null;
+    const compare = (other) => {
+      const shown = rows.map(([label, value, compared]) => [label, value(mine) || "", value(other) || "", compared]).filter(([, a, b]) => a || b);
+      const differs = shown.filter(([, a, b, compared]) => compared && a !== b);
+      return h("div", { class: "same-invoice-pair" },
+        h("table", {}, h("thead", {}, h("tr", {}, h("td", {}), h("th", { scope: "col" }, "This document"), h("th", { scope: "col" }, "Other document"))),
+          h("tbody", {}, shown.map((row) => h("tr", { class: differs.includes(row) ? "differs" : "" },
+            h("th", { scope: "row" }, row[0]), h("td", {}, row[1] || "Unknown"), h("td", {}, row[2] || "Unknown"))))),
+        h("p", { class: "small" }, differs.length ? `Different: ${differs.map(([label]) => label.toLowerCase()).join(", ")}.` : "All these values are the same."),
+        sent(mine, "This document"), sent(other, "The other document"),
+        h("div", { class: "row" },
+          h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => modal("Compare the documents", h("div", { class: "same-invoice-pdfs" },
+            [[mine, "This document"], [other, "Other document"]].map(([x, name]) => h("section", {}, h("b", {}, name),
+              h("iframe", { src: `/api/documents/${x.id}/pdf#toolbar=0&view=FitH`, title: name })))), [], true) }, "Show both PDFs"),
+          can("editor") ? [
+            h("button", { type: "button", class: "btn sm", onclick: () => answer(other, "keep_this", "The other document is in the trash") }, "Keep only this one"),
+            h("button", { type: "button", class: "btn sm", onclick: () => answer(other, "keep_other", "This document is in the trash") }, "Keep only the other one"),
+            h("button", { type: "button", class: "btn sm", onclick: () => answer(other, "different", "Saved as two invoices") }, "They are different invoices")] : null));
+    };
+    box.replaceChildren(h("b", {}, "Is this the same invoice?"),
+      h("p", { class: "small" }, d.same_invoice?.with?.length
+        ? "This document is not accepted automatically, exported or sent to the ERP until you answer. A document that you don't keep goes to the trash."
+        : "The other document waits for your answer. A document that you don't keep goes to the trash."),
+      ...others.map(compare));
+  };
+  api("GET", `/api/documents/${d.id}/same-invoice`).then((found) => {
+    if (currentOrg !== org) return;
+    if (found.others.length) paint(found);
+    else box.remove();
+  }).catch((error) => box.replaceChildren(h("b", {}, "Is this the same invoice?"), h("p", { class: "small" }, `The other document could not be loaded: ${error.message}`)));
+  return box;
+}
+
 function invoiceSourcePatch(source) {
   if (source?.kind === "manual") return { kind: "manual" };
   if (["ocr", "pdf_text", "e_invoice"].includes(source?.kind)) {
@@ -2072,7 +2129,11 @@ function docPane(d, extra, review, sourceLabel) {
             h("div", { class: "muted small" }, `${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`)),
           amount, extra?.close),
         h("div", { class: "review-scroll" }, editable(
-          h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, h("p", {}, mailNote), extra?.confirm) : null, asked ? typeCheck : null, typeQuestion, paymentNotices, vendorUpdate.element),
+          h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, h("p", {}, mailNote), extra?.confirm) : null, asked ? typeCheck : null, sameInvoiceNote(d, () => {
+            const done = holdForAnswer();
+            retainDraft();
+            return done;
+          }), typeQuestion, paymentNotices, vendorUpdate.element),
           picker.element, detailEditor.parts.main, payment,
           h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
           creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id),
@@ -2082,6 +2143,14 @@ function docPane(d, extra, review, sourceLabel) {
     summarize();
     return pane;
   }
+  const beforeAnswer = () => {
+    const done = holdForAnswer();
+    if (changedFields().length || detailEditor.hasChanges()) {
+      done();
+      throw new Error("Save your changes first, then answer the question.");
+    }
+    return done;
+  };
   const pane = reviewPane = h("section", { class: "pane" },
     h("div", { class: "col-head" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", h("span", { class: "muted", style: "font-weight:400" }, d.invoice_id || d.metadata?.file_name), h("span", { class: "spacer" }),
       h("span", { class: "amount-big", style: "font-size:17px" }, money(d)),
@@ -2090,14 +2159,8 @@ function docPane(d, extra, review, sourceLabel) {
     h("div", { class: "meta" }, editable(
       h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
       pdfTextLine(d),
-      typeCheckNote(d, () => {
-        const done = holdForAnswer();
-        if (changedFields().length || detailEditor.hasChanges()) {
-          done();
-          throw new Error("Save your changes first, then answer the question.");
-        }
-        return done;
-      }),
+      typeCheckNote(d, beforeAnswer),
+      sameInvoiceNote(d, beforeAnswer),
       paymentPanel(d, receiveInvoiceSuggestions, undefined, false, false),
       detailEditor.accounts,
       h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
@@ -3549,7 +3612,14 @@ async function acceptInboxInvoice(d, review) {
       toast("Save the payment details before accepting.", true);
       return;
     }
-    await api("POST", "/api/documents/status", { ids: [d.id], status: "accepted" });
+    const result = await api("POST", "/api/documents/status", { ids: [d.id], status: "accepted" });
+    if (result?.asked?.length) {
+      toast("BillCraft may already have this invoice. Open it and compare the documents first.", true);
+      S.ui.inboxInvoiceDrafts.delete(key);
+      await reload("docs", "state");
+      render();
+      return;
+    }
   } catch (error) {
     if (review) render();
     throw error;
@@ -3564,6 +3634,10 @@ async function acceptInboxInvoice(d, review) {
 }
 
 const notAnInvoice = (d) => d.email?.check?.verdict === "not_invoice";
+
+/** The documents that seem to be the same invoice. The question is saved in the later one. */
+const sameInvoiceIds = (d) => [...new Set([...(d.same_invoice?.with || []),
+  ...S.docs.filter((other) => !other.deleted_at && other.same_invoice?.with?.includes(d.id)).map((other) => other.id)])];
 
 /** Why BillCraft is not sure about a PDF from an email. Nothing for invoices and other sources. */
 function mailCheckNote(d) {
@@ -3762,7 +3836,10 @@ function inboxPage() {
         const held = !result?.other_iban ? "" : result.other_iban === 1
           ? ". 1 invoice stays in the Inbox, because its IBAN is not the saved one"
           : `. ${result.other_iban} invoices stay in the Inbox, because their IBAN is not the saved one`;
-        toast(autoAccept ? `${name}: invoices are accepted automatically from now on${waiting}${held}` : `${name} will be ignored`);
+        const twice = !result?.same_invoice ? "" : result.same_invoice === 1
+          ? ". 1 invoice stays in the Inbox, because it may have arrived twice"
+          : `. ${result.same_invoice} invoices stay in the Inbox, because they may have arrived twice`;
+        toast(autoAccept ? `${name}: invoices are accepted automatically from now on${waiting}${held}${twice}` : `${name} will be ignored`);
         await reload("docs", "vendors", "state");
         render();
       };
@@ -3789,6 +3866,7 @@ function inboxPage() {
           h("span", { class: "inbox-line" }, h("b", {}, vendor?.name || d.vendor || d.email?.from_name || "Unknown vendor"), h("span", { class: "inbox-amount" }, money(d))),
           vendor || !d.email?.subject ? null : h("span", { class: "small" }, d.email.subject),
           h("span", { class: "small muted" }, [number, fmtDate(d.date), sources.get(d.id).label, !vendor && d.email?.from_address].filter(Boolean).join(" · ")),
+          sameInvoiceIds(d).length ? h("span", { class: "small" }, "May be the same invoice as another document.") : null,
           mailCheckNote(d)),
         d === docs[0] ? vendorActions : null,
         // An open invoice has these buttons in its form.
@@ -3846,7 +3924,7 @@ function itemText(it) {
 // Everything that needs a person. The server calculates it from current facts on every request.
 const ISSUE_KINDS = {
   overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
-  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"],
+  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], same_invoice: ["Same invoice twice?", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"],
   export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"],
 };
 const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
@@ -4756,6 +4834,7 @@ function erpFinding(found) {
     credit_notes_unsupported: () => "The installed ERP connector cannot create credit notes. Update it and the BillCraft module in the ERP.",
     negative_total: () => "An invoice with a negative total cannot be sent. If it is a credit note, change its type to Credit Note.",
     type_question: () => "This may be a credit note. Open the invoice and answer the question.",
+    same_invoice: () => "Another document seems to be the same invoice. Open the invoice and compare them.",
     type_not_checked: () => "BillCraft still reads the PDF text to check whether this is a credit note.",
     awaiting_text: () => "Tagging rules are still waiting for the PDF text.",
     undecided_rules: () => found.exclusion ? `The PDF text could not be read completely, so a tagging rule could not decide whether to add ${found.exclusion}, which excludes invoices.`

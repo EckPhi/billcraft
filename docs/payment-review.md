@@ -81,6 +81,29 @@ answer too.
   BillCraft saves the total without a minus, also after the answer **Invoice**. If the invoice really is over a negative
   amount, add the minus in the document.
 
+## The same invoice from two sources
+
+A supplier can email an invoice that a plugin also downloads from the website, often as a slightly different PDF.
+Identical files are recognized by their content. For other files, BillCraft compares the invoice numbers of emails,
+uploads, scans and collected documents in the organization, without spaces and punctuation. It asks **Is this the same
+invoice?** in these cases:
+
+- The vendor and the number are the same. If BillCraft only read a number in the PDF and nobody saved it, a different
+  date rules the question out, because the number can be a customer number.
+- The number, the date and the total are the same, but the vendor is missing or another one.
+
+The number of a mailed or uploaded document is compared as soon as BillCraft read it in the text, and again when
+somebody corrects it. The question shows both documents, what differs, and whether one of them was already exported or
+sent to the ERP. You keep one of them, or say that they are different invoices, which BillCraft remembers. A document that
+you don't keep goes to the trash, where you can restore it. BillCraft never deletes one by itself.
+
+- **Until you answer.** The later document waits in the Inbox. Auto Accept does not take it, and it is not exported, not
+  part of a monthly export and not sent to the ERP. If the later one already left BillCraft, the earlier one waits.
+- **No question.** An invoice and a credit note with the same number are not compared. The same number and vendor with
+  another date and also another total counts as a new invoice, for example when numbers start again each year.
+- **Documents from before this version.** New documents are compared with them, but old ones are not compared with each
+  other until one of them changes.
+
 ## E-invoices
 
 Some invoices carry their data in a form that a program can read. BillCraft reads ZUGFeRD and Factur-X, where the

@@ -31,6 +31,7 @@ pub struct Store {
     pub(crate) erp_worker: tokio::sync::Mutex<()>,
     pub(crate) erp_live_worker: tokio::sync::Mutex<()>,
     pub(crate) erp_live: crate::financial::live::Board,
+    pub(crate) same_invoice: crate::same_invoice::Work,
     pub(crate) supplier_fallbacks: crate::supplier::fallback::FallbackProofs,
     pub(crate) supplier_results: crate::supplier::cache::Results,
     /// A newer BillCraft than this one, for the notice about it.
@@ -91,6 +92,7 @@ impl Store {
             erp_worker: tokio::sync::Mutex::new(()),
             erp_live_worker: tokio::sync::Mutex::new(()),
             erp_live: Default::default(),
+            same_invoice: Default::default(),
             supplier_fallbacks: crate::supplier::fallback::FallbackProofs::new()?,
             supplier_results: Default::default(),
             newer_release: Default::default(),
@@ -173,14 +175,18 @@ impl Store {
         let mut state = self.lock();
         let before = state.clone();
         let out = f(&mut state);
-        if let Err(error) = database::save_changes(
+        let saved = database::save_changes(
             &mut self.db.lock().unwrap(),
             &before,
             &mut state,
             |_| Ok(()),
-        ) {
-            *state = before;
-            return Err(error);
+        );
+        match saved {
+            Ok(released) => self.same_invoice_released(released),
+            Err(error) => {
+                *state = before;
+                return Err(error);
+            }
         }
         // A change can make an invoice need its text, such as restoring it from the trash.
         self.text_wanted.notify_one();
@@ -204,11 +210,12 @@ impl Store {
                 return Ok(Err(refused));
             }
         };
-        if let Err(error) =
-            database::save_changes(&mut db, &before, &mut state, |tx| save(tx, &out))
-        {
-            *state = before;
-            return Err(error);
+        match database::save_changes(&mut db, &before, &mut state, |tx| save(tx, &out)) {
+            Ok(released) => self.same_invoice_released(released),
+            Err(error) => {
+                *state = before;
+                return Err(error);
+            }
         }
         self.text_wanted.notify_one();
         self.erp_wanted.notify_one();
@@ -395,6 +402,7 @@ impl Store {
             }
             validate_pdf_name(&doc.pdf_file).map_err(storage_error)?;
             crate::type_check::at_intake(&mut doc);
+            crate::same_invoice::at_intake(&state, &db, &mut doc).map_err(storage_error)?;
             // Tagging rules run before the invoice is saved, so its tags are there before any
             // automatic export looks at it.
             let (org, sha) = (doc.org_id.clone(), doc.pdf_sha256.clone());
@@ -445,9 +453,22 @@ impl Store {
         text: &crate::pdf_text::Extraction,
     ) -> anyhow::Result<()> {
         database::save_text(&self.db.lock().unwrap(), org_id, hash, text)?;
+        self.same_invoice.read_again(org_id, hash);
         self.rules_wanted.notify_one();
         self.erp_wanted.notify_one();
         Ok(())
+    }
+
+    /// The worker sends these documents on.
+    fn same_invoice_released(&self, released: Vec<crate::same_invoice::Released>) {
+        if !released.is_empty() {
+            self.same_invoice.release(released);
+            self.rules_wanted.notify_one();
+        }
+    }
+
+    pub(crate) fn with_db<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+        f(&self.db.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
     pub fn missing_texts(&self, limit: usize) -> anyhow::Result<Vec<database::TextJob>> {

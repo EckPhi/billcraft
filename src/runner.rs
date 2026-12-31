@@ -655,8 +655,11 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                         // on once the rules have run with it.
                         Some((d.id.clone(), WAITING_FOR_TEXT.to_string()))
                     } else {
-                        let open = crate::type_check::open(d);
-                        open.map(|open| (d.id.clone(), open.reason().to_string()))
+                        let question =
+                            crate::type_check::open(d).map(crate::type_check::Open::reason);
+                        question
+                            .or(crate::same_invoice::hold(d))
+                            .map(|reason| (d.id.clone(), reason.to_string()))
                     }
                 })
                 .collect();
