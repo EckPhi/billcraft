@@ -283,6 +283,16 @@ pub fn has_credential(db: &Connection, vault: &Vault, connection: &str) -> rusql
     Ok(credential(db, vault, connection)?.is_some())
 }
 
+pub fn set_last_test(db: &Connection, id: &str, result: &str) -> rusqlite::Result<()> {
+    for table in TABLES {
+        db.execute(
+            &format!("UPDATE {table} SET last_test = ?2 WHERE id = ?1"),
+            params![id, result],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn set_unattended(db: &Connection, id: &str, unattended: bool) -> rusqlite::Result<()> {
     for table in TABLES {
         db.execute(

@@ -393,11 +393,14 @@ test('a second plugin can get copies next to the main one', async () => {
   assert.match(page.text(), /On for copies/);
   assert.match(page.text(), /Other ERP is on in this organization\. It is the main ERP, and ERP gets copies/);
   const links = page.nodes().map((node) => node.attrs?.href);
-  assert.ok(links.includes('#/settings/erp-mappings'));
+  assert.ok(links.includes('#/settings/erp-mappings/c1') && links.includes('#/settings/erp-sync/c1'));
   assert.equal(links.includes('#/settings/erp-bank'), false);
+  assert.ok(page.button('Switch to this ERP'));
+  assert.equal(page.button('Turn on for copies'), undefined);
 
   const off = await harness({ ...on, parked: [{ ...connection, copies: true }] }, { '/api/erp-connection/enabled': on });
-  assert.ok(off.button('Switch to this ERP'));
+  assert.ok(off.button('Switch to this ERP') && off.button('Stop copies'));
+  assert.match(off.text(), /The copies are paused/);
   await off.click('Turn on for copies');
   assert.equal(off.confirmations.length, 0);
   assert.equal(off.calls.at(-1).body.copies, true);

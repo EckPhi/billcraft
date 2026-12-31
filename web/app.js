@@ -501,7 +501,7 @@ window.addEventListener("hashchange", async () => {
   } catch (error) { fail(error); }
 });
 
-// A link from the BillCraft page in the ERP: #/open/<organization>/<section>/<entry>. It replaces
+// A link from the BillCraft page in the ERP, or to one entry: #/open/<organization>/<section>/<entry>. It replaces
 // itself in the history, so the Back button does not lead here again.
 let switching = null;
 async function openFromErp() {
@@ -3964,7 +3964,7 @@ function issueRow(issue, decide) {
     last?.applies && issue.state !== "open" ? h("div", { class: "d" }, `${issue.state === "ignored" ? "Ignored" : "Acknowledged"} ${fmtTime(last.at)}${last.reason ? `: ${last.reason}` : ""}`) : null,
     last && !last.applies ? h("div", { class: "d" }, `Open again, because something changed since ${fmtTime(last.at)}.`) : null),
   issue.url ? h("a", { href: issue.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
-  issue.kind === "erp_sync" ? link("Open ERP Sync", "#/settings/erp-sync") : null,
+  issue.kind === "erp_sync" ? link("Open ERP Sync", issue.document ? `#/open/${encodeURIComponent(currentOrg)}/erp_records/${encodeURIComponent(issue.document)}` : "#/settings/erp-sync") : null,
   issue.kind === "vendor_sync" ? link("Open vendors", "#/settings/erp-vendors") : null,
   target(),
   !can("editor") ? null : issue.state === "open" ? [h("button", { class: "btn sm", onclick: () => decide(issue, "acknowledged") }, "Acknowledge"), h("button", { class: "btn sm", onclick: ignore }, "Ignore…")]
@@ -4174,7 +4174,7 @@ function settingsShell(page, arg, extra) {
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
       destinationNav()),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": () => erpPage(erpMappings), "erp-sync": () => erpPage(erpSync), "erp-vendors": erpVendors, "erp-bank": erpBank, people: peopleSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": () => erpPage("erp-mappings", erpMappings, decode(arg || "")), "erp-sync": () => erpPage("erp-sync", erpSync, decode(arg || "")), "erp-vendors": erpVendors, "erp-bank": erpBank, people: peopleSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
   const setupName = page === "plugin" ? installedPlugin(decode(arg || ""))?.name : null;
   const title = page === "plugin" ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, "Plugins"), " / ", setupName || "Not installed")
     : h("h1", {}, SETTINGS_TITLES[page] || "Settings");
@@ -4310,15 +4310,19 @@ function erpPicker(erp, pick) {
   return h("div", { class: "row", style: "margin-bottom:12px" }, h("span", { class: "muted small" }, "ERP"), picker);
 }
 
-// A page about one ERP, with a choice if there are several. `next` leads the page on to the following one.
-function erpPage(page) {
+// The address of a settings page about one ERP.
+const erpHash = (page, erp) => `#/settings/${page}${erp ? `/${encodeURIComponent(erp.id)}` : ""}`;
+
+// A page about the ERP in the address, with a choice if there are several. `next` leads on to the
+// following ERP without a new address, so an entry that a link asked for is still known.
+function erpPage(name, page, id) {
   const holder = h("div");
   const open = (erp) => {
     const order = [null, ...erpCopies()];
     const at = order.findIndex((other) => other?.id === erp?.id) + 1;
-    holder.replaceChildren(page(erp, erpPicker(erp, open), at < order.length ? () => open(order[at]) : null));
+    holder.replaceChildren(page(erp, erpPicker(erp, (other) => { location.hash = erpHash(name, other); }), at < order.length ? () => open(order[at]) : null));
   };
-  open(null);
+  open(erpCopies().find((erp) => erp.id === id) ?? null);
   return holder;
 }
 
@@ -4549,11 +4553,12 @@ function erpSetup(packageId, plugin) {
       name: adapter?.name || packageId, website: plugin?.homepage, description: plugin?.definition?.description,
       meta: [`Organization: ${S.state?.organization || "this organization"}`, "ERP", adapter ? `Version ${displayVersion(adapter.version)}` : null],
       state: enabled ? [copies ? "On for copies" : "On", "on"] : review ? ["Needs approval", "warn"] : connection ? ["Off", ""] : ["Not set up", ""],
-      action: enabled || review ? button("Turn off", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "The connection is off")) : null,
+      action: enabled || review || copies ? button(enabled || review ? "Turn off" : "Stop copies", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "The connection is off")) : null,
       status,
     },
     connection?.status === "adapter_missing" ? h("div", { class: "row" }, pluginMissing("erp", packageId, "Install it again to use the connection. The settings stay.")) : null,
     connection && !enabled && ERP_STATUS[connection.status] ? h("p", { class: "notice" }, ERP_STATUS[connection.status]) : null,
+    copies && !enabled && !review ? h("p", { class: "notice" }, "The copies are paused. Turn them on again, or stop them. If a transfer to this ERP is still open, decide in the invoice details first, because BillCraft can stop the copies only after that.") : null,
     other.map((saved) => h("p", { class: "notice" }, isOn(saved) ? `${nameOf(saved)} is on in this organization. ${saved.copies ? "It gets copies of the invoices." : copies ? `It is the main ERP, and ${adapter?.name || packageId} gets copies of the invoices.`
       : `You can set up ${adapter?.name || packageId} without changing it. Then either use it for copies of the invoices, or switch to it, which turns ${nameOf(saved)} off.`}`
       : `${nameOf(saved)} is also set up in this organization, but off. Its settings stay.`)),
@@ -4568,10 +4573,10 @@ function erpSetup(packageId, plugin) {
     adapter ? setupSection("requests", setupRequests(requests),
       folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
     unattended ? setupSection("options", unattended,
-      adapter && (isCurrent || copies) && h("div", { class: "row" }, h("a", { class: "btn", href: "#/settings/erp-mappings" }, "Map vendors and tags"), h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync"), isCurrent && h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
+      adapter && (isCurrent || copies) && h("div", { class: "row" }, h("a", { class: "btn", href: erpHash("erp-mappings", copies && connection) }, "Map vendors and tags"), h("a", { class: "btn", href: erpHash("erp-sync", copies && connection) }, "Open ERP Sync"), isCurrent && h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
     live ? setupSection("live", live, uploads, linking, vendors, share) : null,
-    adapter && !enabled ? setupSection("enable", h("div", { class: "row" },
-      copies ? button(review ? "Approve and turn on for copies" : "Turn on for copies", afterSaving(sendCopies), "primary") : null,
+    adapter && (!enabled || copies) ? setupSection("enable", h("div", { class: "row" },
+      copies && !enabled ? button(review ? "Approve and turn on for copies" : "Turn on for copies", afterSaving(sendCopies), "primary") : null,
       button(copies ? "Switch to this ERP" : review ? "Approve and turn on" : "Turn on", afterSaving(turnOn), copies ? "" : "primary"),
       connection && current && !isCurrent && !copies ? button("Use for copies", afterSaving(sendCopies)) : null)) : null,
     setupSection("remove", h("p", { class: "muted" }, "Records in the ERP stay unchanged."), h("div", { class: "row" },
@@ -4636,7 +4641,7 @@ function erpMappings(erp, picker) {
   const offerUpdates = async () => {
     const sync = await api("GET", erpPath("/api/erp-sync", erp)).catch(() => null);
     const count = sync?.unattended ? 0 : sync?.links.filter((link) => link.can_send && link.changes.some((change) => change.field === "tags")).length;
-    if (count && org === currentOrg) status.replaceChildren(`${count} ${count === 1 ? "draft was" : "drafts were"} sent with other tags. `, h("a", { href: "#/settings/erp-sync" }, "Review and update"));
+    if (count && org === currentOrg) status.replaceChildren(`${count} ${count === 1 ? "draft was" : "drafts were"} sent with other tags. `, h("a", { href: erpHash("erp-sync", erp) }, "Review and update"));
   };
   const save = async (kind, item, target) => {
     const reply = await api("PUT", "/api/erp-mappings", { revision: listing.revision, subject: kind, id: item.id, target })
@@ -4842,7 +4847,7 @@ async function erpPreview(ids, erp = null) {
   const picker = erpPicker(erp, (other) => { progress.closest(".modal-back").remove(); erpPreview(ids, other).catch(fail); });
   modal("ERP preview", [h("p", { class: "muted" }, "Review the selected invoices before sending them as drafts with their original PDFs."), picker, progress, results,
     h("div", { class: "row" }, send,
-      only("admin", h("a", { href: "#/settings/erp-mappings", onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings")))], [], true);
+      only("admin", h("a", { href: erpHash("erp-mappings", erp), onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings")))], [], true);
   try {
     for (let at = 0; at < ids.length; at += 10) {
       progress.textContent = `Checking ${at + 1}–${Math.min(at + 10, ids.length)} of ${ids.length}…`;

@@ -233,8 +233,23 @@ async fn the_second_erp_can_become_the_main_one() {
     let link = two.main.link("kept", |_| true).await;
     assert_eq!(link["record"], copy["record"]);
 
-    // Without a main ERP there is nothing to copy.
+    // The former main ERP can get copies, but sends nothing by itself.
+    assert_eq!(former["unattended"], true);
     let fixture = &two.main.fixture;
+    let mut body = json!({"enabled": true, "revision": former["revision"], "copies": true});
+    let mut adapters = reply["adapters"].as_array().unwrap().iter();
+    let adapter = adapters.find(|entry| entry["id"] == "mock-erp").unwrap();
+    body["package_revision"] = adapter["package_revision"].clone();
+    let path = &format!("{PATH}/enabled");
+    let (code, reply) = fixture.call("PUT", path, body).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    let (_, former) = connection_of(&reply, "mock-erp");
+    assert_eq!(
+        (&former["status"], &former["unattended"]),
+        (&json!("enabled"), &json!(false))
+    );
+
+    // Without a main ERP there is nothing to copy.
     let body = json!({"revision": former["revision"]});
     let (code, _) = fixture.call("DELETE", PATH, body).await;
     assert_eq!(code, StatusCode::OK);
@@ -305,4 +320,67 @@ async fn a_queue_from_an_earlier_version_belongs_to_the_main_erp() {
     world.is("queued", "in_sync").await;
     let view = world.sync(|view| view["backfill"]["pending"] == 0).await;
     assert_eq!(view["backfill"]["rows"][0]["document"], "reviewed");
+}
+
+#[tokio::test]
+async fn turning_the_second_erp_off_ends_the_copies() {
+    let two = Two::new().await;
+    let failure = plan(Operation::UpsertInvoice, 500, false);
+    two.second.books().plans.push(failure);
+    let sender = worker(&two.main.fixture);
+    two.unattended().await;
+    two.accept("open");
+    two.main.is("open", "in_sync").await;
+    let sent = || two.second.count(Operation::UpsertInvoice);
+    wait_for(|| (sent() == 1).then_some(())).await;
+    settle().await;
+    sender.abort();
+    let _ = sender.await;
+    // The failed request may have created a draft, so a person must still be able to see it.
+    let (code, reply) = two.copy(false).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    let paused = two.connection().await;
+    assert_eq!(
+        (&paused["status"], &paused["copies"], &paused["unattended"]),
+        (&json!("disabled"), &json!(true), &json!(false))
+    );
+    assert_eq!(two.copy(true).await.0, StatusCode::OK);
+    make_due(&two.main.fixture, "open");
+    let _worker = worker(&two.main.fixture);
+    // Unattended sync is off now, so BillCraft only looks for the draft, and a person decides.
+    let path = format!("{TRANSFERS}/open");
+    let mut transfer = Value::Null;
+    for _ in 0..300 {
+        transfer = two.get(&path).await;
+        if transfer["can_confirm_absent"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let body = json!({"transfer": transfer["id"], "action": "confirm_absent"});
+    let path = format!("{path}?connection={}", two.id);
+    let (code, reply) = two.main.fixture.call("POST", &path, body).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    settle().await;
+    let (code, reply) = two.copy(false).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    assert_eq!(two.connection().await["copies"], false);
+    let calls = two.second.books().seen.len();
+    two.main.edit("open", |doc| doc.amount = Some(7.0));
+    two.accept("later");
+    two.main.is("later", "in_sync").await;
+    settle().await;
+    assert_eq!(two.second.books().seen.len(), calls);
+}
+
+#[tokio::test]
+async fn a_test_of_the_copies_keeps_their_role() {
+    let two = Two::new().await;
+    let body = json!({"revision": two.connection().await["revision"]});
+    let path = &format!("{PATH}/test");
+    let (code, reply) = two.main.fixture.call("POST", path, body).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    let (current, tested) = connection_of(&reply, "other-erp");
+    assert_eq!((current, &tested["copies"]), (false, &json!(true)));
+    assert!(tested["last_test"]["outcome"].is_string());
 }

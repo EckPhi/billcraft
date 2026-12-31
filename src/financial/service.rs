@@ -429,6 +429,19 @@ pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Resul
     })
 }
 
+/// Ends the role of an ERP that gets copies. While a transfer is open, only a person or the ERP can
+/// say how it ended, so the connection stays paused until then.
+fn stop_copies(tx: &rusqlite::Connection, org: &str, record: &mut Record) -> Result<(), Error> {
+    super::link::storage::clear_queue(tx, &record.id)?;
+    super::transfer::stop_unattended(tx, org, &record.id)?;
+    record.unattended = false;
+    if super::transfer::storage::guard_connection(tx, &record.id).is_ok() {
+        super::link::storage::clear_work(tx, &record.id)?;
+        record.copies = false;
+    }
+    Ok(())
+}
+
 pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Overview, Error> {
     let overview = with_org(store, org, |state, db| {
         let mut record = seen_any(db, org, &input.revision)?;
@@ -467,10 +480,14 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
             None
         };
         record.revision = new_id();
-        if input.enabled {
-            record.copies = copies;
-        }
         let tx = db.transaction()?;
+        if input.enabled {
+            // A former main ERP sends nothing by itself until a person asks for it again.
+            record.unattended &= !copies || record.copies;
+            record.copies = copies;
+        } else if record.copies {
+            stop_copies(&tx, org, &mut record)?;
+        }
         match other {
             Some(other) if input.enabled && !copies => {
                 leave(&tx, &other.id)?;
@@ -524,11 +541,11 @@ pub fn remove(store: &Store, org: &str, input: RevisionInput) -> Result<Overview
         let tx = db.transaction()?;
         leave(&tx, &record.id)?;
         storage::remove_connection(&tx, org, &record.id)?;
-        // With only one left, it is clear which ERP the mappings, links and bank data belong to.
-        if let (None, [left]) = (
-            storage::connection(&tx, org)?,
-            storage::parked(&tx, org)?.as_slice(),
-        ) {
+        // Copies need a main ERP. With only one connection left, it is also clear which one that is.
+        let parked = storage::parked(&tx, org)?;
+        let next = parked.iter().find(|left| left.copies);
+        let next = next.or((parked.len() == 1).then(|| &parked[0]));
+        if let (None, Some(left)) = (storage::connection(&tx, org)?, next) {
             // The main ERP reads more than one that gets copies, so a person has to turn it on.
             let left = Record {
                 approval: None,
@@ -650,7 +667,7 @@ pub async fn test(store: &Arc<Store>, org: &str, input: RevisionInput) -> Result
     let probe = probe(store, authorize, settings, &observations).await;
     let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
     with_org(store, org, |state, db| {
-        let (mut current, _) = sending(state, db, org)?
+        let (current, _) = sending(state, db, org)?
             .into_iter()
             .find(|(current, _)| {
                 current.revision == record.revision
@@ -662,9 +679,9 @@ pub async fn test(store: &Arc<Store>, org: &str, input: RevisionInput) -> Result
         let secret = storage::credential(db, &state.secrets.vault, &current.id)?;
         let secret = secret.unwrap_or_default();
         let result = test_result(probe, observed, package_revision, &secret);
-        current.last_test =
-            Some(serde_json::to_string(&result).map_err(|error| Error::Storage(error.into()))?);
-        storage::save(db, org, &current)?;
+        let result =
+            serde_json::to_string(&result).map_err(|error| Error::Storage(error.into()))?;
+        storage::set_last_test(db, &current.id, &result)?;
         overview_in(&store.erp_live, state, db, org)
     })
 }

@@ -123,7 +123,7 @@ test('the sync page lists decisions and acts on the version it shows', async () 
 test('with a second ERP, each page asks about the chosen one', async () => {
   const app = harness((method, path) => path.startsWith('/api/erp-sync') ? overview({ links: [link({ document: path.endsWith('c2') ? 'd2' : 'd1', can_send: true })] }) : link());
   vm.runInContext(source.slice(source.indexOf('const openedEntry ='), source.indexOf('// ---------- invoice filters in the URL')), app.context);
-  const pages = () => app.context.erpPage(app.context.erpSync);
+  const pages = (id) => app.context.erpPage('erp-sync', app.context.erpSync, id);
   app.context.S.state = { erp: { id: 'c1', name: 'First' }, erpCopies: [] };
   assert.equal(app.labelled(pages(), 'ERP'), undefined);
   await settle();
@@ -134,9 +134,12 @@ test('with a second ERP, each page asks about the chosen one', async () => {
   const picker = app.labelled(page, 'ERP');
   picker.value = 'c2';
   picker.onchange();
+  assert.equal(app.context.location.hash, '#/settings/erp-sync/c2');
+  const copies = pages('c2');
   await settle();
+  assert.equal(app.labelled(copies, 'ERP').value, 'c2');
   assert.deepEqual(app.calls.map((call) => call.path).filter((path) => path.startsWith('/api/erp-sync')), ['/api/erp-sync', '/api/erp-sync?connection=c2']);
-  app.press(app.button(page, 'Send changes'));
+  app.press(app.button(copies, 'Send changes'));
   assert.equal(app.calls.at(-1).path, '/api/erp-links/d2?connection=c2');
 
   // An issue about the copy opens the page of the second ERP.

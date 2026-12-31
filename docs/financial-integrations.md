@@ -61,8 +61,9 @@ A second ERP can get the same invoices as the main one, for example to compare b
 - **ERP Mappings**, **ERP Sync** and the ERP preview let you choose the ERP. The invoice details show the record and transfer in both.
 - The two do not wait for each other. If the second one fails or rejects its credential, the main one continues, and the other way round.
 - Tags that keep invoices out of the ERP apply to both.
-- **Turn off** pauses the copies. Invoices accepted meanwhile wait if its unattended sync is on. To swap the roles, select **Switch to this ERP** on the page of the second one. The former main ERP is then off, and you can use it for copies.
-- If you remove the main ERP and one other connection is left, that one becomes the main ERP and stays off until you turn it on.
+- **Turn off** ends the copies. The second ERP keeps its settings, mappings and linked invoices, but BillCraft reports nothing about it any more. If a transfer to it is still open, the copies are only paused until you decide about it in the invoice details. A rejected credential or an update of the plugin also pauses them: accepted invoices then wait until you turn the copies on again.
+- To swap the roles, select **Switch to this ERP** on the page of the second one. The former main ERP is then off, and you can use it for copies. Its unattended sync is then off until you turn it on again.
+- If you remove the main ERP, the second one becomes the main ERP and stays off until you turn it on.
 
 ### Mappings and preview
 
