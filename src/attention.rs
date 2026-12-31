@@ -43,6 +43,8 @@ pub(crate) enum Kind {
     Overpaid,
     /// Neither paid nor unpaid can be said.
     PaymentUnknown,
+    /// The document may be a credit note.
+    TypeQuestion,
     MissingTag,
     MissingPdf,
     ExportFailed,
@@ -375,6 +377,13 @@ impl Builder<'_> {
 
     fn invoices(&mut self, store: &Store, docs: &[&Document]) {
         for doc in docs {
+            if crate::type_check::open(doc) == Some(crate::type_check::Open::Question) {
+                let detail =
+                    "It may be a credit note. It is not exported or sent to the ERP until \
+                              you answer";
+                let facts = json!(doc.type_check);
+                self.invoice(Kind::TypeQuestion, doc, "", facts, detail.into());
+            }
             let missing = Classification::of(Catalog::of(self.state), doc).missing_groups;
             let missing: Vec<_> = missing
                 .into_iter()

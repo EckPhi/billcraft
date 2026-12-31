@@ -448,6 +448,26 @@ mod intake {
         assert_eq!(mail.exports(), 0, "An invoice is sent once");
     }
 
+    #[tokio::test]
+    async fn auto_accept_does_not_send_a_credit_note_before_the_answer() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        mail.receive(&["a.pdf"]);
+        let text = INVOICE.replace("Rechnung\n", "Gutschrift\n");
+        mail.save("a.pdf", read(&text));
+        crate::type_check::settle_now(&mail.app);
+        let doc = mail.doc("a.pdf");
+        assert_eq!(
+            crate::type_check::open(&doc),
+            Some(crate::type_check::Open::Question)
+        );
+        assert_eq!(doc.status, DocStatus::Accepted);
+        mail.exports();
+        let path = format!("/api/documents/{}/type", doc.id);
+        let (status, _) = mail.ask("POST", &path, json!({"type": "refund"})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mail.exports(), 1, "It is sent after the answer");
+    }
+
     #[test]
     fn auto_accept_takes_both_invoices_of_one_email() {
         let mut mail = Mail::new(Acceptance::AutoAccepted);

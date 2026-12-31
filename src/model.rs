@@ -145,6 +145,9 @@ pub struct Document {
     /// Tag assignments; see `crate::tags::effective` for the tags that apply.
     #[serde(default, skip_serializing_if = "TagAssignments::is_empty")]
     pub tags: TagAssignments,
+    /// Whether it is an invoice or a credit note; see `crate::type_check`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_check: Option<crate::type_check::TypeCheck>,
 }
 
 /// Metadata key for the name of a mailed or uploaded file. It is not an invoice number.

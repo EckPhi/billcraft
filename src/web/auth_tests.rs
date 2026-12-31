@@ -415,7 +415,9 @@ async fn managed_upload_reuses_scan_intake_auto_export_and_duplicate_handling() 
     assert_eq!(response.status(), StatusCode::OK);
     let first = body_json(response).await?;
     assert_eq!(first["status"], "accepted");
-    assert_eq!(first["export_queued"], true);
+    // It goes on once its text shows no signs of a credit note.
+    assert_eq!(first["export"], "held_for_text");
+    assert_eq!(first["export_queued"], false);
     assert_eq!(first["duplicate"], false);
     assert_eq!(store.read(|s| s.documents[0].org_id.clone()), org);
     let response = router.oneshot(request()?).await?;

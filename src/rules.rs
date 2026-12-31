@@ -455,6 +455,7 @@ pub fn settle(s: &mut State, text: &dyn Fn(&Document) -> PdfText) -> Vec<String>
 /// exports. Runs whenever text is saved or rules change.
 pub async fn worker(app: std::sync::Arc<crate::runner::App>) {
     loop {
+        crate::type_check::settle_now(&app);
         settle_now(&app);
         // Automatic exports of the invoices found here already see their tags.
         crate::mail_check::settle_now(&app);

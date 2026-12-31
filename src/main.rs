@@ -51,6 +51,7 @@ mod template;
 #[cfg(feature = "package-test")]
 mod test_endpoints;
 mod totp;
+mod type_check;
 mod vnc;
 mod web;
 

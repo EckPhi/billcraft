@@ -1059,6 +1059,32 @@ function eInvoiceNote(read) {
   return h("p", { class: "muted small" }, `This document has e-invoice data (${read.format}). Its values are suggested first.`);
 }
 
+/** Asks about a document that looks like a credit note, and says if that was not checked. */
+function typeCheckNote(d, beforeAnswer) {
+  const check = d.type_check;
+  if ((d.type || d.doc_type) !== "invoice") return null;
+  if (check?.state === "unread") return h("p", { class: "muted small" }, "BillCraft could not read every page, so it did not check whether this is a credit note.");
+  if (check?.state !== "asked") return null;
+  const why = { heading: (sign) => `The document says “${sign.text}”.`, negative_total: (sign) => `The total is negative: “${sign.text}”.`, e_invoice: () => "The e-invoice data says that it is a credit note." };
+  const answer = async (type) => {
+    try {
+      await api("POST", `/api/documents/${d.id}/type`, { type });
+      beforeAnswer();
+      toast(type === "refund" ? "Saved as a credit note" : "It stays an invoice");
+      await reload("docs", "state");
+      render();
+    } catch (error) { fail(error); }
+  };
+  return h("div", { class: "notice", role: "group", "aria-label": "Invoice or credit note?" },
+    h("b", {}, "Invoice or credit note?"),
+    h("ul", {}, check.signs.map((sign) => h("li", {}, why[sign.kind](sign), " ",
+      sign.page ? h("button", { type: "button", class: "btn sm", onclick: () => paymentSource(d, { page: sign.page, quote: sign.text }, currentOrg, null, "Invoice source") }, `Page ${sign.page}`) : null))),
+    h("p", { class: "small" }, "It is not exported or sent to the ERP until you answer. A “Gutschrift” that the customer wrote to pay the supplier is an invoice."),
+    h("div", { class: "row" },
+      h("button", { type: "button", class: "btn sm", onclick: () => answer("refund") }, "Credit note"),
+      h("button", { type: "button", class: "btn sm", onclick: () => answer("invoice") }, "Invoice")));
+}
+
 function invoiceSourcePatch(source) {
   if (source?.kind === "manual") return { kind: "manual" };
   if (["ocr", "pdf_text", "e_invoice"].includes(source?.kind)) {
@@ -1128,7 +1154,8 @@ function docPane(d, extra, review, sourceLabel) {
   let creditHeading = null;
   const askForType = () => {
     const negative = Number(f.amount.value) < 0;
-    const ask = review && f.type.value === "invoice" && (creditHeading || negative);
+    // The question about the whole document is asked above, and only once.
+    const ask = review && !["asked", "answered"].includes(d.type_check?.state) && f.type.value === "invoice" && (creditHeading || negative);
     typeQuestion.replaceChildren(...(ask ? [h("div", { class: "notice" },
       h("p", {}, creditHeading ? `The document says “${creditHeading.quote}”. Is it a credit note?` : "The total is negative. Is it a credit note?"),
       creditHeading ? h("p", { class: "muted small" }, "Keep Invoice if the customer wrote this “Gutschrift” to pay the supplier.") : null,
@@ -1313,6 +1340,7 @@ function docPane(d, extra, review, sourceLabel) {
     h("div", { class: "meta" },
       h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
       pdfTextLine(d),
+      typeCheckNote(d, () => { if (review) retainDraft(); }),
       paymentPanel(d, receiveInvoiceSuggestions, undefined, false, Boolean(review)),
       detailEditor.accounts,
       review ? picker.element : h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
@@ -1824,7 +1852,7 @@ async function runInvoiceExport(request, confirmation = null) {
 function exportReport(report, request) {
   const blocked = report.blocked || [], warnings = report.warnings || [], partial = report.partial || [];
   const others = report.eligible_without_partial || [];
-  const line = (x) => h("li", {}, h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_id || fmtDate(x.date), h("span", { class: "muted" }, " · missing " + x.groups.join(", ")));
+  const line = (x) => h("li", {}, h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_id || fmtDate(x.date), h("span", { class: "muted" }, " · " + [x.groups.length ? "missing " + x.groups.join(", ") : null, x.reason].filter(Boolean).join(". ")));
   const actions = [];
   if (report.eligible_ids?.length) actions.push({
     label: partial.length ? "Send again anyway" : blocked.length ? "Export eligible invoices" : "Export with warnings", class: partial.length ? "danger" : "primary",
@@ -1833,13 +1861,13 @@ function exportReport(report, request) {
   if (partial.length && others.length) actions.push({
     label: "Export the others", class: "primary", onclick: () => runInvoiceExport({ ...request, skip_partial: true }),
   });
-  if (blocked.length || warnings.length) actions.push({ label: "Open invoices to fix tags", onclick: () => showExportScope([...blocked, ...warnings]) });
+  if (blocked.length || warnings.length) actions.push({ label: "Open these invoices", onclick: () => showExportScope([...blocked, ...warnings]) });
   const destinationName = (id) => { const d = S.destinations.find((x) => x.id === id); return d ? d.name || d.type : "Removed destination"; };
   modal("Export check", [
     partial.length ? [h("p", {}, `${partial.length} earlier ${partial.length === 1 ? "delivery" : "deliveries"} may have arrived. Sending again can create a second record at the recipient:`),
       h("ul", {}, partial.map((x) => h("li", {}, h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_id || fmtDate(x.date),
         h("span", { class: "muted", style: "overflow-wrap:anywhere" }, " · " + destinationName(x.destination_id) + (x.references?.length ? ` · existing ${x.references.length === 1 ? "record" : "records"} ` + x.references.join(", ") : " · no reference known")))))] : null,
-    blocked.length ? [h("p", {}, `${blocked.length} ${blocked.length === 1 ? "invoice is" : "invoices are"} blocked until these tags are added:`), h("ul", {}, blocked.map(line))] : null,
+    blocked.length ? [h("p", {}, `${blocked.length} ${blocked.length === 1 ? "invoice is" : "invoices are"} blocked until this is solved:`), h("ul", {}, blocked.map(line))] : null,
     warnings.length ? [h("p", {}, "Missing recommended tags (export is allowed):"), h("ul", {}, warnings.map(line))] : null,
     !report.eligible_ids?.length ? h("p", {}, "No eligible invoices to export.") : h("p", {}, `${report.eligible_ids.length} ${report.eligible_ids.length === 1 ? "invoice" : "invoices"} can be exported. Nothing has been sent yet.`),
   ], actions);
@@ -2734,7 +2762,7 @@ function itemText(it) {
 // Everything that needs a person. The server calculates it from current facts on every request.
 const ISSUE_KINDS = {
   overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
-  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"],
+  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"],
   export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"],
 };
 const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
@@ -2760,7 +2788,23 @@ function attentionPage() {
   };
   if (view.data) show(view.data);
   queueMicrotask(load);
-  return h("main", { class: "main" }, pageHead("Open Issues", "Unpaid invoices, missing data and failures that need a person."), body);
+  const checkOlder = async (event) => {
+    event.target.disabled = true;
+    try {
+      const found = await api("POST", "/api/documents/check-types");
+      toast(typeCheckSummary(found));
+      await reload("docs");
+      await load();
+    } catch (error) { fail(error); } finally { event.target.disabled = false; }
+  };
+  return h("main", { class: "main" }, pageHead("Open Issues", "Unpaid invoices, missing data and failures that need a person.",
+    h("button", { class: "btn", title: "New uploads, scans and emails are checked by themselves. This checks the ones from before.", onclick: checkOlder }, "Check older documents for credit notes")), body);
+}
+
+function typeCheckSummary({ checked, questions, unread }) {
+  const count = (number) => `${number} ${number === 1 ? "document" : "documents"}`;
+  return [checked ? `${count(checked)} checked, ${questions} may be ${questions === 1 ? "a credit note" : "credit notes"}` : "There is nothing left to check",
+    unread ? `${count(unread)} could not be read completely` : null].filter(Boolean).join(". ");
 }
 
 function issueList(data, view, { redraw, decide }) {
@@ -3408,6 +3452,8 @@ function erpFinding(found) {
     unsupported_type: () => `${TYPE_LABELS[found.document_type] || found.document_type} is not supported. Only invoices and credit notes from suppliers can be sent.`,
     credit_notes_unsupported: () => "The installed ERP connector cannot create credit notes. Update it and the BillCraft module in the ERP.",
     negative_total: () => "An invoice with a negative total cannot be sent. If it is a credit note, change its type to Credit Note.",
+    type_question: () => "This may be a credit note. Open the invoice and answer the question.",
+    type_not_checked: () => "BillCraft still reads the PDF text to check whether this is a credit note.",
     awaiting_text: () => "Tagging rules are still waiting for the PDF text.",
     undecided_rules: () => found.exclusion ? `The PDF text could not be read completely, so a tagging rule could not decide whether to add ${found.exclusion}, which excludes invoices.`
       : "The PDF text could not be read completely, so tagging rules may have missed a tag. Check the tags.",

@@ -56,7 +56,7 @@ Each organization can connect one ERP. Open the ERP plugin from **Settings → P
 | --- | --- |
 | Excluded | The invoice has a tag that excludes it |
 | Already in the ERP | An ERP invoice stores this BillCraft document ID, or the invoice is linked to an ERP record |
-| Blocked | The invoice is not accepted, still waits for its PDF text, or lacks a number, date, total, currency or mapped vendor. It is neither an invoice nor a credit note from a supplier, an invoice has a negative total, or the adapter cannot create credit notes. Its PDF could not be read completely, and a tagging rule that depends on the text could add an excluding tag. A tag from a group that blocks export is missing or has no ERP record |
+| Blocked | The invoice is not accepted, still waits for its PDF text, may be a credit note until a person answers that question, or lacks a number, date, total, currency or mapped vendor. It is neither an invoice nor a credit note from a supplier, an invoice has a negative total, or the adapter cannot create credit notes. Its PDF could not be read completely, and a tagging rule that depends on the text could add an excluding tag. A tag from a group that blocks export is missing or has no ERP record |
 | Ready with warnings | A tag from a group that warns is missing or has no ERP record, the ERP has the same number from this vendor, duplicates could not be checked, a tagging rule could not be decided because the PDF could not be read completely, or there are several IBANs or payment references |
 | Ready | Everything else. Tags without an ERP record are noted if their group is optional or they have no group |
 

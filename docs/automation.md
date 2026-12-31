@@ -171,7 +171,7 @@ An authenticated client may pass `&auto_export=true`. BillCraft accepts the scan
 the existing export workflow only when the client supplies all five metadata fields. Incomplete
 scans stay in the Inbox for review, including when recognition suggests the missing fields.
 `export_queued` is also `false` when a required tag group blocks export (`export` is then
-`held_for_tag`); the scan is sent once it is tagged. When a tagging rule tests the PDF text, the
-scan waits until that text has been read and the rules have run (`export` is then
-`held_for_text`).
+`held_for_tag`); the scan is sent once it is tagged. Otherwise `export` is `held_for_text`: the scan
+waits until its text has been read, because it could be a credit note, and a tagging rule can test
+the text. It is then sent, or a person is asked **Invoice or credit note?** first.
 The existing browser PDF import continues to work with the original request and response format.

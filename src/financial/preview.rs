@@ -112,6 +112,10 @@ pub(super) enum Reason {
     CreditNotesUnsupported,
     /// Probably a credit note with the wrong type.
     NegativeTotal,
+    /// The document may be a credit note, and a person has not decided yet.
+    TypeQuestion,
+    /// The text that shows whether it is a credit note is not read yet.
+    TypeNotChecked,
     /// A tagging rule may still add a tag that excludes the invoice.
     AwaitingText,
     /// The PDF text could not be read completely, so tagging rules may have missed a tag.
@@ -293,6 +297,11 @@ fn judge(state: &State, doc: &Document, credit_notes: bool, text: &dyn Fn() -> P
     if kind == InvoiceKind::CreditNote && !credit_notes {
         findings.push(block(Reason::CreditNotesUnsupported));
         return judged;
+    }
+    match crate::type_check::open(doc) {
+        Some(crate::type_check::Open::Question) => findings.push(block(Reason::TypeQuestion)),
+        Some(crate::type_check::Open::Waiting) => findings.push(block(Reason::TypeNotChecked)),
+        None => {}
     }
     if doc.tags.awaiting_text {
         findings.push(block(Reason::AwaitingText));

@@ -406,6 +406,21 @@ async fn exclusions_are_explicit_and_a_broken_package_writes_nothing() {
     std::fs::remove_file(store.pdf_path("nofile.pdf")).unwrap();
     world.paid("good", "paid").await;
     let dest = office.adviser().await;
+    // Nobody has said yet whether this one is a credit note.
+    let ask = |check: Option<crate::type_check::TypeCheck>| {
+        world.edit("good", |doc| doc.type_check = check);
+    };
+    let signs = Vec::new();
+    ask(Some(crate::type_check::TypeCheck::Asked {
+        signs,
+        new: true,
+    }));
+    let view = office.preview(&dest, day(1, 1)).await;
+    let blocked = view["blocked"].as_array().unwrap();
+    assert!(blocked
+        .iter()
+        .any(|row| row["document"] == "good" && row["code"] == "document_type_open"));
+    ask(None);
     let view = office.preview(&dest, day(1, 1)).await;
     let codes = |list: &str| -> BTreeMap<String, String> {
         let text = |value: &Value| value.as_str().unwrap().to_owned();

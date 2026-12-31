@@ -629,7 +629,8 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                         // on once the rules have run with it.
                         Some((d.id.clone(), WAITING_FOR_TEXT.to_string()))
                     } else {
-                        None
+                        let open = crate::type_check::open(d);
+                        open.map(|open| (d.id.clone(), open.reason().to_string()))
                     }
                 })
                 .collect();
@@ -974,7 +975,7 @@ mod tests {
         let org = store.org("").id;
         let doc: Document = serde_json::from_value(json!({
             "id":"inv", "org_id":org, "type":"invoice", "date":"2026-12-01",
-            "vendor":"Acme", "invoice_id":"42", "provider":"local", "pdf_file":"", "created_at":"2026-12-01T00:00:00Z"
+            "vendor":"Acme", "invoice_id":"42", "provider":"local", "pdf_file":"", "type_check": {"state": "answered"}, "created_at":"2026-12-01T00:00:00Z"
         }))?;
         store.store_document(doc, b"%PDF-1.7\nunique").ok().unwrap();
         let (group, tag) = store.update_documents(|s| {
@@ -1049,7 +1050,7 @@ mod tests {
         let docs = ["blocked", "warned", "tagged"].map(|id| {
             let doc: Document = serde_json::from_value(json!({
                 "id": id, "org_id": org, "type": "invoice", "date": "2026-12-01",
-                "vendor": "Acme", "invoice_id": id, "provider": "local", "pdf_file": "",
+                "vendor": "Acme", "invoice_id": id, "provider": "local", "pdf_file": "", "type_check": {"state": "answered"},
                 "created_at": "2026-12-01T00:00:00Z"
             }))
             .unwrap();
@@ -1156,7 +1157,7 @@ mod tests {
             .map_err(anyhow::Error::msg)?;
         let doc: Document = serde_json::from_value(json!({
             "id": "inv", "org_id": org, "type": "invoice", "date": "2026-12-01",
-            "vendor": "Acme", "invoice_id": "A-1", "provider": "local", "pdf_file": "",
+            "vendor": "Acme", "invoice_id": "A-1", "provider": "local", "pdf_file": "", "type_check": {"state": "answered"},
             "created_at": "2026-12-01T00:00:00Z"
         }))?;
         let saved = store.store_document(doc, b"%PDF-1.7 apollo").ok().unwrap();

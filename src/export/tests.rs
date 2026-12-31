@@ -18,7 +18,7 @@ fn destination(kind: &str, org: &str, fields: Value) -> Value {
 fn document(org: &str, id: &str) -> Document {
     serde_json::from_value(json!({
         "id": id, "org_id": org, "type": "invoice", "date": "2026-12-02", "vendor": "Acme Ltd",
-        "invoice_id": id, "provider": "local", "pdf_file": "", "amount": 120.0, "currency": "USD",
+        "invoice_id": id, "provider": "local", "pdf_file": "", "type_check": {"state": "answered"}, "amount": 120.0, "currency": "USD",
         "metadata": {"taxAmount": 20.0}, "created_at": "2026-12-02T00:00:00Z"
     }))
     .unwrap()

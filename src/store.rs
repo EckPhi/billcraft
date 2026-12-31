@@ -336,6 +336,7 @@ impl Store {
                 doc.pdf_file = format!("{}.pdf", doc.id);
             }
             validate_pdf_name(&doc.pdf_file).map_err(storage_error)?;
+            crate::type_check::at_intake(&mut doc);
             // Tagging rules run before the invoice is saved, so its tags are there before any
             // automatic export looks at it.
             let (org, sha) = (doc.org_id.clone(), doc.pdf_sha256.clone());
@@ -364,7 +365,7 @@ impl Store {
         }
         self.text_wanted.notify_one();
         self.erp_wanted.notify_one();
-        if doc.email.is_some() {
+        if doc.type_check.is_some() {
             // The text can be there already, from the same PDF at another place.
             self.rules_wanted.notify_one();
         }

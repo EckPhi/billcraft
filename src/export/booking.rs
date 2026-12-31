@@ -619,6 +619,9 @@ impl Selector<'_> {
             // The booking date replaces the invoice date here.
             Some(super::Hold::NoDate) | None => {}
         }
+        if let Some(open) = crate::type_check::open(doc) {
+            return block("document_type_open", open.reason().into());
+        }
         if invoice.void {
             return block(
                 "erp_record",
