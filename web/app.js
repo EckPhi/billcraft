@@ -4270,10 +4270,11 @@ function ocrSetup(id, plugin) {
         return;
       }
       try {
-        const payload = request(enabled);
+        // Turning it off must always work, so it does not save anything that was not tested.
+        const turnOff = active && !enabled;
+        const payload = turnOff ? { ...request(false), values: settings.values, key_env: settings.key_env || info.keyVariable || "", ...(info.local ? {} : { monthly_page_limit: settings.monthly_page_limit ?? null, template: settings.template ?? null }) } : request(enabled);
         if (draftOnly) payload.draft = true;
-        // Turning it off must always work, so it does not save a key that was not tested.
-        const secret = active && !enabled ? "" : await enteredKey();
+        const secret = turnOff ? "" : await enteredKey();
         // Reading a file takes a moment, and requests go to the organization that is open.
         if (org !== currentOrg) return;
         if (secret) payload.key = secret;
@@ -4301,7 +4302,7 @@ function ocrSetup(id, plugin) {
       hint: active && settings.approval_required ? "The address needs your approval" : "Unsaved changes",
       ...(info.local ? {} : { test, kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), tested: connectionNow,
         // The new address of an updated plugin needs a test too.
-        connection: () => (keyId().length || active && settings.approval_required || (saved || settings.key_source === "server" && chosen) && connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
+        connection: () => (keyId().length || active && settings.approval_required || connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
     });
     if (bar) wrap.headActions.replaceChildren(bar);
     const turnOn = () => {
