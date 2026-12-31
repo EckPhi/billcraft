@@ -25,3 +25,21 @@ test('the list says what a search could not look at', () => {
   assert.match(gaps(3, 2), /^3 more invoices have PDFs that are not read yet\. 2 more invoices have PDFs that could not be read completely\./);
   assert.match(app.searchGaps({ fields_only: true, waiting: 0, unread: 0 }), /at least 3/);
 });
+
+test('the results are updated once more PDFs are read, and not under an open invoice', async () => {
+  const from = source.indexOf('// Looks again while the texts');
+  const part = source.slice(from, source.indexOf('function invoicesView()', from));
+  const old = { total: 0, pdf_search: { waiting: 1 } };
+  const now = { total: 1, pdf_search: { waiting: 0 } };
+  for (const [selected, reply, drawn] of [[null, now, 1], [null, old, 0], ['a', now, 0]]) {
+    const page = vm.createContext({
+      currentOrg: 'org', invoiceResults: { key: 'org\n{"search":"meter"}', data: old }, S: { ui: { selected } },
+      invoiceQuery: () => ({ search: 'meter' }), api: async () => reply, document: {}, $: () => null,
+      drawn: 0, renderInPlace() {}, renderWithSearchFocus() { page.drawn += 1; },
+    });
+    vm.runInContext(part, page);
+    await page.refreshSearch();
+    assert.equal(page.drawn, drawn);
+    assert.equal(page.invoiceResults.data, drawn ? reply : old);
+  }
+});

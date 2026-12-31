@@ -427,7 +427,9 @@ The search runs on your BillCraft server and sends nothing to another service:
   file name, note, email subject and amount.
 - Upper and lower case, accents and line breaks don't matter. `Müller` also finds `Mueller` and
   `Muller`, and both of these find `Müller`. `Straße` and `Strasse` find each other.
-- Spaces inside numbers don't matter: `12345678` also finds `12 345 678`.
+- Spaces inside numbers with at least 6 digits don't matter: `12345678` also finds `12 34 56 78`. In
+  shorter numbers, only a space before the thousands is skipped: `1234` finds `1 234`, but `119` does
+  not find `1 19 %`.
 - If the text of some invoices is missing, the list says how many the search could miss.
 
 Limits per PDF: the first 200 pages, OCR for up to 20 image-only pages, 1 MiB of text and

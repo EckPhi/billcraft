@@ -920,12 +920,12 @@ function renderInPlace() {
   scrollers().forEach((el, k) => { if (tops[k]) el.scrollTop = tops[k]; });
 }
 
-function renderWithSearchFocus() {
+function renderWithSearchFocus(draw = render) {
   const active = document.activeElement;
   const searching = active?.placeholder === "Search invoices";
   const draft = searching ? active.value : null;
   const start = active?.selectionStart, end = active?.selectionEnd;
-  render();
+  draw();
   if (searching) {
     const search = $("input[placeholder='Search invoices']");
     if (search) {
@@ -949,6 +949,18 @@ function invoicePage() {
     if (invoiceResults === request && (page === "" || page === "invoices")) renderWithSearchFocus();
   });
   return request;
+}
+
+// Looks again while the texts of some PDFs are still being read.
+async function refreshSearch() {
+  const request = invoiceResults;
+  const query = invoiceQuery();
+  if (request.key !== currentOrg + "\n" + JSON.stringify(query)) return;
+  const data = await api("POST", "/api/invoices", query);
+  const busy = S.ui.selected || document.activeElement?.tagName === "SELECT" || $(".modal-back") || $(".menu");
+  if (invoiceResults !== request || busy || JSON.stringify(data) === JSON.stringify(request.data)) return;
+  request.data = data;
+  renderWithSearchFocus(renderInPlace);
 }
 
 function invoicesView() {
@@ -8883,7 +8895,7 @@ async function poll() {
       // Auto Accept takes an invoice from an email some seconds after the run.
       await reload("docs");
       changed = true;
-    }
+    } else if ((!a || a === "invoices") && !S.ui.selected && invoiceResults?.data?.pdf_search?.waiting) await refreshSearch();
     if ($(".side-destinations")) await refreshDestinations();
     showNewerRelease();
     if (loginVisible) return;

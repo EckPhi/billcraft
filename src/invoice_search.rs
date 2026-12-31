@@ -10,7 +10,9 @@ use std::collections::HashMap;
 /// Shorter searches find almost every PDF, so they only look at the fields.
 const MIN_PDF_SEARCH: usize = 3;
 /// Enough to recognize a longer text by its start.
-const MAX_PDF_SEARCH: usize = 200;
+const MAX_PDF_SEARCH: usize = 100;
+/// Shorter numbers with a space inside are often two numbers, such as a quantity and a tax rate.
+const MIN_SPACED_DIGITS: usize = 6;
 /// About how many characters an excerpt shows before and after the match.
 const BEFORE: usize = 30;
 const AFTER: usize = 60;
@@ -102,26 +104,49 @@ fn pattern(search: &str) -> Option<Regex> {
     let search = search
         .replace("a\u{308}", "ä")
         .replace("o\u{308}", "ö")
-        .replace("u\u{308}", "ü");
-    let mut rest = search.as_str();
+        .replace("u\u{308}", "ü")
+        .replace(|c| ('\u{300}'..='\u{36f}').contains(&c), "");
+    let words: Vec<&str> = search.split_whitespace().collect();
     let mut pattern = String::from("(?i)");
-    let mut last = None;
-    while let Some(next) = rest.chars().next() {
-        if next.is_whitespace() {
-            rest = rest.trim_start();
-            let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
-            let number = digit(last) || digit(rest.chars().next());
-            pattern.push_str(if number { r"\s*" } else { r"\s+" });
-            last = None;
-            continue;
+    // Words with digits that follow each other can be one number, such as "AT00 1234 567".
+    let has_digit = |word: &&str| word.contains(|c: char| c.is_ascii_digit());
+    for (n, group) in words
+        .chunk_by(|a, b| has_digit(a) && has_digit(b))
+        .enumerate()
+    {
+        let digits = group.iter().flat_map(|word| word.chars());
+        let spaced = digits.filter(char::is_ascii_digit).count() >= MIN_SPACED_DIGITS;
+        if n > 0 {
+            pattern.push_str(r"\s+");
         }
-        if last.is_some_and(|last: char| {
-            last.is_alphanumeric()
-                && next.is_alphanumeric()
-                && (last.is_ascii_digit() || next.is_ascii_digit())
-        }) {
-            // Not a line break or a wide gap: those separate two numbers.
-            pattern.push_str(r"[ \u{a0}\u{2009}\u{202f}]{0,2}");
+        for (n, word) in group.iter().enumerate() {
+            if n > 0 {
+                pattern.push_str(r"\s*");
+            }
+            push_word(&mut pattern, word, spaced);
+        }
+    }
+    Regex::new(&pattern).ok()
+}
+
+/// `spaced`: the word belongs to a long number, which can have spaces anywhere.
+fn push_word(pattern: &mut String, word: &str, spaced: bool) {
+    let digit = |c: char| c.is_ascii_digit();
+    let mut rest = word;
+    let mut last: Option<char> = None;
+    while let Some(next) = rest.chars().next() {
+        if let Some(last) = last {
+            let number = digit(last) || digit(next);
+            if spaced && number && last.is_alphanumeric() && next.is_alphanumeric() {
+                // Not a line break or a wide gap: those separate two numbers.
+                pattern.push_str(r"[ \u{a0}\u{2009}\u{202f}]{0,2}");
+            } else if digit(last) && digit(next) {
+                // The thousands of an amount
+                let following = rest.chars().take_while(|c| digit(*c)).count();
+                if following % 3 == 0 {
+                    pattern.push_str(r"[ \u{a0}\u{2009}\u{202f}]?");
+                }
+            }
         }
         let special = SPELLINGS.iter().find_map(|(spellings, matches)| {
             let written = spellings
@@ -142,7 +167,6 @@ fn pattern(search: &str) -> Option<Regex> {
         last = rest[..length].chars().next_back();
         rest = &rest[length..];
     }
-    Regex::new(&pattern).ok()
 }
 
 /// What a letter in the search finds. The first entry that fits counts.
@@ -159,13 +183,27 @@ const SPELLINGS: &[(&[&str], &str)] = &[
     (&["ff"], "(?:ff|ﬀ)"),
     (&["fi"], "(?:fi|ﬁ)"),
     (&["fl"], "(?:fl|ﬂ)"),
-    (&["a", "à", "á", "â", "ã", "å"], r"[aàáâãäå]\p{M}?"),
-    (&["c", "ç"], r"[cç]\p{M}?"),
-    (&["e", "è", "é", "ê", "ë"], r"[eèéêë]\p{M}?"),
-    (&["i", "ì", "í", "î", "ï"], r"[iìíîï]\p{M}?"),
-    (&["n", "ñ"], r"[nñ]\p{M}?"),
-    (&["o", "ò", "ó", "ô", "õ", "ø"], r"[oòóôõöø]\p{M}?"),
-    (&["u", "ù", "ú", "û"], r"[uùúûü]\p{M}?"),
+    (
+        &["a", "à", "á", "â", "ã", "å", "ă", "ą"],
+        r"[aàáâãäåăą]\p{M}?",
+    ),
+    (&["c", "ç", "ć", "č"], r"[cçćč]\p{M}?"),
+    (&["d", "ď", "đ"], r"[dďđ]\p{M}?"),
+    (
+        &["e", "è", "é", "ê", "ë", "ě", "ę", "ė"],
+        r"[eèéêëěęė]\p{M}?",
+    ),
+    (&["g", "ğ"], r"[gğ]\p{M}?"),
+    (&["i", "ì", "í", "î", "ï", "ı"], r"[iìíîïı]\p{M}?"),
+    (&["l", "ł", "ľ"], r"[lłľ]\p{M}?"),
+    (&["n", "ñ", "ń", "ň"], r"[nñńň]\p{M}?"),
+    (&["o", "ò", "ó", "ô", "õ", "ø", "ő"], r"[oòóôõöøő]\p{M}?"),
+    (&["r", "ř"], r"[rř]\p{M}?"),
+    (&["s", "ś", "š", "ş", "ș"], r"[sśšşș]\p{M}?"),
+    (&["t", "ť", "ţ", "ț"], r"[tťţț]\p{M}?"),
+    (&["u", "ù", "ú", "û", "ű", "ů"], r"[uùúûüűů]\p{M}?"),
+    (&["y", "ý", "ÿ"], r"[yýÿ]\p{M}?"),
+    (&["z", "ź", "ż", "ž"], r"[zźżž]\p{M}?"),
 ];
 
 fn excerpt(text: &str, found: std::ops::Range<usize>) -> Excerpt {
@@ -231,6 +269,10 @@ mod tests {
         }
         assert!(finds("cafe", "Café Central"));
         assert!(finds("café", "CAFE\u{301} Central"));
+        assert!(finds("cafe\u{301}", "Café Central"));
+        assert!(finds("skoda", "ŠKODA Service"));
+        assert!(finds("Škoda", "Skoda Service"));
+        assert!(finds("kovacevic", "Kovačević"));
         assert!(finds("office", "Oﬃce chair"));
         assert!(finds("zählernum", "Stromzählernummer"));
         assert!(!finds("miller", "Müller"));
@@ -248,6 +290,14 @@ mod tests {
         // Two columns or two lines are two numbers.
         assert!(!finds("123456", "123     456"));
         assert!(!finds("123456", "123\n456"));
+        // So are short numbers next to each other.
+        assert!(!finds("119", "Beratung  1 19% 100,00"));
+        assert!(!finds("1010", "10 10"));
+        assert!(!finds("2026", "20 26"));
+        assert!(!finds("101", "Pos 10  1 Stk"));
+        assert!(finds("1234,56", "1 234,56 EUR"));
+        assert!(finds("GB29NWBK601613", "GB29 NWBK 6016 13"));
+        assert!(finds("straße 5 1010 wien", "Straße 5\n1010 Wien"));
         // Letters keep their spaces.
         assert!(finds("green power", "Green\n   Power"));
         assert!(!finds("green power", "Greenpower"));
