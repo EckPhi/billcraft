@@ -117,6 +117,63 @@ fn compares_amounts_as_numbers() {
     );
 }
 
+/// What the review suggests for a page, without a text recognition service.
+async fn suggested(invoice: &Invoice, tools: &Tools) -> Result<Vec<Compared>> {
+    let read = extract(
+        &page::render(invoice, "1", None)?,
+        tools,
+        &Limits::from_env(),
+    )
+    .await;
+    let mut analysis = None;
+    crate::payment::invoice::include_local_payments(&mut analysis, &read);
+    let ibans: Vec<_> = crate::iban_check::found(&read)
+        .into_iter()
+        .map(|(iban, _)| json!({ "iban": iban }))
+        .collect();
+    let found = json!({
+        "invoice_suggestions": crate::payment::invoice::from_pdf_text(&read),
+        "invoice_detail_suggestions": analysis.map(|analysis| analysis.detailed_invoice),
+        "found_ibans": ibans,
+    });
+    let field = |field: &str| crate::web::test_invoices::read(&found, field);
+    Ok(compare(&invoice.expected(), field))
+}
+
+#[tokio::test]
+async fn reading_every_layout_gives_no_wrong_value() -> Result<()> {
+    let tools = Tools::from_env();
+    if tools.find("pdftotext").is_none() {
+        return Ok(());
+    }
+    let (mut correct, mut wrong, mut all) = (0, Vec::new(), 0);
+    let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for invoice in samples() {
+        let supplier = &invoice.supplier;
+        let name = format!(
+            "{:?}-{:?}-{}",
+            supplier.layout, supplier.language, invoice.credit
+        );
+        for value in suggested(&invoice, &tools).await? {
+            all += 1;
+            correct += usize::from(value.correct);
+            if !value.correct {
+                match value.read {
+                    Some(_) => wrong.push(format!("{name}: {value:?}")),
+                    None => missing.entry(value.field).or_default().push(name.clone()),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // Two credit notes print their currency only beside "Your credit".
+    assert!(
+        all - correct <= 2,
+        "{correct} of {all}, without {missing:#?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn the_e_invoice_data_says_the_same_as_the_known_values() {
     for mut invoice in samples() {

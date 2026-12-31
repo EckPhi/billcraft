@@ -240,27 +240,80 @@ fn manual_decimal(raw: &str) -> Result<String> {
     }
     Ok(raw.into())
 }
-pub(crate) fn total_label(label: &str) -> bool {
-    matches!(
-        label,
-        "invoice total"
-            | "total"
-            | "grand total"
-            | "gesamtbetrag"
-            | "rechnungsbetrag"
-            | "endbetrag"
+/// A printed label without its case and punctuation, so that "Rechnungs-Nr.:" and "Rechnungs Nr" are
+/// the same.
+pub(crate) fn label_key(text: &str) -> String {
+    let text: String = text
+        .chars()
+        .filter(|c| !matches!(c, '.' | '(' | ')' | '*' | '_' | ':'))
+        .map(|c| if c == '-' { ' ' } else { c })
+        .collect();
+    let words = text.split_whitespace().collect::<Vec<_>>();
+    words.join(" ").to_lowercase()
+}
+
+macro_rules! label_pattern {
+    ($name:ident, $pattern:expr) => {
+        static $name: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            let currency = r"(?:\s(?:in\s)?(?:eur|euro|usd|gbp|chf|€|\$|£))?";
+            let tax = r"(?:\d+\s?%\s)?(?:ust|mwst|umsatzsteuer|mehrwertsteuer|vat|tax|gst)";
+            let pattern = $pattern.replace("TAX", tax);
+            regex::Regex::new(&format!("^(?:{pattern}){currency}$")).expect("label of an amount")
+        });
+    };
+}
+
+label_pattern!(
+    TOTAL,
+    concat!(
+        r"(?:invoice total|grand total|total|total amount|total invoice amount|invoice amount|gesamt",
+        r"|gesamtbetrag|gesamtsumme|rechnungsbetrag|rechnungssumme|rechnungsgesamtbetrag|endbetrag|endsumme)",
+        r"(?: (?:brutto|gross|(?:inkl|inklusive|incl|inc|including) TAX))?",
+        r"|(?:summe|betrag) (?:brutto|(?:inkl|inklusive) TAX)|bruttobetrag|bruttosumme|gross total|gross amount"
     )
+);
+label_pattern!(
+    SUBTOTAL,
+    concat!(
+        r"subtotal|sub total|zwischensumme|nettobetrag|nettosumme|nettogesamtbetrag|net total|total net",
+        r"|(?:netto gesamt|(?:gesamt|gesamtbetrag|gesamtsumme|summe|zwischensumme|rechnungsbetrag) netto)",
+        r"|(?:total|subtotal|sub total) (?:before|excluding|excl|exc|ex|without) TAX",
+        r"|(?:gesamt|gesamtbetrag|gesamtsumme|summe|betrag|zwischensumme) (?:exkl|exklusive|ohne|vor) TAX"
+    )
+);
+
+pub(crate) fn total_label(label: &str) -> bool {
+    TOTAL.is_match(&label_key(label))
+}
+
+/// A total that does not say whether it contains tax.
+pub(crate) fn bare_total_label(label: &str) -> bool {
+    matches!(
+        label_key(label).as_str(),
+        "total" | "total amount" | "gesamt" | "gesamtbetrag" | "gesamtsumme"
+    )
+}
+
+/// The sum before tax.
+pub(crate) fn subtotal_label(label: &str) -> bool {
+    SUBTOTAL.is_match(&label_key(label))
 }
 
 pub(crate) fn balance_label(label: &str) -> bool {
     matches!(
-        label,
+        label_key(label).as_str(),
         "outstanding balance"
             | "balance due"
             | "total due"
+            | "total amount due"
             | "amount due"
+            | "amount payable"
             | "offener betrag"
             | "restbetrag"
+            | "zu zahlen"
+            | "zu zahlender betrag"
+            | "zahlbetrag"
+            | "fälliger betrag"
     )
 }
 
@@ -284,7 +337,11 @@ pub(crate) fn printed_decimal(raw: &str) -> Option<String> {
     let (sign, number) = text
         .strip_prefix('-')
         .map_or(("", text), |number| ("-", number));
-    let number = number.strip_prefix('+').unwrap_or(number).trim();
+    let number = number.strip_prefix('+').unwrap_or(number);
+    // "-€5.00" has the sign in front.
+    let number = number
+        .trim_start_matches(|c: char| c.is_whitespace() || "€$£¥".contains(c))
+        .trim_end();
     if number.is_empty()
         || !number.chars().all(|c| {
             c.is_ascii_digit() || matches!(c, ',' | '.' | ' ' | '\u{a0}' | '\u{202f}' | '\'' | '’')

@@ -75,7 +75,7 @@ fn compared(web: &Web, org: &str, id: &str) -> ApiResult {
 }
 
 /// The value that the review of the document suggests for a field.
-fn read(found: &Value, field: &str) -> Option<String> {
+pub(crate) fn read(found: &Value, field: &str) -> Option<String> {
     let value = |suggestion: &Value| suggestion["value"].as_str().map(str::to_owned);
     let suggested = |name: &str| value(&found["invoice_suggestions"][name]);
     let details = &found["invoice_detail_suggestions"];

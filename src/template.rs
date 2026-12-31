@@ -3,7 +3,7 @@
 use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use regex::Regex;
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 fn var_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -328,8 +328,8 @@ pub fn parse_amount(raw: &str) -> Option<(f64, Option<String>)> {
     if s.is_empty() {
         return None;
     }
-    let code_re = Regex::new(r"\b([A-Z]{3})\b").unwrap();
-    let mut currency = code_re.captures(&s).map(|c| c[1].to_string());
+    static CODE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Z]{3})\b").unwrap());
+    let mut currency = CODE_RE.captures(&s).map(|c| c[1].to_string());
     if currency.is_none() {
         for (sym, code) in [
             ("€", "EUR"),
@@ -352,14 +352,16 @@ pub fn parse_amount(raw: &str) -> Option<(f64, Option<String>)> {
     }
     // "12,-" has a dash instead of the cents. Accountants write a negative amount in brackets,
     // with at most a currency code or symbol in front.
-    let cents = Regex::new(r"\d[.,]\s*[-\u{2013}\u{2014}\u{2212}]+").unwrap();
-    let brackets =
-        Regex::new(r"^(?:[A-Z]{2,3})?[^\p{L}\d(]*\([^\d()]*\d[\d.,' ’]*[^\d()]*\)").unwrap();
-    let negative = cents.replace_all(&s, "").contains(['-', '\u{2212}'])
+    static CENTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\d[.,]\s*[-\u{2013}\u{2014}\u{2212}]+").unwrap());
+    static BRACKETS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[A-Z]{2,3})?[^\p{L}\d(]*\([^\d()]*\d[\d.,' ’]*[^\d()]*\)").unwrap()
+    });
+    let negative = CENTS.replace_all(&s, "").contains(['-', '\u{2212}'])
         || s.starts_with('\u{2013}')
-        || brackets.is_match(&s);
-    let num_re = Regex::new(r"\d[\d.,' ’]*").unwrap();
-    let m = num_re.find(&s)?;
+        || BRACKETS.is_match(&s);
+    static NUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d[\d.,' ’]*").unwrap());
+    let m = NUM_RE.find(&s)?;
     let mut n: String = m
         .as_str()
         .trim()
@@ -403,16 +405,19 @@ pub fn parse_date(raw: &str) -> Option<String> {
     if let Ok(d) = chrono::DateTime::parse_from_rfc2822(s) {
         return Some(d.format("%Y-%m-%d").to_string());
     }
-    let iso = Regex::new(r"(\d{4})-(\d{1,2})-(\d{1,2})").unwrap();
-    if let Some(c) = iso.captures(s) {
+    static ISO: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(\d{4})-(\d{1,2})-(\d{1,2})").unwrap());
+    if let Some(c) = ISO.captures(s) {
         return ymd(&c[1], &c[2], &c[3]);
     }
-    let dotted = Regex::new(r"(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{2,4})").unwrap();
-    if let Some(c) = dotted.captures(s) {
+    static DOTTED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{2,4})").unwrap());
+    if let Some(c) = DOTTED.captures(s) {
         return ymd(&year4(&c[3]), &c[2], &c[1]);
     }
-    let slashed = Regex::new(r"(\d{1,2})/(\d{1,2})/(\d{2,4})").unwrap();
-    if let Some(c) = slashed.captures(s) {
+    static SLASHED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(\d{1,2})/(\d{1,2})/(\d{2,4})").unwrap());
+    if let Some(c) = SLASHED.captures(s) {
         let a: u32 = c[1].parse().ok()?;
         let (m, d) = if a > 12 {
             (&c[2], &c[1])
@@ -423,7 +428,7 @@ pub fn parse_date(raw: &str) -> Option<String> {
     }
     let lower = s.to_lowercase();
     let months = [
-        ["jan", "januar"],
+        ["jan", "jän"],
         ["feb", "februar"],
         ["mar", "märz"],
         ["apr", "april"],
@@ -436,9 +441,9 @@ pub fn parse_date(raw: &str) -> Option<String> {
         ["nov", "november"],
         ["dec", "dez"],
     ];
-    let word = Regex::new(r"([a-zäöü]{3,})").unwrap();
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-zäöü]{3,})").unwrap());
     let mut month = None;
-    for w in word.find_iter(&lower) {
+    for w in WORD.find_iter(&lower) {
         let w = w.as_str();
         if let Some(i) = months.iter().position(|m| {
             w.starts_with(m[0]) || w.starts_with(m[1]) || (m[0] == "mar" && w.starts_with("mär"))
@@ -448,8 +453,8 @@ pub fn parse_date(raw: &str) -> Option<String> {
         }
     }
     if let Some(m) = month {
-        let nums: Vec<u32> = Regex::new(r"\d+")
-            .unwrap()
+        static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
+        let nums: Vec<u32> = NUMBERS
             .find_iter(&lower)
             .filter_map(|x| x.as_str().parse().ok())
             .collect();

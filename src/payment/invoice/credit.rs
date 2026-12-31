@@ -34,7 +34,8 @@ static CREDITED: LazyLock<Regex> = LazyLock::new(|| {
             |(?:credited|original|cancelled)\s+invoice)
           (?:s?[\s-]*(?:nr\.?|nummer|no\.?|number|id)|\s*\#)?[\s:|*_]+
           (?P<number>[a-z0-9/_.-]*[0-9][a-z0-9/_-]*)
-          (?:,?\s+(?:vom|dated|of|from)\s+[0-9][0-9./-]*)?
+          (?:,?\s+(?:vom|dated|of|from)\s+(?:[0-9][0-9./-]*
+            |[0-9]{1,2}\.?\s+[a-zäöü]{3,9}\.?\s+[0-9]{4}|[a-z]{3,9}\.?\s+[0-9]{1,2},?\s+[0-9]{4}))?
           [\s*_.]*$",
     )
     .expect("credited invoice")
@@ -43,8 +44,8 @@ static CREDITED: LazyLock<Regex> = LazyLock::new(|| {
 /// The same words without a number, for documents that print it in the next column.
 static ONLY_LABEL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?ix)^(?:bezug\s+rechnung|rechnungsbezug|bezugsrechnung|ursprungsrechnung
-            |originalrechnung|(?:credited|original|cancelled)\s+invoice)
+        r"(?ix)^(?:zur?\s+rechnung|bezug\s+rechnung|rechnungsbezug|bezugsrechnung
+            |ursprungsrechnung|originalrechnung|(?:ursprüngliche|stornierte)\s+rechnung|(?:credited|original|cancelled)\s+invoice)
           (?:s?[\s-]*(?:nr\.?|nummer|no\.?|number|id))?$",
     )
     .expect("credited invoice label")
@@ -62,6 +63,24 @@ pub(super) fn heading(line: &str) -> bool {
         || line
             .split_once('/')
             .is_some_and(|(first, second)| HEADING.is_match(first) && HEADING.is_match(second))
+}
+
+/// Whether a column of the line is the title of a credit note. With other values in the line, it can
+/// be an entry of a list.
+pub(super) fn title(line: &str) -> bool {
+    let cells = super::columns::cells(line);
+    heading(line)
+        || cells.iter().any(|cell| heading(cell.text))
+            && cells
+                .iter()
+                .all(|cell| heading(cell.text) || !cell.text.contains(|c: char| c.is_ascii_digit()))
+}
+
+/// The credited invoice of a label with its value.
+pub(super) fn credited_by(pair: &super::columns::Pair) -> Option<String> {
+    is_label(&pair.label)
+        .then(|| credited_invoice(&format!("{}: {}", pair.label, pair.value)))
+        .flatten()
 }
 
 pub(super) fn credited_invoice(line: &str) -> Option<String> {
@@ -134,6 +153,7 @@ mod tests {
             ("Original invoice number: INV-001", "INV-001"),
             ("**Credited invoice:** INV-001", "INV-001"),
             ("Credit note for invoice INV-001", "INV-001"),
+            ("Original invoice no.: INV-1 of 22 August 2026", "INV-1"),
             // These contain a date or a timestamp, but are numbers.
             ("Zu Rechnung 2026004711", "2026004711"),
             ("Zu Rechnung 20261201", "20261201"),

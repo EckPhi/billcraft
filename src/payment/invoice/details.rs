@@ -1,7 +1,7 @@
-use super::{credit, layout, normalize, period, Evidence, Suggestion};
+use super::{columns, credit, layout, period, Evidence, Suggestion};
 use crate::invoice_details::{
-    balance_label, printed_decimal, total_label, AccountField, Details, Field, Fields, ItemField,
-    TaxField,
+    balance_label, label_key, printed_decimal, subtotal_label, total_label, AccountField, Details,
+    Field, Fields, ItemField, TaxField,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -225,19 +225,20 @@ fn label_value(text: &str) -> Option<(String, &str)> {
     ))
 }
 
-fn scalar(label: &str) -> Option<Field> {
+/// The field of a label in the form of `label_key`.
+pub(super) fn scalar(label: &str) -> Option<Field> {
     Some(match label {
-        "due date" | "fälligkeitsdatum" | "fällig am" | "zahlbar bis" => Field::DueDate,
+        label if columns::due_label(label) => Field::DueDate,
         "payment terms" | "zahlungsbedingungen" | "zahlungsziel" => Field::PaymentTerms,
-        "po number" | "po no" | "purchase order number" | "bestellnummer" | "bestell-nr." => {
+        "po number" | "po no" | "purchase order number" | "bestellnummer" | "bestell nr" => {
             Field::PoNumber
         }
         "project" | "projekt" => Field::Project,
-        "bill to" | "bill-to" | "rechnung an" | "rechnungsempfänger" => Field::RecipientName,
-        "attention" | "attn" | "z. hd." | "zu händen" => Field::Attention,
+        "bill to" | "rechnung an" | "rechnungsempfänger" => Field::RecipientName,
+        "attention" | "attn" | "z hd" | "zu händen" => Field::Attention,
         "billing address" | "rechnungsadresse" | "rechnungsanschrift" => Field::BillingAddress,
         label if total_label(label) => Field::Total,
-        "subtotal" | "zwischensumme" | "netto gesamt" | "nettobetrag" => Field::Subtotal,
+        label if subtotal_label(label) => Field::Subtotal,
         label if balance_label(label) => Field::OutstandingBalance,
         _ => return None,
     })
@@ -245,7 +246,7 @@ fn scalar(label: &str) -> Option<Field> {
 
 fn normalize_scalar(field: Field, raw: &str) -> Option<String> {
     match field {
-        Field::DueDate => normalize("date", raw),
+        Field::DueDate => columns::date(raw),
         Field::Subtotal | Field::Total | Field::OutstandingBalance => decimal(raw, false),
         _ => safe_text(raw),
     }
@@ -256,26 +257,27 @@ pub(in crate::payment) fn scalar_from_quote(field: Field, quote: &str) -> Option
     if field == Field::CreditedInvoice {
         return credit::credited_invoice(quote);
     }
-    if let Some((label, raw)) = label_value(quote) {
-        if scalar(&label) == Some(field) {
-            return normalize_scalar(field, raw);
+    let pairs = columns::pairs_of_quote(quote);
+    if let Some(pair) = pairs.iter().find(|pair| scalar(&pair.label) == Some(field)) {
+        return scalar_value(field, pair);
+    }
+    (field == Field::DueDate)
+        .then(|| columns::due_sentence(quote))
+        .flatten()
+}
+
+fn scalar_value(field: Field, pair: &columns::Pair) -> Option<String> {
+    match field {
+        Field::Subtotal | Field::Total | Field::OutstandingBalance => {
+            normalize_scalar(field, &pair.amount()?)
         }
+        _ => normalize_scalar(field, pair.value),
     }
-    if field == Field::DueDate {
-        let lower = quote.to_lowercase();
-        return ["please pay by ", "pay by "]
-            .iter()
-            .find(|prefix| lower.starts_with(*prefix))
-            .and_then(|prefix| {
-                normalize_scalar(field, quote[prefix.len()..].trim_end_matches('.'))
-            });
-    }
-    None
 }
 
 pub(crate) fn is_detail_label(text: &str) -> bool {
     let key = text.trim().trim_end_matches(':').to_lowercase();
-    scalar(&key).is_some()
+    scalar(&label_key(text)).is_some()
         || account_field(&key).is_some()
         || period::is_label(&key)
         || credit::is_label(&key)
@@ -307,6 +309,22 @@ fn cells(text: &str) -> Vec<&str> {
     static COLUMNS: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r" {2,}|\t").expect("column separator"));
     COLUMNS.split(text.trim()).map(str::trim).collect()
+}
+
+/// Whether the label, in the form of `label_key`, heads a column of a table.
+pub(super) fn is_column(label: &str) -> bool {
+    item_header(label).is_some() || tax_header(label).is_some() || is_item_column(label)
+}
+
+/// A column that only a list of items has.
+pub(super) fn is_item_column(label: &str) -> bool {
+    matches!(
+        item_header(label),
+        Some(ItemField::Description | ItemField::Quantity | ItemField::UnitPrice)
+    ) || matches!(
+        label,
+        "pos" | "position" | "preis" | "price" | "einheit" | "unit"
+    )
 }
 
 fn item_header(text: &str) -> Option<ItemField> {
@@ -546,7 +564,9 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
         prior = Some(page.number);
         let mut account = Fields::new();
         let mut saw_iban_label = false;
-        for line in invoice_lines(page) {
+        let texts: Vec<_> = invoice_lines(page).map(|line| line.text.as_str()).collect();
+        let pairs = columns::pairs(&texts);
+        for (line, pairs) in invoice_lines(page).zip(&pairs) {
             let text = line.text.trim();
             if text.is_empty() {
                 push_account(&mut account, &mut result.details);
@@ -555,10 +575,12 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
             }
             invoice_seen |= layout::invoice(text);
             // Later pages can list credit notes, for example in a statement.
-            if result.credit_note.is_none() && first == Some(page.number) && credit::heading(text) {
+            if result.credit_note.is_none() && first == Some(page.number) && credit::title(text) {
                 result.credit_note = Some(evidence(line, page.number));
             }
-            if let Some(number) = credit::credited_invoice(text) {
+            let credited = credit::credited_invoice(text)
+                .or_else(|| pairs.iter().find_map(credit::credited_by));
+            if let Some(number) = credited {
                 add_scalar(
                     &mut result.details.fields,
                     &mut conflicts,
@@ -569,7 +591,16 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
             if collection_notice(text) && result.collection_notices.len() < 100 {
                 result.collection_notices.push(evidence(line, page.number));
             }
-            let (periods, leads) = period::labelled(text);
+            let (mut periods, mut leads) = period::labelled(text);
+            let own = pairs
+                .iter()
+                .filter(|pair| columns::period_label(&pair.label) || period::is_label(&pair.label));
+            for found in own.filter_map(|pair| period::parse(pair.value)) {
+                if !periods.contains(&found) {
+                    periods.push(found);
+                    leads = true;
+                }
+            }
             let row = cells(text);
             // A period within a table row belongs to that line item. Other text, such as a summary
             // below the table, can look like a row but has no amount.
@@ -592,22 +623,47 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
                     result.merge_period(&mut own);
                 }
             }
-            if let Some((label, raw)) = label_value(text) {
-                if let Some(key) = scalar(&label) {
+            let mut scalars = false;
+            // The labels of a table are not the labels of the invoice.
+            let header = Table::header(&row).is_some();
+            for pair in pairs.iter().filter(|_| !header) {
+                let Some(key) = scalar(&pair.label) else {
+                    continue;
+                };
+                scalars = true;
+                if let Some(value) = scalar_value(key, pair) {
+                    add_scalar(
+                        &mut result.details.fields,
+                        &mut conflicts,
+                        key,
+                        suggestion(value, line, page.number),
+                    );
                     if matches!(
                         key,
                         Field::Subtotal | Field::Total | Field::OutstandingBalance
                     ) {
                         table = None;
                     }
-                    if let Some(value) = normalize_scalar(key, raw) {
-                        add_scalar(
-                            &mut result.details.fields,
-                            &mut conflicts,
-                            key,
-                            suggestion(value, line, page.number),
-                        );
-                    }
+                }
+            }
+            let due = columns::due_sentence(text).filter(|_| {
+                !pairs
+                    .iter()
+                    .any(|pair| scalar(&pair.label) == Some(Field::DueDate))
+            });
+            if let Some(due) = due {
+                add_scalar(
+                    &mut result.details.fields,
+                    &mut conflicts,
+                    Field::DueDate,
+                    suggestion(due, line, page.number),
+                );
+            }
+            if scalars {
+                continue;
+            }
+            if let Some((label, raw)) = label_value(text) {
+                if !header && scalar(&label_key(&label)).is_some() {
                     continue;
                 }
                 if let Some(key) = account_field(&label) {
