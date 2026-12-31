@@ -47,6 +47,9 @@ pub(super) struct Row {
     pub findings: Vec<Finding>,
     /// The invoice already has an ERP record in BillCraft.
     linked: bool,
+    /// The ERP answered for this invoice.
+    #[serde(skip)]
+    pub searched: bool,
     #[serde(skip)]
     pub candidate: Option<Candidate>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,6 +78,39 @@ impl Row {
 
     pub fn undecided(&self) -> bool {
         self.findings.iter().any(Finding::undecided)
+    }
+
+    /// The ERP records that may already be this invoice, and why. Nothing can be linked to a
+    /// cancelled one.
+    pub fn matches(&self) -> impl Iterator<Item = (MatchBasis, &str)> {
+        self.findings.iter().flat_map(|finding| {
+            let (basis, records) = match &finding.reason {
+                Reason::InErp { records } => (MatchBasis::Document, &records[..]),
+                Reason::SameNumber { records } => (MatchBasis::InvoiceNumber, &records[..]),
+                _ => (MatchBasis::InvoiceNumber, &[][..]),
+            };
+            let usable = records
+                .iter()
+                .filter(|record| record.state != InvoiceState::Cancelled);
+            usable.map(move |record| (basis, &*record.id))
+        })
+    }
+
+    /// Why the ERP was not searched for this invoice.
+    pub fn obstacle(&self) -> Option<&'static str> {
+        let has = |test: fn(&Reason) -> bool| self.findings.iter().any(|found| test(&found.reason));
+        if has(|reason| matches!(reason, Reason::MissingVendor | Reason::Vendor { .. })) {
+            Some("vendor")
+        } else if self.findings.iter().any(|found| {
+            // The ERP was searched all the same.
+            found.level == Status::Blocked && !matches!(found.reason, Reason::Tag { .. })
+        }) {
+            Some("blocked")
+        } else if has(|reason| matches!(reason, Reason::DuplicatesNotChecked)) {
+            Some("not_checked")
+        } else {
+            None
+        }
     }
 }
 
@@ -659,6 +695,7 @@ async fn evaluate(
             status,
             findings,
             linked: has_record,
+            searched: judged.status() < Status::Blocked,
             candidate: candidate.filter(|_| status < Status::Blocked),
             transfer_token: None,
             transfer_issue,
@@ -1230,6 +1267,17 @@ impl Local<'_> {
     /// A tagging rule could still change the tags, so nothing is sent without a person.
     pub fn undecided(&self) -> bool {
         self.findings.iter().any(Finding::undecided)
+    }
+
+    /// It has a tag that keeps it out of the ERP, or could still get one.
+    pub fn may_be_excluded(&self) -> bool {
+        let open = |finding: &Finding| {
+            matches!(
+                finding.reason,
+                Reason::AwaitingText | Reason::UndecidedRules { exclusion: Some(_) }
+            )
+        };
+        self.status == Status::Excluded || self.findings.iter().any(open)
     }
 
     pub fn unsupported_type(&self) -> bool {

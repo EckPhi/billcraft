@@ -492,16 +492,16 @@ async function openFromErp() {
   await reload("docs");
   // The person has already gone somewhere else.
   if (location.hash !== asked) return true;
-  if (section === "inbox") {
+  if (section === "inbox" || section === "invoices" && id) {
     const doc = id && S.docs.find((entry) => entry.id === id);
     if (doc && !doc.deleted_at && doc.status === "pending") inboxView = { org, selected: id, reviewing: true, listTop: 0, sourceKey: "all", others: notAnInvoice(doc) };
     else if (doc && !doc.deleted_at && doc.status === "accepted") {
-      toast("This invoice was already reviewed");
+      if (section === "inbox") toast("This invoice was already reviewed");
       S.ui.selected = id; S.ui.scope = null;
       applyFilters({ ...currentFilters(), search: doc.invoice_id || "", period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
       return show(hashFromFilters(S.ui));
     } else if (id) toast(doc?.status === "ignored" || doc?.deleted_at ? "This invoice was ignored or deleted" : "This invoice is no longer in BillCraft", true);
-    return show("#/inbox");
+    return show(section === "inbox" || doc?.status === "pending" && !doc.deleted_at ? "#/inbox" : "#/invoices");
   }
   S.ui.opened = id ? { org, section, id } : null;
   if (section === "erp_records") {
@@ -4357,6 +4357,10 @@ function erpSetup(packageId, plugin) {
       "People who enter vendor bills in the ERP can send PDFs to this organization's Inbox. BillCraft fetches them and reports the result. Nothing is accepted without your review.", true) : null;
     if (uploads) uploads.input.onchange = (event) => send("PUT", "/requests", { revision: connection.revision, uploads: !connection.live.uploads },
       connection.live.uploads ? "Uploads from the ERP are off" : "Uploads from the ERP are on")(event);
+    const linking = live ? checkbox("Let people link invoices in the ERP", connection.live.links,
+      "The BillCraft page in the ERP then lists accepted invoices without an ERP record, with vendor, number, dates and total, next to ERP invoices that may be the same. People with the right to change the company's vendor bills link them there. BillCraft creates nothing in the ERP, and never links by itself.", true) : null;
+    if (linking) linking.input.onchange = (event) => send("PUT", "/requests", { revision: connection.revision, links: !connection.live.links },
+      connection.live.links ? "Links from the ERP are off" : "Links from the ERP are on")(event);
     const share = live && connection.live.overview ? erpOverviewSetting(connection.live.overview, (enabled, address, done) => (event) =>
       redrawing ? undefined : send("PUT", "/overview", { revision: connection.revision, enabled, address }, done)(event), kept?.links) : null;
     links = () => share?.typed();
@@ -4397,7 +4401,7 @@ function erpSetup(packageId, plugin) {
       folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
     unattended ? setupSection("options", unattended,
       adapter && h("div", { class: "row" }, h("a", { class: "btn", href: "#/settings/erp-mappings" }, "Map vendors and tags"), h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync"), h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
-    live ? setupSection("live", live, uploads, share) : null,
+    live ? setupSection("live", live, uploads, linking, share) : null,
     adapter && !enabled ? setupSection("enable", h("div", { class: "row" }, button(review ? "Approve and turn on" : "Turn on",
       afterSaving(send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision }, "The connection is on")), "primary"))) : null,
     setupSection("remove", h("p", { class: "muted" }, "Records in the ERP stay unchanged."), h("div", { class: "row" },
@@ -4740,6 +4744,7 @@ function erpLinkContent(link, act) {
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
       link.url ? h("a", { href: link.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : h("span", { class: "muted" }, `ERP record ${link.record}`),
       h("span", { class: "muted" }, link.checked_at ? `Checked ${new Date(link.checked_at * 1000).toLocaleString()}` : "Not checked yet")),
+    link.linked ? h("div", { class: "muted" }, `Linked in the ERP${link.linked.person ? ` by ${link.linked.person}` : ""} on ${new Date(link.linked.at * 1000).toLocaleString()}`) : null,
     link.orphan ? h("div", {}, `${ERP_ORPHAN[link.orphan]} The ERP record stays unchanged. Decide in the ERP what happens to it.`) : null,
     link.status === "edited" ? (link.edits.length ? erpDifferences(link.edits_from_sent ? "ERP version compared with what BillCraft sent" : "Changed in the ERP", link.edits)
       : h("div", {}, "The draft changed in the ERP, but not in a value that BillCraft can compare.")) : null,

@@ -5,7 +5,7 @@ use crate::financial::contract::Assignment;
 use crate::invoice_details::Field;
 
 impl World {
-    async fn links(&self, id: &str) -> Value {
+    async fn credit_links(&self, id: &str) -> Value {
         let path = format!("/api/credit-links/{id}");
         let (code, view) = self.fixture.call("GET", &path, Value::Null).await;
         assert_eq!(code, StatusCode::OK, "{view}");
@@ -16,7 +16,7 @@ impl World {
     async fn links_until(&self, id: &str, done: impl Fn(&Value) -> bool) -> Value {
         let mut last = Value::Null;
         for _ in 0..500 {
-            last = self.links(id).await;
+            last = self.credit_links(id).await;
             if done(&last) {
                 return last;
             }
@@ -82,14 +82,14 @@ async fn a_named_invoice_is_linked_only_if_exactly_one_has_the_number() {
     let world = World::new().await;
     world.invoice("invoice", &[]);
     world.names("credit", " inv-INVOICE ");
-    let view = world.links("credit").await;
+    let view = world.credit_links("credit").await;
     assert_eq!(
         (&view["kind"], &view["named"], &view["matches"]),
         (&json!("credit_note"), &json!("inv-INVOICE"), &json!(1))
     );
     let named = (Some("invoice"), Some("INV-invoice"), true, None);
     assert_eq!(rows(&view), [named]);
-    let view = world.links("invoice").await;
+    let view = world.credit_links("invoice").await;
     assert_eq!(view["kind"], "invoice");
     let credit = (Some("credit"), Some("INV-credit"), true, None);
     assert_eq!(rows(&view), [credit]);
@@ -115,8 +115,8 @@ async fn a_named_invoice_is_linked_only_if_exactly_one_has_the_number() {
             number(doc);
             change(doc);
         });
-        assert_eq!(rows(&world.links("credit").await), [named]);
-        assert_eq!(rows(&world.links(other).await), []);
+        assert_eq!(rows(&world.credit_links("credit").await), [named]);
+        assert_eq!(rows(&world.credit_links(other).await), []);
     }
 
     // Two invoices of the vendor have it, so nobody knows which one is meant.
@@ -124,18 +124,18 @@ async fn a_named_invoice_is_linked_only_if_exactly_one_has_the_number() {
         *doc = original.clone();
         number(doc);
     });
-    let view = world.links("credit").await;
+    let view = world.credit_links("credit").await;
     assert_eq!((&view["matches"], rows(&view)), (&json!(2), vec![]));
-    assert_eq!(rows(&world.links("invoice").await), []);
+    assert_eq!(rows(&world.credit_links("invoice").await), []);
 
     // A corrected number, and one that no invoice has.
     world.names("credit", "INV-other");
     world.edit(other, |doc| doc.invoice_id = "INV-other".into());
-    let view = world.links("credit").await;
+    let view = world.credit_links("credit").await;
     assert_eq!(rows(&view), [(Some(other), Some("INV-other"), true, None)]);
-    assert_eq!(rows(&world.links("invoice").await), []);
+    assert_eq!(rows(&world.credit_links("invoice").await), []);
     world.names("credit", "missing");
-    let view = world.links("credit").await;
+    let view = world.credit_links("credit").await;
     assert_eq!(
         (&view["named"], &view["matches"]),
         (&json!("missing"), &json!(0))
@@ -164,7 +164,7 @@ async fn assignments_of_the_erp_are_shown_on_both_documents() {
     }
     world.paid("credit", "assigned").await;
     let named = (Some("first"), Some("INV-first"), true, None);
-    assert_eq!(rows(&world.links("credit").await), [named]);
+    assert_eq!(rows(&world.credit_links("credit").await), [named]);
     let paid = world.payment("second").await;
 
     // One credit note for several invoices, one of which only the ERP has.
@@ -221,11 +221,11 @@ async fn assignments_of_the_erp_are_shown_on_both_documents() {
     // A deleted invoice is still assigned in the ERP.
     world.edit("second", |doc| doc.deleted_at = Some(Utc::now()));
     let rest = (None, Some("R2"), false, Some("100.00"));
-    assert_eq!(rows(&world.links("credit").await), [named, rest]);
+    assert_eq!(rows(&world.credit_links("credit").await), [named, rest]);
 
     // The named invoice exists only in the ERP.
     world.names("credit", "r2");
-    let view = world.links("credit").await;
+    let view = world.credit_links("credit").await;
     assert_eq!(view["matches"], 0);
     assert_eq!(rows(&view), [(None, Some("R2"), true, Some("100.00"))]);
 
@@ -298,6 +298,6 @@ async fn assignments_of_the_other_kind_are_left_out_after_a_type_change() {
         .links_until("credit", |view| !rows(view).is_empty())
         .await;
     world.edit("credit", |doc| doc.doc_type = "invoice".into());
-    let view = world.links("credit").await;
+    let view = world.credit_links("credit").await;
     assert_eq!((&view["kind"], rows(&view)), (&json!("invoice"), vec![]));
 }

@@ -17,6 +17,7 @@ pub mod storage;
 pub mod sync;
 pub mod transfer;
 pub mod transport;
+mod unlinked;
 pub(crate) mod wasm;
 
 use self::contract::*;
