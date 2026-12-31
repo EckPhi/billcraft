@@ -17,6 +17,9 @@ pub enum TypeCheck {
         /// An automatic export was asked for in the meantime.
         #[serde(default)]
         export: bool,
+        /// The negative total from a website. The document has it without the minus.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        collected: Option<f64>,
     },
     /// Not every page could be read, and the rest shows no signs. This does not hold the document
     /// back, or nothing could be exported without the tools that read a PDF.
@@ -102,10 +105,22 @@ fn assumed(doc: &Document) -> bool {
     doc.doc_type == "invoice"
 }
 
+fn waiting(collected: Option<f64>) -> TypeCheck {
+    TypeCheck::Waiting {
+        export: false,
+        collected,
+    }
+}
+
+/// A website calls the document an invoice, but shows a negative total.
+pub fn contradiction(total: f64) -> TypeCheck {
+    waiting(Some(total))
+}
+
 /// Holds a new document back until `settle_now` has seen its text.
 pub fn at_intake(doc: &mut Document) {
     if assumed(doc) && doc.type_check.is_none() {
-        doc.type_check = Some(TypeCheck::Waiting { export: false });
+        doc.type_check = Some(waiting(None));
     }
 }
 
@@ -235,7 +250,14 @@ fn check(doc: &Document, text: &PdfText) -> Option<Option<TypeCheck>> {
     if matches!(&doc.type_check, Some(TypeCheck::Unread { text, .. }) if *text == fingerprint) {
         return None;
     }
-    let signs = signs(read, doc.amount);
+    let total = match doc.type_check {
+        Some(TypeCheck::Waiting {
+            collected: Some(total),
+            ..
+        }) => Some(total),
+        _ => doc.amount,
+    };
+    let signs = signs(read, total);
     Some(if !signs.is_empty() {
         Some(TypeCheck::Asked {
             signs,
@@ -364,7 +386,7 @@ fn save(
 fn export(doc: &mut Document) -> Option<&mut bool> {
     match &mut doc.type_check {
         Some(
-            TypeCheck::Waiting { export }
+            TypeCheck::Waiting { export, .. }
             | TypeCheck::Unread { export, .. }
             | TypeCheck::Asked { export, .. }
             | TypeCheck::Answered { export },
@@ -381,7 +403,7 @@ pub fn export_waits(store: &crate::store::Store, id: &str) {
             && matches!(
                 doc.type_check,
                 Some(
-                    TypeCheck::Waiting { export: false }
+                    TypeCheck::Waiting { export: false, .. }
                         | TypeCheck::Unread { export: false, .. }
                         | TypeCheck::Asked { export: false, .. }
                         | TypeCheck::Answered { export: false }
@@ -402,23 +424,9 @@ pub fn export_waits(store: &crate::store::Store, id: &str) {
     }
 }
 
-/// The total of a collected invoice keeps its minus only until the answer. Then it is saved like
-/// other collected totals, unless the page itself prints a negative total for an invoice.
-fn collected_total(doc: &mut Document, doc_type: &str) {
-    let Some(TypeCheck::Asked { signs, .. }) = &doc.type_check else {
-        return;
-    };
-    let printed = |sign: &Sign| sign.kind == SignKind::NegativeTotal && sign.page.is_some();
-    let keep = doc_type == "invoice" && signs.iter().any(printed);
-    if !keep && !matches!(doc.provider.as_str(), "local" | "scan" | "email") {
-        doc.amount = doc.amount.map(f64::abs);
-    }
-}
-
 /// A person chose the type. Returns whether an automatic export waited for the answer.
 pub fn answer(doc: &mut Document, doc_type: &str, destinations: &[Destination]) -> bool {
     let waited = export(doc).is_some_and(|export| *export);
-    collected_total(doc, doc_type);
     doc.doc_type = doc_type.into();
     doc.type_check = Some(TypeCheck::Answered { export: waited });
     // The question is over. An export that waits for something else, such as a tag, stays, also

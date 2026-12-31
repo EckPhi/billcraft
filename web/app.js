@@ -3735,7 +3735,7 @@ function attentionPage() {
     } catch (error) { fail(error); } finally { event.target.disabled = false; }
   };
   return h("main", { class: "main" }, pageHead("Open Issues", "Unpaid invoices, missing data and failures that need a person.",
-    h("button", { class: "btn", title: "New uploads, scans and emails are checked by themselves. This checks the ones from before.", onclick: checkOlder }, "Check older documents for credit notes")), body);
+    h("button", { class: "btn", title: "New documents are checked by themselves. This checks the ones from before.", onclick: checkOlder }, "Check older documents for credit notes")), body);
 }
 
 function typeCheckSummary({ checked, questions, unread }) {

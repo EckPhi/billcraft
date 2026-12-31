@@ -153,13 +153,19 @@ impl World {
 
     /// A new accepted document, as its provider would save it.
     fn add(&self, id: &str, provider: &str) {
-        self.add_as(id, provider, "invoice", Some(5.0));
+        self.add_as(id, provider, "invoice", None);
     }
 
-    fn add_as(&self, id: &str, provider: &str, doc_type: &str, amount: Option<f64>) {
+    /// What a plugin says about a new document.
+    fn collect(&self, set: &str, total: f64) {
+        let (doc_type, check) = crate::plugin::type_of(set, Some(total));
+        self.add_as("doc", "portal", &doc_type, check);
+    }
+
+    fn add_as(&self, id: &str, provider: &str, doc_type: &str, check: Option<TypeCheck>) {
         let doc: Document = serde_json::from_value(json!({
             "id": id, "org_id": self.org, "type": doc_type, "date": "2026-12-01",
-            "vendor": "Acme", "invoice_id": id, "amount": amount, "currency": "EUR",
+            "vendor": "Acme", "invoice_id": id, "amount": 5.0, "type_check": check, "currency": "EUR",
             "provider": provider, "status": "accepted", "pdf_file": "",
             "created_at": "2026-12-01T00:00:00Z"
         }))
@@ -585,8 +591,7 @@ async fn a_collected_document_asks_only_if_it_contradicts_the_plugin() {
     ] {
         let case = format!("{set} {total} {text}");
         let world = World::new();
-        let (doc_type, amount) = crate::plugin::type_and_total(set, Some(total));
-        world.add_as("doc", "portal", &doc_type, amount);
+        world.collect(set, total);
         assert_eq!(world.doc("doc").doc_type, saved, "{case}");
         world.app.auto_export("doc".into());
         world.save("doc", &read(text));
@@ -602,29 +607,27 @@ async fn a_collected_document_asks_only_if_it_contradicts_the_plugin() {
 }
 
 #[tokio::test]
-async fn the_answer_decides_about_the_sign_of_a_collected_total() {
-    let printed = INVOICE.replace("5,00", "-5,00");
-    for (text, answer, total) in [
-        // Only the website shows a minus, for example because it lists payments.
-        (Some(INVOICE), "invoice", 5.0),
-        (None, "invoice", 5.0),
-        (Some(INVOICE), "refund", 5.0),
-        // An invoice over a negative amount is not turned into a payment.
-        (Some(printed.as_str()), "invoice", -5.0),
-        (Some(printed.as_str()), "refund", 5.0),
-    ] {
-        let world = World::new();
-        let (doc_type, amount) = crate::plugin::type_and_total("invoice", Some(-5.0));
-        world.add_as("doc", "portal", &doc_type, amount);
-        let mut read = read(text.unwrap_or_default());
-        if text.is_none() {
-            read.status = TextStatus::Unavailable;
+async fn a_negative_total_from_a_website_is_only_kept_for_the_question() {
+    for early in [true, false] {
+        for answer in ["invoice", "refund"] {
+            let world = World::new();
+            world.collect("invoice", -5.0);
+            assert_eq!(world.doc("doc").amount, Some(5.0));
+            let mut unread = read("");
+            unread.status = TextStatus::Unavailable;
+            if !early {
+                world.save("doc", &unread);
+                let Some(TypeCheck::Asked { signs, .. }) = world.doc("doc").type_check else {
+                    panic!("no question");
+                };
+                assert_eq!((signs[0].text.as_str(), signs[0].page), ("-5", None));
+            }
+            let body = json!({"type": answer});
+            world.ask("POST", "/api/documents/doc/type", body).await;
+            world.save("doc", &unread);
+            let doc = world.doc("doc");
+            assert_eq!((doc.amount, open(&doc)), (Some(5.0), None));
+            assert_eq!(doc.doc_type, answer);
         }
-        world.save("doc", &read);
-        assert_eq!(open(&world.doc("doc")), Some(Open::Question));
-        assert_eq!(world.doc("doc").amount, Some(-5.0));
-        let body = json!({"type": answer});
-        world.ask("POST", "/api/documents/doc/type", body).await;
-        assert_eq!(world.doc("doc").amount, Some(total), "{text:?} {answer}");
     }
 }

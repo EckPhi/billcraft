@@ -48,8 +48,9 @@ answer too.
   tools that read PDFs. The document says that the type was not checked.
 - **Documents from before this version.** They are not held back. To check them, choose **Check older documents for
   credit notes** under **Open Issues**. This covers all accepted invoices.
-- **Invoices from websites.** A document that the website itself calls a credit note stays one, without a question. If only
-  the website shows a negative total and you answer **Invoice**, BillCraft saves the total without the minus.
+- **Invoices from websites.** A document that the website itself calls a credit note stays one, without a question.
+  BillCraft saves the total without a minus, also after the answer **Invoice**. If the invoice really is over a negative
+  amount, add the minus in the document.
 
 ## E-invoices
 

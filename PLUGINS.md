@@ -79,7 +79,7 @@ Set `type` only as far as the website knows it:
 
 A document saved as `invoice` is a contradiction if its `total` is negative or its PDF looks like a
 credit note. BillCraft then asks the user and holds the document back from exports and the ERP. The
-`total` keeps its minus until then; for all other types it is saved without one.
+total is always saved without a minus.
 
 ### Selecting network responses
 

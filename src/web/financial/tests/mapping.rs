@@ -902,7 +902,10 @@ async fn incomplete_and_unsupported_documents_are_blocked_without_asking_the_erp
             });
         }),
         ("type_not_checked", |doc| {
-            doc.type_check = Some(crate::type_check::TypeCheck::Waiting { export: false });
+            doc.type_check = Some(crate::type_check::TypeCheck::Waiting {
+                export: false,
+                collected: None,
+            });
         }),
         ("not_accepted", |doc| doc.status = DocStatus::Pending),
         ("deleted", |doc| doc.deleted_at = Some(chrono::Utc::now())),
