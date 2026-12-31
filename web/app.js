@@ -4201,15 +4201,20 @@ function ocrSetup(id, plugin) {
   const path = "/api/payment-ocr";
   // One action at a time, in the order of the clicks and also after the page is drawn again, because
   // turning it off must not race with saving, and a test needs its form for the result.
+  // Changes also wait for those of a page that was left, but not for its tests, which can take long.
   let queue = Promise.resolve(), waiting = 0;
-  const locked = (work) => {
+  const locked = (work, changes = true) => {
     waiting += 1;
     wrap.inert = wrap.headActions.inert = true;
-    const run = queue.then(work).finally(() => {
+    const run = Promise.all([queue, changes && ocrSetup.changes]).then(() => {
+      if (org !== currentOrg) throw new Error("The organization changed, so nothing was sent.");
+      return work();
+    }).finally(() => {
       waiting -= 1;
       wrap.inert = wrap.headActions.inert = waiting > 0;
     });
     queue = run.catch(() => {});
+    if (changes) ocrSetup.changes = queue;
     return run;
   };
   const draw = (settings, message) => {
@@ -4317,7 +4322,7 @@ function ocrSetup(id, plugin) {
       onState: (state) => { turnOn.textContent = state === "ready" ? turnOnLabel : `${turnOnLabel} untested`; turnOn.className = `btn${state === "ready" ? " primary" : ""}`; },
       changed: () => edited() || !!(active && settings.approval_required), save: canSave && (() => locked(() => active ? save(true) : save(false, true))),
       hint: active && settings.approval_required ? "The address needs your approval" : "Unsaved changes",
-      ...(info.local ? {} : { test: () => locked(test), kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), tested: connectionNow,
+      ...(info.local ? {} : { test: () => locked(test, false), kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), tested: connectionNow,
         // The new address of an updated plugin needs a test too.
         connection: () => (keyId().length || active && settings.approval_required || connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
     });
@@ -4363,7 +4368,7 @@ function ocrSetup(id, plugin) {
     showAddress();
     return status;
   };
-  api("GET", path).then((settings) => { if (org === currentOrg) draw(settings); },
+  Promise.resolve(ocrSetup.changes).then(() => api("GET", path)).then((settings) => { if (org === currentOrg) draw(settings); },
     (error) => { if (org === currentOrg) wrap.replaceChildren(h("p", { class: "notice" }, error.message)); });
   return wrap;
 }

@@ -44,7 +44,7 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
       calls.push({ method, url, body: body && JSON.parse(JSON.stringify(body)) });
       if (method === 'GET') return settings;
       if (url.endsWith('template-schema')) return {};
-      const response = respond(body, method);
+      const response = await respond(body, method);
       if (response instanceof Error) throw response;
       return { ...settings, ...response };
     },
@@ -320,4 +320,19 @@ test('the page is locked while a key file is read, so that turning off cannot be
   await Promise.all([pending, off]);
   await app.confirmations[0]?.();
   assert.deepEqual([app.page.inert, app.calls.slice(1).map((call) => call.body.enabled)], [false, [true, false]], 'the last click wins');
+});
+
+test('a page that is opened again waits for the change of the one before', async () => {
+  let answer;
+  const app = await harness('mistral', { plugin: 'mistral', enabled: true, key_configured: true, key_source: 'server', values: { region: 'eu' } },
+    (body) => new Promise((resolve) => { answer = () => resolve({ ...body }); }));
+  const pending = app.click('Turn off');
+  await new Promise(setImmediate);
+  app.context.ocrSetup('mistral', { id: 'mistral' });
+  await new Promise(setImmediate);
+  assert.deepEqual(app.calls.map((call) => call.method), ['GET', 'PUT']);
+  answer();
+  await pending;
+  await new Promise(setImmediate);
+  assert.deepEqual(app.calls.map((call) => call.method), ['GET', 'PUT', 'GET']);
 });
