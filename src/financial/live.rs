@@ -9,6 +9,7 @@
 use super::contract::{ChangeBatch, Data, ErpRequest, Operation, RequestOutcome, RequestResult};
 use super::contract::{Request, Scope};
 use super::service::{self, scope, with_org, Error, Outcome, Session};
+use super::vendors;
 use super::{bank, link, notify, overview, storage, transfer, transport, unlinked, valid_digest};
 use crate::model::DocStatus;
 use crate::store::{IntakeError, Store};
@@ -72,10 +73,11 @@ pub(super) const fn seconds(count: u64) -> Duration {
 /// Withdraws what people in the ERP may ask for and see. The permission belongs to one company.
 pub(super) fn revoke(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE erp_live SET uploads=0, links=0, overview=0, address=NULL WHERE connection IN
+        "UPDATE erp_live SET uploads=0, links=0, vendors=0, overview=0, address=NULL WHERE connection IN
          (SELECT id FROM erp_connections WHERE org_id=?1)",
         [org],
     )?;
+    vendors::storage::stop(db, org)?;
     forget_found(db, org)
 }
 
@@ -83,19 +85,25 @@ pub(super) fn revoke(db: &Connection, org: &str) -> rusqlite::Result<()> {
 pub(super) fn forget_found(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE erp_requests SET result=NULL, attempts=0, due=0
-         WHERE kind=?2 AND (result IS NOT NULL OR answered=0) AND connection IN
+         WHERE kind IN (?2, ?3) AND (result IS NOT NULL OR answered=0) AND connection IN
          (SELECT id FROM erp_connections WHERE org_id=?1)",
-        [org, unlinked::FIND],
+        [org, unlinked::FIND, vendors::erp::FIND],
     )?;
     Ok(())
 }
 
-/// Drops finished lists that the ERP did not get. Until it is back, somebody can delete or exclude an invoice.
+/// Drops finished lists that the ERP did not get. Until it is back, somebody can delete or exclude an invoice, or change a vendor.
 fn search_again(db: &Connection, scope: &Scope, due: i64) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE erp_requests SET result=NULL, attempts=0, due=?4
-         WHERE connection=?1 AND company=?2 AND kind=?3 AND answered=0 AND result LIKE '%\"data\":{%'",
-        params![scope.connection, scope.company, unlinked::FIND, due],
+         WHERE connection=?1 AND company=?2 AND kind IN (?3, ?5) AND answered=0 AND result LIKE '%\"data\":{%'",
+        params![
+            scope.connection,
+            scope.company,
+            unlinked::FIND,
+            due,
+            vendors::erp::FIND
+        ],
     )?;
     Ok(())
 }
@@ -192,6 +200,8 @@ pub(super) struct View {
     heard_at: Option<i64>,
     uploads: bool,
     links: bool,
+    /// Whether vendors are kept in sync. `null` if the adapter cannot do it.
+    vendors: Option<bool>,
     /// `null` if the adapter cannot send the overview.
     overview: Option<overview::View>,
 }
@@ -220,7 +230,13 @@ pub(super) fn view(
         heard_at: saved.heard_at,
         uploads: saved.uploads,
         links: saved.links,
+        vendors: vendors::supported(definition).then_some(saved.vendors),
     })
+}
+
+/// Whether an administrator turned on the sync of vendors.
+pub(super) fn vendors_on(db: &Connection, scope: &Scope) -> rusqlite::Result<bool> {
+    Ok(saved(db, scope)?.vendors)
 }
 
 #[derive(Default)]
@@ -229,6 +245,7 @@ struct Saved {
     heard_at: Option<i64>,
     uploads: bool,
     links: bool,
+    vendors: bool,
 }
 
 impl Saved {
@@ -236,7 +253,11 @@ impl Saved {
     fn accepts(&self) -> Vec<String> {
         let uploads = self.uploads.then_some(UPLOAD);
         let links = [unlinked::FIND, unlinked::LINK].into_iter();
-        let kinds = uploads.into_iter().chain(links.filter(|_| self.links));
+        let vendors = vendors::erp::KINDS.into_iter().filter(|_| self.vendors);
+        let kinds = uploads
+            .into_iter()
+            .chain(links.filter(|_| self.links))
+            .chain(vendors);
         kinds.map(str::to_owned).collect()
     }
 }
@@ -244,7 +265,7 @@ impl Saved {
 fn saved(db: &Connection, scope: &Scope) -> rusqlite::Result<Saved> {
     let found = db
         .query_row(
-            "SELECT position, heard_at, uploads, links FROM erp_live WHERE connection=?1 AND company=?2",
+            "SELECT position, heard_at, uploads, links, vendors FROM erp_live WHERE connection=?1 AND company=?2",
             [&scope.connection, &scope.company],
             |row| {
                 Ok(Saved {
@@ -252,6 +273,7 @@ fn saved(db: &Connection, scope: &Scope) -> rusqlite::Result<Saved> {
                     heard_at: row.get(1)?,
                     uploads: row.get(2)?,
                     links: row.get(3)?,
+                    vendors: row.get(4)?,
                 })
             },
         )
@@ -261,7 +283,12 @@ fn saved(db: &Connection, scope: &Scope) -> rusqlite::Result<Saved> {
 
 /// Deletes what belongs to the organization's connections, except for the one to keep.
 pub(super) fn forget(db: &Connection, org: &str, keep: Option<&str>) -> rusqlite::Result<()> {
-    for table in ["erp_live", "erp_requests"] {
+    for table in [
+        "erp_live",
+        "erp_requests",
+        "erp_vendor_sync",
+        "erp_vendor_log",
+    ] {
         db.execute(
             &format!(
                 "DELETE FROM {table} WHERE connection IN
@@ -280,22 +307,34 @@ pub struct RequestsInput {
     /// What is missing stays as it is.
     pub uploads: Option<bool>,
     pub links: Option<bool>,
+    pub vendors: Option<bool>,
 }
 
 /// Chooses what people in the ERP may ask for.
 pub fn allow(store: &Store, org: &str, input: &RequestsInput) -> Result<service::Overview, Error> {
-    with_org(store, org, |_, db| {
+    with_org(store, org, |state, db| {
         let record = service::seen(db, org, &input.revision)?;
-        db.execute(
-            "INSERT INTO erp_live(connection, company, uploads, links)
-             VALUES(?1, ?2, coalesce(?3, 0), coalesce(?4, 0))
-             ON CONFLICT(connection, company) DO UPDATE
-             SET uploads=coalesce(?3, uploads), links=coalesce(?4, links)",
-            params![record.id, record.company, input.uploads, input.links],
-        )?;
-        if input.links == Some(false) {
-            forget_found(db, org)?;
+        if input.vendors == Some(true) {
+            let entry = service::adapter(state, &record.package);
+            if !entry.is_some_and(|entry| vendors::supported(&entry.definition)) {
+                return Err(Error::Invalid("The ERP adapter cannot sync vendors"));
+            }
         }
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO erp_live(connection, company, uploads, links, vendors)
+             VALUES(?1, ?2, coalesce(?3, 0), coalesce(?4, 0), coalesce(?5, 0))
+             ON CONFLICT(connection, company) DO UPDATE
+             SET uploads=coalesce(?3, uploads), links=coalesce(?4, links), vendors=coalesce(?5, vendors)",
+            params![record.id, record.company, input.uploads, input.links, input.vendors],
+        )?;
+        if input.vendors == Some(false) {
+            vendors::storage::stop(&tx, org)?;
+        }
+        if input.links == Some(false) || input.vendors == Some(false) {
+            forget_found(&tx, org)?;
+        }
+        tx.commit()?;
         Ok(())
     })?;
     service::overview(store, org)
@@ -330,6 +369,11 @@ pub async fn run(store: Arc<Store>) {
                     org.clone(),
                     revision.clone(),
                     reader.clone(),
+                ));
+                task.spawn(vendors::sync::keep_synced(
+                    store.clone(),
+                    org.clone(),
+                    revision.clone(),
                 ));
                 task.spawn(keep_open(
                     store.clone(),
@@ -390,8 +434,10 @@ impl Pace {
             return seconds(if self.resets > 1 { 300 } else { 0 });
         }
         self.resets = 0;
-        let empty =
-            batch.bank_periods.is_empty() && batch.invoices.is_empty() && batch.requests.is_empty();
+        let empty = batch.bank_periods.is_empty()
+            && batch.invoices.is_empty()
+            && batch.vendors.is_empty()
+            && batch.requests.is_empty();
         if !empty {
             return Duration::ZERO;
         }
@@ -576,15 +622,20 @@ fn receive(store: &Store, revision: &str, scope: &Scope, batch: ChangeBatch) -> 
         let time = transfer::now();
         let heard = !batch.bank_periods.is_empty()
             || !batch.invoices.is_empty()
+            || !batch.vendors.is_empty()
             || !batch.requests.is_empty();
         if batch.reset {
             bank::storage::request(&tx, scope, None)?;
             link::storage::recheck_all(&tx, scope)?;
+            vendors::storage::changed(&tx, scope, None)?;
         }
         let periods = batch.bank_periods.iter();
         let periods = periods.map(|period| (period.account.as_str(), period.dates));
         let invoices = batch.invoices.iter().map(|invoice| invoice.id.as_str());
         notify::mark(&tx, scope, periods, invoices, time)?;
+        for vendor in &batch.vendors {
+            vendors::storage::changed(&tx, scope, Some(&vendor.id))?;
+        }
         for request in &batch.requests {
             remember(&tx, scope, request, time)?;
         }
@@ -725,7 +776,7 @@ async fn work(
         let retry = transfer::now() + (10 << pending.attempts.min(6));
         with_org(store, &scope.organization, |_, db| {
             // An administrator can have changed it meanwhile. Then it is carried out again, and refused.
-            if found && !saved(db, scope)?.links {
+            if found && !saved(db, scope)?.accepts().contains(&pending.kind) {
                 return Ok(());
             }
             db.execute(
@@ -794,10 +845,16 @@ async fn answer(session: &Session<'_>, store: &Store, scope: &Scope) -> Result<(
                 // A list of invoices is not kept. If the ERP asks for it again, it is made again.
                 db.execute(
                     "UPDATE erp_requests SET answered=1, due=0,
-                         attempts=CASE kind WHEN ?4 THEN 0 ELSE attempts END,
-                         result=CASE kind WHEN ?4 THEN NULL ELSE result END
+                         attempts=CASE WHEN kind IN (?4, ?5) THEN 0 ELSE attempts END,
+                         result=CASE WHEN kind IN (?4, ?5) THEN NULL ELSE result END
                      WHERE connection=?1 AND company=?2 AND id=?3",
-                    [&*scope.connection, &*scope.company, &**id, unlinked::FIND],
+                    [
+                        &*scope.connection,
+                        &*scope.company,
+                        &**id,
+                        unlinked::FIND,
+                        vendors::erp::FIND,
+                    ],
                 )?;
             }
             Ok(())
@@ -834,8 +891,9 @@ async fn carry_out(
     scope: &Scope,
     pending: &Pending,
 ) -> Result<RequestResult, Error> {
-    let known = [UPLOAD, unlinked::FIND, unlinked::LINK];
-    if !known.contains(&pending.kind.as_str()) {
+    let kind = pending.kind.as_str();
+    let about_vendors = vendors::erp::KINDS.contains(&kind);
+    if !about_vendors && ![UPLOAD, unlinked::FIND, unlinked::LINK].contains(&kind) {
         return Ok(pending.result(RequestOutcome::Unsupported, None, None));
     }
     let allowed = || {
@@ -845,6 +903,21 @@ async fn carry_out(
     };
     if !allowed()? {
         return Ok(pending.result(RequestOutcome::NotAllowed, None, None));
+    }
+    if about_vendors {
+        use vendors::erp::Answer;
+        let input = &pending.input;
+        let answer = vendors::erp::carry_out(session, store, revision, scope, kind, input).await?;
+        return Ok(match answer {
+            Answer::Found(data) => RequestResult {
+                data: Some(data),
+                ..pending.result(RequestOutcome::Done, None, None)
+            },
+            Answer::Done => pending.result(RequestOutcome::Done, None, None),
+            Answer::Known => pending.result(RequestOutcome::Known, None, None),
+            Answer::NotAllowed => pending.result(RequestOutcome::NotAllowed, None, None),
+            Answer::Refused(code) => pending.refused(code),
+        });
     }
     if pending.kind == unlinked::FIND {
         let Ok(input) = serde_json::from_str(&pending.input) else {
@@ -974,6 +1047,7 @@ mod tests {
             reset,
             bank_periods: vec![],
             invoices: vec![],
+            vendors: vec![],
             requests: vec![],
         }
     }

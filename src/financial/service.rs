@@ -807,6 +807,9 @@ impl<'a> Session<'a> {
                         | Operation::ReadUpload
                         | Operation::AnswerRequests
                         | Operation::SendOverview
+                        | Operation::ReadVendors
+                        | Operation::ListVendors
+                        | Operation::UpdateVendor
                 ) && (!observed.succeeded || observed.last_failure.is_some())
                 {
                     return Err(Error::Erp(Outcome::UnexpectedResponse, None));

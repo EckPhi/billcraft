@@ -3,6 +3,7 @@ use super::*;
 use crate::financial::contract::{BankQuery, ErpRequest, RequestOutcome, RequestResult};
 
 mod links;
+mod vendors;
 
 pub(super) struct Live(#[allow(dead_code)] tokio::task::JoinSet<()>);
 

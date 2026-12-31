@@ -256,7 +256,10 @@ fn check_endpoints(origin: &Url, endpoints: &[Endpoint]) -> anyhow::Result<()> {
                 // These change what the ERP remembers, so a cache must not answer them.
                 && (!matches!(
                     endpoint.operation,
-                    Operation::ReadChanges | Operation::AnswerRequests | Operation::SendOverview
+                    Operation::ReadChanges
+                        | Operation::AnswerRequests
+                        | Operation::SendOverview
+                        | Operation::UpdateVendor
                 ) || endpoint.method == Method::POST),
             "Invalid financial integration endpoint grant"
         );

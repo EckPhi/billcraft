@@ -278,3 +278,13 @@ test('an administrator allows links apart from uploads', async () => {
   assert.match(page.text(), /Links from the ERP are on/);
   assert.equal(page.input(label).attrs.checked, true);
 });
+
+test('an administrator turns the vendor sync on', async () => {
+  const at = (vendors) => ({ connection: { ...connection, status: 'enabled', live: { status: { condition: 'connected' }, heard_at: null, uploads: true, links: false, vendors, overview: null } }, adapters: [adapter] });
+  const path = '/api/erp-connection/requests', label = 'Sync vendors with the ERP';
+  const page = await harness(at(false), { [path]: at(true) });
+  await page.input(label).onchange({ currentTarget: page.input(label) });
+  assert.deepEqual(page.calls.at(-1), { method: 'PUT', path, body: { revision: 'r1', vendors: true } });
+  assert.match(page.text(), /The vendor sync is on/);
+  assert.equal((await harness(at(null))).input(label), undefined, 'an older adapter cannot do it');
+});

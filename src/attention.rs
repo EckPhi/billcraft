@@ -50,6 +50,8 @@ pub(crate) enum Kind {
     ExportFailed,
     MonthlyExport,
     ErpSync,
+    /// A linked vendor differs in the ERP, or its link is broken.
+    VendorSync,
     BankData,
     Collection,
     /// Settings need a plugin that is not installed.
@@ -531,6 +533,12 @@ fn evaluate(
             Some(doc) => build.invoice(Kind::ErpSync, doc, "", json!(facts), detail),
             None => build.add(Kind::ErpSync, &id, json!(facts), detail),
         };
+    }
+    let vendors = crate::financial::vendors::attention(state, db, &org.id);
+    for (id, name, detail, facts, url) in vendors.map_err(|_| read_failed("the ERP vendors"))? {
+        let issue = build.add(Kind::VendorSync, &id, json!(facts), detail.into());
+        issue.vendor = name;
+        issue.url = url;
     }
     let months = schedule::open(state, db, store, &org.id);
     for month in months.map_err(|_| read_failed("the monthly exports"))? {

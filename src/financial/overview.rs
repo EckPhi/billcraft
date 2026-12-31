@@ -39,6 +39,8 @@ pub(crate) fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "address TEXT",
         // Whether people in the ERP may link invoices.
         "links INTEGER NOT NULL DEFAULT 0",
+        // Whether vendors are kept in sync.
+        "vendors INTEGER NOT NULL DEFAULT 0",
     ] {
         let name = column.split(' ').next().unwrap_or_default();
         let exists: bool = db.query_row(
@@ -198,6 +200,11 @@ impl<'a> Links<'a> {
 
     pub(super) fn invoice(&self, id: &str) -> Option<String> {
         self.build("invoices", Some(id))
+    }
+
+    /// Where people decide about vendors.
+    pub(super) fn vendors(&self) -> Option<String> {
+        self.build("vendors", None)
     }
 
     fn to(&self, section: SectionId, id: Option<&str>) -> Option<String> {
@@ -374,7 +381,7 @@ fn collect(
 }
 
 /// A number that changes with everything that BillCraft saves.
-fn saved_changes(store: &Store) -> Option<i64> {
+pub(super) fn saved_changes(store: &Store) -> Option<i64> {
     let db = match store.db.try_lock() {
         Ok(db) => db,
         Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),

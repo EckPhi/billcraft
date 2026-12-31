@@ -153,6 +153,7 @@ impl Settings {
                 | Kind::MissingPdf
                 | Kind::ExportFailed
                 | Kind::ErpSync
+                | Kind::VendorSync
                 | Kind::PluginMissing => self.other,
                 Kind::Overpaid | Kind::PaymentUnknown => false,
             }
@@ -174,6 +175,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::ExportFailed => "Failed exports",
         Kind::MonthlyExport => "Monthly exports that need a review",
         Kind::ErpSync => "ERP records that need a decision",
+        Kind::VendorSync => "Vendors that need a decision about the ERP",
         Kind::BankData => "Bank accounts without recent data",
         Kind::PluginMissing => "Plugins that are not installed",
         Kind::Collection => "Integrations that could not collect invoices",

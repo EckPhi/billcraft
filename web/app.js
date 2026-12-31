@@ -509,6 +509,7 @@ async function openFromErp() {
     await refreshDestinations();
     return true;
   }
+  if (section === "vendors") return show("#/settings/erp-vendors");
   if (section === "issues") {
     S.ui.attention = null;
     return show("#/attention");
@@ -3808,7 +3809,7 @@ function itemText(it) {
 const ISSUE_KINDS = {
   overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
   overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"],
-  export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"],
+  export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"],
 };
 const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
 
@@ -3922,6 +3923,7 @@ function issueRow(issue, decide) {
     last && !last.applies ? h("div", { class: "d" }, `Open again, because something changed since ${fmtTime(last.at)}.`) : null),
   issue.url ? h("a", { href: issue.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
   issue.kind === "erp_sync" ? link("Open ERP Sync", "#/settings/erp-sync") : null,
+  issue.kind === "vendor_sync" ? link("Open vendors", "#/settings/erp-vendors") : null,
   target(),
   issue.state === "open" ? [h("button", { class: "btn sm", onclick: () => decide(issue, "acknowledged") }, "Acknowledge"), h("button", { class: "btn sm", onclick: ignore }, "Ignore…")]
     : h("button", { class: "btn sm", onclick: () => decide(issue, "open") }, "Reopen"));
@@ -4115,7 +4117,7 @@ function settingsRoute(page = "general", arg, extra) {
   if (page === "exporter-plugins") return ["plugins", "exporter", arg];
   return [page, arg, extra];
 }
-const SETTINGS_TITLES = { notifications: "Notifications", plugins: "Plugins", erp: "ERP", "erp-mappings": "ERP Mappings", "erp-sync": "ERP Sync", "erp-bank": "ERP Bank Data" };
+const SETTINGS_TITLES = { notifications: "Notifications", plugins: "Plugins", erp: "ERP", "erp-mappings": "ERP Mappings", "erp-sync": "ERP Sync", "erp-vendors": "ERP Vendors", "erp-bank": "ERP Bank Data" };
 
 function settingsShell(page, arg, extra) {
   const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p || (p === "plugins" && ["plugin", "erp"].includes(page)));
@@ -4125,12 +4127,12 @@ function settingsShell(page, arg, extra) {
       h("div", { class: "side-head" }, "General"),
       link("general", "sliders", "Settings"), link("plugins", "box", "Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("notifications", "alert", "Notifications"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
       h("div", { class: "side-head" }, "ERP"),
-      link("erp-mappings", "tag", "Mappings"), link("erp-sync", "upload", "Sync"), link("erp-bank", "building", "Bank Data"),
+      link("erp-mappings", "tag", "Mappings"), link("erp-sync", "upload", "Sync"), link("erp-vendors", "users", "Vendors"), link("erp-bank", "building", "Bank Data"),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
       destinationNav()),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-bank": erpBank, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-vendors": erpVendors, "erp-bank": erpBank, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
   const setupName = page === "plugin" ? installedPlugin(decode(arg || ""))?.name : null;
   const title = page === "plugin" ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, "Plugins"), " / ", setupName || "Not installed")
     : h("h1", {}, SETTINGS_TITLES[page] || "Settings");
@@ -4146,6 +4148,7 @@ const ERP_OPERATIONS = {
   resolve_tags: "Check tag mappings", booked_transactions: "Read booked transactions", confirmed_allocations: "Read confirmed payments",
   coverage: "Report bank data coverage", read_changes: "Wait for changes and requests", read_upload: "Fetch a PDF uploaded in the ERP",
   answer_requests: "Report the results of requests", send_overview: "Send the open work, if you turn it on",
+  read_vendors: "Read linked vendors, if you turn on their sync", list_vendors: "List vendors without a link", update_vendor: "Change linked vendors, but not their bank details",
 };
 const ERP_STATUS = {
   approval_required: "The plugin changed. Review its requests and approve them again. Until then, BillCraft does not use the connection.",
@@ -4361,6 +4364,10 @@ function erpSetup(packageId, plugin) {
       "The BillCraft page in the ERP then lists accepted invoices without an ERP record, with vendor, number, dates and total, next to ERP invoices that may be the same. People with the right to change the company's vendor bills link them there. BillCraft creates nothing in the ERP, and never links by itself.", true) : null;
     if (linking) linking.input.onchange = (event) => send("PUT", "/requests", { revision: connection.revision, links: !connection.live.links },
       connection.live.links ? "Links from the ERP are off" : "Links from the ERP are on")(event);
+    const vendors = live && connection.live.vendors != null ? checkbox("Sync vendors with the ERP", connection.live.vendors,
+      "Name, address, tax IDs, email and website of linked vendors then stay the same on both sides. Changed bank details always wait for a person. Nothing changes until you start the sync of a vendor under ERP Vendors. People with the right to change vendors in the ERP see the details of all vendors of this organization there, including bank details.", true) : null;
+    if (vendors) vendors.input.onchange = (event) => send("PUT", "/requests", { revision: connection.revision, vendors: !connection.live.vendors },
+      connection.live.vendors ? "The vendor sync is off" : "The vendor sync is on. Start it under ERP Vendors")(event);
     const share = live && connection.live.overview ? erpOverviewSetting(connection.live.overview, (enabled, address, done) => (event) =>
       redrawing ? undefined : send("PUT", "/overview", { revision: connection.revision, enabled, address }, done)(event), kept?.links) : null;
     links = () => share?.typed();
@@ -4401,7 +4408,7 @@ function erpSetup(packageId, plugin) {
       folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
     unattended ? setupSection("options", unattended,
       adapter && h("div", { class: "row" }, h("a", { class: "btn", href: "#/settings/erp-mappings" }, "Map vendors and tags"), h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync"), h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
-    live ? setupSection("live", live, uploads, linking, share) : null,
+    live ? setupSection("live", live, uploads, linking, vendors, share) : null,
     adapter && !enabled ? setupSection("enable", h("div", { class: "row" }, button(review ? "Approve and turn on" : "Turn on",
       afterSaving(send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision }, "The connection is on")), "primary"))) : null,
     setupSection("remove", h("p", { class: "muted" }, "Records in the ERP stay unchanged."), h("div", { class: "row" },
@@ -4939,6 +4946,173 @@ function erpSync() {
   queueMicrotask(refresh);
   return h("div", { class: "content", style: "max-width:900px" },
     h("p", { class: "muted" }, "BillCraft owns the reviewed invoice and the ERP owns its accounting record. BillCraft never changes a posted invoice or overwrites an edit without asking."), status, body);
+}
+
+// ---------- vendors that are the same in the ERP ----------
+const ERP_VENDOR_FIELDS = { name: "Name", postal_address: "Address", vat_id: "VAT ID", tax_id: "Tax ID", contact_email: "Email", website: "Website", bank: "Bank details" };
+const ERP_VENDOR_TROUBLE = {
+  shared: "Several BillCraft vendors are linked to this ERP vendor, so none of them is synced. Merge the vendors, or change a link.",
+  missing: "This vendor no longer exists in the ERP. BillCraft deletes nothing. Link another ERP vendor or remove the link.",
+  inactive: "This vendor is disabled in the ERP, so nothing is synced. BillCraft deletes nothing.",
+};
+const ERP_VENDOR_PROBLEMS = {
+  not_allowed: "The BillCraft account in the ERP may not change vendors. Give it this right there. BillCraft tries again every hour.",
+  refused: "The ERP did not save the change. Correct the value here, or enter it in the ERP.",
+  failed: "The ERP gave no usable answer. BillCraft tries again by itself.",
+};
+const ERP_VENDOR_REASONS = { vat_id: "same VAT ID", iban: "same IBAN" };
+// Bank details arrive as “IBAN BIC”.
+function erpVendorValue(field, value) {
+  if (!value.trim()) return "empty";
+  if (field !== "bank") return value;
+  const [iban, bic] = value.split(" ");
+  return [iban && printIban(iban), bic].filter(Boolean).join(" · ");
+}
+
+// What happens with a detail that differs.
+function erpVendorDetail(detail) {
+  const { field: name, step } = detail;
+  const [here, there] = [detail.billcraft, detail.erp].map((value) => erpVendorValue(name, value));
+  const by_hand = { bank: "A person in the ERP has to confirm it there.",
+    postal_address: "BillCraft cannot tell its parts apart, so enter it in the ERP or write it here as street, postal code and town." };
+  const text = detail.name_taken ? `BillCraft has ${here}, and the ERP has ${there}. Another vendor here already has that name. Merge the two, or rename one of them.` : {
+    to_erp: () => detail.by_hand
+      ? `${there} → ${here}. ${by_hand[name] || "It is too long for the ERP."}`
+      : `${there} → ${here} in the ERP`,
+    from_erp: () => name === "bank" ? `${here} → ${there}, after a confirmation` : `${here} → ${there} in BillCraft`,
+    conflict: () => `BillCraft has ${here}, and the ERP has ${there}`,
+  }[step]();
+  return h("li", {}, `${ERP_VENDOR_FIELDS[name]}: ${text}`);
+}
+
+function erpVendors() {
+  const org = currentOrg;
+  const status = h("p", { class: "small", role: "status" }, "");
+  const body = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  const loose = h("div", {});
+  let last, timer, request = 0;
+  const active = () => org === currentOrg && body.isConnected;
+  const later = (time) => { clearTimeout(timer); timer = setTimeout(refresh, time); };
+  // Runs an action and shows the vendors as they are afterwards.
+  const run = async (work, done) => {
+    clearTimeout(timer);
+    const sequence = ++request;
+    try {
+      const reply = await work();
+      if (!active() || sequence !== request) return;
+      status.textContent = typeof done === "function" ? done(reply) : done || "";
+      if (reply?.vendors) show(reply); else await refresh();
+      await reload("vendors", "docs");
+    } catch (error) {
+      if (!active() || sequence !== request) return;
+      status.textContent = erpFailure(error);
+      later(3000);
+    }
+  };
+  const start = (list) => run(() => api("POST", "/api/erp-vendors/start", { revision: last.revision, vendors: list.map(({ vendor, version }) => ({ vendor, version })) }),
+    (reply) => reply.changed ? `${reply.changed} changed in the meantime. Check them again.` : "Started. The changes are on their way.");
+  const decide = (row, detail, side) => run(() => api("POST", "/api/erp-vendors/decide",
+    { revision: last.revision, vendor: row.vendor, field: detail.field, use: side, billcraft: detail.billcraft, erp: detail.erp }), "Saved");
+  const choose = (row, detail, side) => {
+    if (detail.field !== "bank") return decide(row, detail, side);
+    const [here, there] = [detail.billcraft, detail.erp].map((value) => erpVendorValue("bank", value));
+    confirmBox(`Bank details of ${row.name}`, side === "erp"
+      ? `Replace ${here} with ${there} in BillCraft? Check a new account with the supplier first, not with a number from the invoice or email.`
+      : `Keep ${here}? A person in the ERP then has to confirm that it replaces ${there} there.`, side === "erp" ? "Replace bank details" : "Keep BillCraft's", () => decide(row, detail, side));
+  };
+  const open = (detail) => detail.step === "conflict" || detail.name_taken || detail.step === "from_erp" && detail.field === "bank";
+  const title = (row) => h("div", {}, h("b", {}, row.name), " ", row.url && row.condition !== "missing" ? h("a", { href: row.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
+    h("span", { class: "muted small" }, ` · ${[row.label !== row.name && row.label, row.record !== row.label && row.record].filter(Boolean).join(" · ") || "ERP vendor"}`));
+  const edited = (row) => row.changed_at ? h("div", { class: "d" }, `Last changed in the ERP ${fmtTime(row.changed_at * 1000)}${row.changed_by ? ` by ${row.changed_by}` : ""}`) : null;
+  const button = (label, onclick, about) => h("button", { class: "btn sm", "aria-label": about, onclick }, label);
+  const line = (row, content, ...actions) => h("div", { class: "rowi", "data-entry": row.vendor }, h("div", { class: "t" }, title(row), content), actions);
+  const details = (list) => h("ul", { class: "small", style: "margin:4px 0;padding-left:18px" }, list.map(erpVendorDetail));
+  const section = (label, rows, note) => rows.length ? [h("h2", {}, `${label} (${rows.length})`), note ? h("p", { class: "muted small" }, note) : null, h("div", { class: "rows" }, rows)] : null;
+  const decision = (row) => line(row, [
+    row.details.filter(open).map((detail) => h("div", { class: "small", style: "margin-top:6px" },
+      h("ul", { style: "margin:4px 0;padding-left:18px" }, erpVendorDetail(detail)),
+      h("div", { class: "row" },
+        detail.name_taken ? h("a", { class: "btn sm", href: "#/vendors" }, "Open vendors") : button("Use the ERP's", () => choose(row, detail, "erp"), `Use the ERP's ${ERP_VENDOR_FIELDS[detail.field]} for ${row.name}`),
+        button("Keep BillCraft's", () => choose(row, detail, "billcraft"), `Keep BillCraft's ${ERP_VENDOR_FIELDS[detail.field]} for ${row.name}`)))),
+    edited(row)]);
+  const show = (sync) => {
+    if (JSON.stringify(sync) !== JSON.stringify(last)) draw(sync);
+    later(sync.vendors.some((row) => ["reading", "waiting"].includes(row.condition)) ? 3000 : 15000);
+  };
+  const draw = (sync) => {
+    last = sync;
+    const notice = !sync.revision ? [h("p", { class: "notice" }, "This organization has no ERP connection. ", h("a", { href: "#/settings/erp" }, "Connect an ERP"), " to sync vendors.")]
+      : !sync.supported ? [h("p", { class: "notice" }, "The installed ERP plugin cannot sync vendors. Update it and the BillCraft module in the ERP.")]
+      : !sync.enabled ? [h("p", { class: "notice" }, "The vendor sync is off. Turn on “Sync vendors with the ERP” on the ", h("a", { href: "#/settings/erp" }, "page of the ERP plugin"), ".")] : null;
+    if (notice) { body.replaceChildren(...notice); return; }
+    const by = (...conditions) => sync.vendors.filter((row) => conditions.includes(row.condition));
+    const fresh = by("start");
+    const synced = by("synced").length, reading = by("reading").length;
+    body.replaceChildren(...[
+      sync.connected ? null : h("p", { class: "notice" }, "The ERP connection is disabled, so nothing is synced. ", h("a", { href: "#/settings/erp" }, "Open the ERP connection")),
+      h("p", { class: "muted small" }, [`${synced} the same on both sides`, reading ? `${reading} not read yet` : null, `${sync.unlinked} not linked`].filter(Boolean).join(" · ")),
+      section("Ready to start", fresh.map((row) => line(row, row.details.length ? details(row.details) : h("div", { class: "d" }, "Both sides have the same details."),
+        button("Start", () => start([row]), `Start the sync of ${row.name}`))),
+      "Nothing changes until you start. Then the changes below are made, and you choose where both sides differ."),
+      fresh.length > 1 ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "btn", onclick: () => start(fresh) }, `Start all ${fresh.length}`)) : null,
+      section("Needs a decision", by("decide").map(decision)),
+      section("Broken links", by("shared", "missing", "inactive").map((row) => line(row, h("div", { class: "d" }, ERP_VENDOR_TROUBLE[row.condition]),
+        h("a", { class: "btn sm", href: "#/settings/erp-mappings" }, "Open mappings")))),
+      section("Not finished", by("waiting").map((row) => line(row, [details(row.details), row.problem ? h("div", { class: "d" }, ERP_VENDOR_PROBLEMS[row.problem]) : null]))),
+      h("h2", {}, "Vendors without a link"),
+      h("p", { class: "muted small" }, "BillCraft compares VAT IDs and IBANs and suggests matches. It never links by itself."),
+      h("div", { class: "row" }, h("button", { class: "btn", disabled: !sync.connected, onclick: find }, "Compare with the ERP")),
+      loose,
+      sync.history.length ? [h("h2", {}, "Changes"), h("div", { class: "rows" }, sync.history.map((entry) => h("div", { class: "rowi" }, h("div", { class: "t" },
+        h("div", {}, h("b", {}, S.vendors.find((vendor) => vendor.id === entry.vendor)?.name || "Removed vendor"), ` · ${ERP_VENDOR_FIELDS[entry.field]}`),
+        h("div", { class: "d" }, `${erpVendorValue(entry.field, entry.before)} → ${erpVendorValue(entry.field, entry.after)}`),
+        h("div", { class: "d" }, `Changed in ${entry.source === "erp" ? "the ERP" : "BillCraft"}${entry.person ? ` by ${entry.person}` : ""}, ${fmtTime(entry.at * 1000)}`)))))] : null,
+    ].flat(Infinity).filter(Boolean));
+  };
+  const link = (vendor, record) => run(async () => {
+    await api("PUT", "/api/erp-mappings", { revision: last.revision, subject: "vendor", id: vendor, target: record });
+    loose.replaceChildren();
+  }, "Linked. BillCraft reads the vendor, and then you can start its sync.");
+  const create = (row) => confirmBox(`Create ${row.name} in BillCraft`, row.details.map(([name, value]) => `${ERP_VENDOR_FIELDS[name]}: ${erpVendorValue(name, value)}`).join(". "), "Create vendor", () => run(async () => {
+    const reply = await api("POST", "/api/erp-vendors/create", { revision: last.revision, record: row.id, version: row.version });
+    loose.replaceChildren();
+    return reply;
+  }, `${row.name} was created and linked`));
+  async function find() {
+    loose.replaceChildren(h("p", { class: "muted small", role: "status" }, "Reading the vendors of the ERP…"));
+    let found;
+    try { found = await api("POST", "/api/erp-vendors/unlinked", { revision: last.revision }); }
+    catch (error) { if (active()) loose.replaceChildren(h("p", { class: "notice", role: "alert" }, erpFailure(error))); return; }
+    if (!active()) return;
+    const about = (row) => h("div", { class: "d" }, row.details.filter(([name]) => name !== "name").map(([name, value]) => erpVendorValue(name, value)).join(" · ") || "No details");
+    const row = (entry, ...actions) => h("div", { class: "rowi", style: "flex-wrap:wrap" }, h("div", { class: "t", style: "min-width:160px" }, h("div", {}, h("b", {}, entry.name)), about(entry),
+      entry.matches.map((match) => h("div", { class: "d" }, `Probably ${match.name}: ${ERP_VENDOR_REASONS[match.reason]}`))), actions);
+    loose.replaceChildren(...[
+      found.more ? h("p", { class: "notice" }, "The ERP has more vendors than BillCraft can compare here.") : null,
+      section("Only in BillCraft", found.billcraft.map((entry) => row(entry, entry.matches.map((match) => button(`Link to ${match.name}`, () => link(entry.id, match.id), `Link ${entry.name} to ${match.name}`)),
+        entry.matches.length ? null : h("a", { class: "btn sm", href: "#/settings/erp-mappings" }, "Choose ERP vendor"))), "To create one of them in the ERP, open the BillCraft page there."),
+      section("Only in the ERP", found.erp.map((entry) => row(entry, entry.matches.map((match) => button(`Link to ${match.name}`, () => link(match.id, entry.id), `Link ${entry.name} to ${match.name}`)),
+        button("Create in BillCraft", () => create(entry), `Create ${entry.name} in BillCraft`)))),
+      found.billcraft.length + found.erp.length ? null : h("p", { class: "muted" }, "Every vendor is linked."),
+    ].flat(Infinity).filter(Boolean));
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    if (!active()) return;
+    const sequence = ++request;
+    try {
+      const sync = await api("GET", "/api/erp-vendors");
+      if (!active() || sequence !== request) return;
+      show(sync);
+    } catch (error) {
+      if (!active() || sequence !== request) return;
+      status.textContent = error.message;
+      later(15000);
+    }
+  }
+  queueMicrotask(refresh);
+  return h("div", { class: "content", style: "max-width:900px" },
+    h("p", { class: "muted" }, "Keeps linked vendors the same on both sides. If only one side changed a detail, the other one follows. You decide if both changed it, and about every change of bank details from the ERP."), status, body);
 }
 
 // ---------- bank data from the ERP ----------
@@ -7275,6 +7449,14 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   }));
   const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
+  const entered = () => {
+    const payload = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
+    payload.sender_addresses = addresses();
+    payload.other_names = payload.other_names.split("\n").map((value) => value.trim()).filter(Boolean);
+    payload.domains = payload.domains.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
+    return payload;
+  };
+  const opened = entered();
   const register = registerDetails(inputs, vendor?.register_source);
   const body = [
     detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice before creating the vendor.") : null,
@@ -7305,16 +7487,26 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
         inputs[unresolved].focus();
         throw new Error(`Check the ${REGISTER_FIELDS[unresolved]}. It was filled in for the company that you selected before.`);
       }
-      const payload = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
-      payload.sender_addresses = addresses();
-      payload.other_names = payload.other_names.split("\n").map((value) => value.trim()).filter(Boolean);
-      payload.domains = payload.domains.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
+      const payload = entered();
+      if (vendor) {
+        // The rest can have changed since the form was opened, for example in the ERP.
+        const changed = Object.keys(opened).filter((key) => JSON.stringify(payload[key]) !== JSON.stringify(opened[key]));
+        const bank = ["iban", "bic"];
+        const sent = changed.some((key) => bank.includes(key)) ? [...new Set([...changed, ...bank])] : changed;
+        for (const key of Object.keys(opened)) if (!sent.includes(key)) delete payload[key];
+        payload.expected = Object.fromEntries(sent.map((key) => [key, vendor[key] || (Array.isArray(opened[key]) ? [] : "")]));
+      }
       if (vendor) payload.remove_register_source = Boolean(vendor.register_source) && !register.source();
       else if (register.source()) payload.register_source = register.source();
       if (assign) {
         await assign({ action: "create", vendor: payload });
       } else {
-        await api(vendor ? "PATCH" : "POST", vendor ? `/api/vendors/${vendor.id}` : "/api/vendors", payload);
+        try { await api(vendor ? "PATCH" : "POST", vendor ? `/api/vendors/${vendor.id}` : "/api/vendors", payload); }
+        catch (error) {
+          // Opening the form again then shows the current details.
+          if (vendor) await reload("vendors").then(renderInPlace, () => {});
+          throw error;
+        }
         toast(vendor ? "Vendor updated" : "Vendor added");
         await reload("docs", "vendors");
         render();
