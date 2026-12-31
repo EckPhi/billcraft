@@ -3156,9 +3156,12 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
       ...(slots.reading ? [] : readingNodes), slots.accounts)] };
 }
 
+/** The last answer about the QR code of each invoice, so that a redrawn page keeps its height until the next one is here. */
+const paymentCodes = new Map();
+
 /** The QR code to pay an invoice with a banking app, or why there is none. It only has saved values. */
 function paymentCode(d) {
-  const org = currentOrg;
+  const org = currentOrg, key = `${org}:${d.id}`;
   const element = h("div", { class: "pay-code small", role: "status" });
   let latest = 0;
   const load = () => api("GET", `/api/documents/${encodeURIComponent(d.id)}/payment-code`);
@@ -3173,6 +3176,7 @@ function paymentCode(d) {
         // A payment can have arrived since the page was opened.
         const now = await load();
         if (!current()) return;
+        paymentCodes.set(key, now);
         show(now);
         if (!now.problems.length) modal("QR code to pay", paymentCodeContent(now));
       } catch (error) { if (current()) fail(error); } finally { button.disabled = false; }
@@ -3183,8 +3187,15 @@ function paymentCode(d) {
       element.replaceChildren(h("span", { class: "muted" }, "Save the payment details to get a QR code to pay."));
       return;
     }
-    const found = await load().catch((error) => ({ problems: [error.message] }));
-    if (request === latest && org === currentOrg) show(found);
+    if (paymentCodes.has(key)) show(paymentCodes.get(key));
+    try {
+      const found = await load();
+      if (request !== latest || org !== currentOrg) return;
+      paymentCodes.set(key, found);
+      show(found);
+    } catch (error) {
+      if (request === latest && org === currentOrg) show({ problems: [error.message] });
+    }
   };
   return { element, update };
 }

@@ -18,7 +18,7 @@ function harness() {
     modal: (title, body) => dialogs.push({ title, body }),
     api: (method, path) => new Promise((resolve, reject) => answers.push({ method, path, resolve, reject })) });
   const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
-  vm.runInContext(cut('const ERP_PAYMENT_DOUBT', '\n};') + '\n};\n' + cut('function paymentCode(d)', '\nfunction paymentQrText('), context);
+  vm.runInContext(cut('const ERP_PAYMENT_DOUBT', '\n};') + '\n};\n' + cut('const paymentCodes = ', '\nfunction paymentQrText('), context);
   const code = context.paymentCode({ id: 'a b' });
   const button = () => walk(code.element).find((node) => node.tag === 'button');
   const click = async () => { const pressed = button(); const done = pressed.attrs.onclick({ currentTarget: pressed }); await settled(); return done; };
@@ -63,6 +63,22 @@ test('an invoice that was paid in the meantime opens no code', async () => {
   assert.equal(dialogs.length, 0);
   assert.equal(button(), undefined);
   assert.match(text(code.element), /The invoice is paid/);
+});
+
+test('a redrawn page shows the last answer until the next one is here', async () => {
+  const { context, code, answers, button } = harness();
+  code.update(false);
+  answers[0].resolve(ready());
+  await settled();
+  const redrawn = context.paymentCode({ id: 'a b' }), other = context.paymentCode({ id: 'c' });
+  redrawn.update(false);
+  other.update(false);
+  assert.match(text(redrawn.element), /Show QR code to pay/);
+  assert.equal(text(other.element), '');
+  answers[1].resolve({ problems: ['The invoice is paid.'] });
+  await settled();
+  assert.match(text(redrawn.element), /The invoice is paid/);
+  assert.ok(button());
 });
 
 test('an unknown payment status is named', () => {

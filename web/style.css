@@ -284,7 +284,8 @@ body.picking, body.picking * { cursor: grabbing !important; user-select: none; }
 .pay-rows { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 0 0 8px; }
 .pay-rows dt { color: var(--muted-fg); font-size: 13px; }
 .pay-rows dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.pay-code { margin-block: 8px; }
+/* The answer comes later than the rest, so its line has the height of the button from the start. */
+.pay-code { margin-block: 8px; min-height: 28px; display: flex; align-items: center; }
 .pay-code-view { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 16px 24px; }
 /* White in dark mode too, because apps read a dark code on a light background. */
 .pay-code-view img { width: 260px; height: 260px; background: #fff; border-radius: 6px; image-rendering: pixelated; }
