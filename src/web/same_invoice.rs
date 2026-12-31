@@ -31,7 +31,12 @@ pub(super) async fn compare(
     });
     let docs = docs.ok_or_else(|| err(StatusCode::NOT_FOUND, "Not found"))?;
     let mut list = Vec::new();
-    for doc in &docs {
+    for (index, doc) in docs.iter().enumerate() {
+        // Each of the others is compared with the first one.
+        let compared: Vec<&Document> = match index {
+            0 => docs[1..].iter().collect(),
+            _ => vec![&docs[0]],
+        };
         let (erp, monthly) = store
             .with_db(|db| anyhow::Ok((in_erp(db, doc)?, monthly_exports(db, doc)?)))
             .map_err(storage_failure)?;
@@ -58,7 +63,7 @@ pub(super) async fn compare(
         };
         list.push(json!({
             "id": doc.id, "vendor": doc.vendor, "type": doc.doc_type,
-            "number": shown_number(doc),
+            "number": shown_number(doc, &compared),
             "date": text(&doc.date, read.map(|read| &read.date)),
             "total": doc.amount.or(read.and_then(|read| read.total)),
             "currency": text(doc.currency.as_deref().unwrap_or_default(), read.map(|read| &read.currency)),

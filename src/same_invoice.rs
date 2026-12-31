@@ -14,6 +14,9 @@ use std::sync::Mutex;
 pub const REASON: &str =
     "Another document seems to be the same invoice. Compare them in the document first";
 
+const READING: &str =
+    "BillCraft still reads the PDF text to check whether this invoice is already here";
+
 /// How many documents from before this check are read at once.
 const OLDER: usize = 50;
 
@@ -104,7 +107,14 @@ pub fn open(doc: &Document) -> bool {
 
 /// Why the document may not leave BillCraft yet.
 pub fn hold(doc: &Document) -> Option<&'static str> {
-    open(doc).then_some(REASON)
+    let reading = waiting(doc).then_some(READING);
+    open(doc).then_some(REASON).or(reading)
+}
+
+/// The question can still come. Invoices wait for the check for credit notes, which comes after this
+/// one, but a type that the website names has no such check.
+pub fn waiting(doc: &Document) -> bool {
+    doc.type_check.is_none() && doc.doc_type != "other" && unread(doc)
 }
 
 /// A website has its own data. The number can be an ID that the PDF does not show.
@@ -152,20 +162,29 @@ fn key(number: &str) -> String {
     known.flat_map(char::to_uppercase).collect()
 }
 
-/// The number for people: the printed one, if the website's own ID contains it.
-pub fn shown_number(doc: &Document) -> &str {
+/// The numbers of a document: the saved one, and the one in the PDF if it counts.
+fn numbers(doc: &Document) -> impl Iterator<Item = &str> {
     let read = doc
         .same_invoice
         .as_ref()
         .and_then(|same| same.read.as_ref());
-    let printed = read.map(|read| read.number.as_str());
-    let printed = printed.filter(|number| !key(number).is_empty() && needs_reading(doc));
-    let part = |number: &&str| key(&doc.invoice_id).contains(&key(number));
-    if doc.invoice_id.trim().is_empty() {
-        printed.unwrap_or_default()
-    } else {
-        printed.filter(part).unwrap_or(&doc.invoice_id)
-    }
+    let read = read.filter(|_| needs_reading(doc));
+    let known = [
+        doc.invoice_id.as_str(),
+        read.map_or("", |read| &read.number),
+    ];
+    known.into_iter().filter(|number| !key(number).is_empty())
+}
+
+/// The number for people. It is the one that another document has too, if there is one, because a
+/// website can have its own ID.
+pub fn shown_number<'a>(doc: &'a Document, others: &[&Document]) -> &'a str {
+    let common = |number: &&str| {
+        let mut known = others.iter().flat_map(|other| numbers(other));
+        known.any(|other| key(other) == key(number))
+    };
+    let shown = numbers(doc).find(common);
+    shown.or_else(|| numbers(doc).next()).unwrap_or_default()
 }
 
 /// What two documents are compared by.
@@ -179,6 +198,7 @@ struct Facts<'a> {
     /// What BillCraft read in the PDF, if it is another number.
     read: String,
     vendor: Option<&'a str>,
+    integration: Option<&'a str>,
     dates: Vec<&'a str>,
     total: Option<f64>,
     currency: &'a str,
@@ -219,6 +239,7 @@ impl<'a> Facts<'a> {
             saved,
             read: number,
             vendor: doc.vendor_id.as_deref(),
+            integration: doc.integration_id.as_deref().filter(|_| collected(doc)),
             dates: dates.filter(|date| !date.is_empty()).collect(),
             total: doc.amount.or(read.and_then(|read| read.total)),
             currency: currency.unwrap_or_default(),
@@ -252,6 +273,11 @@ impl<'a> Facts<'a> {
                 .numbers()
                 .any(|number| other.numbers().any(|known| known == number))
         {
+            return false;
+        }
+        let ids = !self.saved.is_empty() && !other.saved.is_empty() && self.saved != other.saved;
+        if ids && self.integration.is_some() && self.integration == other.integration {
+            // The website itself tells them apart, such as an invoice and its itemized statement.
             return false;
         }
         let (date, total) = (self.same_date(other), self.same_total(other));
@@ -535,9 +561,17 @@ pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
             .store(done || complete, Ordering::Relaxed);
         return Ok(());
     }
+    let mut read = Vec::new();
     let saved = store.update_documents(|state| {
         for doc in &mut state.documents {
             if let Some(values) = found.remove(&doc.id) {
+                if waiting(doc) {
+                    let id = doc.id.clone();
+                    read.push(Released {
+                        id,
+                        accepted: false,
+                    });
+                }
                 let older = is_older(doc);
                 let same = doc.same_invoice.get_or_insert_default();
                 same.older |= older;
@@ -545,6 +579,10 @@ pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
             }
         }
     });
+    if saved.is_ok() && !read.is_empty() {
+        store.same_invoice.release(read);
+        store.rules_wanted.notify_one();
+    }
     if saved.is_err() {
         lock(&store.same_invoice.again).extend(again);
     } else if complete {

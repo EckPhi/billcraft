@@ -4834,6 +4834,7 @@ function erpFinding(found) {
     credit_notes_unsupported: () => "The installed ERP connector cannot create credit notes. Update it and the BillCraft module in the ERP.",
     negative_total: () => "An invoice with a negative total cannot be sent. If it is a credit note, change its type to Credit Note.",
     type_question: () => "This may be a credit note. Open the invoice and answer the question.",
+    number_not_checked: () => "BillCraft still reads the PDF text to check whether this invoice is already here.",
     same_invoice: () => "Another document seems to be the same invoice. Open the invoice and compare them.",
     type_not_checked: () => "BillCraft still reads the PDF text to check whether this is a credit note.",
     awaiting_text: () => "Tagging rules are still waiting for the PDF text.",

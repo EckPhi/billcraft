@@ -2317,7 +2317,9 @@ fn requeue(app: &App, wanted: impl Fn(&Document) -> bool) -> usize {
                 exports.any(|e| e.status == crate::runner::BLOCKED)
             })
             .filter(|d| catalog.blocking(d).is_empty() && !d.tags.awaiting_text)
-            .filter(|d| crate::type_check::open(d).is_none() && !crate::same_invoice::open(d))
+            .filter(|d| {
+                crate::type_check::open(d).is_none() && crate::same_invoice::hold(d).is_none()
+            })
             .flat_map(|d| {
                 let waiting = d.exports.iter().filter(|(dest, e)| {
                     e.status == crate::runner::BLOCKED && dests.contains(dest.as_str())

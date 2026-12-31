@@ -395,7 +395,15 @@ async fn an_id_of_the_website_does_not_hide_the_printed_number() {
     assert!(!open(&world.doc("portal")) && unread(&world.doc("portal")));
     world.read("portal", INVOICE);
     assert_eq!(world.with("portal"), ["mail"]);
-    assert_eq!(shown_number(&world.doc("portal")), "RE-2026-17");
+    let mail = world.doc("mail");
+    assert_eq!(shown_number(&world.doc("portal"), &[&mail]), "RE-2026-17");
+    // The website tells its own documents apart.
+    world.add(
+        "statement",
+        json!({"invoice_id": "4711:0815:S", "provider": "portal", "integration_id": "portal"}),
+    );
+    world.read("statement", &format!("{INVOICE}Einzelnachweis\n"));
+    assert_eq!(world.with("statement"), ["mail"]);
     // Another month with the same customer number.
     world.add(
         "next",
@@ -465,4 +473,34 @@ async fn an_older_upload_that_is_read_late_is_compared_with_new_documents() {
     assert!(!open(&world.doc("new")));
     world.read("old", INVOICE);
     assert_eq!(world.with("new"), ["old"]);
+}
+
+#[tokio::test]
+async fn a_collected_credit_note_waits_for_the_number_in_its_pdf() {
+    let world = World::new();
+    world.add("mail", json!({"provider": "email", "type": "refund"}));
+    for (id, content) in [
+        ("same", INVOICE),
+        ("other", "Acme GmbH\nGutschrift Nr. 18\n"),
+    ] {
+        world.add(
+            id,
+            json!({"invoice_id": format!("payment:{id}"), "type": "refund", "type_check": null}),
+        );
+        world.app.auto_export(id.into());
+        for _ in 0..500 {
+            if !world.doc(id).exports.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            world.doc(id).exports["folder"].error.as_deref(),
+            Some(READING)
+        );
+        world.read(id, content);
+    }
+    assert_eq!(world.with("same"), ["mail"]);
+    assert_eq!(world.doc("same").status, DocStatus::Pending);
+    world.exported("other").await;
 }

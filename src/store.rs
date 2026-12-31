@@ -431,7 +431,7 @@ impl Store {
         }
         self.text_wanted.notify_one();
         self.erp_wanted.notify_one();
-        if doc.type_check.is_some() {
+        if doc.type_check.is_some() || crate::same_invoice::unread(&doc) {
             // The text can be there already, from the same PDF at another place.
             self.rules_wanted.notify_one();
         }
