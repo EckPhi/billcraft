@@ -1079,10 +1079,11 @@ fn tax_signs(
 }
 
 /// The reviewed total, subtotal and tax lines in the direction of a draft, for the read API. Without
-/// a clear reading of the taxes, there is only the total.
-pub(super) fn amounts(doc: &Document) -> (Option<Money>, Option<Money>, Vec<TaxLine>) {
+/// a clear reading of the taxes, there is only the total. The tax lines are also missing if nobody
+/// recorded them.
+pub(super) fn amounts(doc: &Document) -> (Option<Money>, Option<Money>, Option<Vec<TaxLine>>) {
     let Some(amount) = total(doc) else {
-        return (None, None, Vec::new());
+        return (None, None, None);
     };
     // The caller has the currency, which can be missing.
     let currency = "XXX";
@@ -1091,7 +1092,8 @@ pub(super) fn amounts(doc: &Document) -> (Option<Money>, Option<Money>, Vec<TaxL
         _ => InvoiceKind::Invoice,
     };
     if let Ok((total, subtotal, taxes)) = draft_amounts(doc, kind, &amount, currency) {
-        return (Some(total), subtotal, taxes);
+        let recorded = doc.invoice_details.tax_breakdown.is_some();
+        return (Some(total), subtotal, recorded.then_some(taxes));
     }
     let decimals = amount.split_once('.').map_or(0, |(_, digits)| digits.len());
     let total = Money {
@@ -1105,7 +1107,7 @@ pub(super) fn amounts(doc: &Document) -> (Option<Money>, Option<Money>, Vec<TaxL
     } else {
         Some(total)
     };
-    (total, None, Vec::new())
+    (total, None, None)
 }
 
 fn read_amounts(

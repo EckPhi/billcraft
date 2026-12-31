@@ -194,6 +194,8 @@ async fn invoices_and_payments_are_read_without_bank_details() {
     for wrong in [
         "limit=0",
         "tags=",
+        "vendor=",
+        "tag_group=",
         "type=invoice,",
         "payment_status=",
         "limit=501",
@@ -211,7 +213,7 @@ async fn invoices_and_payments_are_read_without_bank_details() {
         assert!(reply["error"].is_string());
     }
 
-    for wrong in ["standing=", "standing=late", "invoic=b-part"] {
+    for wrong in ["invoice=", "standing=", "standing=late", "invoic=b-part"] {
         let path = format!("{PAYMENTS}?{wrong}");
         let (code, _) = office.request(&token, None, &path).await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{wrong}");
@@ -272,6 +274,8 @@ async fn credit_notes_have_one_sign_and_no_connection_means_unknown() {
     world.invoice("note", &[]);
     world.edit("note", |doc| {
         doc.doc_type = "refund".into();
+        // A person can leave a row empty.
+        doc.invoice_details.tax_breakdown = Some(vec![Default::default()]);
         doc.amount = Some(-12.5);
         doc.currency = None;
     });
@@ -300,9 +304,10 @@ async fn credit_notes_have_one_sign_and_no_connection_means_unknown() {
         let out = find(&reply, "out");
         assert_eq!(
             (&out["total"]["amount"], &out["tax_lines"]),
-            (&json!("5"), &json!([]))
+            (&json!("5"), &Value::Null)
         );
         let row = find(&reply, "note");
+        assert_eq!(row["tax_lines"], json!([]));
         assert_eq!(row["type_confirmed"], true);
         assert_eq!(row["total"], json!({"amount": "12.5", "currency": null}));
         assert_eq!(row["payment"]["reason"], "no_bank_data");

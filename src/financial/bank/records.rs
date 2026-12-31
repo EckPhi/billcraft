@@ -100,6 +100,14 @@ fn list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error>
     Ok(parts)
 }
 
+fn id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let text = String::deserialize(d)?;
+    if text.trim().is_empty() {
+        return Err(serde::de::Error::custom("a filter has an empty value"));
+    }
+    Ok(Some(text))
+}
+
 /// The days that a filter allows, or `None` without a filter.
 fn days(from: Option<NaiveDate>, through: Option<NaiveDate>) -> Result<Option<DateRange>, Error> {
     if from.is_none() && through.is_none() {
@@ -158,11 +166,13 @@ pub struct InvoiceQuery {
     cursor: String,
     #[serde(rename = "type", deserialize_with = "list")]
     types: Vec<String>,
+    #[serde(deserialize_with = "id")]
     vendor: Option<String>,
     #[serde(deserialize_with = "list")]
     tags: Vec<String>,
     tag_mode: TagMode,
     /// Invoices with any tag of this group.
+    #[serde(deserialize_with = "id")]
     tag_group: Option<String>,
     invoice_from: Option<NaiveDate>,
     invoice_through: Option<NaiveDate>,
@@ -388,18 +398,15 @@ fn invoice(catalog: &Catalog<'_>, doc: &Document, found: Found) -> Value {
             |money| json!({"amount": money.amount, "currency": currency}),
         )
     };
-    let parts: Option<Vec<_>> = taxes.iter().map(|line| line.amount.as_ref()).collect();
-    let tax = parts.and_then(super::sum);
-    let lines: Vec<_> = taxes
-        .iter()
-        .map(|line| {
+    let parts = taxes.iter().flatten().map(|line| line.amount.as_ref());
+    let tax = parts.collect::<Option<Vec<_>>>().and_then(super::sum);
+    let lines = taxes.as_ref().map(|taxes| {
+        let lines = taxes.iter().map(|line| {
             json!({"rate": line.rate, "net": own(line.taxable.as_ref()),
                 "tax": own(line.amount.as_ref())})
-        })
-        .collect();
-    // Without a clear reading, "no taxes" would be a guess.
-    let printed = doc.invoice_details.tax_breakdown.iter().flatten().count();
-    let lines = (printed == lines.len()).then_some(lines);
+        });
+        lines.collect::<Vec<_>>()
+    });
     let tags: Vec<_> = catalog
         .effective(&doc.org_id, &doc.tags)
         .into_iter()
@@ -438,6 +445,7 @@ pub struct PaymentQuery {
     limit: Option<usize>,
     cursor: String,
     /// The BillCraft ID of an invoice.
+    #[serde(deserialize_with = "id")]
     invoice: Option<String>,
     booked_from: Option<NaiveDate>,
     booked_through: Option<NaiveDate>,

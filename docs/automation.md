@@ -189,7 +189,7 @@ rows that a complete copy, without filters, does not contain.
 | `service_period` | `{"from", "through"}` for the whole invoice |
 | `item_service_periods` | The different periods of its line items |
 | `total`, `net`, `tax` | The amounts of the document. `tax` is the sum of `tax_lines` |
-| `tax_lines` | `rate`, `net` and `tax` for each tax rate. Empty if the invoice has none, and `null` if they are unclear |
+| `tax_lines` | `rate`, `net` and `tax` for each tax rate. `null` if nobody recorded them, or if their signs are unclear |
 | `erp` | `record`, `state` (`draft`, `posted`, `cancelled` or `deleted`) and `url` of the linked ERP record, or `null` |
 | `payment` | What the ERP and the bank bookings say, see below |
 
@@ -212,7 +212,8 @@ An unpaid invoice can have been paid after `covered_through`. A due date or a QR
 a payment.
 
 Every filter narrows the list. An unknown filter, or an unknown or empty value, is refused with
-status 400, so a mistake never returns too much. Lists are separated by commas.
+status 400, so a mistake never returns too much.
+Only an unknown `vendor`, or an unknown `invoice` in the list of payments, finds nothing instead. Lists are separated by commas.
 
 | Filter | Finds invoices |
 | --- | --- |
