@@ -263,7 +263,8 @@ If there is no code, the page says why:
 - **Another IBAN.** The IBAN differs from the one saved for the vendor, or the vendor has other bank details in the ERP and
   nobody has decided which ones are right.
 - **Nothing to pay.** The invoice is paid, cancelled or without an open amount in the ERP. Credit notes and ignored documents
-  have no code either, and neither has an invoice while a question about its type is open.
+  have no code either, and neither has an invoice while a question is open: whether it is a credit note, or the same
+  invoice as another document.
 - **Contradictions.** The amounts, payments and bookings in the ERP do not fit together, or a part is paid and the ERP does
   not report the rest.
 

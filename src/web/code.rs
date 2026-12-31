@@ -135,8 +135,9 @@ fn unsuitable(doc: &Document) -> Option<String> {
     if doc.status == DocStatus::Ignored {
         return Some("The document is ignored.".into());
     }
-    let open = crate::type_check::open(doc)?;
-    Some(format!("{}.", open.reason()))
+    let question = crate::type_check::open(doc).map(|open| open.reason());
+    let reason = question.or_else(|| crate::same_invoice::hold(doc))?;
+    Some(format!("{}.", reason.trim_end_matches('.')))
 }
 
 #[cfg(test)]

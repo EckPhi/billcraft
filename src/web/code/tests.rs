@@ -26,8 +26,11 @@ impl Fixture {
         });
         let doc = serde_json::from_value(doc).unwrap();
         store.add_document(doc, b"%PDF-1.7 mine").unwrap();
-        // Nothing reads the text here, so the check of the type would never end.
-        store.update(|state| state.documents[0].type_check = None);
+        // Nothing reads the text here, so the checks at the intake would never end.
+        store.update(|state| {
+            let doc = &mut state.documents[0];
+            (doc.type_check, doc.same_invoice) = (None, None);
+        });
         let (app, _) = App::new(store.clone(), true);
         Self {
             _dir: dir,
@@ -188,7 +191,11 @@ async fn only_an_invoice_that_nobody_questions_gets_a_code() {
     let asked: TypeCheck = serde_json::from_value(asked).unwrap();
     fixture.edit(|doc| (doc.doc_type, doc.type_check) = ("invoice".into(), Some(asked)));
     assert!(fixture.refused().await.contains("credit note?"));
-    fixture.edit(|doc| (doc.status, doc.type_check) = (DocStatus::Ignored, None));
+    // Both copies could be paid.
+    let same = serde_json::from_value(json!({"with": ["other"]})).unwrap();
+    fixture.edit(|doc| (doc.type_check, doc.same_invoice) = (None, Some(same)));
+    assert!(fixture.refused().await.contains("same invoice"));
+    fixture.edit(|doc| (doc.status, doc.same_invoice) = (DocStatus::Ignored, None));
     assert!(fixture.refused().await.contains("ignored"));
     fixture.edit(|doc| (doc.status, doc.payment_review) = (DocStatus::Pending, None));
     assert!(fixture.refused().await.contains("not confirmed"));
