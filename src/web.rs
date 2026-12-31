@@ -379,6 +379,9 @@ fn router_with_credentials(
             "/api/integrations/{id}/test-sign-in",
             post(integration_test_sign_in),
         )
+        .route("/api/integrations/{id}/read-again", post(read_mails_again))
+        .route("/api/missed-mails", get(missed_mails))
+        .route("/api/missed-mails/{id}/dismiss", post(missed_mail_dismiss))
         .route(
             "/api/integrations/{id}/forget-session",
             post(integration_forget),
@@ -1168,6 +1171,7 @@ async fn org_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
             s.documents.retain(|d| d.org_id != id);
             s.vendors.retain(|v| v.org_id != id);
             s.integrations.retain(|i| i.org_id != id);
+            s.missed_mails.retain(|mail| mail.org_id != id);
             s.destinations.retain(|d| d.org_id != id);
             s.tags.retain(|t| t.org_id != id);
             s.tag_groups.retain(|g| g.org_id != id);
@@ -2975,6 +2979,7 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
         fresh_session: false,
         last_run: Default::default(),
         processed: vec![],
+        read_again: None,
         created_at: Utc::now(),
     };
     apply_integration(&mut i, &v, false).map_err(bad)?;
@@ -3015,9 +3020,10 @@ async fn integration_patch(
 }
 
 async fn integration_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
-    web.app
-        .store
-        .update(|s| s.integrations.retain(|i| i.id != id));
+    web.app.store.update(|s| {
+        s.integrations.retain(|i| i.id != id);
+        s.missed_mails.retain(|mail| mail.integration_id != id);
+    });
     let _ = std::fs::remove_dir_all(web.app.store.profile_dir(&id));
     ok()
 }
@@ -3032,6 +3038,83 @@ async fn integration_forget(State(web): S, Path(id): Path<String>) -> ApiResult 
             i.processed.clear();
         }
     });
+    ok()
+}
+
+#[derive(Deserialize)]
+struct ReadAgain {
+    /// Empty: all emails since the start date of the integration.
+    #[serde(default)]
+    since: String,
+}
+
+/// The next run reads emails again that BillCraft has already seen.
+async fn read_mails_again(
+    State(web): S,
+    Path(id): Path<String>,
+    Json(body): Json<ReadAgain>,
+) -> ApiResult {
+    if web.app.live.lock().unwrap().contains_key(&id) {
+        return Err(bad("Wait until this integration has finished running"));
+    }
+    let since = body.since.trim();
+    if !since.is_empty() && chrono::NaiveDate::parse_from_str(since, "%Y-%m-%d").is_err() {
+        return Err(bad("The date must look like 2025-01-31"));
+    }
+    web.app.store.update(|s| {
+        let mut integrations = s.integrations.iter_mut();
+        let integration = integrations
+            .find(|i| i.id == id && i.kind == "email")
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Integration not found"))?;
+        let mut orgs = s.organizations.iter();
+        let first = orgs
+            .find(|org| org.id == integration.org_id)
+            .map_or("", |org| &org.skip_before);
+        if !since.is_empty() && since < first {
+            return Err(bad(format!(
+                "This organization skips documents from before {first}"
+            )));
+        }
+        if since.is_empty() {
+            integration.processed.clear();
+        }
+        integration.read_again = (!since.is_empty()).then(|| crate::email::ReadAgain {
+            since: since.into(),
+            ..Default::default()
+        });
+        Ok(())
+    })?;
+    ok()
+}
+
+/// Emails that point to an invoice, but brought no file. The newest is first.
+async fn missed_mails(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_of(&web, &headers)?;
+    let mut mails = web.app.store.read(|s| {
+        let mails = s.missed_mails.iter();
+        mails
+            .filter(|mail| mail.org_id == org.id && !mail.dismissed)
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    mails.sort_by(|a, b| b.date.cmp(&a.date));
+    Ok(Json(json!(mails)))
+}
+
+async fn missed_mail_dismiss(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let known = web.app.store.update(|s| {
+        let mut mails = s.missed_mails.iter_mut();
+        let mail = mails.find(|mail| mail.id == id && mail.org_id == org.id);
+        mail.map(|mail| mail.dismissed = true).is_some()
+    });
+    if !known {
+        return Err(err(StatusCode::NOT_FOUND, "Not found"));
+    }
     ok()
 }
 
