@@ -9,6 +9,7 @@ pub mod link;
 pub mod live;
 pub mod mapping;
 pub mod notify;
+pub mod overview;
 pub mod preview;
 pub mod service;
 pub mod storage;
@@ -415,6 +416,9 @@ impl Connection {
                 results.iter().all(|result| valid_id(&result.request)),
                 HostError::InvalidRequest,
             )?,
+            Request::SendOverview { reader, .. } => {
+                require(valid_id(reader), HostError::InvalidRequest)?;
+            }
             _ => {}
         }
         Ok(())
@@ -717,7 +721,8 @@ impl Connection {
             (Request::ReadUpload { sha256, .. }, Data::ReadUpload(received)) => {
                 received.eq_ignore_ascii_case(sha256)
             }
-            (Request::AnswerRequests { .. }, Data::AnswerRequests(())) => true,
+            (Request::AnswerRequests { .. }, Data::AnswerRequests(()))
+            | (Request::SendOverview { .. }, Data::SendOverview(())) => true,
             _ => false,
         };
         require(valid, HostError::InvalidResponse)?;

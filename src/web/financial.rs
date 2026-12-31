@@ -4,6 +4,7 @@ use crate::financial::link;
 use crate::financial::live;
 use crate::financial::mapping::{self, CheckInput, ExclusionInput, MappingInput, SearchInput};
 use crate::financial::notify::{self, Changes};
+use crate::financial::overview;
 use crate::financial::preview::{self, PreviewInput};
 use crate::financial::service::{
     self, CredentialInput, EnabledInput, Error, RevisionInput, SettingsInput, TrialInput,
@@ -208,6 +209,15 @@ pub(super) async fn allow_requests(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     reply(live::allow(&web.app.store, &org.id, &input))
+}
+
+pub(super) async fn configure_overview(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<overview::Input>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(overview::configure(&web.app.store, &org.id, &input))
 }
 
 pub(super) async fn attach(

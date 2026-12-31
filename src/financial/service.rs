@@ -210,7 +210,10 @@ fn overview_in(
             };
             let live = adapter(state, &record.package)
                 .filter(|entry| super::live::supported(&entry.definition))
-                .map(|_| super::live::view(board, db, org, &record, status == Status::Enabled))
+                .map(|entry| {
+                    let enabled = status == Status::Enabled;
+                    super::live::view(board, db, org, &record, &entry.definition, enabled)
+                })
                 .transpose()?;
             Ok::<_, Error>(View {
                 status,
@@ -803,6 +806,7 @@ impl<'a> Session<'a> {
                         | Operation::ReadChanges
                         | Operation::ReadUpload
                         | Operation::AnswerRequests
+                        | Operation::SendOverview
                 ) && (!observed.succeeded || observed.last_failure.is_some())
                 {
                     return Err(Error::Erp(Outcome::UnexpectedResponse, None));

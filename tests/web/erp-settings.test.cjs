@@ -18,7 +18,7 @@ async function harness(overview, responses = {}, open = (context) => context.erp
     get textContent() { return this.children.join(''); }, set textContent(value) { this.children = [value]; },
   });
   const context = vm.createContext({
-    h, currentOrg: 'org', S: { state: { organization: 'My Company' }, plugins: [] }, avatar: () => null, location: { replace: (hash) => visited.push(hash) },
+    h, currentOrg: 'org', setTimeout: () => 0, S: { state: { organization: 'My Company' }, plugins: [] }, avatar: () => null, location: { origin: 'https://bc.example.com', replace: (hash) => visited.push(hash) }, instancePath: (path) => '/app' + path,
     checkbox: (label, checked, hint) => { const input = h('input', { type: 'checkbox', checked, 'aria-label': label }); return Object.assign(h('label', {}, input, label, hint), { input }); }, inp: (value, attrs) => h('input', { value, ...attrs }),
     sel: (value, options, attrs) => h('select', { value, ...attrs }, options.map(([, label]) => label)),
     field: (label, input, hint) => h('div', {}, label, input, hint), rowItem: (...items) => h('div', {}, ...items),
@@ -231,4 +231,39 @@ test('every request that a plugin can declare has a name', async () => {
   assert.match(text, /Create and update draft credit notes/);
   // Without a name, a request follows the one before it directly.
   assert.doesNotMatch(text, /\/api\/\S+\s+POST/);
+});
+
+test('an administrator turns the open work on, with an address for its links', async () => {
+  const live = (overview) => ({ status: { condition: 'connected' }, heard_at: null, uploads: false, overview });
+  const at = (overview) => ({ connection: { ...connection, status: 'enabled', live: live(overview) }, adapters: [adapter] });
+  const path = '/api/erp-connection/overview', label = 'Show open work in the ERP';
+  const page = await harness(at({ enabled: false, address: null, delivery: null }), { [path]: at({ enabled: true, address: 'https://bc.example.com/app', delivery: { condition: 'sent', at: 1, on: true } }) });
+  assert.equal(page.input(label).attrs.checked, false);
+  assert.equal(page.input('Address for links'), undefined);
+  await page.input(label).onchange({ currentTarget: page.input(label) });
+  // The address where the administrator uses BillCraft right now.
+  assert.deepEqual(page.calls.at(-1), { method: 'PUT', path, body: { revision: 'r1', enabled: true, address: 'https://bc.example.com/app' } });
+  assert.match(page.text(), /Last sent/);
+  const address = page.input('Address for links');
+  address.value = ' ';
+  await address.onchange({ currentTarget: address });
+  assert.deepEqual(page.calls.at(-1).body, { revision: 'r1', enabled: true, address: '' });
+
+  const old = await harness(at({ enabled: true, address: null, delivery: { condition: 'module_outdated' } }));
+  assert.match(old.text(), /Update it there/);
+  const stuck = await harness(at({ enabled: false, address: '', delivery: { condition: 'failed', outcome: 'erp_error', http_status: 500 } }), { [path]: at({ enabled: true, address: '', delivery: null }) });
+  assert.match(stuck.text(), /may still show earlier entries/);
+  await stuck.input(label).onchange({ currentTarget: stuck.input(label) });
+  assert.equal(stuck.calls.at(-1).body.address, '', 'links that were turned off stay off');
+  const typing = await harness(at({ enabled: true, address: 'https://a.example.com', delivery: null }), { '/api/erp-connection/requests': at({ enabled: true, address: 'https://a.example.com', delivery: null }) });
+  typing.input('Address for links').value = 'https://b.example.com';
+  await typing.input('Accept PDFs uploaded in the ERP').onchange({ currentTarget: typing.input('Accept PDFs uploaded in the ERP') });
+  assert.equal(typing.input('Address for links').value, 'https://b.example.com');
+  assert.match(typing.text(), /not saved yet/);
+  await typing.input('Address for links').onblur({ currentTarget: typing.input('Address for links') });
+  assert.equal(typing.calls.at(-1).body.address, 'https://b.example.com');
+  const never = await harness(at({ enabled: false, address: null, delivery: { condition: 'failed', outcome: 'erp_error', http_status: 500 } }));
+  assert.doesNotMatch(never.text(), /may still show earlier entries/);
+  const none = await harness(at(null));
+  assert.equal(none.input(label), undefined, 'an older adapter cannot send it');
 });

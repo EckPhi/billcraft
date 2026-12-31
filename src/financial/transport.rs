@@ -191,6 +191,12 @@ pub fn declared(definition: &serde_json::Value) -> anyhow::Result<Vec<EndpointGr
         .map_err(|error| anyhow::anyhow!("Invalid financial integration endpoints: {error}"))
 }
 
+/// Whether an adapter has an endpoint for an operation.
+pub(super) fn offers(definition: &serde_json::Value, operation: Operation) -> bool {
+    declared(definition)
+        .is_ok_and(|endpoints| endpoints.iter().any(|found| found.operation == operation))
+}
+
 /// The endpoints in a package manifest, bound to an origin.
 pub fn granted(definition: &serde_json::Value, origin: &Url) -> anyhow::Result<Vec<Endpoint>> {
     let grants = declared(definition)?;
@@ -250,7 +256,7 @@ fn check_endpoints(origin: &Url, endpoints: &[Endpoint]) -> anyhow::Result<()> {
                 // These change what the ERP remembers, so a cache must not answer them.
                 && (!matches!(
                     endpoint.operation,
-                    Operation::ReadChanges | Operation::AnswerRequests
+                    Operation::ReadChanges | Operation::AnswerRequests | Operation::SendOverview
                 ) || endpoint.method == Method::POST),
             "Invalid financial integration endpoint grant"
         );

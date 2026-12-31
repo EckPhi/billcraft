@@ -552,6 +552,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
     tx.execute_batch(crate::financial::transfer::storage::SCHEMA)?;
     tx.execute_batch(crate::financial::bank::storage::SCHEMA)?;
     tx.execute_batch(crate::financial::live::SCHEMA)?;
+    crate::financial::overview::migrate(&tx)?;
     tx.execute_batch(crate::export::booking::storage::SCHEMA)?;
     tx.execute_batch(crate::export::booking::schedule::SCHEMA)?;
     tx.execute_batch(crate::attention::SCHEMA)?;

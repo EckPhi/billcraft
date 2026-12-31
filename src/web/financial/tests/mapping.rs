@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 mod transfer;
 
-const OPERATIONS: [&str; 16] = [
+const OPERATIONS: [&str; 17] = [
     "capabilities",
     "search_records",
     "resolve_vendor",
@@ -29,6 +29,7 @@ const OPERATIONS: [&str; 16] = [
     "read_changes",
     "read_upload",
     "answer_requests",
+    "send_overview",
 ];
 
 /// An adapter that sends each request to the endpoint named like its operation, and returns the
@@ -209,6 +210,8 @@ struct Feed {
     results: Vec<contract::RequestResult>,
     files: BTreeMap<String, Vec<u8>>,
     accepts: Vec<String>,
+    /// What BillCraft told about its open work.
+    overviews: Vec<Option<contract::OpenWork>>,
     /// Requests that wait right now.
     waiting: Arc<()>,
 }
@@ -222,6 +225,7 @@ impl Default for Feed {
             results: vec![],
             files: BTreeMap::new(),
             accepts: vec![],
+            overviews: vec![],
             waiting: Arc::new(()),
         }
     }
@@ -516,6 +520,10 @@ impl Books {
             contract::Request::AnswerRequests { results } => {
                 self.feed.results.extend(results.iter().cloned());
                 Data::AnswerRequests(())
+            }
+            contract::Request::SendOverview { overview, .. } => {
+                self.feed.overviews.push(overview.clone());
+                Data::SendOverview(())
             }
             contract::Request::Health => panic!("unexpected health check"),
             contract::Request::Coverage(query) => {

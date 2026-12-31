@@ -321,6 +321,10 @@ fn router_with_credentials(
             "/api/erp-connection/requests",
             put(financial::allow_requests),
         )
+        .route(
+            "/api/erp-connection/overview",
+            put(financial::configure_overview),
+        )
         .route("/api/erp-connection/test", post(financial::test))
         .route("/api/erp-connection/try", post(financial::try_out))
         .route(
