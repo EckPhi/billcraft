@@ -2,6 +2,9 @@
 use super::*;
 use crate::payment::key::{self, SavedKey};
 use crate::payment::{plugin, storage::Job, Settings as OcrSettings, Setup};
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+use std::sync::Mutex;
 
 fn document(
     web: &Web,
@@ -600,7 +603,7 @@ async fn source_pdf(
     headers: &HeaderMap,
     id: &str,
     page: u32,
-) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
+) -> Result<(Vec<u8>, u32), (StatusCode, Json<Value>)> {
     let doc = document(web, headers, id)?;
     let setup = config(web, &doc.org_id)?;
     let job = web
@@ -651,7 +654,8 @@ async fn source_pdf(
         }
         _ => 0,
     };
-    if page == 0 || page > pages.max(local_pages) || page > 20 {
+    let pages = pages.max(local_pages).min(20);
+    if page == 0 || page > pages {
         return Err(err(StatusCode::NOT_FOUND, "Unknown source page"));
     }
     let path = web.app.store.pdf_path(&doc.pdf_file);
@@ -662,10 +666,13 @@ async fn source_pdf(
     if length > 20 << 20 {
         return Err(bad("PDF exceeds source preview limit"));
     }
-    tokio::fs::read(path)
+    let pdf = tokio::fs::read(path)
         .await
-        .map_err(|_| bad("Original PDF unavailable"))
+        .map_err(|_| bad("Original PDF unavailable"))?;
+    Ok((pdf, pages))
 }
+
+const PAGES: header::HeaderName = header::HeaderName::from_static("x-document-pages");
 
 /// Rendering has its own global bound; no unbounded concurrent Poppler subprocesses.
 fn viewer_slot() -> Result<tokio::sync::SemaphorePermit<'static>, (StatusCode, Json<Value>)> {
@@ -683,19 +690,63 @@ pub(super) async fn source(
     headers: HeaderMap,
     Path((id, page)): Path<(String, u32)>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    let pdf = source_pdf(&web, &headers, &id, page).await?;
+    let (pdf, pages) = source_pdf(&web, &headers, &id, page).await?;
     let _slot = viewer_slot()?;
     let bytes = crate::payment::qr::render_page(&pdf, page)
         .await
         .map_err(|_| bad("Cannot render source page; install Poppler"))?;
     Ok((
         [
-            (header::CONTENT_TYPE, "image/png"),
-            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_TYPE, "image/png".to_owned()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            // How many pages can be shown.
+            (PAGES, pages.to_string()),
         ],
         bytes,
     )
         .into_response())
+}
+
+/// The boxes around the values of a page, to pick a value for a field.
+pub(super) async fn boxes(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, page)): Path<(String, u32)>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let (pdf, _) = source_pdf(&web, &headers, &id, page).await?;
+    // Saving opens the document again, and a scan takes seconds to read.
+    type Read = ((Vec<u8>, u32), Value);
+    static KNOWN: Mutex<VecDeque<Read>> = Mutex::new(VecDeque::new());
+    let key = (Sha256::digest(&pdf).to_vec(), page);
+    let known = || {
+        let known = KNOWN.lock().unwrap_or_else(|error| error.into_inner());
+        let found = known.iter().find(|(known, _)| *known == key);
+        found.map(|(_, boxes)| boxes.clone())
+    };
+    let answer =
+        |boxes: Value| Ok(([(header::CACHE_CONTROL, "no-store")], Json(boxes)).into_response());
+    if let Some(boxes) = known() {
+        return answer(boxes);
+    }
+    // Tesseract can need all processors for a page, so the next page waits.
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _slot = SLOT.acquire().await;
+    if let Some(boxes) = known() {
+        return answer(boxes);
+    }
+    let boxes = crate::payment::boxes::read(&pdf, page)
+        .await
+        .map_err(|error| bad(error.to_string()))?;
+    let readable = boxes.problem.is_none();
+    let boxes = json!(boxes);
+    if readable {
+        let mut known = KNOWN.lock().unwrap_or_else(|error| error.into_inner());
+        known.push_back((key, boxes.clone()));
+        if known.len() > 40 {
+            known.pop_front();
+        }
+    }
+    answer(boxes)
 }
 
 #[derive(Deserialize)]
@@ -710,7 +761,7 @@ pub(super) async fn place(
     Path((id, page)): Path<(String, u32)>,
     Query(Quote { quote }): Query<Quote>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let pdf = source_pdf(&web, &headers, &id, page).await?;
+    let (pdf, _) = source_pdf(&web, &headers, &id, page).await?;
     let _slot = viewer_slot()?;
     Ok(Json(
         json!({ "region": crate::payment::local::place(&pdf, page, &quote).await }),

@@ -611,6 +611,7 @@ function render() {
     view = h("div", { class: "boot" }, "Something went wrong: " + e.message);
   }
   $("#root").replaceChildren(view);
+  if (openViewer && !openViewer.element.isConnected) openViewer.leave();
   if (a === "inbox") {
     const list = $(".inbox-list", view);
     if (list?.clientHeight) list.scrollTop = inboxView.listTop;
@@ -1035,14 +1036,16 @@ function pdfTextLabel(t) {
 function fieldSource(d, selected, label, org, title = "Invoice source") {
   if (!selected) return ""; // replaceChildren(null) would print "null"
   const name = { manual: "Manual", ocr: "OCR", qr: "QR", e_invoice: "E-invoice" }[selected.kind];
-  // Invoice data is in a file and not at a place on a page.
-  const evidence = selected.kind === "e_invoice" ? null : selected.evidence || (selected.page ? { page: selected.page } : null);
+  const evidence = placeOfSource(selected);
   return h("span", { class: "invoice-source field-source", "aria-label": `Source for ${label}` },
     name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
     evidence ? h("button", { type: "button", class: "btn sm",
       "aria-label": `Source for ${label}, page ${evidence.page}`,
       onclick: () => paymentSource(d, evidence, org, selected.payload ?? null, title) }, `Page ${evidence.page}`) : null);
 }
+
+/** Where a value is printed. Invoice data is in a file and not at a place on a page. */
+const placeOfSource = (source) => !source || source.kind === "e_invoice" ? null : source.evidence || (source.page ? { page: source.page } : null);
 
 function invoiceCandidateSource(candidate) {
   return { kind: candidate.e_invoice ? "e_invoice" : candidate.ocr ? "ocr" : "pdf_text", evidence: candidate.evidence };
@@ -1113,25 +1116,404 @@ function reviewFold(d, title, ...content) {
   return { element, summary: (value, check) => { text.replaceChildren(check ? h("span", { class: "fold-check" }, check) : value || "Empty"); } };
 }
 
-/** The PDF, or the page with a value marked on it. */
-function reviewViewer(d) {
+const PICK_KINDS = { date: "a date", amount: "an amount", iban: "an IBAN", bic: "a BIC", email: "an email address",
+  phone: "a phone number", website: "a website" };
+// A name in capitals can look like a BIC, and most numbers can be a phone number.
+const SURE_KINDS = ["date", "amount", "iban", "email", "website"];
+const pickFits = (target, box) => target.kind === "text" || Boolean(box.values[target.kind] && !(target.positive && box.values[target.kind].startsWith("-")));
+const pickValue = (target, box) => box.values[target.kind] ?? box.text;
+
+/** The box that a field has its value from. The same value can be printed several times. */
+function boxOfField(target, page, boxes) {
+  const value = target.value().trim();
+  const evidence = target.evidence();
+  // What a person typed or saved has no place. It can still be on the page.
+  if (!value || (evidence && evidence.page !== page)) return null;
+  const compact = (text) => text.replace(/\s/g, "").toLowerCase();
+  const equal = boxes.filter((box) => pickFits(target, box) && (target.kind === "amount"
+    ? decimalKey(pickValue(target, box)) === decimalKey(value) : compact(pickValue(target, box)) === compact(value)));
+  const [left, top, right, bottom] = evidence?.region || [0, 0, 0, 0];
+  const inside = ({ region }) => {
+    const [x, y] = [(region[0] + region[2]) / 2, (region[1] + region[3]) / 2];
+    return left <= x && x <= right && top <= y && y <= bottom;
+  };
+  return (evidence?.region && equal.find(inside)) || equal.find((box) => evidence?.quote?.includes(box.text)) || equal[0] || null;
+}
+
+/** The fields that a value of the document can go to, and the last pick to undo. */
+function valuePicker() {
+  const targets = new Map();
+  let undoes = null;
+  const picker = {
+    targets, active: null, undo: null, view: null,
+    /** A target has a label, a kind, its input, evidence(), mark(evidence), snapshot() and restore(snapshot). */
+    add(name, target) {
+      const known = targets.get(name);
+      if (known?.input !== target.input) {
+        target.input.addEventListener("focus", () => picker.activate(name));
+        // A field that already has the focus can take another value.
+        target.input.addEventListener("click", () => picker.activate(name));
+        // Undo would lose what was typed after the pick.
+        target.input.addEventListener("input", () => { if (undoes === name) picker.saved(); });
+        target.input.addEventListener("blur", (event) => { if (!picker.view?.contains(event.relatedTarget)) picker.activate(null); });
+      }
+      targets.set(name, { ...target, value: target.value ?? (() => String(target.input.value ?? "")) });
+    },
+    // Fields that a template or the type of the document hides are no targets.
+    open: () => [...targets].filter(([, { input }]) => !input.disabled && input.isConnected && !input.closest("[hidden]")),
+    activate(name) {
+      if (picker.active === name) return;
+      picker.active = name;
+      picker.view?.draw(name ? null : undefined);
+    },
+    use(name, box, page) {
+      const target = targets.get(name);
+      if (!target?.input.isConnected) return;
+      if (target.input.disabled) return picker.view.draw("BillCraft is still saving. Try again in a moment.");
+      if (!pickFits(target, box)) return picker.view.draw(`“${box.text}” is not ${target.positive && box.values.amount ? "an amount to transfer" : PICK_KINDS[target.kind]}, so ${target.label} did not change.`);
+      const before = target.snapshot();
+      undoes = null;
+      const value = pickValue(target, box);
+      target.input.value = value;
+      // The same as typing it, so that a later suggestion never replaces it.
+      target.input.dispatchEvent(new Event("input", { bubbles: true }));
+      target.mark({ page, quote: box.text, region: box.region });
+      picker.active = null;
+      undoes = name;
+      picker.undo = () => { 
+        picker.undo = undoes = null;
+        // The payment details can be drawn again in the meantime.
+        targets.get(name).restore(before);
+        picker.view.draw(`${target.label} is back to what it was.`);
+      };
+      picker.view.draw(`${target.label} is now ${value}.${name.startsWith("pay_") ? " Check the payment details, then save." : ""}`, box);
+    },
+    // What was saved can't be undone here.
+    saved() { picker.undo = undoes = null; picker.view?.draw(); },
+    changed() { picker.view?.paint(); },
+    ready() { picker.view?.retry(); },
+  };
+  return picker;
+}
+
+/** Fetches the pages one after another, because the server draws only a few at a time. */
+async function fetchPage(path, org, live, signal) {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await fetch(instancePath(path), { credentials: "same-origin", headers: { "X-Org": org }, signal });
+    if (response.ok || !live()) return response;
+    if (response.status !== 429 || attempt === 5) throw Object.assign(new Error("Page unavailable"), { status: response.status });
+    await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
+  }
+}
+
+/** The pages of the document with a box around each value, to fill the fields from. Or the PDF itself. */
+function reviewViewer(d, picker) {
   const org = currentOrg;
-  const frame = h("iframe", { src: `/api/documents/${d.id}/pdf#toolbar=0&view=FitH`, title: "Invoice viewer" });
+  const frame = h("iframe", { title: "Invoice viewer", hidden: true });
   const source = h("div", { class: "viewer-source", hidden: true });
-  const element = h("section", { class: "review-viewer", "aria-label": "Document" }, frame, source);
-  return {
-    id: d.id, org,
-    element,
+  const status = h("div", { class: "viewer-status", role: "status" });
+  const undo = h("button", { type: "button", class: "btn sm", hidden: true, onclick: () => picker.undo?.() }, "Undo");
+  const cancel = h("button", { type: "button", class: "btn sm", hidden: true, onmousedown: (event) => event.preventDefault(),
+    onclick: () => { document.activeElement?.blur?.(); picker.activate(null); } }, "Cancel");
+  const toggle = h("button", { type: "button", class: "btn sm", onclick: () => (mode === "pages" ? show("pdf") : load()) }, "Show PDF");
+  const list = h("div", { class: "viewer-pages" });
+  const scroll = h("div", { class: "viewer-scroll" }, list);
+  const element = h("section", { class: "review-viewer", "aria-label": "Document" },
+    h("div", { class: "viewer-tools" }, status, undo, cancel, toggle), scroll, source, frame);
+  const live = () => element.isConnected;
+  const pages = new Map();
+  let mode = "pages";
+  let message = null;
+  let marked = null;
+  let started = false;
+  // The text of a new PDF is read after it arrives.
+  let waiting = false;
+  // A place that a person asked for before the pages were there.
+  let wanted = null;
+  const leaving = new AbortController();
+  const fetchHere = (path) => fetchPage(path, org, live, leaving.signal);
+
+  const show = (next, why) => {
+    mode = next;
+    scroll.hidden = next !== "pages";
+    frame.hidden = next !== "pdf";
+    source.hidden = true;
+    if (next === "pdf" && !frame.getAttribute("src")) frame.setAttribute("src", instancePath(`/api/documents/${d.id}/pdf#toolbar=0&view=FitH`));
+    toggle.textContent = next === "pages" ? "Show PDF" : "Pick values";
+    draw(why ?? undefined);
+  };
+  /** `text` says what happened. Without it, the line says what a person can do. */
+  const draw = (text, box) => {
+    message = text ?? null;
+    if (box !== undefined) marked = box;
+    const target = picker.targets.get(picker.active);
+    if (target && text === null) {
+      const page = pages.get(target.evidence()?.page);
+      marked = page?.boxes ? boxOfField(target, page.number, page.boxes) : null;
+    }
+    const unread = [...pages.values()].find((page) => page.problem)?.problem;
+    status.textContent = message ?? (mode !== "pages" ? "" : target ? `Click the value for ${target.label} on the page.`
+      : unread ?? (matchMedia("(hover: hover)").matches ? "Click a value on the page, or drag it onto a field." : "Tap a value on the page to use it."));
+    undo.hidden = !picker.undo;
+    cancel.hidden = !(target && mode === "pages");
+    paint();
+  };
+  const paint = () => {
+    const target = picker.targets.get(picker.active);
+    element.classList.toggle("choosing", Boolean(target));
+    const open = picker.open().map(([, field]) => field);
+    for (const page of pages.values()) {
+      if (!page.boxes) continue;
+      const used = new Map();
+      for (const field of open) {
+        const box = boxOfField(field, page.number, page.boxes);
+        if (box) used.set(box, [...(used.get(box) || []), field.label]);
+      }
+      for (const [box, button] of page.buttons) {
+        const labels = used.get(box);
+        const fits = target && target.kind !== "text" && pickFits(target, box);
+        button.className = `value-box${labels ? " used" : Object.keys(box.values).length ? "" : " plain"}${fits ? " fits" : ""}${box === marked ? " marked" : ""}`;
+        button.title = labels ? `Used for ${labels.join(", ")}` : "Not used yet";
+        button.setAttribute("aria-label", `${box.text}, ${labels ? `used for ${labels.join(", ")}` : "not used yet"}`);
+      }
+    }
+  };
+  const menu = (button, box, page) => {
+    // The most likely fields first: codes are numbers, other text is a name or an address.
+    const code = /\d{3}/.test(box.text) && !/\s/.test(box.text);
+    const codes = ["invoice_id", "pay_reference", "po_number", "vendor_vat_id", "vendor_tax_id", "credited_invoice"];
+    const typed = SURE_KINDS.some((kind) => box.values[kind]);
+    const options = picker.open().filter(([, target]) => (typed ? target.kind !== "text" : true) && pickFits(target, box));
+    const rank = ([name, target]) => (!typed && target.kind === "text" && codes.includes(name) !== code ? 2 : 0) + (target.value().trim() ? 1 : 0);
+    options.sort((a, b) => rank(a) - rank(b));
+    if (!options.length) return draw("No field on this invoice takes this value.");
+    const close = popup(button, [h("div", { class: "mh" }, "Use this value as"), options.map(([name, target]) =>
+      h("button", { type: "button", class: "mi", onclick: () => { close(); button.focus(); picker.use(name, box, page); } },
+        h("span", {}, target.label), h("span", { class: "pick-now" }, target.value().trim() || "Empty")))]);
+  };
+
+  /** Follows the mouse until the value is dropped on a field. A finger scrolls the page instead and can tap a value. */
+  let dragged = false;
+  const drag = (start, box, page) => {
+    dragged = false;
+    if (start.button !== 0 || start.pointerType === "touch") return;
+    const form = element.parentElement?.querySelector(".review-form");
+    const area = form?.querySelector(".review-scroll");
+    let ghost = null;
+    let over = null;
+    let fold = null;
+    let timer;
+    let scrolling;
+    let step = 0;
+    const holder = (name) => [...form.querySelectorAll("[data-field]")].filter((node) => node.dataset.field === name);
+    const clear = () => form?.querySelectorAll(".pick-fits, .pick-no, .pick-over").forEach((node) => node.classList.remove("pick-fits", "pick-no", "pick-over"));
+    const begin = () => {
+      dragged = true;
+      ghost = h("div", { class: "pick-ghost" }, box.text);
+      document.body.append(ghost);
+      document.body.classList.add("picking");
+      picker.active = null;
+      for (const [name, target] of picker.open()) holder(name).forEach((node) => node.classList.add(pickFits(target, box) ? "pick-fits" : "pick-no"));
+      scrolling = setInterval(() => { if (step) area.scrollBy(0, step); }, 16);
+      draw("Drop it on a marked field.");
+    };
+    const move = (event) => {
+      if (!form || !live()) return stop();
+      if (!ghost) {
+        if (Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 5) return;
+        begin();
+      }
+      ghost.style.left = `${event.clientX + 12}px`;
+      ghost.style.top = `${event.clientY + 12}px`;
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      const name = hit?.closest(".review-form [data-field]")?.dataset.field;
+      over = picker.targets.has(name) ? name : null;
+      form.querySelectorAll(".pick-over").forEach((node) => node.classList.remove("pick-over"));
+      if (over) holder(over).forEach((node) => node.classList.add("pick-over"));
+      const edge = area.getBoundingClientRect();
+      const inside = event.clientX > edge.left && event.clientX < edge.right;
+      step = inside && event.clientY < edge.top + 36 ? -9 : inside && event.clientY > edge.bottom - 36 ? 9 : 0;
+      const closed = hit?.closest(".review-form details:not([open])") ?? null;
+      if (closed !== fold) {
+        clearTimeout(timer);
+        fold = closed;
+        if (closed) {
+          timer = setTimeout(() => {
+            closed.open = true;
+            for (const [field, target] of picker.open()) holder(field).forEach((node) => node.classList.add(pickFits(target, box) ? "pick-fits" : "pick-no"));
+          }, 450);
+        }
+      }
+    };
+    const stop = () => {
+      clearTimeout(timer);
+      clearInterval(scrolling);
+      ghost?.remove();
+      clear();
+      document.body.classList.remove("picking");
+      for (const [type, listener] of listeners) window.removeEventListener(type, listener, true);
+    };
+    const drop = () => {
+      const dropped = ghost && live();
+      stop();
+      // The click after the drop comes first.
+      setTimeout(() => { dragged = false; }, 0);
+      if (!dropped) return;
+      if (over) picker.use(over, box, page);
+      else draw();
+    };
+    // The mouse button can still be down, and the next press starts anew.
+    const abort = () => { const shown = ghost; stop(); if (shown) draw(); };
+    const listeners = [["pointermove", move], ["pointerup", drop], ["pointercancel", abort], ["blur", abort],
+      ["keydown", (event) => { if (event.key === "Escape" && ghost) { event.preventDefault(); event.stopPropagation(); abort(); } }]];
+    for (const [type, listener] of listeners) window.addEventListener(type, listener, true);
+  };
+  const addBoxes = (page, found) => {
+    page.boxes = found.boxes;
+    page.problem = found.problem;
+    page.buttons = new Map(found.boxes.map((box, index) => {
+      const [left, top, right, bottom] = box.region;
+      const button = h("button", { type: "button", class: "value-box", tabindex: index ? -1 : 0,
+        style: `left:${left * 100}%;top:${top * 100}%;width:${(right - left) * 100}%;height:${(bottom - top) * 100}%`,
+        // The field keeps the focus while a person chooses its value.
+        onmousedown: (event) => event.preventDefault(),
+        onpointerdown: (event) => drag(event, box, page.number),
+        onclick: (event) => {
+          // The Enter key also clicks, without a mouse.
+          if (dragged && event.detail) return;
+          if (picker.active) picker.use(picker.active, box, page.number);
+          else menu(button, box, page.number);
+        } });
+      return [box, button];
+    }));
+    const buttons = [...page.buttons.values()];
+    // One stop for the Tab key per page. The arrow keys go from value to value.
+    page.area.addEventListener("keydown", (event) => {
+      const at = buttons.indexOf(document.activeElement);
+      const next = { ArrowDown: at + 1, ArrowRight: at + 1, ArrowUp: at - 1, ArrowLeft: at - 1, Home: 0, End: buttons.length - 1 }[event.key];
+      if (at < 0 || !buttons[next]) return;
+      event.preventDefault();
+      buttons[at].tabIndex = -1;
+      buttons[next].tabIndex = 0;
+      buttons[next].focus();
+    });
+    page.area.append(...buttons);
+  };
+  const path = (number) => `/api/documents/${d.id}/payment/pages/${number}`;
+  const READING = "Reading the values of the page…";
+  let pictures = Promise.resolve();
+  const unread = new Set();
+  let busy = false;
+  /** Reads one page at a time, first the one a person looks at, so that the rest of the app is not kept waiting. */
+  const readPages = async () => {
+    if (busy) return;
+    busy = true;
+    while (unread.size && live() && !leaving.signal.aborted) {
+      const view = scroll.getBoundingClientRect();
+      const visible = ({ area }) => { const place = area.getBoundingClientRect(); return place.bottom > view.top && place.top < view.bottom; };
+      const page = [...unread].find(visible) ?? [...unread][0];
+      unread.delete(page);
+      try {
+        addBoxes(page, await (await fetchHere(`${path(page.number)}/boxes`)).json());
+      } catch { page.note.textContent ||= "The values of this page could not be read. Type them into the fields."; }
+      if (live()) draw(message === READING ? undefined : message ?? undefined);
+    }
+    busy = false;
+  };
+  const loadPage = (page, picture) => {
+    if (page.loading) return page.loading;
+    // A scan can take a while to read, and its picture does not wait for that.
+    unread.add(page);
+    readPages();
+    page.loading = pictures = pictures.then(async () => {
+      if (leaving.signal.aborted) return;
+      try {
+        const url = URL.createObjectURL(await (picture ?? await fetchHere(path(page.number))).blob());
+        page.image.onload = page.image.onerror = () => URL.revokeObjectURL(url);
+        page.image.src = url;
+        page.area.classList.remove("loading");
+      } catch { page.note.textContent = "This page can't be shown here. Use Show PDF."; }
+    });
+    return page.loading;
+  };
+  const near = new IntersectionObserver((entries) => {
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting) continue;
+      near.unobserve(target);
+      loadPage([...pages.values()].find((page) => page.area === target));
+    }
+  }, { root: scroll, rootMargin: "400px" });
+  /** Without pages, the PDF is shown as before. */
+  const load = async () => {
+    if (pages.size) return show("pages");
+    if (started) return;
+    started = true;
+    const again = mode === "pdf";
+    if (!again) show("pages", "Loading the document…");
+    try {
+      const picture = await fetchHere(path(1));
+      const count = Number(picture.headers.get("X-Document-Pages")) || 1;
+      for (let number = 1; number <= count; number += 1) {
+        const page = { number, image: h("img", { alt: `Page ${number}` }), note: h("p", { class: "muted small" }) };
+        page.area = h("div", { class: "viewer-page loading" }, page.image);
+        pages.set(number, page);
+        list.append(page.area, page.note);
+      }
+      if (count === 20) list.append(h("p", { class: "muted small" }, "Only the first 20 pages can be shown here. Use Show PDF for more."));
+      const [first, ...others] = pages.values();
+      if (mode === "pages" || again) show("pages", READING);
+      loadPage(first, picture);
+      for (const page of others) near.observe(page.area);
+    } catch (error) {
+      waiting = error.status === 404;
+      if (live()) show("pdf", error.status === 404 ? "Values can be picked once the text of the PDF is read." : "The values of this PDF could not be read.");
+    } finally { started = false; }
+    if (wanted && live()) viewer.show(wanted);
+    wanted = null;
+  };
+  const viewer = {
+    id: d.id, org, element, draw, paint, load,
+    contains: (node) => Boolean(node) && element.contains(node),
+    // The text of a new PDF can arrive while its invoice is open.
+    retry() { if (waiting && !pages.size) load(); },
+    leave() { leaving.abort(); },
     // A small screen shows the document above the form, and a dialog covers it.
     ready: () => element.isConnected && innerWidth > 900 && !document.querySelector("dialog[open]"),
-    show(evidence) {
-      const back = h("button", { type: "button", class: "btn sm", onclick: () => { source.hidden = true; frame.hidden = false; } }, "Show PDF");
-      source.replaceChildren(h("div", { class: "viewer-bar" }, h("b", {}, `Page ${evidence.page}`),
-        h("span", { class: "viewer-quote" }, evidence.quote || ""), back), sourcePage(d, evidence, org));
-      frame.hidden = true;
-      source.hidden = false;
+    async show(evidence) {
+      if (started) { wanted = evidence; return; }
+      const page = pages.get(evidence.page);
+      if (!page) {
+        const back = h("button", { type: "button", class: "btn sm", onclick: () => show(mode) }, "Close");
+        source.replaceChildren(h("div", { class: "viewer-bar" }, h("b", {}, `Page ${evidence.page}`),
+          h("span", { class: "viewer-quote" }, evidence.quote || ""), back), sourcePage(d, evidence, org));
+        frame.hidden = scroll.hidden = true;
+        source.hidden = false;
+        return;
+      }
+      if (mode !== "pages") show("pages");
+      list.querySelectorAll(".payment-region").forEach((node) => node.remove());
+      marked = null;
+      draw(`Page ${evidence.page}${evidence.quote ? `: ${evidence.quote}` : ""}`);
+      page.area.scrollIntoView({ block: "nearest" });
+      loadPage(page);
+      await page.loading;
+      let { region } = evidence;
+      if (!region && evidence.quote) {
+        region = await fetchHere(`${path(page.number)}/place?quote=${encodeURIComponent(evidence.quote)}`)
+          .then((response) => response.json()).then((found) => found.region, () => null);
+      }
+      if (!region || !live()) return;
+      const [left, top, right, bottom] = region;
+      const mark = h("div", { class: "payment-region", style: `left:${left * 100}%;top:${top * 100}%;width:${(right - left) * 100}%;height:${(bottom - top) * 100}%` });
+      list.querySelectorAll(".payment-region").forEach((node) => node.remove());
+      page.area.append(mark);
+      mark.scrollIntoView({ block: "nearest" });
     },
   };
+  picker.view = viewer;
+  // The pane is not on the page yet.
+  setTimeout(() => { if (live()) load(); }, 0);
+  return viewer;
 }
 let openViewer = null;
 
@@ -1148,6 +1530,8 @@ function creditNoteQuestion(d, heading, negative, org, answer) {
 }
 
 function docPane(d, extra, review, sourceLabel) {
+  // The server stops reading a scan that nobody looks at.
+  openViewer?.leave();
   if (!d) {
     return h("section", { class: "pane" }, h("div", { class: "pane-empty" }, h("div", {}, icon("pointer", "big"), h("div", { style: "margin:10px 0 14px" }, "Choose an invoice to preview"),
       h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), "Add Integration"))));
@@ -1161,6 +1545,7 @@ function docPane(d, extra, review, sourceLabel) {
   const vendorLabels = { vendor_address: "Address", vendor_vat_id: "VAT ID", vendor_tax_id: "Tax ID", vendor_email: "Email", vendor_phone: "Phone", vendor_website: "Website" };
   const labels = { ...invoiceLabels, ...vendorLabels };
   const draftKey = review ? `${currentOrg}:${d.id}` : null;
+  const picks = review ? valuePicker() : null;
   const retained = review ? S.ui.inboxInvoiceDrafts.get(draftKey) : undefined;
   const savedVendorDetails = d.metadata?.invoice_vendor_details || {};
   for (const name of Object.keys(vendorLabels)) f[name] = inp(savedVendorDetails[name] || "");
@@ -1212,6 +1597,34 @@ function docPane(d, extra, review, sourceLabel) {
     sources[name] = h("div", { class: "invoice-source" });
     selectedSlots[name] = h("div", { class: "invoice-source" + (review ? " field-origin" : "") });
     if (review) paintSource(name);
+    if (review && labels[name] && !["vendor", "currency"].includes(name)) {
+      picks.add(name, {
+        label: vendorLabels[name] ? `Vendor ${vendorLabels[name].replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase())}` : labels[name],
+        kind: { date: "date", amount: "amount", vendor_email: "email", vendor_phone: "phone", vendor_website: "website" }[name] || "text", input,
+        evidence: () => placeOfSource(knownSource(name, Object.hasOwn(selectedSources, name) ? selectedSources[name] : savedSources[name], suggested[name], input.value)),
+        mark(evidence) {
+          selectedSources[name] = { kind: "manual", evidence };
+          paintSource(name);
+          retainDraft();
+          picks.changed();
+        },
+        snapshot() {
+          return { value: input.value, edited: edited.has(name), chosen: Object.hasOwn(selectedSources, name), source: selectedSources[name] };
+        },
+        restore(before) {
+          input.value = before.value;
+          if (!before.edited) edited.delete(name);
+          if (before.chosen) selectedSources[name] = before.source;
+          else delete selectedSources[name];
+          paintSource(name);
+          paintHint(name);
+          retainDraft();
+          if (name === "amount") askForType();
+          summarize();
+          if (Object.hasOwn(vendorLabels, name)) showVendorUpdate();
+        },
+      });
+    }
   }
   const paths = {
     vendor: "issuer.name", invoice_id: "invoice_details.invoice_number", date: "invoice_details.issue_date",
@@ -1239,7 +1652,7 @@ function docPane(d, extra, review, sourceLabel) {
   const vendorGrid = h("div", { class: "grid2" }, ...issuer.map((key) => controls[key]));
   const vendorDetails = h("details", {}, h("summary", {}, "Vendor details"), vendorGrid);
   let currentLayout;
-  const detailEditor = invoiceDetailEditor(d, controls, Boolean(review), retained?.details, retained?.detailSources, () => { if (review) { retainDraft(); summarize(); } showVendorUpdate(); }, typeField);
+  const detailEditor = invoiceDetailEditor(d, controls, Boolean(review), retained?.details, retained?.detailSources, () => { if (review) { retainDraft(); summarize(); } showVendorUpdate(); }, typeField, picks);
   let savedAmount = String(d.amount ?? "");
   let saving = false;
   let paymentEvidence;
@@ -1340,6 +1753,7 @@ function docPane(d, extra, review, sourceLabel) {
     if (review) {
       Object.keys(f).forEach((name) => { paintSource(name); paintHint(name); });
       summarize();
+      if (!data.invoice_text_pending) picks.ready();
     }
     askForType();
     showVendorUpdate();
@@ -1418,6 +1832,7 @@ function docPane(d, extra, review, sourceLabel) {
     if (review && !accepting && payment?.savePayment && !(await payment.savePayment())) return false;
     if (saving) return stillSaving();
     saving = true;
+    picks?.saved();
     if (saveError) saveError.hidden = true;
     const patch = draft();
     detailEditor.submit(true);
@@ -1463,7 +1878,7 @@ function docPane(d, extra, review, sourceLabel) {
     const readingNodes = h("div", {});
     reading.element.children[1].append(added, pdfTextLine(d) ?? "", readingNodes);
     const paymentNotices = h("div", {});
-    payment = paymentPanel(d, receiveInvoiceSuggestions, undefined, false, { notices: paymentNotices, reading: readingNodes, summary: reading.summary, accounts: detailEditor.accounts });
+    payment = paymentPanel(d, receiveInvoiceSuggestions, undefined, false, { notices: paymentNotices, reading: readingNodes, summary: reading.summary, accounts: detailEditor.accounts, picks });
     const tags = reviewFold(d, "Tags", tagEditor(d));
     const missing = (d.missing_groups || []).map((group) => group.name);
     const tagged = (d.effective_tags || []).map((id) => tagById(id)?.name).filter(Boolean);
@@ -1486,6 +1901,7 @@ function docPane(d, extra, review, sourceLabel) {
       folds.recipient.summary(texts.recipient, check(open([], "recipient")));
       folds.other.summary([texts.other, f.note.value.trim()].filter(Boolean).join(", "), check(open([], "other")));
       folds.recipient.element.hidden = recipient.hidden;
+      picks.changed();
     };
     // The notice about the vendor says more about another IBAN than the note in the list.
     const mailNote = notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : null;
@@ -1498,7 +1914,7 @@ function docPane(d, extra, review, sourceLabel) {
         item("Delete", remove, { class: "mi danger" }),
       ]);
     } }, "More");
-    const viewer = openViewer = reviewViewer(d);
+    const viewer = openViewer = reviewViewer(d, picks);
     const pane = reviewPane = h("section", { class: "pane review-pane" }, viewer.element,
       h("section", { class: "review-form", "aria-label": "Invoice details" },
         h("div", { class: "review-head" },
@@ -1546,7 +1962,7 @@ function docPane(d, extra, review, sourceLabel) {
   return pane;
 }
 
-function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {}, rememberDraft, typeField) {
+function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {}, rememberDraft, typeField, picks) {
   const scalarPaths = {
     due_date: "invoice_details.due_date", payment_terms: "invoice_details.payment_terms",
     po_number: "invoice_details.po_number", project: "invoice_details.project",
@@ -1602,6 +2018,27 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     scalarInputs[name] = input;
     scalarSources[name] = { label, suggestions, paint };
     paint();
+    picks?.add(name, {
+      label, kind: { date: "date", decimal: "amount" }[kind] || "text", input,
+      evidence: () => placeOfSource(knownSource(name, Object.hasOwn(selected, path) ? selected[path] : savedSources[path], latest?.candidate(name), input.value)),
+      mark(evidence) {
+        selected[path] = { kind: "manual", evidence };
+        paint();
+        rememberDraft();
+      },
+      snapshot() {
+        const names = Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name];
+        return { value: input.value, names, changed: names.filter((key) => changedFields.has(key)), chosen: Object.hasOwn(selected, path), source: selected[path] };
+      },
+      restore(before) {
+        input.value = before.value;
+        for (const key of before.names) if (!before.changed.includes(key)) changedFields.delete(key);
+        if (before.chosen) selected[path] = before.source;
+        else delete selected[path];
+        paint();
+        rememberDraft();
+      },
+    });
     scalarControls[scalarPaths[name]] = field(label, h("div", { "data-field": name }, input, indicator, suggestions));
     return scalarControls[scalarPaths[name]];
   };
@@ -2237,7 +2674,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       } });
       inputs[fieldName] = input;
       indicators[fieldName] = h("div", { class: "invoice-source" });
-      return field(label, h("div", {}, input, indicators[fieldName]));
+      return field(label, h("div", { "data-field": `pay_${fieldName}` }, input, indicators[fieldName]));
     });
     const adopt = (fieldName, candidate, instruction, source) => {
       if (draft.busy || !candidate?.value || candidate.state !== "value") return;
@@ -2314,6 +2751,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       }
       if (!Object.keys(draft.changes).length) return true;
       let saved = false;
+      inboxReview?.picks?.saved();
       draft.busy = true; save.disabled = true;
       Object.values(inputs).forEach((input) => { input.disabled = true; });
       try {
@@ -2343,6 +2781,34 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     const values = [h("div", { class: "grid2" }, userRows), save, saveStatus];
     if (inboxReview) {
       section.savePayment = savePayment;
+      for (const [fieldName, input] of Object.entries(inboxReview.picks && draft.fields ? inputs : {})) {
+        if (fieldName === "currency") continue;
+        inboxReview.picks.add(`pay_${fieldName}`, {
+          label: { payee: "Payee", reference: "Payment reference", remittance: "Payment text" }[fieldName] || PAYMENT_FIELDS[fieldName],
+          kind: { amount: "amount", iban: "iban", bic: "bic" }[fieldName] || "text", positive: true, input,
+          // An account that is offered but not confirmed yet is not in the input.
+          value: () => input.value || summary?.offered(fieldName)?.candidate.value || "",
+          evidence: () => placeOfSource(currentSource(fieldName)) ?? summary?.offered(fieldName)?.candidate.evidence ?? null,
+          mark(evidence) {
+            draft.adoptedSources[fieldName] = { kind: "manual", evidence };
+            paintSource(fieldName);
+            inboxReview.picks.changed();
+          },
+          snapshot() {
+            const parts = ["fields", "changes", "adoptions", "adoptedSources", "changedAt"];
+            return parts.map((part) => [part, Object.hasOwn(draft[part], fieldName), draft[part][fieldName]]);
+          },
+          restore(before) {
+            for (const [part, had, value] of before) {
+              if (had) draft[part][fieldName] = value;
+              else delete draft[part][fieldName];
+            }
+            input.value = draft.fields[fieldName] ?? "";
+            paintSource(fieldName);
+            summary.draw();
+          },
+        });
+      }
       summary = payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, adopt, savePayment, slots: inboxReview === true ? {} : inboxReview });
       nodes.splice(0, nodes.length, ...summary.nodes);
     } else {
@@ -2426,9 +2892,9 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
     for (const [name, input] of Object.entries(inputs)) input.setAttribute("placeholder", values[name]?.candidate.value ?? "");
     const spaced = (iban) => iban && iban.replace(/\s/g, "").replace(/(.{4})(?=.)/g, "$1 ");
     const amount = value("amount");
-    const rows = [["Payee", value("payee")], ["IBAN", spaced(value("iban"))], ["BIC", value("bic")],
-      ["Reference", value("reference")], [value("reference") ? "Text" : "Reference", value("remittance")],
-      ["Amount", amount && `${amount} ${value("currency") || ""}`.trim()]].filter(([, shown]) => shown);
+    const rows = [["Payee", value("payee"), "payee"], ["IBAN", spaced(value("iban")), "iban"], ["BIC", value("bic"), "bic"],
+      ["Reference", value("reference"), "reference"], [value("reference") ? "Text" : "Reference", value("remittance"), "remittance"],
+      ["Amount", amount && `${amount} ${value("currency") || ""}`.trim(), "amount"]].filter(([, shown]) => shown);
     // Nothing that a person typed is replaced, and nothing is confirmed that is not shown.
     const confirm = !unsaved && !reason && offered.length && value("iban") ? h("button", { type: "button", class: "btn sm", onclick: async (event) => {
       event.currentTarget.disabled = true;
@@ -2443,13 +2909,15 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
       h("div", { class: "pay-head" }, h("h3", {}, "Pay to"), state),
       reason ? h("p", { class: "notice small" }, reason) : null,
       deviations.length ? h("p", { class: "notice small" }, `The document shows something else for ${deviations.map((name) => PAYMENT_FIELDS[name]).join(", ")}. Compare the values under Edit.`) : null,
-      rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown]) => [h("dt", {}, label), h("dd", {}, shown)])) : null,
+      rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown, name]) => [h("dt", {}, label), h("dd", { "data-field": `pay_${name}` }, shown)])) : null,
       !value("iban") && !reason ? h("p", { class: "muted small" }, Object.hasOwn(draft.fields, "iban") ? "The account is left empty." : "No bank account found.") : null,
       value("iban") && !amount ? h("p", { class: "muted small" }, "No separate amount to transfer is printed.") : null,
       place ? h("button", { type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null,
     ].filter(Boolean));
+    slots.picks?.changed();
   };
   draw();
+  const offered = (name) => Object.hasOwn(draft.fields, name) ? null : paymentOffer(data, draft.fields).values[name];
   const readingNodes = readings.filter(Boolean);
   const noticeNodes = notices.filter(Boolean);
   slots.notices?.replaceChildren(...noticeNodes);
@@ -2457,7 +2925,7 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
   const warnings = (data.analysis?.warnings || []).length;
   slots.summary?.(data.e_invoice && !data.e_invoice.error ? "E-invoice data" : data.analysis || !data.invoice_text_pending ? "PDF text" : "Waiting for the PDF text",
     warnings ? `${warnings} ${warnings === 1 ? "warning" : "warnings"}` : null);
-  return { draw, nodes: [view, ...(slots.notices ? [] : noticeNodes),
+  return { draw, offered, nodes: [view, ...(slots.notices ? [] : noticeNodes),
     reviewPart(`${currentOrg}:${d.id}:pay`, { class: "pay-edit" }, h("summary", {}, "Edit"),
       h("div", { class: "grid2" }, userRows), saveStatus,
       evidenceNodes.length ? [h("h4", {}, "What the document says"), ...evidenceNodes] : null,
