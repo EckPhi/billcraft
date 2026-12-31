@@ -33,6 +33,9 @@ pub struct MailCheck {
     /// How well the text was read. A better reading later leads to a new check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The IBANs in the document. Unknown for checks from before they were compared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ibans: Option<Vec<String>>,
 }
 
 /// Documents that come with invoices but are none.
@@ -755,7 +758,8 @@ pub fn stop_auto_accept(doc: &mut Document) {
 
 /// The vendor's Auto Accept reaches a document in the Inbox. Returns whether it is accepted now.
 /// An email attachment has to be an invoice; one that is not checked yet waits for its text.
-pub fn auto_accept(doc: &mut Document) -> bool {
+/// With another IBAN than the vendor's, a person has to look at it.
+pub fn auto_accept(doc: &mut Document, other_iban: bool) -> bool {
     if let Some(email) = &mut doc.email {
         let check = email.check.get_or_insert_default();
         if check.verdict != Verdict::Invoice {
@@ -763,6 +767,9 @@ pub fn auto_accept(doc: &mut Document) -> bool {
             return false;
         }
         check.auto_accept = false;
+    }
+    if other_iban {
+        return false;
     }
     doc.status = DocStatus::Accepted;
     true
@@ -820,7 +827,9 @@ pub fn settle_now(app: &crate::runner::App) {
                 Err(()) => continue,
             }
         }
-        checks.insert(doc.id, (verdict, reason, fingerprint));
+        let ibans = crate::iban_check::found(text);
+        let ibans = ibans.into_iter().map(|(iban, _)| iban).collect();
+        checks.insert(doc.id, (verdict, reason, fingerprint, ibans));
     }
     if checks.is_empty() {
         return;
@@ -876,7 +885,7 @@ pub fn names_other_document(file_name: &str) -> bool {
     matches!(named(file_name), Some(Heading::Other(_)))
 }
 
-type Checks = std::collections::HashMap<String, (Verdict, String, Option<String>)>;
+type Checks = std::collections::HashMap<String, (Verdict, String, Option<String>, Vec<String>)>;
 
 /// Returns the documents that are accepted now.
 fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
@@ -886,7 +895,7 @@ fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
         if !unsettled(doc) {
             continue;
         }
-        let Some((verdict, reason, text)) = checks.remove(&doc.id) else {
+        let Some((verdict, reason, text, ibans)) = checks.remove(&doc.id) else {
             continue;
         };
         let Some(email) = &mut doc.email else {
@@ -894,13 +903,15 @@ fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
         };
         let check = email.check.get_or_insert_default();
         (check.verdict, check.reason, check.text) = (verdict, reason, text);
-        let wanted = check.auto_accept
-            && doc.deleted_at.is_none()
-            && state.vendors.iter().any(|vendor| {
-                doc.vendor_id.as_ref() == Some(&vendor.id)
-                    && vendor.acceptance == Acceptance::AutoAccepted
-            });
-        if wanted && auto_accept(doc) {
+        let vendor = state.vendors.iter().find(|vendor| {
+            doc.vendor_id.as_ref() == Some(&vendor.id)
+                && vendor.acceptance == Acceptance::AutoAccepted
+        });
+        let wanted = check.auto_accept && doc.deleted_at.is_none();
+        let other_iban =
+            vendor.is_some_and(|vendor| crate::iban_check::differs(&vendor.profile.iban, &ibans));
+        check.ibans = Some(ibans);
+        if wanted && vendor.is_some() && auto_accept(doc, other_iban) {
             accepted.push(doc.id.clone());
         }
     }
@@ -916,7 +927,9 @@ pub fn confirm_invoice(doc: &mut Document) -> bool {
     else {
         return false;
     };
+    let ibans = email.check.take().and_then(|check| check.ibans);
     email.check = Some(MailCheck {
+        ibans,
         verdict: Verdict::Invoice,
         reason: "You said that it is an invoice.".into(),
         by_person: true,

@@ -172,6 +172,9 @@ pub(super) struct VendorEdit {
     #[serde(flatten)]
     profile: VendorInput,
     acceptance: Option<Acceptance>,
+    /// The details that the person saw as saved. If one of them changed since, nothing is saved.
+    #[serde(default)]
+    expected: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     remove_register_source: bool,
 }
@@ -183,7 +186,7 @@ pub(super) async fn edit(
     Json(input): Json<VendorEdit>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    let (accepted, waiting) = web
+    let (accepted, waiting, other_iban) = web
         .app
         .store
         .update_documents(|state| {
@@ -193,6 +196,17 @@ pub(super) async fn edit(
                 .position(|v| v.id == id && v.org_id == org.id)
                 .ok_or_else(|| err(StatusCode::NOT_FOUND, "Vendor not found"))?;
             let mut vendor = state.vendors[index].clone();
+            let saved = json!(vendor.profile);
+            if input
+                .expected
+                .iter()
+                .any(|(field, value)| saved[field] != json!(value))
+            {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    "The vendor changed in the meantime. Reload it and try again.",
+                ));
+            }
             if input.remove_register_source {
                 vendor.register_source = None;
             }
@@ -201,7 +215,7 @@ pub(super) async fn edit(
             if let Some(acceptance) = &input.acceptance {
                 vendor.acceptance = acceptance.clone();
             }
-            let (mut accepted, mut waiting) = (Vec::new(), 0);
+            let (mut accepted, mut waiting, mut other_iban) = (Vec::new(), 0, 0);
             if name_changed || input.acceptance.is_some() {
                 for doc in state.documents.iter_mut().filter(|doc| {
                     doc.org_id == org.id && doc.vendor_id.as_deref() == Some(id.as_str())
@@ -212,8 +226,15 @@ pub(super) async fn edit(
                     if doc.status == DocStatus::Pending {
                         match input.acceptance {
                             Some(Acceptance::AutoAccepted) => {
-                                if crate::mail_check::auto_accept(doc) {
+                                let differs = crate::iban_check::document_differs(
+                                    &web.app.store,
+                                    doc,
+                                    &vendor.profile.iban,
+                                );
+                                if crate::mail_check::auto_accept(doc, differs) {
                                     accepted.push(doc.id.clone());
+                                } else if doc.deleted_at.is_none() && differs {
+                                    other_iban += 1;
                                 } else if doc.deleted_at.is_none() {
                                     waiting += 1;
                                 }
@@ -225,7 +246,7 @@ pub(super) async fn edit(
                 }
             }
             state.vendors[index] = vendor;
-            Ok((accepted, waiting))
+            Ok((accepted, waiting, other_iban))
         })
         .map_err(storage_failure)??;
     let count = accepted.len();
@@ -236,7 +257,7 @@ pub(super) async fn edit(
         web.app.store.rules_wanted.notify_one();
     }
     Ok(Json(
-        json!({"ok": true, "accepted": count, "waiting": waiting}),
+        json!({"ok": true, "accepted": count, "waiting": waiting, "other_iban": other_iban}),
     ))
 }
 
