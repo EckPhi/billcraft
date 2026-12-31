@@ -851,6 +851,10 @@ async fn ids_only_reach_objects_of_the_selected_organization() -> anyhow::Result
         ("DELETE", "/api/integrations/mail", Value::Null),
         ("POST", "/api/documents/purge", ids),
     ];
+    let doc = json!({"id": "own-doc", "org_id": own, "type": "invoice", "date": "2026-11-17", "vendor": "Shop", "provider": "scan", "pdf_file": "", "created_at": "2026-11-17T12:00:00Z"});
+    store
+        .store_document(serde_json::from_value(doc)?, b"%PDF-1.7\nown-doc")
+        .map_err(|_| anyhow::anyhow!("fixture intake failed"))?;
     let before = store.read(|s| json!([s, s.documents]));
     for (method, path, body) in &requests {
         let status = send(method, path, &own, body).await;
@@ -862,6 +866,17 @@ async fn ids_only_reach_objects_of_the_selected_organization() -> anyhow::Result
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
     assert_eq!(store.read(|s| json!([s, s.documents])), before);
+    // One invoice of another organization stops the whole batch, a deleted one does not.
+    for (path, fields) in [("status", "ignored"), ("delete", ""), ("purge", "")] {
+        let path = format!("/api/documents/{path}");
+        let mixed = json!({"ids": ["own-doc", "doc"], "status": fields});
+        let status = send("POST", &path, &own, &mixed).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(store.read(|s| json!([s, s.documents])), before);
+    let gone = json!({"ids": ["own-doc", "gone"]});
+    let status = send("POST", "/api/documents/purge", &own, &gone).await;
+    assert_eq!(status, StatusCode::OK);
     // The same requests work in the organization that the objects belong to.
     for (method, path, body) in &requests {
         let status = send(method, path, "other-org", body).await;
