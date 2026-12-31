@@ -1,6 +1,6 @@
 use super::*;
 use crate::iban_check::Comparison;
-use crate::mail_check::Verdict;
+use crate::mail_check::{remembered::check_again, Verdict};
 use crate::model::RegisterSource;
 
 /// A vendor as the API returns it. `register_source.changed` names the details that were edited
@@ -301,6 +301,7 @@ pub(super) async fn remove(State(web): S, headers: HeaderMap, Path(id): Path<Str
                     doc.org_id == org.id && doc.vendor_id.as_deref() == Some(id.as_str())
                 }) {
                     doc.vendor_id = None;
+                    check_again(doc);
                 }
                 Ok(crate::rules::disable_for_vendor(state, &id))
             })
@@ -369,6 +370,7 @@ pub(super) async fn assign(
                 .unwrap_or_default();
             doc.metadata.remove("vendor_match_ambiguous");
             crate::mail_check::stop_auto_accept(doc);
+            check_again(doc);
             record_field_sources(
                 doc,
                 &previous_fields,
@@ -381,5 +383,36 @@ pub(super) async fn assign(
             Ok(vendor)
         })
         .map_err(storage_failure)??;
+    web.app.store.rules_wanted.notify_one();
     Ok(Json(json!({"vendor": vendor.as_ref().map(view)})))
+}
+
+/// The next documents of this kind are checked without the decision.
+pub(super) async fn forget_decision(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, decision)): Path<(String, String)>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let known = web.app.store.update_documents(|state| {
+        let mut vendors = state.vendors.iter_mut();
+        let vendor = vendors.find(|vendor| vendor.id == id && vendor.org_id == org.id)?;
+        let before = vendor.mail_decisions.len();
+        vendor.mail_decisions.retain(|known| known.id != decision);
+        if vendor.mail_decisions.len() == before {
+            return None;
+        }
+        // The Inbox is checked again without it.
+        for doc in &mut state.documents {
+            if doc.vendor_id.as_deref() == Some(&id) {
+                check_again(doc);
+            }
+        }
+        Some(())
+    });
+    known
+        .map_err(storage_failure)?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Decision not found"))?;
+    web.app.store.rules_wanted.notify_one();
+    ok()
 }

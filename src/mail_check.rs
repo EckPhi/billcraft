@@ -8,6 +8,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+pub mod remembered;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
@@ -31,6 +33,9 @@ pub struct MailCheck {
     /// A person decided, so the check leaves it alone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub by_person: bool,
+    /// The earlier decision of a person that changed the result, in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remembered: Option<String>,
     /// How well the text was read. A better reading later leads to a new check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -838,7 +843,15 @@ pub fn settle_now(app: &crate::runner::App) {
             }
         }
         let ibans = crate::iban_check::decisive(text);
-        checks.insert(doc.id, (verdict, reason, fingerprint, ibans));
+        let kind = remembered::Traits::read(Some(text), doc.file_name(), &email.subject);
+        let result = Checked {
+            verdict,
+            reason,
+            text: fingerprint,
+            ibans,
+            kind,
+        };
+        checks.insert(doc.id, result);
     }
     if checks.is_empty() {
         return;
@@ -894,7 +907,14 @@ pub fn names_other_document(file_name: &str) -> bool {
     matches!(named(file_name), Some(Heading::Other(_)))
 }
 
-type Checks = std::collections::HashMap<String, (Verdict, String, Option<String>, Vec<String>)>;
+struct Checked {
+    verdict: Verdict,
+    reason: String,
+    text: Option<String>,
+    ibans: Vec<String>,
+    kind: remembered::Traits,
+}
+type Checks = std::collections::HashMap<String, Checked>;
 
 /// Returns the documents that are accepted now.
 fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
@@ -904,20 +924,26 @@ fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
         if !unsettled(doc) {
             continue;
         }
-        let Some((verdict, reason, text, ibans)) = checks.remove(&doc.id) else {
+        let Some(found) = checks.remove(&doc.id) else {
             continue;
         };
         let Some(email) = &mut doc.email else {
             continue;
         };
+        let mut vendors = state.vendors.iter();
+        let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id));
         let check = email.check.get_or_insert_default();
         if !check.by_person {
-            (check.verdict, check.reason, check.text) = (verdict, reason, text);
+            let earlier = vendor.and_then(|vendor| {
+                remembered::apply(found.verdict, &found.kind, &vendor.mail_decisions)
+            });
+            let (verdict, remembered) = earlier.unzip();
+            check.verdict = verdict.unwrap_or(found.verdict);
+            (check.reason, check.text) = (found.reason, found.text);
+            check.remembered = remembered;
         }
-        let vendor = state.vendors.iter().find(|vendor| {
-            doc.vendor_id.as_ref() == Some(&vendor.id)
-                && vendor.acceptance == Acceptance::AutoAccepted
-        });
+        let ibans = found.ibans;
+        let vendor = vendor.filter(|vendor| vendor.acceptance == Acceptance::AutoAccepted);
         let wanted = check.auto_accept && doc.deleted_at.is_none();
         let iban = vendor.map(|vendor| compare(&vendor.profile.iban, Some(&ibans)));
         check.ibans = Some(ibans);
