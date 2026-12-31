@@ -150,6 +150,9 @@ image has the same version as its tag. A test build is always lower than the rel
 BillCraft never offers test builds as a new version, and they do not limit which version you can
 release. Plugins that need the next version can be installed in them.
 
+CI keeps the ten newest test builds on GitHub and deletes older ones with their tags. Their Docker
+images stay available.
+
 A newer build can upgrade the data folder, and an older version cannot open it afterwards. Use test
 builds with their own data folder.
 
