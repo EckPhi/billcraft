@@ -3,6 +3,7 @@
 use super::{Link, State};
 use crate::financial::contract::Scope;
 use crate::financial::notify::SPACING;
+use crate::financial::storage::USED;
 use crate::financial::transfer::now;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
@@ -23,24 +24,27 @@ const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS erp_link_record ON erp_links(connection, company, record);
     CREATE INDEX IF NOT EXISTS erp_link_check ON erp_links(connection, next_check);
     CREATE TABLE IF NOT EXISTS erp_queue (
-        org TEXT NOT NULL, document TEXT NOT NULL,
+        connection TEXT NOT NULL, org TEXT NOT NULL, document TEXT NOT NULL,
         ready INTEGER NOT NULL DEFAULT 0,
         -- The state of the invoice that a person has to look at first, and the reason.
         hold_stamp TEXT, hold TEXT,
-        PRIMARY KEY (org, document)
+        PRIMARY KEY (connection, document)
     );
     CREATE TABLE IF NOT EXISTS erp_backfills (
-        org TEXT PRIMARY KEY NOT NULL, id TEXT NOT NULL,
-        connection TEXT NOT NULL, company TEXT NOT NULL,
+        connection TEXT PRIMARY KEY NOT NULL, org TEXT NOT NULL, id TEXT NOT NULL,
+        company TEXT NOT NULL,
         start TEXT, sent INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS erp_backfill_rows (
-        org TEXT NOT NULL, document TEXT NOT NULL,
+        connection TEXT NOT NULL, org TEXT NOT NULL, document TEXT NOT NULL,
         -- Identifies the result that a person saw. Missing until the invoice is checked.
         token TEXT, data TEXT,
-        PRIMARY KEY (org, document)
+        PRIMARY KEY (connection, document)
     );
 ";
+
+/// What waits for a connection.
+const WORK: [&str; 3] = ["erp_queue", "erp_backfill_rows", "erp_backfills"];
 
 /// Creates the tables, and links the invoices that earlier versions already sent.
 pub(crate) fn migrate(db: &Connection) -> anyhow::Result<()> {
@@ -49,7 +53,34 @@ pub(crate) fn migrate(db: &Connection) -> anyhow::Result<()> {
         [],
         |row| row.get(0),
     )?;
+    // Earlier versions had one queue and one review for each organization.
+    let shared: bool = db.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'erp_queue'
+         AND NOT EXISTS (SELECT 1 FROM pragma_table_info('erp_queue') WHERE name = 'connection')",
+        [],
+        |row| row.get(0),
+    )?;
+    if shared {
+        for table in WORK {
+            db.execute_batch(&format!("ALTER TABLE {table} RENAME TO old_{table};"))?;
+        }
+    }
     db.execute_batch(SCHEMA)?;
+    if shared {
+        db.execute_batch(
+            "INSERT INTO erp_queue(connection, org, document, ready, hold_stamp, hold)
+                 SELECT c.id, w.org, w.document, w.ready, w.hold_stamp, w.hold
+                 FROM old_erp_queue w JOIN erp_connections c ON c.org_id=w.org ORDER BY w.rowid;
+             INSERT INTO erp_backfills(connection, org, id, company, start, sent)
+                 SELECT connection, org, id, company, start, sent FROM old_erp_backfills;
+             INSERT INTO erp_backfill_rows(connection, org, document, token, data)
+                 SELECT b.connection, w.org, w.document, w.token, w.data
+                 FROM old_erp_backfill_rows w JOIN old_erp_backfills b ON b.org=w.org ORDER BY w.rowid;",
+        )?;
+        for table in WORK {
+            db.execute_batch(&format!("DROP TABLE old_{table};"))?;
+        }
+    }
     if !exists {
         for job in super::super::transfer::storage::with_record(db)? {
             if let Some(link) = Link::sent(&job) {
@@ -205,8 +236,8 @@ pub(in crate::financial) fn request_checks(
     )?;
     db.execute(
         "UPDATE erp_queue SET hold_stamp=NULL, hold=NULL
-         WHERE org=?1 AND (?2 IS NULL OR document=?2)",
-        params![scope.organization, document],
+         WHERE connection=?1 AND (?2 IS NULL OR document=?2)",
+        params![scope.connection, document],
     )?;
     Ok(())
 }
@@ -342,13 +373,32 @@ pub(in crate::financial) fn save_checked(
     )
 }
 
-/// Queues a newly accepted invoice if the organization syncs unattended.
+/// Queues a newly accepted invoice for every connection of the organization that syncs unattended.
 pub(crate) fn enqueue(db: &Connection, org: &str, document: &str) -> rusqlite::Result<()> {
     db.execute(
-        "INSERT INTO erp_queue(org, document)
-         SELECT org_id, ?2 FROM erp_connections WHERE org_id=?1 AND unattended
-         ON CONFLICT DO UPDATE SET hold_stamp=NULL, hold=NULL",
+        &format!(
+            "INSERT INTO erp_queue(connection, org, document)
+         SELECT id, org_id, ?2 FROM {USED} WHERE org_id=?1 AND unattended
+         ON CONFLICT DO UPDATE SET hold_stamp=NULL, hold=NULL"
+        ),
         params![org, document],
+    )?;
+    Ok(())
+}
+
+/// Queues an invoice again for the connection that did not get it.
+pub(in crate::financial) fn requeue(
+    db: &Connection,
+    connection: &str,
+    document: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        &format!(
+            "INSERT INTO erp_queue(connection, org, document)
+         SELECT id, org_id, ?2 FROM {USED} WHERE id=?1 AND unattended
+         ON CONFLICT DO UPDATE SET hold_stamp=NULL, hold=NULL"
+        ),
+        params![connection, document],
     )?;
     Ok(())
 }
@@ -360,11 +410,14 @@ pub(in crate::financial) struct Waiting {
     pub hold: Option<Value>,
 }
 
-pub(in crate::financial) fn waiting(db: &Connection, org: &str) -> rusqlite::Result<Vec<Waiting>> {
+pub(in crate::financial) fn waiting(
+    db: &Connection,
+    connection: &str,
+) -> rusqlite::Result<Vec<Waiting>> {
     db.prepare(
-        "SELECT document, ready, hold_stamp, hold FROM erp_queue WHERE org=?1 ORDER BY rowid",
+        "SELECT document, ready, hold_stamp, hold FROM erp_queue WHERE connection=?1 ORDER BY rowid",
     )?
-    .query_map([org], |row| {
+    .query_map([connection], |row| {
         Ok(Waiting {
             document: row.get(0)?,
             ready: row.get(1)?,
@@ -380,24 +433,24 @@ pub(in crate::financial) fn waiting(db: &Connection, org: &str) -> rusqlite::Res
 
 pub(in crate::financial) fn set_ready(
     db: &Connection,
-    org: &str,
+    connection: &str,
     document: &str,
     ready: bool,
 ) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE erp_queue SET ready=?3 WHERE org=?1 AND document=?2",
-        params![org, document, ready],
+        "UPDATE erp_queue SET ready=?3 WHERE connection=?1 AND document=?2",
+        params![connection, document, ready],
     )?;
     Ok(())
 }
 
 pub(in crate::financial) fn next_ready(
     db: &Connection,
-    org: &str,
+    connection: &str,
 ) -> rusqlite::Result<Option<String>> {
     db.query_row(
-        "SELECT document FROM erp_queue WHERE org=?1 AND ready ORDER BY rowid LIMIT 1",
-        [org],
+        "SELECT document FROM erp_queue WHERE connection=?1 AND ready ORDER BY rowid LIMIT 1",
+        [connection],
         |row| row.get(0),
     )
     .optional()
@@ -406,16 +459,18 @@ pub(in crate::financial) fn next_ready(
 /// Keeps an invoice back until it changes or a person decides.
 pub(in crate::financial) fn hold(
     db: &Connection,
-    org: &str,
+    connection: &str,
     document: &str,
     stamp: &str,
     reason: &Value,
 ) -> rusqlite::Result<()> {
     db.execute(
-        "INSERT INTO erp_queue(org, document, ready, hold_stamp, hold)
-         SELECT org_id, ?2, 0, ?3, ?4 FROM erp_connections WHERE org_id=?1 AND unattended
-         ON CONFLICT DO UPDATE SET ready=0, hold_stamp=excluded.hold_stamp, hold=excluded.hold",
-        params![org, document, stamp, encode(reason)?],
+        &format!(
+            "INSERT INTO erp_queue(connection, org, document, ready, hold_stamp, hold)
+         SELECT id, org_id, ?2, 0, ?3, ?4 FROM {USED} WHERE id=?1 AND unattended
+         ON CONFLICT DO UPDATE SET ready=0, hold_stamp=excluded.hold_stamp, hold=excluded.hold"
+        ),
+        params![connection, document, stamp, encode(reason)?],
     )?;
     Ok(())
 }
@@ -434,18 +489,49 @@ pub(crate) fn dequeue_credit_notes(db: &Connection) -> rusqlite::Result<()> {
 /// Takes a document out of the unattended sync. The backfill still offers it.
 pub(in crate::financial) fn dequeue(
     db: &Connection,
-    org: &str,
+    connection: &str,
     document: &str,
 ) -> rusqlite::Result<()> {
     db.execute(
-        "DELETE FROM erp_queue WHERE org=?1 AND document=?2",
-        params![org, document],
+        "DELETE FROM erp_queue WHERE connection=?1 AND document=?2",
+        params![connection, document],
     )?;
     Ok(())
 }
 
 /// An invoice with a transfer or link needs neither the queue nor the backfill.
 pub(in crate::financial) fn settle(
+    db: &Connection,
+    connection: &str,
+    document: &str,
+) -> rusqlite::Result<()> {
+    for table in ["erp_queue", "erp_backfill_rows"] {
+        db.execute(
+            &format!("DELETE FROM {table} WHERE connection=?1 AND document=?2"),
+            params![connection, document],
+        )?;
+    }
+    Ok(())
+}
+
+/// Forgets waiting invoices and the backfill review, which belong to the connection's ERP company.
+pub(in crate::financial) fn clear_work(db: &Connection, connection: &str) -> rusqlite::Result<()> {
+    for table in WORK {
+        db.execute(
+            &format!("DELETE FROM {table} WHERE connection=?1"),
+            [connection],
+        )?;
+    }
+    Ok(())
+}
+
+pub(in crate::financial) fn clear_queue(db: &Connection, connection: &str) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM erp_queue WHERE connection=?1", [connection])?;
+    Ok(())
+}
+
+/// Keeps the ERP record of a permanently deleted invoice, without the invoice's values.
+pub(in crate::financial) fn remove_document(
     db: &Connection,
     org: &str,
     document: &str,
@@ -456,29 +542,6 @@ pub(in crate::financial) fn settle(
             params![org, document],
         )?;
     }
-    Ok(())
-}
-
-/// Forgets waiting invoices and the backfill review, which belong to the current ERP company.
-pub(in crate::financial) fn clear_work(db: &Connection, org: &str) -> rusqlite::Result<()> {
-    for table in ["erp_queue", "erp_backfill_rows", "erp_backfills"] {
-        db.execute(&format!("DELETE FROM {table} WHERE org=?1"), [org])?;
-    }
-    Ok(())
-}
-
-pub(in crate::financial) fn clear_queue(db: &Connection, org: &str) -> rusqlite::Result<()> {
-    db.execute("DELETE FROM erp_queue WHERE org=?1", [org])?;
-    Ok(())
-}
-
-/// Keeps the ERP record of a permanently deleted invoice, without the invoice's values.
-pub(in crate::financial) fn remove_document(
-    db: &Connection,
-    org: &str,
-    document: &str,
-) -> rusqlite::Result<()> {
-    settle(db, org, document)?;
     let links: Vec<(String, String, Link)> = db
         .prepare("SELECT connection, company, data FROM erp_links WHERE org=?1 AND document=?2")?
         .query_map(params![org, document], |row| {
@@ -498,7 +561,9 @@ pub(in crate::financial) fn remove_document(
 }
 
 pub(in crate::financial) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
-    clear_work(db, org)?;
+    for table in WORK {
+        db.execute(&format!("DELETE FROM {table} WHERE org=?1"), [org])?;
+    }
     db.execute("DELETE FROM erp_links WHERE org=?1", [org])?;
     Ok(())
 }
@@ -514,8 +579,8 @@ pub(in crate::financial) fn backfill(
     scope: &Scope,
 ) -> rusqlite::Result<Option<Backfill>> {
     db.query_row(
-        "SELECT id, start, sent FROM erp_backfills WHERE org=?1 AND connection=?2 AND company=?3",
-        params![scope.organization, scope.connection, scope.company],
+        "SELECT id, start, sent FROM erp_backfills WHERE connection=?1 AND company=?2",
+        params![scope.connection, scope.company],
         |row| {
             Ok(Backfill {
                 id: row.get(0)?,
@@ -534,7 +599,7 @@ pub(in crate::financial) fn create_backfill(
     start: Option<&str>,
     documents: &[&str],
 ) -> rusqlite::Result<()> {
-    remove_backfill(db, &scope.organization)?;
+    remove_backfill(db, &scope.connection)?;
     db.execute(
         "INSERT INTO erp_backfills(org, id, connection, company, start) VALUES(?1, ?2, ?3, ?4, ?5)",
         params![
@@ -545,41 +610,51 @@ pub(in crate::financial) fn create_backfill(
             start
         ],
     )?;
-    let mut insert = db.prepare("INSERT INTO erp_backfill_rows(org, document) VALUES(?1, ?2)")?;
+    let mut insert =
+        db.prepare("INSERT INTO erp_backfill_rows(connection, org, document) VALUES(?1, ?2, ?3)")?;
     for document in documents {
-        insert.execute(params![scope.organization, document])?;
+        insert.execute(params![scope.connection, scope.organization, document])?;
     }
     Ok(())
 }
 
-pub(in crate::financial) fn remove_backfill(db: &Connection, org: &str) -> rusqlite::Result<()> {
-    db.execute("DELETE FROM erp_backfill_rows WHERE org=?1", [org])?;
-    db.execute("DELETE FROM erp_backfills WHERE org=?1", [org])?;
+pub(in crate::financial) fn remove_backfill(
+    db: &Connection,
+    connection: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM erp_backfill_rows WHERE connection=?1",
+        [connection],
+    )?;
+    db.execute(
+        "DELETE FROM erp_backfills WHERE connection=?1",
+        [connection],
+    )?;
     Ok(())
 }
 
 pub(in crate::financial) fn backfill_sent(
     db: &Connection,
-    org: &str,
+    connection: &str,
     count: u32,
 ) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE erp_backfills SET sent=sent+?2 WHERE org=?1",
-        params![org, count],
+        "UPDATE erp_backfills SET sent=sent+?2 WHERE connection=?1",
+        params![connection, count],
     )?;
     Ok(())
 }
 
 pub(in crate::financial) fn unchecked(
     db: &Connection,
-    org: &str,
+    connection: &str,
     limit: u32,
 ) -> rusqlite::Result<Vec<String>> {
     db.prepare(
-        "SELECT document FROM erp_backfill_rows WHERE org=?1 AND token IS NULL
+        "SELECT document FROM erp_backfill_rows WHERE connection=?1 AND token IS NULL
          ORDER BY rowid LIMIT ?2",
     )?
-    .query_map(params![org, limit], |row| row.get(0))?
+    .query_map(params![connection, limit], |row| row.get(0))?
     .collect()
 }
 
@@ -589,30 +664,32 @@ pub(in crate::financial) type BackfillRow<T> = (String, Option<(String, T)>);
 /// Every row of the backfill.
 pub(in crate::financial) fn backfill_rows<T: serde::de::DeserializeOwned>(
     db: &Connection,
-    org: &str,
+    connection: &str,
 ) -> rusqlite::Result<Vec<BackfillRow<T>>> {
-    db.prepare("SELECT document, token, data FROM erp_backfill_rows WHERE org=?1 ORDER BY rowid")?
-        .query_map([org], |row| {
-            let token: Option<String> = row.get(1)?;
-            let result = token
-                .map(|token| Ok::<_, rusqlite::Error>((token, decode(row, 2)?)))
-                .transpose()?;
-            Ok((row.get(0)?, result))
-        })?
-        .collect()
+    db.prepare(
+        "SELECT document, token, data FROM erp_backfill_rows WHERE connection=?1 ORDER BY rowid",
+    )?
+    .query_map([connection], |row| {
+        let token: Option<String> = row.get(1)?;
+        let result = token
+            .map(|token| Ok::<_, rusqlite::Error>((token, decode(row, 2)?)))
+            .transpose()?;
+        Ok((row.get(0)?, result))
+    })?
+    .collect()
 }
 
 /// Saves a result, or `None` to check the invoice again.
 pub(in crate::financial) fn save_backfill_row<T: serde::Serialize>(
     db: &Connection,
-    org: &str,
+    connection: &str,
     document: &str,
     result: Option<&T>,
 ) -> rusqlite::Result<()> {
     let token = result.map(|_| uuid::Uuid::new_v4().to_string());
     db.execute(
-        "UPDATE erp_backfill_rows SET token=?3, data=?4 WHERE org=?1 AND document=?2",
-        params![org, document, token, result.map(encode).transpose()?],
+        "UPDATE erp_backfill_rows SET token=?3, data=?4 WHERE connection=?1 AND document=?2",
+        params![connection, document, token, result.map(encode).transpose()?],
     )?;
     Ok(())
 }

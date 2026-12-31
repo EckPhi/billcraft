@@ -66,26 +66,35 @@ impl Scan {
 }
 
 fn scan(state: &State, db: &mut rusqlite::Connection, org: &str) -> Result<(), Error> {
-    let Some((record, _)) =
-        service::usable(state, db, org)?.filter(|(record, _)| record.unattended)
-    else {
-        return Ok(());
-    };
+    for (record, _) in service::sending(state, db, org)? {
+        if record.unattended {
+            scan_connection(state, db, org, &record)?;
+        }
+    }
+    Ok(())
+}
+
+fn scan_connection(
+    state: &State,
+    db: &mut rusqlite::Connection,
+    org: &str,
+    record: &Record,
+) -> Result<(), Error> {
     let tx = db.transaction()?;
-    let desk = Desk::open(state, &tx, &record, org)?;
+    let desk = Desk::open(state, &tx, record, org)?;
     if !desk.can_update() {
         return Ok(());
     }
-    for row in storage::waiting(&tx, org)? {
+    for row in storage::waiting(&tx, &record.id)? {
         if storage::get(&tx, &desk.scope, &row.document)?.is_some() {
             // The ERP already has a record, even if it was deleted there.
-            storage::settle(&tx, org, &row.document)?;
+            storage::settle(&tx, &record.id, &row.document)?;
             continue;
         }
         let local = desk.locals.get(&row.document);
         if local.as_ref().is_some_and(Local::credit_notes_unsupported) {
             // An update of the adapter must not send everything that piled up until then.
-            storage::dequeue(&tx, org, &row.document)?;
+            storage::dequeue(&tx, &record.id, &row.document)?;
             continue;
         }
         let ready = local.is_some_and(|local| {
@@ -94,7 +103,7 @@ fn scan(state: &State, db: &mut rusqlite::Connection, org: &str) -> Result<(), E
                 && (row.hold_stamp.is_none() || row.hold_stamp != local.stamp)
         });
         if ready != row.ready {
-            storage::set_ready(&tx, org, &row.document, ready)?;
+            storage::set_ready(&tx, &record.id, &row.document, ready)?;
         }
     }
     for link in storage::all(&tx, &desk.scope, true)? {
@@ -140,8 +149,9 @@ pub(super) fn tasks(store: &Store, busy: &HashSet<String>, checked: &HashSet<Str
     let found = store.read(|state| -> Result<Vec<Task>, Error> {
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         let mut tasks = Vec::new();
-        for org in transfer::storage::idle(&db, time)? {
-            let Some((record, entry)) = service::usable(state, &db, &org)? else {
+        for (org, connection) in transfer::storage::idle(&db, time)? {
+            let mut sending = service::sending(state, &db, &org)?.into_iter();
+            let Some((record, entry)) = sending.find(|(record, _)| record.id == connection) else {
                 continue;
             };
             if busy.contains(&record.id) {
@@ -149,7 +159,7 @@ pub(super) fn tasks(store: &Store, busy: &HashSet<String>, checked: &HashSet<Str
             }
             let scope = scope(&org, &record);
             let send = match record.unattended {
-                true => storage::next_ready(&db, &org)?,
+                true => storage::next_ready(&db, &record.id)?,
                 false => None,
             };
             // Bookings are looked up only if it is their turn, because that can take a while.
@@ -157,7 +167,8 @@ pub(super) fn tasks(store: &Store, busy: &HashSet<String>, checked: &HashSet<Str
             let mut bookings = None;
             if send.is_none() {
                 check = storage::due_check(&db, &scope, time)?;
-                if check.is_none() || checked.contains(&record.id) {
+                // Only the main ERP decides whether an invoice is paid.
+                if !record.copies && (check.is_none() || checked.contains(&record.id)) {
                     bookings = bank::due(&db, &scope, entry, time)?;
                 }
             }
@@ -170,7 +181,7 @@ pub(super) fn tasks(store: &Store, busy: &HashSet<String>, checked: &HashSet<Str
             } else {
                 let mut documents = Vec::new();
                 if storage::backfill(&db, &scope)?.is_some() {
-                    documents = storage::unchecked(&db, &org, BACKFILL_BATCH)?;
+                    documents = storage::unchecked(&db, &record.id, BACKFILL_BATCH)?;
                 }
                 if documents.is_empty() {
                     continue;
@@ -269,17 +280,22 @@ impl Task {
                     }
                 }
                 Work::Send(document) => {
-                    let record = service::seen(db, &self.org, &self.revision)?;
+                    let record = service::seen_used(db, &self.org, &self.revision)?;
                     let stamp = preview::local_stamp(state, db, &record, &self.org, document)?;
                     let reason = json!({"findings": [], "message": message});
                     let stamp = stamp.unwrap_or_default();
-                    storage::hold(db, &self.org, document, &stamp, &reason)?;
+                    storage::hold(db, &self.scope.connection, document, &stamp, &reason)?;
                 }
                 Work::Bookings(_) => {}
                 Work::Review(documents) => {
                     for document in documents {
                         let failed = Reviewed::failed(message);
-                        storage::save_backfill_row(db, &self.org, document, Some(&failed))?;
+                        storage::save_backfill_row(
+                            db,
+                            &self.scope.connection,
+                            document,
+                            Some(&failed),
+                        )?;
                     }
                 }
             }
@@ -340,7 +356,7 @@ impl Task {
         with_org(store, &self.org, |state, db| {
             let tx = db.transaction()?;
             let context = transfer::context(state, &tx, &self.org, &self.revision)?;
-            let waiting = storage::next_ready(&tx, &self.org)?;
+            let waiting = storage::next_ready(&tx, &self.scope.connection)?;
             if !context.record.unattended || waiting.as_deref() != Some(document) {
                 return Ok(());
             }
@@ -355,11 +371,11 @@ impl Task {
                 }
             } else if row.undecided() {
                 // The scan notices when the rule is decided, so this needs no lasting hold.
-                storage::set_ready(&tx, &self.org, document, false)?;
+                storage::set_ready(&tx, &self.scope.connection, document, false)?;
             } else {
                 let reason = json!({"findings": row.findings, "message": null});
                 let stamp = stamp.unwrap_or_default();
-                storage::hold(&tx, &self.org, document, &stamp, &reason)?;
+                storage::hold(&tx, &self.scope.connection, document, &stamp, &reason)?;
             }
             tx.commit()?;
             Ok(())
@@ -385,7 +401,12 @@ impl Task {
                 Err(failure) => {
                     let failed = Reviewed::failed(failure.message);
                     with_org(store, &self.org, |_, db| {
-                        storage::save_backfill_row(db, &self.org, document, Some(&failed))?;
+                        storage::save_backfill_row(
+                            db,
+                            &self.scope.connection,
+                            document,
+                            Some(&failed),
+                        )?;
                         Ok(())
                     })?;
                 }
@@ -397,7 +418,7 @@ impl Task {
     fn save_review(&self, store: &Store, rows: Vec<preview::Row>) -> Result<(), Error> {
         with_org(store, &self.org, |_, db| {
             let tx = db.transaction()?;
-            service::seen(&tx, &self.org, &self.revision)?;
+            service::seen_used(&tx, &self.org, &self.revision)?;
             for mut row in rows {
                 let reviewed = Reviewed {
                     candidate: row.candidate.take(),
@@ -405,7 +426,7 @@ impl Task {
                         .map_err(|error| Error::Storage(error.into()))?,
                     message: None,
                 };
-                storage::save_backfill_row(&tx, &self.org, &row.id, Some(&reviewed))?;
+                storage::save_backfill_row(&tx, &self.scope.connection, &row.id, Some(&reviewed))?;
             }
             tx.commit()?;
             Ok(())
@@ -506,17 +527,48 @@ struct BackfillRow {
     message: Option<String>,
 }
 
-pub fn overview(store: &Store, org: &str) -> Result<Overview, Error> {
-    with_org(store, org, |state, db| overview_in(state, db, org))
+/// The records of the connection with this ID, or of the main one without an ID.
+pub fn overview(store: &Store, org: &str, connection: Option<&str>) -> Result<Overview, Error> {
+    with_org(store, org, |state, db| {
+        overview_in(state, db, org, connection)
+    })
 }
 
-/// The invoices whose ERP record needs a person, and why in a form that changes with the reason.
+/// The invoices whose record in one of the ERPs needs a person, and why in a form that changes with
+/// the reason.
 pub(crate) fn attention(
     state: &State,
     db: &rusqlite::Connection,
     org: &str,
 ) -> Result<Vec<(String, String)>, Error> {
-    let overview = json!(overview_in(state, db, org)?);
+    let mut found = Vec::new();
+    for record in super::storage::used(db, org)? {
+        let of_erp = attention_in(state, db, org, &record.id)?.into_iter();
+        // The facts of the main ERP keep their form, so an ignored issue stays ignored.
+        found.extend(of_erp.map(|(id, facts)| match record.copies {
+            true => (id, format!("copies {facts}")),
+            false => (id, facts),
+        }));
+    }
+    // The main ERP comes first. One entry for each invoice is enough.
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.dedup_by(|next, first| {
+        let same = next.0 == first.0;
+        if same {
+            first.1.push_str(&next.1);
+        }
+        same
+    });
+    Ok(found)
+}
+
+fn attention_in(
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+    connection: &str,
+) -> Result<Vec<(String, String)>, Error> {
+    let overview = json!(overview_in(state, db, org, Some(connection))?);
     let rows = |list: &str| overview[list].as_array().cloned().unwrap_or_default();
     let id = |row: &Value| row["document"].as_str().unwrap_or_default().to_owned();
     let mut found: Vec<_> = rows("links")
@@ -551,8 +603,13 @@ pub(crate) fn attention(
     Ok(found)
 }
 
-fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Overview, Error> {
-    let Some(record) = super::storage::connection(db, org)? else {
+fn overview_in(
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+    connection: Option<&str>,
+) -> Result<Overview, Error> {
+    let Some(record) = super::storage::used_as(db, org, connection)? else {
         return Ok(Overview {
             revision: None,
             enabled: false,
@@ -589,7 +646,7 @@ fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Ov
         }
     }
     let mut waiting = Vec::new();
-    for row in storage::waiting(db, org)? {
+    for row in storage::waiting(db, &record.id)? {
         let Some(local) = locals.get(&row.document) else {
             continue;
         };
@@ -616,10 +673,10 @@ fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Ov
         }
     }
     let backfill = storage::backfill(db, &desk.scope)?
-        .map(|run| backfill_view(db, locals, org, run))
+        .map(|run| backfill_view(db, locals, &record.id, run))
         .transpose()?;
     Ok(Overview {
-        enabled: service::usable(state, db, org)?.is_some(),
+        enabled: service::prepare(state, db, org, &record.revision).is_ok(),
         unattended: record.unattended,
         revision: Some(record.revision),
         links,
@@ -634,7 +691,7 @@ fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Ov
 fn backfill_view(
     db: &rusqlite::Connection,
     locals: &Locals<'_>,
-    org: &str,
+    connection: &str,
     run: storage::Backfill,
 ) -> Result<BackfillView, Error> {
     let mut view = BackfillView {
@@ -644,7 +701,7 @@ fn backfill_view(
         pending: 0,
         rows: Vec::new(),
     };
-    for (document, result) in storage::backfill_rows::<Reviewed>(db, org)? {
+    for (document, result) in storage::backfill_rows::<Reviewed>(db, connection)? {
         let Some((token, reviewed)) = result else {
             view.pending += 1;
             continue;
@@ -668,14 +725,9 @@ pub fn check_all(
     input: service::RevisionInput,
 ) -> Result<Overview, Error> {
     let overview = with_org(store, org, |state, db| {
-        let record = service::seen(db, org, &input.revision)?;
-        if service::usable(state, db, org)?.is_none() {
-            return Err(Error::Invalid(
-                "Approve and enable the ERP connection first",
-            ));
-        }
+        let (record, _, _) = service::prepare(state, db, org, &input.revision)?;
         link::request_checks(db, &scope(org, &record))?;
-        overview_in(state, db, org)
+        overview_in(state, db, org, Some(&record.id))
     })?;
     store.erp_wanted.notify_one();
     Ok(overview)
@@ -721,7 +773,7 @@ pub fn start_backfill(store: &Store, org: &str, input: BackfillInput) -> Result<
         documents.sort_unstable();
         let documents: Vec<_> = documents.into_iter().map(|(_, id)| id).collect();
         storage::create_backfill(&tx, &scope, &new_id(), start.as_deref(), &documents)?;
-        let overview = overview_in(state, &tx, org)?;
+        let overview = overview_in(state, &tx, org, Some(&scope.connection))?;
         tx.commit()?;
         Ok(overview)
     })?;
@@ -756,7 +808,7 @@ pub fn send_backfill(store: &Store, org: &str, input: SendInput) -> Result<Sent,
         let scope = &context.settings.scope;
         let locals = Locals::load(state, &tx, &context.record, org)?;
         let mut queued = 0_u32;
-        for (document, result) in storage::backfill_rows::<Reviewed>(&tx, org)? {
+        for (document, result) in storage::backfill_rows::<Reviewed>(&tx, &record.id)? {
             let Some((token, reviewed)) = result else {
                 continue;
             };
@@ -772,12 +824,12 @@ pub fn send_backfill(store: &Store, org: &str, input: SendInput) -> Result<Sent,
             if current && transfer::accept(&tx, candidate, Origin::Backfill).is_ok() {
                 queued += 1;
             } else {
-                storage::save_backfill_row(&tx, org, &document, None::<&Reviewed>)?;
+                storage::save_backfill_row(&tx, &record.id, &document, None::<&Reviewed>)?;
             }
         }
-        storage::backfill_sent(&tx, org, queued)?;
+        storage::backfill_sent(&tx, &record.id, queued)?;
         drop(locals);
-        let overview = overview_in(state, &tx, org)?;
+        let overview = overview_in(state, &tx, org, Some(&record.id))?;
         tx.commit()?;
         Ok(Sent {
             queued,
@@ -799,20 +851,21 @@ pub struct CloseInput {
 pub fn close_backfill(store: &Store, org: &str, input: CloseInput) -> Result<Overview, Error> {
     with_org(store, org, |state, db| {
         let tx = db.transaction()?;
-        open_backfill(&tx, org, &input.backfill)?;
-        storage::remove_backfill(&tx, org)?;
-        let overview = overview_in(state, &tx, org)?;
+        let record = open_backfill(&tx, org, &input.backfill)?;
+        storage::remove_backfill(&tx, &record.id)?;
+        let overview = overview_in(state, &tx, org, Some(&record.id))?;
         tx.commit()?;
         Ok(overview)
     })
 }
 
 fn open_backfill(db: &rusqlite::Connection, org: &str, id: &str) -> Result<Record, Error> {
-    let record = super::storage::connection(db, org)?.ok_or(service::SETTINGS_CHANGED)?;
-    storage::backfill(db, &scope(org, &record))?
-        .filter(|run| run.id == id)
-        .map(|_| record)
-        .ok_or(Error::Changed(
-            "Another backfill was started. Reload the page.",
-        ))
+    for record in super::storage::used(db, org)? {
+        if storage::backfill(db, &scope(org, &record))?.is_some_and(|run| run.id == id) {
+            return Ok(record);
+        }
+    }
+    Err(Error::Changed(
+        "Another backfill was started. Reload the page.",
+    ))
 }

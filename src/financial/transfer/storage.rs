@@ -1,4 +1,5 @@
 use super::{Candidate, Job, Phase};
+use crate::financial::storage::USED;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 pub const SCHEMA: &str = "
@@ -112,9 +113,26 @@ pub(super) fn for_document(
     db.query_row(
         "SELECT data, in_flight, due FROM erp_transfers
          WHERE org=?1 AND document=?2
-           AND (active OR ((?3 IS NULL OR connection=?3) AND (?4 IS NULL OR company=?4)))
+           AND (?3 IS NULL OR connection=?3) AND (active OR ?4 IS NULL OR company=?4)
          ORDER BY active DESC, rowid DESC LIMIT 1",
         params![org, document, connection, company],
+        read_job,
+    )
+    .optional()
+}
+
+/// The last transfer of the invoice that went through none of these connections.
+pub(super) fn previous(
+    db: &Connection,
+    org: &str,
+    document: &str,
+    without: &[&str],
+) -> rusqlite::Result<Option<Job>> {
+    db.query_row(
+        "SELECT data, in_flight, due FROM erp_transfers
+         WHERE org=?1 AND document=?2 AND connection NOT IN (SELECT value FROM json_each(?3))
+         ORDER BY active DESC, rowid DESC LIMIT 1",
+        params![org, document, serde_json::json!(without).to_string()],
         read_job,
     )
     .optional()
@@ -208,7 +226,7 @@ pub(in crate::financial) fn insert(db: &Connection, job: &Job) -> rusqlite::Resu
             job.origin as i64
         ],
     )?;
-    crate::financial::link::storage::settle(db, &scope.organization, job.document())?;
+    crate::financial::link::storage::settle(db, &scope.connection, job.document())?;
     Ok(())
 }
 
@@ -256,15 +274,18 @@ pub(in crate::financial) fn cool_down(
     Ok(())
 }
 
-/// Organizations with an enabled connection that may contact the ERP now.
-pub(in crate::financial) fn idle(db: &Connection, now: i64) -> rusqlite::Result<Vec<String>> {
-    db.prepare(
-        "SELECT c.org_id FROM erp_connections c WHERE c.approval IS NOT NULL
+/// Enabled connections that may contact the ERP now, each with its organization.
+pub(in crate::financial) fn idle(
+    db: &Connection,
+    now: i64,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    db.prepare(&format!(
+        "SELECT c.org_id, c.id FROM {USED} c WHERE c.approval IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM erp_transfer_cooldowns wait
                            WHERE wait.connection=c.id AND wait.until>?1)
-         ORDER BY c.org_id",
-    )?
-    .query_map([now], |row| row.get(0))?
+         ORDER BY c.org_id"
+    ))?
+    .query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?
     .collect()
 }
 
@@ -296,15 +317,15 @@ pub(super) fn schedule(db: &Connection, job: &Job) -> rusqlite::Result<()> {
 
 pub(super) fn due(db: &Connection, now: i64) -> rusqlite::Result<Vec<Job>> {
     let mut statement = db.prepare(
-        "SELECT data, in_flight, due FROM (
+        &format!("SELECT data, in_flight, due FROM (
            SELECT t.data, t.in_flight, t.due, t.rowid AS position,
                   row_number() OVER (PARTITION BY t.connection ORDER BY t.priority, t.due, t.rowid) AS turn
            FROM erp_transfers t
-           JOIN erp_connections c ON c.org_id=t.org AND c.id=t.connection AND c.company=t.company
+           JOIN {USED} c ON c.org_id=t.org AND c.id=t.connection AND c.company=t.company
            WHERE t.due<=?1 AND c.approval IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM erp_transfer_cooldowns wait
                              WHERE wait.connection=t.connection AND wait.until>?1)
-         ) WHERE turn=1 ORDER BY due, position",
+         ) WHERE turn=1 ORDER BY due, position"),
     )?;
     let rows = statement.query_map([now], read_job)?;
     rows.collect()
@@ -358,14 +379,27 @@ pub(super) fn dispatch(
     Ok(())
 }
 
-pub(crate) fn guard_removal(
+/// Fails while a transfer of this connection is not finished.
+pub(in crate::financial) fn guard_connection(
     db: &Connection,
-    org: &str,
-    document: Option<&str>,
+    connection: &str,
 ) -> anyhow::Result<()> {
     let active: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM erp_transfers WHERE connection=?1 AND active)",
+        [connection],
+        |row| row.get(0),
+    )?;
+    if active {
+        return Err(super::PendingTransfer.into());
+    }
+    Ok(())
+}
+
+/// Fails while the ERP may still get this invoice.
+fn guard_removal(db: &Connection, org: &str, document: &str) -> anyhow::Result<()> {
+    let active: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM erp_transfers WHERE org=?1
-         AND ((?2 IS NULL AND active) OR (document=?2 AND (protected OR in_flight))))",
+         AND document=?2 AND (protected OR in_flight))",
         params![org, document],
         |row| row.get(0),
     )?;
@@ -376,7 +410,7 @@ pub(crate) fn guard_removal(
 }
 
 pub(crate) fn remove_document(db: &Connection, org: &str, document: &str) -> anyhow::Result<()> {
-    guard_removal(db, org, Some(document))?;
+    guard_removal(db, org, document)?;
     db.execute(
         "DELETE FROM erp_transfer_requests WHERE job IN
          (SELECT id FROM erp_transfers WHERE org=?1 AND document=?2)",

@@ -377,5 +377,32 @@ test('after saving, the page names turning on as the open step', async () => {
     return page.text();
   };
   assert.match(await saving({ credential_saved: false }), /Saved\. Enter the API key and secret next/);
-  assert.match(await saving({ status: 'approval_required' }), /Select Approve and turn on/);
+  assert.match(await saving({ status: 'approval_required' }), /Approve it below to use it/);
+});
+
+test('a second plugin can get copies next to the main one', async () => {
+  const main = { ...connection, id: 'c2', revision: 'r2', package: 'other-erp', status: 'enabled' };
+  const adapters = [adapter, { ...adapter, id: 'other-erp', name: 'Other ERP' }];
+  const on = { connection: main, parked: [{ ...connection, status: 'enabled', copies: true }], adapters };
+  const page = await harness({ connection: main, parked: [connection], adapters }, { '/api/erp-connection/enabled': on });
+  await page.click('Use for copies');
+  assert.equal(page.calls.length, 1);
+  await page.confirmations[0]();
+  assert.deepEqual(page.calls.at(-1), { method: 'PUT', path: '/api/erp-connection/enabled',
+    body: { enabled: true, revision: 'r1', package_revision: 'package-1', copies: true } });
+  assert.match(page.text(), /On as second ERP/);
+  assert.match(page.text(), /Other ERP is on in this organization\. It is the main ERP, and ERP gets copies/);
+  const links = page.nodes().map((node) => node.attrs?.href);
+  assert.ok(links.includes('#/settings/erp-mappings/c1') && links.includes('#/settings/erp-sync/c1'));
+  assert.equal(links.includes('#/settings/erp-bank'), false);
+  assert.ok(page.button('Switch to this ERP'));
+  assert.equal(page.button('Turn on for copies'), undefined);
+
+  const off = await harness({ ...on, parked: [{ ...connection, copies: true }] }, { '/api/erp-connection/enabled': on });
+  assert.ok(off.button('Switch to this ERP') && off.button('Stop copies'));
+  assert.match(off.text(), /The copies are paused/);
+  await off.click('Turn on for copies');
+  assert.equal(off.confirmations.length, 0);
+  assert.equal(off.calls.at(-1).body.copies, true);
+  assert.equal((await harness({ connection, adapters })).button('Use for copies'), undefined);
 });

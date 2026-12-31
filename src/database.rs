@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 12;
+const SCHEMA_VERSION: u32 = 13;
 /// Plugin modules by SHA-256, so saving the state does not rewrite them.
 const WASM_MODULES: &str = "CREATE TABLE IF NOT EXISTS wasm_modules (
     sha256 TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL

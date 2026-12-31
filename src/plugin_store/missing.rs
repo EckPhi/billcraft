@@ -103,12 +103,10 @@ pub fn missing(state: &State, db: &Connection, org: &str) -> rusqlite::Result<Ve
         let plugins = state.plugins.iter();
         plugins.filter(move |plugin| plugin.definition["kind"] == kind)
     };
-    let current = crate::financial::storage::connection(db, org)?;
+    let used = crate::financial::storage::used(db, org)?;
     for record in crate::financial::storage::connections(db, org)? {
         if !of_kind(package::FINANCIAL_INTEGRATION).any(|p| p.definition["id"] == record.package) {
-            let needed = current
-                .as_ref()
-                .is_some_and(|current| current.id == record.id);
+            let needed = used.iter().any(|used| used.id == record.id);
             add(Kind::Erp, &record.package, None, needed);
         }
     }

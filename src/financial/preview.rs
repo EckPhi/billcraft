@@ -7,7 +7,7 @@ use super::contract::{
 };
 use super::link;
 use super::mapping::{resolve_tags, resolve_vendor, Choices, Resolution, TagKey};
-use super::service::{scope, seen, with_org, Error, Outcome, Session};
+use super::service::{scope, seen_used, with_org, Error, Outcome, Session};
 use super::storage::Record;
 use super::transfer::{self, Candidate};
 use crate::classification::{Classification, EffectiveTag};
@@ -489,7 +489,7 @@ fn snapshot(
     revision: &str,
     ids: &HashSet<&str>,
 ) -> Result<Snapshot, Error> {
-    let record = seen(db, org, revision)?;
+    let record = seen_used(db, org, revision)?;
     let choices = Choices::load(db, org, &record)?;
     let credit_notes = transfer::credit_notes(state, &record);
     let invoices: BTreeMap<_, _> = documents(state, org, ids)
@@ -652,7 +652,7 @@ async fn evaluate(
             if let (Purpose::New, Some(session)) = (purpose, &session) {
                 // An invoice linked by a person is not marked in the ERP, so only the link shows it.
                 let linked = with_org(store, org, |_, db| {
-                    let record = seen(db, org, revision)?;
+                    let record = seen_used(db, org, revision)?;
                     Ok(link::storage::get(db, &scope(org, &record), &doc.id)?
                         .map(|link| link.record_id(&scope(org, &record))))
                 })?;

@@ -15,7 +15,7 @@ function harness(answer) {
     get textContent() { return this.children.join(''); }, set textContent(value) { this.children = [value]; },
   });
   const context = vm.createContext({ ...require('./roles.cjs'),
-    h, currentOrg: 'org', location: {}, document: { querySelectorAll: () => [] }, TYPE_LABELS: { refund: 'Refund' }, fmtDate: (value) => value,
+    h, S: { state: {} }, currentOrg: 'org', location: {}, document: { querySelectorAll: () => [] }, TYPE_LABELS: { refund: 'Refund' }, fmtDate: (value) => value,
     inp: (value, attrs) => h('input', { value, ...attrs }), field: (label, input) => h('div', {}, label, input),
     toast: (message) => toasts.push(message),
     modal: (title, body) => { const entry = { title, tree: h('div', {}, body), closed: false }; modals.push(entry); return () => { entry.closed = true; }; },

@@ -19,13 +19,14 @@ pub const SCHEMA: &str = "
         -- Send accepted invoices and changes without a person.
         unattended INTEGER NOT NULL DEFAULT 0
     );
-    -- Connections of the organization's other ERP plugins. They are off and nothing uses them, but they
-    -- keep their settings, credential and everything saved under their ID for a switch back.
+    -- Connections of the organization's other ERP plugins. One with `copies` also gets drafts of accepted
+    -- invoices, but BillCraft reads no payments, vendors or requests from it. The others are off and
+    -- nothing uses them, but they keep everything saved under their ID for a switch back.
     CREATE TABLE IF NOT EXISTS erp_parked_connections (
         id TEXT PRIMARY KEY NOT NULL, org_id TEXT NOT NULL,
         package TEXT NOT NULL, origin TEXT NOT NULL, company TEXT NOT NULL,
         approval TEXT, revision TEXT NOT NULL, last_test TEXT,
-        unattended INTEGER NOT NULL DEFAULT 0,
+        unattended INTEGER NOT NULL DEFAULT 0, copies INTEGER NOT NULL DEFAULT 0,
         UNIQUE (org_id, package)
     );
     CREATE TABLE IF NOT EXISTS erp_credentials (
@@ -53,12 +54,15 @@ pub struct Record {
     pub revision: String,
     pub last_test: Option<String>,
     pub unattended: bool,
+    /// Gets copies next to the current connection, which is the main one.
+    pub copies: bool,
 }
 
 /// Adds columns that older installations do not have.
 pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     for (table, column) in [
         ("erp_connections", "unattended"),
+        ("erp_parked_connections", "copies"),
         ("erp_transfers", "priority"),
         ("erp_bank_windows", "changes"),
         ("erp_links", "changes"),
@@ -78,7 +82,13 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-const TABLES: [&str; 2] = ["erp_connections", "erp_parked_connections"];
+/// The connections that can send invoices, as a table for queries.
+pub(super) const USED: &str = "
+    (SELECT org_id, id, company, approval, unattended FROM erp_connections
+     UNION ALL
+     SELECT org_id, id, company, approval, unattended FROM erp_parked_connections WHERE copies)";
+
+pub(super) const TABLES: [&str; 2] = ["erp_connections", "erp_parked_connections"];
 const COLUMNS: &str = "id, package, origin, company, approval, revision, last_test, unattended";
 
 fn record(row: &Row<'_>) -> rusqlite::Result<Record> {
@@ -91,14 +101,15 @@ fn record(row: &Row<'_>) -> rusqlite::Result<Record> {
         revision: row.get(5)?,
         last_test: row.get(6)?,
         unattended: row.get(7)?,
+        copies: row.get(8)?,
     })
 }
 
-/// The organization's current connection. Only this one can be on, and everything that calls the ERP
-/// or shows its data uses it.
+/// The organization's current connection, which is the main ERP. Payments, vendors and requests come
+/// only from this one.
 pub fn connection(db: &Connection, org: &str) -> rusqlite::Result<Option<Record>> {
     db.query_row(
-        &format!("SELECT {COLUMNS} FROM erp_connections WHERE org_id = ?1"),
+        &format!("SELECT {COLUMNS}, 0 FROM erp_connections WHERE org_id = ?1"),
         [org],
         record,
     )
@@ -108,10 +119,25 @@ pub fn connection(db: &Connection, org: &str) -> rusqlite::Result<Option<Record>
 /// The connections of the organization's other ERP plugins.
 pub fn parked(db: &Connection, org: &str) -> rusqlite::Result<Vec<Record>> {
     db.prepare(&format!(
-        "SELECT {COLUMNS} FROM erp_parked_connections WHERE org_id = ?1 ORDER BY package"
+        "SELECT {COLUMNS}, copies FROM erp_parked_connections WHERE org_id = ?1 ORDER BY package"
     ))?
     .query_map([org], record)?
     .collect()
+}
+
+/// The connections that can send invoices, on or off. The main one comes first.
+pub fn used(db: &Connection, org: &str) -> rusqlite::Result<Vec<Record>> {
+    let mut all: Vec<_> = connection(db, org)?.into_iter().collect();
+    all.extend(parked(db, org)?.into_iter().filter(|record| record.copies));
+    Ok(all)
+}
+
+/// The connection with this ID if it can send invoices, or the main one without an ID.
+pub fn used_as(db: &Connection, org: &str, id: Option<&str>) -> rusqlite::Result<Option<Record>> {
+    match id {
+        None => connection(db, org),
+        Some(id) => Ok(used(db, org)?.into_iter().find(|record| record.id == id)),
+    }
 }
 
 /// The current connection and the parked ones.
@@ -143,6 +169,12 @@ fn insert(db: &Connection, table: &str, org: &str, record: &Record) -> rusqlite:
             record.unattended
         ],
     )?;
+    if table == "erp_parked_connections" {
+        db.execute(
+            "UPDATE erp_parked_connections SET copies = ?2 WHERE id = ?1",
+            params![record.id, record.copies],
+        )?;
+    }
     Ok(())
 }
 
@@ -167,10 +199,11 @@ pub fn save(db: &Connection, org: &str, record: &Record) -> rusqlite::Result<()>
     insert(db, "erp_connections", org, record)
 }
 
-/// Saves a connection that is not the current one, and turned off. Call it in a transaction.
+/// Saves a connection that is not the current one. Unless it gets copies, it is off. Call it in a
+/// transaction.
 pub fn park(db: &Connection, org: &str, record: &Record) -> rusqlite::Result<()> {
     let off = Record {
-        approval: None,
+        approval: record.approval.clone().filter(|_| record.copies),
         ..record.clone()
     };
     insert(db, "erp_parked_connections", org, &off)
@@ -250,6 +283,16 @@ pub fn has_credential(db: &Connection, vault: &Vault, connection: &str) -> rusql
     Ok(credential(db, vault, connection)?.is_some())
 }
 
+pub fn set_last_test(db: &Connection, id: &str, result: &str) -> rusqlite::Result<()> {
+    for table in TABLES {
+        db.execute(
+            &format!("UPDATE {table} SET last_test = ?2 WHERE id = ?1"),
+            params![id, result],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn set_unattended(db: &Connection, id: &str, unattended: bool) -> rusqlite::Result<()> {
     for table in TABLES {
         db.execute(
@@ -265,6 +308,7 @@ pub fn set_unattended(db: &Connection, id: &str, unattended: bool) -> rusqlite::
 pub fn remove_connection(db: &Connection, org: &str, id: &str) -> rusqlite::Result<()> {
     super::bank::storage::forget(db, org, id)?;
     super::live::forget(db, id)?;
+    super::link::storage::clear_work(db, id)?;
     for table in ["erp_credentials", "erp_mappings"] {
         db.execute(
             &format!("DELETE FROM {table} WHERE connection_id = ?1"),

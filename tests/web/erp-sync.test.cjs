@@ -12,13 +12,13 @@ function harness(answer = () => null) {
   const calls = [], confirms = [], opened = [];
   const h = (tag, attrs = {}, ...children) => ({
     tag, attrs: attrs || {}, value: attrs?.value ?? '', checked: !!attrs?.checked, isConnected: true, children: children.flat(Infinity),
-    replaceChildren(...nodes) { this.children = nodes.flat(Infinity); }, addEventListener() {},
+    replaceChildren(...nodes) { this.children = nodes.flat(Infinity); }, addEventListener() {}, querySelectorAll: () => [],
     get textContent() { return this.children.join(''); }, set textContent(value) { this.children = [value]; },
   });
   const context = vm.createContext({
-    h, S: { ui: {} }, currentOrg: 'org', location: {}, document: { querySelectorAll: () => [] }, TYPE_LABELS: {}, fmtDate: (value) => value,
+    h, S: { ui: {} }, sel: (value, options, attrs) => h('select', { value, ...attrs }), currentOrg: 'org', location: {}, document: { querySelectorAll: () => [] }, TYPE_LABELS: {}, fmtDate: (value) => value,
     inp: (value, attrs) => h('input', { value, ...attrs }), field: (label, input) => h('div', {}, label, input),
-    queueMicrotask, setTimeout: () => 0, clearTimeout() {}, fail(error) { throw error; }, goToInvoices: (filters) => opened.push(copy(filters)),
+    queueMicrotask, toast() {}, history: { replaceState: (_state, _title, hash) => { context.location.hash = hash; } }, setTimeout: () => 0, clearTimeout() {}, fail(error) { throw error; }, goToInvoices: (filters) => opened.push(copy(filters)),
     confirmBox: (title, text, label, action) => confirms.push({ title, text, action }),
     api: async (method, path, body) => { calls.push({ method, path, body: copy(body) }); return copy(answer(method, path, body)); },
   });
@@ -118,4 +118,36 @@ test('the sync page lists decisions and acts on the version it shows', async () 
   app.press(app.button(page, 'Open invoice'));
   assert.equal(app.context.S.ui.selected, 'd1');
   assert.equal(app.opened[0].search, '42');
+});
+
+test('with a second ERP, each page asks about the chosen one', async () => {
+  const app = harness((method, path) => path.startsWith('/api/erp-sync') ? overview({ links: [link({ document: path.endsWith('c2') ? 'd2' : 'd1', can_send: true })] }) : link());
+  vm.runInContext(source.slice(source.indexOf('const openedEntry ='), source.indexOf('// ---------- invoice filters in the URL')), app.context);
+  const pages = (id) => app.context.erpPage('erp-sync', app.context.erpSync, id);
+  app.context.S.state = { erp: { id: 'c1', name: 'First' }, erpCopies: [] };
+  assert.equal(app.labelled(pages(), 'ERP'), undefined);
+  await settle();
+  app.context.S.state.erpCopies = [{ id: 'c2', name: 'Second' }];
+  app.calls.length = 0;
+  const page = pages();
+  await settle();
+  const picker = app.labelled(page, 'ERP');
+  picker.value = 'c2';
+  picker.onchange();
+  assert.equal(app.context.location.hash, '#/settings/erp-sync/c2');
+  const copies = pages('c2');
+  await settle();
+  assert.equal(app.labelled(copies, 'ERP').value, 'c2');
+  assert.deepEqual(app.calls.map((call) => call.path).filter((path) => path.startsWith('/api/erp-sync')), ['/api/erp-sync', '/api/erp-sync?connection=c2']);
+  app.press(app.button(copies, 'Send changes'));
+  assert.equal(app.calls.at(-1).path, '/api/erp-links/d2?connection=c2');
+
+  // An issue about the copy opens the page of the second ERP.
+  app.context.S.ui.opened = { org: 'org', section: 'erp_records', id: 'd2' };
+  const opened = pages();
+  await settle();
+  assert.equal(app.labelled(opened, 'ERP').value, 'c2');
+  // Otherwise choosing the main ERP would not change the address, and the page would stay as it is.
+  assert.equal(app.context.location.hash, '#/settings/erp-sync/c2');
+  assert.equal(app.context.S.ui.opened, null);
 });
