@@ -148,3 +148,9 @@ test('a PDF that BillCraft is not sure about can be confirmed in its review', as
   assert.equal(app.requests.at(-1).path, '/api/documents/letter/is-invoice');
   assert.match(app.notices.at(-1), /Saved as an invoice. BillCraft remembers this for/);
 });
+
+test('an accepted document does not say that it is being checked', () => {
+  const app = harness();
+  assert.match(text(app.ctx.mailCheckNote(mail('new', 'waiting'))), /Checking/);
+  assert.equal(app.ctx.mailCheckNote(mail('old', 'waiting', '', { status: 'accepted' })), null);
+});

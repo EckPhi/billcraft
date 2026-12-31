@@ -3467,7 +3467,8 @@ const notAnInvoice = (d) => d.email?.check?.verdict === "not_invoice";
 /** Why BillCraft is not sure about a PDF from an email. Nothing for invoices and other sources. */
 function mailCheckNote(d) {
   const check = d.email?.check;
-  if (check?.verdict === "waiting") return h("span", { class: "small muted" }, "Checking if it is an invoice…");
+  // Only the Inbox is checked.
+  if (check?.verdict === "waiting") return d.status === "pending" ? h("span", { class: "small muted" }, "Checking if it is an invoice…") : null;
   if (check?.verdict === "uncertain") return h("span", { class: "small" }, "Not sure if it is an invoice. ", check.reason, check.remembered ? ` ${check.remembered}` : null);
   if (notAnInvoice(d)) return h("span", { class: "small" }, check.reason);
   const vendor = S.vendors.find((v) => v.id === d.vendor_id);

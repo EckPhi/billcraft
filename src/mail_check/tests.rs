@@ -771,7 +771,7 @@ mod intake {
         let mail = Mail::new(Acceptance::ManualReview);
         mail.arrives("a.pdf", CONFIRMED);
         mail.confirm("a.pdf").await;
-        for name in ["b.pdf", "c.pdf"] {
+        for name in ["b.pdf", "c.pdf", "d.pdf"] {
             assert_eq!(mail.arrives(name, CONFIRMED).verdict, Verdict::Invoice);
         }
         let (b, c) = (mail.doc("b.pdf").id, mail.doc("c.pdf").id);
@@ -780,9 +780,12 @@ mod intake {
         assert_eq!(mail.ask("PATCH", &uri, clear).await.0, StatusCode::OK);
         settle_now(&mail.app);
         assert_eq!(mail.check("b.pdf").verdict, Verdict::Uncertain);
-        // An ignored document forgets it too.
-        let ignore = json!({"ids": [c], "status": "ignored"});
-        mail.ask("POST", "/api/documents/status", ignore).await;
+        // Ignored and accepted documents forget it too.
+        let d = mail.doc("d.pdf").id;
+        for (id, status) in [(&c, "ignored"), (&d, "accepted")] {
+            let body = json!({"ids": [id], "status": status});
+            mail.ask("POST", "/api/documents/status", body).await;
+        }
         let (_, vendors) = mail.ask("GET", "/api/vendors", Value::Null).await;
         let id = vendors[0]["mail_decisions"][0]["id"].as_str().unwrap();
         let uri = format!("/api/vendors/acme/mail-decisions/{id}");
@@ -790,10 +793,12 @@ mod intake {
             mail.ask("DELETE", &uri, Value::Null).await.0,
             StatusCode::OK
         );
-        let restore = json!({"ids": [c], "status": "pending"});
+        let restore = json!({"ids": [c, d], "status": "pending"});
         mail.ask("POST", "/api/documents/status", restore).await;
         settle_now(&mail.app);
-        assert_eq!(mail.check("c.pdf").verdict, Verdict::Uncertain);
+        for name in ["c.pdf", "d.pdf"] {
+            assert_eq!(mail.check(name).verdict, Verdict::Uncertain, "{name}");
+        }
     }
 
     #[tokio::test]

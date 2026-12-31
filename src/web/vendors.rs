@@ -301,9 +301,7 @@ pub(super) async fn remove(State(web): S, headers: HeaderMap, Path(id): Path<Str
                     doc.org_id == org.id && doc.vendor_id.as_deref() == Some(id.as_str())
                 }) {
                     doc.vendor_id = None;
-                    if doc.status != DocStatus::Accepted {
-                        check_again(doc);
-                    }
+                    check_again(doc);
                 }
                 Ok(crate::rules::disable_for_vendor(state, &id))
             })
@@ -406,7 +404,7 @@ pub(super) async fn forget_decision(
         }
         // The Inbox is checked again without it.
         for doc in &mut state.documents {
-            if doc.status != DocStatus::Accepted && doc.vendor_id.as_deref() == Some(&id) {
+            if doc.vendor_id.as_deref() == Some(&id) {
                 check_again(doc);
             }
         }

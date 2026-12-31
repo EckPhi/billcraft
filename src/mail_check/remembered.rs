@@ -205,7 +205,8 @@ pub(super) fn apply(
     ))
 }
 
-/// The decision that changed this result no longer counts for the document.
+/// The decision that changed this result no longer counts for the document. The check runs again in
+/// the Inbox, for an accepted document only if it returns there.
 pub fn check_again(doc: &mut Document) {
     let check = doc.email.as_mut().and_then(|email| email.check.as_mut());
     if let Some(check) = check.filter(|check| check.remembered.is_some()) {
