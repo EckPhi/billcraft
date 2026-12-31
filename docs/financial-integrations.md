@@ -10,7 +10,7 @@ Installing a package creates no connection. The caller opens the host with an ex
 
 Use dedicated ERP credentials scoped to the company and allowed accounts. Grant read access to ERP financial records and give any write credential access only to a draft upsert endpoint. The right to change vendors is needed only while the [vendor sync](#vendor-sync) is on, and never includes their bank details. Reads and writes go through HTTPS endpoints with verified certificates. The administrator configures the ERP's origin, and the [package manifest](#endpoints) declares the paths. Endpoint grants bind each name to an operation, exact URL, method and credential. Any guest-supplied query keys must be explicitly permitted. Redirects are disabled. The host forwards no guest-supplied URL, header, or authorization value. A generic writable RPC endpoint is unsuitable as a draft grant. A deployment that cannot enforce draft-only access, idempotency, and update preconditions must leave upsert unsupported. The host exposes no payment or posting operation.
 
-The host sends the credential only in the HTTP `Authorization` header, and guests never see it. ERPNext accepts API tokens in that header. The [Odoo 18.0 external API](https://www.odoo.com/documentation/18.0/developer/reference/external_api.html) instead expects the credential in the arguments of each RPC call, so this host cannot use it. An Odoo 18.0 deployment needs a custom module that serves every granted endpoint, including reads, through routes with [`auth='bearer'`](https://www.odoo.com/documentation/18.0/developer/reference/backend/http.html).
+The host sends the credential only in the HTTP `Authorization` header, and guests never see it. [ERPNext](https://docs.frappe.io/framework/user/en/guides/integration/rest_api/token_based_authentication) and [Odoo since 19.0](https://www.odoo.com/documentation/19.0/developer/reference/external_api.html) accept API keys in that header. Their general APIs still do not fit this contract, because they can do more than create drafts and do not apply each key once. Each ERP therefore needs the BillCraft module, which serves every granted endpoint, including reads. In Odoo, its routes use [`auth='bearer'`](https://www.odoo.com/documentation/19.0/developer/reference/backend/http.html).
 
 ### Endpoints
 
@@ -264,6 +264,30 @@ Backups that include invoices also include the ERP address, adapter, company, ma
 
 BillCraft then checks every linked record. A draft that changed after the backup counts as edited, so you decide which version to keep. Unfinished transfers first look up their original key. Unattended ones then wait for a person while unattended sync is off. Invoices that were sent after the backup have no link, but the ERP preview finds them by their document ID, and you can link them again. Do not let the original and the restored installation use the same ERP at the same time.
 
+## ERPNext and Odoo Community
+
+Both adapters support the same operations, so neither ERP has an operation that the other lacks. Version 0.8.0 of both has no [vendor sync](#vendor-sync) yet. The ERPs differ in what the ERP itself can store or prove:
+
+| | ERPNext | Odoo Community |
+| --- | --- | --- |
+| Tested versions | 15.129.5 and 16.64.1, with MariaDB | 20.0 with PostgreSQL. Odoo Enterprise is not tested |
+| Needed in the ERP | [BillCraft app](https://github.com/EckPhi/billcraft-plugins/tree/main/server/erpnext) | [BillCraft module](https://github.com/EckPhi/billcraft-plugins/tree/main/server/odoo-community) |
+| Invoice, credit note | Draft purchase invoice, also with **Is Return** | Draft vendor bill, draft vendor credit note |
+| Vendor | Supplier | Contact |
+| Tag | One cost center. A draft with several is refused | Analytic accounts, at most one of each plan |
+| Tax | One tax row for each tax that fits exactly one account | One purchase tax, only for an invoice with a single rate and if exactly one purchase tax fits it. That is rare with the German and Austrian charts of accounts |
+| Tax does not fit | Gross total on one line, and the reviewed taxes as text for the accountant | The same |
+| No posting date reviewed | The day on which someone submits the invoice | The invoice date |
+| Credited invoice | Linked if ERPNext accepts the reference, without assigning it | Only the number, because Odoo would reconcile a linked bill on posting |
+| One payment for several invoices, matched with several bookings | Not reported, because the ERP does not record the shares | The same |
+| Booking matched directly with an invoice | Not reported. It needs a Payment Entry | Reported |
+| Matching bookings | Bank Reconciliation Tool, or the BillCraft page | The BillCraft page, because Odoo Community has no screen for it |
+| Value date, complete bank data | Not available. A person can [confirm a period](#bank-data-and-payments) | The same |
+
+Any tag can be mapped, whatever its group stands for. Cost centers and analytic accounts are only the ERP's side of a mapping.
+
+If an adapter lacks an operation, **Test connection** lists it, and the functions that need it stay off. The test does not notice an outdated module in the ERP. That shows as an error when the function is used, so update the module before the adapter. If the ERP cannot prove a payment or an amount, the adapter leaves it out, and BillCraft follows the rules under [Bank data and payments](#bank-data-and-payments) instead of guessing. The README of each module has the full list of rules.
+
 ## Guest ABI
 
 Export a 32-bit, unshared `memory`, `alloc(len: i32) -> i32` and `invoke(ptr: i32, len: i32) -> i64`. The host copies a UTF-8 JSON request into the buffer from `alloc`. Return a packed 64-bit value with the reply pointer in the high 32 bits and the byte length in the low 32 bits. Each invocation gets a fresh bounded Wasm instance. The host checks both memory ranges. No network or filesystem access is available directly from the guest.
@@ -509,4 +533,4 @@ cargo test --no-default-features --bin billcraft financial::tests::external_adap
 
 A transcript is an array of cases. Each case contains a typed `request`, a list of expected `exchange` calls, and the expected typed reply. A scripted exchange supplies the expected `operation`, `endpoint`, optional `query`, nullable `body`, and `response` such as `{"Ok":"<synthetic ERP response>"}` or `{"Err":"rate_limited"}`. Every scripted call must be used. To test later pages of a search or bank query, add `next_pages`, a list of objects with their own `exchange` and `expected`. The harness repeats the request for each one with the cursor of the page before it. The harness sends each request exactly as written, and a call that differs from the script fails the case. The fixture scope is `billcraft-org`, `connection-a`, `erp-company` and `bank-a`. It contains the vendor `billcraft-vendor` and the tag `building-a` in the group `cost-centre`. For an `upsert_invoice` or `upsert_credit_note` case the harness creates the accepted document from the request's `document`, `document_sha256` and tags. For `lookup_invoice_write`, `attach_original` and `find_invoices` cases it creates a document with the requested ID in the fixture organization. An `attach_original` case must use the digest of the fixture PDF, `56ecc4ac884730e4db9fdc6231a136e85d22909e2302c3a1f39e21941239b625`. The harness applies the same rules to each call as the HTTPS connection: a declared endpoint and query keys, no `body` for GET or `attach_original`, and a JSON `body` for any other POST. Supply only synthetic data. This harness never makes HTTP requests.
 
-The proposed fixture targets are ERPNext/Frappe v15 and self-hosted Odoo Community 18.0 with the accounting module. Real version compatibility and capability claims belong to the adapter packages. Document which deployments expose statement-origin booking and value dates, explicit allocation and reversal links, and bank-feed coverage. An adapter reports unsupported or incomplete evidence where its provider cannot substantiate a capability. [ERPNext adapter implementation](https://github.com/EckPhi/billcraft-plugins/issues/16) · [Odoo Community adapter implementation](https://github.com/EckPhi/billcraft-plugins/issues/17)
+The tested versions and the differences between the two ERPs are under [ERPNext and Odoo Community](#erpnext-and-odoo-community). Details belong to the adapter packages. Document which deployments expose statement-origin booking and value dates, explicit allocation and reversal links, and bank-feed coverage. An adapter reports unsupported or incomplete evidence where its provider cannot substantiate a capability.
