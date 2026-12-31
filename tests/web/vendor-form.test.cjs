@@ -12,12 +12,12 @@ function open(vendor, fail) {
   };
   let actions;
   const ctx = vm.createContext({
-    h, currentOrg: 'org', inp: (value, attrs) => h('input', { value, ...attrs }), field: () => null, toast() {}, render() {}, renderInPlace: () => reloads.push('shown'), mailDecisions: () => null, companySearch: () => null,
+    h, currentOrg: 'org', inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }), field: () => null, toast() {}, render() {}, renderInPlace: () => reloads.push('shown'), mailDecisions: () => null, companySearch: () => null,
     registerDetails: () => ({ beside: {}, unresolved: () => null, source: () => null }), modal: (_title, _body, list) => { actions = list; },
     reload: async (...what) => { reloads.push(what); }, api: async (method, path, body) => { requests.push(JSON.parse(JSON.stringify({ method, path, body }))); if (fail) throw new Error('changed'); },
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
-  vm.runInContext(source.slice(source.indexOf('function vendorForm('), source.indexOf('const MERGE_LABELS')), ctx);
+  vm.runInContext(source.slice(source.indexOf('const RHYTHMS ='), source.indexOf('const MERGE_LABELS')), ctx);
   ctx.vendorForm({ vendor });
   return { requests, reloads, made, save: () => actions[0].onclick() };
 }
@@ -29,6 +29,14 @@ test('an edit sends only what the person changed, with the value they saw', asyn
   form.made.Website.value = 'acme.example';
   await form.save();
   assert.deepEqual(form.requests[0].body, { website: 'acme.example', domains: ['a.example', 'b.example'], remove_register_source: false, expected: { website: '', domains: ['a.example'] } });
+});
+
+test('the rhythm of invoices is sent when a person chooses another one', async () => {
+  const form = open({ ...vendor, rhythm: 'automatic' });
+  assert.equal(form.made['Regular invoices'].value, 'automatic');
+  form.made['Regular invoices'].value = 'off';
+  await form.save();
+  assert.deepEqual(form.requests[0].body, { rhythm: 'off', remove_register_source: false, expected: { rhythm: 'automatic' } });
 });
 
 test('an account always goes as a whole, and a conflict loads the current details', async () => {

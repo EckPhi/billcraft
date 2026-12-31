@@ -327,6 +327,9 @@ pub struct Vendor {
     /// What a person said about PDFs from emails.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mail_decisions: Vec<crate::mail_check::remembered::Decision>,
+    /// How often invoices should arrive. A person can change it.
+    #[serde(default)]
+    pub rhythm: crate::missing_invoices::Rhythm,
     pub created_at: DateTime<Utc>,
 }
 
@@ -343,6 +346,7 @@ impl Vendor {
             register_source: None,
             acceptance: Acceptance::ManualReview,
             mail_decisions: Vec::new(),
+            rhythm: Default::default(),
             created_at: Utc::now(),
         }
     }
