@@ -277,6 +277,8 @@ impl Invocation {
         // leave a record are none.
         if self.delivered || self.record_uncertain {
             failure.code = Some(FailureCode::PartialDelivery);
+        } else if unanswered && !counts {
+            failure.code = Some(FailureCode::TemporaryFailure);
         }
         let text = self.redact(&failure.message.chars().take(1000).collect::<String>());
         match failure.code {
@@ -447,8 +449,9 @@ impl Invocation {
         let mut deadline = self.deadline;
         if additional {
             if self.additional_time.is_zero() {
-                let error = "Additional requests took too long";
-                return Ok(json!({"error": error, "code": FailureCode::ServiceUnavailable}));
+                let text = "Additional requests took too long";
+                let error = Failure::new(FailureCode::ServiceUnavailable, text).into();
+                return Ok(self.failed(error, temporary, counts));
             }
             deadline = deadline.min(started + self.additional_time);
         }

@@ -2043,6 +2043,30 @@ mod failures {
             .run(endpoints.clone(), module, Operation::One)
             .await?;
         assert_eq!(service.requests(), 2);
+        // The reason does not hide a document that was delivered before, nor invent one.
+        for (requests, replies, code) in [
+            (
+                vec![
+                    requests[3].clone(),
+                    requests[0].clone(),
+                    requests[1].clone(),
+                ],
+                vec![CREATED, None],
+                PartialDelivery,
+            ),
+            (vec![tag.clone()], vec![None], TemporaryFailure),
+            (
+                vec![requests[0].clone(), requests[1].clone()],
+                vec![None],
+                ServiceUnavailable,
+            ),
+        ] {
+            service.answer(replies);
+            let module = guest_with(&requests, FORWARD);
+            let run = service.run(endpoints.clone(), module, Operation::One);
+            let failure = Failure::from_error(run.await.err().unwrap());
+            assert_eq!(failure.code, Some(code));
+        }
         host::TEST_ADDITIONAL_TIME.set(None);
 
         // A new tag, or one without an answer, is never a possible delivery.
