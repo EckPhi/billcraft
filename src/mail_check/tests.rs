@@ -123,6 +123,50 @@ fn combinations_of_headings_and_other_lines() {
             }
         }
     }
+    // Lines above a notice must not hide it.
+    for notice in notices {
+        for above in [
+            "Betreff:",
+            "Zahlungsart: Überweisung",
+            "Bestellung 881",
+            "Zahlungsbedingungen",
+        ] {
+            for line in listed {
+                let one = format!("{above}   {notice}");
+                for text in [
+                    format!("{above}\n{notice}\n{line}\n{total}"),
+                    format!("{one}\n{line}\n{total}"),
+                ] {
+                    if judge(&read(&text), "", "").0 == Verdict::Invoice {
+                        wrong.push(format!("accepted: {text:?}"));
+                    }
+                }
+            }
+        }
+    }
+    // Ordinary invoices are recognised, so that Auto Accept stays useful.
+    for invoice in [
+        "Rechnung",
+        "TAX INVOICE",
+        "Invoice",
+        "Rechnung Nr. 4711",
+        "Rechnung vom 01.10.2026",
+    ] {
+        for reference in references {
+            for total in [
+                total,
+                "Total due   120.00 GBP",
+                "Total Amount Due   $1,119.00 USD",
+                "Total payable   119.00",
+                "Gesamtbetrag (brutto) in EUR   119,00",
+            ] {
+                let text = format!("{invoice}\nRechnungsnummer: 4711\n{reference}\n{total}");
+                if judge(&read(&text), "", "").0 != Verdict::Invoice {
+                    wrong.push(format!("not recognised: {text:?}"));
+                }
+            }
+        }
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 

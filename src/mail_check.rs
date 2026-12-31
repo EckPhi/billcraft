@@ -152,8 +152,8 @@ static TOTAL: LazyLock<Regex> = LazyLock::new(|| {
         r"(?ix)(?:^|\s{2,}|\|)\s*
           (?:(?:rechnungs|gesamt|end|brutto|zahl|fakturen)-?(?:betrag|summe)|gesamt|summe|betrag\s+brutto
             |zu\s+zahlen(?:der\s+betrag)?|offener\s+betrag|restbetrag
-            |(?:invoice\s+|grand\s+)?total(?:\s+(?:due|amount))?|amount\s+(?:due|paid)|balance\s+due)
-          (?:[^a-z0-9\n]|\b(?:inkl\.?|incl\.?|ust\.?|mwst\.?|vat|brutto|netto|eur|usd|gbp|chf|total)\b|[0-9]{1,2}\s?%){0,12}
+            |(?:invoice\s+|grand\s+)?total(?:\s+amount)?(?:\s+(?:due|payable))?|amount\s+(?:due|paid|payable)|balance\s+due)
+          (?:[^a-z0-9\n]|\b(?:inkl\.?|incl\.?|ust\.?|mwst\.?|vat|brutto|netto|in|eur|usd|gbp|chf|total)\b|[0-9]{1,2}\s?%){0,12}
           -?[0-9][0-9.,'\x20]*[.,][0-9]{2}(?:[^0-9]|$)",
     )
     .expect("total")
@@ -193,7 +193,7 @@ static OTHER_START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^(?:
             (?:(?:[1-4]\.|letzte|final)\s+)?(?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder)\b.*
-            |(?:zahlungsavis|zahlungsbestätigung|remittance|payment\s+(?:advice|confirmation)
+            |(?:zahlungsavis|zahlungsbestätigung|remittance|zahlungseingang|payment\s+(?:advice|confirmation|received)
               |auftragsbestätigung|bestellbestätigung|order\s+confirmation|bestellübersicht|order\s+summary
               |angebot|kostenvoranschlag|quot(?:e|ation)|kontoauszug|(?:account\s+)?statement)\b[^:]*)$",
     )
@@ -348,7 +348,7 @@ impl Facts {
                                 cells.len() == 1 && !cell.contains(|c: char| c.is_ascii_digit());
                             facts.invoices.push((place, (*cell).to_owned(), bare));
                         }
-                        Heading::Other(kind) if index < TITLE_LINES && !paid => {
+                        Heading::Other(kind) if index < TITLE_LINES => {
                             // Links in a footer.
                             let link = cells.len() > 1
                                 && cell.chars().count() < 17
@@ -488,29 +488,37 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
         )
     };
     let listed = |place: &Place, bare: bool| {
-        let first = facts.others.first();
         !bare
-            && first.is_some_and(|(other, kind, _)| {
-                about_payment(kind) && other < place && other.0 == place.0
-            })
+            && facts
+                .others
+                .iter()
+                .any(|(other, kind, _)| about_payment(kind) && other < place && other.0 == place.0)
     };
     let mut headings = facts.invoices.iter();
-    if let Some((place, title, _)) = headings.find(|(at, _, bare)| !listed(at, *bare)) {
+    if let Some((place, title, bare)) = headings.find(|(at, _, bare)| !listed(at, *bare)) {
         // "Invoice 4711" can also be the subject of a reminder or of an order confirmation.
         let subject_of = facts.others.iter().find(|(other, kind, _)| {
             let above_total = facts.total.is_none_or(|total| *other < total);
             let order = title.contains(':')
                 && above_total
                 && matches!(kind, Other::OrderConfirmation | Other::Quote);
-            other > place && other.0 == place.0 && (about_payment(kind) || order)
+            // Many invoices end with a slip for the payment.
+            let slip = *bare && !above_total && *kind == Other::PaymentAdvice;
+            let payment = about_payment(kind) && !slip;
+            other > place && other.0 == place.0 && (payment || order)
         });
+        let mut above = facts.others.iter().filter(|(other, ..)| other < place);
+        let above = above
+            .clone()
+            .find(|(_, kind, _)| about_payment(kind))
+            .or_else(|| above.find(|(_, kind, _)| *kind != Other::Terms));
         let title = quoted(title);
         let Some(printed) = printed else {
             return uncertain(format!(
                 "It is headed {title}, but prints neither an invoice number nor a total."
             ));
         };
-        return match facts.others.first() {
+        return match above {
             _ if facts.pro_forma => {
                 uncertain("It calls itself an invoice and also a pro forma invoice.".into())
             }
@@ -529,14 +537,12 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
             }
             // An invoice can name its order or delivery, and carry the terms.
             Some((other, kind, other_title))
-                if other < place
-                    && *kind != Other::Terms
-                    && !(matches!(
-                        kind,
-                        Other::OrderConfirmation | Other::Quote | Other::DeliveryNote
-                    ) && other.0 == place.0
-                        && facts.number.is_some_and(|number| number != *place)
-                        && facts.total.is_some()) =>
+                if !(matches!(
+                    kind,
+                    Other::OrderConfirmation | Other::Quote | Other::DeliveryNote
+                ) && other.0 == place.0
+                    && facts.number.is_some_and(|number| number != *place)
+                    && facts.total.is_some()) =>
             {
                 uncertain(format!(
                     "It is headed {} and also {title}, so it may contain an invoice.",
