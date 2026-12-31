@@ -46,16 +46,13 @@ pub(super) async fn edit(
 ) -> ApiResult {
     credential_admin(&web, &headers, true)?;
     let password = web.password.is_some();
-    let new_password = input.password.is_some();
     let saving = web.clone();
     let person = blocking(move || {
         let store = &saving.app.store;
         store.save_person(Some(&id), &input, password)
     })
     .await?;
-    if new_password {
-        sign_out(&web, &person.id, session_cookie(&headers).as_deref());
-    }
+    stay_signed_in(&web, &headers, &person.id, &person.stamp);
     Ok(Json(json!(person)))
 }
 
@@ -73,7 +70,6 @@ pub(super) async fn remove(State(web): S, headers: HeaderMap, Path(id): Path<Str
             "This person no longer has access",
         ));
     }
-    sign_out(&web, &id, None);
     ok()
 }
 
@@ -98,13 +94,12 @@ pub(super) async fn change_password(
     let id = person.id.clone();
     let store = web.app.store.clone();
     let _slot = web.password_checks.acquire().await.map_err(storage)?;
-    let changed =
-        blocking(move || store.change_password(&id, &change.current, &change.new)).await?;
-    if !changed {
+    let stamp = blocking(move || store.change_password(&id, &change.current, &change.new)).await?;
+    let Some(stamp) = stamp else {
         tokio::time::sleep(WRONG_PASSWORD_DELAY).await;
         return Err(err(StatusCode::FORBIDDEN, "The current password is wrong"));
-    }
-    sign_out(&web, &person.id, session_cookie(&headers).as_deref());
+    };
+    stay_signed_in(&web, &headers, &person.id, &stamp);
     ok()
 }
 
@@ -112,9 +107,14 @@ fn storage(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     err(StatusCode::INTERNAL_SERVER_ERROR, error)
 }
 
-/// Ends the person's sessions, except the one to keep.
-fn sign_out(web: &Web, person: &str, keep: Option<&str>) {
-    web.sessions.lock().unwrap().retain(|token, session| {
-        session.person.as_deref() != Some(person) || keep == Some(token.as_str())
-    });
+/// After a new password, the person's other sessions end by themselves. The one that made the
+/// change goes on.
+fn stay_signed_in(web: &Web, headers: &HeaderMap, person: &str, stamp: &str) {
+    let mut sessions = web.sessions.lock().unwrap();
+    let session = session_cookie(headers).and_then(|token| sessions.get_mut(&token));
+    if let Some((id, old)) = session.and_then(|session| session.person.as_mut()) {
+        if id == person {
+            *old = stamp.into();
+        }
+    }
 }

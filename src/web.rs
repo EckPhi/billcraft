@@ -832,6 +832,8 @@ struct LoginBody {
 }
 
 const WRONG_PASSWORD_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
+/// How often a long connection checks that its sender still has access.
+const ACCESS_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
 async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
     let person = if b.name.trim().is_empty() {
@@ -849,7 +851,7 @@ async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
             tokio::task::spawn_blocking(move || store.sign_in(&b.name, &b.password)).await;
         drop(_slot);
         match checked.unwrap_or_else(|error| Err(error.into())) {
-            Ok(Some(person)) => Some(person.id),
+            Ok(Some(person)) => Some((person.id, person.stamp)),
             Ok(None) => return wrong_password("Wrong name or password").await,
             Err(error) => {
                 eprintln!("Could not check a password: {error:#}");
@@ -3442,7 +3444,8 @@ async fn email_test(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> 
 
 // ---------- plugins ----------
 
-async fn plugins(State(web): S) -> Json<Value> {
+async fn plugins(State(web): S, caller: Option<Extension<Caller>>) -> Json<Value> {
+    let admin = is_admin(&caller);
     Json(json!(web.app.store.read(|s| s
         .included_plugins
         .iter()
@@ -3471,6 +3474,23 @@ async fn plugins(State(web): S) -> Json<Value> {
                 v["option_keys"] = json!(crate::plugin::option_keys(
                     &p.definition["getConfigOptions"]
                 ));
+            }
+            if !admin {
+                // Enough for names and pictures, without where a plugin comes from or how it works.
+                keep(
+                    &mut v,
+                    &[
+                        "id",
+                        "name",
+                        "homepage",
+                        "definition",
+                        "collector",
+                        "included",
+                        "replaced",
+                        "kind",
+                    ],
+                );
+                keep(&mut v["definition"], &["id", "name", "kind"]);
             }
             v
         })
@@ -4264,7 +4284,17 @@ async fn run_get(
     // Everyone but administrators sees the runs of one organization, without their logs.
     if !is_admin(&caller) {
         let org = org_of(&web, &headers)?;
-        return Ok(Json(match web.app.latest_run_for_org(&org.id) {
+        let latest = if caller.is_some() {
+            let current = web.app.current.lock().unwrap().clone();
+            web.app.store.read(|s| {
+                let own = |run: &RunRecord| run_of_org(run, &s.integrations, &org.id);
+                let current = current.as_ref().and_then(own).map(|run| (run, true));
+                current.or_else(|| s.runs.iter().find_map(own).map(|run| (run, false)))
+            })
+        } else {
+            web.app.latest_run_for_org(&org.id)
+        };
+        return Ok(Json(match latest {
             Some((r, running)) => json!({"run": safe_run(&r), "running": running}),
             None => json!({"run": null, "running": false}),
         }));
@@ -4342,6 +4372,19 @@ async fn run_stop(
     ok()
 }
 
+/// The part of a run that belongs to an organization. A scheduled run covers all of them.
+fn run_of_org(run: &RunRecord, integrations: &[Integration], org: &str) -> Option<RunRecord> {
+    if run.org_id == org {
+        return Some(run.clone());
+    }
+    let mut run = run.clone();
+    run.items.retain(|item| {
+        let mut own = integrations.iter().filter(|i| i.org_id == org);
+        own.any(|i| i.id == item.integration_id)
+    });
+    run.new_documents = run.items.iter().map(|item| item.new).sum();
+    (run.org_id.is_empty() && !run.items.is_empty()).then_some(run)
+}
 fn safe_run(r: &RunRecord) -> Value {
     json!({"id": r.id, "org_id": r.org_id, "started_at": r.started_at, "finished_at": r.finished_at, "mode": r.mode, "new_documents": r.new_documents,
         "items": r.items.iter().map(|i| json!({"integration_id": i.integration_id, "name": i.name, "status": i.status, "found": i.found, "new": i.new})).collect::<Vec<_>>()})
@@ -4352,8 +4395,11 @@ async fn runs(State(web): S, headers: HeaderMap, caller: Option<Extension<Caller
     }
     let org = org_of(&web, &headers)?;
     Ok(Json(web.app.store.read(|s| {
-        let runs = s.runs.iter().filter(|r| r.org_id == org.id);
-        json!(runs.map(safe_run).collect::<Vec<_>>())
+        let runs = s.runs.iter().filter_map(|run| match caller {
+            Some(_) => run_of_org(run, &s.integrations, &org.id),
+            None => (run.org_id == org.id).then(|| run.clone()),
+        });
+        json!(runs.map(|run| safe_run(&run)).collect::<Vec<_>>())
     })))
 }
 
@@ -4413,12 +4459,33 @@ async fn live_input(State(web): S, Path(id): Path<String>, Json(b): Json<InputBo
 }
 
 /// noVNC's connection to the live browser screen (signed-in users only).
-async fn vnc_ws(State(web): S, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn vnc_ws(
+    State(web): S,
+    headers: HeaderMap,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> Response {
     let Some(port) = web.app.vnc.get().map(|v| v.port) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     ws.protocols(["binary"])
-        .on_upgrade(move |socket| crate::vnc::bridge(socket, port))
+        .on_upgrade(move |socket| async move {
+            // The window stays open for long, so it has to notice when the access ends.
+            tokio::select! {
+                _ = crate::vnc::bridge(socket, port) => {}
+                _ = administrator_left(&web, &headers) => {}
+            }
+        })
+}
+
+/// Waits until the sender of the request is no longer signed in as an administrator.
+async fn administrator_left(web: &Web, headers: &HeaderMap) {
+    let stays = || {
+        let caller = access::caller(web, headers);
+        caller.is_ok_and(|caller| caller.is_some_and(|caller| caller.role() == Role::Admin))
+    };
+    while stays() {
+        tokio::time::sleep(ACCESS_CHECK).await;
+    }
 }
 
 /// noVNC's own web files.

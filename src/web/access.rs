@@ -7,8 +7,8 @@ use axum::http::{HeaderValue, Method};
 pub(super) const SESSION_SECONDS: u64 = 30 * 24 * 60 * 60;
 
 pub(super) struct Session {
-    /// Nobody in particular if someone signed in with the server password.
-    pub person: Option<String>,
+    /// The ID and stamp of the person. None if someone signed in with the server password.
+    pub person: Option<(String, String)>,
     pub since: Instant,
 }
 
@@ -228,12 +228,11 @@ pub(super) fn caller(
     match person {
         None => Ok(Some(Caller::Server)),
         // Read again for every request, so that a change of the rights counts at once.
-        Some(id) => Ok(web
-            .app
-            .store
-            .person(&id)
-            .map_err(failed)?
-            .map(Caller::Person)),
+        Some((id, stamp)) => {
+            let person = web.app.store.person(&id).map_err(failed)?;
+            let person = person.filter(|person| person.stamp == stamp);
+            Ok(person.map(Caller::Person))
+        }
     }
 }
 

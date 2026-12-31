@@ -411,8 +411,26 @@ const ROLE_LABELS = { admin: "Administrator", editor: "Editor", reader: "Read on
 let account = { role: "admin", people: false, person: null };
 const can = (role) => ROLES.indexOf(S.state?.role || account.role) >= ROLES.indexOf(role);
 const only = (role, element) => can(role) ? element : null;
-/** The controls of a form, which people who may only read cannot use. */
-const editable = (...content) => can("editor") ? content : h("fieldset", { class: "read-only", disabled: true }, content);
+/** The controls of a form. People who may only read can use those with `data-reads`, which only show something. */
+function editable(...content) {
+  if (can("editor")) return content;
+  const form = h("div", { class: "read-only" }, content);
+  const lock = () => {
+    for (const control of form.querySelectorAll("input:enabled, select:enabled, textarea:enabled, button:enabled")) {
+      if (!control.closest("[data-reads]")) control.disabled = true;
+    }
+  };
+  lock();
+  // Some parts arrive or change later.
+  new MutationObserver(lock).observe(form, { childList: true, subtree: true, attributeFilter: ["disabled"] });
+  return form;
+}
+/** Tells what is missing in the settings, and opens them for people who may change them. */
+function needsSettings(message, path) {
+  if (!can("admin")) return toast(`${message}. Ask an administrator`, true);
+  toast(message, true);
+  location.hash = path;
+}
 
 // ---------- state ----------
 const S = { state: null, docs: [], vendors: [], integrations: [], plugins: [], pluginSources: [], destinations: [], tags: { groups: [], tags: [] }, tagCounts: { groups: [] }, rules: [], settings: null, orgs: [], run: null, ui: {
@@ -1117,7 +1135,7 @@ function fieldSource(d, selected, label, org, title = "Invoice source") {
     name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
     evidence ? h("button", { type: "button", class: "btn sm",
       "aria-label": `Source for ${label}, page ${evidence.page}`,
-      onclick: () => paymentSource(d, evidence, org, selected.payload ?? null, title) }, `Page ${evidence.page}`) : null);
+      "data-reads": true, onclick: () => paymentSource(d, evidence, org, selected.payload ?? null, title) }, `Page ${evidence.page}`) : null);
 }
 
 /** Where a value is printed. Invoice data is in a file and not at a place on a page. */
@@ -1163,7 +1181,7 @@ function typeCheckNote(d, beforeAnswer) {
   return h("div", { class: "notice", role: "group", "aria-label": "Invoice or credit note?" },
     h("b", {}, "Invoice or credit note?"),
     h("ul", {}, check.signs.map((sign) => h("li", {}, why[sign.kind](sign), " ",
-      sign.page ? h("button", { type: "button", class: "btn sm", onclick: () => paymentSource(d, { page: sign.page, quote: sign.text }, currentOrg, null, "Invoice source") }, `Page ${sign.page}`) : null))),
+      sign.page ? h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => paymentSource(d, { page: sign.page, quote: sign.text }, currentOrg, null, "Invoice source") }, `Page ${sign.page}`) : null))),
     h("p", { class: "small" }, "It is not exported or sent to the ERP until you answer. A “Gutschrift” that the customer wrote to pay the supplier is an invoice."),
     h("div", { class: "row" },
       h("button", { type: "button", class: "btn sm", onclick: () => answer("refund") }, "Credit note"),
@@ -1201,7 +1219,7 @@ function suggestionHint(d, name, candidate, current, label, org, use) {
   const evidence = candidate.e_invoice ? null : candidate.evidence;
   return h("div", { class: "suggestion" },
     evidence ? h("button", { type: "button", class: "source-link", "aria-label": `Source for ${label}, page ${evidence.page}`,
-      onclick: () => paymentSource(d, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "The e-invoice",
+      "data-reads": true, onclick: () => paymentSource(d, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "The e-invoice",
     candidate.ocr ? " shows (OCR) " : " shows ", h("b", {}, candidate.value), ". ",
     h("button", { type: "button", class: "source-link", "aria-label": `Use ${candidateOrigin(candidate)} value ${candidate.value} for ${label}`, onclick: use }, "Use it"));
 }
@@ -1632,7 +1650,7 @@ function creditNoteQuestion(d, heading, negative, org, answer) {
     h("div", { class: "row" },
       h("button", { type: "button", class: "btn sm", onclick: () => answer("refund") }, "Credit note"),
       h("button", { type: "button", class: "btn sm", onclick: () => answer("invoice") }, "Invoice"),
-      heading ? h("button", { type: "button", class: "source-link", onclick: () => paymentSource(d, heading, org) }, `Page ${heading.page}`) : null));
+      heading ? h("button", { "data-reads": true, type: "button", class: "source-link", onclick: () => paymentSource(d, heading, org) }, `Page ${heading.page}`) : null));
 }
 
 function docPane(d, extra, review, sourceLabel) {
@@ -2604,7 +2622,7 @@ function exportNextStep(dest, e) {
   const line = ([label, advice]) => h("div", {}, h("b", {}, label), ". ", advice);
   if (!EXPORT_FAILURES[code]) return null;
   let action = null;
-  if (dest && ["invalid_configuration", "authentication_failed"].includes(e.code)) {
+  if (dest && can("admin") && ["invalid_configuration", "authentication_failed"].includes(e.code)) {
     const definition = exporterDefinitions().get(dest.exporter_id);
     const settings = () => h("button", { class: "btn sm", onclick: () => editDestination(dest) }, "Open destination settings");
     const server = () => h("a", { class: "btn sm", href: "#/settings/server" }, "Open mail server settings");
@@ -2622,7 +2640,7 @@ function exportNextStep(dest, e) {
 function exportDialog(ids, destinationId = null) {
   // A destination by booking month receives whole months, not single invoices.
   const enabled = S.destinations.filter((d) => d.enabled && !d.booking);
-  if (!enabled.length) { toast("Add an export destination first", true); location.hash = "#/settings/export"; return; }
+  if (!enabled.length) return needsSettings("Add an export destination first", "#/settings/export");
   const s = sel(destinationId || "", [["", "All destinations"], ...enabled.map((d) => [d.id, d.name || d.type])]);
   modal(`Export ${ids.length} ${ids.length === 1 ? "document" : "documents"}`, [field("Send to", s, "Explicit exports send documents again. Current tags and names are used; older exported files stay where they are.")],
     [{ label: "Export", class: "primary", onclick: () => runInvoiceExport({ ids, destination_id: s.value || null }) }]);
@@ -2748,12 +2766,12 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       to(notices).push(h("div", { class: "notice" },
         h("p", {}, "The invoice mentions direct debit or prior payment. Check whether a transfer is required."),
         h("div", { class: "invoice-source" }, h("span", {}, evidence.quote),
-          h("button", { type: "button", class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) },
+          h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) },
             `Page ${evidence.page}`))));
     }
     if (data.source_stale) to(notices).push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
     const actions = h("div", { class: "row" });
-    const refresh = h("button", { class: "btn sm", onclick: refreshPanel }, "Refresh evidence");
+    const refresh = h("button", { "data-reads": true, class: "btn sm", onclick: refreshPanel }, "Refresh evidence");
     actions.append(refresh);
     if (!["queued", "processing", "plugin_missing", "setup_needed"].includes(data.status)) actions.append(h("button", { class: "btn sm", onclick: async (event) => {
       const button = event.currentTarget; button.disabled = true;
@@ -2834,7 +2852,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       return h("td", {}, h("div", {}, state === "value" ? candidate.raw : labels[state] || "Unavailable"),
         state === "invalid" && candidate.raw ? h("div", {}, candidate.raw) : null,
         candidate?.evidence?.quote ? h("div", { class: "muted small payment-quote" }, candidate.evidence.quote) : null,
-        candidate?.evidence ? h("button", { class: "btn sm", onclick: () =>
+        candidate?.evidence ? h("button", { "data-reads": true, class: "btn sm", onclick: () =>
           paymentSource(d, candidate.evidence, sourceOrg) }, `Page ${candidate.evidence.page}`) : null,
         canAdopt ? h("button", { type: "button", class: "btn sm", "aria-label": `Use ${label} ${PAYMENT_FIELDS[fieldName]}`,
           onclick: () => adopt(fieldName, candidate, instruction, source) }, `Use ${label}`) : null, marker);
@@ -2846,7 +2864,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         const payload = code.payload_base64;
         const page = code.evidence.page;
         nodes.push(h("div", { class: "row" }, h("span", {}, qrLabels[code.status]),
-          h("button", { class: "btn sm", onclick: () => paymentSource(d, code.evidence, sourceOrg, payload) },
+          h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, code.evidence, sourceOrg, payload) },
             payload == null ? `Page ${page}` : `Inspect QR · page ${page}`)));
         if (!Object.keys(instruction.qr).length) continue;
       }
@@ -2857,7 +2875,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         return h("tr", { class: comparison === "conflict" ? "payment-conflict" : "" }, h("th", { scope: "row" }, label, h("div", { class: "small" }, status)),
           evidenceCell(fieldName, instruction.printed[fieldName], "printed", instruction), evidenceCell(fieldName, instruction.qr[fieldName], "qr", instruction));
       });
-      nodes.push(h("div", { class: "row" }, h("b", {}, instruction.invoice_text ? `Printed on invoice · page ${instruction.evidence.page}` : `Source page ${instruction.evidence.page}`), h("button", { class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
+      nodes.push(h("div", { class: "row" }, h("b", {}, instruction.invoice_text ? `Printed on invoice · page ${instruction.evidence.page}` : `Source page ${instruction.evidence.page}`), h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
         samePage ? h("p", { class: "notice small" }, instruction.invoice_text
           ? "Unverified same-page comparison. Check that the QR and printed bank details refer to the same payment."
           : "Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.") : null,
@@ -2871,9 +2889,9 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       const code = kind === "qr" ? source.qr_code : null;
       const evidence = candidate?.evidence || code?.evidence || source.evidence;
       nodes.push(h("p", { class: "muted small" }, `Saved ${kind === "qr" ? "QR" : "printed"} ${PAYMENT_FIELDS[fieldName]}: ${candidate?.raw || ""}`, candidate?.evidence?.quote ? ` · ${candidate.evidence.quote}` : ""),
-        h("button", { class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg, code?.payload_base64) }, `Saved ${PAYMENT_FIELDS[fieldName]} evidence · page ${evidence.page}`));
+        h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg, code?.payload_base64) }, `Saved ${PAYMENT_FIELDS[fieldName]} evidence · page ${evidence.page}`));
     }
-    if (data.review.source) nodes.push(h("button", { class: "btn sm", onclick: () => paymentSource(d, data.review.source.evidence, sourceOrg) }, "Saved source evidence"));
+    if (data.review.source) nodes.push(h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, data.review.source.evidence, sourceOrg) }, "Saved source evidence"));
     Object.keys(inputs).forEach(paintSource);
     const evidenceNodes = nodes.splice(1).filter(Boolean);
     const saveStatus = h("p", { class: "muted small", role: "status" });
@@ -3045,7 +3063,7 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
       rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown, name]) => [h("dt", {}, label), h("dd", { "data-field": `pay_${name}` }, shown)])) : null,
       !value("iban") && !reason ? h("p", { class: "muted small" }, Object.hasOwn(draft.fields, "iban") ? "The account is left empty." : "No bank account found.") : null,
       value("iban") && !amount ? h("p", { class: "muted small" }, "No separate amount to transfer is printed.") : null,
-      place ? h("button", { type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null,
+      place ? h("button", { "data-reads": true, type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null,
     ].filter(Boolean));
     slots.picks?.changed();
   };
@@ -3222,7 +3240,7 @@ function tagEditor(d) {
 // Change the tags of many invoices: preview what changes (including tags replaced within a
 // group), then apply.
 function bulkTagDialog(ids) {
-  if (!S.tags.tags.length) { toast("Create tags first", true); location.hash = "#/settings/tags"; return; }
+  if (!S.tags.tags.length) return needsSettings("Create tags first", "#/settings/tags");
   const ACTIONS = [["add", "Set tag"], ["remove", "Remove tag"], ...(S.tags.groups.length ? [["reset", "Reset group to rules"], ["clear", "Leave group empty"]] : [])];
   const action = sel("add", ACTIONS);
   const target = sel("", []);
@@ -3862,8 +3880,12 @@ function attentionPage() {
     } catch (error) { fail(error); } finally { event.target.disabled = false; }
   };
   return h("main", { class: "main" }, pageHead("Open Issues", "Unpaid invoices, missing data and failures that need a person.",
-    only("editor", h("button", { class: "btn", title: "New documents are checked by themselves. This checks the ones from before.", onclick: checkOlder }, "Check older documents for credit notes"))), body);
+    only("editor", bookingExportButtons()), only("editor", h("button", { class: "btn", title: "New documents are checked by themselves. This checks the ones from before.", onclick: checkOlder }, "Check older documents for credit notes"))), body);
 }
+
+// Administrators also find these next to the settings of the destination.
+const bookingExportButtons = () => S.destinations.filter((d) => d.booking && d.enabled)
+  .map((d) => h("button", { class: "btn", onclick: () => bookingDialog(d) }, `Export month to ${d.name || d.type}`));
 
 function typeCheckSummary({ checked, questions, unread }) {
   const count = (number) => `${number} ${number === 1 ? "document" : "documents"}`;
@@ -3947,7 +3969,7 @@ function collectPage() {
   const run = data.run, running = !!data.running;
   const main = h("main", { class: "main" });
   main.append(pageHead("Collect", !can("admin") ? "Collects new invoices in the background. If an integration needs a sign-in, an administrator has to do it." : running ? "Sign-ins show up here when an integration needs you. You can leave this view, collecting continues." : "Run all checks each integration, asks you to sign in where needed, and collects new invoices in the background.",
-    running && can("editor") ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop all") : null));
+    running && (can("admin") || can("editor") && run.org_id) ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop all") : null));
   const body = h("div", { class: "page-body" });
   main.append(body);
   if (!running && can("editor")) {
@@ -4625,7 +4647,7 @@ async function erpPreview(ids) {
   const org = currentOrg;
   const { revision } = await api("GET", "/api/erp-mappings");
   if (org !== currentOrg) return;
-  if (!revision) { toast("Connect an ERP first", true); location.hash = "#/settings/erp"; return; }
+  if (!revision) return needsSettings("Connect an ERP first", "#/settings/erp");
   const progress = h("p", { role: "status" }, "");
   const results = h("div", {});
   const rows = [];
@@ -4690,7 +4712,7 @@ async function erpPreview(ids) {
   };
   modal("ERP preview", [h("p", { class: "muted" }, "Review the selected invoices before sending them as drafts with their original PDFs."), progress, results,
     h("div", { class: "row" }, send,
-      h("a", { href: "#/settings/erp-mappings", onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings"))], [], true);
+      only("admin", h("a", { href: "#/settings/erp-mappings", onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings")))], [], true);
   try {
     for (let at = 0; at < ids.length; at += 10) {
       progress.textContent = `Checking ${at + 1}–${Math.min(at + 10, ids.length)} of ${ids.length}…`;
@@ -5218,7 +5240,7 @@ function erpPaymentLine(id) {
 // The invoices of a credit note, or the credit notes of an invoice. The document names one, and the ERP assigns them.
 function creditLinksContent(view) {
   const credit = view.kind === "credit_note";
-  const open = (item) => item.status === "accepted" ? h("button", { class: "btn sm", onclick: () => {
+  const open = (item) => item.status === "accepted" ? h("button", { "data-reads": true, class: "btn sm", onclick: () => {
     S.ui.selected = item.document; S.ui.scope = null;
     goToInvoices({ search: item.number || "", period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
   } }, credit ? "Open invoice" : "Open credit note")
@@ -5401,7 +5423,7 @@ function erpTransferContent(transfer, act) {
       transfer.url ? h("a", { href: transfer.url, target: "_blank", rel: "noreferrer" }, "Open in ERP")
         : transfer.record ? h("span", { class: "muted" }, `ERP record ${transfer.record}`) : null),
     transfer.error ? h("div", { class: "muted" }, transfer.error) : null,
-    transfer.paused ? h("a", { href: "#/settings/erp" }, "ERP connection settings")
+    transfer.paused ? only("admin", h("a", { href: "#/settings/erp" }, "ERP connection settings"))
       : retry ? h("div", { class: "muted" }, `Next retry ${retry}`) : null,
     transfer.can_retry ? h("button", { class: "btn sm", onclick: () => act(transfer, "retry") }, "Retry") : null,
     transfer.can_confirm_absent ? h("button", { class: "btn sm", onclick: () => confirmBox(
@@ -6058,7 +6080,7 @@ function peopleSettings() {
         }) }, "Remove")))));
     if (!people.length) list.append(h("p", { class: "muted" }, "Nobody has their own access yet. Everyone signs in with the server password."));
     note.textContent = !people.length ? "" : serverPassword
-      ? "The server password still signs in as an administrator. Remove BC_PASSWORD from the server once an administrator is in this list and you no longer want that. If nobody can sign in any more, set it again and restart BillCraft."
+      ? "The server password still signs in as an administrator. To turn that off once an administrator is in this list, set BC_PASSWORD to an empty value and restart BillCraft. If nobody can sign in any more, set a password there again."
       : "The server has no password of its own. If no administrator can sign in any more, set BC_PASSWORD and restart BillCraft.";
   };
   const note = h("p", { class: "muted small" });
@@ -6807,7 +6829,7 @@ function vendorUpdateNotice(doc, update) {
       const pageButton = () => {
         const place = row.key === "iban" ? row.choices.find((item) => item.iban === chosenIban)?.evidence : row.evidence;
         return place ? [h("button", { type: "button", class: "btn sm", "aria-label": `Source for ${row.label}, page ${place.page}`,
-          onclick: () => paymentSource(doc, place, org, null, "Invoice source") }, `Page ${place.page}`)] : [];
+          "data-reads": true, onclick: () => paymentSource(doc, place, org, null, "Invoice source") }, `Page ${place.page}`)] : [];
       };
       const page = h("span", {}, pageButton());
       if (row.key === "iban") {
@@ -6870,7 +6892,7 @@ function vendorBankAccountOptions(accounts, inputs, invoice) {
       h("div", {}, h("b", {}, account.payee || "Payee unavailable"),
         h("div", { class: "small" }, [account.iban, account.bic].filter(Boolean).join(" · ")),
         h("div", { class: "small muted" }, account.source)),
-      account.evidence ? h("button", { class: "btn sm", onclick: () => paymentSource(invoice.doc, account.evidence, invoice.org, null, "Invoice account source") }, "Page " + account.evidence.page) : null,
+      account.evidence ? h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(invoice.doc, account.evidence, invoice.org, null, "Invoice account source") }, "Page " + account.evidence.page) : null,
       h("button", { class: "btn sm", onclick: () => {
         inputs.iban.value = account.iban;
         inputs.bic.value = account.bic || "";
@@ -6937,7 +6959,7 @@ function inboxVendorPicker(doc, assign, detected) {
     const evidence = candidate?.evidence;
     suggestion.replaceChildren();
     const page = evidence ? h("button", { type: "button", class: "source-link", "aria-label": `Source for detected vendor, page ${evidence.page}`,
-      onclick: () => paymentSource(doc, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "";
+      "data-reads": true, onclick: () => paymentSource(doc, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "";
     // The name is only worth a line if the field shows another one.
     if (detectedName && detectedName !== (current || suggested)?.name) {
       suggestion.append(`Detected vendor: ${detectedName}`, candidate?.ocr ? h("span", { class: "badge", "data-field-source": "ocr" }, "OCR") : "", " ", page);
@@ -7269,6 +7291,7 @@ function supplierReview(doc) {
 }
 
 function reconcileCharge(provider, org, otherwise) {
+  if (!can("admin")) return [h("p", {}, "An administrator has to clear a pending charge first. ", otherwise)];
   const message = h("p", {});
   const reconcile = h("button", { class: "btn sm", onclick: async () => {
     if (org !== currentOrg) return;

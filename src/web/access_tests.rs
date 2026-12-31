@@ -245,6 +245,101 @@ async fn runs_of_other_organizations_stay_hidden() {
 }
 
 #[tokio::test]
+async fn a_scheduled_run_shows_each_organization_its_own_part() {
+    let server = Server::new(Some("server"));
+    server.add("Editor", "editor", &["first"]);
+    let editor = server.sign_in("Editor").await;
+    let item = |org: &str, new: usize| json!({"integration_id": format!("mail-{org}"), "name": org, "status": "done", "found": 9, "new": new});
+    let run = json!({"id": "run", "org_id": "", "started_at": "2026-11-17T12:00:00Z", "mode": "smart", "trigger": "schedule", "new_documents": 7, "items": [item("first", 2), item("second", 5)]});
+    let run: RunRecord = serde_json::from_value(run).unwrap();
+    server.app.store.update(|s| s.runs = vec![run.clone()]);
+    let runs = server.get(&editor, "/api/runs").await.body;
+    let latest = server.get(&editor, "/api/run").await.body;
+    assert_eq!(latest["running"], false);
+    *server.app.current.lock().unwrap() = Some(run);
+    let current = server.get(&editor, "/api/run").await.body;
+    assert_eq!(current["running"], true);
+    for run in [&runs[0], &latest["run"], &current["run"]] {
+        assert_eq!(run["new_documents"], 2);
+        assert_eq!(run["items"].as_array().unwrap().len(), 1);
+        assert_eq!(run["items"][0]["name"], "first");
+        // The page offers no stop button for a run of all organizations.
+        assert_eq!(run["org_id"], "");
+    }
+    let stop = server.send(&editor, "POST", "/api/run/stop", None, Value::Null);
+    assert_eq!(stop.await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_new_password_ends_the_other_sessions() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Admin", "admin", &[]);
+    let [own, other] = [server.sign_in("Admin").await, server.sign_in("Admin").await];
+    let path = format!("/api/people/{id}");
+    let input = json!({"name": "Admin", "role": "admin", "password": "another password"});
+    let changed = server.send(&own, "PATCH", &path, None, input).await;
+    assert_eq!(changed.status, StatusCode::OK);
+    assert!(changed.body.get("stamp").is_none());
+    let status = |cookie| server.get(cookie, "/api/people");
+    assert_eq!(status(&own).await.status, StatusCode::OK);
+    assert_eq!(status(&other).await.status, StatusCode::UNAUTHORIZED);
+    // A change without a new password keeps everyone signed in.
+    let other = server.try_sign_in("Admin", "another password").await;
+    let other = other.cookie.unwrap();
+    let input = json!({"name": "Administrator", "role": "admin"});
+    let changed = server.send(&own, "PATCH", &path, None, input).await;
+    assert_eq!(changed.status, StatusCode::OK);
+    assert_eq!(status(&other).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn plugins_say_little_to_people_without_the_settings() {
+    let server = Server::new(Some("server"));
+    server.add("Reader", "reader", &["first"]);
+    server.app.store.update(|s| {
+        let plugin = json!({"id": "shop", "name": "Shop", "homepage": "https://shop.example.com", "file_path": "/private/shop.json", "source_url": "https://private.example.com", "definition": {"id": "shop", "name": "Shop", "startUrl": "https://shop.example.com/private"}, "updated_at": "2026-11-17T12:00:00Z"});
+        s.plugins.push(serde_json::from_value(plugin).unwrap());
+    });
+    let cookie = server.sign_in("Reader").await;
+    let plugins = server.get(&cookie, "/api/plugins").await.body;
+    let mut found = plugins.as_array().unwrap().iter();
+    let shop = found.find(|plugin| plugin["id"] == "shop").unwrap();
+    assert_eq!(shop["homepage"], "https://shop.example.com");
+    assert!(!plugins.to_string().contains("private"), "{shop}");
+}
+
+#[tokio::test]
+async fn the_browser_window_closes_when_an_administrator_loses_access() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Admin", "admin", &[]);
+    let stamp = server.app.store.person(&id).unwrap().unwrap().stamp;
+    let session = access::Session {
+        person: Some((id.clone(), stamp)),
+        since: Instant::now(),
+    };
+    let web = Web {
+        app: server.app.clone(),
+        sessions: Mutex::new(HashMap::from([("token".into(), session)])),
+        password_checks: tokio::sync::Semaphore::new(1),
+        password: Some("server".into()),
+        upload_token: None,
+        notified: Default::default(),
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(header::COOKIE, "ir_session=token".parse().unwrap());
+    let left = || {
+        let wait = std::time::Duration::from_millis(50);
+        tokio::time::timeout(wait, administrator_left(&web, &headers))
+    };
+    assert!(left().await.is_err());
+    let input = json!({"name": "Admin", "role": "reader"});
+    let input = serde_json::from_value(input).unwrap();
+    let store = &server.app.store;
+    store.save_person(Some(&id), &input, true).unwrap();
+    assert!(left().await.is_ok());
+}
+
+#[tokio::test]
 async fn changes_to_a_person_count_at_once() {
     let server = Server::new(Some("server"));
     let id = server.add("Person", "editor", &["first"]);

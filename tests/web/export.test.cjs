@@ -5,7 +5,7 @@ const vm = require('node:vm');
 
 function harness(report) {
   const calls = [], dialogs = [], toasts = [];
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./roles.cjs'),
     S: { destinations: [{id:'folder',enabled:true}], ui:{} },
     api: async (method, url, body) => { calls.push({url,body}); return url.endsWith('export-validation') ? report : {...report, validation_required:false, queued:true}; },
     modal: (title, body, actions) => dialogs.push({title,body,actions}),

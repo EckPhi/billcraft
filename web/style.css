@@ -621,4 +621,4 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .vendor-lookup-result { justify-content: space-between; margin: 8px 0; white-space: pre-line; }
 
 /* A form that the person may only read. It takes part in the layout as if it were not there. */
-fieldset.read-only { display: contents; }
+.read-only { display: contents; }

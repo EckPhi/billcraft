@@ -29,12 +29,18 @@ test('each role can do what the one before it can', () => {
   assert.deepEqual(allowed('admin'), ['reader', 'editor', 'admin']);
 });
 
-test('only people who may edit can use the fields of a form', () => {
-  const { run } = harness();
+test('people who may only read can use only the controls that show something', () => {
+  const { context, run } = harness();
+  const control = (reads) => ({ disabled: false, closest: () => reads });
+  let changed;
+  const controls = [control(false), control(true)];
+  context.h = (tag, attrs, children) => ({ attrs, children, querySelectorAll: () => controls.filter((one) => !one.disabled) });
+  context.MutationObserver = class { constructor(callback) { changed = callback; } observe() {} };
   run('S.state = { role: "reader" }');
-  const form = run('editable("fields")');
-  assert.equal(form.tag, 'fieldset');
-  assert.equal(form.attrs.disabled, true);
+  assert.equal(run('editable("fields")').attrs.class, 'read-only');
+  controls.push(control(false));
+  changed();
+  assert.deepEqual(controls.map((one) => one.disabled), [true, false, true]);
   assert.equal(run('only("editor", "button")'), null);
   run('S.state = { role: "editor" }');
   assert.equal(run('editable("fields")')[0], 'fields');

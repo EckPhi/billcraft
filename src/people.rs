@@ -13,7 +13,7 @@ pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS people (
         id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, sign_in_name TEXT UNIQUE NOT NULL,
         role TEXT NOT NULL, all_organizations INTEGER NOT NULL, password TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        stamp TEXT NOT NULL, created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS person_organizations (
         person TEXT NOT NULL REFERENCES people(id), org TEXT NOT NULL,
@@ -60,6 +60,9 @@ pub struct Person {
     pub all_organizations: bool,
     pub organizations: Vec<String>,
     pub created_at: String,
+    /// New with every password, so that sign-ins with an earlier one end.
+    #[serde(skip)]
+    pub stamp: String,
 }
 
 impl Person {
@@ -89,6 +92,10 @@ fn sign_in_name(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
+fn new_stamp() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 fn hash(password: &str) -> Result<String> {
     ensure!(
         password.chars().count() >= MIN_PASSWORD && password.len() <= MAX_PASSWORD,
@@ -110,7 +117,7 @@ fn matches(password: &str, hash: &str) -> bool {
 
 fn load(db: &Connection, column: &str, value: &str) -> Result<Option<Person>> {
     let sql = format!(
-        "SELECT id, name, role, all_organizations, created_at FROM people WHERE {column} = ?1"
+        "SELECT id, name, role, all_organizations, created_at, stamp FROM people WHERE {column} = ?1"
     );
     let person = db.query_row(&sql, [value], row).optional()?;
     person
@@ -126,6 +133,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Person> {
         all_organizations: row.get(3)?,
         organizations: vec![],
         created_at: row.get(4)?,
+        stamp: row.get(5)?,
     })
 }
 
@@ -177,7 +185,8 @@ impl Store {
     pub fn people(&self) -> Result<Vec<Person>> {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let mut found = db.prepare(
-            "SELECT id, name, role, all_organizations, created_at FROM people ORDER BY sign_in_name",
+            "SELECT id, name, role, all_organizations, created_at, stamp FROM people
+             ORDER BY sign_in_name",
         )?;
         let found = found.query_map([], row)?;
         found
@@ -199,12 +208,12 @@ impl Store {
         }
         let found = {
             let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
-            let sql = "SELECT id, password FROM people WHERE sign_in_name = ?1";
-            let columns = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+            let sql = "SELECT id, password, stamp FROM people WHERE sign_in_name = ?1";
+            let columns = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
             let name = sign_in_name(name);
             db.query_row(sql, [name], columns).optional()?
         };
-        let (id, saved): (String, String) = match found {
+        let (id, saved, stamp): (String, String, String) = match found {
             Some(found) => found,
             None => {
                 let nobody =
@@ -216,7 +225,8 @@ impl Store {
         if !matches(password, &saved) {
             return Ok(None);
         }
-        self.person(&id)
+        // Not if the password changed during the check.
+        Ok(self.person(&id)?.filter(|person| person.stamp == stamp))
     }
 
     /// Adds a person, or changes the one with this ID.
@@ -258,7 +268,8 @@ impl Store {
                 Some(id) => {
                     let changed = tx.execute(
                         "UPDATE people SET name = ?2, sign_in_name = ?3, role = ?4,
-                            all_organizations = ?5, password = coalesce(?6, password)
+                            all_organizations = ?5, password = coalesce(?6, password),
+                            stamp = CASE WHEN ?6 IS NULL THEN stamp ELSE ?7 END
                          WHERE id = ?1",
                         params![
                             id,
@@ -266,7 +277,8 @@ impl Store {
                             sign_in_name(name),
                             input.role.name(),
                             all,
-                            password
+                            password,
+                            new_stamp()
                         ],
                     )?;
                     ensure!(changed == 1, "This person no longer has access");
@@ -277,8 +289,9 @@ impl Store {
                     let id = uuid::Uuid::new_v4().to_string();
                     tx.execute(
                         "INSERT INTO people
-                            (id, name, sign_in_name, role, all_organizations, password, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                            (id, name, sign_in_name, role, all_organizations, password, created_at,
+                             stamp)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         params![
                             id,
                             name,
@@ -286,7 +299,8 @@ impl Store {
                             input.role.name(),
                             all,
                             password,
-                            Utc::now().to_rfc3339()
+                            Utc::now().to_rfc3339(),
+                            new_stamp()
                         ],
                     )?;
                     id
@@ -312,23 +326,24 @@ impl Store {
         Ok(removed)
     }
 
-    /// Changes the person's own password. False if the current one is wrong.
-    pub fn change_password(&self, id: &str, current: &str, new: &str) -> Result<bool> {
+    /// Changes the person's own password and returns the new stamp. None if the current one is
+    /// wrong.
+    pub fn change_password(&self, id: &str, current: &str, new: &str) -> Result<Option<String>> {
         let read = |db: &Connection| -> Result<Option<String>> {
             let sql = "SELECT password FROM people WHERE id = ?1";
             Ok(db.query_row(sql, [id], |row| row.get(0)).optional()?)
         };
         let saved = read(&self.db.lock().unwrap_or_else(|p| p.into_inner()))?;
         let Some(saved) = saved.filter(|saved| matches(current, saved)) else {
-            return Ok(false);
+            return Ok(None);
         };
-        let new = hash(new)?;
+        let (new, stamp) = (hash(new)?, new_stamp());
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         // Another change in the meantime wins.
         let changed = db.execute(
-            "UPDATE people SET password = ?2 WHERE id = ?1 AND password = ?3",
-            [id, &new, &saved],
+            "UPDATE people SET password = ?2, stamp = ?4 WHERE id = ?1 AND password = ?3",
+            [id, &new, &saved, &stamp],
         )?;
-        Ok(changed == 1)
+        Ok((changed == 1).then_some(stamp))
     }
 }
