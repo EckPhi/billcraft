@@ -34,6 +34,7 @@ mod instances;
 mod invoice_details;
 mod mail_check;
 mod mcp;
+mod missed_mail;
 mod model;
 mod notifications;
 mod payment;
