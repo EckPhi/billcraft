@@ -1,5 +1,7 @@
 //! The ERP connection of an organization: settings, approval, credential and connection test.
-use super::contract::{Data, HealthState, Operation, ProviderError, Reply, Request, Scope};
+use super::contract::{
+    Company, Data, HealthState, Operation, ProviderError, Reply, Request, Scope,
+};
 use super::storage::{self, Record};
 use super::transport::{self, EndpointGrant, Failure, Observations, Observed, Scheme};
 use super::{Connection, ConnectionSettings, Cursor, HostError};
@@ -128,6 +130,10 @@ pub enum Outcome {
     /// The adapter answered without a successful request, so nothing proves the credential.
     NotVerified,
     CredentialRejected,
+    /// The ERP knows the account, but it cannot use this company.
+    CompanyRefused,
+    /// HTTP 403 without a reason: a missing right, or an older ERP module that refuses the company.
+    NotAllowed,
     Unreachable,
     TimedOut,
     RateLimited,
@@ -611,22 +617,36 @@ pub struct TrialInput {
 const ADAPTER_CHANGED: Error =
     Error::Changed("The ERP adapter changed. Reload the page and review its endpoints again.");
 
-/// Tests settings that are not saved yet. Pressing the button allows only the two harmless
-/// questions of a test, and only this time. It saves nothing.
-pub async fn try_out(store: &Arc<Store>, org: &str, input: TrialInput) -> Result<Value, Error> {
-    let origin = entered_origin(&input.origin)?;
-    let company = entered_company(&input.company)?;
+/// Settings that are not saved yet, for the harmless questions of the setup.
+struct Trial {
+    settings: ConnectionSettings,
+    secret: String,
+    authorize: transport::Authorize,
+    /// An update of the adapter must not get the credential, because nobody reviewed its endpoints.
+    reviewed: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// Uses the entered credential, or the saved one of the same ERP. Pressing the button allows only
+/// these questions, and only this time.
+fn trial(
+    store: &Arc<Store>,
+    org: &str,
+    package: String,
+    package_revision: String,
+    (origin, company): (Url, String),
+    credential: Option<&str>,
+) -> Result<Trial, Error> {
     let (settings, secret, header) = with_org(store, org, |state, db| {
-        let entry = adapter(state, &input.package)
-            .ok_or(Error::Invalid("Install the ERP adapter first"))?;
-        if package_revision(entry) != input.package_revision {
+        let entry =
+            adapter(state, &package).ok_or(Error::Invalid("Install the ERP adapter first"))?;
+        if self::package_revision(entry) != package_revision {
             return Err(ADAPTER_CHANGED);
         }
-        let entered = input.credential.as_deref().map(str::trim);
+        let entered = credential.map(str::trim);
         let secret = match entered.filter(|secret| !secret.is_empty()) {
             Some(secret) => secret.to_owned(),
             None => {
-                let same_erp = of_package(db, org, &input.package)?
+                let same_erp = of_package(db, org, &package)?
                     .filter(|record| record.origin == origin.as_str());
                 let saved = same_erp
                     .map(|record| storage::credential(db, &state.secrets.vault, &record.id))
@@ -652,26 +672,99 @@ pub async fn try_out(store: &Arc<Store>, org: &str, input: TrialInput) -> Result
         };
         Ok((settings, secret, header))
     })?;
-    let observations = Observations::default();
-    // An update of the adapter must not get the credential, because nobody reviewed its endpoints.
     let reviewed = {
-        let (store, package) = (store.clone(), input.package);
-        let revision = input.package_revision.clone();
+        let store = store.clone();
         move || {
             store.read(|state| {
-                adapter(state, &package).is_some_and(|entry| package_revision(entry) == revision)
+                adapter(state, &package)
+                    .is_some_and(|entry| self::package_revision(entry) == package_revision)
             })
         }
     };
     let allowed = reviewed.clone();
-    let authorize = Box::new(move || allowed().then(|| header.clone()));
-    let probe = probe(store, authorize, settings, &observations).await;
-    if !reviewed() {
+    Ok(Trial {
+        settings,
+        secret,
+        authorize: Box::new(move || allowed().then(|| header.clone())),
+        reviewed: Box::new(reviewed),
+    })
+}
+
+/// Tests settings that are not saved yet. It saves nothing.
+pub async fn try_out(store: &Arc<Store>, org: &str, input: TrialInput) -> Result<Value, Error> {
+    let place = (
+        entered_origin(&input.origin)?,
+        entered_company(&input.company)?,
+    );
+    let revision = input.package_revision.clone();
+    let credential = input.credential.as_deref();
+    let trial = trial(store, org, input.package, revision, place, credential)?;
+    let observations = Observations::default();
+    let probe = probe(store, trial.authorize, trial.settings, &observations).await;
+    if !(trial.reviewed)() {
         return Err(ADAPTER_CHANGED);
     }
     let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
-    let result = test_result(probe, observed, input.package_revision, &secret);
+    let result = test_result(probe, observed, input.package_revision, &trial.secret);
     serde_json::to_value(result).map_err(|error| Error::Storage(error.into()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompaniesInput {
+    pub package: String,
+    pub package_revision: String,
+    pub origin: String,
+    /// Without one, the saved credential of the same ERP is used.
+    pub credential: Option<String>,
+}
+
+/// The companies that the account can use, so that nobody has to know their IDs. It saves nothing.
+pub async fn companies(
+    store: &Arc<Store>,
+    org: &str,
+    input: CompaniesInput,
+) -> Result<Vec<Company>, Error> {
+    // The question needs no company, but every scope has one.
+    let place = (entered_origin(&input.origin)?, "-".to_owned());
+    let revision = input.package_revision;
+    let credential = input.credential.as_deref();
+    let trial = trial(store, org, input.package, revision, place, credential)?;
+    let observations = Observations::default();
+    let failed = |error| {
+        let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
+        let (outcome, status) = outcome(Some(error), observed);
+        Error::Erp(outcome, status)
+    };
+    let connection = open(
+        store,
+        trial.authorize,
+        trial.settings,
+        &observations,
+        None,
+        None,
+    )
+    .await
+    .map_err(|error| failed(ProbeError::Host(error)))?;
+    let answer = connection.invoke(store, Request::ListCompanies, None).await;
+    if !(trial.reviewed)() {
+        return Err(ADAPTER_CHANGED);
+    }
+    let found = match answer {
+        Ok((Reply::Ok(Data::ListCompanies(found)), _)) => found,
+        Ok((Reply::Error(error), _)) => return Err(failed(ProbeError::Provider(error))),
+        Ok(_) => return Err(failed(ProbeError::Host(HostError::InvalidResponse))),
+        Err(error) => return Err(failed(ProbeError::Host(error))),
+    };
+    let text = serde_json::to_string(&found).map_err(|error| Error::Storage(error.into()))?;
+    if reveals_in_text(&text, &trial.secret) {
+        return Err(Error::Erp(Outcome::AdapterError, None));
+    }
+    let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
+    if !observed.succeeded || observed.last_failure.is_some() {
+        return Err(Error::Erp(Outcome::UnexpectedResponse, None));
+    }
+    Ok(found)
 }
 
 fn test_result(
@@ -997,7 +1090,9 @@ fn outcome(error: Option<ProbeError>, observed: Observed) -> (Outcome, Option<u1
         return match failure {
             Failure::Status(status) => {
                 let outcome = match status {
-                    401 | 403 => Outcome::CredentialRejected,
+                    401 => Outcome::CredentialRejected,
+                    403 if observed.company_refused => Outcome::CompanyRefused,
+                    403 => Outcome::NotAllowed,
                     404 | 405 => Outcome::EndpointMissing,
                     429 => Outcome::RateLimited,
                     408 | 500.. => Outcome::ErpError,

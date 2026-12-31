@@ -416,6 +416,7 @@ fn router_with_credentials(
         )
         .route("/api/erp-connection/test", post(financial::test))
         .route("/api/erp-connection/try", post(financial::try_out))
+        .route("/api/erp-connection/companies", post(financial::companies))
         .route(
             "/api/erp-mappings",
             get(financial::mappings).put(financial::save_mapping),

@@ -27,7 +27,7 @@ async function harness(overview, responses = {}, open = (context) => context.erp
       calls.push({ method, path, body: body && JSON.parse(JSON.stringify(body)) });
       const response = responses[path] ?? overview;
       if (response instanceof Error) throw response;
-      return { parked: [], ...response };
+      return Array.isArray(response) ? response : { parked: [], ...response };
     },
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
@@ -311,4 +311,71 @@ test('an administrator turns the vendor sync on', async () => {
   assert.deepEqual(page.calls.at(-1), { method: 'PUT', path, body: { revision: 'r1', vendors: true } });
   assert.match(page.text(), /The vendor sync is on/);
   assert.equal((await harness(at(null))).input(label), undefined, 'an older adapter cannot do it');
+});
+
+test('the companies come from the ERP and fill in the ID', async () => {
+  const listing = { ...adapter, endpoints: [...adapter.endpoints, { name: 'companies', operation: 'list_companies', method: 'GET', path: '/api/companies' }] };
+  assert.equal((await harness({ connection: null, adapters: [adapter] })).button('Load companies'), undefined);
+  const responses = { '/api/erp-connection/companies': [{ id: '3', label: 'Third' }] };
+  const page = await harness({ connection: null, adapters: [listing] }, responses);
+  page.input('ERP address').value = 'https://erp.example.com';
+  page.input('API key and secret').value = 'key:secret';
+  await page.click('Load companies');
+  assert.deepEqual(page.calls.at(-1), { method: 'POST', path: '/api/erp-connection/companies',
+    body: { package: 'erp', package_revision: 'package-1', origin: 'https://erp.example.com', credential: 'key:secret' } });
+  assert.equal(page.input('Company').value, '3');
+  assert.match(page.text(), /Third \(3\)/);
+
+  responses['/api/erp-connection/companies'] = [{ id: '1', label: 'First' }, { id: '3', label: 'Third' }];
+  const picker = async () => { await page.click('Load companies'); return page.input('Companies in the ERP'); };
+  page.input('Company').value = '';
+  const two = await picker();
+  assert.equal(page.input('Company').value, '');
+  two.value = '1';
+  two.onchange();
+  assert.equal(page.input('Company').value, '1');
+  page.input('Company').value = 'First';
+  page.input('Company').oninput();
+  assert.equal(two.value, '');
+  assert.equal((await picker()).value, '');
+  assert.match(page.text(), /“First” is not one of these companies/);
+  // Another key can belong to an account with other companies.
+  page.input('API key and secret').value = 'other:secret';
+  page.input('API key and secret').oninput();
+  assert.equal(page.input('Companies in the ERP'), undefined);
+  responses['/api/erp-connection/companies'] = Object.assign(new Error('Failed'), { data: { outcome: 'credential_rejected', http_status: 401 } });
+  await page.click('Load companies');
+  assert.match(page.text(), /rejected the credential\. \(HTTP 401\)/);
+  // A late answer says nothing about a key that was entered meanwhile.
+  const late = page.click('Load companies');
+  page.input('API key and secret').value = 'right:secret';
+  await late;
+  assert.match(page.text(), /address or key changed/);
+  assert.doesNotMatch(page.text(), /HTTP 401/);
+});
+
+test('a refused company is named with what the ERP expects', async () => {
+  const last_test = { tested_at: 'now', outcome: 'company_refused', http_status: 403, operations: [], health: null };
+  const odoo = { ...adapter, id: 'odoo-community', name: 'Odoo' };
+  const saved = { ...connection, package: 'odoo-community', status: 'enabled', last_test };
+  const page = await harness({ connection: saved, adapters: [odoo] }, {}, (context) => context.erpSetup('odoo-community', { id: 'plugin-1', name: 'Odoo' }));
+  assert.match(page.text(), /cannot use this company.*You entered “Example”\. Odoo expects the number of the company/);
+  assert.match(page.text(), /Organization: My Company/);
+  const older = await harness({ connection: { ...connection, status: 'enabled', last_test: { ...last_test, outcome: 'credential_rejected' } }, adapters: [adapter] });
+  assert.match(older.text(), /Either the account cannot use this company, or it lacks a right/);
+});
+
+test('after saving, the page names turning on as the open step', async () => {
+  const page = await harness({ connection, adapters: [adapter] });
+  page.input('Company').value = 'Other';
+  await page.click('Save');
+  assert.match(page.text(), /Saved, but the connection is still off\. Select Turn on/);
+  const saving = async (saved) => {
+    const page = await harness({ connection: { ...connection, ...saved }, adapters: [adapter] });
+    page.input('Company').value = 'Other';
+    await page.click('Save');
+    return page.text();
+  };
+  assert.match(await saving({ credential_saved: false }), /Saved\. Enter the API key and secret next/);
+  assert.match(await saving({ status: 'approval_required' }), /Select Approve and turn on/);
 });
