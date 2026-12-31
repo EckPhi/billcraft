@@ -15,7 +15,7 @@ function harness() {
     h, inp: (value) => h('input', { value }), sel: (value, options) => h('select', { value, options }),
     field: (label, input) => h('label', {}, label, input), rowItem: (name, location, control) => h('div', {}, name, location, control),
     modal: (title, body, actions) => { const dialog = { title, body, actions }; dialogs.push(dialog); return () => {}; },
-    reload: async () => { context.S.pluginSources = sources; }, render: () => {},
+    reload: async () => { context.S.pluginSources = sources; }, renderInPlace: () => {},
     api: async (method, path, body) => {
       calls.push({ method, path, body: body && JSON.parse(JSON.stringify(body)) });
       if (method === 'PATCH') sources = [official, { ...custom, ...body }];

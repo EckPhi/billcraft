@@ -808,6 +808,14 @@ function invoiceQuery() {
   };
 }
 
+// Draws the same page again without moving it.
+function renderInPlace() {
+  const scrollers = () => [...document.querySelectorAll(".main,.page,.col-body,.pane")];
+  const tops = scrollers().map((el) => el.scrollTop);
+  render();
+  scrollers().forEach((el, k) => { if (tops[k]) el.scrollTop = tops[k]; });
+}
+
 function renderWithSearchFocus() {
   const active = document.activeElement;
   const searching = active?.placeholder === "Search invoices";
@@ -4684,7 +4692,7 @@ async function checkAllPluginUpdates() {
   const plugins = S.plugins.filter(pluginCheckable);
   if (!plugins.length) return;
   const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, blocked: [], errors: [] };
-  render();
+  renderInPlace();
   const count = (plugin, update, blocked) => {
     if (update) status.updates++;
     else if (!blocked) status.current++;
@@ -4711,22 +4719,28 @@ async function checkAllPluginUpdates() {
         status.errors.push(`${plugin.name}: ${error.message || String(error)}`);
       } finally {
         status.completed++;
-        render();
+        renderInPlace();
       }
     }
     await reload("plugins", "state");
   } finally {
     status.running = false;
-    render();
+    renderInPlace();
   }
 }
 const pluginPath = (p) => `/api/plugins/${encodeURIComponent(p.id)}`;
 const blockedUpdate = (blocked) => `Version ${displayVersion(blocked.version)} requires BillCraft ${blocked.minimum} or later`;
 const displayVersion = (version) => version.startsWith("sha256:") ? version.slice(7, 19) : version;
 
+// Loads a catalog again while the page still shows the old one, so that the page keeps its height.
+async function reloadCatalog(id) {
+  const catalog = await api("GET", `/api/plugins/catalog?source=${encodeURIComponent(id)}`).catch((error) => ({ error: error.message }));
+  pluginCatalogs.set(id, catalog);
+}
+
 async function refreshPlugins(message) {
   await reload("plugins", "state", "destinations");
-  render();
+  renderInPlace();
   toast(message);
 }
 
@@ -4901,7 +4915,7 @@ function pluginsSettings(type = "", focus = "") {
       p.definition?.wasmAbiVersion ? null : ["Edit", () => editPlugin(p.definition, p)],
       pluginCheckable(p) ? ["Check for update", async () => {
         const result = await api("POST", path + "/check");
-        if (indexed) pluginCatalogs.delete(p.source_category);
+        if (indexed) await reloadCatalog(p.source_category);
         const version = result.latest_version && displayVersion(result.latest_version);
         const blocked = result.blocked_update && blockedUpdate(result.blocked_update);
         const message = result.catalog_warning
@@ -4958,7 +4972,7 @@ function pluginsSettings(type = "", focus = "") {
     if (focus) {
       S.ui.pluginSearch = search.value;
       location.hash = `#/settings/plugins/${type}`;
-    } else render();
+    } else renderInPlace();
   } });
   const installButton = (source, p) => pluginButton("Install", (opener) => installPlugin("/api/plugins/install",
     { source: source.id, file: p.file, version: p.version, sha256: p.sha256 }, () => refreshPlugins("Plugin installed"), opener));
@@ -5045,7 +5059,7 @@ function pluginsSettings(type = "", focus = "") {
       pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
         h("p", {}, "Some plugins could not be checked. Try checking them again."),
         h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
-    missing, installed, type === "ocr" ? null : available);
+    missing, installed, available);
   drawPluginCatalogs = drawAvailable;
   drawInstalled();
   drawAvailable();
@@ -5069,7 +5083,7 @@ async function previewPlugin(plugin, operation, selected) {
   ], [{ label: updating ? "Update" : "Reset", class: "primary", onclick: async () => {
     if (updating) {
       await api("POST", path + "/update", { version: preview.version, token: preview.token });
-      if (pluginCatalogs.get(plugin.source_category)?.updates) pluginCatalogs.delete(plugin.source_category);
+      if (pluginCatalogs.get(plugin.source_category)?.updates) await reloadCatalog(plugin.source_category);
     } else await api("POST", path + "/reset?token=" + encodeURIComponent(preview.token));
     await refreshPlugins(updating ? "Plugin updated" : "Plugin reset");
   } }], true);
@@ -5082,7 +5096,7 @@ async function managePluginSources() {
   const sourceTypes = [["local", "Local folder"], ["http", "HTTP(S) directory"], ["git", "Git repository"]];
   const type = sel("local", sourceTypes);
   const location = inp("");
-  const refresh = async () => { await reload("pluginSources"); render(); };
+  const refresh = async () => { await reload("pluginSources"); renderInPlace(); };
   const edit = (source) => {
     const name = inp(source.name);
     const type = sel(source.source_type, sourceTypes);
@@ -6511,9 +6525,7 @@ async function poll() {
     window.__lastSig = sig;
     const busy = testing || !!$(".modal-back") || !!$(".menu") || vncOpen || !!$(".save-bar.unsaved");
     if (!typing && !busy && !(a === "settings" && section === "backup") && (a === "collect" || a === "integration" || changed)) {
-      const scrollers = [...document.querySelectorAll(".main,.page,.col-body,.pane")].map((el) => el.scrollTop);
-      render();
-      [...document.querySelectorAll(".main,.page,.col-body,.pane")].forEach((el, k) => { if (scrollers[k]) el.scrollTop = scrollers[k]; });
+      renderInPlace();
     }
   } catch (e) { /* offline or signed out */ }
   if (!loginVisible) pollTimer = setTimeout(poll, S.state?.running ? 2500 : 6000);
