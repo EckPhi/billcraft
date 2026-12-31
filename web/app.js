@@ -4077,7 +4077,8 @@ const ERP_OPERATIONS = {
   lookup_invoice_write: "Confirm sent drafts", attach_original: "Upload original PDFs", find_invoices: "Find duplicates",
   read_invoice: "Read invoice status", search_records: "Search vendors, tag targets and bank accounts", resolve_vendor: "Check vendor mappings",
   resolve_tags: "Check tag mappings", booked_transactions: "Read booked transactions", confirmed_allocations: "Read confirmed payments",
-  coverage: "Report bank data coverage",
+  coverage: "Report bank data coverage", read_changes: "Wait for changes and requests", read_upload: "Fetch a PDF uploaded in the ERP",
+  answer_requests: "Report the results of requests",
 };
 const ERP_STATUS = {
   approval_required: "The plugin changed. Review its requests and approve them again. Until then, BillCraft does not use the connection.",
@@ -4110,6 +4111,20 @@ function erpTestResult(test) {
       : test.operations && !test.operations.includes("health") ? h("p", {}, "Health: not supported by this adapter") : null,
     test.operations ? h("details", {}, h("summary", {}, "Supported features"), h("p", {}, h("b", {}, "Supported: "), list(supported)), h("p", {}, h("b", {}, "Not supported: "), list(missing))) : null,
   ];
+}
+
+// Whether the live connection works, as one phrase, and whether it needs attention.
+function erpLiveState({ status, heard_at }) {
+  const heard = `Last change or request: ${heard_at ? fmtTime(heard_at * 1000) : "none yet"}`;
+  const failure = status?.outcome && ERP_OUTCOMES[status.outcome] + (status.http_status ? ` (HTTP ${status.http_status})` : "");
+  const [text, trouble] = {
+    connected: () => ["Connected."],
+    connecting: () => ["Connecting…"],
+    module_outdated: () => ["The BillCraft module in the ERP does not support the live connection yet. Update it there. Scheduled reads continue.", true],
+    occupied: () => ["Another BillCraft already uses the live connection for this company. This one connects when the other one stops. Scheduled reads continue.", true],
+    interrupted: () => [`Interrupted. ${failure || "BillCraft could not save what the ERP sent."} BillCraft tries again by itself, and scheduled reads continue.`, true],
+  }[status?.condition ?? "connecting"]();
+  return [h("p", { class: trouble ? "notice" : null }, text), h("p", { class: "small muted" }, heard)];
 }
 
 // Opens the setup page of the organization's ERP plugin, or the ERP plugins if none is connected.
@@ -4222,6 +4237,21 @@ function erpSetup(packageId, plugin) {
         ? [origin.value, company.value, credential.value] : null,
     });
     if (bar) wrap.headActions.replaceChildren(bar);
+    const live = enabled && connection.live ? h("div", {}, erpLiveState(connection.live)) : null;
+    const follow = async () => {
+      if (!live?.isConnected || org !== currentOrg) return;
+      const now = await api("GET", "/api/erp-connection").catch(() => null);
+      if (!live.isConnected || org !== currentOrg) return;
+      // Turned off elsewhere, or by a rejected credential.
+      if (now && now.connection?.revision !== connection.revision) return draw(now, "The connection was changed", unsaved());
+      if (now?.connection.live) live.replaceChildren(...erpLiveState(now.connection.live));
+      setTimeout(follow, 5000);
+    };
+    if (live) setTimeout(follow, connection.live.status?.condition === "connected" ? 5000 : 1500);
+    const uploads = live ? checkbox("Accept PDFs uploaded in the ERP", connection.live.uploads,
+      "People who enter vendor bills in the ERP can send PDFs to this organization's Inbox. BillCraft fetches them and reports the result. Nothing is accepted without your review.", true) : null;
+    if (uploads) uploads.input.onchange = (event) => send("PUT", "/requests", { revision: connection.revision, uploads: !connection.live.uploads },
+      connection.live.uploads ? "Uploads from the ERP are off" : "Uploads from the ERP are on")(event);
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
     const address = connection?.origin.replace(/\/$/, "") ?? "";
     const request = (endpoint) => [ERP_OPERATIONS[endpoint.operation], `${endpoint.method} ${address}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`];
@@ -4259,6 +4289,7 @@ function erpSetup(packageId, plugin) {
       folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
     unattended ? setupSection("options", unattended,
       adapter && h("div", { class: "row" }, h("a", { class: "btn", href: "#/settings/erp-mappings" }, "Map vendors and tags"), h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync"), h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
+    live ? setupSection("live", live, uploads) : null,
     adapter && !enabled ? setupSection("enable", h("div", { class: "row" }, button(review ? "Approve and turn on" : "Turn on",
       afterSaving(send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision }, "The connection is on")), "primary"))) : null,
     setupSection("remove", h("p", { class: "muted" }, "Records in the ERP stay unchanged."), h("div", { class: "row" },
@@ -5872,6 +5903,7 @@ const SETUP_SECTIONS = {
   programs: ["Programs", "What this plugin needs on the computer that runs BillCraft."],
   requests: ["Data it sends", "BillCraft allows only these requests. It adds the key itself, so the plugin never sees it."],
   options: ["Options", "How BillCraft uses this plugin."],
+  live: ["Live connection", "BillCraft opens it, so the ERP needs no access to this computer. It shows changes in the ERP right away instead of after the next scheduled read."],
   enable: ["Turn on", "This allows the requests listed above for this organization."],
   localRequests: ["Data it sends", "This plugin works without the internet."],
   localEnable: ["Turn on", "This applies to this organization."],

@@ -111,6 +111,8 @@ struct View {
     can_sync_unattended: bool,
     credential_saved: bool,
     last_test: Option<TestResult>,
+    /// `null` if the adapter cannot wait for changes in the ERP.
+    live: Option<super::live::View>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -169,7 +171,12 @@ pub(super) fn scheme(entry: &PluginEntry) -> Result<Scheme, Error> {
     Scheme::declared(&entry.definition).map_err(Error::Storage)
 }
 
-fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Overview, Error> {
+fn overview_in(
+    board: &super::live::Board,
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+) -> Result<Overview, Error> {
     let adapters = state
         .plugins
         .iter()
@@ -195,13 +202,19 @@ fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Ov
     let connection = storage::connection(db, org)?
         .map(|record| {
             let current = adapter(state, &record.package).map(package_revision);
+            let status = match (&current, &record.approval) {
+                (None, _) => Status::AdapterMissing,
+                (_, None) => Status::Disabled,
+                (Some(current), Some(approved)) if current == approved => Status::Enabled,
+                _ => Status::ApprovalRequired,
+            };
+            let live = adapter(state, &record.package)
+                .filter(|entry| super::live::supported(&entry.definition))
+                .map(|_| super::live::view(board, db, org, &record, status == Status::Enabled))
+                .transpose()?;
             Ok::<_, Error>(View {
-                status: match (&current, &record.approval) {
-                    (None, _) => Status::AdapterMissing,
-                    (_, None) => Status::Disabled,
-                    (Some(current), Some(approved)) if current == approved => Status::Enabled,
-                    _ => Status::ApprovalRequired,
-                },
+                status,
+                live,
                 unattended: record.unattended,
                 can_sync_unattended: super::transfer::context(state, db, org, &record.revision)
                     .is_ok_and(|context| context.can_update),
@@ -248,7 +261,9 @@ pub(super) fn seen(db: &rusqlite::Connection, org: &str, revision: &str) -> Resu
 }
 
 pub fn overview(store: &Store, org: &str) -> Result<Overview, Error> {
-    with_org(store, org, |state, db| overview_in(state, db, org))
+    with_org(store, org, |state, db| {
+        overview_in(&store.erp_live, state, db, org)
+    })
 }
 
 /// Whether the organization has set up a connection, enabled or not.
@@ -306,9 +321,10 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
                 unattended: false,
             };
             super::link::storage::clear_work(db, org)?;
+            super::live::revoke(db, org)?;
             storage::save(db, org, &record)?;
         }
-        overview_in(state, db, org)
+        overview_in(&store.erp_live, state, db, org)
     })
 }
 
@@ -329,7 +345,7 @@ pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Resul
         record.last_test = None;
         storage::save_credential(db, org, &record, &state.secrets.vault, secret)
             .map_err(Error::Storage)?;
-        overview_in(state, db, org)
+        overview_in(&store.erp_live, state, db, org)
     })
 }
 
@@ -354,7 +370,7 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
         };
         record.revision = new_id();
         storage::save(db, org, &record)?;
-        overview_in(state, db, org)
+        overview_in(&store.erp_live, state, db, org)
     })
 }
 
@@ -384,7 +400,7 @@ pub fn set_unattended(store: &Store, org: &str, input: UnattendedInput) -> Resul
             "UPDATE erp_connections SET unattended=?2 WHERE org_id=?1",
             rusqlite::params![org, input.unattended],
         )?;
-        let overview = overview_in(state, &tx, org)?;
+        let overview = overview_in(&store.erp_live, state, &tx, org)?;
         tx.commit()?;
         Ok(overview)
     })?;
@@ -400,7 +416,7 @@ pub fn remove(store: &Store, org: &str, input: RevisionInput) -> Result<Overview
         super::link::storage::clear_work(&tx, org)?;
         storage::remove(&tx, org)?;
         tx.commit()?;
-        overview_in(state, db, org)
+        overview_in(&store.erp_live, state, db, org)
     })
 }
 
@@ -507,7 +523,7 @@ pub async fn test(store: &Arc<Store>, org: &str, input: RevisionInput) -> Result
         current.last_test =
             Some(serde_json::to_string(&result).map_err(|error| Error::Storage(error.into()))?);
         storage::save(db, org, &current)?;
-        overview_in(state, db, org)
+        overview_in(&store.erp_live, state, db, org)
     })
 }
 
@@ -651,6 +667,7 @@ async fn open(
     settings: ConnectionSettings,
     observations: &Observations,
     checkpoint: Option<transport::WriteCheckpoint>,
+    live: Option<(transport::Lifeline, transport::Received)>,
 ) -> Result<Connection, HostError> {
     let (store, observations) = (store.clone(), observations.clone());
     // Compiling the adapter takes a moment.
@@ -661,6 +678,7 @@ async fn open(
             authorize,
             observations,
             checkpoint,
+            live,
         )
     })
     .await
@@ -674,6 +692,7 @@ pub(super) struct Session<'a> {
     revision: &'a str,
     connection: Connection,
     observations: Observations,
+    received: transport::Received,
 }
 
 impl<'a> Session<'a> {
@@ -691,10 +710,32 @@ impl<'a> Session<'a> {
         revision: &'a str,
         checkpoint: Option<transport::WriteCheckpoint>,
     ) -> Result<Self, Error> {
+        Self::open_with(store, org, revision, checkpoint, None).await
+    }
+
+    /// A session whose requests end as soon as the lifeline's sender is dropped.
+    pub(super) async fn open_live(
+        store: &'a Arc<Store>,
+        org: &'a str,
+        revision: &'a str,
+        lifeline: transport::Lifeline,
+    ) -> Result<Self, Error> {
+        Self::open_with(store, org, revision, None, Some(lifeline)).await
+    }
+
+    async fn open_with(
+        store: &'a Arc<Store>,
+        org: &'a str,
+        revision: &'a str,
+        checkpoint: Option<transport::WriteCheckpoint>,
+        lifeline: Option<transport::Lifeline>,
+    ) -> Result<Self, Error> {
+        let received = transport::Received::default();
+        let live = lifeline.map(|lifeline| (lifeline, received.clone()));
         let (_, _, settings) = with_org(store, org, |state, db| prepare(state, db, org, revision))?;
         let observations = Observations::default();
         let authorize = saved_credential(store, org, revision);
-        let connection = open(store, authorize, settings, &observations, checkpoint)
+        let connection = open(store, authorize, settings, &observations, checkpoint, live)
             .await
             .map_err(|_| Error::Erp(Outcome::AdapterError, None))?;
         Ok(Self {
@@ -703,7 +744,14 @@ impl<'a> Session<'a> {
             revision,
             connection,
             observations,
+            received,
         })
+    }
+
+    /// The file of the last `read_upload`.
+    pub(super) fn take_received(&self) -> Option<Vec<u8>> {
+        let mut received = self.received.lock().unwrap_or_else(|e| e.into_inner());
+        received.take()
     }
 
     /// The answer to a lookup, or `None` if the adapter does not support it.
@@ -752,6 +800,9 @@ impl<'a> Session<'a> {
                         | Operation::BookedTransactions
                         | Operation::ConfirmedAllocations
                         | Operation::Coverage
+                        | Operation::ReadChanges
+                        | Operation::ReadUpload
+                        | Operation::AnswerRequests
                 ) && (!observed.succeeded || observed.last_failure.is_some())
                 {
                     return Err(Error::Erp(Outcome::UnexpectedResponse, None));
@@ -830,7 +881,7 @@ async fn probe(
     observations: &Observations,
 ) -> Probe {
     let mut probe = Probe::default();
-    let connection = match open(store, authorize, settings, observations, None).await {
+    let connection = match open(store, authorize, settings, observations, None, None).await {
         Ok(connection) => connection,
         Err(error) => {
             probe.error = Some(ProbeError::Host(error));

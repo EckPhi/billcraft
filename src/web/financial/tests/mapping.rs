@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 mod transfer;
 
-const OPERATIONS: [&str; 13] = [
+const OPERATIONS: [&str; 16] = [
     "capabilities",
     "search_records",
     "resolve_vendor",
@@ -26,6 +26,9 @@ const OPERATIONS: [&str; 13] = [
     "coverage",
     "booked_transactions",
     "confirmed_allocations",
+    "read_changes",
+    "read_upload",
+    "answer_requests",
 ];
 
 /// An adapter that sends each request to the endpoint named like its operation, and returns the
@@ -38,6 +41,8 @@ fn relay(operations: &[&str]) -> (Value, Vec<u8>) {
           (global $out (mut i32) (i32.const 0))
           (data (i32.const 61440) "{\"endpoint\":\"") (data (i32.const 61460) "\",\"body\":\"")
           (data (i32.const 61480) "\",\"query\":{\"input\":\"")
+          (data (i32.const 61520) "{\"status\":\"ok\",\"data\":{\"operation\":\"read_upload\",\"data\":\"")
+          (data (i32.const 61600) "\"}}")
           (func (export "alloc") (param i32) (result i32) i32.const 0)
           (func $put (param $byte i32)
             global.get $out local.get $byte i32.store8
@@ -49,7 +54,7 @@ fn relay(operations: &[&str]) -> (Value, Vec<u8>) {
               local.get $from i32.const 1 i32.add local.set $from
               br $next)))
           (func (export "invoke") (param $ptr i32) (param $len i32) (result i64)
-            (local $at i32) (local $byte i32) (local $size i32) (local $query i32)
+            (local $at i32) (local $byte i32) (local $size i32) (local $query i32) (local $file i32)
             i32.const 65536 global.set $out
             (call $copy (i32.const 61440) (i32.const 61453))
             ;; The operation follows `request":{"operation":"`.
@@ -57,8 +62,10 @@ fn relay(operations: &[&str]) -> (Value, Vec<u8>) {
               local.get $at i32.const 1 i32.add local.tee $at
               i32.load i32.const 0x7b3a2274 i32.ne br_if $find)
             local.get $at i32.const 17 i32.add local.set $at
-            local.get $at i32.load8_u local.tee $byte i32.const 97 i32.eq
-            local.get $byte i32.const 108 i32.eq i32.or local.set $query
+            ;; `read_upload`, `attach_original` and `lookup_invoice_write` have no body.
+            local.get $at i32.load8_u offset=5 i32.const 117 i32.eq local.tee $file
+            local.get $at i32.load16_u i32.const 0x7461 i32.eq i32.or
+            local.get $at i32.load8_u i32.const 108 i32.eq i32.or local.set $query
             (block $named (loop $next
               local.get $at i32.load8_u local.tee $byte i32.const 34 i32.eq br_if $named
               local.get $byte call $put
@@ -95,17 +102,30 @@ fn relay(operations: &[&str]) -> (Value, Vec<u8>) {
               local.get $at i32.load8_u call $put
               local.get $at i32.const 1 i32.add local.set $at
               br $next))
+            ;; The host keeps a file and only says `{"sha256":"`, followed by the digest.
+            local.get $file
+            if
+              i32.const 1310720 global.set $out
+              (call $copy (i32.const 61520) (i32.const 61577))
+              (call $copy (i32.const 1048587) (i32.const 1048651))
+              (call $copy (i32.const 61600) (i32.const 61603))
+              i64.const 0x14000000000000
+              (i64.extend_i32_u (i32.sub (global.get $out) (i32.const 1310720))) i64.or return
+            end
             i64.const 0x10000000000000
             (i64.extend_i32_u (i32.sub (global.get $out) (i32.const 1048576))) i64.or))"#,
     )
     .unwrap();
     let endpoints = operations.iter().map(|operation| {
-        let method = if *operation == "lookup_invoice_write" {
+        let method = if matches!(*operation, "lookup_invoice_write" | "read_upload") {
             "GET"
         } else {
             "POST"
         };
-        let query = if matches!(*operation, "lookup_invoice_write" | "attach_original") {
+        let query = if matches!(
+            *operation,
+            "lookup_invoice_write" | "attach_original" | "read_upload"
+        ) {
             vec!["input"]
         } else {
             vec![]
@@ -172,8 +192,74 @@ struct Books {
     /// When the source of the bank data was last read, if not just now.
     observed: Option<chrono::DateTime<chrono::Utc>>,
     seen: Vec<Invocation>,
+    feed: Feed,
     /// Runs during the next request.
     meanwhile: Option<Hook>,
+    /// Runs while BillCraft fetches a file.
+    during_upload: Option<Hook>,
+}
+
+/// The list of the live connection, without the time limits and the other readers of a real module.
+struct Feed {
+    epoch: String,
+    batches: Vec<contract::ChangeBatch>,
+    /// Everything before this was confirmed.
+    confirmed: usize,
+    /// Each answer, also repeated ones.
+    results: Vec<contract::RequestResult>,
+    files: BTreeMap<String, Vec<u8>>,
+    accepts: Vec<String>,
+    /// Requests that wait right now.
+    waiting: Arc<()>,
+}
+
+impl Default for Feed {
+    fn default() -> Self {
+        Self {
+            epoch: "a".into(),
+            batches: vec![],
+            confirmed: 0,
+            results: vec![],
+            files: BTreeMap::new(),
+            accepts: vec![],
+            waiting: Arc::new(()),
+        }
+    }
+}
+
+impl Feed {
+    /// The end of what the reader has, if the ERP still knows it.
+    fn at(&self, position: Option<&String>) -> Option<usize> {
+        let (epoch, at) = position?.split_once(':')?;
+        let at = at.parse().ok()?;
+        (epoch == self.epoch && (self.confirmed..=self.batches.len()).contains(&at)).then_some(at)
+    }
+
+    fn next(&mut self, position: Option<&String>) -> contract::ChangeBatch {
+        let at = self.at(position);
+        self.confirmed = at.unwrap_or(self.batches.len());
+        let next = at.and_then(|at| self.batches.get(at).cloned());
+        let end = self.confirmed + usize::from(next.is_some());
+        contract::ChangeBatch {
+            position: format!("{}:{end}", self.epoch),
+            reset: at.is_none(),
+            ..next.unwrap_or_else(|| batch(&[], &[], &[]))
+        }
+    }
+}
+
+fn batch(
+    periods: &[contract::BankQuery],
+    invoices: &[RecordId],
+    requests: &[contract::ErpRequest],
+) -> contract::ChangeBatch {
+    contract::ChangeBatch {
+        position: String::new(),
+        reset: false,
+        bank_periods: periods.to_vec(),
+        invoices: invoices.to_vec(),
+        requests: requests.to_vec(),
+    }
 }
 
 impl Books {
@@ -420,6 +506,17 @@ impl Books {
                 });
                 Data::ConfirmedAllocations(page_of_two(rows, call))
             }
+            contract::Request::ReadChanges {
+                position, accepts, ..
+            } => {
+                self.feed.accepts.clone_from(accepts);
+                Data::ReadChanges(self.feed.next(position.as_ref()))
+            }
+            contract::Request::ReadUpload { .. } => panic!("the file is the whole response"),
+            contract::Request::AnswerRequests { results } => {
+                self.feed.results.extend(results.iter().cloned());
+                Data::AnswerRequests(())
+            }
             contract::Request::Health => panic!("unexpected health check"),
             contract::Request::Coverage(query) => {
                 let part = self.complete.and_then(|complete| {
@@ -527,9 +624,31 @@ impl World {
                     assert_eq!(parts.method, axum::http::Method::GET);
                     assert!(bytes.is_empty());
                 }
+                if let contract::Request::ReadChanges {
+                    position,
+                    wait_seconds,
+                    ..
+                } = &call.request
+                {
+                    let _waiting = books.lock().unwrap().feed.waiting.clone();
+                    let end = Instant::now() + Duration::from_secs((*wait_seconds).into());
+                    while Instant::now() < end && {
+                        let books = books.lock().unwrap();
+                        let at = books.feed.at(position.as_ref());
+                        books.status.is_none() && at == Some(books.feed.batches.len())
+                    } {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
                 let meanwhile = books.lock().unwrap().meanwhile.take();
                 if let Some(action) = meanwhile {
                     action();
+                }
+                if operation == Operation::ReadUpload {
+                    let action = books.lock().unwrap().during_upload.take();
+                    if let Some(action) = action {
+                        action();
+                    }
                 }
                 let (reply, status, plan) = {
                     let mut books = books.lock().unwrap();
@@ -543,6 +662,18 @@ impl World {
                         .map(|plan| plan.status)
                         .or(books.status)
                         .unwrap_or(200);
+                    if let contract::Request::ReadUpload { request, .. } = &call.request {
+                        let file = books.feed.files.get(request).cloned();
+                        let status = if file.is_some() { status } else { 409 };
+                        let status = StatusCode::from_u16(status).unwrap();
+                        books.wire.push(Wire {
+                            operation,
+                            key,
+                            bytes: vec![],
+                            digest,
+                        });
+                        return (status, file.unwrap_or_default()).into_response();
+                    }
                     let reply = if let Some(refusal) = plan.as_ref().and_then(|plan| plan.refusal) {
                         Reply::Error(refusal)
                     } else if plan.as_ref().is_none_or(|plan| plan.commit) {
