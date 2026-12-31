@@ -28,6 +28,22 @@ not see an IBAN that is only in a QR code or on a page that could not be read.
 Auto Accept therefore starts a moment after an email arrives, once the text is read. Nothing is deleted. A credit
 note counts as an invoice here, unless its e-invoice data says that it is a credit note.
 
+## Emails without an invoice file
+
+BillCraft imports PDFs and e-invoice files from emails, and photos or scans of an invoice as PNG or JPEG. An image counts
+if the email points to an invoice and both sides of the image have at least 600 pixels. Images that the text of the email
+shows, such as a logo or a signature, are left out.
+
+Other emails can point to an invoice too, for example with a link, a ZIP file or only text. The Inbox lists them under
+**Emails without an invoice file**, with the reason. Get the invoice yourself and add it with **Upload scan**, then
+choose **Dismiss**. BillCraft never opens a link from an email, and it does not look into ZIP files.
+
+- **What points to an invoice:** the subject, the name of a file or a sentence such as "Your invoice is ready". In a
+  newsletter, the word in the subject is not enough. Answers to an email are not listed.
+- **How much is read:** the first 32 KB of an email without a file.
+- **Errors:** an email that the mail server did not return is read again by the next run, and the run log says so.
+- **Older emails:** choose **Advanced → Read emails again** in the integration, with a date if you like.
+
 ## Invoice or credit note?
 
 Uploads, scans and PDFs from emails are saved as invoices at first, and most plugins do the same with documents from
@@ -61,7 +77,7 @@ Nothing leaves your computer for this.
 - **PDF with data inside.** Read when BillCraft reads the text of a PDF. PDFs that were read before this version are
   not read again.
 - **Older emails.** Emails with only an XML file were skipped before this version. To get them, open the integration
-  and choose **Advanced → Read all emails again**.
+  and choose **Advanced → Read emails again**.
 - **XML and PDF in one email.** They become one document when they have the same file name, when the PDF's name
   contains the invoice number, or when they are the only two such files. BillCraft keeps the XML file beside the PDF,
   and backups include it. Exports send only the PDF. For uploads, only the file name and the invoice number count.

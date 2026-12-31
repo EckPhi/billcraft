@@ -109,3 +109,20 @@ test('a finished check is drawn once the page is free again', async () => {
   await ctx.refreshMailChecks();
   assert.equal(draws, 1);
 });
+
+test('emails without an invoice file say why and can be dismissed', async () => {
+  const world = harness();
+  assert.doesNotMatch(text(world.page()), /Emails without/);
+  world.S.missedMails = [
+    { id: 'a', from_name: 'Shop', from_address: 'billing@shop.example', subject: 'Rechnung 7', date: '2026-12-01', reason: { kind: 'link' } },
+    { id: 'b', from_name: '', from_address: 'office@shop.example', subject: '', date: '2026-12-01', reason: { kind: 'file', name: 'docs.zip' } },
+  ];
+  world.ctx.render();
+  assert.match(text(world.page()), /Emails without an invoice file \(2\).*Shop · Rechnung 7.*does not open links.*office@shop.example · No subject.*“docs.zip”/);
+  await world.click('Dismiss');
+  assert.equal(world.requests.at(-1).path, '/api/missed-mails/a/dismiss');
+  // Also with an empty Inbox.
+  world.S.docs = [];
+  world.ctx.render();
+  assert.match(text(world.page()), /Emails without an invoice file.*Inbox is empty/);
+});

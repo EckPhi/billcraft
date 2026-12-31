@@ -1,5 +1,5 @@
-//! Email integrations: look through IMAP mailboxes for messages with PDF attachments since the
-//! start date, 200 messages at a time.
+//! Email integrations: look through IMAP mailboxes for messages with invoices since the start date,
+//! 200 messages at a time.
 use crate::model::*;
 use crate::plugin::Outcome;
 use crate::runner::App;
@@ -8,12 +8,15 @@ use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use futures_util::StreamExt;
 use mail_parser::{MessageParser, MimeHeaders};
-use std::collections::HashSet;
-use std::sync::Arc;
+use regex::Regex;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// How many messages are fetched at once.
 pub const CHUNK: usize = 200;
+/// The beginning of an email, with its text in nearly all cases.
+const PREVIEW: &str = "BODY.PEEK[]<0.32768>";
 /// How long a test of the connection may take.
 const TEST_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -109,20 +112,83 @@ async fn run_inner(
         format!("Connecting to {}", settings.imap_server),
     );
     let host = settings.imap_server.trim().to_string();
-    let tcp = tokio::net::TcpStream::connect((host.as_str(), settings.imap_port))
-        .await
-        .context("Could not reach the mail server")?;
+    let connect = || async {
+        tokio::net::TcpStream::connect((host.as_str(), settings.imap_port))
+            .await
+            .context("Could not reach the mail server")
+    };
     if settings.tls {
         let connector = tokio_rustls::TlsConnector::from(tls_config());
         let name = rustls::pki_types::ServerName::try_from(host.clone())
             .map_err(|_| anyhow!("Bad server name"))?;
-        let stream = connector
-            .connect(name, tcp)
-            .await
-            .context("Secure connection failed")?;
-        scan(stream, app, integration, &settings, run_id).await
+        let connect = || async {
+            let stream = connector.connect(name.clone(), connect().await?);
+            stream.await.context("Secure connection failed")
+        };
+        read_all(connect, &app, integration, &settings, run_id).await
     } else {
-        scan(tcp, app, integration, &settings, run_id).await
+        read_all(connect, &app, integration, &settings, run_id).await
+    }
+}
+
+/// Emails that a person wants to be read again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ReadAgain {
+    /// YYYY-MM-DD
+    pub since: String,
+    /// The mailboxes whose emails are in `left`.
+    pub listed: Vec<String>,
+    /// The emails that are still to be read, as in `Integration::processed`.
+    pub left: Vec<String>,
+}
+
+/// What one run has done so far, also over a second connection.
+#[derive(Default)]
+struct Progress {
+    found: usize,
+    new: usize,
+    /// Emails whose description could not be read. They are read completely.
+    without_description: HashSet<String>,
+    /// Why the run is not a success, although it went on with the rest.
+    problem: Option<String>,
+}
+
+/// Reads the mailboxes. After an answer that can't be read, the connection is of no use any more, so
+/// the rest needs a new one.
+pub(crate) async fn read_all<S, F>(
+    connect: impl Fn() -> F,
+    app: &Arc<App>,
+    integration: &Integration,
+    settings: &EmailSettings,
+    run_id: &str,
+) -> Result<(usize, usize)>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug,
+    F: std::future::Future<Output = Result<S>>,
+{
+    let mut progress = Progress::default();
+    loop {
+        let known = progress.without_description.len();
+        // The second connection tries again what failed on the first one.
+        progress.problem = None;
+        let stream = connect().await?;
+        let result = scan(stream, app, integration, settings, run_id, &mut progress).await;
+        match result {
+            Err(_) if progress.without_description.len() > known && !app.stopping() => {
+                app.item_log(
+                    &integration.id,
+                    "The mail server described an email in a way that BillCraft can't read. Connecting again to read these emails completely".into(),
+                );
+            }
+            Err(error) => return Err(error),
+            Ok(()) => {
+                return match progress.problem {
+                    Some(problem) => Err(anyhow!(problem)),
+                    None => Ok((progress.found, progress.new)),
+                };
+            }
+        }
     }
 }
 
@@ -134,19 +200,25 @@ fn imap_date(ymd: &str) -> String {
 
 async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
     stream: S,
-    app: Arc<App>,
+    app: &Arc<App>,
     integration: &Integration,
     s: &EmailSettings,
     run_id: &str,
-) -> Result<(usize, usize)> {
+    progress: &mut Progress,
+) -> Result<()> {
     let client = async_imap::Client::new(stream);
     let mut session = client
         .login(&s.username, &s.password)
         .await
         .map_err(|e| anyhow!("Sign-in failed: {}", e.0))?;
-    let processed: HashSet<String> = integration.processed.iter().cloned().collect();
-    let mut newly_processed: Vec<String> = Vec::new();
-    let (mut found, mut new) = (0usize, 0usize);
+    let update = |change: &mut dyn FnMut(&mut Integration)| {
+        app.store.update(|st| {
+            let mut integrations = st.integrations.iter_mut();
+            if let Some(i) = integrations.find(|i| i.id == integration.id) {
+                change(i);
+            }
+        });
+    };
     let skip_before = app.store.org(&integration.org_id).skip_before;
     let since = if s.start_date.is_empty() {
         skip_before.clone()
@@ -165,21 +237,10 @@ async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
             }
         };
         let validity = mb.uid_validity.unwrap_or(0);
-        let mut query = format!("SINCE {}", imap_date(&since));
-        if !s.recipients.is_empty() {
-            let ors: Vec<String> = s
-                .recipients
-                .iter()
-                .map(|r| format!("TO \"{}\"", r.replace('"', "")))
-                .collect();
-            let mut q = ors[0].clone();
-            for o in &ors[1..] {
-                q = format!("OR {q} {o}");
-            }
-            query = format!("{query} {q}");
-        }
-        let mut uids: Vec<u32> = session.uid_search(&query).await?.into_iter().collect();
-        uids.sort_unstable();
+        let Some(mut uids) = find(&mut session, &search(&since, &s.recipients)).await? else {
+            progress.problem = Some(format!("The mail server could not search {mailbox}"));
+            continue;
+        };
         app.item_log(
             &integration.id,
             format!(
@@ -188,68 +249,277 @@ async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
                 imap_date(&since)
             ),
         );
-        let todo: Vec<u32> = uids
-            .into_iter()
-            .filter(|u| !processed.contains(&format!("{mailbox}:{validity}:{u}")))
-            .collect();
+        let key = |uid: &u32| format!("{mailbox}:{validity}:{uid}");
+        let (mut processed, mut again) = (HashSet::new(), None);
+        update(&mut |i| {
+            processed = i.processed.iter().cloned().collect();
+            again.clone_from(&i.read_again);
+        });
+        uids.retain(|uid| !processed.contains(&key(uid)));
+        if let Some(again) = again {
+            let query = search(&again.since, &s.recipients);
+            if let Some(mut older) = find(&mut session, &query).await? {
+                if again.listed.contains(mailbox) {
+                    older.retain(|uid| again.left.contains(&key(uid)));
+                }
+                app.item_log(
+                    &integration.id,
+                    format!(
+                        "{mailbox}: reading {} message(s) since {} again",
+                        older.len(),
+                        imap_date(&again.since)
+                    ),
+                );
+                update(&mut |i| {
+                    let Some(again) = &mut i.read_again else {
+                        return;
+                    };
+                    // Also forgets the emails that are gone from this mailbox.
+                    again
+                        .left
+                        .retain(|key| key.rsplitn(3, ':').last() != Some(mailbox.as_str()));
+                    again.left.extend(older.iter().map(key));
+                    if !again.listed.contains(mailbox) {
+                        again.listed.push(mailbox.clone());
+                    }
+                });
+                uids.extend(older);
+            } else {
+                progress.problem = Some(format!("The mail server could not search {mailbox}"));
+            }
+        }
+        let todo: Vec<u32> = uids.into_iter().collect();
         for chunk in todo.chunks(CHUNK) {
             if app.stopping() {
                 break;
             }
-            let set = chunk
+            let mut done = Vec::new();
+            let describe = !chunk
                 .iter()
-                .map(|u| u.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut candidates: Vec<u32> = Vec::new();
-            {
-                let mut fetches = session.uid_fetch(&set, "(UID BODYSTRUCTURE)").await?;
-                while let Some(item) = fetches.next().await {
-                    let Ok(f) = item else { continue };
-                    let Some(uid) = f.uid else { continue };
-                    let structure = f.bodystructure().map(|b| format!("{b:?}"));
-                    if structure.is_some_and(|parts| can_have_invoice(&parts)) {
-                        candidates.push(uid);
-                    }
+                .any(|uid| progress.without_description.contains(&key(uid)));
+            let parts = match describe {
+                true => descriptions(&mut session, chunk).await,
+                false => Ok(HashMap::new()),
+            };
+            if parts.as_ref().is_err_and(unreadable) {
+                progress.without_description.extend(chunk.iter().map(key));
+            }
+            let mut chunk = Chunk {
+                parts: parts?,
+                uids: chunk,
+                done: &mut done,
+            };
+            let result = chunk.read(&mut session, app, integration, run_id, progress);
+            let result = result.await;
+            // What was read stays read, also if the connection is lost now.
+            let done: HashSet<String> = done.iter().map(key).collect();
+            update(&mut |i| {
+                let known: HashSet<String> = i.processed.iter().cloned().collect();
+                i.processed.extend(done.difference(&known).cloned());
+                let len = i.processed.len();
+                if len > 50_000 {
+                    i.processed.drain(0..len - 50_000);
                 }
-            }
-            for uid in chunk {
-                newly_processed.push(format!("{mailbox}:{validity}:{uid}"));
-            }
-            for uid in candidates {
-                let mut bodies = session.uid_fetch(uid.to_string(), "BODY.PEEK[]").await?;
-                let mut raw: Option<Vec<u8>> = None;
-                while let Some(item) = bodies.next().await {
-                    if let Ok(f) = item {
-                        if let Some(b) = f.body() {
-                            raw = Some(b.to_vec());
-                        }
-                    }
+                if let Some(again) = &mut i.read_again {
+                    again.left.retain(|key| !done.contains(key));
                 }
-                drop(bodies);
-                let Some(raw) = raw else { continue };
-                let (f, n) = save_message(&app, integration, &raw, run_id);
-                found += f;
-                new += n;
-                app.item_update(&integration.id, |i| {
-                    i.found += f;
-                    i.new += n;
-                });
-            }
+            });
+            result?;
         }
     }
     let _ = session.logout().await;
-    let id = integration.id.clone();
-    app.store.update(|st| {
-        if let Some(i) = st.integrations.iter_mut().find(|i| i.id == id) {
-            i.processed.extend(newly_processed);
-            let len = i.processed.len();
-            if len > 50_000 {
-                i.processed.drain(0..len - 50_000);
-            }
+    update(&mut |i| {
+        let complete = i.read_again.as_ref().is_some_and(|again| {
+            again.left.is_empty() && s.mailboxes.iter().all(|name| again.listed.contains(name))
+        });
+        if complete {
+            i.read_again = None;
         }
     });
-    Ok((found, new))
+    Ok(())
+}
+
+/// The emails that a search finds. `None` if the server refuses it. The search of the library takes
+/// that for an empty mailbox.
+async fn find<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    query: &str,
+) -> Result<Option<BTreeSet<u32>>> {
+    use async_imap::imap_proto::{MailboxDatum, Response, Status};
+    let id = session.run_command(format!("UID SEARCH {query}")).await?;
+    let mut uids = BTreeSet::new();
+    while let Some(response) = session.read_response().await {
+        match response?.parsed() {
+            Response::MailboxData(MailboxDatum::Search(found)) => uids.extend(found),
+            Response::Done { tag, status, .. } if *tag == id => {
+                return Ok((*status == Status::Ok).then_some(uids));
+            }
+            _ => {}
+        }
+    }
+    Err(anyhow!("The connection to the mail server was lost"))
+}
+
+/// The search for emails since a date to these recipients (empty: all).
+fn search(since: &str, recipients: &[String]) -> String {
+    let mut query = format!("SINCE {}", imap_date(since));
+    let mut to = recipients
+        .iter()
+        .map(|r| format!("TO \"{}\"", r.replace('"', "")));
+    if let Some(first) = to.next() {
+        let any = to.fold(first, |any, next| format!("OR {any} {next}"));
+        query = format!("{query} {any}");
+    }
+    query
+}
+
+type Mails = HashMap<u32, Vec<u8>>;
+
+/// Fetches emails without marking them as read. One that the server does not return is missing.
+async fn fetch<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    uids: &[u32],
+    part: &str,
+) -> Result<Mails> {
+    let mut mails = Mails::new();
+    if uids.is_empty() {
+        return Ok(mails);
+    }
+    let mut items = session
+        .uid_fetch(uid_set(uids), format!("(UID {part})"))
+        .await?;
+    while let Some(item) = items.next().await {
+        let item = item?;
+        if let (Some(uid), Some(body)) = (item.uid, item.body()) {
+            mails.insert(uid, body.to_vec());
+        }
+    }
+    Ok(mails)
+}
+
+fn uid_set(uids: &[u32]) -> String {
+    let uids: Vec<String> = uids.iter().map(u32::to_string).collect();
+    uids.join(",")
+}
+
+/// The server's description of the parts of each email.
+async fn descriptions<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+    session: &mut async_imap::Session<S>,
+    uids: &[u32],
+) -> Result<HashMap<u32, String>> {
+    let mut parts = HashMap::new();
+    let mut items = session
+        .uid_fetch(uid_set(uids), "(UID BODYSTRUCTURE)")
+        .await?;
+    while let Some(item) = items.next().await {
+        let item = item?;
+        if let (Some(uid), Some(structure)) = (item.uid, item.bodystructure()) {
+            parts.insert(uid, decoded(&format!("{structure:?}")));
+        }
+    }
+    Ok(parts)
+}
+
+/// Whether the parser did not understand the server, unlike a connection that was lost.
+fn unreadable(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains("during parsing")
+}
+
+/// Names of files are often written as "=?utf-8?B?…?=".
+fn decoded(parts: &str) -> String {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)=\?[^?\s]+\?[bq]\?[^?\s]*\?=(?:\s+=\?[^?\s]+\?[bq]\?[^?\s]*\?=)*")
+            .expect("encoded word")
+    });
+    WORD.replace_all(parts, |word: &regex::Captures| {
+        let header = format!("Subject: {}\r\n\r\n", &word[0]);
+        let mail = MessageParser::default().parse(header.as_bytes());
+        let name = mail.as_ref().and_then(|mail| mail.subject());
+        name.unwrap_or(&word[0]).to_owned()
+    })
+    .into_owned()
+}
+
+/// Some emails of a mailbox.
+struct Chunk<'a> {
+    uids: &'a [u32],
+    /// Their descriptions. An email without one is read completely.
+    parts: HashMap<u32, String>,
+    /// The emails that were read. The next run tries the others again.
+    done: &'a mut Vec<u32>,
+}
+
+impl Chunk<'_> {
+    /// Reads the emails and saves their invoices.
+    async fn read<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+        &mut self,
+        session: &mut async_imap::Session<S>,
+        app: &Arc<App>,
+        integration: &Integration,
+        run_id: &str,
+        progress: &mut Progress,
+    ) -> Result<()> {
+        let parts = &self.parts;
+        let (files, others): (Vec<u32>, Vec<u32>) = self.uids.iter().partition(|uid| {
+            parts
+                .get(uid)
+                .is_none_or(|parts| can_have_invoice(parts) || names_invoice_file(parts))
+        });
+        // The beginning of the others tells whether they point to an invoice.
+        let previews = fetch(session, &others, PREVIEW).await?;
+        let mut unread = 0;
+        for uid in files.iter().chain(&others) {
+            if app.stopping() {
+                break;
+            }
+            let preview = previews.get(uid);
+            // Most emails with images only have a logo, so they are not read completely.
+            let photo = |preview: &[u8]| {
+                parts.get(uid).is_some_and(|parts| has_photo(parts))
+                    && MessageParser::default()
+                        .parse(preview)
+                        .is_some_and(|mail| crate::missed_mail::points_to_invoice(&mail))
+            };
+            let raw = match preview {
+                Some(preview) if !photo(preview) => Some(preview.clone()),
+                Some(_) | None => fetch(session, &[*uid], "BODY.PEEK[]").await?.remove(uid),
+            };
+            let Some(raw) = raw else {
+                unread += 1;
+                continue;
+            };
+            let (f, n, saved) = save_message(app, integration, &raw, run_id);
+            progress.found += f;
+            progress.new += n;
+            app.item_update(&integration.id, |i| {
+                i.found += f;
+                i.new += n;
+            });
+            if saved {
+                self.done.push(*uid);
+            } else {
+                progress.problem = Some(
+                    "An invoice from an email could not be saved. The next run tries again".into(),
+                );
+            }
+        }
+        if unread > 0 {
+            app.item_log(
+                &integration.id,
+                format!(
+                    "The mail server did not return {unread} message(s). The next run tries again."
+                ),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Whether a file is named like an invoice. It can come after the beginning of the email.
+fn names_invoice_file(parts: &str) -> bool {
+    parts
+        .split('"')
+        .any(|name| name.contains('.') && crate::missed_mail::names_invoice(name))
 }
 
 /// Whether the server's description of a message names a PDF or an XML file. Office files have "xml"
@@ -257,6 +527,14 @@ async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
 fn can_have_invoice(parts: &str) -> bool {
     let parts = parts.to_lowercase();
     ["pdf", "\"xml\"", ".xml"]
+        .iter()
+        .any(|name| parts.contains(name))
+}
+
+/// Whether an image is attached that can be a photo of an invoice.
+fn has_photo(parts: &str) -> bool {
+    let parts = parts.to_lowercase();
+    ["\"image\"", ".jpg", ".jpeg", ".png"]
         .iter()
         .any(|name| parts.contains(name))
 }
@@ -374,15 +652,16 @@ fn sent_bytes<'a>(raw: &'a [u8], part: &'a mail_parser::MessagePart) -> std::bor
     decoded.map_or_else(|| part.contents().into(), Into::into)
 }
 
-/// Turn every PDF and e-invoice attachment of a message into a document. Returns (found, new).
+/// Turn every PDF and e-invoice attachment of a message into a document. Returns (found, new, saved).
+/// `saved` is false if one could not be written, so that the email has to be read again.
 pub(crate) fn save_message(
     app: &Arc<App>,
     integration: &Integration,
     raw: &[u8],
     run_id: &str,
-) -> (usize, usize) {
+) -> (usize, usize, bool) {
     let Some(msg) = MessageParser::default().parse(raw) else {
-        return (0, 0);
+        return (0, 0, true);
     };
     let from = msg.from().and_then(|addresses| {
         let mut senders = addresses.iter();
@@ -410,7 +689,7 @@ pub(crate) fn save_message(
         .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
     let skip_before = app.store.org(&integration.org_id).skip_before;
     if !skip_before.is_empty() && date < skip_before {
-        return (0, 0);
+        return (0, 0, true);
     }
     let mut files = Vec::new();
     for part in msg.attachments() {
@@ -433,6 +712,19 @@ pub(crate) fn save_message(
             ));
         }
     }
+    if files.is_empty() {
+        for (name, image) in crate::missed_mail::scans(&msg) {
+            match crate::scan::image_to_pdf(image) {
+                Ok(pdf) => files.push((name.to_string(), pdf)),
+                Err(error) => app.item_log(
+                    &integration.id,
+                    format!(
+                        "Could not read the image {name} from {from_address} ({subject}): {error}"
+                    ),
+                ),
+            }
+        }
+    }
     let (documents, problems) = crate::einvoice::intake(files, true);
     for (name, error) in problems {
         app.item_log(
@@ -440,7 +732,19 @@ pub(crate) fn save_message(
             format!("Could not read the e-invoice {name} from {from_address} ({subject}): {error}"),
         );
     }
-    let (found, mut new) = (documents.len(), 0);
+    let (found, mut new, mut saved) = (documents.len(), 0, true);
+    if found == 0 {
+        let missed = crate::missed_mail::of(&msg, integration, &date);
+        if missed.is_some_and(|mail| {
+            app.store
+                .update(|state| crate::missed_mail::add(&mut state.missed_mails, mail))
+        }) {
+            app.item_log(
+                &integration.id,
+                format!("An email from {from_address} points to an invoice, but has no file that BillCraft can read ({subject})"),
+            );
+        }
+    }
     for crate::einvoice::Intake { name, pdf, xml } in documents {
         let doc = Document {
             id: new_id(),
@@ -479,12 +783,12 @@ pub(crate) fn save_message(
             type_check: None,
         };
         let line = match app.store.store_with_xml(doc, &pdf, xml.as_deref()) {
-            Ok(saved) => {
+            Ok(doc) => {
                 new += 1;
-                let sender = if saved.vendor.is_empty() {
+                let sender = if doc.vendor.is_empty() {
                     &from_address
                 } else {
-                    &saved.vendor
+                    &doc.vendor
                 };
                 format!("New document from {sender} ({subject})")
             }
@@ -493,6 +797,7 @@ pub(crate) fn save_message(
                 prior.map_or_else(String::new, |prior| skipped(&name, prior))
             }),
             Err(IntakeError::Storage(error)) => {
+                saved = false;
                 format!("Could not save an attachment ({name}): {error}")
             }
         };
@@ -500,7 +805,7 @@ pub(crate) fn save_message(
             app.item_log(&integration.id, line);
         }
     }
-    (found, new)
+    (found, new, saved)
 }
 
 #[cfg(test)]
@@ -594,7 +899,8 @@ mod tests {
              Hello\r\n--B\r\nContent-Type: application/pdf; name=\"{name}\"\r\n\
              Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n%PDF-1.7 {pdf}\r\n--B--\r\n"
         );
-        save_message(app, integration, raw.as_bytes(), "run")
+        let (found, new, _) = save_message(app, integration, raw.as_bytes(), "run");
+        (found, new)
     }
 
     #[test]

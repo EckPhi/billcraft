@@ -532,6 +532,9 @@ pub struct Integration {
     /// Email: message keys already looked at, so they are not read again.
     #[serde(default)]
     pub processed: Vec<String>,
+    /// Email: older emails that the next run reads again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_again: Option<crate::email::ReadAgain>,
     pub created_at: DateTime<Utc>,
 }
 fn yes() -> bool {
@@ -888,6 +891,9 @@ pub struct State {
     pub vendors: Vec<Vendor>,
     #[serde(default)]
     pub integrations: Vec<Integration>,
+    /// Emails that point to an invoice, but have no file with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missed_mails: Vec<crate::missed_mail::MissedMail>,
     #[serde(default)]
     pub plugins: Vec<PluginEntry>,
     #[serde(default)]
