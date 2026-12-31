@@ -67,6 +67,36 @@ test('the vendor notice follows the form and keeps edits outside the Inbox', asy
   assert.equal(draws, 0);
 });
 
+test('saving untouched account rows keeps the warnings about the IBAN', () => {
+  const { ctx, nodes, receive } = harness();
+  const text = (node) => typeof node === 'object' && node ? node.children.flat(Infinity).map(text).join('') : String(node ?? '');
+  const AT = 'AT611904300234573201';
+  const DE = 'DE89370400440532013000';
+  const shown = (vendor, data) => {
+    nodes.length = 0;
+    ctx.S.vendors = [{ id: 'v1', name: 'Muster GmbH', ...vendor }];
+    ctx.docPane({ id: 'invoice', status: 'pending', provider: 'scan', date: '', vendor_id: 'v1', metadata: {} }, undefined, {});
+    receive(data);
+    const notice = nodes.filter((node) => node.attrs?.class === 'notice vendor-update').at(-1);
+    const box = nodes.filter((node) => /(Add|Replace) IBAN/.test(node.attrs?.['aria-label'])).at(-1);
+    return { text: text(notice), ticked: box?.attrs.checked };
+  };
+  const evidence = (iban, page) => ({
+    found_ibans: [{ iban: AT, page: 1 }, { iban: DE, page: null }].filter((found) => found.iban === iban || page),
+    invoice_detail_suggestions: { details: { accounts: [{ iban: { value: iban, evidence: { page: 1 } } }] } },
+  });
+  for (const invoice_details of [undefined, { accounts: [{ iban: AT, reference: '1' }] }]) {
+    const own = shown({}, { ...evidence(AT), collection: true, invoice_details });
+    assert.equal(own.ticked, false);
+    assert.match(own.text, /not your own/);
+  }
+  for (const invoice_details of [undefined, { accounts: [{ iban: DE }] }]) {
+    assert.match(shown({ iban: DE }, { ...evidence(DE, true), invoice_details }).text, /another IBAN/);
+  }
+  const typed = shown({}, { ...evidence(AT), collection: true, invoice_details: { accounts: [{ iban: DE }] } });
+  assert.equal(typed.ticked, true);
+});
+
 test('OCR prefills a pending invoice without replacing saved or manually cleared fields', async () => {
   const { ctx, inputs, requests, receive } = harness();
   const review = {};

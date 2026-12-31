@@ -812,7 +812,8 @@ pub fn settle_now(app: &crate::runner::App) {
         let text = PdfText::Read(text);
         let fingerprint = (!complete).then(|| crate::rules::text_fingerprint(&text));
         let known = email.check.as_ref();
-        if fingerprint.is_some() && known.is_some_and(|check| check.text == fingerprint) {
+        let same = |check: &MailCheck| check.text == fingerprint && !check.auto_accept;
+        if fingerprint.is_some() && known.is_some_and(same) {
             continue;
         }
         let PdfText::Read(text) = &text else { continue };

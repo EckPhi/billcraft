@@ -1164,17 +1164,22 @@ function docPane(d, extra, review, sourceLabel) {
     const suggestions = paymentEvidence.invoice_suggestions || {};
     const values = Object.fromEntries(Object.entries(INVOICE_VENDOR_FIELDS).map(([key, name]) =>
       [key, f[name].value || (edited.has(name) || reviewed.has(name) ? "" : suggestions[name]?.value)]));
-    // Accounts that a person edited or saved with the invoice win over what was found in the text.
-    const edits = detailEditor.patch(false).accounts;
-    const reviewedAccounts = edits || Array.isArray(paymentEvidence.invoice_details?.accounts);
+    // Once a person changed an IBAN in the account rows, the rows win over what was found in the text.
+    // Saving stores untouched rows too, so rows with the same IBANs say nothing about a review.
+    const edits = detailEditor.patch(false).accounts?.filter((account) => account.iban);
+    const ibansOf = (accounts) => [...new Set(accounts.map((account) => plainIban(account.iban)))].sort();
+    const suggested = ibansOf(invoiceBankAccounts({ ...paymentEvidence, invoice_details: null }));
+    const rows = edits || paymentEvidence.invoice_details?.accounts?.filter((account) => account.iban);
+    const reviewedAccounts = Boolean(rows) && ibansOf(rows).join() !== suggested.join();
+    const read = new Set([...suggested, ...ibansOf(paymentEvidence.found_ibans || [])]);
     const found = reviewedAccounts ? [] : paymentEvidence.found_ibans || [];
     const saved = S.vendors.find((vendor) => vendor.id === d.vendor_id)?.iban;
     // People pay what the page shows, so the saved IBAN in the e-invoice data alone hides nothing.
     const onPage = found.filter(({ page }) => page).map(({ iban }) => iban);
     const onlyInData = (iban) => otherIban({ iban: saved }, onPage) && plainIban(iban) === plainIban(saved);
-    const labeled = (edits ? edits.filter((account) => account.iban) : invoiceBankAccounts(paymentEvidence))
+    const labeled = (edits || invoiceBankAccounts(paymentEvidence))
       .filter((account) => reviewedAccounts || !onlyInData(account.iban))
-      .map((account) => ({ ...account, labeled: Boolean(reviewedAccounts) || !paymentEvidence.collection }));
+      .map((account) => ({ ...account, labeled: !paymentEvidence.collection || !read.has(plainIban(account.iban)) }));
     const others = found.filter(({ iban }) => !onlyInData(iban)).map(({ iban, page }) => ({ iban, evidence: page ? { page, quote: iban } : null }));
     const evidence = Object.fromEntries(Object.entries(INVOICE_VENDOR_FIELDS).map(([key, name]) => {
       const suggestion = suggestions[name];
