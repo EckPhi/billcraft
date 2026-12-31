@@ -1168,10 +1168,12 @@ function docPane(d, extra, review, sourceLabel) {
     // Saving stores untouched rows too, so rows with the same IBANs say nothing about a review.
     const edits = detailEditor.patch(false).accounts?.filter((account) => account.iban);
     const ibansOf = (accounts) => [...new Set(accounts.map((account) => plainIban(account.iban)))].sort();
-    const suggested = ibansOf(invoiceBankAccounts({ ...paymentEvidence, invoice_details: null }));
+    // The rows are only filled from these suggestions, and not from every account in the text.
+    const suggested = (paymentEvidence.invoice_detail_suggestions?.details?.accounts || [])
+      .map((account) => ({ iban: account.iban?.value })).filter((account) => account.iban);
     const rows = edits || paymentEvidence.invoice_details?.accounts?.filter((account) => account.iban);
-    const reviewedAccounts = Boolean(rows) && ibansOf(rows).join() !== suggested.join();
-    const read = new Set([...suggested, ...ibansOf(paymentEvidence.found_ibans || [])]);
+    const reviewedAccounts = Boolean(rows) && ibansOf(rows).join() !== ibansOf(suggested).join();
+    const read = new Set(ibansOf([...invoiceBankAccounts({ ...paymentEvidence, invoice_details: null }), ...(paymentEvidence.found_ibans || [])]));
     const found = reviewedAccounts ? [] : paymentEvidence.found_ibans || [];
     const saved = S.vendors.find((vendor) => vendor.id === d.vendor_id)?.iban;
     // People pay what the page shows, so the saved IBAN in the e-invoice data alone hides nothing.

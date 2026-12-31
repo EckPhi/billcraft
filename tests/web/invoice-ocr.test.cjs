@@ -92,6 +92,8 @@ test('saving untouched account rows keeps the warnings about the IBAN', () => {
   }
   for (const invoice_details of [undefined, { accounts: [{ iban: DE }] }]) {
     assert.match(shown({ iban: DE }, { ...evidence(DE, true), invoice_details }).text, /another IBAN/);
+    const analysis = { instructions: [{ invoice_text: true, printed: { iban: { state: 'value', value: AT, evidence: { page: 1 } } } }] };
+    assert.match(shown({ iban: DE }, { ...evidence(DE, true), invoice_details, analysis }).text, /another IBAN/);
   }
   const typed = shown({}, { ...evidence(AT), collection: true, invoice_details: { accounts: [{ iban: DE }] } });
   assert.equal(typed.ticked, true);
