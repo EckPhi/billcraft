@@ -1363,7 +1363,7 @@ function reviewViewer(d, picker) {
     frame.hidden = next !== "pdf";
     source.hidden = true;
     if (next === "pdf" && !frame.getAttribute("src")) frame.setAttribute("src", instancePath(`/api/documents/${d.id}/pdf#toolbar=0&view=FitH`));
-    toggle.textContent = next === "pages" ? "Show PDF" : "Pick values";
+    toggle.textContent = next === "pages" ? "Show PDF" : can("editor") ? "Pick values" : "Show pages";
     draw(why ?? undefined);
   };
   /** `text` says what happened. Without it, the line says what a person can do. */
@@ -6045,7 +6045,7 @@ function accountPage() {
   body.append(h("div", { class: "rows" }, rowItem("Name", "An administrator can change it.", h("span", {}, person.name)), rowItem("Role", ROLE_HINTS[S.state.role], h("span", {}, ROLE_LABELS[S.state.role]))),
     h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), "Password"),
       h("div", { class: "rows" }, rowItem("Current password", null, current), rowItem("New password", "At least 10 characters.", secretField(next)), rowItem("Repeat the new password", null, again)),
-      h("div", { class: "row", style: "margin-top:14px" }, change)));
+      h("div", { class: "row", style: "margin-top:14px" }, change)), ...signInWays());
   return main;
 }
 
@@ -6074,8 +6074,11 @@ function peopleSettings() {
     const { people, server_password: serverPassword } = await api("GET", "/api/people");
     const orgNames = (person) => person.all_organizations ? "All organizations"
       : person.organizations.map((id) => S.orgs.find((org) => org.id === id)?.name).filter(Boolean).join(", ") || "No organization";
-    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, "You") : null], `${ROLE_LABELS[person.role]} · ${orgNames(person)}`,
-      h("div", { class: "row" }, h("button", { class: "btn sm", "aria-label": `Edit ${person.name}`, onclick: () => personDialog(person, refresh) }, "Edit"),
+    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, "You") : null], [ROLE_LABELS[person.role], orgNames(person), person.passkeys ? person.passkeys === 1 ? "1 passkey" : `${person.passkeys} passkeys` : null, person.codes ? "Codes" : null].filter(Boolean).join(" · "),
+      h("div", { class: "row" }, person.passkeys || person.codes ? h("button", { class: "btn sm", "aria-label": `${person.name} lost their device`, onclick: () => confirmBox("Lost device", `This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it.`, "Remove passkeys and codes", async () => {
+        await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}/devices`);
+        await refresh();
+      }) }, "Lost device") : null, h("button", { class: "btn sm", "aria-label": `Edit ${person.name}`, onclick: () => personDialog(person, refresh) }, "Edit"),
         h("button", { class: "btn sm danger", "aria-label": `Remove ${person.name}`, onclick: () => confirmBox("Remove person", `${person.name} is signed out at once and cannot sign in again.`, "Remove", async () => {
           await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}`);
           if (person.id === S.state.person?.id) return location.reload();
@@ -6093,6 +6096,107 @@ function peopleSettings() {
   section.headActions = h("button", { class: "btn primary", onclick: () => personDialog(null, refresh) }, icon("plus"), "Add person");
   refresh().catch((error) => { list.textContent = error.message; });
   return section;
+}
+
+// ---------- passkeys and codes ----------
+// Browsers only offer passkeys on an address with HTTPS, or on localhost.
+const passkeysWork = () => !!window.PublicKeyCredential && window.isSecureContext;
+const toBytes = (text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (char) => char.charCodeAt(0));
+const toText = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+/** Asks the device, and says in plain words why it did not work. */
+async function askDevice(method, publicKey) {
+  try { return await navigator.credentials[method]({ publicKey }); }
+  catch (error) {
+    if (error.name === "InvalidStateError") throw new Error("This device already has a passkey for you");
+    if (error.name === "NotAllowedError") throw new Error("The device did not confirm. Try again");
+    throw new Error("This browser cannot use a passkey here");
+  }
+}
+async function newPasskey(options) {
+  const { response } = await askDevice("create", { ...options, challenge: toBytes(options.challenge), user: { ...options.user, id: toBytes(options.user.id) },
+    excludeCredentials: (options.excludeCredentials || []).map((key) => ({ ...key, id: toBytes(key.id) })) });
+  return { response, transports: response.getTransports?.() || [] };
+}
+async function signInWithPasskey() {
+  const send = async (path, body) => {
+    const reply = await fetch(instancePath(path), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await reply.json().catch(() => null);
+    if (!reply.ok) throw new Error(data?.error || "Login Failed");
+    return data;
+  };
+  const { id, options } = await send("/api/login/passkey/start", {});
+  const key = await askDevice("get", { ...options, challenge: toBytes(options.challenge) });
+  const { authenticatorData, clientDataJSON, signature, userHandle } = key.response;
+  await send("/api/login/passkey", { id, answer: { id: toText(key.rawId), authenticatorData: toText(authenticatorData), clientDataJSON: toText(clientDataJSON),
+    signature: toText(signature), userHandle: userHandle ? toText(userHandle) : null } });
+}
+
+const passwordInput = () => inp("", { type: "password", "aria-label": "Your password", autocomplete: "current-password", maxlength: 1000 });
+/** A change of the ways to sign in, which needs the password again. */
+function confirmWithPassword(title, text, label, change) {
+  const password = passwordInput();
+  modal(title, [h("p", {}, text), field("Your password", password)], [{ label, class: "primary", onclick: () => change(password.value) }]);
+  password.focus();
+}
+
+function passkeyDialog(saved) {
+  const name = inp("", { maxlength: 100, "aria-label": "Name of the passkey", placeholder: "For example: Laptop" }), password = passwordInput();
+  modal("Add a passkey", [h("p", {}, "Your device asks for your fingerprint, face or PIN. The passkey then signs you in without a password on this address."),
+    field("Name", name, "Helps you to recognize it later."), field("Your password", password)], [{ label: "Continue", class: "primary", onclick: async () => {
+    if (!name.value.trim()) throw new Error("Enter a name");
+    const { id, options } = await api("POST", "/api/account/passkeys/start", { password: password.value });
+    const { response, transports } = await newPasskey(options);
+    await api("POST", "/api/account/passkeys", { id, name: name.value, answer: { id: "", transports,
+      attestationObject: toText(response.attestationObject), clientDataJSON: toText(response.clientDataJSON) } });
+    await saved();
+    toast("Passkey added");
+  } }]);
+  name.focus();
+}
+
+function showRecoveryCodes(codes) {
+  const text = codes.join("\n");
+  const file = URL.createObjectURL(new Blob([`Recovery codes for BillCraft (${location.host})\n\n${text}\n`], { type: "text/plain" }));
+  const kept = checkbox("I saved these codes");
+  modal("Your recovery codes", [h("p", {}, "Each code signs you in once if you lose your phone: enter it instead of the code from the app. BillCraft does not show them again, and earlier ones no longer work."),
+    h("pre", { class: "recovery-codes" }, text), h("p", {}, h("a", { class: "btn sm", href: file, download: "billcraft-recovery-codes.txt" }, icon("download"), "Download")), kept],
+  [{ label: "Done", class: "primary", confirm: kept.input, onclick: () => URL.revokeObjectURL(file) }], false, "Close");
+}
+
+async function codesDialog(saved) {
+  const { secret, image } = await api("POST", "/api/account/codes/start");
+  const code = inp("", { "aria-label": "Code from the app", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 10, placeholder: "123456" }), password = passwordInput();
+  modal("Use codes from an app", [h("p", {}, "Scan this with an authenticator app, such as the one of your phone or your password manager. BillCraft then asks for its code after your password."),
+    h("img", { class: "code-qr", src: image, alt: "QR code for the authenticator app" }),
+    h("details", {}, h("summary", {}, "Enter the key by hand"), h("p", { class: "mono", style: "overflow-wrap:anywhere" }, secret.match(/.{1,4}/g).join(" "))),
+    field("Code from the app", code), field("Your password", password)], [{ label: "Turn on", class: "primary", onclick: async () => {
+    const reply = await api("POST", "/api/account/codes", { password: password.value, secret, code: code.value });
+    await saved();
+    showRecoveryCodes(reply.recovery_codes);
+  } }]);
+}
+
+/** The passkeys and codes on a person's own page. */
+function signInWays() {
+  const passkeys = h("div", { class: "rows" }), codes = h("div", { class: "rows" });
+  const load = async () => {
+    const found = await api("GET", "/api/account/devices");
+    const post = async (path, password) => { const reply = await api("POST", path, { password }); await load(); return reply; };
+    passkeys.replaceChildren(...found.passkeys.map((key) => rowItem(key.name, `${new URL(key.origin).host} · Added ${fmtTime(key.created_at)} · ${key.used_at ? `Last used ${fmtTime(key.used_at)}` : "Never used"}`,
+      h("button", { class: "btn sm danger", "aria-label": `Remove ${key.name}`, onclick: () => confirmWithPassword("Remove passkey", `“${key.name}” no longer signs you in. Your other devices have to sign in again.`, "Remove",
+        (password) => post(`/api/account/passkeys/${encodeURIComponent(key.id)}/remove`, password)) }, "Remove"))),
+    rowItem("Add a passkey", passkeysWork() ? "Sign in with your fingerprint, face or PIN instead of a password." : "This needs an address with HTTPS and a browser with passkeys.",
+      h("button", { class: "btn sm", disabled: !passkeysWork(), onclick: () => passkeyDialog(load) }, "Add passkey")));
+    codes.replaceChildren(...found.codes ? [
+      rowItem("Codes from an authenticator app", "BillCraft asks for a code after your password. Passkeys need none.", h("button", { class: "btn sm danger", onclick: () => confirmWithPassword("Turn off codes", "Your password alone signs you in again.", "Turn off",
+        (password) => post("/api/account/codes/remove", password)) }, "Turn off")),
+      rowItem("Recovery codes", `${found.recovery_codes} left. Each works once if you lose your phone.`, h("button", { class: "btn sm", onclick: () => confirmWithPassword("New recovery codes", "The earlier ones stop working.", "Create",
+        async (password) => showRecoveryCodes((await post("/api/account/recovery-codes", password)).recovery_codes)) }, "New codes")),
+    ] : [rowItem("Codes from an authenticator app", "Off. Your password alone signs you in.", h("button", { class: "btn sm", onclick: () => codesDialog(load).catch(fail) }, "Set up"))]);
+  };
+  queueMicrotask(() => load().catch(fail));
+  return [h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), "Passkeys"), passkeys),
+    h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), "Second step after the password"), codes)];
 }
 
 function personDialog(person, saved) {
@@ -8343,20 +8447,32 @@ function showLogin() {
   loginVisible = true;
   const name = account.people ? h("input", { type: "text", placeholder: "Name", "aria-label": "Name", autocomplete: "username", style: "width:100%;margin:12px 0 0" }) : null;
   const pw = h("input", { type: "password", placeholder: "Password", "aria-label": "Password", autocomplete: "current-password", style: "width:100%;margin:12px 0" });
+  // Someone else can sign in here than before.
+  const signedIn = () => { S.state = null; start(); };
+  let code = null;
   const go = async () => {
     try {
-      const r = await fetch(instancePath("/api/login"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name?.value || "", password: pw.value }) });
-      if (!r.ok) throw new Error((await r.json()).error || "Login Failed");
-      // Someone else can sign in here than before.
-      S.state = null;
-      start();
+      const r = await fetch(instancePath("/api/login"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name?.value || "", password: pw.value, code: code?.value }) });
+      if (r.ok) return signedIn();
+      const reply = await r.json();
+      if (!reply.needsCode) throw new Error(reply.error || "Login Failed");
+      code = h("input", { type: "text", "aria-label": "Code", placeholder: "Code", autocomplete: "one-time-code", maxlength: 40, style: "width:100%;margin:12px 0" });
+      code.addEventListener("keydown", enter);
+      for (const part of [name, pw, passkey]) if (part) part.hidden = true;
+      hint.textContent = "Enter the code from your authenticator app, or one of your recovery codes.";
+      pw.after(code);
+      code.focus();
     } catch (e) { fail(e); }
   };
+  const passkey = account.passkeys && passkeysWork() ? h("button", { class: "btn", style: "width:100%;justify-content:center;margin-top:8px", onclick: async () => {
+    passkey.disabled = true;
+    try { await signInWithPasskey(); signedIn(); } catch (e) { fail(e); } finally { passkey.disabled = false; }
+  } }, icon("key"), "Sign in with a passkey") : null;
   const enter = (e) => { if (e.key === "Enter") go(); };
   name?.addEventListener("keydown", enter);
   pw.addEventListener("keydown", enter);
-  const hint = !name ? "Enter the password of this server." : account.serverPassword ? "Leave the name empty to use the password of this server." : "Enter your name and password.";
-  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), h("div", { class: "muted small" }, hint), name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"))));
+  const hint = h("div", { class: "muted small" }, !name ? "Enter the password of this server." : account.serverPassword ? "Leave the name empty to use the password of this server." : "Enter your name and password.");
+  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"), passkey)));
   (name || pw).focus();
 }
 
@@ -8420,7 +8536,7 @@ async function poll() {
 async function start() {
   try {
     const auth = await fetch(instancePath("/api/auth")).then((r) => r.json());
-    account = { ...account, people: !!auth.people, serverPassword: !!auth.serverPassword, role: auth.role || "admin" };
+    account = { ...account, people: !!auth.people, passkeys: !!auth.passkeys, serverPassword: !!auth.serverPassword, role: auth.role || "admin" };
     if (auth.required && !auth.signedIn) return showLogin();
     await reload();
     loginVisible = false;

@@ -9,6 +9,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
+pub mod devices;
+
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS people (
         id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, sign_in_name TEXT UNIQUE NOT NULL,
@@ -87,8 +89,17 @@ pub struct Input {
     pub password: Option<String>,
 }
 
+/// The outcome of a sign-in with name and password.
+pub enum SignIn {
+    Accepted(Person),
+    WrongPassword,
+    /// The password is right, but this person also uses codes.
+    NeedsCode,
+    WrongCode,
+}
+
 /// Names that differ only in case or spaces around them are the same.
-fn sign_in_name(name: &str) -> String {
+pub fn sign_in_name(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
@@ -199,12 +210,12 @@ impl Store {
         load(&db, "id", id)
     }
 
-    /// The person with this name and password. It takes as long for an unknown name, so that
+    /// Checks a name and password, and the code of people who use codes. It takes as long for an unknown name, so that
     /// nobody can find out who has access.
-    pub fn sign_in(&self, name: &str, password: &str) -> Result<Option<Person>> {
+    pub fn sign_in(&self, name: &str, password: &str, code: Option<&str>) -> Result<SignIn> {
         static NOBODY: OnceLock<String> = OnceLock::new();
         if password.len() > MAX_PASSWORD {
-            return Ok(None);
+            return Ok(SignIn::WrongPassword);
         }
         let found = {
             let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
@@ -219,14 +230,27 @@ impl Store {
                 let nobody =
                     NOBODY.get_or_init(|| hash("a password of nobody").unwrap_or_default());
                 matches(password, nobody);
-                return Ok(None);
+                return Ok(SignIn::WrongPassword);
             }
         };
         if !matches(password, &saved) {
-            return Ok(None);
+            return Ok(SignIn::WrongPassword);
         }
-        // Not if the password changed during the check.
-        Ok(self.person(&id)?.filter(|person| person.stamp == stamp))
+        let needs_code = {
+            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+            devices::needs_code(&db, &id)?
+        };
+        if needs_code {
+            let Some(code) = code else {
+                return Ok(SignIn::NeedsCode);
+            };
+            if !self.accept_code(&id, code)? {
+                return Ok(SignIn::WrongCode);
+            }
+        }
+        // Not if the password changed, or codes were turned on, during the check.
+        let person = self.person(&id)?.filter(|person| person.stamp == stamp);
+        Ok(person.map_or(SignIn::WrongPassword, SignIn::Accepted))
     }
 
     /// Adds a person, or changes the one with this ID.
@@ -318,6 +342,7 @@ impl Store {
         let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let tx = db.transaction()?;
         tx.execute("DELETE FROM person_organizations WHERE person = ?1", [id])?;
+        devices::remove_all(&tx, id)?;
         let removed = tx.execute("DELETE FROM people WHERE id = ?1", [id])? > 0;
         if removed {
             keep_an_administrator(&tx, server_password)?;

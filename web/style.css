@@ -350,6 +350,9 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .login { display: grid; place-items: center; height: 100vh; background: var(--muted); }
 .login .card { width: 340px; text-align: center; padding: 28px; }
 .login img { width: 56px; margin-bottom: 8px; }
+.login .card > [hidden] { display: none; }
+.code-qr { display: block; width: 180px; height: 180px; margin: 0 auto 12px; padding: 8px; background: #fff; border-radius: 6px; }
+.recovery-codes { columns: 2; text-align: center; line-height: 1.9; }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 14px; }
 .tabs button { border: 0; background: none; padding: 8px 12px; cursor: pointer; border-bottom: 2px solid transparent; color: var(--muted-fg); }
 .tabs button.active { border-color: var(--green); color: var(--fg); font-weight: 600; }

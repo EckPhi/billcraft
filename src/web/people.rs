@@ -3,7 +3,7 @@ use super::access::Caller;
 use super::*;
 use crate::people::Input;
 
-fn refused(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+pub(super) fn refused(error: anyhow::Error) -> (StatusCode, Json<Value>) {
     if error.is::<rusqlite::Error>() {
         eprintln!("Could not change who has access: {error:#}");
         return access::storage_unavailable();
@@ -12,7 +12,7 @@ fn refused(error: anyhow::Error) -> (StatusCode, Json<Value>) {
 }
 
 /// Hashing a password takes a while and must not block other requests.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     action: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, (StatusCode, Json<Value>)> {
     tokio::task::spawn_blocking(action)
@@ -23,7 +23,14 @@ async fn blocking<T: Send + 'static>(
 
 pub(super) async fn list(State(web): S, headers: HeaderMap) -> ApiResult {
     credential_admin(&web, &headers, false)?;
-    let people = web.app.store.people().map_err(refused)?;
+    let mut people = json!(web.app.store.people().map_err(refused)?);
+    let devices = web.app.store.device_counts().map_err(refused)?;
+    for person in people.as_array_mut().into_iter().flatten() {
+        let found = devices.get(person["id"].as_str().unwrap_or_default());
+        let (passkeys, codes) = found.copied().unwrap_or_default();
+        person["passkeys"] = json!(passkeys);
+        person["codes"] = json!(codes);
+    }
     Ok(Json(json!({
         "people": people,
         // Without it, the last administrator has to stay.
@@ -91,26 +98,30 @@ pub(super) async fn change_password(
             "The server password can only be changed where BillCraft is set up",
         ));
     };
+    let key = access::Attempts::password(&person.name);
+    web.attempts.allow(&key)?;
     let id = person.id.clone();
     let store = web.app.store.clone();
     let slot = web.password_checks.acquire().await.map_err(storage)?;
     let stamp = blocking(move || store.change_password(&id, &change.current, &change.new)).await?;
     drop(slot);
     let Some(stamp) = stamp else {
+        web.attempts.failed(key);
         tokio::time::sleep(WRONG_PASSWORD_DELAY).await;
         return Err(err(StatusCode::FORBIDDEN, "The current password is wrong"));
     };
+    web.attempts.clear(&key);
     stay_signed_in(&web, &headers, &person.id, &stamp);
     ok()
 }
 
-fn storage(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+pub(super) fn storage(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     err(StatusCode::INTERNAL_SERVER_ERROR, error)
 }
 
 /// After a new password, the person's other sessions end by themselves. The one that made the
 /// change goes on.
-fn stay_signed_in(web: &Web, headers: &HeaderMap, person: &str, stamp: &str) {
+pub(super) fn stay_signed_in(web: &Web, headers: &HeaderMap, person: &str, stamp: &str) {
     let mut sessions = web.sessions.lock().unwrap();
     let session = session_cookie(headers).and_then(|token| sessions.get_mut(&token));
     if let Some((id, old)) = session.and_then(|session| session.person.as_mut()) {

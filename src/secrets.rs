@@ -757,6 +757,11 @@ pub fn ocr_place(org: &str, provider: &str, address: &str) -> String {
     place(&["ocr", org, provider, address])
 }
 
+/// The secret of a person's authenticator app.
+pub fn person_place(person: &str) -> String {
+    place(&["person", person])
+}
+
 pub fn erp_place(connection: &str) -> String {
     place(&["erp", connection])
 }
@@ -824,6 +829,20 @@ fn rows(db: &Connection) -> Result<Vec<Row>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.extend(ocr);
+    let codes = db
+        .prepare("SELECT c.rowid, c.person, p.name, c.secret, c.key_id FROM person_codes c JOIN people p ON p.id = c.person")?
+        .query_map([], |row| {
+            Ok(Row {
+                table: "person_codes",
+                rowid: row.get(0)?,
+                place: person_place(&row.get::<_, String>(1)?),
+                label: format!("Codes of {}", row.get::<_, String>(2)?),
+                secret: row.get(3)?,
+                key: row.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.extend(codes);
     Ok(rows)
 }
 
