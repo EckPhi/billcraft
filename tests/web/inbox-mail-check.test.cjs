@@ -59,9 +59,11 @@ test('uncertain and unchecked PDFs stay with the invoices and say why', () => {
 
 test('vendor actions confirm when the view hides PDFs of the vendor', async () => {
   const app = withMail([mail('bill', 'invoice'), terms()]);
+  app.openMenu();
   app.click('Always Ignore');
   assert.equal(app.requests.length, 0);
   assert.match(app.confirmations[0].message, /ignore all pending documents.*Hosting Co.*not shown/);
+  app.openMenu();
   app.click('Enable Auto Accept');
   assert.match(app.confirmations[1].message, /not sure about stay in the Inbox/);
   app.ctx.api = async () => ({ ok: true, accepted: 1, waiting: 1 });

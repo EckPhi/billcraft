@@ -493,15 +493,32 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
         .is_none_or(|analysis| analysis.classification != "standalone_slip")
         && invoice_suggestions.len() < crate::payment::invoice::FIELDS.len()
     {
-        match local_text {
+        match &local_text {
             Ok(crate::pdf_text::PdfText::Read(text)) => {
-                for (field, suggestion) in crate::payment::invoice::from_pdf_text(&text) {
+                for (field, suggestion) in crate::payment::invoice::from_pdf_text(text) {
                     invoice_suggestions.entry(field).or_insert(suggestion);
                 }
             }
             Ok(crate::pdf_text::PdfText::Pending) => invoice_text_pending = true,
             Err(_) => {}
         }
+    }
+    let mut detail_suggestions = job
+        .analysis
+        .as_ref()
+        .map(|analysis| analysis.detailed_invoice.clone());
+    let mut e_invoice = None;
+    if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
+        e_invoice = match &text.e_invoice {
+            Some(crate::einvoice::Reading::Data(data)) => {
+                invoice_suggestions.extend(data.suggestions());
+                data.complete(detail_suggestions.get_or_insert_default());
+                let shown = data.matches(&text.text);
+                Some(json!({"format": data.format, "kind": data.kind, "matches": shown}))
+            }
+            Some(crate::einvoice::Reading::Error(error)) => Some(json!({"error": error})),
+            None => None,
+        };
     }
     let comparisons: BTreeMap<_, _> = job
         .analysis
@@ -525,7 +542,7 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
     );
     let template = setup.settings.template.as_ref().filter(|_| recognizes);
     Ok(
-        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"invoice_detail_suggestions":job.analysis.as_ref().map(|analysis| &analysis.detailed_invoice),"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
+        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"e_invoice":e_invoice,"invoice_detail_suggestions":detail_suggestions,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
     )
 }
 pub(super) async fn analyze(
@@ -572,13 +589,13 @@ pub(super) async fn patch_review(
         })?;
     Ok(Json(json!(result)))
 }
-/// The PDF of an invoice, if it has this page.
+/// The PDF, if a person may see this page of it as evidence.
 async fn source_pdf(
     web: &Web,
     headers: &HeaderMap,
     id: &str,
     page: u32,
-) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
+) -> Result<(Vec<u8>, u32), (StatusCode, Json<Value>)> {
     let doc = document(web, headers, id)?;
     let setup = config(web, &doc.org_id)?;
     let job = web
@@ -629,7 +646,8 @@ async fn source_pdf(
         }
         _ => 0,
     };
-    if page == 0 || page > pages.max(local_pages) || page > 20 {
+    let pages = pages.max(local_pages).min(20);
+    if page == 0 || page > pages {
         return Err(err(StatusCode::NOT_FOUND, "Unknown source page"));
     }
     let path = web.app.store.pdf_path(&doc.pdf_file);
@@ -640,9 +658,21 @@ async fn source_pdf(
     if length > 20 << 20 {
         return Err(bad("PDF exceeds source preview limit"));
     }
-    tokio::fs::read(path)
+    let pdf = tokio::fs::read(path)
         .await
-        .map_err(|_| bad("Original PDF unavailable"))
+        .map_err(|_| bad("Original PDF unavailable"))?;
+    Ok((pdf, pages))
+}
+
+/// Rendering has its own global bound; no unbounded concurrent Poppler subprocesses.
+fn viewer_slot() -> Result<tokio::sync::SemaphorePermit<'static>, (StatusCode, Json<Value>)> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    SLOTS.try_acquire().map_err(|_| {
+        err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Source viewer busy; try again",
+        )
+    })
 }
 
 pub(super) async fn source(
@@ -650,15 +680,8 @@ pub(super) async fn source(
     headers: HeaderMap,
     Path((id, page)): Path<(String, u32)>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    let pdf = source_pdf(&web, &headers, &id, page).await?;
-    // Rendering has its own global bound; no unbounded concurrent Poppler subprocesses.
-    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let _slot = SLOTS.try_acquire().map_err(|_| {
-        err(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Source viewer busy; try again",
-        )
-    })?;
+    let (pdf, _) = source_pdf(&web, &headers, &id, page).await?;
+    let _slot = viewer_slot()?;
     let bytes = crate::payment::qr::render_page(&pdf, page)
         .await
         .map_err(|_| bad("Cannot render source page; install Poppler"))?;
@@ -678,12 +701,31 @@ pub(super) async fn boxes(
     headers: HeaderMap,
     Path((id, page)): Path<(String, u32)>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    let pdf = source_pdf(&web, &headers, &id, page).await?;
+    let (pdf, pages) = source_pdf(&web, &headers, &id, page).await?;
     // Tesseract can need all processors for a page, so the next page waits.
     static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let _slot = SLOT.acquire().await;
-    let boxes = crate::payment::boxes::read(&pdf, page)
+    let boxes = crate::payment::boxes::read(&pdf, page, pages)
         .await
         .map_err(|error| bad(error.to_string()))?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(boxes)).into_response())
+}
+
+#[derive(Deserialize)]
+pub(super) struct Quote {
+    quote: String,
+}
+
+/// Where a printed line is on its page. Values from the text of a PDF have no place of their own.
+pub(super) async fn place(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, page)): Path<(String, u32)>,
+    Query(Quote { quote }): Query<Quote>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (pdf, _) = source_pdf(&web, &headers, &id, page).await?;
+    let _slot = viewer_slot()?;
+    Ok(Json(
+        json!({ "region": crate::payment::local::place(&pdf, page, &quote).await }),
+    ))
 }

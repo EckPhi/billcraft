@@ -22,7 +22,49 @@ that. Nothing leaves your computer for this check. Each PDF gets one of three re
   as a scan without text recognition, always ends up here.
 
 Auto Accept therefore starts a moment after an email arrives, once the text is read. Nothing is deleted. A credit
-note counts as an invoice here.
+note counts as an invoice here, unless its e-invoice data says that it is a credit note.
+
+## E-invoices
+
+Some invoices carry their data in a form that a program can read. BillCraft reads ZUGFeRD and Factur-X, where the
+data is inside the PDF, and XRechnung and Peppol files, which are XML files in the UN/CEFACT CII or the UBL format.
+Nothing leaves your computer for this.
+
+- **PDF with data inside.** Read when BillCraft reads the text of a PDF. PDFs that were read before this version are
+  not read again.
+- **Older emails.** Emails with only an XML file were skipped before this version. To get them, open the integration
+  and choose **Advanced → Read all emails again**.
+- **XML and PDF in one email.** They become one document when they have the same file name, when the PDF's name
+  contains the invoice number, or when they are the only two such files. BillCraft keeps the XML file beside the PDF,
+  and backups include it. Exports send only the PDF. For uploads, only the file name and the invoice number count.
+- **XML without a PDF.** BillCraft makes a readable PDF page from it and attaches the original XML file to that PDF.
+  Large files are limited to 10 MiB.
+
+The number, date, supplier, VAT number, total, due date and accounts from the data are suggested before values that were
+read from the page, and their source is shown as **E-invoice**. You still review them as before.
+
+For PDFs from emails, valid data makes the document an invoice. It is **Not sure**, and never accepted automatically,
+when the data says that it is a credit note or a pro forma invoice, when the total is negative, when the data can't be
+read, or when the text of the PDF does not show the same number and total. The run log names an XML file that could not be read.
+
+## The Inbox review
+
+The Inbox shows the document next to the form. A **Page** link beside a field shows that page with the
+value marked on it, if its place is known, and **Show PDF** goes back to the file. On a small screen, the
+document is above the form and the page opens in a dialog.
+
+- Questions that need an answer, such as "Is this a credit note?", are at the top.
+- A value from the document is only offered below a field if the field has something else.
+- **Pay to** has one set of bank details. **Confirm account** saves what the document says as reviewed
+  payment details. If the document has different values, BillCraft says so and offers no confirmation.
+  **Edit** opens your own values, the comparison of printed and QR values, and the printed payment accounts.
+- Line items and tax, vendor details, bill-to details and other fields are in closed sections with a short
+  summary. A section says so if one of its values differs from the document.
+- **Save** saves the invoice and changed payment details. **Accept** saves them too and then accepts the
+  invoice. It never confirms bank details that you have not confirmed. If saving fails, the invoice stays
+  in the Inbox.
+
+The preview under **Invoices** keeps its own layout, with a separate **Save payment details**.
 
 ## Invoice fields and payment details
 
@@ -89,7 +131,7 @@ and your draft is retained so you can compare it with the latest saved review.
 Payment values are separate from invoice vendor, invoice ID, total and currency. A blank
 payment amount is never filled from the invoice total. Saving payment details never initiates
 a payment, accepts an Inbox document, changes tags, queues an export, or changes export state.
-The existing invoice Save/Accept/Export actions keep their existing behavior.
+Only **Save** and **Accept** in the Inbox save the payment details together with the invoice.
 
 Source snapshots are retained with saved review choices and portable document backups.
 Machine analysis is a rebuildable cache and is not included in portable backups; after restore,
@@ -102,7 +144,7 @@ Install Mistral OCR and open its settings under **Settings → Plugins → Text 
 **Invoice template**. The factory template includes the full set of supported fields.
 Remove fields you do not need, restore individual fields with the dropdown and **Add field**,
 or use the arrows to change their order. The editable invoice uses the same selection in the
-Inbox and Invoices. Previously saved data remains available if you add a hidden field back.
+Inbox and Invoices. In the Inbox, the order applies within each section. Previously saved data remains available if you add a hidden field back.
 
 **Reset to factory defaults** restores the full advanced template. Use **Save**
 to apply a reset or any other edits. The new field selection applies to subsequent

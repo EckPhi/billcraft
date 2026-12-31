@@ -5,7 +5,7 @@ const vm = require('node:vm');
 function harness(data) {
   const nodes=[], calls=[];
   const h=(tag,attrs={},...children)=>{
-    const node={tag,...attrs,children,value:attrs.value??'',append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},setAttribute(k,v){this[k]=v;}};
+    const node={tag,...attrs,children,value:attrs.value??'',append(...items){this.children.push(...items);},replaceChildren(...items){assert.ok(!items.includes(null),"A browser prints null as text");this.children=items;},setAttribute(k,v){this[k]=v;},addEventListener(){}};
     nodes.push(node); return node;
   };
   const context=vm.createContext({h,inp:(value,attrs={})=>h('input',{value,...attrs}),field:(label,input)=>h('label',{},label,input),sel:(value)=>({value}),Map,atob,TextDecoder,currentOrg:'org',S:{},icon:()=>'',modal:()=>{},toast:()=>{},fail:()=>{},setTimeout:()=>{},
@@ -24,6 +24,114 @@ test('loads evidence and conflicts without changing invoice or export state',asy
   assert.ok(app.nodes.some(n=>n.children.includes('Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.')));
   assert.ok(app.nodes.some(n=>n.children.includes('Blank')));
   assert.deepEqual(app.calls.map(c=>c.method),['GET']);
+});
+test('the Inbox shows payment values that are only printed',async()=>{
+  const response=data(); response.analysis.instructions[0].qr={};
+  const app=harness(response);
+  const section=app.context.paymentPanel({id:'doc',status:'pending'}); await section.paymentReady;
+  // A null among the nodes fails the check in replaceChildren, and the panel shows the error instead.
+  assert.equal(section.textContent,undefined);
+  assert.ok(app.nodes.some(n=>n.children.includes('What the document says')));
+});
+test('Inbox bank details are only saved after a person confirmed them',async()=>{
+  const response=data();
+  response.analysis.instructions=[{id:'p',evidence:{page:1},printed:{payee:candidate('Seller'),iban:candidate('AT611904300234573201')},qr:{iban:candidate('AT61 1904 3002 3457 3201')},warnings:[]}];
+  const app=harness(response);
+  const section=app.context.paymentPanel({id:'doc',status:'pending'}); await section.paymentReady;
+  assert.ok(app.nodes.some(n=>n.tag==='dd'&&n.children.includes('AT61 1904 3002 3457 3201')));
+  assert.equal(await section.savePayment(),true);
+  assert.deepEqual(app.calls.map(c=>c.method),['GET']);
+  const confirm=app.nodes.find(n=>n.children.includes('Confirm account'));
+  response.review={revision:1,fields:{payee:'Seller',iban:'AT611904300234573201'}};
+  await confirm.onclick({currentTarget:confirm,target:confirm});
+  const patch=app.calls.find(c=>c.method==='PATCH');
+  assert.deepEqual({...patch.body.fields},{payee:'Seller',iban:'AT611904300234573201'});
+  assert.equal(patch.body.adoptions.iban.instruction_id,'p');
+  await new Promise(setImmediate);
+  assert.ok(app.nodes.some(n=>n.children.includes('Confirmed')));
+});
+test('different bank details in one document cannot be confirmed at once',async()=>{
+  const app=harness(data());
+  const section=app.context.paymentPanel({id:'doc',status:'pending'}); await section.paymentReady;
+  assert.ok(app.nodes.some(n=>n.children.some(c=>/different values for Amount to pay/.test(c))));
+  assert.ok(!app.nodes.some(n=>n.children.some(c=>/^Confirm/.test(c))));
+});
+const instruction=(id,printed,qr={})=>({id,evidence:{page:1},printed,qr,warnings:[]});
+const A='AT611904300234573201', B='DE89370400440532013000';
+async function inboxPanel(instructions,fields={}) {
+  const response=data(); response.comparisons={}; response.analysis.instructions=instructions; response.review={revision:0,fields};
+  const app=harness(response);
+  const section=app.context.paymentPanel({id:'doc',status:'pending'}); await section.paymentReady;
+  const words=n=>n&&typeof n==='object'?(n.children||[]).flat(Infinity).map(words).join(' '):String(n??'');
+  return {app,section,summary:()=>words(section.children[0])};
+}
+test('typed bank details are neither hidden nor replaced by Confirm',async()=>{
+  const {app,section,summary}=await inboxPanel([instruction('p',{iban:candidate(A)})]);
+  assert.match(summary(),/Confirm account/);
+  const iban=app.nodes.find(n=>n['aria-label']==='Your IBAN');
+  iban.value=B; iban.oninput();
+  assert.match(summary(),/DE89 3704/); assert.doesNotMatch(summary(),/Confirm|AT61/); assert.match(summary(),/Not saved yet/);
+  assert.equal(await section.savePayment(),true);
+  assert.equal(app.calls.at(-1).body.fields.iban,B);
+  assert.match(summary(),/The document shows something else for IBAN/);
+  assert.doesNotMatch(summary(),/Confirm account/);
+});
+test('bank details of different payments are never mixed',async()=>{
+  const split=await inboxPanel([instruction('p',{payee:candidate('Seller'),iban:candidate(A)}),instruction('q',{reference:candidate('00123'),amount:candidate('50.00')})]);
+  assert.match(split.summary(),/more than one set of payment details/); assert.doesNotMatch(split.summary(),/Confirm|AT61|50\.00/);
+  const chosen=await inboxPanel([instruction('p',{iban:candidate(A),bic:candidate('BKAUATWW')}),instruction('q',{iban:candidate(B)})],{iban:B});
+  assert.match(chosen.summary(),/DE89/); assert.doesNotMatch(chosen.summary(),/BKAUATWW|Confirm account/);
+  const twice=await inboxPanel([instruction('p',{iban:candidate(A),reference:candidate('00123')},{iban:candidate(A),reference:candidate('123')})]);
+  assert.match(twice.summary(),/different values for Structured reference/);
+  const invalid=await inboxPanel([instruction('p',{iban:candidate('AT00','invalid')},{iban:candidate(A)})]);
+  assert.match(invalid.summary(),/could not be read reliably/); assert.doesNotMatch(invalid.summary(),/Confirm/);
+  const currency=await inboxPanel([instruction('p',{currency:candidate('EUR')})]);
+  assert.match(currency.summary(),/No bank account found/); assert.doesNotMatch(currency.summary(),/Confirm/);
+  const both=await inboxPanel([instruction('p',{iban:candidate(A),payee:candidate('Seller')}),instruction('q',{},{iban:candidate(A),amount:candidate('5.00'),currency:candidate('EUR')})]);
+  assert.match(both.summary(),/Confirm account.*Seller.*5\.00 EUR/);
+});
+test('a decided difference is settled, and an unclear printed account blocks Confirm',async()=>{
+  const twoAmounts=[instruction('p',{iban:candidate(A),payee:candidate('Seller GmbH'),amount:candidate('12.30')},{iban:candidate(A),payee:candidate('SELLER GMBH'),amount:candidate('15.00')})];
+  assert.match((await inboxPanel(twoAmounts)).summary(),/different values for Amount to pay\./);
+  const amount=await inboxPanel(twoAmounts,{amount:'15.00'});
+  assert.match(amount.summary(),/Confirm account/); assert.match(amount.summary(),/AT61/); assert.doesNotMatch(amount.summary(),/different values/);
+  assert.doesNotMatch((await inboxPanel(twoAmounts,{amount:'15.00',iban:A})).summary(),/different values/);
+  const printed=await inboxPanel([instruction('p',{iban:{...candidate(B,'unsupported'),value:null}},{iban:candidate(A)})]);
+  assert.match(printed.summary(),/could not be read reliably/); assert.doesNotMatch(printed.summary(),/Confirm/);
+  const comma=await inboxPanel([instruction('p',{iban:candidate(A),amount:candidate('1234.56')})],{iban:A,amount:'1.234,56'});
+  assert.doesNotMatch(comma.summary(),/something else/);
+});
+test('a decision picks one of two payments to the same account',async()=>{
+  const slips=[instruction('p',{iban:candidate(A),reference:candidate('R1')}),instruction('q',{iban:candidate(A),reference:candidate('R2'),amount:candidate('50.00')})];
+  const first=await inboxPanel(slips,{reference:'R1'});
+  assert.match(first.summary(),/Confirm account/); assert.doesNotMatch(first.summary(),/50\.00|R2/);
+  const neither=await inboxPanel(slips,{reference:'R3'});
+  assert.match(neither.summary(),/different values for Structured reference/); assert.doesNotMatch(neither.summary(),/Confirm account/);
+});
+test('a decided amount does not hide a second account',async()=>{
+  const slip=[instruction('p',{iban:candidate(A),amount:candidate('12.30')},{iban:candidate(B),amount:candidate('15.00')})];
+  const {summary}=await inboxPanel(slip,{amount:'15.00'});
+  assert.match(summary(),/different values for IBAN/); assert.doesNotMatch(summary(),/Confirm account/);
+  const same=[instruction('p',{iban:candidate(A),amount:candidate('12.30'),payee:candidate('Seller')},{iban:candidate(A),amount:candidate('15.00')})];
+  const own=await inboxPanel(same,{amount:'20.00',iban:A});
+  assert.match(own.summary(),/something else for Amount to pay/); assert.doesNotMatch(own.summary(),/different values|Confirm account/);
+});
+test('deciding an unclear amount unblocks Confirm, and only shown values are confirmed',async()=>{
+  const slip=[instruction('p',{iban:candidate(A),amount:{...candidate('12.30','unsupported'),value:null}})];
+  assert.doesNotMatch((await inboxPanel(slip)).summary(),/Confirm account/);
+  assert.match((await inboxPanel(slip,{amount:'50.00'})).summary(),/Confirm account/);
+  const {app,section}=await inboxPanel([instruction('p',{iban:candidate(A),amount:candidate('12.30'),currency:candidate('EUR')})],{amount:''});
+  const button=app.nodes.findLast(n=>n.children.includes('Confirm account'));
+  await button.onclick({currentTarget:button});
+  assert.equal(app.calls.at(-1).body.fields.iban,A);
+  assert.ok(!('currency' in app.calls.at(-1).body.fields));
+  assert.ok(section);
+});
+test('an account that Save does not store is not shown as pending',async()=>{
+  const {app,summary}=await inboxPanel([instruction('p',{iban:candidate(A)})]);
+  const amount=app.nodes.find(n=>n['aria-label']==='Your Amount to pay');
+  amount.value='5.00'; amount.oninput();
+  assert.match(summary(),/Save, then confirm the account/);
 });
 test('only explicit adoption and save writes the payment endpoint',async()=>{
   const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
@@ -225,4 +333,19 @@ test('shows printed bank details for an ordinary invoice without labeling them a
   assert.ok(app.nodes.some((node) => node.children.includes('Printed on invoice · page 1')));
   assert.ok(app.nodes.some((node) => node['aria-label'] === 'Use printed BIC / SWIFT'));
   assert.deepEqual(app.calls.map((call) => call.method), ['GET']);
+});
+
+test('says when the e-invoice data is unreadable or differs from the PDF',async()=>{
+  for (const [read, words] of [[{error:'cut off'},/can't be read: cut off/],[{format:'XRechnung',matches:false},/does not show/],[{format:'XRechnung',matches:true},/XRechnung/]]) {
+    const app=harness({...data(),e_invoice:read}); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+    assert.ok(app.nodes.some(n=>n.children.some(c=>typeof c==='string'&&words.test(c))));
+  }
+});
+test('a value from the e-invoice data keeps its source and has no page',()=>{
+  const {context}=harness(data());
+  const source=context.invoiceCandidateSource({value:'1',e_invoice:true,evidence:{page:1}});
+  assert.equal(JSON.stringify(context.invoiceSourcePatch(source)),'{"kind":"e_invoice","page":1}');
+  const shown=context.fieldSource({id:'d'},source,'Total','org');
+  assert.equal(shown.children[0].children[0],'E-invoice');
+  assert.equal(shown.children[1],null);
 });

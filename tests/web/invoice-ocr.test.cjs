@@ -12,8 +12,8 @@ function harness() {
     const node = {
       tag, attrs, children, value: attrs.value ?? '',
       addEventListener(event, listener) { this[event] = listener; },
-      append(...items) { this.children.push(...items); },
-      replaceChildren(...children) { this.children = children; },
+      append(...items) { assert.ok(!items.includes(null), "A browser prints null as text"); this.children.push(...items); },
+      replaceChildren(...children) { assert.ok(!children.includes(null), "A browser prints null as text"); this.children = children; },
     };
     if (tag === 'input') inputs.push(node);
     nodes.push(node);
@@ -37,13 +37,13 @@ function harness() {
 }
 
 test('OCR prefills a pending invoice without replacing saved or manually cleared fields', async () => {
-  const { ctx, inputs, requests, receive } = harness();
+  const { ctx, inputs, nodes, requests, receive } = harness();
   const review = {};
   const invoice = {
     id: 'invoice', status: 'pending', provider: 'scan', date: '', vendor: 'Existing vendor',
     metadata: { invoice_ocr_reviewed: ['currency'] },
   };
-  const pane = ctx.docPane(invoice, undefined, review);
+  ctx.docPane(invoice, undefined, review);
   assert.equal(review.hasUnsavedChanges(), false);
   const [vendor, id, date, total, currency] = inputs;
   date.input();
@@ -54,14 +54,11 @@ test('OCR prefills a pending invoice without replacing saved or manually cleared
     vendor_vat_id: suggestion('ATU12345678'),
   } });
   assert.deepEqual(inputs.slice(0, 5).map((input) => input.value), ['Existing vendor', '0007', '', '19.99', '']);
-  await ctx.acceptInboxInvoice(invoice, review);
-  assert.deepEqual(requests, []);
   total.value = '';
   total.input();
   receive({ invoice_suggestions: { amount: suggestion('99.99') } });
   assert.equal(total.value, '');
-  const buttons = pane.children.at(-1).children.at(-1).children;
-  await buttons.find((button) => button?.children?.includes('Save')).attrs.onclick();
+  await nodes.find((node) => node.children.includes('Save')).attrs.onclick();
   assert.equal(requests[0].body.amount, null);
   assert.equal(requests[0].body.invoice_vendor_details.vendor_vat_id, 'ATU12345678');
   assert.deepEqual(Array.from(requests[0].body.invoice_ocr_reviewed), ['date', 'amount']);
@@ -91,7 +88,7 @@ test('detailed review saves exact amounts, a clear, and intentionally removed OC
   receive(result);
   assert.equal(input('Due date').value, '2026-12-15');
   assert.equal(input('Bank name 2').value, 'Second Bank');
-  assert.ok(nodes.some((node) => node.attrs['aria-label'] === 'Source for Description, page 2'));
+  assert.ok(nodes.some((node) => node.attrs['aria-label'] === 'Source for Line item 1, page 2'));
   const due = input('Due date');
   due.value = '';
   due.attrs.oninput();
@@ -178,7 +175,7 @@ test('a printed period is adopted as a pair and disappears when a later analysis
   ctx.docPane({ id: 'saved', status: 'accepted', metadata: {} }, undefined, {});
   receive({ invoice_details: { fields: { service_start: '2026-02-01', service_end: '2026-02-28' } },
     invoice_detail_suggestions: suggest('2026-01-01', '2026-01-31') });
-  nodes.find((n) => n.tag === 'button' && n.children.includes('Use printed value · 2026-01-01')).attrs.onclick();
+  nodes.find((n) => n.attrs['aria-label'] === 'Use printed value 2026-01-01 for Service from').attrs.onclick();
   assert.equal(input('Service through').value, '2026-01-31');
   await nodes.find((n) => n.children.includes('Save')).attrs.onclick();
   assert.deepEqual({ ...requests.at(-1).body.invoice_details.fields }, { service_start: '2026-01-01', service_end: '2026-01-31' });
@@ -325,11 +322,11 @@ test('a heading or a negative total asks for the type and never changes it', asy
   const pane = ctx.docPane({ id: 'self-billed', status: 'pending', type: 'invoice', metadata: {} }, undefined, {});
   assert.doesNotMatch(shown(pane), /credit note\?/);
   receive({ invoice_details: {}, invoice_detail_suggestions: { details: { fields: {} }, credit_note: heading } });
-  assert.match(shown(pane), /The document says “Gutschrift Nr\. 7”\. Is it a credit note\?/);
+  assert.match(shown(pane), /Is this a credit note\?.*The document says “Gutschrift Nr\. 7”\./);
   const save = () => nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
   await save();
   assert.equal(requests.at(-1).body.type, 'invoice');
-  nodes.findLast((n) => n.children.includes('Change to credit note')).attrs.onclick();
+  nodes.findLast((n) => n.tag === 'button' && n.children.includes('Credit note')).attrs.onclick();
   assert.doesNotMatch(shown(pane), /credit note\?/);
   await save();
   assert.equal(requests.at(-1).body.type, 'refund');
@@ -337,7 +334,7 @@ test('a heading or a negative total asks for the type and never changes it', asy
 
   const negative = ctx.docPane({ id: 'negative', status: 'pending', type: 'invoice', metadata: {} }, undefined, {});
   receive({ invoice_suggestions: { amount: { value: '-12.00', evidence: { page: 1 } } } });
-  assert.match(shown(negative), /The total is negative\. Is it a credit note\?/);
+  assert.match(shown(negative), /Is this a credit note\?.*The total is negative\./);
   const accepted = ctx.docPane({ id: 'accepted', status: 'accepted', type: 'invoice', amount: -5, metadata: {} });
   assert.doesNotMatch(shown(accepted), /credit note\?/);
 });
@@ -371,11 +368,82 @@ test('a credited invoice is filled in only once the document is a credit note', 
   assert.equal(control().hidden, true);
   await save();
   assert.equal(requests.at(-1).body.invoice_details?.fields?.credited_invoice, undefined);
-  nodes.findLast((n) => n.children.includes('Change to credit note')).attrs.onclick();
+  nodes.findLast((n) => n.tag === 'button' && n.children.includes('Credit note')).attrs.onclick();
   assert.equal(input().value, 'RE-1');
   assert.equal(control().hidden, false);
   await save();
   assert.equal(requests.at(-1).body.invoice_details.fields.credited_invoice, 'RE-1');
+});
+
+test('Accept saves what the form shows first, and a failed save keeps the invoice in the Inbox', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const review = {};
+  const invoice = { id: 'new', status: 'pending', metadata: {} };
+  ctx.docPane(invoice, undefined, review);
+  receive({ invoice_suggestions: { invoice_id: { value: '0007', evidence: { page: 1 } } } });
+  const { api } = ctx;
+  ctx.api = async () => { throw new Error('Refused'); };
+  await ctx.acceptInboxInvoice(invoice, review);
+  assert.deepEqual(requests, []);
+  assert.ok(nodes.some((n) => n.textContent === 'Refused' && n.hidden === false));
+  ctx.api = api;
+  await Promise.all([ctx.acceptInboxInvoice(invoice, review), ctx.acceptInboxInvoice(invoice, review)]);
+  assert.deepEqual(requests.map((r) => r.url), ['/api/documents/new', '/api/documents/status']);
+  assert.equal(requests[0].body.invoice_id, '0007');
+});
+
+test('a suggestion is shown only while the field differs from it', () => {
+  const { ctx, nodes, receive } = harness();
+  const pane = ctx.docPane({ id: 'same', status: 'pending', amount: 342, metadata: {} }, undefined, {});
+  const total = nodes.find((n) => n.attrs['aria-label'] === 'Invoice total');
+  receive({ invoice_suggestions: { amount: { value: '342.00', evidence: { page: 1, quote: 'Total 342.00' } } } });
+  assert.doesNotMatch(shown(pane), /Use it/);
+  assert.ok(nodes.some((n) => n.attrs['aria-label'] === 'Source for Invoice total, page 1'));
+  total.value = '340';
+  total.input();
+  assert.match(shown(pane), /Page 1.*shows.*342\.00.*Use it/);
+  nodes.findLast((n) => n.attrs['aria-label'] === 'Use printed value 342.00 for Invoice total').attrs.onclick();
+  assert.equal(total.value, '342.00');
+  assert.doesNotMatch(shown(pane), /Use it/);
+});
+
+test('zeros at the start of a number count, but not in an amount', () => {
+  const { ctx, receive } = harness();
+  const pane = ctx.docPane({ id: 'zeros', status: 'pending', invoice_id: '123', amount: 5, metadata: {} }, undefined, {});
+  receive({ invoice_suggestions: { invoice_id: { value: '00123', evidence: { page: 1 } }, amount: { value: '5.00', evidence: { page: 1 } } } });
+  assert.match(shown(pane), /shows.*00123.*Use it/);
+  assert.doesNotMatch(shown(pane), /5\.00/);
+});
+
+test('an invoice that was saved but not accepted opens with the saved values', async () => {
+  const { ctx, nodes } = harness();
+  const review = {};
+  const calls = [];
+  ctx.docPane({ id: 'kept', status: 'pending', invoice_id: 'OLD', metadata: {} }, undefined, review);
+  const number = nodes.find((n) => n.attrs['aria-label'] === 'Invoice ID');
+  number.value = 'NEW';
+  number.input();
+  ctx.api = async (method) => { calls.push(method); if (method === 'POST') throw new Error('Refused'); };
+  ctx.reload = async (...parts) => { calls.push(...parts); };
+  ctx.render = () => calls.push('render');
+  await assert.rejects(ctx.acceptInboxInvoice({ id: 'kept' }, review), /Refused/);
+  assert.deepEqual(calls, ['PATCH', 'docs', 'vendors', 'POST', 'render']);
+});
+
+test('an answered credit note question does not come back', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const invoice = { id: 'self-billed', status: 'pending', type: 'invoice', metadata: {} };
+  const pane = ctx.docPane(invoice, undefined, {});
+  const result = { invoice_details: {}, invoice_detail_suggestions: { details: { fields: {} }, credit_note: { page: 1, quote: 'Gutschrift' } } };
+  receive(result);
+  nodes.findLast((n) => n.tag === 'button' && n.children.includes('Invoice')).attrs.onclick();
+  assert.doesNotMatch(shown(pane), /credit note\?/);
+  await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  assert.equal(requests.at(-1).body.type, 'invoice');
+  assert.equal(requests.at(-1).body.invoice_field_sources.type.kind, 'manual');
+  const reopened = ctx.docPane(invoice, undefined, {});
+  receive({ ...result, invoice_field_sources: { type: { kind: 'manual' } } });
+  assert.doesNotMatch(shown(reopened), /credit note\?/);
 });
 
 const printed = (value, page = 1) => ({ value, evidence: { page } });

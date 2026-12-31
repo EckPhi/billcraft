@@ -11,7 +11,7 @@ test('Inbox filters by intake source and groups matching invoices by assigned ve
   assert.ok(app.rows().every((row) => !/accepted|deleted/.test(row)));
 
   app.choose('Email');
-  assert.deepEqual(app.groups(), ['Hosting Co', 'Unassigned']);
+  assert.deepEqual(app.groups(), ['Hosting Co', 'Unknown vendor']);
   assert.equal(app.rows().length, 2);
   assert.match(app.rows()[0], /email-1.*Email/);
   assert.match(app.rows()[1], /email-2.*Email/);
@@ -46,6 +46,7 @@ test('filtered Inbox vendor actions require confirmation of their vendor-wide sc
   for (const [label, mode] of [['Enable Auto Accept', 'auto_accepted'], ['Always Ignore', 'ignored']]) {
     const app = harness();
     app.choose('Email');
+    app.openMenu();
     app.click(label);
     assert.equal(app.requests.length, 0);
     const [confirmation] = app.confirmations;
@@ -119,6 +120,8 @@ test('Inbox source changes retain review drafts and focus the replacement contro
   assert.equal(app.focused(), app.control());
 
   app.openFirst();
+  // The open form has the buttons, so the rows do not repeat them.
+  assert.equal(nodes(app.page()).filter((n) => n.tag === 'button' && ['Accept', 'Ignore'].includes(text(n))).length, 0);
   app.refuseRetention();
   const previous = app.control().value;
   const select = app.choose('Email');

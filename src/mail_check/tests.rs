@@ -7,6 +7,7 @@ fn read(text: &str) -> Extraction {
         pages: 1,
         ocr_pages: 0,
         ocr_text_pages: Vec::new(),
+        e_invoice: None,
         unread_pages: 0,
         missing_tool: false,
         error: None,
@@ -352,6 +353,38 @@ mod intake {
             crate::email::save_message(&self.app, &self.integration, raw.as_bytes(), "run");
         }
 
+        /// One email with these files, as their type and bytes say.
+        fn receive_files(&self, files: &[(&str, &str, &[u8])]) {
+            use base64::Engine;
+            let parts: String = files
+                .iter()
+                .map(|(name, kind, bytes)| {
+                    let bytes = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    format!(
+                        "--B\r\nContent-Type: {kind}\r\nContent-Transfer-Encoding: base64\r\n\
+                         Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n{bytes}\r\n"
+                    )
+                })
+                .collect();
+            let raw = format!(
+                "From: billing@example.com\r\nSubject: Hello\r\nMessage-ID: <m@example.com>\r\n\
+                 Date: Tue, 01 Dec 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\n\
+                 Content-Type: multipart/mixed; boundary=B\r\n\r\n{parts}--B--\r\n"
+            );
+            crate::email::save_message(&self.app, &self.integration, raw.as_bytes(), "run");
+        }
+
+        fn names(&self) -> Vec<String> {
+            self.app.store.read(|state| {
+                let docs = state.documents.iter();
+                docs.map(|doc| doc.file_name().to_owned()).collect()
+            })
+        }
+
+        fn sidecar(&self, name: &str) -> bool {
+            self.app.store.xml_path(&self.doc(name).pdf_file).is_file()
+        }
+
         fn doc(&self, name: &str) -> Document {
             self.app.store.read(|state| {
                 let mut docs = state.documents.iter();
@@ -542,5 +575,127 @@ mod intake {
         assert_eq!(mail.check("a.pdf").verdict, Verdict::Invoice);
         assert_eq!(mail.doc("a.pdf").status, DocStatus::Pending);
         assert_eq!(mail.exports(), 0);
+    }
+
+    const XML: &str = "tests/fixtures/einvoice/ubl-invoice.xml";
+
+    fn with_data(text: &str) -> Extraction {
+        Extraction {
+            e_invoice: Some(crate::einvoice::Reading::of(&std::fs::read(XML).unwrap())),
+            ..read(text)
+        }
+    }
+
+    #[test]
+    fn an_xml_and_its_pdf_become_one_document() {
+        let xml = std::fs::read(XML).unwrap();
+        for (pdf, name) in [
+            ("Rechnung.pdf", "xrechnung.xml"),
+            ("a.pdf", "A.XML"),
+            ("Rechnung_INV-77.pdf", "data.xml"),
+        ] {
+            let mail = Mail::new(Acceptance::ManualReview);
+            mail.receive_files(&[
+                (name, "text/xml", &xml[..]),
+                (pdf, "application/pdf", &b"%PDF-1.7"[..]),
+            ]);
+            assert_eq!(mail.names(), [pdf]);
+            assert!(mail.sidecar(pdf));
+        }
+    }
+
+    #[test]
+    fn an_xml_that_does_not_belong_to_a_pdf_is_its_own_document() {
+        let xml = std::fs::read(XML).unwrap();
+        let mail = Mail::new(Acceptance::ManualReview);
+        mail.receive_files(&[
+            ("AGB.pdf", "application/pdf", &b"%PDF-1.7"[..]),
+            ("xrechnung.xml", "application/xml", &xml[..]),
+            ("settings.xml", "text/xml", &b"<settings/>"[..]),
+        ]);
+        assert_eq!(mail.names(), ["AGB.pdf", "xrechnung.xml"]);
+        assert!(!mail.sidecar("AGB.pdf"));
+        let preview = mail.app.store.read_pdf(&mail.doc("xrechnung.xml")).unwrap();
+        assert!(preview.starts_with(b"%PDF"));
+        // The same email again adds nothing.
+        mail.receive_files(&[("xrechnung.xml", "application/xml", &xml[..])]);
+        assert_eq!(mail.names().len(), 2);
+    }
+
+    #[test]
+    fn an_old_encoding_survives_the_email() {
+        let xml = std::fs::read_to_string(XML).unwrap();
+        let xml = xml.replace("UTF-8", "ISO-8859-1");
+        let xml = xml.replace("Muster Hosting GmbH", "Müller GmbH");
+        let (xml, ..) = encoding_rs::WINDOWS_1252.encode(&xml);
+        let mail = Mail::new(Acceptance::ManualReview);
+        mail.receive_files(&[
+            ("a.pdf", "application/pdf", &b"%PDF-1.7"[..]),
+            ("a.xml", "text/xml", &xml[..]),
+        ]);
+        let kept = std::fs::read(mail.app.store.xml_path(&mail.doc("a.pdf").pdf_file)).unwrap();
+        assert_eq!(kept, *xml);
+    }
+
+    #[test]
+    fn a_broken_xml_is_no_document() {
+        let xml = std::fs::read(XML).unwrap();
+        let mail = Mail::new(Acceptance::ManualReview);
+        mail.receive_files(&[("a.xml", "text/xml", &xml[..xml.len() / 2])]);
+        assert!(mail.names().is_empty());
+    }
+
+    #[test]
+    fn auto_accept_waits_when_a_pdf_shows_the_same_invoice_as_an_xml() {
+        let xml = std::fs::read(XML).unwrap();
+        let files: [(&str, &str, &[u8]); 3] = [
+            ("one.pdf", "application/pdf", b"%PDF-1.7 one"),
+            ("two.pdf", "application/pdf", b"%PDF-1.7 two"),
+            ("three.xml", "text/xml", &xml[..]),
+        ];
+        for (text, exported) in [("Rechnung INV-77\nSumme 120,00", false), ("Hinweise", true)] {
+            let mut mail = Mail::new(Acceptance::AutoAccepted);
+            mail.receive_files(&files);
+            mail.save("three.xml", with_data("INV-77 120.00"));
+            // The PDFs are not read yet.
+            assert_eq!(mail.check("three.xml").verdict, Verdict::Waiting);
+            mail.save("one.pdf", read("Something else"));
+            mail.save("two.pdf", read(text));
+            let check = mail.check("three.xml");
+            assert_eq!(check.verdict == Verdict::Invoice, exported, "{check:?}");
+            // Either the PDF or the XML, and never both.
+            assert_eq!(mail.exports(), 1);
+        }
+    }
+
+    #[test]
+    fn invoice_data_decides_unless_the_pdf_shows_something_else() {
+        let judged = |text: &Extraction| judge(text, "", "").0;
+        assert_eq!(judged(&with_data("")), Verdict::Uncertain);
+        assert_eq!(
+            judged(&with_data("inv 77 ... 120,00 EUR")),
+            Verdict::Invoice
+        );
+        assert_eq!(judged(&with_data("INV-78 120,00")), Verdict::Uncertain);
+        assert_eq!(judged(&with_data("INV-77 99,00")), Verdict::Uncertain);
+        for name in ["cii-credit-note", "ubl-credit-note"] {
+            let xml = std::fs::read(format!("tests/fixtures/einvoice/{name}.xml")).unwrap();
+            let mut text = with_data("");
+            text.e_invoice = Some(crate::einvoice::Reading::of(&xml));
+            let (verdict, reason) = judge(&text, "", "");
+            assert_eq!(verdict, Verdict::Uncertain);
+            assert!(reason.contains("credit note"));
+        }
+        // A correction can be sent as an invoice with a negative total.
+        let xml = std::fs::read_to_string(XML).unwrap();
+        let xml = xml.replace(">120.00<", ">-120.00<");
+        let mut text = with_data("INV-77 -120,00");
+        text.e_invoice = Some(crate::einvoice::Reading::of(xml.as_bytes()));
+        assert_eq!(judged(&text), Verdict::Uncertain);
+        // Broken data never leads to an automatic export.
+        let mut broken = read("Rechnung Nr. 12\nRechnungsnummer: 12\nGesamtbetrag 120,00 EUR");
+        assert_eq!(judged(&broken), Verdict::Invoice);
+        broken.e_invoice = Some(crate::einvoice::Reading::Error("cut off".into()));
+        assert_eq!(judged(&broken), Verdict::Uncertain);
     }
 }

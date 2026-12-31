@@ -483,6 +483,50 @@ fn named(name: &str) -> Option<Heading> {
 
 /// Judge one PDF. A missed invoice is worse than an extra document, so doubt means "uncertain".
 pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, String) {
+    use crate::einvoice::{Kind, Reading};
+    let data = match &text.e_invoice {
+        None => return judge_text(text, file_name, subject),
+        Some(Reading::Error(error)) => {
+            return match judge_text(text, file_name, subject) {
+                (Verdict::Invoice, _) => (
+                    Verdict::Uncertain,
+                    format!(
+                        "It looks like an invoice, but its e-invoice data can't be read: {error}"
+                    ),
+                ),
+                other => other,
+            };
+        }
+        Some(Reading::Data(data)) => data,
+    };
+    let number = quoted(&data.number);
+    let uncertain = |reason: String| (Verdict::Uncertain, reason);
+    match data.kind {
+        Kind::CreditNote => uncertain(format!(
+            "Its e-invoice data says that {number} is a credit note. Choose the type before you accept it."
+        )),
+        Kind::ProForma => uncertain(format!(
+            "Its e-invoice data says that {number} is a pro forma invoice."
+        )),
+        Kind::Invoice if data.total.as_deref().is_some_and(|total| total.starts_with('-')) => {
+            uncertain(format!(
+                "Invoice {number} has a negative total, so it can be a credit note. Choose the type before you accept it."
+            ))
+        }
+        Kind::Invoice if data.matches(&text.text).is_none() => uncertain(format!(
+            "It contains the e-invoice data of invoice {number}, but the text of the PDF could not be read to compare them."
+        )),
+        Kind::Invoice if data.matches(&text.text) == Some(false) => uncertain(format!(
+            "The PDF does not show the number {number} and the total of its e-invoice data."
+        )),
+        Kind::Invoice => (
+            Verdict::Invoice,
+            format!("It contains the e-invoice data of invoice {number}."),
+        ),
+    }
+}
+
+fn judge_text(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, String) {
     let uncertain = |reason: String| (Verdict::Uncertain, reason);
     if text.text.trim().is_empty() {
         return uncertain(
@@ -761,7 +805,21 @@ pub fn settle_now(app: &crate::runner::App) {
             continue;
         }
         let PdfText::Read(text) = &text else { continue };
-        let (verdict, reason) = judge(text, doc.file_name(), &email.subject);
+        let (mut verdict, mut reason) = judge(text, doc.file_name(), &email.subject);
+        if verdict == Verdict::Invoice && crate::einvoice::is_xml_name(doc.file_name()) {
+            match same_invoice(store, &doc, text) {
+                Ok(None) => {}
+                Ok(Some(other)) => {
+                    verdict = Verdict::Uncertain;
+                    reason = format!(
+                        "{} from the same email shows the same invoice. Keep only one of them.",
+                        quoted(&other)
+                    );
+                }
+                // The other file is read soon, and then this runs again.
+                Err(()) => continue,
+            }
+        }
         checks.insert(doc.id, (verdict, reason, fingerprint));
     }
     if checks.is_empty() {
@@ -775,6 +833,47 @@ pub fn settle_now(app: &crate::runner::App) {
         }
         Err(error) => eprintln!("Could not save the check of email attachments: {error:#}"),
     }
+}
+
+/// The other file of the same email that shows the invoice of this XML file. `Err` while a file
+/// is not read yet.
+fn same_invoice(
+    store: &crate::store::Store,
+    doc: &Document,
+    text: &Extraction,
+) -> Result<Option<String>, ()> {
+    let data = text.e_invoice.as_ref().and_then(|read| read.data());
+    let (Some(data), Some(email)) = (data, &doc.email) else {
+        return Ok(None);
+    };
+    let siblings: Vec<Document> = store.read(|state| {
+        let docs = state.documents.iter().filter(|other| {
+            other.id != doc.id
+                && other.org_id == doc.org_id
+                && other.deleted_at.is_none()
+                && !email.message_id.is_empty()
+                && other
+                    .email
+                    .as_ref()
+                    .is_some_and(|other| other.message_id == email.message_id)
+        });
+        docs.cloned().collect()
+    });
+    for other in siblings {
+        match store.pdf_text(&other) {
+            Ok(PdfText::Read(read)) if data.matches(&read.text) == Some(true) => {
+                return Ok(Some(other.label().to_owned()));
+            }
+            Ok(PdfText::Pending) => return Err(()),
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the file name says that it is something else than an invoice.
+pub fn names_other_document(file_name: &str) -> bool {
+    matches!(named(file_name), Some(Heading::Other(_)))
 }
 
 type Checks = std::collections::HashMap<String, (Verdict, String, Option<String>)>;

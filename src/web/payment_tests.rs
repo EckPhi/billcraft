@@ -123,6 +123,7 @@ async fn payment_routes_enforce_organization_and_bearer_boundaries() -> anyhow::
         ("PATCH", "payment-review"),
         ("GET", "payment/pages/1"),
         ("GET", "payment/pages/1/boxes"),
+        ("GET", "payment/pages/1/place?quote=IBAN"),
     ] {
         let response = router
             .clone()
@@ -528,6 +529,7 @@ async fn local_invoice_and_qr_conflict_keeps_both_sources_adoptable() -> anyhow:
             pages: 2,
             ocr_pages: 1,
             ocr_text_pages: vec![2],
+            e_invoice: None,
             unread_pages: 0,
             missing_tool: false,
             error: None,
@@ -1272,6 +1274,62 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
 }
 
 #[tokio::test]
+async fn e_invoice_values_come_first_and_keep_their_source() -> anyhow::Result<()> {
+    use crate::pdf_text::{Extraction, TextStatus};
+    let (_dir, store, router, org) = setup().await?;
+    let hash = store.read(|s| s.documents[0].pdf_sha256.clone());
+    let xml = std::fs::read("tests/fixtures/einvoice/ubl-invoice.xml")?;
+    store.update(|s| s.documents[0].status = crate::model::DocStatus::Pending);
+    store.save_text(
+        &org,
+        &hash,
+        &Extraction {
+            status: TextStatus::Extracted,
+            text: "Invoice number: A\nInvoice total: EUR 99.00".into(),
+            pages: 1,
+            ocr_pages: 0,
+            ocr_text_pages: Vec::new(),
+            e_invoice: Some(crate::einvoice::Reading::of(&xml)),
+            unread_pages: 0,
+            missing_tool: false,
+            error: None,
+        },
+    )?;
+    let get = || req("GET", "/api/documents/mine/payment", &org, Value::Null);
+    let data = body(router.clone().oneshot(get()).await?).await;
+    assert_eq!(data["e_invoice"]["matches"], false);
+    assert_eq!(data["invoice_suggestions"]["invoice_id"]["value"], "INV-77");
+    assert_eq!(data["invoice_suggestions"]["invoice_id"]["e_invoice"], true);
+    let details = &data["invoice_detail_suggestions"]["details"];
+    assert_eq!(details["fields"]["total"]["value"], "120.00");
+    assert_eq!(details["fields"]["due_date"]["value"], "2026-12-15");
+    assert_eq!(
+        details["accounts"][0]["iban"]["value"],
+        "AT611904300234573201"
+    );
+
+    let patch = |number: &str| {
+        let value = json!({"invoice_id": number,
+            "invoice_field_sources": {"invoice_id": {"kind": "e_invoice", "page": 1}}});
+        req("PATCH", "/api/documents/mine", &org, value)
+    };
+    assert_ne!(
+        router.clone().oneshot(patch("B")).await?.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        router.clone().oneshot(patch("INV-77")).await?.status(),
+        StatusCode::OK
+    );
+    let data = body(router.oneshot(get()).await?).await;
+    assert_eq!(
+        data["invoice_field_sources"]["invoice_id"]["kind"],
+        "e_invoice"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -> anyhow::Result<()>
 {
     use crate::{
@@ -1290,6 +1348,7 @@ async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -
             pages: 1,
             ocr_pages: 0,
             ocr_text_pages: Vec::new(),
+            e_invoice: None,
             unread_pages: 0,
             missing_tool: false,
             error: None,
@@ -1315,6 +1374,7 @@ async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -
                 "amount".into(),
                 Suggestion {
                     ocr: false,
+                    e_invoice: false,
                     value: "1234".into(),
                     evidence: Evidence {
                         page: 1,
@@ -1885,6 +1945,7 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
             region: None,
         },
         ocr: true,
+        e_invoice: false,
     };
     let mut analysis: Analysis = serde_json::from_value(json!({
         "classification": "attached_slip",

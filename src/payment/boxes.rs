@@ -13,6 +13,8 @@ use std::sync::LazyLock;
 #[derive(Debug, Serialize)]
 pub struct Boxes {
     pub page: u32,
+    /// How many pages can be shown.
+    pub pages: u32,
     /// Tesseract read some of the text, so it can contain mistakes.
     pub ocr: bool,
     /// Why the page has no boxes, if it is a scan that could not be read.
@@ -33,10 +35,11 @@ pub struct ValueBox {
 /// More than anyone can pick from.
 const MAX_BOXES: usize = 1000;
 
-pub async fn read(pdf: &[u8], page: u32) -> Result<Boxes> {
+pub async fn read(pdf: &[u8], page: u32, pages: u32) -> Result<Boxes> {
     let read = local::page_words(&worker::tools(), pdf, page).await?;
     Ok(Boxes {
         page,
+        pages,
         ocr: read.ocr,
         problem: read.problem,
         boxes: group(&read.words),
@@ -327,7 +330,7 @@ mod tests {
         }
         let pdf = include_bytes!("../../tests/fixtures/payment-slips/attached.pdf");
         let pages = crate::payment::qr::page_count(pdf).await?;
-        let read = read(pdf, pages).await?;
+        let read = read(pdf, pages, pages).await?;
         let has = |kind, value: &str| {
             let mut values = read.boxes.iter().filter_map(|found| found.values.get(kind));
             values.any(|found| found == value)
