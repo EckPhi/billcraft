@@ -183,7 +183,7 @@ pub(super) async fn edit(
     Json(input): Json<VendorEdit>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    let accepted = web
+    let (accepted, waiting) = web
         .app
         .store
         .update_documents(|state| {
@@ -201,7 +201,7 @@ pub(super) async fn edit(
             if let Some(acceptance) = &input.acceptance {
                 vendor.acceptance = acceptance.clone();
             }
-            let mut accepted = Vec::new();
+            let (mut accepted, mut waiting) = (Vec::new(), 0);
             if name_changed || input.acceptance.is_some() {
                 for doc in state.documents.iter_mut().filter(|doc| {
                     doc.org_id == org.id && doc.vendor_id.as_deref() == Some(id.as_str())
@@ -212,8 +212,11 @@ pub(super) async fn edit(
                     if doc.status == DocStatus::Pending {
                         match input.acceptance {
                             Some(Acceptance::AutoAccepted) => {
-                                doc.status = DocStatus::Accepted;
-                                accepted.push(doc.id.clone());
+                                if crate::mail_check::auto_accept(doc) {
+                                    accepted.push(doc.id.clone());
+                                } else if doc.deleted_at.is_none() {
+                                    waiting += 1;
+                                }
                             }
                             Some(Acceptance::Ignored) => doc.status = DocStatus::Ignored,
                             _ => {}
@@ -222,13 +225,19 @@ pub(super) async fn edit(
                 }
             }
             state.vendors[index] = vendor;
-            Ok(accepted)
+            Ok((accepted, waiting))
         })
         .map_err(storage_failure)??;
+    let count = accepted.len();
     for id in accepted {
         web.app.auto_export(id);
     }
-    ok()
+    if waiting > 0 {
+        web.app.store.rules_wanted.notify_one();
+    }
+    Ok(Json(
+        json!({"ok": true, "accepted": count, "waiting": waiting}),
+    ))
 }
 
 pub(super) async fn remove(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
@@ -314,6 +323,7 @@ pub(super) async fn assign(
                 .map(|vendor| vendor.name.clone())
                 .unwrap_or_default();
             doc.metadata.remove("vendor_match_ambiguous");
+            crate::mail_check::stop_auto_accept(doc);
             record_field_sources(
                 doc,
                 &previous_fields,

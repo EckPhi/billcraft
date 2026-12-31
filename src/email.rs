@@ -315,10 +315,13 @@ pub(crate) fn assign_vendor(state: &State, doc: &mut Document) {
             doc.vendor_id = Some(vendor.id);
             doc.vendor = vendor.name;
             doc.status = match vendor.acceptance {
-                Acceptance::ManualReview => DocStatus::Pending,
-                Acceptance::AutoAccepted => DocStatus::Accepted,
+                Acceptance::ManualReview | Acceptance::AutoAccepted => DocStatus::Pending,
                 Acceptance::Ignored => DocStatus::Ignored,
             };
+            if vendor.acceptance == Acceptance::AutoAccepted {
+                // Accepted once the PDF text shows that it is an invoice.
+                crate::mail_check::auto_accept(doc);
+            }
         }
         Err(()) => {
             doc.metadata
@@ -350,7 +353,7 @@ fn skipped(name: &str, prior: &Document) -> String {
 }
 
 /// Turn every PDF attachment of a message into a document. Returns (found, new).
-fn save_message(
+pub(crate) fn save_message(
     app: &Arc<App>,
     integration: &Integration,
     raw: &[u8],
@@ -430,6 +433,7 @@ fn save_message(
                 subject: subject.clone(),
                 message_id: message_id.clone(),
                 forwarded_by: None,
+                check: Some(Default::default()),
             }),
             metadata: file_metadata(&name),
             exports: Default::default(),
@@ -444,11 +448,7 @@ fn save_message(
                 } else {
                     &saved.vendor
                 };
-                let line = format!("New PDF from {sender} ({subject})");
-                if saved.status == DocStatus::Accepted {
-                    app.auto_export(saved.id);
-                }
-                line
+                format!("New PDF from {sender} ({subject})")
             }
             Err(IntakeError::Duplicate { id, .. }) => app.store.read(|state| {
                 let prior = state.documents.iter().find(|doc| doc.id == id);
@@ -495,7 +495,12 @@ mod tests {
         };
         let invoice = collect(&state, " Billing@EXAMPLE.COM ");
         assert_eq!(invoice.vendor_id, Some(exact.id.clone()));
-        assert_eq!(invoice.status, DocStatus::Accepted);
+        assert_eq!(invoice.status, DocStatus::Pending);
+        let check = invoice.email.unwrap().check.unwrap();
+        assert!(
+            check.auto_accept,
+            "Accepted once it is known to be an invoice"
+        );
         let invoice = collect(&state, "other@example.com");
         assert_eq!(invoice.vendor_id, Some(domain.id));
         assert_eq!(invoice.status, DocStatus::Ignored);

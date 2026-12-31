@@ -269,7 +269,7 @@ pub fn possible_tags(s: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> V
     found
 }
 
-fn text_fingerprint(text: &PdfText) -> String {
+pub(crate) fn text_fingerprint(text: &PdfText) -> String {
     use sha2::{Digest, Sha256};
     match text {
         PdfText::Pending => "pending".into(),
@@ -456,6 +456,8 @@ pub fn settle(s: &mut State, text: &dyn Fn(&Document) -> PdfText) -> Vec<String>
 pub async fn worker(app: std::sync::Arc<crate::runner::App>) {
     loop {
         settle_now(&app);
+        // Automatic exports of the invoices found here already see their tags.
+        crate::mail_check::settle_now(&app);
         app.store.rules_wanted.notified().await;
     }
 }

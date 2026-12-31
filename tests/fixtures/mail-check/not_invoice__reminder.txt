@@ -1,0 +1,5 @@
+Zahlungserinnerung
+Rechnungsnummer   Datum        Offen
+2026-0815         01.11.2026   12,00
+Gesamtbetrag  12,00 EUR
+IBAN AT00 0000 0000 0000 0000

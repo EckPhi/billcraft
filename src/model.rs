@@ -36,6 +36,9 @@ pub struct EmailMeta {
     pub message_id: String,
     #[serde(default)]
     pub forwarded_by: Option<String>,
+    /// Whether the attachment is an invoice; `None` for emails from before this check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<crate::mail_check::MailCheck>,
 }
 
 /// Why an export failed. Exporters return these names in `code`.

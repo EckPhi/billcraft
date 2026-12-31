@@ -1,0 +1,13 @@
+Example Cloud Ltd
+
+INVOICE
+
+Invoice number     INV-000123
+Date of issue      December 1, 2026
+Date due           December 31, 2026
+
+Description        Qty   Unit price   Amount
+Compute            1     $42.00       $42.00
+                         Subtotal     $42.00
+                         Total        $42.00
+                         Amount due   $42.00 USD

@@ -30,6 +30,7 @@ mod export;
 mod financial;
 mod instances;
 mod invoice_details;
+mod mail_check;
 mod mcp;
 mod model;
 mod notifications;

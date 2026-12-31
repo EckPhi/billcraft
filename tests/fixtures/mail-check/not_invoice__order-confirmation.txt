@@ -1,0 +1,7 @@
+Muster Shop
+Auftragsbestätigung Nr. AB-2026-5
+Kundennummer 881
+Zahlungsart:  Rechnung
+Stuhl        120,00
+Gesamtbetrag 144,00 EUR
+UID ATU00000000    IBAN AT00 0000 0000 0000 0000

@@ -1,0 +1,3 @@
+Raumrechnung 12/2026
+Saalmiete   200,00
+Gesamtbetrag 240,00 EUR

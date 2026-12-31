@@ -1,0 +1,8 @@
+Receipt
+
+Invoice number   ABCD-0001
+Receipt number   1234-5678
+Date paid        December 2, 2026
+
+Total            $20.00
+Amount paid      $20.00

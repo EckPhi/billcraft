@@ -1,0 +1,3 @@
+Rechnung/Invoice
+Rechnungsnummer/Invoice no.:  2026-77
+Gesamtbetrag/Total:  119,00 EUR

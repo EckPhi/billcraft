@@ -1,0 +1,362 @@
+use super::*;
+
+fn read(text: &str) -> Extraction {
+    Extraction {
+        status: TextStatus::Extracted,
+        text: text.replace("=== page ===\n", "\u{c}"),
+        pages: 1,
+        ocr_pages: 0,
+        ocr_text_pages: Vec::new(),
+        unread_pages: 0,
+        missing_tool: false,
+        error: None,
+    }
+}
+
+/// Invented documents in the wording of real ones. A missed invoice is worse than an extra
+/// document in the Inbox, so both kinds of mistakes are counted separately.
+#[test]
+fn sample_documents_are_judged() {
+    let (mut missed, mut accepted, mut other, mut samples) = (vec![], vec![], vec![], 0);
+    for entry in std::fs::read_dir("tests/fixtures/mail-check").unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        let (expected, _) = name.split_once("__").unwrap();
+        let (verdict, reason) = judge(&read(&std::fs::read_to_string(&path).unwrap()), "", "");
+        samples += 1;
+        assert!(!reason.is_empty(), "{name} has no reason");
+        let found = serde_json::to_value(verdict).unwrap();
+        let line = format!("{name}: {verdict:?}, {reason}");
+        match (expected, verdict) {
+            (expected, _) if found == expected => {}
+            ("invoice", Verdict::NotInvoice) => missed.push(line),
+            (_, Verdict::Invoice) => accepted.push(line),
+            _ => other.push(line),
+        }
+    }
+    assert!(samples > 30);
+    assert!(
+        missed.is_empty() && accepted.is_empty() && other.is_empty(),
+        "Missed invoices: {missed:#?}\nWrongly taken as invoices: {accepted:#?}\nOther: {other:#?}"
+    );
+}
+
+#[test]
+fn unreadable_text_is_never_called_not_an_invoice() {
+    for status in [
+        TextStatus::Empty,
+        TextStatus::Failed,
+        TextStatus::Unavailable,
+        TextStatus::Partial,
+    ] {
+        let text = Extraction {
+            status,
+            unread_pages: 1,
+            ..read("")
+        };
+        let (verdict, reason) = judge(&text, "AGB.pdf", "Allgemeine Geschäftsbedingungen");
+        assert_eq!(verdict, Verdict::Uncertain, "{status:?}");
+        assert!(!reason.is_empty());
+    }
+    // A page that could not be read may be the invoice.
+    let text = Extraction {
+        status: TextStatus::Partial,
+        unread_pages: 1,
+        ..read("Allgemeine Geschäftsbedingungen\n1. Geltungsbereich")
+    };
+    assert_eq!(judge(&text, "", "").0, Verdict::Uncertain);
+}
+
+#[test]
+fn the_file_name_and_the_subject_only_add_to_the_text() {
+    let verdict = |text: &str, file: &str, subject: &str| judge(&read(text), file, subject).0;
+    let plain = "Musterfirma\nLeistung im November\n";
+    // Neither can make an invoice of a document that prints nothing of one.
+    assert_eq!(
+        verdict(plain, "Rechnung.pdf", "Ihre Rechnung"),
+        Verdict::Uncertain
+    );
+    let numbered = "Musterfirma\nRechnungsnummer: 12\n";
+    assert_eq!(verdict(numbered, "scan.pdf", ""), Verdict::Uncertain);
+    assert_eq!(verdict(numbered, "Rechnung_12.pdf", ""), Verdict::Invoice);
+    assert_eq!(
+        verdict(numbered, "scan.pdf", "Ihre Rechnung 12"),
+        Verdict::Invoice
+    );
+    assert_eq!(
+        verdict(numbered, "scan.pdf", "Mahnung zu Rechnung 12"),
+        Verdict::Uncertain
+    );
+    // The subject belongs to all attachments, the file name to one.
+    let terms = "Bedingungen der Muster GmbH\n1. Geltungsbereich\n";
+    assert_eq!(verdict(terms, "AGB_2026.pdf", ""), Verdict::NotInvoice);
+    assert_eq!(verdict(terms, "scan.pdf", "Unsere AGB"), Verdict::Uncertain);
+    // The text wins over the names.
+    let invoice = "Rechnung\nRechnungsnummer: 12\nGesamtbetrag 5,00 EUR\n";
+    assert_eq!(verdict(invoice, "AGB.pdf", "Mahnung"), Verdict::Invoice);
+    let unnumbered = "Rechnung\nGesamtbetrag 5,00 EUR\n";
+    assert_eq!(
+        verdict(unnumbered, "Auftragsbestaetigung.pdf", ""),
+        Verdict::Uncertain
+    );
+}
+
+mod intake {
+    use super::*;
+    use crate::model::{Integration, Vendor};
+    use crate::runner::{App, ExportJob};
+    use axum::http::{Request, StatusCode};
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    const INVOICE: &str = "Rechnung\nRechnungsnummer: 12\nGesamtbetrag 5,00 EUR\n";
+    const TERMS: &str = "Allgemeine Geschäftsbedingungen\n1. Geltungsbereich\n";
+    const CONFIRMATION: &str = "Auftragsbestätigung\nGesamtbetrag 5,00 EUR\n";
+
+    struct Mail {
+        app: Arc<App>,
+        jobs: tokio::sync::mpsc::UnboundedReceiver<ExportJob>,
+        integration: Integration,
+        _directory: tempfile::TempDir,
+    }
+
+    impl Mail {
+        /// A mailbox with a vendor whose emails are treated as `acceptance` says.
+        fn new(acceptance: Acceptance) -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Arc::new(crate::store::Store::open(directory.path()).unwrap());
+            let (app, jobs) = App::new(store.clone(), true);
+            let org = store.org("").id;
+            store.update(|state| {
+                state.vendors.push(Vendor {
+                    id: "acme".into(),
+                    domains: vec!["example.com".into()],
+                    acceptance,
+                    ..Vendor::new(&org, "Acme")
+                });
+            });
+            let integration = serde_json::from_value(json!({
+                "id": "mail", "org_id": org, "kind": "email", "name": "Mail",
+                "created_at": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap();
+            Self {
+                app,
+                jobs,
+                integration,
+                _directory: directory,
+            }
+        }
+
+        /// One email with these attachments. The PDFs hold the name, so each one is different.
+        fn receive(&self, names: &[&str]) {
+            let parts: String = names
+                .iter()
+                .map(|name| {
+                    format!(
+                        "--B\r\nContent-Type: application/pdf\r\n\
+                         Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n%PDF-1.7 {name}\r\n"
+                    )
+                })
+                .collect();
+            let raw = format!(
+                "From: billing@example.com\r\nSubject: Hello\r\n\
+                 Date: Tue, 01 Dec 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\n\
+                 Content-Type: multipart/mixed; boundary=B\r\n\r\n{parts}--B--\r\n"
+            );
+            crate::email::save_message(&self.app, &self.integration, raw.as_bytes(), "run");
+        }
+
+        fn doc(&self, name: &str) -> Document {
+            self.app.store.read(|state| {
+                let mut docs = state.documents.iter();
+                docs.find(|doc| doc.file_name() == name).unwrap().clone()
+            })
+        }
+
+        fn check(&self, name: &str) -> MailCheck {
+            self.doc(name).email.unwrap().check.unwrap()
+        }
+
+        fn save(&self, name: &str, text: Extraction) {
+            let doc = self.doc(name);
+            let store = &self.app.store;
+            store
+                .save_text(&doc.org_id, &doc.pdf_sha256, &text)
+                .unwrap();
+            settle_now(&self.app);
+        }
+
+        fn exports(&mut self) -> usize {
+            std::iter::from_fn(|| self.jobs.try_recv().ok()).count()
+        }
+
+        async fn ask(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("x-org", &self.integration.org_id)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let router = crate::web::router(self.app.clone());
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, body)
+        }
+    }
+
+    #[test]
+    fn auto_accept_takes_the_invoice_and_leaves_the_terms() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        mail.receive(&["a.pdf", "b.pdf"]);
+        for name in ["a.pdf", "b.pdf"] {
+            assert_eq!(mail.doc(name).status, DocStatus::Pending);
+            assert_eq!(mail.check(name).verdict, Verdict::Waiting);
+        }
+        assert_eq!(mail.exports(), 0, "Nothing is sent before the check");
+        mail.save("a.pdf", read(INVOICE));
+        mail.save("b.pdf", read(TERMS));
+        assert_eq!(mail.doc("a.pdf").status, DocStatus::Accepted);
+        assert_eq!(mail.doc("b.pdf").status, DocStatus::Pending);
+        assert_eq!(mail.check("b.pdf").verdict, Verdict::NotInvoice);
+        assert!(mail.check("b.pdf").reason.contains("Geschäftsbedingungen"));
+        assert_eq!(mail.exports(), 1);
+        settle_now(&mail.app);
+        assert_eq!(mail.exports(), 0, "An invoice is sent once");
+    }
+
+    #[test]
+    fn auto_accept_takes_both_invoices_of_one_email() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        mail.receive(&["a.pdf", "b.pdf"]);
+        mail.save("a.pdf", read(INVOICE));
+        mail.save("b.pdf", read(&INVOICE.replace("12", "13")));
+        assert_eq!(mail.exports(), 2);
+    }
+
+    #[test]
+    fn auto_accept_leaves_order_confirmations_and_unread_scans() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        mail.receive(&["order.pdf", "scan.pdf"]);
+        mail.save("order.pdf", read(CONFIRMATION));
+        let unread = Extraction {
+            status: TextStatus::Unavailable,
+            unread_pages: 1,
+            missing_tool: true,
+            ..read("")
+        };
+        mail.save("scan.pdf", unread);
+        assert_eq!(mail.check("order.pdf").verdict, Verdict::NotInvoice);
+        assert_eq!(mail.check("scan.pdf").verdict, Verdict::Uncertain);
+        assert_eq!(mail.exports(), 0);
+        // Once the text recognition is installed, the scan is checked again.
+        mail.save("scan.pdf", read(INVOICE));
+        assert_eq!(mail.doc("scan.pdf").status, DocStatus::Accepted);
+        assert_eq!(mail.exports(), 1);
+    }
+
+    #[test]
+    fn manual_review_keeps_invoices_in_the_inbox() {
+        let mut mail = Mail::new(Acceptance::ManualReview);
+        mail.receive(&["a.pdf"]);
+        mail.save("a.pdf", read(INVOICE));
+        assert_eq!(mail.doc("a.pdf").status, DocStatus::Pending);
+        assert_eq!(mail.check("a.pdf").verdict, Verdict::Invoice);
+        assert_eq!(mail.exports(), 0);
+    }
+
+    #[tokio::test]
+    async fn auto_accept_that_is_turned_off_while_waiting_does_not_accept() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        mail.receive(&["a.pdf"]);
+        let manual = json!({"acceptance": "manual_review"});
+        mail.ask("PATCH", "/api/vendors/acme", manual).await;
+        mail.save("a.pdf", read(INVOICE));
+        assert_eq!(mail.doc("a.pdf").status, DocStatus::Pending);
+        assert_eq!(mail.exports(), 0);
+    }
+
+    #[tokio::test]
+    async fn enabling_auto_accept_takes_only_what_is_an_invoice() {
+        let mut mail = Mail::new(Acceptance::ManualReview);
+        mail.receive(&["invoice.pdf", "terms.pdf", "letter.pdf", "later.pdf"]);
+        mail.save("invoice.pdf", read(INVOICE));
+        mail.save("terms.pdf", read(TERMS));
+        mail.save("letter.pdf", read("Guten Tag"));
+        let auto = json!({"acceptance": "auto_accepted"});
+        let (status, body) = mail.ask("PATCH", "/api/vendors/acme", auto).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["accepted"], 1);
+        assert_eq!(mail.exports(), 1);
+        assert_eq!(mail.doc("invoice.pdf").status, DocStatus::Accepted);
+        for name in ["terms.pdf", "letter.pdf", "later.pdf"] {
+            assert_eq!(mail.doc(name).status, DocStatus::Pending, "{name}");
+        }
+        mail.save("later.pdf", read(INVOICE));
+        assert_eq!(mail.doc("later.pdf").status, DocStatus::Accepted);
+        assert_eq!(mail.exports(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_person_can_say_that_it_is_an_invoice() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        mail.receive(&["b.pdf"]);
+        let partial = Extraction {
+            status: TextStatus::Partial,
+            ..read(TERMS)
+        };
+        mail.save("b.pdf", partial);
+        let uri = format!("/api/documents/{}/is-invoice", mail.doc("b.pdf").id);
+        let (status, _) = mail.ask("POST", &uri, json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        // It moves to the invoices of the Inbox. Accepting it stays a separate step.
+        assert_eq!(mail.doc("b.pdf").status, DocStatus::Pending);
+        assert_eq!(mail.check("b.pdf").verdict, Verdict::Invoice);
+        // A new reading does not overrule the person.
+        mail.save("b.pdf", read(TERMS));
+        assert_eq!(mail.check("b.pdf").verdict, Verdict::Invoice);
+        assert_eq!(mail.exports(), 0);
+        let (status, _) = mail
+            .ask("POST", "/api/documents/other/is-invoice", json!({}))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_decision_by_a_person_ends_auto_accept() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        mail.receive(&["a.pdf", "b.pdf"]);
+        let (a, b) = (mail.doc("a.pdf").id, mail.doc("b.pdf").id);
+        for status in ["ignored", "pending"] {
+            let body = json!({"ids": [a], "status": status});
+            mail.ask("POST", "/api/documents/status", body).await;
+        }
+        let vendor = json!({"action": "select", "previous_vendor_id": "acme", "vendor_id": "acme"});
+        let uri = format!("/api/documents/{b}/vendor");
+        assert_eq!(mail.ask("PATCH", &uri, vendor).await.0, StatusCode::OK);
+        for name in ["a.pdf", "b.pdf"] {
+            mail.save(name, read(INVOICE));
+            assert_eq!(mail.doc(name).status, DocStatus::Pending, "{name}");
+            assert_eq!(mail.check(name).verdict, Verdict::Invoice);
+        }
+        assert_eq!(mail.exports(), 0);
+    }
+
+    #[test]
+    fn documents_from_before_the_check_get_a_verdict_but_are_not_accepted() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        mail.receive(&["a.pdf"]);
+        let forget = |state: &mut State| state.documents[0].email.as_mut().unwrap().check = None;
+        mail.app.store.update_documents(forget).unwrap();
+        mail.save("a.pdf", read(INVOICE));
+        assert_eq!(mail.check("a.pdf").verdict, Verdict::Invoice);
+        assert_eq!(mail.doc("a.pdf").status, DocStatus::Pending);
+        assert_eq!(mail.exports(), 0);
+    }
+}

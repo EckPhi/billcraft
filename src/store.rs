@@ -333,6 +333,10 @@ impl Store {
         }
         self.text_wanted.notify_one();
         self.erp_wanted.notify_one();
+        if doc.email.is_some() {
+            // The text can be there already, from the same PDF at another place.
+            self.rules_wanted.notify_one();
+        }
         if let Err(error) = self.schedule_payment_intake(&doc) {
             eprintln!("Could not schedule payment analysis: {error}");
         }

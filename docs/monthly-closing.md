@@ -60,7 +60,8 @@ that. Keep your previous process for one more month and compare again.
 ## Every month
 
 1. **Collect.** Check **Open Issues** for integrations that failed or need a new sign-in.
-2. **Review.** Empty the Inbox. Give every invoice its tag.
+2. **Review.** Empty the Inbox. Also look at **Probably not an invoice** there, which holds PDFs from emails
+   such as terms and conditions. Give every invoice its tag.
 3. **ERP.** Resolve possible duplicates and changed records under **Settings → ERP Sync**. Post the drafts
    in the ERP.
 4. **Match.** Import the bank statement in the ERP and match every payment there. Handle payments without

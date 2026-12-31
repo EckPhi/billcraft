@@ -1,0 +1,5 @@
+Tax Invoice
+Order confirmation: 9912
+Invoice #: 5510
+Grand total: 99.00 GBP
+VAT number: GB000000000

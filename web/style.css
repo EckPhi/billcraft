@@ -192,6 +192,8 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .inbox-source-control { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 .inbox-source-filter { min-width: 0; }
 .inbox-body { flex: 1; display: grid; grid-template-rows: minmax(0, 1fr); padding-bottom: 18px; }
+.inbox-body:has(> .inbox-views) { grid-template-rows: auto minmax(0, 1fr); }
+.inbox-views { justify-self: start; margin-bottom: 12px; }
 .inbox-body:has(> .empty) { display: block; overflow: auto; }
 .inbox-split { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 2fr) minmax(0, 3fr); gap: 18px; }
 .inbox-list, .inbox-review .pane { min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
