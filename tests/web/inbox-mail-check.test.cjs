@@ -95,6 +95,7 @@ test('a finished check is drawn once the page is free again', async () => {
   let draws = 0;
   let verdict = 'waiting';
   const ctx = vm.createContext({
+    ...require('./roles.cjs'),
     S: { docs: [mail('a', 'waiting')] }, inboxView: { reviewing: false }, $: () => null,
     document: { activeElement: { tagName: 'SELECT' } },
     async reload() { ctx.S.docs = [mail('a', verdict)]; }, render() { draws += 1; },

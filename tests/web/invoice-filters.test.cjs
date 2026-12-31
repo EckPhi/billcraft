@@ -71,6 +71,7 @@ function app(hash, parts = ['invoices'], catalogState = {}) {
   const start = source.indexOf('// ---------- invoice filters in the URL ----------');
   const end = source.indexOf('function render()');
   const context = vm.createContext({
+    ...require('./roles.cjs'),
     S: { state: {}, ui: { ...ui, checked: new Set() }, tags: { tags: [{ id: 't1' }], groups: [{ id: 'g1' }] }, vendors: [{ id: 'v1' }], integrations: [{ id: 'i1' }], ...catalogState },
     location: { hash },
     history: {

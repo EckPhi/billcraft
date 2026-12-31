@@ -1,0 +1,435 @@
+use super::*;
+use axum::http::Request;
+use tower::ServiceExt;
+
+struct Server {
+    router: Router,
+    app: Arc<App>,
+    _directory: tempfile::TempDir,
+}
+
+struct Answer {
+    status: StatusCode,
+    body: Value,
+    cookie: Option<String>,
+}
+
+impl Server {
+    /// Two organizations, "first" and "second", with one invoice and one integration each.
+    fn new(password: Option<&str>) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::open(directory.path()).unwrap());
+        store.update(|s| {
+            s.organizations[0].id = "first".into();
+            let mut second = s.organizations[0].clone();
+            second.id = "second".into();
+            second.name = "Second".into();
+            s.organizations.push(second);
+            for org in ["first", "second"] {
+                let integration = json!({"id": format!("mail-{org}"), "org_id": org, "name": "Mail", "kind": "email", "created_at": "2026-11-17T12:00:00Z", "email": {"imap_server": "imap.example.com", "imap_port": 993, "tls": true, "password": "", "username": "someone"}});
+                s.integrations
+                    .push(serde_json::from_value(integration).unwrap());
+            }
+            s.destinations.push(serde_json::from_value(json!({"id": "folder", "org_id": "first", "type": "folder", "name": "Folder", "enabled": true, "fields": {"directoryPath": "/private/path"}, "created_at": "2026-11-17T12:00:00Z"})).unwrap());
+        });
+        for org in ["first", "second"] {
+            let id = format!("doc-{org}");
+            let doc = json!({"id": id, "org_id": org, "type": "invoice", "date": "2026-11-17", "vendor": "Shop", "provider": "scan", "pdf_file": "", "created_at": "2026-11-17T12:00:00Z"});
+            let doc = serde_json::from_value(doc).unwrap();
+            let bytes = format!("%PDF-1.7\n{id}");
+            assert!(store.store_document(doc, bytes.as_bytes()).is_ok());
+        }
+        let (app, _) = App::new(store, true);
+        let router = router_with_credentials(app.clone(), password.map(Into::into), None);
+        Server {
+            router,
+            app,
+            _directory: directory,
+        }
+    }
+
+    fn add(&self, name: &str, role: &str, orgs: &[&str]) -> String {
+        let input =
+            json!({"name": name, "role": role, "organizations": orgs, "password": "long enough"});
+        let input = serde_json::from_value(input).unwrap();
+        let person = self.app.store.save_person(None, &input, true).unwrap();
+        person.id
+    }
+
+    async fn send(
+        &self,
+        cookie: &str,
+        method: &str,
+        path: &str,
+        org: Option<&str>,
+        body: Value,
+    ) -> Answer {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("X-BillCraft-Admin", "1");
+        if let Some(org) = org {
+            request = request.header("X-Org", org);
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let cookie = response.headers().get(header::SET_COOKIE);
+        let cookie = cookie.map(|cookie| cookie.to_str().unwrap());
+        let cookie = cookie.map(|cookie| cookie.split(';').next().unwrap().to_owned());
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
+        let body = serde_json::from_slice(&body.unwrap()).unwrap_or_default();
+        Answer {
+            status,
+            body,
+            cookie,
+        }
+    }
+
+    async fn try_sign_in(&self, name: &str, password: &str) -> Answer {
+        let body = json!({"name": name, "password": password});
+        self.send("", "POST", "/api/login", None, body).await
+    }
+
+    async fn sign_in(&self, name: &str) -> String {
+        let password = if name.is_empty() {
+            "server"
+        } else {
+            "long enough"
+        };
+        let answer = self.try_sign_in(name, password).await;
+        assert_eq!(answer.status, StatusCode::OK, "{name}");
+        answer.cookie.unwrap()
+    }
+
+    async fn get(&self, cookie: &str, path: &str) -> Answer {
+        self.send(cookie, "GET", path, None, Value::Null).await
+    }
+}
+
+#[tokio::test]
+async fn people_sign_in_with_their_name_beside_the_server_password() {
+    let server = Server::new(Some("server"));
+    let auth = server.get("", "/api/auth").await.body;
+    assert_eq!(
+        auth,
+        json!({"required": true, "signedIn": false, "role": null, "people": false, "serverPassword": true})
+    );
+    // Clients that know no names, such as an older page, still sign in.
+    let old = json!({"password": "server"});
+    let old = server.send("", "POST", "/api/login", None, old).await;
+    assert_eq!(old.status, StatusCode::OK);
+    server.add("Ánna Editor", "editor", &["second"]);
+    let auth = server.get("", "/api/auth").await.body;
+    assert_eq!(auth["people"], true);
+    for (name, password) in [
+        ("Ánna Editor", "server"),
+        ("Ánna Editor", ""),
+        ("Nobody", "long enough"),
+        ("", "long enough"),
+        ("", ""),
+    ] {
+        let answer = server.try_sign_in(name, password).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{name}");
+        assert_eq!(answer.cookie, None);
+    }
+    let cookie = server.sign_in(" ánna editor ").await;
+    let state = server.get(&cookie, "/api/state").await.body;
+    assert_eq!(state["person"]["name"], "Ánna Editor");
+    assert_eq!(state["role"], "editor");
+    let admin = server.sign_in("").await;
+    let state = server.get(&admin, "/api/state").await.body;
+    assert_eq!(state["person"], Value::Null);
+    assert_eq!(state["role"], "admin");
+}
+
+#[tokio::test]
+async fn people_only_see_their_organizations() {
+    let server = Server::new(Some("server"));
+    server.add("Reader", "reader", &["second"]);
+    let cookie = server.sign_in("Reader").await;
+    // Without a choice, or with one that is not theirs, reading shows their own.
+    for org in [None, Some("first"), Some("second")] {
+        let get = |path| server.send(&cookie, "GET", path, org, Value::Null);
+        let state = get("/api/state").await.body;
+        assert_eq!(state["orgId"], "second");
+        assert_eq!(state["organizations"].as_array().unwrap().len(), 1);
+        let documents = get("/api/documents").await.body;
+        assert_eq!(documents.as_array().unwrap().len(), 1);
+        assert_eq!(documents[0]["id"], "doc-second");
+    }
+    let orgs = server.get(&cookie, "/api/orgs").await.body;
+    assert_eq!(orgs.as_array().unwrap().len(), 1);
+    assert_eq!(orgs[0]["id"], "second");
+    let pdf = |org: &str| format!("/api/documents/doc-{org}/pdf");
+    assert_eq!(
+        server.get(&cookie, &pdf("second")).await.status,
+        StatusCode::OK
+    );
+    for path in [pdf("first"), "/api/documents/doc-first/text".into()] {
+        let answer = server.get(&cookie, &path).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let zip = json!({"ids": ["doc-first"]});
+    let zip = server.send(&cookie, "POST", "/api/documents/zip", None, zip);
+    assert_eq!(zip.await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_role_limits_what_a_person_can_do() {
+    let server = Server::new(Some("server"));
+    server.add("Reader", "reader", &["first"]);
+    server.add("Editor", "editor", &["first"]);
+    server.add("Admin", "admin", &[]);
+    let reader = server.sign_in("Reader").await;
+    let editor = server.sign_in("Editor").await;
+    let admin = server.sign_in("Admin").await;
+    let accept = json!({"ids": ["doc-first"], "status": "accepted"});
+    let theme = json!({"theme": "dark"});
+    for (cookie, edits, manages) in [
+        (&reader, false, false),
+        (&editor, true, false),
+        (&admin, true, true),
+    ] {
+        let expected = |allowed| match allowed {
+            true => StatusCode::OK,
+            false => StatusCode::FORBIDDEN,
+        };
+        let send = |method, path, body| server.send(cookie, method, path, Some("first"), body);
+        let answer = send("POST", "/api/documents/status", accept.clone()).await;
+        assert_eq!(answer.status, expected(edits));
+        for (method, path, body) in [
+            ("PUT", "/api/settings", theme.clone()),
+            ("GET", "/api/people", Value::Null),
+            ("GET", "/api/credentials", Value::Null),
+            ("GET", "/api/plugin-sources", Value::Null),
+        ] {
+            let answer = send(method, path, body).await;
+            assert_eq!(answer.status, expected(manages), "{method} {path}");
+        }
+        let settings = send("GET", "/api/settings", Value::Null).await.body;
+        assert_eq!(settings.get("smtp").is_some(), manages);
+        assert_eq!(settings.get("mcp").is_some(), manages);
+        let integrations = send("GET", "/api/integrations", Value::Null).await.body;
+        assert_eq!(integrations.as_array().unwrap().len(), 1);
+        assert_eq!(integrations[0].get("email").is_some(), manages);
+        let destinations = send("GET", "/api/destinations", Value::Null).await.body;
+        assert_eq!(destinations[0]["name"], "Folder");
+        assert_eq!(destinations[0].get("fields").is_some(), manages);
+    }
+    // An editor cannot write into an organization that they do not see.
+    for (org, ids) in [("second", "doc-second"), ("first", "doc-second")] {
+        let body = json!({"ids": [ids], "status": "ignored"});
+        let path = "/api/documents/status";
+        let answer = server.send(&editor, "POST", path, Some(org), body).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{org}");
+    }
+}
+
+#[tokio::test]
+async fn runs_of_other_organizations_stay_hidden() {
+    let server = Server::new(Some("server"));
+    server.add("Editor", "editor", &["first"]);
+    let editor = server.sign_in("Editor").await;
+    let run = json!({"id": "run", "org_id": "second", "started_at": "2026-11-17T12:00:00Z", "mode": "ready", "trigger": "manual", "new_documents": 0, "items": []});
+    let run: RunRecord = serde_json::from_value(run).unwrap();
+    server.app.store.update(|s| s.runs = vec![run.clone()]);
+    *server.app.current.lock().unwrap() = Some(run);
+    let answer = server.get(&editor, "/api/run").await.body;
+    assert_eq!(answer, json!({"run": null, "running": false}));
+    assert_eq!(server.get(&editor, "/api/runs").await.body, json!([]));
+    let stop = server.send(&editor, "POST", "/api/run/stop", None, Value::Null);
+    assert_eq!(stop.await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_scheduled_run_shows_each_organization_its_own_part() {
+    let server = Server::new(Some("server"));
+    server.add("Editor", "editor", &["first"]);
+    let editor = server.sign_in("Editor").await;
+    let item = |org: &str, new: usize| json!({"integration_id": format!("mail-{org}"), "name": org, "status": "skipped", "reason": "Needs sign-in", "log": ["secret"], "found": 9, "new": new});
+    let run = json!({"id": "run", "org_id": "", "started_at": "2026-11-17T12:00:00Z", "mode": "smart", "trigger": "schedule", "new_documents": 7, "items": [item("first", 2), item("second", 5)]});
+    let run: RunRecord = serde_json::from_value(run).unwrap();
+    server.app.store.update(|s| s.runs = vec![run.clone()]);
+    let runs = server.get(&editor, "/api/runs").await.body;
+    let latest = server.get(&editor, "/api/run").await.body;
+    assert_eq!(latest["running"], false);
+    *server.app.current.lock().unwrap() = Some(run);
+    let current = server.get(&editor, "/api/run").await.body;
+    assert_eq!(current["running"], true);
+    for run in [&runs[0], &latest["run"], &current["run"]] {
+        assert_eq!(run["new_documents"], 2);
+        assert_eq!(run["items"].as_array().unwrap().len(), 1);
+        assert_eq!(run["items"][0]["name"], "first");
+        assert_eq!(run["items"][0]["reason"], "Needs sign-in");
+        assert!(run["items"][0].get("log").is_none());
+        // The page offers no stop button for a run of all organizations.
+        assert_eq!(run["org_id"], "");
+    }
+    let stop = server.send(&editor, "POST", "/api/run/stop", None, Value::Null);
+    assert_eq!(stop.await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_new_password_ends_the_other_sessions() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Admin", "admin", &[]);
+    let [own, other] = [server.sign_in("Admin").await, server.sign_in("Admin").await];
+    let path = format!("/api/people/{id}");
+    let input = json!({"name": "Admin", "role": "admin", "password": "another password"});
+    let changed = server.send(&own, "PATCH", &path, None, input).await;
+    assert_eq!(changed.status, StatusCode::OK);
+    assert!(changed.body.get("stamp").is_none());
+    let status = |cookie| server.get(cookie, "/api/people");
+    assert_eq!(status(&own).await.status, StatusCode::OK);
+    assert_eq!(status(&other).await.status, StatusCode::UNAUTHORIZED);
+    // A change without a new password keeps everyone signed in.
+    let other = server.try_sign_in("Admin", "another password").await;
+    let other = other.cookie.unwrap();
+    let input = json!({"name": "Administrator", "role": "admin"});
+    let changed = server.send(&own, "PATCH", &path, None, input).await;
+    assert_eq!(changed.status, StatusCode::OK);
+    assert_eq!(status(&other).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn plugins_say_little_to_people_without_the_settings() {
+    let server = Server::new(Some("server"));
+    server.add("Reader", "reader", &["first"]);
+    server.app.store.update(|s| {
+        let plugin = json!({"id": "shop", "name": "Shop", "homepage": "https://shop.example.com", "file_path": "/private/shop.json", "source_url": "https://private.example.com", "definition": {"id": "shop", "name": "Shop", "startUrl": "https://shop.example.com/private"}, "updated_at": "2026-11-17T12:00:00Z"});
+        s.plugins.push(serde_json::from_value(plugin).unwrap());
+    });
+    let cookie = server.sign_in("Reader").await;
+    let plugins = server.get(&cookie, "/api/plugins").await.body;
+    let mut found = plugins.as_array().unwrap().iter();
+    let shop = found.find(|plugin| plugin["id"] == "shop").unwrap();
+    assert_eq!(shop["homepage"], "https://shop.example.com");
+    assert!(!plugins.to_string().contains("private"), "{shop}");
+}
+
+#[tokio::test]
+async fn the_browser_window_closes_when_an_administrator_loses_access() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Admin", "admin", &[]);
+    let stamp = server.app.store.person(&id).unwrap().unwrap().stamp;
+    let session = access::Session {
+        person: Some((id.clone(), stamp)),
+        since: Instant::now(),
+    };
+    let web = Web {
+        app: server.app.clone(),
+        sessions: Mutex::new(HashMap::from([("token".into(), session)])),
+        password_checks: tokio::sync::Semaphore::new(1),
+        password: Some("server".into()),
+        upload_token: None,
+        notified: Default::default(),
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(header::COOKIE, "ir_session=token".parse().unwrap());
+    let left = || {
+        let wait = std::time::Duration::from_millis(50);
+        tokio::time::timeout(wait, administrator_left(&web, &headers))
+    };
+    assert!(left().await.is_err());
+    let input = json!({"name": "Admin", "role": "reader"});
+    let input = serde_json::from_value(input).unwrap();
+    let store = &server.app.store;
+    store.save_person(Some(&id), &input, true).unwrap();
+    assert!(left().await.is_ok());
+}
+
+#[tokio::test]
+async fn changes_to_a_person_count_at_once() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Person", "editor", &["first"]);
+    let admin = server.sign_in("").await;
+    let cookie = server.sign_in("Person").await;
+    let path = format!("/api/people/{id}");
+    let change = |body: Value| server.send(&admin, "PATCH", &path, None, body);
+    let input = json!({"name": "Person", "role": "reader", "organizations": ["second"]});
+    assert_eq!(change(input).await.status, StatusCode::OK);
+    let state = server.get(&cookie, "/api/state").await.body;
+    assert_eq!(
+        (&state["role"], &state["orgId"]),
+        (&json!("reader"), &json!("second"))
+    );
+    // Without an organization, a person can only change their password.
+    let input = json!({"name": "Person", "role": "reader"});
+    assert_eq!(change(input).await.status, StatusCode::OK);
+    let state = server.get(&cookie, "/api/state").await;
+    assert_eq!(state.status, StatusCode::FORBIDDEN);
+    let own = "/api/account/password";
+    let wrong = json!({"current": "wrong", "new": "even longer than before"});
+    let wrong = server.send(&cookie, "PUT", own, None, wrong).await;
+    assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    let second_device = server.sign_in("Person").await;
+    let new = json!({"current": "long enough", "new": "even longer than before"});
+    let new = server.send(&cookie, "PUT", own, None, new).await;
+    assert_eq!(new.status, StatusCode::OK);
+    // Other devices are signed out, this one is not.
+    let state = server.get(&second_device, "/api/state").await;
+    assert_eq!(state.status, StatusCode::UNAUTHORIZED);
+    let state = server.get(&cookie, "/api/state").await;
+    assert_eq!(state.status, StatusCode::FORBIDDEN);
+    let removed = server.send(&admin, "DELETE", &path, None, Value::Null);
+    assert_eq!(removed.await.status, StatusCode::OK);
+    let state = server.get(&cookie, "/api/state").await;
+    assert_eq!(state.status, StatusCode::UNAUTHORIZED);
+    let old = server
+        .try_sign_in("Person", "even longer than before")
+        .await;
+    assert_eq!(old.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_server_with_people_never_opens_up() {
+    // The server password was removed after people got access.
+    let server = Server::new(None);
+    let open = server.get("", "/api/state").await;
+    assert_eq!(open.status, StatusCode::OK);
+    // Nobody can be added while everyone can open the server.
+    let input = json!({"name": "Admin", "role": "admin", "password": "long enough"});
+    let added = server.send("", "POST", "/api/people", None, input).await;
+    assert_eq!(added.status, StatusCode::UNAUTHORIZED);
+    let id = server.add("Admin", "admin", &[]);
+    assert_eq!(
+        server.get("", "/api/state").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let empty = server.try_sign_in("", "").await;
+    assert_eq!(empty.status, StatusCode::UNAUTHORIZED);
+    let admin = server.sign_in("Admin").await;
+    // The last administrator has to stay.
+    let path = format!("/api/people/{id}");
+    let removed = server.send(&admin, "DELETE", &path, None, Value::Null);
+    assert_eq!(removed.await.status, StatusCode::BAD_REQUEST);
+    let input = json!({"name": "Admin", "role": "editor", "all_organizations": true});
+    let changed = server.send(&admin, "PATCH", &path, None, input).await;
+    assert_eq!(changed.status, StatusCode::BAD_REQUEST);
+    let people = server.get(&admin, "/api/people").await.body;
+    assert_eq!(people["server_password"], false);
+    assert_eq!(people["people"][0]["role"], "admin");
+    assert!(!people.to_string().contains("argon2"));
+}
+
+#[test]
+fn names_and_passwords_are_checked() {
+    let server = Server::new(Some("server"));
+    let save = |input: Value| {
+        let input = serde_json::from_value(input).unwrap();
+        server.app.store.save_person(None, &input, true)
+    };
+    let person = |name: &str, password: &str, org: &str| {
+        save(json!({"name": name, "role": "reader", "organizations": [org], "password": password}))
+    };
+    assert!(person("Anna", "long enough", "first").is_ok());
+    assert!(person(" ANNA ", "long enough", "first").is_err());
+    assert!(person(" ", "long enough", "first").is_err());
+    assert!(person("Ben", "short", "first").is_err());
+    assert!(person("Ben", "long enough", "unknown").is_err());
+    assert!(save(json!({"name": "Ben", "role": "reader"})).is_err());
+    assert_eq!(server.app.store.people().unwrap().len(), 1);
+}

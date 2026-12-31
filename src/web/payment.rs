@@ -50,7 +50,7 @@ fn password_problem(web: &Web) -> Result<(), &'static str> {
         .app
         .local_only
         .load(std::sync::atomic::Ordering::Relaxed);
-    if web.password.is_some() || window && local {
+    if access::protected(web).unwrap_or(false) || window && local {
         return Ok(());
     }
     Err("To manage keys here, protect the server with BC_PASSWORD or BC_PASSWORD_FILE first.")
