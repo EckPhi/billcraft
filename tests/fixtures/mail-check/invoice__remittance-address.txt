@@ -1,0 +1,4 @@
+Remittance Address: PO Box 12
+INVOICE
+Invoice number: 77
+Total   100.00 EUR

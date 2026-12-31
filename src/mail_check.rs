@@ -178,7 +178,7 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:nummer|number)\b.*[0-9]|:\s*[a-z0-9/_.-]*[0-9]").expect("reference")
 });
 static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[^0-9a-z]{0,3}-?[0-9][0-9.,'\x20]*[.,][0-9]{2}(?:\s*(?:€|EUR|USD|GBP|CHF))?$")
+    Regex::new(r"^(?:(?:€|EUR|USD|GBP|CHF|AUD|CAD)\s*)?[^0-9a-z]{0,3}-?[0-9][0-9.,'\x20]*[.,][0-9]{2}(?:\s*(?:€|EUR|USD|GBP|CHF))?$")
         .expect("amount")
 });
 /// A column or label for how the order is paid, above its value.
@@ -192,9 +192,10 @@ static PRO_FORMA: LazyLock<Regex> =
 static NOTICE_START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^(?:(?:betreff|betr\.|subject|re)\s*:?\s+)?
-            (?:(?:[1-4]\.|erste|zweite|dritte|letzte|freundliche|first|second|third|final|friendly)\s+)?
-            (?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder|(?:past\s+due|overdue)\s+notice
-              |zahlungsavis|zahlungsbestätigung|remittance|payment\s+(?:advice|confirmation))\b",
+            (?:(?:[1-4]\.|erste|zweite|dritte|letzte|letztmalige|freundliche|ihre|first|second|third|final|friendly|gentle|your)\s+)?
+            (?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder|(?:past\s+due|overdue)\s+(?:notice|invoice)
+              |(?:final|second|third|last)\s+notice|(?:your\s+)?invoice\s+is\s+(?:now\s+)?(?:over|past\s+)due
+              |zahlungsavis|zahlungsbestätigung|remittance(?:\s+advice|\s*$)|payment\s+(?:advice|confirmation))(?:\b|$)",
     )
     .expect("start of a notice")
 });
@@ -288,6 +289,7 @@ fn cells(line: &str) -> impl Iterator<Item = &str> {
 
 /// No printed line is this long. The rest only costs time.
 fn shortened(line: &str) -> &str {
+    let line = line.trim_start();
     let end = line
         .char_indices()
         .nth(500)
@@ -531,12 +533,13 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
             let payment = about_payment(kind) && !slip;
             other > place && other.0 == place.0 && (payment || order)
         });
-        let mut above = facts.others.iter().filter(|(other, ..)| other < place);
-        let above = above
-            .clone()
+        let above = || {
+            let others = facts.others.iter();
+            others.filter(|(other, _, title)| other < place && !ORDER_LINE.is_match(title))
+        };
+        let above = above()
             .find(|(_, kind, _)| about_payment(kind))
-            .or_else(|| above.find(|(_, kind, _)| *kind != Other::Terms))
-            .filter(|(.., title)| !ORDER_LINE.is_match(title));
+            .or_else(|| above().find(|(_, kind, _)| *kind != Other::Terms));
         let title = quoted(title);
         let Some(printed) = printed else {
             return uncertain(format!(

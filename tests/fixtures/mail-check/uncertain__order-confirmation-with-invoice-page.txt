@@ -1,0 +1,6 @@
+Bestellung 881
+Auftragsbestätigung
+Gesamtbetrag   105,00 EUR
+=== page ===
+Rechnung 4711
+Gesamtbetrag   105,00 EUR

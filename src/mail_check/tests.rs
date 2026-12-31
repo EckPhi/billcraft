@@ -215,6 +215,24 @@ fn a_file_name_that_says_invoice_keeps_the_document_in_review() {
 }
 
 #[test]
+fn odd_lines_do_not_stop_the_check() {
+    for line in [600, 499, 500, 501].map(|width| " ".repeat(width) + "Seite 1") {
+        let text = format!("Rechnung\n{line}\nRechnungsnummer: 4711\nGesamtbetrag 5,00 EUR");
+        assert_eq!(judge(&read(&text), "", "").0, Verdict::Invoice);
+    }
+    for text in [
+        "\t\t",
+        "\u{a0}\u{a0}",
+        "\u{c}\u{c}",
+        "ä".repeat(600).as_str(),
+        "\u{200b}",
+        "\r\n:\r\n#",
+    ] {
+        assert_ne!(judge(&read(text), "ä", "ß").0, Verdict::Invoice);
+    }
+}
+
+#[test]
 fn a_huge_line_does_not_hold_up_the_other_documents() {
     for line in [
         "Rechnungsnummer ".repeat(60_000),

@@ -1,0 +1,4 @@
+Statement as at 31 Oct 2026
+Invoice INV-77   01/10/2026   GBP 100.00
+Invoice INV-78   05/10/2026   GBP 119.00
+Total due   GBP 219.00
