@@ -138,9 +138,31 @@ struct Status {
     contacts: u32,
     #[serde(skip)]
     overview: Option<overview::Delivery>,
+    /// Counts how often the vendor sync began to look for changes, and which look ended last.
+    #[serde(skip)]
+    looks: (u64, u64),
 }
 
 impl Board {
+    pub(super) fn look_begins(&self, org: &str, revision: &str) -> u64 {
+        let mut number = 0;
+        self.change(org, revision, |status| {
+            status.looks.0 += 1;
+            number = status.looks.0;
+        });
+        number
+    }
+
+    pub(super) fn look_ends(&self, org: &str, revision: &str, number: u64) {
+        self.change(org, revision, |status| status.looks.1 = number);
+    }
+
+    /// The last look that began, and the last one that ended.
+    pub(super) fn looks(&self, org: &str, revision: &str) -> (u64, u64) {
+        self.get(org, revision)
+            .map_or((0, 0), |status| status.looks)
+    }
+
     /// Which contact with the ERP this is, while the connection works.
     pub(super) fn contact(&self, org: &str, revision: &str) -> Option<u32> {
         let status = self.get(org, revision)?;
@@ -173,6 +195,7 @@ impl Board {
             contact_at: None,
             contacts: 0,
             overview: None,
+            looks: (0, 0),
         });
         if status.revision != revision {
             status.revision = revision.to_owned();
