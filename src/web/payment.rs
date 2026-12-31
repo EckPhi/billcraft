@@ -580,7 +580,7 @@ async fn source_pdf(
     page: u32,
 ) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
     let doc = document(web, headers, id)?;
-    let setup = config(&web, &doc.org_id)?;
+    let setup = config(web, &doc.org_id)?;
     let job = web
         .app
         .store
@@ -684,6 +684,6 @@ pub(super) async fn boxes(
     let _slot = SLOT.acquire().await;
     let boxes = crate::payment::boxes::read(&pdf, page)
         .await
-        .map_err(|error| bad(&error.to_string()))?;
+        .map_err(|error| bad(error.to_string()))?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(boxes)).into_response())
 }
