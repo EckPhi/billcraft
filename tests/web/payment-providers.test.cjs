@@ -153,9 +153,9 @@ test('settings can be saved without turning the provider on, and HTTP is pointed
   assert.match(app.text(), /This page uses HTTP/);
   await app.click('Save');
   assert.deepEqual([app.calls.at(-1).body.enabled, app.calls.at(-1).body.draft], [false, true]);
-  const on = await harness('mistral', { enabled: true, plugin: 'mistral', values: { region: 'eu' } });
+  const on = await harness('mistral', { enabled: true, plugin: 'mistral', values: { region: 'eu' }, revision: 'seen' });
   await on.click('Save');
-  assert.deepEqual([on.calls.at(-1).body.enabled, on.calls.at(-1).body.in_use], [true, true], 'the server refuses it if it was turned off meanwhile');
+  assert.deepEqual([on.calls.at(-1).body.enabled, on.calls.at(-1).body.revision], [true, 'seen'], 'the server refuses it if the settings changed meanwhile');
   // It would replace the provider that is on.
   const other = await harness('azure', { enabled: true, plugin: 'mistral', values: { region: 'eu' } });
   assert.doesNotMatch(other.text(), /This page uses HTTP/);

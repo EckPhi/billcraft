@@ -4294,7 +4294,7 @@ function ocrSetup(id, plugin) {
       try {
         const payload = request(enabled);
         if (draftOnly) payload.draft = true;
-        else if (active) payload.in_use = true;
+        payload.revision = settings.revision;
         const secret = await enteredKey();
         // Reading a file takes a moment, and requests go to the organization that is open.
         if (org !== currentOrg) return;
@@ -4349,7 +4349,7 @@ function ocrSetup(id, plugin) {
         : active && settings.approval_required ? h("p", { class: "notice" }, "The address of this provider is not approved yet, for example because an update changed it. Check it below and approve it. Until then, BillCraft sends nothing.") : null,
       fields, outdated ? h("p", { class: "notice" }, outdated) : null,
       key ? field(keyLabel, account ? filePicker(key) : secretField(key), keyHint) : h("p", { class: "notice" }, problem),
-      key && !window.isSecureContext ? h("p", { class: "notice" }, `This page uses HTTP. Others in your network could read the ${keyName} while you save it. Open BillCraft over HTTPS or on the server itself first.`) : null,
+      key && !window.isSecureContext ? h("p", { class: "notice" }, `This page uses HTTP. Others in your network could read the ${keyName} while you test or save it. Open BillCraft over HTTPS or on the server itself first.`) : null,
       h("p", { class: "muted small" }, `Test connection sends a sample invoice with one page to ${info.name}, which counts as a page and may cost as much as one.`),
       saved ? h("div", { class: "row" }, button(`Remove ${keyName}`, removeKey)) : null,
       bar.testRow,

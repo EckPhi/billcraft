@@ -52,6 +52,13 @@ fn password_problem(web: &Web) -> Result<(), &'static str> {
     }
     Err("To manage keys here, protect the server with BC_PASSWORD or BC_PASSWORD_FILE first.")
 }
+
+/// Changes with every change of the settings.
+fn revision_of(settings: &OcrSettings) -> String {
+    use sha2::{Digest, Sha256};
+    crate::store::hex(&Sha256::digest(json!(settings).to_string()))
+}
+
 pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     let month = chrono::Utc::now().format("%Y-%m").to_string();
@@ -69,6 +76,7 @@ pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult
     });
     let local_problem = crate::payment::local::problem(&crate::pdf_text::Tools::from_env()).await;
     let mut result = json!(&setup.settings);
+    result["revision"] = json!(revision_of(&setup.settings));
     result["local_problem"] = json!(local_problem);
     result["key_configured"] = json!(setup.credentials_configured());
     result["key_source"] = match setup.saved_key {
@@ -148,8 +156,8 @@ pub(super) async fn put_settings(
     let shown = take("address").filter(|address| !address.is_null());
     // Only a draft, so it must not turn off what somebody else turned on meanwhile.
     let draft = take("draft") == Some(json!(true));
-    // Changes a provider that is on, so it must not turn on what somebody else turned off meanwhile.
-    let in_use = take("in_use") == Some(json!(true));
+    // The settings that the page showed. It sends all of them, so it must not undo later changes.
+    let revision = take("revision").filter(|revision| !revision.is_null());
     let limit_present = payload.get("monthly_page_limit").is_some();
     let template_present = ["template", "mistral_template"]
         .iter()
@@ -207,10 +215,10 @@ pub(super) async fn put_settings(
                     )
                     .into());
                 }
-                if in_use && !(before.enabled && before.plugin == plugin) {
+                if revision.is_some_and(|revision| revision != revision_of(before)) {
                     return Err(Refused(
                         StatusCode::CONFLICT,
-                        "This provider was turned off meanwhile. Reload the page",
+                        "Somebody else changed these settings meanwhile. Reload the page",
                     )
                     .into());
                 }

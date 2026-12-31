@@ -1479,20 +1479,22 @@ async fn an_update_with_another_ocr_address_needs_a_new_approval() -> anyhow::Re
     assert_eq!(approved["approval_required"], false);
     assert_eq!(approved["key_configured"], true);
     // The allowed address stays allowed while it is off. A draft never turns anything off,
-    // and changes from a page where the provider was on never turn it on.
+    // and a page that shows older settings changes nothing.
     let mut later = mistral("eu");
     later.as_object_mut().unwrap().remove("address");
-    for (enabled, draft, in_use, expected) in [
-        (false, true, false, StatusCode::CONFLICT),
-        (true, false, true, StatusCode::OK),
-        (false, false, false, StatusCode::OK),
-        (true, false, true, StatusCode::CONFLICT),
-        (false, true, false, StatusCode::OK),
-        (true, false, false, StatusCode::OK),
+    let shown = call("GET", Value::Null).await.1["revision"].clone();
+    let none = Value::Null;
+    for (enabled, draft, revision, expected) in [
+        (false, true, &none, StatusCode::CONFLICT),
+        (true, false, &shown, StatusCode::OK),
+        (false, false, &none, StatusCode::OK),
+        (true, false, &shown, StatusCode::CONFLICT),
+        (false, true, &none, StatusCode::OK),
+        (true, false, &none, StatusCode::OK),
     ] {
         later["enabled"] = json!(enabled);
         later["draft"] = json!(draft);
-        later["in_use"] = json!(in_use);
+        later["revision"] = revision.clone();
         assert_eq!(call("PUT", later.clone()).await.0, expected);
     }
 
