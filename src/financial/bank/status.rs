@@ -152,7 +152,7 @@ pub(crate) enum Gap {
 }
 
 /// Whether an allocation proves a payment.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Standing {
     Confirmed,
@@ -256,30 +256,37 @@ pub(super) fn payments(
     invoice: &str,
     kind: Option<InvoiceKind>,
 ) -> rusqlite::Result<Vec<Payment>> {
-    let mut payments = Vec::new();
-    for allocation in storage::facts::<Allocation>(db, scope, Filter::Invoice(invoice))? {
-        let record = &allocation.item.transaction;
-        let account = record.account.as_deref().unwrap_or_default();
-        let booking =
-            storage::facts::<BankTransaction>(db, scope, Filter::Record(account, &record.id))?
-                .pop();
-        let siblings = storage::facts(db, scope, Filter::Transaction(account, &record.id))?;
-        let mut standing = standing(&allocation, booking.as_ref(), &siblings);
-        // The ERP cannot mean this record with both answers.
-        if standing == Standing::Confirmed && kind.is_some_and(|kind| kind != allocation.item.kind)
-        {
-            standing = Standing::Mismatched;
-        }
-        payments.push(Payment {
-            standing,
-            booking: booking.map(|booking| booking.item),
-            allocation: allocation.item,
-        });
-    }
-    Ok(payments)
+    storage::facts::<Allocation>(db, scope, Filter::Invoice(invoice))?
+        .into_iter()
+        .map(|allocation| payment(db, scope, allocation, kind))
+        .collect()
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+/// One reported payment. See [`payments`].
+pub(super) fn payment(
+    db: &Connection,
+    scope: &Scope,
+    allocation: Known<Allocation>,
+    kind: Option<InvoiceKind>,
+) -> rusqlite::Result<Payment> {
+    let record = &allocation.item.transaction;
+    let account = record.account.as_deref().unwrap_or_default();
+    let booking =
+        storage::facts::<BankTransaction>(db, scope, Filter::Record(account, &record.id))?.pop();
+    let siblings = storage::facts(db, scope, Filter::Transaction(account, &record.id))?;
+    let mut standing = standing(&allocation, booking.as_ref(), &siblings);
+    // The ERP cannot mean this record with both answers.
+    if standing == Standing::Confirmed && kind.is_some_and(|kind| kind != allocation.item.kind) {
+        standing = Standing::Mismatched;
+    }
+    Ok(Payment {
+        standing,
+        booking: booking.map(|booking| booking.item),
+        allocation: allocation.item,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Status {
     Unpaid,

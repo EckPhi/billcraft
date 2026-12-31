@@ -1078,6 +1078,38 @@ fn tax_signs(
     })
 }
 
+/// The reviewed total, subtotal and tax lines in the direction of a draft, for the read API. Without
+/// a clear reading of the taxes, there is only the total. The tax lines are also missing if nobody
+/// recorded them.
+pub(super) fn amounts(doc: &Document) -> (Option<Money>, Option<Money>, Option<Vec<TaxLine>>) {
+    let Some(amount) = total(doc) else {
+        return (None, None, None);
+    };
+    // The caller has the currency, which can be missing.
+    let currency = "XXX";
+    let kind = match doc.doc_type.as_str() {
+        "refund" | "outgoing_credit_note" => InvoiceKind::CreditNote,
+        _ => InvoiceKind::Invoice,
+    };
+    if let Ok((total, subtotal, taxes)) = draft_amounts(doc, kind, &amount, currency) {
+        let recorded = doc.invoice_details.tax_breakdown.is_some();
+        return (Some(total), subtotal, recorded.then_some(taxes));
+    }
+    let decimals = amount.split_once('.').map_or(0, |(_, digits)| digits.len());
+    let total = Money {
+        amount,
+        currency: currency.into(),
+        scale: decimals as u8,
+    };
+    let reversed = kind == InvoiceKind::CreditNote && total.amount.starts_with('-');
+    let total = if reversed {
+        opposite(&total)
+    } else {
+        Some(total)
+    };
+    (total, None, None)
+}
+
 fn read_amounts(
     doc: &Document,
     amount: &str,
