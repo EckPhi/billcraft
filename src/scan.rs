@@ -3,8 +3,10 @@ use crate::model::{new_id, DocStatus, Document};
 use crate::pdf_text::Tools;
 use crate::template::{parse_amount, parse_date};
 use anyhow::{bail, Result};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -59,61 +61,71 @@ impl Metadata {
     pub fn fill_missing(&mut self, text: &str) {
         let lines: Vec<_> = text.lines().take(500).collect();
         for (index, line) in lines.iter().enumerate() {
-            let Some((label, value)) = line.split_once(':') else {
-                continue;
-            };
-            let value = value.trim();
-            if value.is_empty() || value.len() > 256 {
-                continue;
-            }
-            match label.trim().to_lowercase().as_str() {
-                "vendor" | "supplier" | "lieferant" if self.vendor.is_none() => {
-                    self.vendor = Some(value.into());
-                }
-                "invoice number" | "invoice no." | "invoice #" | "rechnungsnummer"
-                    if self.invoice_id.is_none() =>
-                {
-                    // More columns can follow.
-                    let value = value.split("  ").next().unwrap_or(value);
-                    self.invoice_id = crate::payment::invoice::printed_number(value);
-                }
-                "invoice date" | "rechnungsdatum" if self.date.is_none() => {
-                    self.date = parse_date(value)
-                        .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok());
-                }
-                label
-                    if total_label(label)
-                        && self.exact_amount.is_none()
-                        && !value.contains('%') =>
-                {
-                    let Some(exact) = printed_decimal(value) else {
-                        continue;
-                    };
-                    let below = lines[index + 1..].iter().copied();
-                    if bare_total_label(label)
-                        && crate::payment::invoice::before_tax(&exact, None, below)
-                    {
-                        continue;
-                    }
-                    let Ok(amount) = exact.parse::<f64>() else {
-                        continue;
-                    };
-                    if !amount.is_finite() {
-                        continue;
-                    }
-                    if self.currency.is_none() {
-                        self.currency = parse_amount(value).and_then(|(_, currency)| currency);
-                    }
-                    if self.amount.is_none() {
-                        self.amount = Some(amount);
-                        self.exact_amount = Some(exact);
-                    }
-                }
-                _ => {}
+            // Several labels can stand beside each other, and a value behind a wide gap.
+            let line = COLON.replace_all(line, ":");
+            let cells: Vec<_> = GAP.split(line.trim()).collect();
+            for (at, cell) in cells.iter().enumerate() {
+                let Some((label, value)) = cell.split_once(':') else {
+                    continue;
+                };
+                let rest = cells[at + 1..]
+                    .iter()
+                    .take_while(|cell| !cell.contains(':'));
+                let all = [value.trim()].into_iter().chain(rest.copied());
+                let all: Vec<_> = all.filter(|text| !text.is_empty()).collect();
+                let Some(value) = all.first() else {
+                    continue;
+                };
+                self.fill(label, value, &all.join(" "), &lines[index + 1..]);
             }
         }
     }
+
+    fn fill(&mut self, label: &str, value: &str, all: &str, below: &[&str]) {
+        if all.len() > 256 {
+            return;
+        }
+        match label.trim().to_lowercase().as_str() {
+            "vendor" | "supplier" | "lieferant" if self.vendor.is_none() => {
+                self.vendor = Some(value.into());
+            }
+            "invoice number" | "invoice no." | "invoice #" | "rechnungsnummer"
+                if self.invoice_id.is_none() =>
+            {
+                self.invoice_id = crate::payment::invoice::printed_number(value);
+            }
+            "invoice date" | "rechnungsdatum" if self.date.is_none() => {
+                self.date = parse_date(value)
+                    .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok());
+            }
+            label if total_label(label) && self.exact_amount.is_none() && !all.contains('%') => {
+                let Some(exact) = printed_decimal(all) else {
+                    return;
+                };
+                let below = below.iter().copied();
+                if bare_total_label(label)
+                    && crate::payment::invoice::before_tax(&exact, None, below)
+                {
+                    return;
+                }
+                let Some(amount) = exact.parse::<f64>().ok().filter(|n| n.is_finite()) else {
+                    return;
+                };
+                if self.currency.is_none() {
+                    self.currency = parse_amount(all).and_then(|(_, currency)| currency);
+                }
+                if self.amount.is_none() {
+                    self.amount = Some(amount);
+                    self.exact_amount = Some(exact);
+                }
+            }
+            _ => {}
+        }
+    }
 }
+
+static COLON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+:").expect("colon"));
+static GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s{2,}|\t").expect("gap"));
 
 static SCAN_SLOTS: Semaphore = Semaphore::const_new(2);
 
@@ -324,6 +336,21 @@ Invoice total: EUR 100.1234567890123456789",
         );
         assert_eq!(metadata.amount, None);
         assert_eq!(metadata.invoice_id, None);
+    }
+
+    #[test]
+    fn recognition_reads_labels_beside_each_other() {
+        let mut metadata = Metadata::default();
+        metadata.fill_missing(
+            "Lieferant: Muster Handels GmbH      Rechnungsnummer:   RE-2026-0815
+Test Kunde AG                       Rechnungsdatum : 01.12.2026
+                                    Gesamtbetrag:    240,00   EUR",
+        );
+        assert_eq!(metadata.vendor.as_deref(), Some("Muster Handels GmbH"));
+        assert_eq!(metadata.invoice_id.as_deref(), Some("RE-2026-0815"));
+        assert_eq!(metadata.date.as_deref(), Some("2026-12-01"));
+        assert_eq!(metadata.amount, Some(240.));
+        assert_eq!(metadata.currency.as_deref(), Some("EUR"));
     }
 
     #[test]

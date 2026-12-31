@@ -402,6 +402,7 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
     } else {
         tools.ocr_languages(left()).await
     };
+    let mut found = Vec::new();
     for (n, &index) in scanned.iter().enumerate() {
         if n >= limits.max_ocr_pages as usize {
             read.unread_pages += 1;
@@ -411,17 +412,13 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
         }
         let ocr = match &languages {
             Some(languages) => {
-                scanned_page(tools, &input, dir.path(), index + 1, languages, left()).await
+                Scanned::read(tools, &input, dir.path(), index + 1, languages, left()).await
             }
             None => Err(RunError::Missing),
         };
         match ocr {
-            Ok(text) => {
-                // Keep any footer the page had when OCR finds nothing.
-                if !text.trim().is_empty() {
-                    texts[index] = text;
-                    read.ocr_text_pages.push(index as u32 + 1);
-                }
+            Ok(page) => {
+                found.push((index, page));
                 read.ocr_pages += 1;
             }
             Err(RunError::Missing) => {
@@ -439,6 +436,16 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
             }
         }
     }
+    // All pages are read once before any page is read a second time.
+    for (index, page) in found {
+        let languages = languages.as_deref().unwrap_or_default();
+        let text = page.text(tools, languages, left()).await;
+        // Keep any footer the page had when OCR finds nothing.
+        if !text.trim().is_empty() {
+            texts[index] = text;
+            read.ocr_text_pages.push(index as u32 + 1);
+        }
+    }
     finish(texts, pages, read, limits)
 }
 
@@ -452,14 +459,55 @@ pub(crate) async fn scanned_page(
     time: Duration,
 ) -> Result<String, RunError> {
     let started = Instant::now();
-    let left = || time.saturating_sub(started.elapsed());
-    let image = page_image(tools, input, dir, page, left()).await?;
-    let reading = Instant::now();
-    let blocks = ocr(tools, &image, languages, left(), &["tsv"]).await?;
-    // Reading photos as text takes very long.
-    let time = left().min(4 * reading.elapsed().max(Duration::from_secs(1)));
-    let whole = ocr(tools, &image, languages, time, &["--psm", "6", "tsv"]).await;
-    Ok(lines::arrange(&blocks, &whole.unwrap_or_default()))
+    let page = Scanned::read(tools, input, dir, page, languages, time).await?;
+    let left = time.saturating_sub(started.elapsed());
+    Ok(page.text(tools, languages, left).await)
+}
+
+/// A page that was read once, by its blocks.
+struct Scanned {
+    image: tempfile::TempPath,
+    blocks: String,
+    time: Duration,
+}
+
+impl Scanned {
+    async fn read(
+        tools: &Tools,
+        input: &str,
+        dir: &Path,
+        page: usize,
+        languages: &str,
+        time: Duration,
+    ) -> Result<Self, RunError> {
+        let started = Instant::now();
+        let image = page_image(tools, input, dir, page, time).await?;
+        let reading = Instant::now();
+        let left = time.saturating_sub(started.elapsed());
+        let blocks = ocr(tools, &image, languages, left, &["tsv"]).await?;
+        Ok(Self {
+            image,
+            blocks,
+            time: reading.elapsed(),
+        })
+    }
+
+    /// Reads the page again as a whole, if the time allows it, and joins both.
+    async fn text(self, tools: &Tools, languages: &str, left: Duration) -> String {
+        // Reading photos as text takes very long.
+        let time = left.min(4 * self.time.max(Duration::from_secs(1)));
+        let whole = if time.is_zero() {
+            String::new()
+        } else {
+            let output = ["--psm", "6", "tsv"];
+            let whole = ocr(tools, &self.image, languages, time, &output).await;
+            whole.unwrap_or_default()
+        };
+        let blocks = self.blocks;
+        // A page full of small words takes a while.
+        let text = tokio::task::spawn_blocking(move || lines::arrange(&blocks, &whole));
+        text.await.unwrap_or_default()
+    }
 }
 
 /// Extra arguments for Tesseract can choose another output than plain text.

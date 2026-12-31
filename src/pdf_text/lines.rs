@@ -21,6 +21,16 @@ impl Word<'_> {
         (self.top + self.bottom) / 2.
     }
 
+    /// Whether it can be a part of a number, such as "1", "-" or "234,00".
+    fn number(&self) -> bool {
+        !self.text.contains(char::is_alphabetic)
+            && (self.text.contains(|c: char| c.is_ascii_digit()) || self.sign())
+    }
+
+    fn sign(&self) -> bool {
+        matches!(&*self.text, "-" | "–" | "—" | "+")
+    }
+
     fn height(&self) -> f64 {
         self.bottom - self.top
     }
@@ -136,7 +146,8 @@ fn add<'a>(parts: &mut Vec<Part<'a>>, more: Vec<Part<'a>>) {
         for word in part {
             let mut same = (0..known.len()).filter(|&at| known[at].covers(&word));
             let Some(at) = same.next() else {
-                if word.sure >= SURE {
+                // An unsure part of a number stays, so that the rest does not look complete.
+                if word.sure >= SURE || word.number() && others.iter().any(|w| w.sure >= SURE) {
                     rest.push(word);
                 }
                 continue;
@@ -198,6 +209,48 @@ fn straighten(parts: &mut [Part], slope: f64) {
     }
 }
 
+/// Whether there is a wide gap in front of the word. Large letters have large spaces.
+fn gap(end: f64, word: &Word, letter: f64) -> bool {
+    word.left - end >= letter.max(0.5 * word.height()) * 1.3
+}
+
+/// Replaces the digits of numbers that Tesseract is not sure about, so that nobody takes them for a
+/// value. A number can have several words, such as "- 1 234,00".
+fn hide_unsure(words: &mut [Word], letter: f64) {
+    static IBAN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[A-Z]{2}\d{2}").expect("start of an IBAN"));
+    let hide = |word: &mut Word| {
+        let hidden = word.text.replace(|c: char| c.is_ascii_digit(), "?");
+        word.text = hidden.into();
+    };
+    let mut at = 0;
+    while at < words.len() {
+        if !words[at].number() {
+            // An IBAN has its own check.
+            if words[at].sure < SURE && !IBAN.is_match(&words[at].text) {
+                hide(&mut words[at]);
+            }
+            at += 1;
+            continue;
+        }
+        let start = at;
+        at += 1;
+        while at < words.len()
+            && words[at].number()
+            && !gap(words[at - 1].right, &words[at], letter)
+        {
+            at += 1;
+        }
+        let iban = start > 0 && IBAN.is_match(&words[start - 1].text);
+        // The "-" between two dates is not a sign.
+        let unsure =
+            |(place, word): (usize, &Word)| word.sure < SURE && (place == 0 || !word.sign());
+        if !iban && words[start..at].iter().enumerate().any(unsure) {
+            words[start..at].iter_mut().for_each(hide);
+        }
+    }
+}
+
 /// Words that belong together, with a wide gap before the next ones.
 struct Cell {
     left: f64,
@@ -216,6 +269,7 @@ struct Line {
 impl Line {
     fn new(mut words: Vec<Word>, letter: f64) -> Self {
         words.sort_by(|a, b| a.left.total_cmp(&b.left));
+        hide_unsure(&mut words, letter);
         let tops = words.iter().map(|word| word.top);
         let bottoms = words.iter().map(|word| word.bottom);
         let (top, bottom) = (
@@ -227,8 +281,7 @@ impl Line {
         let mut end = f64::NEG_INFINITY;
         for word in words {
             let letters = word.text.chars().count();
-            // Large letters have large spaces.
-            if word.left - end < letter.max(0.5 * word.height()) * 1.3 {
+            if !gap(end, &word, letter) {
                 let cell = cells.last_mut().expect("a cell before the space");
                 cell.text.push(' ');
                 cell.text.push_str(&word.text);
@@ -549,5 +602,31 @@ mod tests {
         );
         let words: Vec<_> = page.split_whitespace().collect();
         assert_eq!(words, ["Gutschrift", "Gesamt", "12,00", "53.79", "Summe"]);
+    }
+
+    #[test]
+    fn numbers_that_are_not_sure_are_hidden() {
+        let first = [
+            sized(1, 100, 100, 40, 95, "Gesamt"),
+            sized(1, 900, 100, 40, 90, "234,00"),
+            sized(2, 100, 200, 40, 95, "Netto"),
+            sized(2, 900, 200, 40, 8, "2118198"),
+            sized(3, 100, 300, 40, 95, "Nr."),
+            sized(3, 180, 300, 40, 95, "4711"),
+        ];
+        // Only the second reading sees the "1" of "1 234,00".
+        let second = [
+            sized(1, 100, 100, 40, 95, "Gesamt"),
+            sized(1, 870, 100, 40, 20, "1"),
+            sized(1, 900, 100, 40, 80, "234,00"),
+            sized(2, 900, 200, 40, 0, "2113158"),
+        ];
+        let page = arrange(
+            &format!("{HEAD}{}", first.concat()),
+            &format!("{HEAD}{}", second.concat()),
+        );
+        let words: Vec<_> = page.split_whitespace().collect();
+        let expected = ["Gesamt", "?", "???,??", "Netto", "???????", "Nr.", "4711"];
+        assert_eq!(words, expected);
     }
 }
