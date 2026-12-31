@@ -732,8 +732,9 @@ fn only_tax(lines: &[&str]) -> Option<(usize, f64, f64)> {
     }
 }
 
-/// Whether the only tax, right beside a sum, does not fit to it. This is for pages that print only one
-/// sum, or where the other one cannot be read.
+/// Whether the only tax, right beside a sum, is higher than the sum can have. A stamp hides the first
+/// digits, so the sum becomes too small. This is for pages that print only one sum, or where the other
+/// one cannot be read. A tax that is too low can be right, because a tip has none.
 fn tax_differs(
     lines: &[&str],
     at: usize,
@@ -749,9 +750,12 @@ fn tax_differs(
     if !beside || net && line < at {
         return false;
     }
-    let fits = |expected: f64| (expected - tax).abs() < 0.05;
-    let added = fits(sum * rate / 100.);
-    !(added || !net && fits(sum * rate / (100. + rate)))
+    // The amount of an item, or a sum before tax, can stand in a line that mentions the tax.
+    let whole = 1. + rate / 100.;
+    let is_sum = [sum, sum * whole, sum / whole]
+        .iter()
+        .any(|other| (other - tax).abs() < 0.05);
+    !is_sum && sum * rate / 100. + 0.05 < tax
 }
 
 fn all_pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {

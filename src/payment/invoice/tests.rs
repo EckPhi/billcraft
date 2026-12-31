@@ -551,6 +551,10 @@ fn totals_that_do_not_add_up_are_left_out() {
         "Nettobetrag  100,00\nUSt 10 %: 5,00 €   USt 20 %: 15,00 €\nGesamtbetrag  120,00\n",
         "Nettobetrag  95,00\nUSt 20 % von 100,00: 20,00      Versand 5,00 €\nGesamtbetrag  120,00\n",
         "Rechnungsbetrag  120,00\nInkl. 20 % USt  20,00\n",
+        "Beratung inkl. 20 % USt  120,00 €\nGesamtbetrag  120,00 €\n",
+        "Rechnungsbetrag  120,00 €\nNetto ohne 20 % MwSt  100,00 €\n",
+        "Gesamtbetrag  120,00 €\ninkl. MwSt 10 %  5,00 €\n20 %  10,83 €\n",
+        "Rechnungsbetrag  120,00 €\ninkl. 20 % USt  18,00 €\n",
     ] {
         let total = ("total".to_owned(), "120".to_owned());
         assert!(read(text).contains(&total), "{text}");
