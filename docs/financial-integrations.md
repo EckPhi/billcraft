@@ -239,12 +239,12 @@ These three operations are optional and belong together. An adapter without them
 
 ```json
 {"position": "k3v9:118", "reset": false,
- "bank_periods": [{"account": "bank-a", "from": "2026-11-01", "through": "2026-11-30"}],
- "invoices": ["ACC-PINV-2026-00012"],
+ "bank_periods": [{"account": "bank-a", "dates": {"from": "2026-11-01", "through": "2026-11-30"}}],
+ "invoices": [<record ID>],
  "requests": [{"id": "8f1c", "kind": "upload", "input": {"file_name": "invoice.pdf", "sha256": "<hex digest>"}}]}
 ```
 
-- The next call with the returned position confirms the batch. Until then, the ERP must return it again. Repeat a request until it has a result.
+- The next call with the returned position confirms the batch. Until then, the ERP must return it again. Keep a request until it has a result, and send it again after a `reset`.
 - Assign positions in the order in which changes become visible, not in which they were made. Otherwise a transaction that commits late can be skipped.
 - `reset` means that the ERP cannot tell what happened since `position`. BillCraft then reads everything again.
 - Return at most 500 periods, invoices and requests each. The rest follows with the next call.
