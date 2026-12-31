@@ -1,6 +1,7 @@
 use super::*;
 use crate::iban_check::Comparison;
 use crate::mail_check::{remembered::check_again, Verdict};
+use crate::missing_invoices::Rhythm;
 use crate::model::RegisterSource;
 
 pub(super) mod merge;
@@ -40,6 +41,7 @@ pub(super) struct VendorInput {
     bic: Option<String>,
     domains: Option<Vec<String>>,
     sender_addresses: Option<Vec<String>>,
+    rhythm: Option<Rhythm>,
 }
 
 impl VendorInput {
@@ -108,6 +110,9 @@ impl VendorInput {
                 }
             }
             vendor.sender_addresses = normalized;
+        }
+        if let Some(rhythm) = self.rhythm {
+            vendor.rhythm = rhythm;
         }
         vendor.settle_register_source();
         Ok(())

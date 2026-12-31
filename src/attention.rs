@@ -7,6 +7,8 @@ use crate::financial::bank::{self, Doubt, Payments, Status};
 use crate::financial::contract::Money;
 use crate::financial::sync;
 use crate::invoice_details::Field;
+use crate::mail_check::Verdict;
+use crate::missing_invoices::{self, Entry, Late, Rhythm};
 use crate::model::*;
 use crate::plugin_store::missing::{self, Missing};
 use crate::store::{hex, Store};
@@ -49,6 +51,8 @@ pub(crate) enum Kind {
     SameInvoice,
     MissingTag,
     MissingPdf,
+    /// A regular invoice of a vendor did not arrive.
+    MissingInvoice,
     ExportFailed,
     MonthlyExport,
     ErpSync,
@@ -95,6 +99,8 @@ pub(crate) struct Issue {
     pub months: Vec<String>,
     pub amount: Option<Money>,
     pub due: Option<NaiveDate>,
+    /// Only for an invoice that did not arrive.
+    pub vendor_id: Option<String>,
     /// Why nobody can say whether the invoice is paid.
     pub doubt: Option<Doubt>,
     /// The rest may be paid already, so nobody should be asked to pay it.
@@ -230,6 +236,7 @@ impl Builder<'_> {
             months: Vec::new(),
             amount: None,
             due: None,
+            vendor_id: None,
             doubt: None,
             maybe_paid: false,
             test: false,
@@ -459,6 +466,103 @@ impl Builder<'_> {
         }
     }
 
+    fn missing_invoices(&mut self, today: NaiveDate) {
+        let state = self.state;
+        // On request, BillCraft also waits for the invoices of an ignored vendor.
+        let ignored: HashSet<_> = state
+            .vendors
+            .iter()
+            .filter(|vendor| vendor.acceptance == Acceptance::Ignored)
+            .map(|vendor| vendor.id.as_str())
+            .collect();
+        let mut arrived: HashMap<&str, Vec<&Document>> = HashMap::new();
+        for doc in &state.documents {
+            let check = doc.email.as_ref().and_then(|email| email.check.as_ref());
+            let other = doc.status == DocStatus::Pending
+                && check.is_some_and(|check| check.verdict == Verdict::NotInvoice);
+            if let Some(vendor) = doc.vendor_id.as_deref().filter(|vendor| {
+                doc.org_id == self.org.id
+                    && doc.deleted_at.is_none()
+                    && doc.doc_type == "invoice"
+                    && (doc.status != DocStatus::Ignored || ignored.contains(vendor))
+                    && !other
+            }) {
+                arrived.entry(vendor).or_default().push(doc);
+            }
+        }
+        let vendors = state.vendors.iter().filter(|vendor| {
+            let unwanted = vendor.acceptance == Acceptance::Ignored;
+            vendor.org_id == self.org.id && !(unwanted && vendor.rhythm == Rhythm::Automatic)
+        });
+        for vendor in vendors {
+            let Some(mut docs) = arrived.remove(vendor.id.as_str()) else {
+                continue;
+            };
+            docs.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+            let entries = docs.iter().filter_map(|doc| self.entry(doc)).collect();
+            for late in missing_invoices::missing(entries, vendor.rhythm, today) {
+                if let Some(last) = docs.iter().find(|doc| doc.id == late.last) {
+                    self.missing_invoice(vendor, last, &late);
+                }
+            }
+        }
+    }
+
+    fn entry(&self, doc: &Document) -> Option<Entry> {
+        let tags = Catalog::of(self.state).effective(&doc.org_id, &doc.tags);
+        let mut tags: Vec<_> = tags.into_iter().map(|tag| tag.id.clone()).collect();
+        tags.sort();
+        Some(Entry {
+            id: doc.id.clone(),
+            date: doc.date.parse().ok()?,
+            number: doc.invoice_id.clone(),
+            amount: doc.amount,
+            currency: doc.currency.clone().unwrap_or_default(),
+            tags,
+            source: doc.integration_id.as_ref().unwrap_or(&doc.provider).clone(),
+        })
+    }
+
+    fn missing_invoice(&mut self, vendor: &Vendor, last: &Document, late: &Late) {
+        let number = match last.number_or_file() {
+            "" => String::new(),
+            number => format!("{number} "),
+        };
+        let mut detail = format!(
+            "The {} invoice expected around {} did not arrive. The last one is {number}from {}",
+            late.rhythm.name(),
+            late.expected,
+            last.date
+        );
+        let mut sources = self.state.integrations.iter();
+        if let Some(reason) = sources
+            .find(|entry| Some(&entry.id) == last.integration_id.as_ref())
+            .and_then(|entry| self.not_collected(entry, late.expected))
+        {
+            detail = format!("{detail}. {reason}");
+        }
+        let tags = Classification::of(Catalog::of(self.state), last).tags;
+        // The reason can change, but the invoice is missing either way.
+        let issue = self.add(Kind::MissingInvoice, &last.id, json!(late.expected), detail);
+        issue.vendor = vendor.name.clone();
+        issue.vendor_id = Some(vendor.id.clone());
+        issue.test = crate::test_invoices::held(last);
+        issue.tags = tags;
+    }
+
+    /// Why an integration may not have the invoice from this day.
+    fn not_collected(&self, entry: &Integration, expected: NaiveDate) -> Option<String> {
+        let name = &entry.name;
+        match entry.last_run.status.as_str() {
+            "failed" => return Some(format!("Collecting from {name} failed")),
+            "needs_sign_in" => return Some(format!("The sign-in for {name} expired")),
+            "needs_choice" => return Some(format!("{name} needs a choice before it can collect")),
+            _ => {}
+        }
+        let last = self.org.date(entry.last_run.at?);
+        (last < expected).then(|| format!("{name} has not collected invoices since {last}"))
+    }
+
     fn collection(&mut self, plugins: &[Missing]) {
         let known = self.state.integrations.iter();
         for entry in known.filter(|entry| entry.org_id == self.org.id) {
@@ -583,6 +687,7 @@ fn evaluate(
         issue.destination = Some(month.destination);
         issue.months = vec![month.month];
     }
+    build.missing_invoices(org.date(now));
     build.collection(&plugins);
     build.plugins(&plugins);
     let mut issues = build.issues;
@@ -860,6 +965,9 @@ pub(crate) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute("DELETE FROM issue_decisions WHERE org=?1", [org])?;
     Ok(())
 }
+
+#[cfg(test)]
+mod missing_invoice_tests;
 
 #[cfg(test)]
 mod tests {

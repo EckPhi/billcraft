@@ -3924,7 +3924,7 @@ function itemText(it) {
 // Everything that needs a person. The server calculates it from current facts on every request.
 const ISSUE_KINDS = {
   overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
-  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], same_invoice: ["Same invoice twice?", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"],
+  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], same_invoice: ["Same invoice twice?", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"], missing_invoice: ["Missing invoice", "amber"],
   export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"],
 };
 const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
@@ -4013,7 +4013,7 @@ function issueList(data, view, { redraw, decide }) {
 }
 
 function issueRow(issue, decide) {
-  const invoice = issue.document ? [h("b", {}, issue.vendor || "Unknown Vendor"), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : null;
+  const invoice = issue.document ? [h("b", {}, issue.vendor || "Unknown Vendor"), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : issue.kind === "missing_invoice" ? h("b", {}, issue.vendor) : null;
   const last = issue.decisions.at(-1);
   const link = (label, href) => only("admin", h("a", { class: "btn sm", href }, label));
   const target = () => {
@@ -4024,6 +4024,10 @@ function issueRow(issue, decide) {
     if (issue.kind === "monthly_export") {
       const dest = S.destinations.find((dest) => dest.id === issue.destination);
       return dest && can("editor") ? h("button", { class: "btn sm", onclick: () => bookingDialog(dest, issue.months[0]) }, "Open month") : null;
+    }
+    if (issue.kind === "missing_invoice") {
+      const vendor = S.vendors.find((entry) => entry.id === issue.vendor_id);
+      return vendor && can("editor") ? h("button", { class: "btn sm", title: "Change how often invoices are expected, or turn the warning off", onclick: () => vendorForm({ vendor }) }, "Edit vendor") : null;
     }
     if (issue.kind === "plugin_missing") return link("Find plugin", pluginSearchPath(...issue.plugin));
     if (issue.kind === "collection") return link("Open integration", "#/integration/" + issue.integration);
@@ -5742,6 +5746,7 @@ function notificationForm(data, redraw, body) {
     overdue: toggle("Overdue invoices", null, settings.overdue),
     monthly_export: toggle("Monthly exports", "A month is incomplete, failed, or changed after its export.", settings.monthly_export),
     collection: toggle("Collecting invoices", "An integration failed, or its sign-in expired.", settings.collection),
+    missing_invoices: toggle("Missing invoices", "A regular invoice of a vendor did not arrive.", settings.missing_invoices),
     other: toggle("Missing data and other failures", "Missing tags, PDFs and due dates, failed exports, ERP records and old bank data.", settings.other),
   };
   const details = toggle("Name the invoices", "Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers.", settings.details);
@@ -5757,7 +5762,7 @@ function notificationForm(data, redraw, body) {
   const values = () => ({
     channel: channel.value, recipient: recipient.value, url: address("webhook", url), service: address("service", service), hour: Number(hour.value),
     before_due: kinds.before.input.checked ? Number(days.value) : null, overdue: kinds.overdue.input.checked,
-    monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, other: kinds.other.input.checked, details: details.input.checked,
+    monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, missing_invoices: kinds.missing_invoices.input.checked, other: kinds.other.input.checked, details: details.input.checked,
   });
   const run = (work, done) => async (event) => {
     const button = event.currentTarget;
@@ -5793,7 +5798,7 @@ function notificationForm(data, redraw, body) {
     h("p", { class: "muted" }, "BillCraft sends one message a day at most, and only if there is something new under ", h("a", { href: "#/attention" }, "Open Issues"), ". It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent."),
     settings.paused ? h("p", { class: "notice" }, "Notifications are paused, because this installation was restored from a backup. Save these settings to turn them on again.") : null,
     h("div", { class: "section-title" }, "Tell me about"),
-    h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field("Days before the due date", days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.other),
+    h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field("Days before the due date", days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.missing_invoices, kinds.other),
     h("div", { class: "section-title" }, "How"),
     noServer,
     h("div", { class: "rows" }, rowItem("Channel", null, channel), email, chat, hook, rowItem("Not before", "Hour of the day, from 0 to 23.", hour)),
@@ -7906,6 +7911,9 @@ function mailDecisions(vendor) {
   return box;
 }
 
+const RHYTHMS = [["automatic", "Automatic, from the invoice dates"], ["monthly", "Every month"], ["two_months", "Every two months"], ["quarterly", "Every three months"],
+  ["half_yearly", "Every six months"], ["yearly", "Every year"], ["off", "No warning"]];
+
 function vendorForm({ vendor, detected, sender, assign } = {}) {
   const sourceOrg = currentOrg;
   const data = vendor || detected?.fields || {};
@@ -7914,6 +7922,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
     postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID", iban: "IBAN", bic: "BIC / SWIFT",
     other_names: "Other names", sender_addresses: "Exact sender addresses", domains: "Email domains",
   };
+  const rhythm = vendor ? sel(vendor.rhythm || "automatic", RHYTHMS, { "aria-label": "Regular invoices" }) : null;
   const inputs = Object.fromEntries(Object.entries(labels).map(([key, label]) => {
     const value = Array.isArray(data[key]) ? data[key].join("\n") : data[key] || "";
     const attrs = { "aria-label": label };
@@ -7921,6 +7930,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
       ? h("textarea", { ...attrs, rows: 2, value })
       : inp(value, { ...attrs, type: key === "contact_email" ? "email" : "text" })];
   }));
+  if (rhythm) inputs.rhythm = rhythm;
   const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
   const entered = () => {
@@ -7950,6 +7960,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
       inputs.sender_addresses.value = [...new Set([...addresses(), sender])].join("\n");
     } }, `Use sender address · ${sender}`) : null,
     inputField("domains", "Use one domain per line. Shared domain matches go to Inbox review."),
+    rhythm ? field("Regular invoices", rhythm, "BillCraft lists an invoice under Open Issues when it does not arrive in time.") : null,
     vendor ? mailDecisions(vendor) : null,
   ];
   modal(vendor ? "Edit vendor" : "Add vendor", body, [{
@@ -7990,7 +8001,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
 }
 
 const MERGE_LABELS = { name: "Name", contact_email: "Contact email", website: "Website", postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID",
-  bank: "Bank details", acceptance: "Email invoices" };
+  bank: "Bank details", acceptance: "Email invoices", rhythm: "Regular invoices" };
 const ACCEPTANCE_LABELS = { manual_review: "Manual review", auto_accepted: "Auto accepted", ignored: "Ignored" };
 
 // What a merge does apart from the details that the person chooses.
@@ -8021,6 +8032,7 @@ function mergeVendors(vendor) {
       h("input", { type: "radio", name, checked: side === selected, onchange: () => choose(side) }),
       h("div", {}, h("div", { class: "merge-value" }, value || "Empty"), value === from ? null : h("div", { class: "muted small" }, from)))));
   const shown = (field, values) => field === "acceptance" ? ACCEPTANCE_LABELS[values[0]]
+    : field === "rhythm" ? new Map(RHYTHMS).get(values[0] || "automatic")
     : field === "bank" ? [printIban(values[0]), values[1]].filter(Boolean).join(" · ") : values[0];
   const draw = () => {
     const { keep, duplicate } = review;

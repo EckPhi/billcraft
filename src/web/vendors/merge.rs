@@ -28,10 +28,12 @@ pub(in crate::web) enum Field {
     /// IBAN and BIC, because one without the other can be another account.
     Bank,
     Acceptance,
+    /// How often invoices should arrive.
+    Rhythm,
 }
 
 impl Field {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Name,
         Self::ContactEmail,
         Self::Website,
@@ -40,6 +42,7 @@ impl Field {
         Self::VatId,
         Self::Bank,
         Self::Acceptance,
+        Self::Rhythm,
     ];
 
     fn values(self, vendor: &Vendor) -> Vec<String> {
@@ -52,6 +55,12 @@ impl Field {
             Self::TaxId => &profile.tax_id,
             Self::VatId => &profile.vat_id,
             Self::Bank => return vec![profile.iban.clone(), profile.bic.clone()],
+            // A choice of a person has more in it than none.
+            Self::Rhythm if vendor.rhythm == Rhythm::Automatic => return vec![String::new()],
+            Self::Rhythm => {
+                let value = json!(vendor.rhythm);
+                return vec![value.as_str().unwrap_or_default().into()];
+            }
             Self::Acceptance => {
                 let value = json!(vendor.acceptance);
                 return vec![value.as_str().unwrap_or_default().into()];
@@ -74,6 +83,7 @@ impl Field {
                 profile.bic.clone_from(&other.bic);
             }
             Self::Acceptance => vendor.acceptance = from.acceptance.clone(),
+            Self::Rhythm => vendor.rhythm = from.rhythm,
         }
     }
 }

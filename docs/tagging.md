@@ -246,7 +246,7 @@ the reply contains bank data.
 #### Open issues
 
 **Open Issues** in the main menu lists everything that needs a person: unpaid, partly paid and
-overpaid invoices, missing tags and PDFs, failed exports, months that wait for a review, ERP records
+overpaid invoices, missing tags and PDFs, regular invoices that did not arrive, failed exports, months that wait for a review, ERP records
 that need a decision, bank data that is not recent, and integrations that could not collect. It is
 calculated from the current data each time, so a solved issue disappears by itself.
 
@@ -256,6 +256,7 @@ calculated from the current data each time, so a solved issue disappears by itse
 - An unpaid invoice is overdue on the day after its due date, once all bookings through that day are
   known. **Settings → General → Days until
   overdue** adds days to that.
+- A **missing invoice** is one that a vendor usually sends and that did not arrive, see below.
 - **Acknowledge** says that somebody knows about an issue. **Ignore** needs a reason and also leaves
   the amount out of the totals. Both apply until something about the issue changes, for example the
   open amount or the reason of a failure. A decision also ends when the issue is solved. BillCraft
@@ -263,6 +264,30 @@ calculated from the current data each time, so a solved issue disappears by itse
   comes back unchanged between two checks keeps its decision.
 - Every decision stays in the database and in backups that contain documents and settings. A backup
   with only one of them keeps the decisions about what it contains.
+
+##### Missing invoices
+
+BillCraft works out from the invoice dates whether a vendor sends invoices every month, every two, three or six
+months, or every year. If the next one is late, it is listed with the date it was expected and the last invoice. The
+warning goes away when the invoice arrives, also while it still waits in the Inbox. This needs no ERP and no bank data.
+
+- It takes four regular invoices, or three for six months and a year, and two more if both the dates and the prices vary a
+  lot. Vendors with irregular invoices get no warning. A vendor whose orders happen to look regular can still get one.
+- An invoice is late 7 days after the expected date for a monthly rhythm, and up to 21 days for a yearly one. If the
+  dates of a vendor vary more, BillCraft waits longer.
+- An invoice with a much later date than usual still counts for the period without one.
+- Several contracts with one vendor are followed separately if they have their own tags, or their own nearly constant
+  price and day of the month (up to 4 days apart). Otherwise one invoice can hide another that is missing.
+- After a new price that is at least three times as high or low, BillCraft waits until it sees the rhythm again.
+- Credit notes, documents in the trash, ignored documents and PDFs that are probably not invoices do not count. The same
+  invoice from two sources counts once, also if a mailed copy has no number yet.
+- The warning names a likely reason: collecting from the integration of the last invoice failed, its sign-in expired, or it
+  has not run since the expected date.
+- After six months, or a year for a yearly rhythm, BillCraft assumes that the contract ended and the warning
+  disappears.
+- Under **Vendors → Edit → Regular invoices** you can set the rhythm or choose **No warning**, for example after
+  cancelling a contract. Your choice counts more than the calculation: one invoice is enough, and the warning for the
+  newest one stays until the next arrives. An ignored vendor only gets warnings if you set a rhythm.
 
 `GET /api/attention` returns the issues, and `POST /api/attention/decisions` takes `issue`, `facts`,
 `action` (`acknowledged`, `ignored` or `open`) and `reason`. It answers 409 if `facts` is out of date.

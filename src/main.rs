@@ -41,6 +41,7 @@ mod invoice_details;
 mod mail_check;
 mod mcp;
 mod missed_mail;
+mod missing_invoices;
 mod model;
 mod notifications;
 mod payment;
