@@ -40,6 +40,7 @@ mod payment;
 mod pdf_text;
 mod plugin;
 mod plugin_store;
+mod releases;
 mod rules;
 mod runner;
 mod scan;
@@ -150,6 +151,7 @@ fn main() -> anyhow::Result<()> {
                 let _ = app.vnc.set(v);
             }
             let url = start_services(app.clone(), rx, &opts.host, opts.port, true).await?;
+            tokio::spawn(releases::worker(store.clone(), false, || {}));
             println!("BillCraft is running. Web interface: {url}  (listening on {}:{})", opts.host, url.rsplit(':').next().unwrap_or(""));
             println!("Data folder: {}", opts.data_dir.display());
             if web::password_from_env().is_none() {

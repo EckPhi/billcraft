@@ -220,7 +220,14 @@ fn uploaded_files_are_paired_only_by_name_or_number() {
             ("logo.png".to_owned(), b"png".to_vec()),
         ]
     };
-    for (pdf, documents) in [("data.pdf", 1), ("inv 77.pdf", 1), ("other.pdf", 2)] {
+    for (pdf, documents) in [
+        ("data.pdf", 1),
+        ("inv 77.pdf", 1),
+        ("2026-12-05-INV-77.pdf", 1),
+        ("INV-77-20261205.pdf", 1),
+        ("INV-77-1.pdf", 2),
+        ("other.pdf", 2),
+    ] {
         let (found, problems) = intake(files(pdf), false);
         assert_eq!((found.len(), problems.len()), (documents, 0), "{pdf}");
     }
@@ -359,6 +366,9 @@ fn many_files_with_long_numbers_are_paired_quickly() {
     let pdfs = (0..300).map(|n| (format!("{n}.pdf"), b"%PDF".to_vec()));
     let xmls = (0..150).map(|n| (format!("x{n}.xml"), xml.clone()));
     let started = std::time::Instant::now();
+    let long = (0..2).map(|n| (format!("{n}{}", "7".repeat(500_000)), b"%PDF".to_vec()));
+    let (found, _) = intake(long.chain(xmls.clone()).collect(), true);
+    assert_eq!(found.len(), 102);
     let (found, problems) = intake(pdfs.chain(xmls).collect(), true);
     assert_eq!((found.len(), problems.len()), (400, 50));
     assert!(started.elapsed().as_secs() < 20);
