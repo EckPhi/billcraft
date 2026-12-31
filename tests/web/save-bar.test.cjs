@@ -20,8 +20,8 @@ function harness() {
     changed: context.tracked(() => form), connection: () => form.secret || null,
     test: () => answer(), save: async () => { saved.push({ ...form }); if (form.name === 'bad') throw new Error('Refused'); },
   });
-  const [note, testButton, saveButton] = bar.children;
-  return { context, content, form, saved, bar, note, testButton, saveButton, answers: (next) => { answer = next; },
+  const [note, saveButton] = bar.children, [testNote, testButton] = bar.testRow.children;
+  return { context, content, form, saved, bar, note, testNote, testButton, saveButton, answers: (next) => { answer = next; },
     enter(values) { Object.assign(form, values); content.fire('input'); } };
 }
 
@@ -44,7 +44,7 @@ test('a new secret has to be tested, and tested again after a change', async () 
   app.enter({ secret: 'one' });
   assert.deepEqual([app.saveButton.disabled, app.note.textContent], [true, 'Test before you save.']);
   await app.testButton.onclick();
-  assert.deepEqual([app.saveButton.disabled, app.saveButton.textContent, app.note.textContent], [false, 'Save', 'Connected.']);
+  assert.deepEqual([app.saveButton.disabled, app.saveButton.textContent, app.testNote.textContent, app.note.textContent], [false, 'Save', 'Connected.', 'Unsaved changes']);
   app.enter({ secret: 'two' });
   assert.equal(app.saveButton.disabled, true);
   // What is entered during a test was not tested.
@@ -58,8 +58,8 @@ test('after a failed test, saving is a deliberate choice', async () => {
   app.answers(async () => { throw new Error('Offline'); });
   app.enter({ secret: 'one' });
   await app.testButton.onclick();
-  assert.deepEqual([app.saveButton.disabled, app.saveButton.textContent, app.note.textContent], [false, 'Save anyway', 'Offline']);
-  assert.match(app.note.className, /problem/);
+  assert.deepEqual([app.saveButton.disabled, app.saveButton.textContent, app.testNote.textContent], [false, 'Save anyway', 'Offline']);
+  assert.match(app.testNote.className, /problem/);
   await app.saveButton.onclick();
   assert.equal(app.saved.length, 1);
 });
@@ -69,4 +69,14 @@ test('only changed settings are sent', () => {
   const before = { on: false, list: [1], smtp: { host: 'a', port: 1 } };
   assert.deepEqual(JSON.parse(JSON.stringify(context.changesOf(before, { on: false, list: [1, 2], smtp: { host: 'a', port: 2 } }))), { list: [1, 2], smtp: { port: 2 } });
   assert.equal(context.isEmpty(context.changesOf(before, structuredClone(before))), true);
+});
+
+test('drawing a form again replaces the listeners of the earlier one', () => {
+  const app = harness();
+  let earlier = 0, latest = 0;
+  app.context.saveBar(app.content, { changed: () => { earlier += 1; return false; }, save: async () => {} });
+  app.context.saveBar(app.content, { changed: () => { latest += 1; return false; }, save: async () => {} });
+  [earlier, latest] = [0, 0];
+  app.content.fire('input');
+  assert.deepEqual([earlier, latest], [0, 1]);
 });

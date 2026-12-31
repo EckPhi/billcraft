@@ -234,13 +234,13 @@ function testGate(connection, run) {
   };
 }
 
-// The buttons of a form in the title bar. Saving is possible as soon as something changed and, for
-// a changed connection, was tested.
+// The Save button of a form in the title bar. Saving is possible as soon as something changed and,
+// for a changed connection, was tested. The page puts `testRow` below the fields that the test uses.
 function saveBar(content, { changed, save, connection, test, testLabel = "Test connection", testable = () => true, hint = "Unsaved changes" }) {
   const gate = testGate(connection || (() => null), test);
   const bar = h("div", { class: "save-bar" });
   let busy = "", problem = "";
-  const note = h("span", { class: "save-note", role: "status" });
+  const note = h("span", { class: "save-note", role: "status" }), testNote = h("span", { class: "save-note", role: "status" });
   const run = (label, work) => async () => {
     if (busy) return;
     busy = label; problem = "";
@@ -248,6 +248,7 @@ function saveBar(content, { changed, save, connection, test, testLabel = "Test c
     try { await work(); } catch (error) { problem = error.message || String(error); } finally { busy = ""; update(); }
   };
   const testButton = test ? h("button", { class: "btn", onclick: run("Testing…", () => gate.test()) }, testLabel) : null;
+  const testRow = test ? h("div", { class: "test-row" }, testNote, testButton) : null;
   // Some forms are only saved together with another step, such as turning a plugin on.
   const saveButton = !save ? null : h("button", { class: "btn", onclick: run("Saving…", async () => {
     // What a person enters while saving would be lost afterwards.
@@ -264,16 +265,23 @@ function saveBar(content, { changed, save, connection, test, testLabel = "Test c
     }
     if (testButton) testButton.disabled = !!busy || !testable();
     if (testButton) testButton.className = `btn${unsaved && state === "untested" ? " primary" : ""}`;
-    note.className = `save-note${problem || gate.failed() ? " problem" : ""}`;
-    note.textContent = busy || problem || gate.note() || (unsaved ? hint : "");
+    note.className = `save-note${problem ? " problem" : ""}`;
+    note.textContent = (busy !== "Testing…" && busy) || problem || (!unsaved ? "" : state === "untested" ? "Test before you save." : hint);
+    testNote.className = `save-note${gate.failed() ? " problem" : ""}`;
+    testNote.textContent = busy === "Testing…" ? busy : state === "untested" ? "" : gate.note();
+    if (testRow) testRow.className = `test-row${busy === "Testing…" ? " testing" : testNote.textContent ? " tested" : ""}`;
   };
-  bar.append(note, ...[testButton, saveButton].filter(Boolean));
-  const edited = () => { problem = ""; update(); };
-  for (const event of ["input", "change"]) content.addEventListener(event, edited);
-  // Some buttons fill in fields or change a list.
-  content.addEventListener("click", () => update());
+  bar.append(note, ...[saveButton].filter(Boolean));
+  // A page can draw its form again in the same element, which then only listens for the latest one.
+  const listening = !!content.saveForm;
+  content.saveForm = { edited: () => { problem = ""; update(); }, update };
+  if (!listening) {
+    for (const event of ["input", "change"]) content.addEventListener(event, () => content.saveForm.edited());
+    // Some buttons fill in fields or change a list.
+    content.addEventListener("click", () => content.saveForm.update());
+  }
   update();
-  return Object.assign(bar, { changed, gate });
+  return Object.assign(bar, { changed, gate, testRow });
 }
 function tracked(values) { const start = JSON.stringify(values()); return () => JSON.stringify(values()) !== start; }
 
@@ -3084,12 +3092,13 @@ function erpSetup(packageId, plugin) {
       if (tried.health && tried.health.state !== "ready") throw new Error("The credential works, but the ERP reports a problem.");
       return ERP_OUTCOMES.connected;
     };
-    if (adapter) wrap.headActions.replaceChildren(saveBar(wrap, {
+    const bar = adapter && saveBar(wrap, {
       changed, save, test,
       // Without a key there is nothing to try, and another address does not keep the saved one.
       connection: () => credential.value.trim() || connection?.credential_saved && edited() && !movedAddress()
         ? [origin.value, company.value, credential.value] : null,
-    }));
+    });
+    if (bar) wrap.headActions.replaceChildren(bar);
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
     const address = connection?.origin.replace(/\/$/, "") ?? "";
     const request = (endpoint) => [ERP_OPERATIONS[endpoint.operation], `${endpoint.method} ${address}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`];
@@ -3122,7 +3131,7 @@ function erpSetup(packageId, plugin) {
       field(keyLabel, secretField(credential), `${adapter.authorization === "token" ? "Enter it as key:secret, without “token”." : "Enter it without “Bearer”."} Use an ERP account with access to this company only.`),
       h("div", { class: "row" },
         connection?.credential_saved ? button(`Remove ${keyLabel}`, send("PUT", "/credential", { revision: connection.revision, credential: null }, `The ${keyLabel} was removed and the connection is off`)) : null),
-      result) : null,
+      bar.testRow, result) : null,
     adapter ? setupSection("requests", setupRequests(requests),
       folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
     unattended ? setupSection("options", unattended,
@@ -3951,8 +3960,7 @@ function notificationSettings() {
   body.headActions = h("div");
   const load = async () => {
     try {
-      const [data, server] = await Promise.all([api("GET", "/api/notifications"), api("GET", "/api/settings")]);
-      data.smtp = server.smtp;
+      const data = await api("GET", "/api/notifications");
       if (org === currentOrg && body.isConnected) body.replaceChildren(...notificationForm(data, load, body));
     } catch (error) { body.replaceChildren(h("p", { class: "notice", role: "alert" }, error.message)); }
   };
@@ -3967,8 +3975,6 @@ function notificationForm(data, redraw, body) {
   const recipient = inp(settings.recipient, { type: "email", placeholder: "you@example.com", "aria-label": "Email address" });
   const url = inp("", { placeholder: settings.url ? "Saved" : "https://example.com/hook", autocomplete: "off", "aria-label": "Webhook address" });
   const service = inp("", { placeholder: settings.service ? "Saved" : "ntfy://my-topic", autocomplete: "off", "aria-label": "Service address" });
-  const mail = mailServerForm(data.smtp);
-  const savedMail = mail.values();
   const hour = inp(String(settings.hour), { type: "number", min: 0, max: 23, "aria-label": "Hour" });
   const days = inp(String(settings.before_due ?? 3), { type: "number", min: 0, max: 60, "aria-label": "Days before the due date" });
   const toggle = (label, hint, on) => checkbox(label, on, hint, true);
@@ -3980,17 +3986,12 @@ function notificationForm(data, redraw, body) {
     other: toggle("Missing data and other failures", "Missing tags, PDFs and due dates, failed exports, ERP records and old bank data.", settings.other),
   };
   const details = toggle("Name the invoices", "Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers.", settings.details);
-  const email = rowItem("Email address", null, recipient);
-  const noServer = h("p", { class: "notice" }, "No outgoing mail server is set up, so BillCraft cannot send emails yet. Enter it below, or choose another channel.");
-  const mailServer = h("div", { style: "margin-top:24px" }, h("div", { class: "section-title" }, "Outgoing mail server"),
-    h("p", { class: "muted" }, "BillCraft sends the email through this server. All organizations and Email export destinations use it. It is also under ", h("a", { href: "#/settings/server" }, "Settings → Server"), "."),
-    h("div", { class: "rows" }, mail.rows));
+  const email = rowItem("Email address", null, recipient), noServer = h("div", {}, mailServerNotice());
   const hook = rowItem("Webhook address", "Receives JSON by POST. The address can contain a secret, so BillCraft never shows it again.", url);
   const chat = rowItem("Service address", [`The address contains a token, so BillCraft never shows it again. Supported: ${data.services.join(", ")}. `,
     h("a", { href: "https://github.com/EckPhi/billcraft/blob/main/docs/tagging.md#chat-and-push-services", target: "_blank", rel: "noopener" }, "How to write an address")], service);
-  const draw = () => { email.hidden = mailServer.hidden = channel.value !== "email"; chat.hidden = channel.value !== "service"; hook.hidden = channel.value !== "webhook"; noServer.hidden = channel.value !== "email" || !!mail.host.value.trim(); };
+  const draw = () => { email.hidden = channel.value !== "email"; chat.hidden = channel.value !== "service"; hook.hidden = channel.value !== "webhook"; noServer.hidden = channel.value !== "email"; };
   channel.addEventListener("change", draw);
-  mail.host.addEventListener("input", draw);
   draw();
   const values = () => ({
     channel: channel.value, recipient: recipient.value, url: url.value || settings.url, service: service.value || settings.service || "", hour: Number(hour.value),
@@ -4002,37 +4003,27 @@ function notificationForm(data, redraw, body) {
     button.disabled = true;
     try { await work(); toast(done); await redraw(); } catch (error) { fail(error); } finally { button.disabled = false; }
   };
-  // Other pages can change the shared server too, so only send what changed here.
-  const entered = () => {
-    const wanted = values(), smtp = changesOf(savedMail, mail.values());
-    return wanted.channel === "email" && !isEmpty(smtp) ? { ...wanted, smtp } : wanted;
-  };
   const save = async () => {
-    const wanted = entered();
-    if (wanted.channel === "email" && !mail.values().host && Object.values(kinds).some((kind) => kind.input.checked)) throw new Error("Enter the outgoing mail server.");
     if (org !== currentOrg) throw new Error("The organization changed, so nothing was saved.");
-    const saved = await api("PUT", "/api/notifications", wanted);
-    // The Server page shows this copy.
-    S.settings.smtp = saved.smtp;
+    await api("PUT", "/api/notifications", values());
     toast("Saved");
     await redraw();
   };
   const test = async () => {
-    const wanted = entered();
     if (org !== currentOrg) throw new Error("The organization changed, so no test was sent.");
-    await api("POST", "/api/notifications/test", wanted);
+    await api("POST", "/api/notifications/test", values());
     return "The test was sent.";
   };
-  const edited = tracked(entered);
-  body.headActions.replaceChildren(saveBar(body, {
+  const edited = tracked(values);
+  const bar = saveBar(body, {
     save, test, testLabel: "Send a test", changed: () => settings.paused || edited(),
     hint: settings.paused ? "Save to turn notifications on again" : "Unsaved changes",
     connection: () => {
-      const wanted = entered();
-      if (wanted.channel === "email") return wanted.smtp && mail.values().host ? [wanted.smtp, wanted.recipient] : null;
-      return wanted.channel === "service" ? service.value || null : url.value || null;
+      if (channel.value === "email") return recipient.value.trim() !== settings.recipient ? recipient.value.trim() || null : null;
+      return channel.value === "service" ? service.value || null : url.value || null;
     },
-  }));
+  });
+  body.headActions.replaceChildren(bar);
   return [
     h("p", { class: "muted" }, "BillCraft sends one message a day at most, and only if there is something new under ", h("a", { href: "#/attention" }, "Open Issues"), ". It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent."),
     settings.paused ? h("p", { class: "notice" }, "Notifications are paused, because this installation was restored from a backup. Save these settings to turn them on again.") : null,
@@ -4041,7 +4032,7 @@ function notificationForm(data, redraw, body) {
     h("div", { class: "section-title" }, "How"),
     noServer,
     h("div", { class: "rows" }, rowItem("Channel", null, channel), email, chat, hook, rowItem("Not before", "Hour of the day, from 0 to 23.", hour)),
-    mailServer,
+    bar.testRow,
     h("div", { class: "card", style: "margin-top:12px" }, details),
     history.length ? h("div", { class: "section-title" }, "Last notifications") : null,
     history.length ? h("div", { class: "rows" }, history.map((entry) => {
@@ -4296,6 +4287,7 @@ function ocrSetup(id, plugin) {
       key && !window.isSecureContext ? h("p", { class: "notice" }, `This page uses HTTP. Others in your network could read the ${keyName} while you save it. Open BillCraft over HTTPS or on the server itself first.`) : null,
       h("p", { class: "muted small" }, `Test connection sends a sample invoice with one page to ${info.name}, which counts as a page and may cost as much as one.`),
       saved ? h("div", { class: "row" }, button(`Remove ${keyName}`, removeKey)) : null,
+      bar.testRow,
       // Only the providers that were part of BillCraft before can use one.
       info.keyVariable == null ? null : h("details", {}, h("summary", {}, "Use an environment variable instead"),
         field("Environment variable", environment, ["The name of a variable on the server, not the key itself. A saved key takes precedence.",
@@ -4477,13 +4469,14 @@ function serverSettings() {
   const saved = values();
   const changes = () => changesOf(saved, values());
   const save = async () => { await api("PUT", "/api/settings", changes()); toast("Settings saved"); await reload("settings", "state"); render(); };
+  const mailTest = h("div");
   const content = h("div", { class: "content", style: "max-width:820px" },
     h("div", { class: "section-title" }, icon("radar"), "Automatic collecting"),
     h("div", { class: "rows" },
       rowItem("Collect automatically", "Keeps collecting for all organizations while this server runs, also when nobody has the page open.", schedOn),
       rowItem("Every (hours)", null, every), rowItem("Mode", "Website integrations without a saved password are skipped until you sign in once in the Collect view.", mode)),
     h("div", { class: "section-title" }, icon("mail"), "Outgoing email (SMTP)"),
-    h("div", { class: "rows" }, mail.rows),
+    h("div", { class: "rows" }, mail.rows), mailTest,
     h("div", { class: "section-title" }, icon("code"), "Plugin development (MCP)"),
     h("div", { class: "rows" },
       rowItem("Enable MCP server", "Allow MCP clients to edit vendor plugins, run integrations, and control live signed-in browsers through /mcp on this web server. Off by default. Save to enable or disable access.", mcpOn),
@@ -4506,6 +4499,7 @@ function serverSettings() {
     connection: () => (mail.values().host ? changes().smtp : null),
     test: async () => { await api("POST", "/api/settings/mail-test", changes().smtp || {}); return "The mail server works."; },
   });
+  mailTest.append(content.headActions.testRow);
   return content;
 }
 function credentialStorageRow(storage) {
@@ -6318,6 +6312,7 @@ function integrationPage(id) {
     tabBody = h("div", { class: "card", style: "background:var(--muted)" }, els);
   }
   const bar = tab === "advanced" ? null : saveBar(tabBody, { save, changed: tracked(collect), ...mailbox });
+  if (bar?.testRow) tabBody.append(bar.testRow);
   // A run uses the saved settings.
   const whenSaved = (action) => () => bar?.changed() ? toast("Save your changes first.", true) : action();
   const testDone = !runningThis && runItemNow && S.run?.run?.mode === "sign-in";
@@ -6383,8 +6378,10 @@ async function poll() {
     const typing = document.activeElement && ["INPUT", "TEXTAREA", "SELECT", "IFRAME"].includes(document.activeElement.tagName);
     const sig = JSON.stringify([S.state.running, (S.run?.run?.items || []).map((i) => i.status), S.run?.live || []]);
     const vncOpen = !!$(".vnc-frame") && sig === window.__lastSig;
+    // Drawing the page again would drop the result of a test, so that only happens for news.
+    const testing = !!$(".test-row.testing") || !!$(".test-row.tested") && sig === window.__lastSig;
     window.__lastSig = sig;
-    const busy = !!$(".modal-back") || !!$(".menu") || vncOpen || !!$(".save-bar.unsaved");
+    const busy = testing || !!$(".modal-back") || !!$(".menu") || vncOpen || !!$(".save-bar.unsaved");
     if (!typing && !busy && !(a === "settings" && section === "backup") && (a === "collect" || a === "integration" || changed)) {
       const scrollers = [...document.querySelectorAll(".main,.page,.col-body,.pane")].map((el) => el.scrollTop);
       render();

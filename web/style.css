@@ -83,10 +83,11 @@ a.btn { text-decoration: none; }
 .btn.sm { height: 28px; padding: 3px 9px; font-size: 13px; }
 .btn:disabled { opacity: .5; cursor: default; }
 .save-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.test-row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 12px; }
 .save-note { color: var(--muted-fg); font-size: 13px; max-width: 420px; overflow-wrap: anywhere; }
 .save-bar.unsaved .save-note { color: var(--fg); }
 .save-note.problem, .save-bar.unsaved .save-note.problem { color: var(--red); }
-.save-bar.unsaved .btn.primary { box-shadow: 0 0 0 3px var(--amber-soft), 0 0 0 4px var(--amber); }
+.save-bar.unsaved .btn.primary, .test-row .btn.primary { box-shadow: 0 0 0 3px var(--amber-soft), 0 0 0 4px var(--amber); }
 .secret, .file-picker { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; position: relative; }
 .field > .secret { display: flex; }
 .secret input { flex: 1; min-width: 0; padding-right: 58px; }

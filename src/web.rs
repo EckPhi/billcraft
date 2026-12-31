@@ -984,8 +984,15 @@ async fn put_settings(State(web): S, Json(mut input): Json<Map<String, Value>>) 
 /// Signs in to the mail server with the entered settings, before they are saved.
 async fn test_mail_server(State(web): S, Json(input): Json<Value>) -> ApiResult {
     let changes = mail_changes(Some(input))?;
-    let mut smtp = web.app.store.read(|s| s.settings.smtp.clone());
-    changes.apply(&mut smtp).map_err(bad)?;
+    let saved = web.app.store.read(|s| s.settings.smtp.clone());
+    let mut smtp = saved.clone();
+    let entered = changes.apply(&mut smtp).map_err(bad)?;
+    let server = |smtp: &SmtpSettings| (smtp.host.clone(), smtp.port, smtp.security.clone());
+    let sent = !smtp.username.is_empty() && !smtp.password.is_empty();
+    // Another server must not get the saved password.
+    if sent && !entered && server(&smtp) != server(&saved) {
+        return Err(bad("Enter the password again to test another mail server"));
+    }
     crate::export::host::test_mail_server(&smtp)
         .await
         .map_err(bad)?;
@@ -2974,10 +2981,15 @@ async fn email_test(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> 
         let saved = web.app.store.read(|state| {
             let mut integrations = state.integrations.iter();
             let found = integrations.find(|i| i.org_id == org.id && Some(&i.id) == id.as_ref());
-            found.and_then(|i| i.email.as_ref().map(|email| email.password.clone()))
+            found.and_then(|i| i.email.clone())
         });
+        // Another server must not get the saved password.
+        let same = |old: &EmailSettings| {
+            (&old.imap_server, old.imap_port, old.tls) == (&s.imap_server, s.imap_port, s.tls)
+        };
         s.password = saved
-            .filter(|password| !password.is_empty())
+            .filter(|old| same(old) && !old.password.is_empty())
+            .map(|old| old.password)
             .ok_or_else(|| bad("Enter the password again to test the connection"))?;
     }
     match crate::email::test(&s).await {
@@ -4575,6 +4587,21 @@ mod tag_tests {
             assert_eq!(status, StatusCode::BAD_REQUEST);
         }
 
+        // The saved password is for the saved server only.
+        store.update(|state| {
+            state.settings.smtp.username = "me".into();
+            state.settings.smtp.password = "marker-secret".into();
+        });
+        for (server, answer) in [
+            (json!({"host": "127.0.0.1"}), "again"),
+            (json!({"port": 9}), "again"),
+            (json!({"security": "none"}), "again"),
+            (json!({}), "Set up the outgoing mail server"),
+        ] {
+            let (_, reply) = call(&router, "POST", path, "", server).await;
+            assert!(reply.to_string().contains(answer), "{reply}");
+        }
+
         let mailbox = json!({"imap_server": "127.0.0.1", "imap_port": 9, "tls": false, "username": "me",
             "password": "marker-secret", "mailboxes": ["INBOX"]});
         let new = json!({"kind": "email", "name": "Email", "email": mailbox});
@@ -4588,8 +4615,18 @@ mod tag_tests {
             "{reply}"
         );
         masked["integration"] = created["id"].clone();
-        let (_, reply) = call(&router, "POST", "/api/email/test", &org, masked).await;
+        let (_, reply) = call(&router, "POST", "/api/email/test", &org, masked.clone()).await;
         assert!(reply.to_string().contains("Could not reach"), "{reply}");
+        for (name, value) in [
+            ("imap_server", json!("localhost")),
+            ("imap_port", json!(10)),
+            ("tls", json!(true)),
+        ] {
+            let mut other = masked.clone();
+            other[name] = value;
+            let (_, reply) = call(&router, "POST", "/api/email/test", &org, other).await;
+            assert!(reply.to_string().contains("again"), "{reply}");
+        }
         Ok(())
     }
 

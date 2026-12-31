@@ -523,6 +523,9 @@ pub struct TrialInput {
     pub credential: Option<String>,
 }
 
+const ADAPTER_CHANGED: Error =
+    Error::Changed("The ERP adapter changed. Reload the page and review its endpoints again.");
+
 /// Tests settings that are not saved yet. Pressing the button allows only the two harmless
 /// questions of a test, and only this time. It saves nothing.
 pub async fn try_out(store: &Arc<Store>, org: &str, input: TrialInput) -> Result<Value, Error> {
@@ -532,9 +535,7 @@ pub async fn try_out(store: &Arc<Store>, org: &str, input: TrialInput) -> Result
         let entry = adapter(state, &input.package)
             .ok_or(Error::Invalid("Install the ERP adapter first"))?;
         if package_revision(entry) != input.package_revision {
-            return Err(Error::Changed(
-                "The ERP adapter changed. Reload the page and review its endpoints again.",
-            ));
+            return Err(ADAPTER_CHANGED);
         }
         let entered = input.credential.as_deref().map(str::trim);
         let secret = match entered.filter(|secret| !secret.is_empty()) {
@@ -568,8 +569,22 @@ pub async fn try_out(store: &Arc<Store>, org: &str, input: TrialInput) -> Result
         Ok((settings, secret, header))
     })?;
     let observations = Observations::default();
-    let authorize = Box::new(move || Some(header.clone()));
+    // An update of the adapter must not get the credential, because nobody reviewed its endpoints.
+    let reviewed = {
+        let (store, package) = (store.clone(), input.package);
+        let revision = input.package_revision.clone();
+        move || {
+            store.read(|state| {
+                adapter(state, &package).is_some_and(|entry| package_revision(entry) == revision)
+            })
+        }
+    };
+    let allowed = reviewed.clone();
+    let authorize = Box::new(move || allowed().then(|| header.clone()));
     let probe = probe(store, authorize, settings, &observations).await;
+    if !reviewed() {
+        return Err(ADAPTER_CHANGED);
+    }
     let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
     let result = test_result(probe, observed, input.package_revision, &secret);
     serde_json::to_value(result).map_err(|error| Error::Storage(error.into()))

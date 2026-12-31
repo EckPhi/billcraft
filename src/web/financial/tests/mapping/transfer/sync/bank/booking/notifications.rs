@@ -500,64 +500,18 @@ async fn a_service_gets_one_message_and_keeps_its_address_private() {
 }
 
 #[tokio::test]
-async fn the_mail_server_is_saved_with_the_settings_or_not_at_all() {
+async fn email_needs_a_mail_server() {
     let office = Office::new().await;
     let fixture = &office.world.fixture;
-    let save = |recipient: &str, smtp: Value| {
-        let body =
-            json!({"channel": "email", "recipient": recipient, "overdue": true, "smtp": smtp});
-        fixture.call("PUT", PATH, body)
-    };
-    fixture.store.update(|state| {
-        state.settings.smtp.username = "somebody".into();
-        state.settings.smtp.password = "marker-secret".into();
-    });
-    // The username is no sender address.
-    let mut host = json!({"host": "smtp.example.com", "password": crate::web::MASK});
-    let (code, _) = save("me@example.com", host.clone()).await;
+    let body = json!({"channel": "email", "recipient": "me@example.com", "overdue": true});
+    let (code, _) = fixture.call("PUT", PATH, body.clone()).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
-    host["from"] = json!("billcraft@example.com");
-    let (code, saved) = save("me@example.com", host).await;
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(saved["smtp"]["host"], "smtp.example.com");
-    assert_eq!(saved["smtp"]["password"], crate::web::MASK);
-    // The first has no valid recipient, the others no valid server.
-    for (recipient, smtp) in [
-        ("nobody", json!({"host": "other.example.com"})),
-        ("other@example.com", json!({"port": 65536})),
-        ("other@example.com", json!({"host": ""})),
-        ("other@example.com", json!({"host": "smtp.example.com:587"})),
-        ("other@example.com", json!({"host": "smtp-.example.com"})),
-        (
-            "other@example.com",
-            json!({"host": "smtp://smtp.example.com"}),
-        ),
-        ("other@example.com", json!({"from": "nobody"})),
-        ("other@example.com", json!({"unknown": 1})),
-    ] {
-        assert_eq!(save(recipient, smtp).await.0, StatusCode::BAD_REQUEST);
-    }
-    // Other organizations use the server, so it is also checked without any notifications.
-    for (host, expected) in [
-        ("smtp.example.com:587", StatusCode::BAD_REQUEST),
-        ("smtp.example.com", StatusCode::OK),
-    ] {
-        let body =
-            json!({"channel": "email", "recipient": "me@example.com", "smtp": {"host": host}});
-        assert_eq!(fixture.call("PUT", PATH, body).await.0, expected);
-    }
-    fixture.store.read(|state| {
-        let smtp = &state.settings.smtp;
-        assert_eq!(smtp.host, "smtp.example.com");
-        assert_eq!(
-            (&*smtp.username, &*smtp.password),
-            ("somebody", "marker-secret")
-        );
-        assert_eq!(
-            state.notifications[&fixture.org].recipient,
-            "me@example.com"
-        );
+    fixture.store.update(|state| {
+        state.settings.smtp.host = "smtp.example.com".into();
+        state.settings.smtp.from = "billcraft@example.com".into();
     });
+    let (code, _) = fixture.call("PUT", PATH, body).await;
+    assert_eq!(code, StatusCode::OK);
 }
 
 #[tokio::test]

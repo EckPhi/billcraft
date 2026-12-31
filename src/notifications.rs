@@ -390,12 +390,8 @@ fn complete(new: &mut Settings, old: Settings) -> Vec<&'static str> {
     replaced
 }
 
-/// Saves both or nothing.
-pub(crate) fn save(store: &Store, org: &str, mut new: Settings, smtp: MailServer) -> Result<()> {
+pub(crate) fn save(store: &Store, org: &str, mut new: Settings) -> Result<()> {
     let change = |state: &mut crate::model::State| {
-        if smtp.apply(&mut state.settings.smtp)? {
-            state.secrets.forget(&crate::secrets::smtp_place());
-        }
         for field in complete(&mut new, settings(state, org)) {
             let place = crate::secrets::notification_place(org, field);
             state.secrets.forget(&place);
@@ -419,14 +415,12 @@ pub(crate) fn save(store: &Store, org: &str, mut new: Settings, smtp: MailServer
 pub(crate) async fn test(
     store: &Store,
     org: &Organization,
-    entered: Option<(Settings, MailServer)>,
+    entered: Option<Settings>,
 ) -> Result<()> {
-    let (saved, mut smtp) =
-        store.read(|state| (settings(state, &org.id), state.settings.smtp.clone()));
+    let (saved, smtp) = store.read(|state| (settings(state, &org.id), state.settings.smtp.clone()));
     let settings = match entered {
         None => saved,
-        Some((mut new, server)) => {
-            server.apply(&mut smtp)?;
+        Some(mut new) => {
             complete(&mut new, saved);
             new
         }

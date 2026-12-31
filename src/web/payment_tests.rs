@@ -2165,5 +2165,9 @@ async fn a_key_is_only_tested_at_the_shown_address_and_within_the_limit() -> any
     assert_eq!(json!(store.org(&org).payment_ocr), before);
     store.count_ocr_test(&org, Some(1))?;
     assert!(store.count_ocr_test(&org, Some(1)).is_err());
+    // Another tab can have lowered the saved limit.
+    store.update(|state| state.organizations[0].payment_ocr.monthly_page_limit = Some(1));
+    assert!(store.count_ocr_test(&org, None).is_err());
+    assert!(store.count_ocr_test(&org, Some(5)).is_err());
     Ok(())
 }

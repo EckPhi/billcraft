@@ -17,32 +17,24 @@ pub(super) async fn show(State(web): S, headers: HeaderMap) -> ApiResult {
         .map_err(failed)
 }
 
-/// The mail server only has what a person changed, because all organizations use the same one.
-fn entered(mut input: Value) -> Result<(Settings, MailServer), serde_json::Error> {
-    let smtp = input.as_object_mut().and_then(|input| input.remove("smtp"));
-    let smtp = smtp.map(serde_json::from_value).transpose()?;
-    Ok((serde_json::from_value(input)?, smtp.unwrap_or_default()))
-}
-
-pub(super) async fn save(State(web): S, headers: HeaderMap, Json(input): Json<Value>) -> ApiResult {
+pub(super) async fn save(
+    State(web): S,
+    headers: HeaderMap,
+    Json(settings): Json<Settings>,
+) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    let (settings, smtp) = entered(input).map_err(bad)?;
-    notifications::save(&web.app.store, &org.id, settings, smtp).map_err(bad)?;
-    let smtp = web.app.store.read(smtp_view);
-    let Json(mut view) = show(State(web), headers).await?;
-    view["smtp"] = smtp;
-    Ok(Json(view))
+    notifications::save(&web.app.store, &org.id, settings).map_err(bad)?;
+    show(State(web), headers).await
 }
 
 /// Tries the entered settings before they are saved. Without a body, it tries the saved ones.
 pub(super) async fn test(
     State(web): S,
     headers: HeaderMap,
-    input: Option<Json<Value>>,
+    input: Option<Json<Option<Settings>>>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    let input = input.map(|Json(input)| input).filter(|v| !v.is_null());
-    let entered = input.map(entered).transpose().map_err(bad)?;
+    let entered = input.and_then(|Json(input)| input);
     notifications::test(&web.app.store, &org, entered)
         .await
         .map_err(bad)?;

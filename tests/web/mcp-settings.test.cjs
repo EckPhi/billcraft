@@ -7,7 +7,7 @@ const forms = require('./forms.cjs');
 function harness(settings = {}, href = 'http://localhost:8080/') {
   const nodes = [], calls = [], errors = [];
   const h = (tag, attrs = {}, ...children) => {
-    const node = { tag, ...attrs, children, value: attrs.value ?? '' };
+    const node = { tag, ...attrs, children, value: attrs.value ?? '', append(...added) { children.push(...added); } };
     nodes.push(node);
     return node;
   };
