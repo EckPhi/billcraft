@@ -7154,7 +7154,7 @@ const MERGE_LABELS = { name: "Name", contact_email: "Contact email", website: "W
 const ACCEPTANCE_LABELS = { manual_review: "Manual review", auto_accepted: "Auto accepted", ignored: "Ignored" };
 
 // What a merge does apart from the details that the person chooses.
-function mergeSummary({ keep, duplicate, invoices, pending, rules, disabled_rules: disabled }) {
+function mergeSummary({ keep, duplicate, invoices, pending, rules, disabled_rules: disabled, completes_mapping: completes }) {
   const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
   const addresses = [...(duplicate.sender_addresses || []), ...(duplicate.domains || [])];
   return [
@@ -7162,6 +7162,7 @@ function mergeSummary({ keep, duplicate, invoices, pending, rules, disabled_rule
     addresses.length ? `Emails from ${addresses.join(", ")} will belong to it, too.` : null,
     rules.length ? `These tagging rules move: ${rules.join(", ")}.` : null,
     disabled.length ? `These tagging rules test for both vendors and will be turned off: ${disabled.join(", ")}.` : null,
+    completes ? "Only one of the vendors has an ERP vendor. It will count for all invoices, so accepted invoices that waited for one can be sent to the ERP." : null,
     "Both names stay known, so new invoices with either name go to this vendor.",
   ].filter(Boolean);
 }
@@ -7178,7 +7179,7 @@ function mergeVendors(vendor) {
   const options = (name, label, sides, selected, choose) => h("fieldset", { class: "merge-choice" }, h("legend", {}, label),
     sides.map(([side, value, from]) => h("label", { class: "check" },
       h("input", { type: "radio", name, checked: side === selected, onchange: () => choose(side) }),
-      h("div", {}, h("div", { class: "merge-value" }, value || "Empty"), h("div", { class: "muted small" }, from)))));
+      h("div", {}, h("div", { class: "merge-value" }, value || "Empty"), value === from ? null : h("div", { class: "muted small" }, from)))));
   const shown = (field, values) => field === "acceptance" ? ACCEPTANCE_LABELS[values[0]]
     : field === "bank" ? [printIban(values[0]), values[1]].filter(Boolean).join(" · ") : values[0];
   const draw = () => {
@@ -7186,8 +7187,9 @@ function mergeVendors(vendor) {
     const sources = [keep, duplicate].map((side) => registerSummary(side));
     result.replaceChildren(
       ...review.differences.map(({ field: name, keep: mine, duplicate: other, fuller }) => {
-        // The more careful setting is the default, because it also applies to the other vendor's emails.
-        choices[name] = fuller || (name === "acceptance" && other[0] === "manual_review" ? "duplicate" : "keep");
+        // The setting for emails then applies to those of both vendors, so only manual review is a default.
+        const manual = mine[0] === "manual_review" ? "keep" : other[0] === "manual_review" ? "duplicate" : undefined;
+        choices[name] = name === "acceptance" ? manual : fuller || "keep";
         return options(`merge-${name}`, MERGE_LABELS[name], [["keep", shown(name, mine), keep.name], ["duplicate", shown(name, other), duplicate.name]],
           choices[name], (side) => { choices[name] = side; });
       }),
@@ -7222,19 +7224,25 @@ function mergeVendors(vendor) {
   modal(`Merge into ${vendor.name}`, [
     h("p", {}, h("b", {}, vendor.name), " stays. The duplicate is removed, and its invoices, tagging rules and email addresses move."),
     field("Duplicate", picker), result, confirmed,
-  ], [{ label: "Merge vendors", class: "primary", confirm: confirmed.input, onclick: async () => {
+  ], [{ label: "Merge vendors", class: "primary", pending: "Merging…", confirm: confirmed.input, onclick: async () => {
     if (currentOrg !== org) throw new Error("The organization changed. Open the merge again.");
     if (!review) throw new Error("Choose the duplicate first.");
     if (review.erp.some(({ company }) => !erp[company])) throw new Error("Choose which ERP vendor to keep.");
+    if (review.differences.some(({ field: name }) => !choices[name])) throw new Error("Choose what happens with email invoices.");
+    const { version, duplicate } = review;
     let merged;
+    // The details that were confirmed must not change while they are sent.
+    result.inert = picker.disabled = confirmed.input.disabled = true;
     try {
-      merged = await api("POST", `/api/vendors/${vendor.id}/merge/${review.duplicate.id}`, { version: review.version, choices, erp });
+      merged = await api("POST", `/api/vendors/${vendor.id}/merge/${duplicate.id}`, { version, choices, erp });
     } catch (error) {
       // Shows the vendors as they are now.
       if (error.status === 409) await load();
       throw error;
+    } finally {
+      result.inert = picker.disabled = confirmed.input.disabled = false;
     }
-    toast(`${review.duplicate.name} was merged into ${merged.vendor.name}${disabledRulesNote(merged)}`);
+    toast(`${duplicate.name} was merged into ${merged.vendor.name}${disabledRulesNote(merged)}`);
     await reload("vendors", "docs", "rules", "state");
     render();
   } }], false, undefined, { nativeDialog: true });

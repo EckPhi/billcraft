@@ -17,7 +17,7 @@ const REVIEW = {
   invoices: 2, pending: 1, rules: ['Hosting'], disabled_rules: [],
 };
 
-function open() {
+function open(review = REVIEW) {
   const requests = [];
   const h = (tag, attrs, ...children) => ({
     tag, attrs: attrs || {}, children: children.flat(Infinity).filter((child) => child !== null && child !== undefined),
@@ -29,7 +29,7 @@ function open() {
     checkbox: (label) => Object.assign(h('label', {}, label), { input: h('input') }),
     sel: (value, options, attrs) => Object.assign(h('select', attrs), { value }),
     modal(title, body, actions) { ctx.dialog = { title, body, action: actions[0] }; },
-    async api(method, path, body) { requests.push([method, path, body]); return method === 'GET' ? REVIEW : { vendor: REVIEW.keep }; },
+    async api(method, path, body) { requests.push([method, path, body]); return method === 'GET' ? review : { vendor: REVIEW.keep }; },
   });
   vm.runInContext(cut('const plainText =', 'const VENDOR_COMPARE') + cut('const plainIban =', 'const otherIban')
     + cut('function vendorsNamed(', 'function inboxVendorPicker(') + cut('const MERGE_LABELS =', 'function vendorsPage('), ctx);
@@ -68,4 +68,17 @@ test('another name finds the merged vendor, but a name of its own counts more', 
   assert.equal(find(' acme gmbh '), 'a');
   assert.equal(find('bolt'), 'c');
   assert.equal(find(''), '');
+});
+
+test('auto accept against ignore has no default', async () => {
+  const differences = [{ field: 'acceptance', keep: ['auto_accepted'], duplicate: ['ignored'], fuller: null }];
+  const { ctx, requests, all } = open({ ...REVIEW, differences, erp: [] });
+  ctx.mergeVendors(REVIEW.keep);
+  const picker = all().find((node) => node.tag === 'select');
+  picker.value = 'b';
+  await picker.attrs.onchange();
+  await assert.rejects(ctx.dialog.action.onclick(), /email invoices/);
+  all().filter((node) => node.attrs.type === 'radio')[1].attrs.onchange();
+  await ctx.dialog.action.onclick();
+  assert.equal(requests.at(-1)[2].choices.acceptance, 'duplicate');
 });

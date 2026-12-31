@@ -245,6 +245,7 @@ async fn different_erp_records_need_a_decision() {
         world.map("Three", "a", "V4");
         let review = world.review().await;
         assert_eq!(review["erp"].as_array().unwrap().len(), 1);
+        assert_eq!(review["completes_mapping"], true);
         let name = json!({"name": "keep"});
         let (status, _) = world.merge(name.clone(), json!({})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -346,4 +347,34 @@ async fn the_register_source_stays_with_its_values() {
             assert_eq!(vendor.register_source.unwrap().retrieved_at, earlier);
         }
     }
+}
+
+#[tokio::test]
+async fn umlauts_ignore_case_and_an_invoice_on_its_way_finds_the_vendor() {
+    let world = Merge::new(|a, b| {
+        (a.name, b.name) = ("Müller GmbH".into(), "MÜLLER GmbH".into());
+        (a.acceptance, b.acceptance) = (Acceptance::AutoAccepted, Acceptance::AutoAccepted);
+        a.profile.iban = "AT611904300234573201".into();
+        b.profile.iban = "DE89370400440532013000".into();
+    });
+    world.add("waiting", "a", "pending");
+    let choices = json!({"name": "keep", "bank": "duplicate"});
+    let (status, merged) = world.merge(choices, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    let found = world.store.vendor_for(&world.org, "MÜLLER GMBH", None);
+    assert_eq!(found.unwrap().id, "a");
+    let mut late = world.store.read(|state| {
+        let doc = state.documents[0].clone();
+        // Another IBAN counts now, so Auto Accept must not go on by itself.
+        let check = doc.email.as_ref().unwrap().check.as_ref();
+        assert!(!check.unwrap().auto_accept);
+        doc
+    });
+    (late.id, late.email) = ("late".into(), None);
+    (late.vendor_id, late.vendor) = (Some("b".into()), "MÜLLER GmbH".into());
+    let saved = world.store.store_document(late, b"pdf").ok().unwrap();
+    assert_eq!(
+        (saved.vendor_id.as_deref(), saved.vendor.as_str()),
+        (Some("a"), "Müller GmbH")
+    );
 }

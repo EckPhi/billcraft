@@ -216,6 +216,13 @@ impl Pair {
         })
     }
 
+    /// Whether a company has an ERP record for only one of the vendors.
+    fn completes_mapping(&self) -> bool {
+        let [keep, duplicate] = &self.records;
+        keep.keys().any(|company| !duplicate.contains_key(company))
+            || duplicate.keys().any(|company| !keep.contains_key(company))
+    }
+
     /// Changes with everything that the person reviews.
     fn version(&self) -> String {
         let reviewed = json!([self.keep, self.duplicate, self.records]);
@@ -250,7 +257,7 @@ pub(in crate::web) async fn review(
             "version": pair.version(),
             "keep": view(&pair.keep), "duplicate": view(&pair.duplicate),
             "differences": differences(&pair.keep, &pair.duplicate),
-            "erp": erp,
+            "erp": erp, "completes_mapping": pair.completes_mapping(),
             "invoices": docs.count(), "pending": pending.count(),
             "rules": rules, "disabled_rules": disabled,
         })))
@@ -340,7 +347,8 @@ pub(in crate::web) async fn merge(
             }
         }
         let vendor = combined(&pair, &input.choices)?;
-        let other_acceptance = vendor.acceptance != pair.keep.acceptance;
+        let other_terms = vendor.acceptance != pair.keep.acceptance
+            || vendor.profile.iban != pair.keep.profile.iban;
         let mut invoices = 0;
         for doc in state
             .documents
@@ -352,7 +360,7 @@ pub(in crate::web) async fn merge(
                 continue;
             }
             // Auto Accept can still wait for the text of a PDF. The merge must not trigger it.
-            if doc.status == DocStatus::Pending && (moved || other_acceptance) {
+            if doc.status == DocStatus::Pending && (moved || other_terms) {
                 crate::mail_check::stop_auto_accept(doc);
             }
             doc.vendor.clone_from(&vendor.name);
