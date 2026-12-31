@@ -493,15 +493,32 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
         .is_none_or(|analysis| analysis.classification != "standalone_slip")
         && invoice_suggestions.len() < crate::payment::invoice::FIELDS.len()
     {
-        match local_text {
+        match &local_text {
             Ok(crate::pdf_text::PdfText::Read(text)) => {
-                for (field, suggestion) in crate::payment::invoice::from_pdf_text(&text) {
+                for (field, suggestion) in crate::payment::invoice::from_pdf_text(text) {
                     invoice_suggestions.entry(field).or_insert(suggestion);
                 }
             }
             Ok(crate::pdf_text::PdfText::Pending) => invoice_text_pending = true,
             Err(_) => {}
         }
+    }
+    let mut detail_suggestions = job
+        .analysis
+        .as_ref()
+        .map(|analysis| analysis.detailed_invoice.clone());
+    let mut e_invoice = None;
+    if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
+        e_invoice = match &text.e_invoice {
+            Some(crate::einvoice::Reading::Data(data)) => {
+                invoice_suggestions.extend(data.suggestions());
+                data.complete(detail_suggestions.get_or_insert_default());
+                let shown = data.matches(&text.text);
+                Some(json!({"format": data.format, "kind": data.kind, "matches": shown}))
+            }
+            Some(crate::einvoice::Reading::Error(error)) => Some(json!({"error": error})),
+            None => None,
+        };
     }
     let comparisons: BTreeMap<_, _> = job
         .analysis
@@ -525,7 +542,7 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
     );
     let template = setup.settings.template.as_ref().filter(|_| recognizes);
     Ok(
-        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"invoice_detail_suggestions":job.analysis.as_ref().map(|analysis| &analysis.detailed_invoice),"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
+        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"e_invoice":e_invoice,"invoice_detail_suggestions":detail_suggestions,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
     )
 }
 pub(super) async fn analyze(

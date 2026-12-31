@@ -226,3 +226,18 @@ test('shows printed bank details for an ordinary invoice without labeling them a
   assert.ok(app.nodes.some((node) => node['aria-label'] === 'Use printed BIC / SWIFT'));
   assert.deepEqual(app.calls.map((call) => call.method), ['GET']);
 });
+
+test('says when the e-invoice data is unreadable or differs from the PDF',async()=>{
+  for (const [read, words] of [[{error:'cut off'},/can't be read: cut off/],[{format:'XRechnung',matches:false},/does not show/],[{format:'XRechnung',matches:true},/XRechnung/]]) {
+    const app=harness({...data(),e_invoice:read}); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
+    assert.ok(app.nodes.some(n=>n.children.some(c=>typeof c==='string'&&words.test(c))));
+  }
+});
+test('a value from the e-invoice data keeps its source and has no page',()=>{
+  const {context}=harness(data());
+  const source=context.invoiceCandidateSource({value:'1',e_invoice:true,evidence:{page:1}});
+  assert.equal(JSON.stringify(context.invoiceSourcePatch(source)),'{"kind":"e_invoice","page":1}');
+  const shown=context.fieldSource({id:'d'},source,'Total','org');
+  assert.equal(shown.children[0].children[0],'E-invoice');
+  assert.equal(shown.children[1],null);
+});

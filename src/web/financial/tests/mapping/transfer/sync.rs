@@ -954,6 +954,7 @@ fn leave_a_rule_undecided(store: &Store, org: &str, id: &str) {
         pages: 1,
         ocr_pages: 0,
         ocr_text_pages: vec![],
+        e_invoice: None,
         unread_pages: 1,
         missing_tool: true,
         error: None,

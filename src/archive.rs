@@ -232,6 +232,14 @@ fn parent(path: &Path) -> &Path {
 }
 
 // Stream originals, hashing while copying to detect missing or damaged files.
+/// The e-invoice beside a PDF, whose name was validated.
+fn xml_name(pdf_file: &str) -> String {
+    Path::new(pdf_file)
+        .with_extension("xml")
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn copy_pdf(mut from: impl Read, mut to: impl Write, expected: &str) -> Result<()> {
     let mut header = [0; 5];
     from.read_exact(&mut header)?;
@@ -330,6 +338,11 @@ fn write_backup(
                 .with_context(|| format!("Cannot open {}", doc.pdf_file))?;
             copy_pdf(pdf, &mut zip, &doc.pdf_sha256)
                 .with_context(|| format!("Cannot back up {}", doc.pdf_file))?;
+            let xml = store.xml_path(&doc.pdf_file);
+            if xml.is_file() {
+                zip.start_file(format!("documents/{}", xml_name(&doc.pdf_file)), stored)?;
+                std::io::copy(&mut File::open(xml)?, &mut zip)?;
+            }
         }
     }
     zip.start_file(
@@ -406,6 +419,17 @@ pub(crate) fn restore_with(path: &Path, dir: &Path, keys: Keys) -> Result<()> {
             copy_pdf(entry, &file, &doc.pdf_sha256)
                 .with_context(|| format!("Cannot restore {}", doc.pdf_file))?;
             file.sync_all()?;
+            let name = xml_name(&doc.pdf_file);
+            if let Ok(entry) = zip.by_name(&format!("documents/{name}")) {
+                let limit = crate::einvoice::MAX_BYTES as u64;
+                ensure!(entry.size() <= limit, "The e-invoice {name} is too large");
+                let mut file = File::options()
+                    .write(true)
+                    .create_new(true)
+                    .open(documents.join(&name))?;
+                std::io::copy(&mut entry.take(limit), &mut file)?;
+                file.sync_all()?;
+            }
         }
     }
     let legacy = stage.path().join("state.json");
@@ -435,6 +459,30 @@ mod tests {
     use crate::database::InvoiceQuery;
     use crate::model::{DocStatus, Document, Integration};
     use serde_json::json;
+
+    #[test]
+    fn a_backup_keeps_the_e_invoice_beside_a_pdf() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let store = Store::open(&scratch.path().join("source"))?;
+        let doc: Document = serde_json::from_value(json!({
+            "id": "a", "org_id": store.org("").id, "type": "invoice", "date": "2026-12-01",
+            "provider": "local", "pdf_file": "a.pdf", "created_at": "2026-12-01T00:00:00Z"
+        }))?;
+        store
+            .store_with_xml(doc, b"%PDF-1.7", Some(b"<Invoice/>"))
+            .unwrap();
+        let path = scratch.path().join("backup.zip");
+        let contents = Contents {
+            documents: true,
+            settings: true,
+            credentials: false,
+        };
+        backup(&store, &path, contents)?;
+        let target = scratch.path().join("target");
+        restore(&path, &target)?;
+        assert_eq!(fs::read(target.join("documents/a.xml"))?, b"<Invoice/>");
+        Ok(())
+    }
 
     #[test]
     fn migrates_pages_and_round_trips_a_selective_backup() -> Result<()> {

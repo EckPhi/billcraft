@@ -139,6 +139,7 @@ environment proxies so the HTTP loopback exception cannot forward credentials to
 ## Upload scanned invoices
 
 Mobile clients can send a PDF (up to 20 MiB) to `POST /api/documents/upload?mode=scan`.
+An XML e-invoice is accepted too, but not together with `auto_export=true`.
 Use the multipart field `file` and optionally a JSON `metadata` field with `vendor`,
 `invoice_id`, `date` (YYYY-MM-DD), `amount` (number), and `currency` (three uppercase letters).
 Set `X-Org` to the target organization ID when needed. An unknown ID is rejected.

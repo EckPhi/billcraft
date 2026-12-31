@@ -202,6 +202,7 @@ fn evidence(line: &layout::Line, page: u32) -> Evidence {
 fn suggestion(value: String, line: &layout::Line, page: u32) -> Suggestion {
     Suggestion {
         ocr: false,
+        e_invoice: false,
         value,
         evidence: evidence(line, page),
     }
