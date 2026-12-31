@@ -293,7 +293,7 @@ jobs:
 
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: scripts/ci-apt-install.sh cmake poppler-utils libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
 
       - name: Cache Clippy dependencies
