@@ -279,3 +279,12 @@ test('local text recognition needs no key and says what is not installed', async
   // Its page does not show the settings of the hosted providers, so it must not save them.
   assert.equal('monthly_page_limit' in body || 'template' in body, false);
 });
+
+test('another address needs a new test, also with a key from the server', async () => {
+  const app = await harness('mistral', { plugin: 'mistral', enabled: true, key_configured: true, key_source: 'server', values: { region: 'eu' } });
+  assert.equal(app.context.bar.connection(), null);
+  const before = app.context.bar.tested();
+  app.control('Processing location').value = 'global';
+  assert.ok(app.context.bar.connection());
+  assert.notEqual(app.context.bar.tested(), before);
+});

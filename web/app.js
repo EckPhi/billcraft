@@ -4044,7 +4044,7 @@ function notificationForm(data, redraw, body) {
   };
   const edited = tracked(values);
   const bar = saveBar(body, {
-    save, test, testLabel: "Send a test", kept: keptTest("notifications", settings), changed: () => settings.paused || edited(),
+    save, test, testLabel: "Send a test", kept: keptTest("notifications", settings), tested: () => [channel.value, recipient.value], changed: () => settings.paused || edited(),
     hint: settings.paused ? "Save to turn notifications on again" : "Unsaved changes",
     connection: () => {
       // A saved address was not in use while another channel was chosen.
@@ -4296,7 +4296,8 @@ function ocrSetup(id, plugin) {
     const bar = info.local && !active ? null : saveBar(wrap, {
       changed: () => edited() || !!(active && settings.approval_required), save: canSave && (() => active ? save(true) : save(false, true)),
       hint: active && settings.approval_required ? "The address needs your approval" : "Unsaved changes",
-      ...(info.local ? {} : { test, kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), connection: () => (keyId().length || saved && connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
+      ...(info.local ? {} : { test, kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), tested: connectionNow,
+        connection: () => (keyId().length || (saved || settings.key_source === "server" && chosen) && connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
     });
     if (bar) wrap.headActions.replaceChildren(bar);
     const turnOn = () => {
@@ -4536,7 +4537,7 @@ function serverSettings() {
       credentialStorageRow(S.state.credentialStorage),
       rowItem("Version", null, h("span", { class: "muted" }, S.state.version))), apiCredentialsSettings());
   content.headActions = saveBar(content, {
-    save, changed: () => !isEmpty(changes()), testLabel: "Test mail server", kept: keptTest("mail", s.smtp), testable: () => !!mail.values().host,
+    save, changed: () => !isEmpty(changes()), testLabel: "Test mail server", kept: keptTest("mail", s.smtp), tested: () => mail.values().host, testable: () => !!mail.values().host,
     connection: () => (mail.values().host ? changes().smtp : null),
     test: async () => { await api("POST", "/api/settings/mail-test", changes().smtp || {}); return "The mail server works."; },
   });
@@ -6225,6 +6226,7 @@ function integrationForm(i, section) {
       field("Mailboxes", f.boxes, "Folders to look through, separated by commas."),
       h("div", { class: "grid2" }, field("Only emails since", f.start, "Empty: the organization's Skip-before date, else the last 90 days."), field("Only emails to", f.rcpt, "Addresses, separated by commas.")),
     ], collect, {
+      tested: () => { const { imap_server, imap_port, tls, username, password } = collect().email; return [imap_server, imap_port, tls, username, !!password]; },
       connection: () => {
         const { mailboxes, start_date, recipients, ...access } = collect().email;
         return access.password && (!i.id || JSON.stringify(access) !== before) ? access : null;
