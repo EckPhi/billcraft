@@ -12,7 +12,7 @@ function harness(settings = {}, href = 'http://localhost:8080/') {
     return node;
   };
   const context = vm.createContext({
-    URL, location: { href },
+    URL, location: { href }, currentOrg: 'org',
     S: { settings: { schedule: { enabled: false, every_hours: 24, mode: 'smart' }, smtp: {}, ...settings }, state: {} },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value) => ({ value }),
     rowItem: (...args) => args, icon: () => null, pdfTextSummary: () => '', apiCredentialsSettings: () => null,

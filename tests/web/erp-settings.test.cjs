@@ -170,6 +170,10 @@ test('test results list unsupported operations apart from failures', async () =>
   assert.deepEqual(lists.find((list) => list.includes('Supported: ')), ['Create and update drafts', 'Supported: ']);
   assert.match(lists.find((list) => list.includes('Not supported: '))[0], /Upload original PDFs/);
   assert.ok(page.button('Test connection'));
+  const company = page.nodes().find((node) => (node['aria-label'] ?? node.attrs?.['aria-label']) === 'Company');
+  company.value = 'Other';
+  company.oninput();
+  assert.doesNotMatch(page.text(), /rejected the credential/, 'the result is for the saved settings');
 });
 
 test('a changed adapter asks for a new approval', async () => {

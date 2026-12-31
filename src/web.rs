@@ -956,8 +956,9 @@ async fn put_settings(State(web): S, Json(mut input): Json<Map<String, Value>>) 
     };
     let prepared = mcp.prepare(&web.app, mcp_enabled).map_err(bad)?;
     let saving = web.app.store.try_update(|s| {
-        if smtp.apply(&mut s.settings.smtp)? {
-            s.secrets.forget(&crate::secrets::smtp_place());
+        let place = crate::secrets::smtp_place();
+        if smtp.apply(&mut s.settings.smtp, s.secrets.is_unreadable(&place))? {
+            s.secrets.forget(&place);
         }
         let mut settings = serde_json::to_value(&s.settings)?;
         for (name, value) in input {
@@ -984,8 +985,11 @@ async fn put_settings(State(web): S, Json(mut input): Json<Map<String, Value>>) 
 /// Signs in to the mail server with the entered settings, before they are saved.
 async fn test_mail_server(State(web): S, Json(input): Json<Value>) -> ApiResult {
     let changes = mail_changes(Some(input))?;
-    let mut smtp = web.app.store.read(|s| s.settings.smtp.clone());
-    changes.apply(&mut smtp).map_err(bad)?;
+    let (mut smtp, unreadable) = web.app.store.read(|s| {
+        let unreadable = s.secrets.is_unreadable(&crate::secrets::smtp_place());
+        (s.settings.smtp.clone(), unreadable)
+    });
+    changes.apply(&mut smtp, unreadable).map_err(bad)?;
     crate::export::host::test_mail_server(&smtp)
         .await
         .map_err(bad)?;
@@ -2710,7 +2714,8 @@ async fn integrations(
     Ok(Json(json!(list)))
 }
 
-fn apply_integration(i: &mut Integration, v: &Value) -> Result<(), String> {
+/// A saved mail password that cannot be read now is `unreadable`.
+fn apply_integration(i: &mut Integration, v: &Value, unreadable: bool) -> Result<(), String> {
     if let Some(n) = v.get("name").and_then(|n| n.as_str()) {
         if n.trim().is_empty() {
             return Err("Enter a name".into());
@@ -2780,7 +2785,11 @@ fn apply_integration(i: &mut Integration, v: &Value) -> Result<(), String> {
             s.imap_port = if s.tls { 993 } else { 143 };
         }
         let old = i.email.as_ref();
-        if kept && old.is_some_and(|old| !old.password.is_empty() && !same_mailbox(old, &s)) {
+        if kept
+            && old.is_some_and(|old| {
+                (unreadable || !old.password.is_empty()) && !same_mailbox(old, &s)
+            })
+        {
             return Err("The mail server changed, so enter its password again".into());
         }
         i.email = Some(s);
@@ -2828,7 +2837,7 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
         processed: vec![],
         created_at: Utc::now(),
     };
-    apply_integration(&mut i, &v).map_err(bad)?;
+    apply_integration(&mut i, &v, false).map_err(bad)?;
     let store = &web.app.store;
     let saved = store.try_update(|s| {
         if i.kind == "plugin"
@@ -2854,8 +2863,11 @@ async fn integration_patch(
     let saved = web.app.store.try_update(|s| {
         let index = s.integrations.iter().position(|i| i.id == id);
         let index = index.ok_or_else(|| anyhow::anyhow!("Not found"))?;
-        apply_integration(&mut s.integrations[index], &v).map_err(anyhow::Error::msg)?;
         let org = s.integrations[index].org_id.clone();
+        let place = crate::secrets::integration_place(&org, &id, "/email/password");
+        let unreadable = s.secrets.is_unreadable(&place);
+        apply_integration(&mut s.integrations[index], &v, unreadable)
+            .map_err(anyhow::Error::msg)?;
         forget_replaced(s, &org, &id, &v);
         Ok(Json(mask_integration(s, &s.integrations[index])))
     });
@@ -4649,6 +4661,17 @@ mod tag_tests {
         ] {
             let (_, reply) = call(&router, "POST", path, "", server).await;
             assert!(reply.to_string().contains(answer), "{reply}");
+        }
+
+        // A password that cannot be read now could come back with its key.
+        let saved = SmtpSettings {
+            host: "smtp.example.com".into(),
+            ..Default::default()
+        };
+        for unreadable in [true, false] {
+            let moved: MailServer = serde_json::from_value(json!({"host": "other.example.com"}))?;
+            let applied = moved.apply(&mut saved.clone(), unreadable);
+            assert_eq!(applied.is_err(), unreadable);
         }
 
         let mailbox = json!({"imap_server": "127.0.0.1", "imap_port": 9, "tls": false, "username": "me",

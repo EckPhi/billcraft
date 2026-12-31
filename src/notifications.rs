@@ -347,8 +347,8 @@ pub(crate) struct MailServer {
 }
 
 impl MailServer {
-    /// Returns whether there is a new password.
-    pub(crate) fn apply(self, smtp: &mut SmtpSettings) -> Result<bool> {
+    /// Returns whether there is a new password. A saved one that cannot be read now is `unreadable`.
+    pub(crate) fn apply(self, smtp: &mut SmtpSettings, unreadable: bool) -> Result<bool> {
         // Other organizations use this server, even if this one gets no notifications.
         let host = self.host.as_deref().unwrap_or_default();
         if !host.is_empty() && host != smtp.host {
@@ -371,7 +371,8 @@ impl MailServer {
             }
         }
         // Another server must not get the saved password.
-        let kept = !replaced && !smtp.password.is_empty() && !smtp.host.is_empty();
+        let saved = unreadable || !smtp.password.is_empty();
+        let kept = !replaced && saved && !smtp.host.is_empty();
         ensure!(
             !kept || server(smtp) == before,
             "The mail server changed, so enter its password again or clear it"
