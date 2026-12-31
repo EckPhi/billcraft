@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const source = fs.readFileSync('web/app.js', 'utf8');
-const nodes = (node) => node && typeof node === 'object'
+const nodes = (node) => !node ? [] : node && typeof node === 'object'
   ? [node, ...node.children.flatMap(nodes)] : [];
 const text = (node) => node && typeof node === 'object'
   ? node.children.map(text).join('') : String(node ?? '');
@@ -12,6 +12,7 @@ const withClass = (node, name) => node.attrs.class?.split(' ').includes(name);
 
 function harness() {
   let page;
+  let menu;
   let canRetain = true;
   let retained = 0;
   let focused;
@@ -45,7 +46,8 @@ function harness() {
     ],
   };
   const ctx = vm.createContext({
-    S, currentOrg: 'org', h, fmtDate: (date) => date,
+    S, currentOrg: 'org', h, fmtDate: (date) => date, money: () => '',
+    popup(anchor, content) { menu = h('div', {}, content); return () => { menu = null; }; },
     avatar() {}, vendorWebsite() {}, newEmailIntegration() {},
     confirmBox(title, message, label, confirm) { confirmations.push({ title, message, label, confirm }); },
     async api(method, path, body) { requests.push({ method, path, body }); },
@@ -88,7 +90,8 @@ function harness() {
     groups: () => nodes(page).filter((n) => withClass(n, 'vendor-block'))
       .map((group) => nodes(group).find((n) => n.tag === 'b').children[0]),
     openFirst() { rows()[0].attrs.onclick({ stopPropagation() {} }); },
-    click(label) { return nodes(page).find((n) => n.tag === 'button' && text(n) === label).attrs.onclick(); },
+    openMenu() { nodes(page).find((n) => withClass(n, 'vendor-menu')).attrs.onclick({ stopPropagation() {}, currentTarget: null }); },
+    click(label) { return [...nodes(menu), ...nodes(page)].find((n) => n.tag === 'button' && text(n) === label).attrs.onclick(); },
     async upload() {
       const input = nodes(page).find((n) => n.tag === 'input' && n.attrs.type === 'file');
       input.files = [{}];
