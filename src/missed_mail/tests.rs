@@ -59,8 +59,8 @@ struct Mailbox {
     broken: Vec<u32>,
     /// `SELECT` fails.
     closed: bool,
-    /// `SEARCH` fails.
-    busy: bool,
+    /// A `SEARCH` with these words fails.
+    busy: Option<&'static str>,
 }
 
 impl Mailbox {
@@ -90,7 +90,9 @@ impl Mailbox {
                     continue;
                 }
                 out.extend(b"* 9 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n");
-            } else if command.starts_with("UID SEARCH") && self.busy {
+            } else if command.starts_with("UID SEARCH")
+                && self.busy.is_some_and(|words| command.contains(words))
+            {
                 state = "NO [UNAVAILABLE]";
             } else if command.starts_with("UID SEARCH") {
                 let since = chrono::NaiveDate::parse_from_str(words[3], "%d-%b-%Y").unwrap();
@@ -528,9 +530,15 @@ async fn a_search_that_fails_is_no_empty_mailbox() {
     let since = json!({"since": "2026-11-01"});
     let path = "/api/integrations/mail/read-again";
     assert_eq!(world.ask("POST", path, since).await.0, 200);
-    mailbox.busy = true;
+    mailbox.busy = Some("SINCE");
     let (result, _) = world.try_run(&mailbox).await;
     assert!(result.unwrap_err().to_string().contains("INBOX"));
-    mailbox.busy = false;
-    assert_eq!(world.run(&mailbox).await.0, (1, 1));
+    // New emails do not wait for the older ones.
+    mailbox.busy = Some("Nov");
+    let mut mailbox = mailbox.with(2, "2026-12-02", pdf("b.pdf", "two"));
+    assert!(world.try_run(&mailbox).await.0.is_err());
+    assert_eq!(world.documents(), 1);
+    mailbox.busy = None;
+    // Both are read again, and only the older one is new.
+    assert_eq!(world.run(&mailbox).await.0, (2, 1));
 }

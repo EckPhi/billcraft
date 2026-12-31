@@ -170,6 +170,8 @@ where
     let mut progress = Progress::default();
     loop {
         let known = progress.without_description.len();
+        // The second connection tries again what failed on the first one.
+        progress.problem = None;
         let stream = connect().await?;
         let result = scan(stream, app, integration, settings, run_id, &mut progress).await;
         match result {
@@ -256,35 +258,35 @@ async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
         uids.retain(|uid| !processed.contains(&key(uid)));
         if let Some(again) = again {
             let query = search(&again.since, &s.recipients);
-            let Some(mut older) = find(&mut session, &query).await? else {
-                progress.problem = Some(format!("The mail server could not search {mailbox}"));
-                continue;
-            };
-            if again.listed.contains(mailbox) {
-                older.retain(|uid| again.left.contains(&key(uid)));
-            }
-            app.item_log(
-                &integration.id,
-                format!(
-                    "{mailbox}: reading {} message(s) since {} again",
-                    older.len(),
-                    imap_date(&again.since)
-                ),
-            );
-            update(&mut |i| {
-                let Some(again) = &mut i.read_again else {
-                    return;
-                };
-                // Also forgets the emails that are gone from this mailbox.
-                again
-                    .left
-                    .retain(|key| key.rsplitn(3, ':').last() != Some(mailbox.as_str()));
-                again.left.extend(older.iter().map(key));
-                if !again.listed.contains(mailbox) {
-                    again.listed.push(mailbox.clone());
+            if let Some(mut older) = find(&mut session, &query).await? {
+                if again.listed.contains(mailbox) {
+                    older.retain(|uid| again.left.contains(&key(uid)));
                 }
-            });
-            uids.extend(older);
+                app.item_log(
+                    &integration.id,
+                    format!(
+                        "{mailbox}: reading {} message(s) since {} again",
+                        older.len(),
+                        imap_date(&again.since)
+                    ),
+                );
+                update(&mut |i| {
+                    let Some(again) = &mut i.read_again else {
+                        return;
+                    };
+                    // Also forgets the emails that are gone from this mailbox.
+                    again
+                        .left
+                        .retain(|key| key.rsplitn(3, ':').last() != Some(mailbox.as_str()));
+                    again.left.extend(older.iter().map(key));
+                    if !again.listed.contains(mailbox) {
+                        again.listed.push(mailbox.clone());
+                    }
+                });
+                uids.extend(older);
+            } else {
+                progress.problem = Some(format!("The mail server could not search {mailbox}"));
+            }
         }
         let todo: Vec<u32> = uids.into_iter().collect();
         for chunk in todo.chunks(CHUNK) {
