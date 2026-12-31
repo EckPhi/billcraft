@@ -36,6 +36,21 @@ test('every kind that the server can report has a label', () => {
   assert.deepEqual(names.sort(), Array.from(vm.runInContext('Object.keys(ISSUE_KINDS)', app.context)).sort());
 });
 
+test('a missing invoice leads to the vendor, but only for people who can edit it', () => {
+  const { context } = harness();
+  const edited = [];
+  context.S.vendors = [{ id: 'v', name: 'Acme' }];
+  context.vendorForm = ({ vendor }) => edited.push(vendor.id);
+  const missing = (extra) => context.issueRow(issue({ kind: 'missing_invoice', document: null, vendor_id: 'v', invoice_number: '', invoice_date: '',
+    amount: null, due: null, detail: 'The monthly invoice did not arrive', ...extra }), actions.decide);
+  assert.match(text(missing()), /Acme.*The monthly invoice did not arrive/);
+  button(missing(), 'Edit vendor').attrs.onclick();
+  assert.deepEqual(edited, ['v']);
+  assert.equal(button(missing({ vendor_id: 'gone' }), 'Edit vendor'), undefined);
+  context.can = () => false;
+  assert.equal(button(missing(), 'Edit vendor'), undefined);
+});
+
 test('unknown payments are never shown as paid or unpaid', () => {
   const { context } = harness();
   const doubt = issue({ id: 'payment_unknown:a', kind: 'payment_unknown', detail: 'x', amount: null, doubt: 'not_posted' });

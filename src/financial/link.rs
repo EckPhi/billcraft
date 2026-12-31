@@ -267,7 +267,7 @@ pub(super) fn after_step(
     if job.withdrawn {
         // The next scan sends the invoice or its update again once nothing is in the way.
         if !job.candidate.update {
-            storage::enqueue(db, &scope.organization, job.document())?;
+            storage::requeue(db, &scope.connection, job.document())?;
         }
         return Ok(());
     }
@@ -281,7 +281,7 @@ pub(super) fn after_step(
         }
     } else if job.origin == Origin::Unattended {
         let reason = serde_json::json!({"findings": [], "message": message});
-        storage::hold(db, &scope.organization, job.document(), &stamp, &reason)?;
+        storage::hold(db, &scope.connection, job.document(), &stamp, &reason)?;
     }
     Ok(())
 }
@@ -735,13 +735,14 @@ pub(super) fn request_checks(db: &rusqlite::Connection, scope: &Scope) -> Result
     Ok(storage::request_checks(db, scope, None)?)
 }
 
-fn current(db: &rusqlite::Connection, org: &str) -> Result<Option<Record>, Error> {
-    Ok(super::storage::connection(db, org)?)
-}
-
-pub fn status(store: &Store, org: &str, document: &str) -> Result<Option<View>, Error> {
+pub fn status(
+    store: &Store,
+    org: &str,
+    document: &str,
+    connection: Option<&str>,
+) -> Result<Option<View>, Error> {
     with_org(store, org, |state, db| {
-        let Some(record) = current(db, org)? else {
+        let Some(record) = super::storage::used_as(db, org, connection)? else {
             return Ok(None);
         };
         let Some(link) = storage::get(db, &scope(org, &record), document)? else {
@@ -771,11 +772,17 @@ pub struct ActionInput {
     version: String,
 }
 
-pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Result<View, Error> {
+pub fn act(
+    store: &Store,
+    org: &str,
+    document: &str,
+    connection: Option<&str>,
+    input: ActionInput,
+) -> Result<View, Error> {
     const UNKNOWN: Error = Error::NotFound("This invoice has no ERP record");
     let view = with_org(store, org, |state, db| {
         let tx = db.transaction()?;
-        let record = current(&tx, org)?.ok_or(UNKNOWN)?;
+        let record = super::storage::used_as(&tx, org, connection)?.ok_or(UNKNOWN)?;
         let mut link = storage::get(&tx, &scope(org, &record), document)?.ok_or(UNKNOWN)?;
         let desk = Desk::open(state, &tx, &record, org)?;
         let view = desk.view(&tx, &link)?;
@@ -913,7 +920,7 @@ pub(super) async fn attach_as(
         return Err(Error::Invalid("Choose an ERP invoice"));
     }
     let ready = |state: &crate::model::State, db: &rusqlite::Connection| {
-        let record = service::seen(db, org, &input.revision)?;
+        let record = service::seen_used(db, org, &input.revision)?;
         let scope = scope(org, &record);
         let accepted = state.documents.iter().any(|doc| {
             doc.id == input.document
@@ -1017,7 +1024,7 @@ pub(super) async fn attach_as(
         };
         link.observe(Some(invoice), time);
         storage::save(&tx, &scope, &link, Some(link.next_check(time)))?;
-        storage::settle(&tx, org, &input.document)?;
+        storage::settle(&tx, &scope.connection, &input.document)?;
         let view = desk.view(&tx, &link)?;
         drop(desk);
         tx.commit()?;

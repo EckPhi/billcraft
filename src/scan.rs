@@ -76,13 +76,21 @@ impl Metadata {
                 let Some(value) = all.first() else {
                     continue;
                 };
-                self.fill(label, value, &all.join(" "), &lines[index + 1..]);
+                // Several numbers can be a count and an amount, and nobody can say which.
+                let digit = |c: char| c.is_ascii_digit();
+                let numbers = all.iter().filter(|text| text.contains(digit)).count();
+                let amount = if numbers == 1 {
+                    all.join(" ")
+                } else {
+                    String::new()
+                };
+                self.fill(label, value, &amount, &lines[index + 1..]);
             }
         }
     }
 
-    fn fill(&mut self, label: &str, value: &str, all: &str, below: &[&str]) {
-        if all.len() > 256 {
+    fn fill(&mut self, label: &str, value: &str, amount: &str, below: &[&str]) {
+        if value.len().max(amount.len()) > 256 {
             return;
         }
         match label.trim().to_lowercase().as_str() {
@@ -98,8 +106,8 @@ impl Metadata {
                 self.date = parse_date(value)
                     .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok());
             }
-            label if total_label(label) && self.exact_amount.is_none() && !all.contains('%') => {
-                let Some(exact) = printed_decimal(all) else {
+            label if total_label(label) && self.exact_amount.is_none() && !amount.contains('%') => {
+                let Some(exact) = printed_decimal(amount) else {
                     return;
                 };
                 let below = below.iter().copied();
@@ -108,14 +116,14 @@ impl Metadata {
                 {
                     return;
                 }
-                let Some(amount) = exact.parse::<f64>().ok().filter(|n| n.is_finite()) else {
+                let Some(number) = exact.parse::<f64>().ok().filter(|n| n.is_finite()) else {
                     return;
                 };
                 if self.currency.is_none() {
-                    self.currency = parse_amount(all).and_then(|(_, currency)| currency);
+                    self.currency = parse_amount(amount).and_then(|(_, currency)| currency);
                 }
                 if self.amount.is_none() {
-                    self.amount = Some(amount);
+                    self.amount = Some(number);
                     self.exact_amount = Some(exact);
                 }
             }
@@ -351,6 +359,15 @@ Test Kunde AG                       Rechnungsdatum : 01.12.2026
         assert_eq!(metadata.date.as_deref(), Some("2026-12-01"));
         assert_eq!(metadata.amount, Some(240.));
         assert_eq!(metadata.currency.as_deref(), Some("EUR"));
+
+        for line in [
+            "Gesamt:      3      450,00 €",
+            "Total:   12      100      200",
+        ] {
+            let mut metadata = Metadata::default();
+            metadata.fill_missing(line);
+            assert_eq!(metadata.amount, None, "{line}");
+        }
     }
 
     #[test]

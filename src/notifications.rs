@@ -81,6 +81,9 @@ pub struct Settings {
     /// Invoices could not be collected, for example because a sign-in expired.
     #[serde(default)]
     pub collection: bool,
+    /// A regular invoice of a vendor did not arrive.
+    #[serde(default)]
+    pub missing_invoices: bool,
     /// Missing tags and PDFs, failed exports, ERP records and bank data.
     #[serde(default)]
     pub other: bool,
@@ -98,7 +101,12 @@ impl Settings {
     }
 
     fn active(&self) -> bool {
-        !self.paused && (self.payments() || self.monthly_export || self.collection || self.other)
+        !self.paused
+            && (self.payments()
+                || self.monthly_export
+                || self.collection
+                || self.missing_invoices
+                || self.other)
     }
 
     pub fn check(&self) -> Result<()> {
@@ -145,6 +153,7 @@ impl Settings {
                 }
                 Kind::MonthlyExport => self.monthly_export,
                 Kind::Collection => self.collection,
+                Kind::MissingInvoice => self.missing_invoices,
                 // It also tells why there are no reminders about payments.
                 Kind::BankData => self.other || self.payments(),
                 Kind::NoDueDate
@@ -172,6 +181,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::TypeQuestion => "Documents that may be credit notes",
         Kind::MissingTag => "Invoices without a needed tag",
         Kind::MissingPdf => "Invoices without a PDF",
+        Kind::MissingInvoice => "Regular invoices that did not arrive",
         Kind::ExportFailed => "Failed exports",
         Kind::MonthlyExport => "Monthly exports that need a review",
         Kind::ErpSync => "ERP records that need a decision",

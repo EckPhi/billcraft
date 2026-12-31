@@ -32,7 +32,7 @@ function open(review = REVIEW) {
     async api(method, path, body) { requests.push([method, path, body]); return method === 'GET' ? review : { vendor: REVIEW.keep }; },
   });
   vm.runInContext(cut('const plainText =', 'const VENDOR_COMPARE') + cut('const plainIban =', 'const otherIban')
-    + cut('function vendorsNamed(', 'function inboxVendorPicker(') + cut('const MERGE_LABELS =', 'function vendorsPage('), ctx);
+    + cut('function vendorsNamed(', 'function inboxVendorPicker(') + cut('const RHYTHMS =', 'function vendorForm(') + cut('const MERGE_LABELS =', 'function vendorsPage('), ctx);
   const nodes = (node) => typeof node === 'object' ? [node, ...node.children.flatMap(nodes)] : [];
   const text = (node) => typeof node === 'object' ? node.children.map(text).join(' ') : String(node);
   return { ctx, requests, all: () => ctx.dialog.body.flatMap(nodes), text: () => ctx.dialog.body.map(text).join(' ') };
@@ -68,6 +68,18 @@ test('another name finds the merged vendor, but a name of its own counts more', 
   assert.equal(find(' acme gmbh '), 'a');
   assert.equal(find('bolt'), 'c');
   assert.equal(find(''), '');
+});
+
+test('a chosen rhythm wins over none, and has a name', async () => {
+  const differences = [{ field: 'rhythm', keep: [''], duplicate: ['two_months'], fuller: 'duplicate' }];
+  const { ctx, requests, all, text } = open({ ...REVIEW, differences, erp: [] });
+  ctx.mergeVendors(REVIEW.keep);
+  const picker = all().find((node) => node.tag === 'select');
+  picker.value = 'b';
+  await picker.attrs.onchange();
+  assert.match(text(), /Regular invoices.*Automatic.*Every two months/);
+  await ctx.dialog.action.onclick();
+  assert.equal(requests.at(-1)[2].choices.rhythm, 'duplicate');
 });
 
 test('auto accept against ignore has no default', async () => {

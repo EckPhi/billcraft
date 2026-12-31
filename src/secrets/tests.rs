@@ -115,6 +115,11 @@ fn found(dir: &Path, text: &str) -> Vec<String> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();
+        // Neither has contents, and Windows lets nobody read them while they are locked.
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".billcraft.lock" || name.ends_with("-shm") {
+            continue;
+        }
         if path.is_dir() {
             files.extend(found(&path, text));
         } else if std::fs::read(&path)

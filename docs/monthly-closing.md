@@ -60,7 +60,9 @@ that. Keep your previous process for one more month and compare again.
 
 ## Every month
 
-1. **Collect.** Check **Open Issues** for integrations that failed or need a new sign-in.
+1. **Collect.** Check **Open Issues** for integrations that failed or need a new sign-in, and for
+   [regular invoices that did not arrive](tagging.md#missing-invoices). Get those before you continue. This only finds
+   vendors with regular invoices, so step 4 is still needed.
 2. **Review.** Empty the Inbox. Also look at **Probably not an invoice** there, which holds PDFs from emails
    such as terms and conditions. Give every invoice its tag.
 3. **ERP.** Resolve possible duplicates and changed records under **Settings → ERP Sync**. Post the drafts

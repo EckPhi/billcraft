@@ -501,7 +501,7 @@ window.addEventListener("hashchange", async () => {
   } catch (error) { fail(error); }
 });
 
-// A link from the BillCraft page in the ERP: #/open/<organization>/<section>/<entry>. It replaces
+// A link from the BillCraft page in the ERP, or to one entry: #/open/<organization>/<section>/<entry>. It replaces
 // itself in the history, so the Back button does not lead here again.
 let switching = null;
 async function openFromErp() {
@@ -2075,7 +2075,7 @@ function docPane(d, extra, review, sourceLabel) {
           h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, h("p", {}, mailNote), extra?.confirm) : null, asked ? typeCheck : null, typeQuestion, paymentNotices, vendorUpdate.element),
           picker.element, detailEditor.parts.main, payment,
           h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
-          creditLinksLine(d.id), erpPaymentLine(d.id), erpLinkLine(d.id), erpTransferLine(d.id),
+          creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id),
           exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null)),
         h("div", { class: "review-bar" }, saveError, h("div", { class: "row" }, more, h("span", { class: "spacer" }), only("editor", [extra?.before,
           h("button", { class: "btn", onclick: () => save() }, "Save"), extra?.accept])))));
@@ -2109,8 +2109,7 @@ function docPane(d, extra, review, sourceLabel) {
       field("Tags", tagEditor(d)),
       creditLinksLine(d.id),
       erpPaymentLine(d.id),
-      erpLinkLine(d.id),
-      erpTransferLine(d.id),
+      erpLines(d.id),
       exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null,
       saveError),
       only("editor", h("div", { class: "row" }, extra, h("span", { class: "spacer" }),
@@ -3847,7 +3846,7 @@ function itemText(it) {
 // Everything that needs a person. The server calculates it from current facts on every request.
 const ISSUE_KINDS = {
   overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
-  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"],
+  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"], missing_invoice: ["Missing invoice", "amber"],
   export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"],
 };
 const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
@@ -3936,7 +3935,7 @@ function issueList(data, view, { redraw, decide }) {
 }
 
 function issueRow(issue, decide) {
-  const invoice = issue.document ? [h("b", {}, issue.vendor || "Unknown Vendor"), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : null;
+  const invoice = issue.document ? [h("b", {}, issue.vendor || "Unknown Vendor"), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : issue.kind === "missing_invoice" ? h("b", {}, issue.vendor) : null;
   const last = issue.decisions.at(-1);
   const link = (label, href) => only("admin", h("a", { class: "btn sm", href }, label));
   const target = () => {
@@ -3947,6 +3946,10 @@ function issueRow(issue, decide) {
     if (issue.kind === "monthly_export") {
       const dest = S.destinations.find((dest) => dest.id === issue.destination);
       return dest && can("editor") ? h("button", { class: "btn sm", onclick: () => bookingDialog(dest, issue.months[0]) }, "Open month") : null;
+    }
+    if (issue.kind === "missing_invoice") {
+      const vendor = S.vendors.find((entry) => entry.id === issue.vendor_id);
+      return vendor && can("editor") ? h("button", { class: "btn sm", title: "Change how often invoices are expected, or turn the warning off", onclick: () => vendorForm({ vendor }) }, "Edit vendor") : null;
     }
     if (issue.kind === "plugin_missing") return link("Find plugin", pluginSearchPath(...issue.plugin));
     if (issue.kind === "collection") return link("Open integration", "#/integration/" + issue.integration);
@@ -3965,7 +3968,8 @@ function issueRow(issue, decide) {
     last?.applies && issue.state !== "open" ? h("div", { class: "d" }, `${issue.state === "ignored" ? "Ignored" : "Acknowledged"} ${fmtTime(last.at)}${last.reason ? `: ${last.reason}` : ""}`) : null,
     last && !last.applies ? h("div", { class: "d" }, `Open again, because something changed since ${fmtTime(last.at)}.`) : null),
   issue.url ? h("a", { href: issue.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
-  issue.kind === "erp_sync" ? link("Open ERP Sync", "#/settings/erp-sync") : null,
+  issue.kind === "erp_sync" ? link("Open ERP Sync", // The invoice itself may be gone.
+    `#/open/${encodeURIComponent(currentOrg)}/erp_records/${encodeURIComponent(issue.document || issue.id.slice(issue.kind.length + 1))}`) : null,
   issue.kind === "vendor_sync" ? link("Open vendors", "#/settings/erp-vendors") : null,
   target(),
   !can("editor") ? null : issue.state === "open" ? [h("button", { class: "btn sm", onclick: () => decide(issue, "acknowledged") }, "Acknowledge"), h("button", { class: "btn sm", onclick: ignore }, "Ignore…")]
@@ -4125,7 +4129,7 @@ function deletedPage() {
           await api("POST", "/api/documents/purge", { ids: [d.id] });
           await reload("docs", "state"); render();
         } catch (error) { fail(error); }
-      } }, "Delete Permanently"))), S.state?.erpConnection && can("editor") ? [erpLinkLine(d.id), erpTransferLine(d.id)] : null)));
+      } }, "Delete Permanently"))), S.state?.erpConnection && can("editor") ? erpLines(d.id) : null)));
   tbl.append(tb);
   body.append(h("div", { class: "card", style: "padding:0" }, tbl));
   return main;
@@ -4175,7 +4179,7 @@ function settingsShell(page, arg, extra) {
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
       destinationNav()),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-vendors": erpVendors, "erp-bank": erpBank, people: peopleSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": () => erpPage("erp-mappings", erpMappings, decode(arg || "")), "erp-sync": () => erpPage("erp-sync", erpSync, decode(arg || "")), "erp-vendors": erpVendors, "erp-bank": erpBank, people: peopleSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
   const setupName = page === "plugin" ? installedPlugin(decode(arg || ""))?.name : null;
   const title = page === "plugin" ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, "Plugins"), " / ", setupName || "Not installed")
     : h("h1", {}, SETTINGS_TITLES[page] || "Settings");
@@ -4295,7 +4299,39 @@ function erpSettings() {
   return wrap;
 }
 
-// The connection of an ERP plugin. Each plugin keeps its own, and at most the current one is on.
+// An organization has a main ERP. Another one can get copies of its invoices.
+const erpCopies = () => S.state?.erpCopies ?? [];
+// The address for one of the ERPs that get copies, or for the main ERP without one.
+const erpPath = (path, erp) => erp ? `${path}?connection=${encodeURIComponent(erp.id)}` : path;
+const erpLabel = (label, erp) => erpCopies().length ? `${label} in ${(erp ?? S.state.erp)?.name || "the ERP"}` : label;
+// What each ERP has of an invoice.
+const erpLines = (id) => [null, ...erpCopies()].flatMap((erp) => [erpLinkLine(id, erp), erpTransferLine(id, erp)]);
+
+function erpPicker(erp, pick) {
+  const copies = erpCopies();
+  if (!copies.length) return null;
+  const picker = sel(erp?.id ?? "", [["", S.state.erp?.name || "Main ERP"], ...copies.map(({ id, name }) => [id, `${name} (copies)`])], { "aria-label": "ERP" });
+  picker.onchange = () => pick(copies.find(({ id }) => id === picker.value) ?? null);
+  return h("div", { class: "row", style: "margin-bottom:12px" }, h("span", { class: "muted small" }, "ERP"), picker);
+}
+
+// The address of a settings page about one ERP.
+const erpHash = (page, erp) => `#/settings/${page}${erp ? `/${encodeURIComponent(erp.id)}` : ""}`;
+
+// A page about the ERP in the address, with a choice if there are several. `next` leads on to the
+// following ERP without loading the page again, so an entry that a link asked for is still known.
+function erpPage(name, page, id) {
+  const holder = h("div");
+  const open = (erp) => {
+    const order = [null, ...erpCopies()];
+    const at = order.findIndex((other) => other?.id === erp?.id) + 1;
+    holder.replaceChildren(page(erp, erpPicker(erp, (other) => { location.hash = erpHash(name, other); }), at < order.length ? () => { history.replaceState(null, "", erpHash(name, order[at])); open(order[at]); } : null));
+  };
+  open(erpCopies().find((erp) => erp.id === id) ?? null);
+  return holder;
+}
+
+// The connection of an ERP plugin. Each plugin keeps its own, and only the current one is the main ERP.
 const erpConnectionOf = (overview, packageId) => [overview.connection, ...overview.parked].find((saved) => saved?.package === packageId) ?? null;
 
 // The setup page of an ERP plugin.
@@ -4317,6 +4353,10 @@ function erpSetup(packageId, plugin) {
     const isCurrent = !!connection && connection === current;
     const nameOf = (saved) => adapters.find((a) => a.id === saved.package)?.name || saved.package;
     const other = [current, ...parked].filter((saved) => saved && saved !== connection);
+    const copies = !!connection?.copies;
+    // The other pages show a choice of ERP if one gets copies.
+    if (S.state) Object.assign(S.state, { erpConnection: !!current, erp: current && { id: current.id, name: nameOf(current) },
+      erpCopies: parked.filter((saved) => saved.copies).map((saved) => ({ id: saved.id, name: nameOf(saved) })) });
     const isOn = (saved) => ["enabled", "approval_required"].includes(saved?.status);
     // Turning this one on needs a confirmation if that ends something. Unattended sync collects invoices even while its connection is off.
     const replaced = !isCurrent && (isOn(current) || current?.unattended) ? current : null;
@@ -4393,7 +4433,7 @@ function erpSetup(packageId, plugin) {
         const saved = erpConnectionOf(overview, packageId);
         draw(overview, saved.status === "enabled" ? "Saved"
           : !saved.credential_saved ? `Saved. Enter the ${keyLabel} next.`
-          : saved.status === "approval_required" ? "Saved, but the connection is not in use. Select Approve and turn on to use it."
+          : saved.status === "approval_required" ? "Saved, but the connection is not in use. Approve it below to use it."
           : enabled ? "Saved. Turn the connection on again to use it."
           : "Saved, but the connection is still off. Select Turn on to use it.", rest(true));
       } catch (error) {
@@ -4487,7 +4527,7 @@ function erpSetup(packageId, plugin) {
     // Without the plugin, unattended sync still queues invoices, so it must be possible to turn it off.
     const unattended = connection && (adapter || connection.unattended) ? checkbox("Send accepted invoices automatically", connection.unattended,
       !adapter && isCurrent ? "While this is on, accepted invoices wait for the plugin and can be sent once it is installed and approved. You need the plugin to turn this on again."
-        : !isCurrent && connection.unattended ? "This applies again once this ERP is on. Until then, accepted invoices do not wait for it."
+        : !isCurrent && !copies && connection.unattended ? "This applies again once this ERP is on. Until then, accepted invoices do not wait for it."
         : connection.unattended || connection.can_sync_unattended ? "Unattended sync sends invoices accepted from now on as drafts, and updates drafts that nobody edited in the ERP. Possible duplicates wait for your review."
         : enabled ? "This plugin cannot update drafts and read them back, so you send drafts yourself." : "Available after you turn the connection on.", true) : null;
     if (unattended) {
@@ -4495,13 +4535,19 @@ function erpSetup(packageId, plugin) {
       unattended.input.onchange = (event) => send("PUT", "/unattended", { revision: connection.revision, unattended: !connection.unattended },
         connection.unattended ? "Unattended sync is off" : "Unattended sync is on")(event);
     }
+    const sendCopies = (event) => {
+      const start = send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision, copies: true }, `${adapter.name} gets copies`);
+      if (copies) return start(event);
+      confirmBox(`Use ${adapter.name} for copies`, `${nameOf(current)} stays the main ERP. ${adapter.name} also gets drafts of accepted invoices, updates of these drafts and the PDFs, with its own mappings. BillCraft reads no payments, bank data or vendor changes from it. Nothing is sent until you turn on “Send accepted invoices automatically” or send invoices yourself.`,
+        "Use for copies", () => start());
+    };
     const turnOn = (event) => {
       const start = send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision, turns_off: replaced?.id ?? null }, replaced
         ? `${adapter.name} is on, and ${nameOf(replaced)} is off` : "The connection is on");
       if (!replaced) return start(event);
       const name = nameOf(replaced);
       confirmBox(`Switch to ${adapter.name}`, [
-        isOn(replaced) ? `Only one ERP can be on in an organization, so this turns ${name} off.` : `${name} is off already.`,
+        isOn(replaced) ? `An organization has one main ERP, so this turns ${name} off.` : `${name} is off already.`,
         `It keeps its settings, key, mappings and linked invoices, and you can switch back.`,
         `Invoices that wait for ${name} now, and those accepted before you switch back, are not sent there automatically. After switching back, send them under ERP Sync → Preview existing invoices.`,
         replaced.live?.vendors ? "Its vendor sync also has to be started again for each vendor." : null,
@@ -4511,14 +4557,16 @@ function erpSetup(packageId, plugin) {
     wrap.replaceChildren(...setupLayout({
       name: adapter?.name || packageId, website: plugin?.homepage, description: plugin?.definition?.description,
       meta: [`Organization: ${S.state?.organization || "this organization"}`, "ERP", adapter ? `Version ${displayVersion(adapter.version)}` : null],
-      state: enabled ? ["On", "on"] : review ? ["Needs approval", "warn"] : connection ? ["Off", ""] : ["Not set up", ""],
-      action: enabled || review ? button("Turn off", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "The connection is off")) : null,
+      state: enabled ? [copies ? "On as second ERP" : "On", "on"] : review ? ["Needs approval", "warn"] : connection ? ["Off", ""] : ["Not set up", ""],
+      action: enabled || review || copies ? button(enabled || review ? "Turn off" : "Stop copies", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "The connection is off")) : null,
       status,
     },
     connection?.status === "adapter_missing" ? h("div", { class: "row" }, pluginMissing("erp", packageId, "Install it again to use the connection. The settings stay.")) : null,
     connection && !enabled && ERP_STATUS[connection.status] ? h("p", { class: "notice" }, ERP_STATUS[connection.status]) : null,
-    other.map((saved) => h("p", { class: "notice" }, isOn(saved) ? `${nameOf(saved)} is on in this organization. You can set up ${adapter?.name || packageId} without changing it. Only one ERP can be on, so turning this one on turns ${nameOf(saved)} off.`
-      : `${nameOf(saved)} is also set up in this organization, but off. Its settings stay. Only one ERP can be on at a time.`)),
+    copies && !enabled && !review ? h("p", { class: "notice" }, "The copies are paused. If you stopped them, a transfer to this ERP was still open. Turn the copies on again, wait for the transfer or decide about it in the invoice details, and then stop them.") : null,
+    other.map((saved) => h("p", { class: "notice" }, isOn(saved) ? `${nameOf(saved)} is on in this organization. ${saved.copies ? "It gets copies of the invoices." : copies ? `It is the main ERP, and ${adapter?.name || packageId} gets copies of the invoices.`
+      : `You can set up ${adapter?.name || packageId} without changing it. Then either use it for copies of the invoices, or switch to it, which turns ${nameOf(saved)} off.`}`
+      : `${nameOf(saved)} is also set up in this organization, but off. Its settings stay.`)),
     adapter ? setupSection("connection",
       field("ERP address", origin, "The address where you open the ERP, starting with https://."),
       field(keyLabel, secretField(credential), `${adapter.authorization === "token" ? "Enter it as key:secret, without “token”." : "Enter it without “Bearer”."} Use an ERP account with access to this company only.`),
@@ -4530,10 +4578,12 @@ function erpSetup(packageId, plugin) {
     adapter ? setupSection("requests", setupRequests(requests),
       folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
     unattended ? setupSection("options", unattended,
-      adapter && isCurrent && h("div", { class: "row" }, h("a", { class: "btn", href: "#/settings/erp-mappings" }, "Map vendors and tags"), h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync"), h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
+      adapter && (isCurrent || copies) && h("div", { class: "row" }, h("a", { class: "btn", href: erpHash("erp-mappings", copies && connection) }, "Map vendors and tags"), h("a", { class: "btn", href: erpHash("erp-sync", copies && connection) }, "Open ERP Sync"), isCurrent && h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
     live ? setupSection("live", live, uploads, linking, vendors, share) : null,
-    adapter && !enabled ? setupSection("enable", h("div", { class: "row" }, button(review ? "Approve and turn on" : "Turn on",
-      afterSaving(turnOn), "primary"))) : null,
+    adapter && (!enabled || copies) ? setupSection("enable", h("div", { class: "row" },
+      copies && !enabled ? button(review ? "Approve and turn on for copies" : "Turn on for copies", afterSaving(sendCopies), "primary") : null,
+      button(copies ? "Switch to this ERP" : review ? "Approve and turn on" : "Turn on", afterSaving(turnOn), copies ? "" : "primary"),
+      connection && current && !isCurrent && !copies ? button("Use for copies", afterSaving(sendCopies)) : null)) : null,
     setupSection("remove", h("p", { class: "muted" }, "Records in the ERP stay unchanged."), h("div", { class: "row" },
       connection ? button("Remove connection", () => confirmBox("Remove ERP connection", `Remove the connection of ${adapter?.name || packageId}, its key and its mappings? Records in the ERP stay unchanged.`, "Remove",
         () => send("DELETE", "", { revision: connection.revision }, "Connection removed")()), "danger") : null,
@@ -4563,7 +4613,7 @@ function erpResolution(found) {
   })[found.status]();
 }
 
-function erpMappings() {
+function erpMappings(erp, picker) {
   const org = currentOrg;
   const status = h("p", { class: "small", role: "status" }, "");
   const list = h("div", {}, h("p", { class: "muted" }, "Loading…"));
@@ -4594,9 +4644,9 @@ function erpMappings() {
   };
   // Drafts that were sent without the tag can receive it now.
   const offerUpdates = async () => {
-    const sync = await api("GET", "/api/erp-sync").catch(() => null);
+    const sync = await api("GET", erpPath("/api/erp-sync", erp)).catch(() => null);
     const count = sync?.unattended ? 0 : sync?.links.filter((link) => link.can_send && link.changes.some((change) => change.field === "tags")).length;
-    if (count && org === currentOrg) status.replaceChildren(`${count} ${count === 1 ? "draft was" : "drafts were"} sent with other tags. `, h("a", { href: "#/settings/erp-sync" }, "Review and update"));
+    if (count && org === currentOrg) status.replaceChildren(`${count} ${count === 1 ? "draft was" : "drafts were"} sent with other tags. `, h("a", { href: erpHash("erp-sync", erp) }, "Review and update"));
   };
   const save = async (kind, item, target) => {
     const reply = await api("PUT", "/api/erp-mappings", { revision: listing.revision, subject: kind, id: item.id, target })
@@ -4640,7 +4690,7 @@ function erpMappings() {
   const exclude = (tag) => async (event) => {
     const input = event.target;
     input.disabled = true;
-    try { show(await api("PUT", "/api/erp-mappings/exclusion", { tag: tag.id, excluded: input.checked }), "Saved"); }
+    try { show(await api("PUT", "/api/erp-mappings/exclusion", { tag: tag.id, excluded: input.checked, ...(erp && { connection: erp.id }) }), "Saved"); }
     catch (error) { input.checked = tag.excluded; input.disabled = false; failed(error); }
   };
   const REQUIRED = { optional: "Invoices are sent without this tag unless it is mapped", warning: "Warns unless it is mapped", error: "Blocks its invoices unless it is mapped" };
@@ -4679,12 +4729,12 @@ function erpMappings() {
       sections("vendor", listing.vendors, "No vendors yet."),
     ].flat(Infinity).filter(Boolean));
   };
-  api("GET", "/api/erp-mappings").then((reply) => {
+  api("GET", erpPath("/api/erp-mappings", erp)).then((reply) => {
     show(reply);
     if (org === currentOrg && reply.revision && reply.tags.length) return check(false);
   }, (error) => { if (org === currentOrg) list.replaceChildren(h("p", { class: "notice" }, error.message)); });
   return h("div", { class: "content", style: "max-width:900px" },
-    h("p", { class: "muted" }, "Choose which ERP record each vendor and tag belongs to. BillCraft saves the record's ID, so you can rename either side."), status, list);
+    h("p", { class: "muted" }, "Choose which ERP record each vendor and tag belongs to. BillCraft saves the record's ID, so you can rename either side."), picker, status, list);
 }
 
 const ERP_PREVIEW = {
@@ -4732,9 +4782,9 @@ function erpFinding(found) {
   })[found.code]?.() ?? found.code;
 }
 
-async function erpPreview(ids) {
+async function erpPreview(ids, erp = null) {
   const org = currentOrg;
-  const { revision } = await api("GET", "/api/erp-mappings");
+  const { revision } = await api("GET", erpPath("/api/erp-mappings", erp));
   if (org !== currentOrg) return;
   if (!revision) return needsSettings("Connect an ERP first", "#/settings/erp");
   const progress = h("p", { role: "status" }, "");
@@ -4799,9 +4849,10 @@ async function erpPreview(ids) {
     }));
     update();
   };
-  modal("ERP preview", [h("p", { class: "muted" }, "Review the selected invoices before sending them as drafts with their original PDFs."), progress, results,
+  const picker = erpPicker(erp, (other) => { progress.closest(".modal-back").remove(); erpPreview(ids, other).catch(fail); });
+  modal("ERP preview", [h("p", { class: "muted" }, "Review the selected invoices before sending them as drafts with their original PDFs."), picker, progress, results,
     h("div", { class: "row" }, send,
-      only("admin", h("a", { href: "#/settings/erp-mappings", onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings")))], [], true);
+      only("admin", h("a", { href: erpHash("erp-mappings", erp), onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings")))], [], true);
   try {
     for (let at = 0; at < ids.length; at += 10) {
       progress.textContent = `Checking ${at + 1}–${Math.min(at + 10, ids.length)} of ${ids.length}…`;
@@ -4896,9 +4947,9 @@ function erpLinkContent(link, act) {
   ];
 }
 
-function erpLinkLine(id) {
+function erpLinkLine(id, erp = null) {
   const org = currentOrg;
-  const path = `/api/erp-links/${encodeURIComponent(id)}`;
+  const path = erpPath(`/api/erp-links/${encodeURIComponent(id)}`, erp);
   const panel = h("div", { class: "erp-link small", hidden: true, role: "status" });
   let timer, last, request = 0;
   const active = () => org === currentOrg && panel.isConnected;
@@ -4907,7 +4958,7 @@ function erpLinkLine(id) {
     const state = JSON.stringify(link);
     if (state !== last) {
       last = state;
-      panel.replaceChildren(...(link ? [field("ERP record", h("div", {}, erpLinkContent(link, act)))] : []));
+      panel.replaceChildren(...(link ? [field(erpLabel("ERP record", erp), h("div", {}, erpLinkContent(link, act)))] : []));
     }
     if (link?.status === "updating" || link && !link.checked_at) timer = setTimeout(refresh, 3000);
   };
@@ -4944,7 +4995,7 @@ function erpLinkLine(id) {
 }
 
 // Everything about the ERP that needs a decision, and the transfer of existing invoices.
-function erpSync() {
+function erpSync(erp, picker, next) {
   const org = currentOrg;
   const status = h("p", { class: "small", role: "status" }, "");
   const body = h("div", {}, h("p", { class: "muted" }, "Loading…"));
@@ -4972,7 +5023,7 @@ function erpSync() {
       timer = setTimeout(refresh, 5000);
     }
   };
-  const act = (link, action) => run(() => api("POST", `/api/erp-links/${encodeURIComponent(link.document)}`, { action, version: link.version }), action === "check" ? "Checking the ERP record…" : "");
+  const act = (link, action) => run(() => api("POST", erpPath(`/api/erp-links/${encodeURIComponent(link.document)}`, erp), { action, version: link.version }), action === "check" ? "Checking the ERP record…" : "");
   const section = (title, rows) => rows.length ? [h("h2", {}, `${title} (${rows.length})`), h("div", { class: "rows" }, rows)] : null;
   const backfillRows = (sync, backfill) => {
     const failed = backfill.rows.filter((row) => row.message);
@@ -5030,7 +5081,7 @@ function erpSync() {
       h("div", { class: "row" },
         h("span", { class: "muted small" }, `Unattended sync is ${sync.unattended ? "on" : "off"} · ${sync.linked} linked · ${sync.active} in progress`), h("span", { class: "spacer" }),
         updates.length > 1 ? h("button", { class: "btn", onclick: () => run(async () => {
-          for (const link of updates) await api("POST", `/api/erp-links/${encodeURIComponent(link.document)}`, { action: "send", version: link.version });
+          for (const link of updates) await api("POST", erpPath(`/api/erp-links/${encodeURIComponent(link.document)}`, erp), { action: "send", version: link.version });
         }, "Changes queued for the ERP.") }, `Send all ${updates.length} changes`) : null,
         sync.enabled ? h("button", { class: "btn", onclick: () => run(() => api("POST", "/api/erp-sync/check", { revision: sync.revision }), "Checking the linked invoices…") }, "Check now") : null),
       section("Needs a decision", sync.links.map((link) => h("div", { class: "rowi", "data-entry": link.document }, h("div", { class: "t" }, h("div", {}, name(link)), erpLinkContent(link, act)), link.exists && !link.orphan ? open(link) : null))),
@@ -5038,7 +5089,7 @@ function erpSync() {
       section("Waiting to be sent", sync.waiting.map((row) => h("div", { class: "rowi", "data-entry": row.document }, h("div", { class: "t" }, h("div", {}, name(row)),
         row.findings.map((found) => h("div", { class: "d" }, erpFinding(found))), row.message ? h("div", { class: "d" }, row.message) : null),
         h("span", { class: `badge ${row.held ? "amber" : ""}` }, row.held ? "Needs review" : "Waiting"),
-        row.held && sync.enabled ? h("button", { class: "btn sm", onclick: () => erpPreview([row.document]).catch(fail) }, "ERP preview") : open(row)))),
+        row.held && sync.enabled ? h("button", { class: "btn sm", onclick: () => erpPreview([row.document], erp).catch(fail) }, "ERP preview") : open(row)))),
       sync.links.length + sync.transfers.length + sync.waiting.length ? null : h("p", { class: "muted" }, "Nothing needs a decision."),
       h("h2", {}, "Existing invoices"),
       h("p", { class: "muted small" }, "Preview the accepted invoices that the ERP does not have yet. BillCraft sends nothing until you confirm, and you can close this page while it checks."),
@@ -5057,9 +5108,12 @@ function erpSync() {
     if (!active()) return;
     const sequence = ++request;
     try {
-      const sync = await api("GET", "/api/erp-sync");
+      const sync = await api("GET", erpPath("/api/erp-sync", erp));
       if (!active() || sequence !== request) return;
       show(sync);
+      // The issue can be about the copy in another ERP.
+      const opened = next && openedEntry("erp_records");
+      if (opened && ![...sync.links, ...sync.transfers, ...sync.waiting].some((row) => row.document === opened)) { clearTimeout(timer); return next(); }
       showOpened("erp_records", body, "This ERP record no longer needs a decision");
     } catch (error) {
       if (!active() || sequence !== request) return;
@@ -5069,7 +5123,7 @@ function erpSync() {
   };
   queueMicrotask(refresh);
   return h("div", { class: "content", style: "max-width:900px" },
-    h("p", { class: "muted" }, "BillCraft owns the reviewed invoice and the ERP owns its accounting record. BillCraft never changes a posted invoice or overwrites an edit without asking."), status, body);
+    h("p", { class: "muted" }, "BillCraft owns the reviewed invoice and the ERP owns its accounting record. BillCraft never changes a posted invoice or overwrites an edit without asking."), picker, status, body);
 }
 
 // ---------- vendors that are the same in the ERP ----------
@@ -5530,9 +5584,9 @@ function erpTransferContent(transfer, act) {
   ];
 }
 
-function erpTransferLine(id) {
+function erpTransferLine(id, erp = null) {
   const org = currentOrg;
-  const path = `/api/erp-transfers/${encodeURIComponent(id)}`;
+  const path = erpPath(`/api/erp-transfers/${encodeURIComponent(id)}`, erp);
   const panel = h("div", { class: "erp-transfer small", hidden: true, role: "status" });
   let timer;
   let request = 0;
@@ -5543,7 +5597,7 @@ function erpTransferLine(id) {
     const state = JSON.stringify(transfer);
     if (state !== last) {
       last = state;
-      panel.replaceChildren(...(transfer ? [field("ERP transfer", h("div", {}, erpTransferContent(transfer, act)))] : []));
+      panel.replaceChildren(...(transfer ? [field(erpLabel("ERP transfer", erp), h("div", {}, erpTransferContent(transfer, act)))] : []));
     }
     if (working && !transfer?.working) document.querySelectorAll(".erp-link").forEach((other) => other.dispatchEvent(new Event("erp-link-changed")));
     working = transfer?.working;
@@ -5612,6 +5666,7 @@ function notificationForm(data, redraw, body) {
     overdue: toggle("Overdue invoices", null, settings.overdue),
     monthly_export: toggle("Monthly exports", "A month is incomplete, failed, or changed after its export.", settings.monthly_export),
     collection: toggle("Collecting invoices", "An integration failed, or its sign-in expired.", settings.collection),
+    missing_invoices: toggle("Missing invoices", "A regular invoice of a vendor did not arrive.", settings.missing_invoices),
     other: toggle("Missing data and other failures", "Missing tags, PDFs and due dates, failed exports, ERP records and old bank data.", settings.other),
   };
   const details = toggle("Name the invoices", "Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers.", settings.details);
@@ -5627,7 +5682,7 @@ function notificationForm(data, redraw, body) {
   const values = () => ({
     channel: channel.value, recipient: recipient.value, url: address("webhook", url), service: address("service", service), hour: Number(hour.value),
     before_due: kinds.before.input.checked ? Number(days.value) : null, overdue: kinds.overdue.input.checked,
-    monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, other: kinds.other.input.checked, details: details.input.checked,
+    monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, missing_invoices: kinds.missing_invoices.input.checked, other: kinds.other.input.checked, details: details.input.checked,
   });
   const run = (work, done) => async (event) => {
     const button = event.currentTarget;
@@ -5663,7 +5718,7 @@ function notificationForm(data, redraw, body) {
     h("p", { class: "muted" }, "BillCraft sends one message a day at most, and only if there is something new under ", h("a", { href: "#/attention" }, "Open Issues"), ". It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent."),
     settings.paused ? h("p", { class: "notice" }, "Notifications are paused, because this installation was restored from a backup. Save these settings to turn them on again.") : null,
     h("div", { class: "section-title" }, "Tell me about"),
-    h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field("Days before the due date", days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.other),
+    h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field("Days before the due date", days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.missing_invoices, kinds.other),
     h("div", { class: "section-title" }, "How"),
     noServer,
     h("div", { class: "rows" }, rowItem("Channel", null, channel), email, chat, hook, rowItem("Not before", "Hour of the day, from 0 to 23.", hour)),
@@ -7776,6 +7831,9 @@ function mailDecisions(vendor) {
   return box;
 }
 
+const RHYTHMS = [["automatic", "Automatic, from the invoice dates"], ["monthly", "Every month"], ["two_months", "Every two months"], ["quarterly", "Every three months"],
+  ["half_yearly", "Every six months"], ["yearly", "Every year"], ["off", "No warning"]];
+
 function vendorForm({ vendor, detected, sender, assign } = {}) {
   const sourceOrg = currentOrg;
   const data = vendor || detected?.fields || {};
@@ -7784,6 +7842,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
     postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID", iban: "IBAN", bic: "BIC / SWIFT",
     other_names: "Other names", sender_addresses: "Exact sender addresses", domains: "Email domains",
   };
+  const rhythm = vendor ? sel(vendor.rhythm || "automatic", RHYTHMS, { "aria-label": "Regular invoices" }) : null;
   const inputs = Object.fromEntries(Object.entries(labels).map(([key, label]) => {
     const value = Array.isArray(data[key]) ? data[key].join("\n") : data[key] || "";
     const attrs = { "aria-label": label };
@@ -7791,6 +7850,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
       ? h("textarea", { ...attrs, rows: 2, value })
       : inp(value, { ...attrs, type: key === "contact_email" ? "email" : "text" })];
   }));
+  if (rhythm) inputs.rhythm = rhythm;
   const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
   const entered = () => {
@@ -7820,6 +7880,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
       inputs.sender_addresses.value = [...new Set([...addresses(), sender])].join("\n");
     } }, `Use sender address · ${sender}`) : null,
     inputField("domains", "Use one domain per line. Shared domain matches go to Inbox review."),
+    rhythm ? field("Regular invoices", rhythm, "BillCraft lists an invoice under Open Issues when it does not arrive in time.") : null,
     vendor ? mailDecisions(vendor) : null,
   ];
   modal(vendor ? "Edit vendor" : "Add vendor", body, [{
@@ -7860,7 +7921,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
 }
 
 const MERGE_LABELS = { name: "Name", contact_email: "Contact email", website: "Website", postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID",
-  bank: "Bank details", acceptance: "Email invoices" };
+  bank: "Bank details", acceptance: "Email invoices", rhythm: "Regular invoices" };
 const ACCEPTANCE_LABELS = { manual_review: "Manual review", auto_accepted: "Auto accepted", ignored: "Ignored" };
 
 // What a merge does apart from the details that the person chooses.
@@ -7891,6 +7952,7 @@ function mergeVendors(vendor) {
       h("input", { type: "radio", name, checked: side === selected, onchange: () => choose(side) }),
       h("div", {}, h("div", { class: "merge-value" }, value || "Empty"), value === from ? null : h("div", { class: "muted small" }, from)))));
   const shown = (field, values) => field === "acceptance" ? ACCEPTANCE_LABELS[values[0]]
+    : field === "rhythm" ? new Map(RHYTHMS).get(values[0] || "automatic")
     : field === "bank" ? [printIban(values[0]), values[1]].filter(Boolean).join(" · ") : values[0];
   const draw = () => {
     const { keep, duplicate } = review;

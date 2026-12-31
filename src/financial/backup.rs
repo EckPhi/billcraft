@@ -21,6 +21,9 @@ pub(crate) struct Entry {
     /// Not the current connection of the organization.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     parked: bool,
+    /// Gets copies next to the current connection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    copies: bool,
     companies: Vec<Company>,
     transfers: Vec<Saved>,
 }
@@ -56,6 +59,7 @@ pub(crate) fn save(db: &Connection, state: &State) -> Result<Vec<Entry>> {
             }
             entries.push(Entry {
                 companies,
+                copies: record.copies,
                 parked: !storage::is_current(db, &org.id, &record.id)?,
                 transfers: transfer::unfinished(db, &scope(&org.id, &record))?,
                 org: org.id.clone(),
@@ -119,6 +123,7 @@ pub(crate) fn restore(db: &mut Connection, state: &State, entries: Vec<Entry>) -
             revision: new_id(),
             last_test: None,
             unattended: false,
+            copies: entry.parked && entry.copies,
         };
         let current = scope(&entry.org, &record);
         let tx = db.transaction()?;

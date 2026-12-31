@@ -33,9 +33,9 @@ The optional `authorization` field in the manifest names the scheme in the `Auth
 
 ### Connection settings
 
-An organization can set up several ERP plugins, and one of them can be on. Open the ERP plugin from **Settings → Plugins** and enter the ERP address, credential and company. If the adapter supports it, **Load companies** lists the companies that the account can use, and fills in the one you choose. The page lists the requests that the adapter can make. Turning the connection on approves them for this installation of the package. After an update or a new installation, the connection is unusable until someone approves it again.
+An organization can set up several ERP plugins. One of them is the main ERP, and another one can get [copies of the invoices](#copies-for-a-second-erp). Open the ERP plugin from **Settings → Plugins** and enter the ERP address, credential and company. If the adapter supports it, **Load companies** lists the companies that the account can use, and fills in the one you choose. The page lists the requests that the adapter can make. Turning the connection on approves them for this installation of the package. After an update or a new installation, the connection is unusable until someone approves it again.
 
-- Each ERP plugin keeps its own connection. Setting up a second one changes nothing for the first. Turning one on turns the other off, after a confirmation. The one that is off keeps its credential, mappings, linked invoices, bank data and options, so you can switch back. See [Switch between ERPs](#switch-between-erps).
+- Each ERP plugin keeps its own connection. Setting up a second one changes nothing for the first. Turning one on turns the main ERP off, after a confirmation, unless you use it for copies. The one that is off keeps its credential, mappings, linked invoices, bank data and options, so you can switch back. See [Switch between ERPs](#switch-between-erps).
 - Another ERP address counts as a new ERP. The connection gets a new ID, is disabled, and loses its credential and mappings. Changing only the company keeps the ID and credential, but disables the connection.
 - BillCraft never returns the credential. It is stored in the instance database, which only the account running BillCraft can read, and [encrypted](setup.md#encrypt-saved-credentials) if BillCraft has a key. Browsers can only replace or remove it, and API tokens cannot use the connection.
 - Before each attempt, BillCraft checks that the connection is still enabled and unchanged, and only then reads the credential. Disabling a connection therefore also stops retries.
@@ -46,11 +46,24 @@ An organization can set up several ERP plugins, and one of them can be on. Open 
 
 Open the page of the ERP plugin that you want to use and select **Turn on**. The confirmation names the ERP that this turns off.
 
-- Mappings, ERP Sync, ERP Vendors, ERP Bank Data and the status in the invoice details always show the ERP that was turned on last. Nothing is sent to another one or read from it.
+- Mappings, ERP Sync, ERP Vendors, ERP Bank Data and the status in the invoice details show the ERP that was turned on last, the main ERP. Nothing is sent to an ERP that is off or read from it.
 - An invoice that was sent to one ERP has no ERP record in the other one, so you can send it there, too. After you switch back, BillCraft still knows the record, and does not send the invoice again. Until you send it to the new ERP, its details show the last transfer to the previous one, with its name.
 - A transfer that is not finished holds up the switch, so that BillCraft always learns its result. Wait for it, or cancel or resolve it in the invoice details.
 - Invoices that wait for the unattended sync leave the queue. Those, and invoices that you accept while an ERP is off, are not sent there by themselves after you switch back. Use the [review of existing invoices](#existing-invoices).
 - After you switch back, start the [vendor sync](#vendor-sync) of each vendor again, because its details can have changed meanwhile.
+
+### Copies for a second ERP
+
+A second ERP can get the same invoices as the main one, for example to compare both. Set up its plugin, and select **Use for copies** instead of **Turn on**.
+
+- It gets drafts of accepted invoices and credit notes, updates of these drafts and the original PDFs. It has its own mappings, queue, linked records and its own switch for the unattended sync, which starts off.
+- BillCraft reads the drafts back to notice edits, as in the main ERP. It reads no bank data or payments from the second ERP, does not sync vendors with it, and opens no live connection to it. The BillCraft page in that ERP is therefore not connected. Whether an invoice is paid comes only from the main ERP.
+- **ERP Mappings**, **ERP Sync** and the ERP preview let you choose the ERP. The invoice details show the record and transfer in both.
+- The two do not wait for each other. If the second one fails or rejects its credential, the main one continues, and the other way round.
+- Tags that keep invoices out of the ERP apply to both.
+- **Turn off** ends the copies. The second ERP keeps its settings, mappings and linked invoices, but BillCraft reports nothing about it any more. If a transfer to it is still open, the copies are only paused. Turn them on again, wait for the transfer or decide about it in the invoice details, and then turn them off. Either way, the unattended sync is off until you turn it on again. A rejected credential or an update of the plugin also pauses them: accepted invoices then wait until you turn the copies on again.
+- To swap the roles, select **Switch to this ERP** on the page of the second one. The former main ERP is then off, and you can use it for copies. Its unattended sync is then off until you turn it on again.
+- If you remove the main ERP, the second one becomes the main ERP and stays off until you turn it on.
 
 ### Mappings and preview
 
@@ -442,7 +455,7 @@ The `data` of `find_vendors`:
 - `version` rises only with a change that an ERP module could misunderstand. The ERP must ignore sections and fields that it does not know, and show an unknown `kind` in a general way.
 - `count` is complete. `entries` holds the first 50.
 - `id` stays the same while the entry is open, and is unique in its section.
-- `kind` is `review` in the Inbox, `erp_sync` for ERP records, and one of these for issues: `vendor_sync`, `overdue`, `partly_paid`, `no_due_date`, `overpaid`, `payment_unknown`, `type_question`, `missing_tag`, `missing_pdf`, `export_failed`, `monthly_export`, `bank_data`, `collection` or `plugin_missing`.
+- `kind` is `review` in the Inbox, `erp_sync` for ERP records, and one of these for issues: `vendor_sync`, `overdue`, `partly_paid`, `no_due_date`, `overpaid`, `payment_unknown`, `type_question`, `missing_tag`, `missing_pdf`, `missing_invoice`, `export_failed`, `monthly_export`, `bank_data`, `collection` or `plugin_missing`.
 - `title` is the vendor, or else the name of the export destination, integration or plugin. `invoice_number` is the file name if there is no number yet. `month` belongs to a monthly export. `amount` is the total in the Inbox, and the open or overpaid amount of an issue. Everything except `id`, `kind`, `count` and `entries` can be null.
 - `url` starts with http or https and contains no credential. It is null without an address. For `bank_data` it opens the list.
 

@@ -112,12 +112,38 @@ pub struct Tools {
     pub languages: String,
 }
 
+/// winget unpacks Poppler to `<package>/poppler-<version>/Library/bin`.
+fn winget_poppler(packages: &Path) -> Vec<PathBuf> {
+    let folders = |dir: &Path, start: &str| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(start))
+            .map(|entry| entry.path())
+            .collect()
+    };
+    folders(packages, "oschwartz10612.Poppler")
+        .iter()
+        .flat_map(|package| folders(package, "poppler-"))
+        .map(|version| version.join("Library/bin"))
+        .collect()
+}
+
 impl Tools {
     pub fn from_env() -> Self {
         let mut dirs: Vec<PathBuf> = std::env::var_os("BC_PDF_TOOLS_DIR")
             .map(|dir| std::env::split_paths(&dir).collect())
             .unwrap_or_default();
-        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+        if cfg!(windows) {
+            // The Tesseract installer does not change PATH. winget does, but a running desktop can
+            // keep the old one until the next sign-in.
+            let folder = |name, path| Some(PathBuf::from(std::env::var_os(name)?).join(path));
+            dirs.extend(folder("ProgramFiles", "Tesseract-OCR"));
+            if let Some(packages) = folder("LOCALAPPDATA", r"Microsoft\WinGet\Packages") {
+                dirs.extend(winget_poppler(&packages));
+            }
+        } else {
+            dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+        }
         Self {
             dirs,
             search_path: true,
@@ -129,13 +155,14 @@ impl Tools {
     }
 
     pub fn find(&self, name: &str) -> Option<PathBuf> {
+        let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
         let path = self.search_path.then(|| std::env::var_os("PATH")).flatten();
         let path_dirs = path.iter().flat_map(std::env::split_paths);
         self.dirs
             .iter()
             .cloned()
             .chain(path_dirs)
-            .map(|dir| dir.join(name))
+            .map(|dir| dir.join(&name))
             .find(|file| file.is_file())
     }
 
@@ -215,6 +242,12 @@ impl Tools {
                     .collect(),
             ));
         }
+        #[cfg(windows)]
+        let output = std::process::Output {
+            // Every tool prints text, with Windows line ends.
+            stdout: without_carriage_returns(output.stdout),
+            ..output
+        };
         Ok(output.stdout)
     }
 
@@ -245,6 +278,13 @@ impl Tools {
             .collect();
         (!usable.is_empty()).then(|| usable.join("+"))
     }
+}
+
+#[cfg(windows)]
+fn without_carriage_returns(mut text: Vec<u8>) -> Vec<u8> {
+    let mut bytes = text.clone().into_iter().skip(1);
+    text.retain(|&byte| !(bytes.next() == Some(b'\n') && byte == b'\r'));
+    text
 }
 
 #[derive(Debug)]
@@ -632,6 +672,15 @@ async fn read_pdf(store: &Store, file: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_carriage_returns_at_line_ends_are_removed() {
+        let text = without_carriage_returns(b"a\r\n\r\nb\rc\n\r".to_vec());
+        assert_eq!(text, b"a\n\nb\rc\n\r");
+        assert!(without_carriage_returns(Vec::new()).is_empty());
+    }
+
     use crate::model::Document;
     use serde_json::json;
 
@@ -902,17 +951,30 @@ mod tests {
                 .unwrap()
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(version, 12);
+            assert_eq!(version, 13);
             assert_eq!(store.text_rows().unwrap(), 0);
         }
+    }
+
+    #[test]
+    fn finds_poppler_from_winget() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = "oschwartz10612.Poppler_Microsoft.Winget.Source_8wekyb3d8bbwe";
+        let bin = dir.path().join(package).join("poppler-25.07.0/Library/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(dir.path().join("Other.Package/poppler-1")).unwrap();
+        assert_eq!(winget_poppler(dir.path()), [bin]);
+        assert!(winget_poppler(&dir.path().join("missing")).is_empty());
     }
 
     // ---------- extraction, with stand-in tools ----------
 
     use std::path::Path;
 
+    #[cfg(unix)]
     const LONG: &str = "Rechnung Projekt Apollo Gesamtbetrag 1.234,56 EUR";
 
+    #[cfg(unix)]
     fn tool(dir: &Path, name: &str, body: &str) {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
@@ -920,6 +982,7 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    #[cfg(unix)]
     /// Three pages: page 1 has text, pages 2 and 3 only images (a footer is not enough text).
     fn poppler(dir: &Path, pages: u32) {
         tool(dir, "pdfinfo", &format!("echo 'Pages:          {pages}'"));
@@ -936,6 +999,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn tesseract(dir: &Path, langs: &str) {
         tool(
             dir,
@@ -959,6 +1023,7 @@ echo "Scanned page $(cat "$1") in $4""#
         extract(b"%PDF-1.7", &tools(dir), &limits).await
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn reads_every_page_and_ocrs_only_image_pages() {
         let dir = tempfile::tempdir().unwrap();
@@ -974,6 +1039,7 @@ echo "Scanned page $(cat "$1") in $4""#
         assert_eq!(pages[2].trim(), "Scanned page 3 in eng+deu");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn ocr_uses_only_installed_languages() {
         let dir = tempfile::tempdir().unwrap();
@@ -983,6 +1049,7 @@ echo "Scanned page $(cat "$1") in $4""#
         assert!(read.text.contains("Scanned page 2 in eng\n"), "{read:?}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn missing_ocr_keeps_the_embedded_text_as_partial() {
         let dir = tempfile::tempdir().unwrap();
@@ -994,6 +1061,7 @@ echo "Scanned page $(cat "$1") in $4""#
         assert!(read.text.starts_with(LONG));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_scan_without_ocr_tools_is_unavailable() {
         let dir = tempfile::tempdir().unwrap();
@@ -1012,6 +1080,7 @@ echo "Scanned page $(cat "$1") in $4""#
         assert!(read.missing_tool && read.text.is_empty());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_unreadable_pdf_fails() {
         let dir = tempfile::tempdir().unwrap();
@@ -1023,6 +1092,7 @@ echo "Scanned page $(cat "$1") in $4""#
         assert!(read.error.is_some());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn blank_scans_are_empty() {
         let dir = tempfile::tempdir().unwrap();
@@ -1038,6 +1108,7 @@ echo "Scanned page $(cat "$1") in $4""#
         assert_eq!(read.ocr_pages, 3);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn limits_leave_pages_unread() {
         let dir = tempfile::tempdir().unwrap();
@@ -1081,6 +1152,7 @@ echo "Scanned page $(cat "$1") in $4""#
         assert!(!bytes.missing_tool);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_time_budget_stops_extraction() {
         let dir = tempfile::tempdir().unwrap();
@@ -1096,6 +1168,7 @@ echo "Scanned page $(cat "$1") in $4""#
         assert_eq!(read.status, TextStatus::Failed);
     }
 
+    #[cfg(unix)]
     async fn text_of(store: &Store, doc: &Document) -> Extraction {
         for _ in 0..200 {
             if let PdfText::Read(read) = store.pdf_text(doc).unwrap() {
@@ -1106,6 +1179,7 @@ echo "Scanned page $(cat "$1") in $4""#
         panic!("no text for {}", doc.id);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_worker_backfills_and_reads_new_invoices() {
         let tools_dir = tempfile::tempdir().unwrap();
@@ -1128,6 +1202,7 @@ echo "Scanned page $(cat "$1") in $4""#
         worker.abort();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_worker_records_a_missing_pdf_file_as_failed() {
         let tools_dir = tempfile::tempdir().unwrap();
@@ -1147,6 +1222,7 @@ echo "Scanned page $(cat "$1") in $4""#
         worker.abort();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_worker_reads_invoices_restored_from_the_trash() {
         let tools_dir = tempfile::tempdir().unwrap();
@@ -1174,6 +1250,7 @@ echo "Scanned page $(cat "$1") in $4""#
         worker.abort();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn ocr_renders_pages_at_a_bounded_size() {
         let dir = tempfile::tempdir().unwrap();
@@ -1195,6 +1272,7 @@ echo "Scanned page $(cat "$1") in $4""#
         assert!(!options.contains("-r "), "{options}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn missing_ocr_languages_count_as_a_missing_tool() {
         let dir = tempfile::tempdir().unwrap();

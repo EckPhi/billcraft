@@ -200,7 +200,12 @@ impl Fixture {
 
     /// Installs a second ERP plugin and saves a connection for it, without turning it on.
     async fn add_other_erp(&self, origin: &str) -> Value {
-        let (mut definition, module) = adapter("1.0.0", HEALTH, "health");
+        let package = adapter("1.0.0", HEALTH, "health");
+        self.add_erp(origin, package).await
+    }
+
+    async fn add_erp(&self, origin: &str, package: (Value, Vec<u8>)) -> Value {
+        let (mut definition, module) = package;
         definition["id"] = json!("other-erp");
         definition["name"] = json!("Other ERP");
         let file = self.directory.path().join("packages/other.zip");
@@ -380,7 +385,13 @@ async fn an_unreachable_erp_is_not_a_rejected_credential() {
     fixture.connect(&address(&service)).await;
     let (_, tested) = fixture.test().await;
     let result = &tested["connection"]["last_test"];
-    assert_eq!(result["outcome"], "unreachable");
+    // Windows tries a refused connection again for two seconds, longer than the limit in tests.
+    let outcome = if cfg!(windows) {
+        "timed_out"
+    } else {
+        "unreachable"
+    };
+    assert_eq!(result["outcome"], outcome);
     assert_eq!(result["http_status"], Value::Null);
 }
 

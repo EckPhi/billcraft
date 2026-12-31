@@ -329,6 +329,23 @@ impl Store {
         self.dir.join("profiles").join(integration_id)
     }
 
+    /// Removes the browser data of an integration, with its sign-in.
+    pub async fn remove_profile(&self, integration_id: &str) -> std::io::Result<()> {
+        let dir = self.profile_dir(integration_id);
+        // A browser that is just closing can still write files, and on Windows it locks them.
+        let mut attempts = if cfg!(windows) { 40 } else { 8 };
+        loop {
+            attempts -= 1;
+            match std::fs::remove_dir_all(&dir) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(_) if attempts > 0 => {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
     pub fn read_pdf(&self, doc: &Document) -> std::io::Result<Vec<u8>> {
         std::fs::read(self.pdf_path(&doc.pdf_file))
     }

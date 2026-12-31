@@ -263,3 +263,25 @@ async fn the_routes_belong_to_one_organization_and_wait_for_the_run() {
     }
     assert_eq!(world.docs().len(), 1);
 }
+
+#[tokio::test]
+async fn a_series_with_a_gap_is_noticed() {
+    for (missing, months) in [(true, 12), (false, 12), (true, 4)] {
+        let world = World::new(json!({
+            "arrival": "accepted", "content": "series", "months": months, "missing": missing,
+            "twice": true,
+        }))
+        .await;
+        world.run();
+        let store = &world.app.store;
+        let found = |overview: anyhow::Result<crate::attention::Overview>| {
+            let issues = overview.unwrap().issues.into_iter();
+            let late = issues.filter(|issue| issue.kind == crate::attention::Kind::MissingInvoice);
+            late.count()
+        };
+        let inside = crate::attention::overview(store, &world.org, Utc::now());
+        assert_eq!(found(inside), usize::from(missing), "{months} months");
+        let outside = crate::attention::outside(store, &world.org, Utc::now());
+        assert_eq!(found(outside), 0);
+    }
+}

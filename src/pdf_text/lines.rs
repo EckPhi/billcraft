@@ -35,6 +35,11 @@ impl Word<'_> {
         self.bottom - self.top
     }
 
+    /// How much higher one word is than the other one, up to 1.
+    fn size_ratio(&self, other: &Word) -> f64 {
+        self.height().min(other.height()) / self.height().max(other.height())
+    }
+
     /// Whether both words show the same place of the page.
     fn covers(&self, other: &Word) -> bool {
         let wide = self.right.min(other.right) - self.left.max(other.left);
@@ -123,7 +128,7 @@ fn parts(output: &str) -> Option<Vec<Part<'_>>> {
     Some(parts)
 }
 
-/// Adds the words that only the second reading found, and takes its text of a word if it is more sure.
+/// Adds the words that only the second reading found. Where both found text, the surer one counts.
 fn add<'a>(parts: &mut Vec<Part<'a>>, more: Vec<Part<'a>>) {
     let count = |parts: &[Part]| parts.iter().map(Vec::len).sum::<usize>();
     if count(parts).max(count(&more)) > MAX_WORDS {
@@ -134,42 +139,107 @@ fn add<'a>(parts: &mut Vec<Part<'a>>, more: Vec<Part<'a>>) {
         .filter(|word| word.sure >= SURE)
         .collect();
     for part in parts.iter_mut() {
-        part.retain(|word| word.sure >= SURE || !sure.iter().any(|other| other.covers(word)));
+        part.retain(|word| {
+            // A "€" is often unsure.
+            let kept = word.sure >= SURE || matches!(&*word.text, "€" | "$" | "£");
+            kept || !sure.iter().any(|other| other.covers(word))
+        });
     }
-    parts.retain(|part| !part.is_empty());
-    let mut new = Vec::new();
-    let known: Vec<Word> = parts.iter().flatten().cloned().collect();
-    let mut better: Vec<Option<Word>> = vec![None; known.len()];
+    let old: Vec<Word> = parts.iter().flatten().cloned().collect();
+    let mut places: Vec<Place> = (0..old.len()).map(|at| Place::new(vec![at])).collect();
+    // The place of each old word.
+    let mut place_of: Vec<usize> = (0..old.len()).collect();
+    let mut found = Vec::new();
     for part in more {
+        let has_sure = part.iter().any(|word| word.sure >= SURE);
         let mut rest = Vec::new();
-        let others = part.clone();
         for word in part {
-            let mut same = (0..known.len()).filter(|&at| known[at].covers(&word));
-            let Some(at) = same.next() else {
-                // An unsure part of a number stays, so that the rest does not look complete.
-                if word.sure >= SURE || word.number() && others.iter().any(|w| w.sure >= SURE) {
-                    rest.push(word);
+            let same: Vec<usize> = (0..old.len()).filter(|&at| old[at].covers(&word)).collect();
+            // One reading can split a text where the other one does not. A line or a photo is no text.
+            let mut texts = (same.iter()).filter(|&&at| old[at].size_ratio(&word) > 1. / 3.);
+            if let Some(&first) = texts.next() {
+                let place = place_of[first];
+                for &at in texts {
+                    let other = place_of[at];
+                    if other != place {
+                        let joined = std::mem::take(&mut places[other]);
+                        joined.old.iter().for_each(|&at| place_of[at] = place);
+                        places[place].old.extend(joined.old);
+                        places[place].new.extend(joined.new);
+                    }
                 }
-                continue;
-            };
-            let old = &known[at];
-            let alone = same.next().is_none()
-                && others.iter().filter(|other| old.covers(other)).count() == 1;
-            let size = old.height().min(word.height()) / old.height().max(word.height());
-            if alone && size > 0.7 && word.sure > old.sure {
-                better[at] = Some(word);
+                places[place].new.push(word);
+            } else if same.is_empty() && (word.sure >= SURE || word.number() && has_sure) {
+                // An unsure part of a number stays, so that the rest does not look complete.
+                rest.push(word);
             }
         }
         if !rest.is_empty() {
-            new.push(rest);
+            found.push(rest);
         }
     }
-    for (word, better) in parts.iter_mut().flatten().zip(better) {
-        if let Some(better) = better {
-            *word = better;
+    let mut chosen: Vec<Vec<Word>> = old.iter().map(|word| vec![word.clone()]).collect();
+    for place in places.into_iter().filter(|place| !place.new.is_empty()) {
+        let first = place.old[0];
+        let words: Vec<Word> = place.old.iter().map(|&at| old[at].clone()).collect();
+        place.old.iter().for_each(|&at| chosen[at].clear());
+        chosen[first] = choose(words, place.new);
+    }
+    let mut chosen = chosen.into_iter();
+    for part in parts.iter_mut() {
+        *part = chosen.by_ref().take(part.len()).flatten().collect();
+    }
+    parts.extend(found);
+    parts.retain(|part| !part.is_empty());
+}
+
+/// What both readings found at the same place: old words by their number, and new ones.
+#[derive(Default)]
+struct Place<'a> {
+    old: Vec<usize>,
+    new: Vec<Word<'a>>,
+}
+
+impl Place<'_> {
+    fn new(old: Vec<usize>) -> Self {
+        Self {
+            old,
+            new: Vec::new(),
         }
     }
-    parts.extend(new);
+}
+
+/// The surer text of a place. If the other one has other digits, it must be much surer, or its
+/// numbers are not sure.
+fn choose<'a>(mut old: Vec<Word<'a>>, mut new: Vec<Word<'a>>) -> Vec<Word<'a>> {
+    let digits = |words: &mut Vec<Word>| {
+        words.sort_by(|a, b| a.left.total_cmp(&b.left));
+        let letters = words.iter().flat_map(|word| word.text.chars());
+        letters.filter(char::is_ascii_digit).collect::<String>()
+    };
+    let same = digits(&mut old) == digits(&mut new);
+    let sure = |words: &[Word]| {
+        // A "€" is often unsure.
+        let texts = words
+            .iter()
+            .filter(|word| word.text.contains(char::is_alphanumeric));
+        texts.map(|word| word.sure).fold(100., f64::min)
+    };
+    let height = |words: &[Word]| words.iter().map(Word::height).fold(0., f64::max);
+    let sizes = (height(&old), height(&new));
+    let similar = sizes.0.min(sizes.1) > 0.7 * sizes.0.max(sizes.1);
+    let (mut words, other) = if similar && sure(&new) > sure(&old) {
+        (new, old)
+    } else {
+        (old, new)
+    };
+    if !same && (sure(&words) < 75. || sure(&words) < sure(&other) + 10.) {
+        let numbers = words
+            .iter_mut()
+            .filter(|word| word.text.contains(|c: char| c.is_ascii_digit()));
+        numbers.for_each(|word| word.sure = 0.);
+    }
+    words
 }
 
 /// How crooked the page is. Without a long line nobody can say.
@@ -628,5 +698,28 @@ mod tests {
         let words: Vec<_> = page.split_whitespace().collect();
         let expected = ["Gesamt", "?", "???,??", "Netto", "???????", "Nr.", "4711"];
         assert_eq!(words, expected);
+    }
+
+    #[test]
+    fn the_surer_reading_counts_if_it_splits_the_text_in_another_way() {
+        let read = |first: &[String], second: &[String]| {
+            let table = |words: &[String]| format!("{HEAD}{}", words.concat());
+            let page = arrange(&table(first), &table(second));
+            page.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let joined = |sure| [sized(1, 100, 100, 40, sure, "2.371,08€")];
+        let split = |sure| {
+            let amount = sized(1, 100, 100, 40, sure, "2.377,08");
+            [amount, sized(1, 262, 100, 40, 30, "€")]
+        };
+        assert_eq!(read(&joined(74), &split(95)), "2.377,08 €");
+        assert_eq!(read(&split(95), &joined(74)), "2.377,08 €");
+        // Nobody can say which one is right.
+        assert_eq!(read(&joined(92), &split(95)), "?.???,?? €");
+        let other = [sized(1, 100, 100, 40, 20, "Z,2g")];
+        let amount = |sure| [sized(1, 100, 100, 40, sure, "22907")];
+        assert_eq!(read(&amount(61), &other), "?????");
+        assert_eq!(read(&amount(90), &other), "22907");
+        assert_eq!(read(&amount(61), &[]), "22907");
     }
 }

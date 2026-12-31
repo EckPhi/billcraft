@@ -276,7 +276,8 @@ impl Job {
     /// connection was replaced or removed.
     fn other_erp(&self, state: &State, db: &Connection) -> Result<Option<String>, Error> {
         let scope = self.scope();
-        if super::storage::is_current(db, &scope.organization, &scope.connection)? {
+        let used = super::storage::used_as(db, &scope.organization, Some(&scope.connection))?;
+        if used.is_some() {
             return Ok(None);
         }
         let parked = super::storage::parked(db, &scope.organization)?;
@@ -428,11 +429,11 @@ pub fn start(store: &Store, org: &str, input: Start) -> Result<Vec<View>, Error>
 }
 
 pub(super) fn available(state: &State, db: &Connection, job: &Job) -> Result<bool, Error> {
-    Ok(
-        service::usable(state, db, &job.scope().organization)?.is_some_and(|(record, _)| {
-            service::scope(&job.scope().organization, &record) == *job.scope()
-        }),
-    )
+    let org = &job.scope().organization;
+    let sending = service::sending(state, db, org)?;
+    Ok(sending
+        .iter()
+        .any(|(record, _)| service::scope(org, record) == *job.scope()))
 }
 
 fn invoice_job(
@@ -440,6 +441,7 @@ fn invoice_job(
     db: &Connection,
     org: &str,
     document: &str,
+    connection: Option<&str>,
 ) -> Result<Option<Job>, Error> {
     if !state
         .documents
@@ -448,29 +450,45 @@ fn invoice_job(
     {
         return Err(Error::NotFound("Unknown invoice"));
     }
-    let current = super::storage::connection(db, org)?;
-    let (connection, company) = current.as_ref().map_or((None, None), |record| {
-        (Some(record.id.as_str()), Some(record.company.as_str()))
-    });
-    let job = storage::for_document(db, org, document, connection, company)?;
-    if job.is_some() {
-        return Ok(job);
+    if let Some(record) = super::storage::used_as(db, org, connection)? {
+        let (id, company) = (Some(record.id.as_str()), Some(record.company.as_str()));
+        let job = storage::for_document(db, org, document, id, company)?;
+        if job.is_some() {
+            return Ok(job);
+        }
+    }
+    if connection.is_some() {
+        return Ok(None);
     }
     // A previous destination's completed transfer remains visible after a connection change.
-    Ok(storage::for_document(db, org, document, None, None)?)
+    let copies = super::storage::parked(db, org)?;
+    let copies = copies.iter().filter(|record| record.copies);
+    let copies: Vec<_> = copies.map(|record| record.id.as_str()).collect();
+    Ok(storage::previous(db, org, document, &copies)?)
 }
 
-pub fn status(store: &Store, org: &str, document: &str) -> Result<Option<View>, Error> {
+pub fn status(
+    store: &Store,
+    org: &str,
+    document: &str,
+    connection: Option<&str>,
+) -> Result<Option<View>, Error> {
     with_org(store, org, |state, db| {
-        invoice_job(state, db, org, document)?
+        invoice_job(state, db, org, document, connection)?
             .map(|job| job.view(state, db, available(state, db, &job)?))
             .transpose()
     })
 }
 
-pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Result<View, Error> {
+pub fn act(
+    store: &Store,
+    org: &str,
+    document: &str,
+    connection: Option<&str>,
+    input: ActionInput,
+) -> Result<View, Error> {
     let view = with_org(store, org, |state, db| {
-        let mut job = invoice_job(state, db, org, document)?
+        let mut job = invoice_job(state, db, org, document, connection)?
             .ok_or(Error::NotFound("No ERP transfer for this invoice"))?;
         if job.id != input.transfer {
             return Err(Error::Changed(
@@ -522,8 +540,11 @@ pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Resu
 }
 
 /// Stops unattended transfers that have not sent anything, after a person turned the sync off.
-pub(super) fn stop_unattended(db: &Connection, org: &str) -> Result<(), Error> {
+pub(super) fn stop_unattended(db: &Connection, org: &str, connection: &str) -> Result<(), Error> {
     for mut job in storage::active_jobs(db, org)? {
+        if job.scope().connection != connection {
+            continue;
+        }
         if job.origin == Origin::Unattended && job.can_cancel(db)? {
             job.advance(Phase::Stopped);
             job.cancelled = true;

@@ -17,6 +17,8 @@ const FILE: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarch
     Some("BillCraft-macOS-arm64.dmg")
 } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     Some("BillCraft-Linux-x86_64.tar.gz")
+} else if cfg!(all(windows, target_arch = "x86_64")) {
+    Some("BillCraft-Windows-x86_64.exe")
 } else {
     None
 };

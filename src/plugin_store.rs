@@ -310,11 +310,16 @@ async fn git(args: &[&str]) -> Result<Vec<u8>> {
     } else {
         args.get(2).copied().unwrap_or("command")
     };
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    #[cfg(windows)]
+    command.creation_flags(crate::secrets::NO_CONSOLE_WINDOW);
+    let mut child = command
         .env_clear()
         .envs(std::env::vars_os().filter(|(key, _)| {
+            // Windows writes some of them as "Path" and "SystemRoot".
+            let key = key.to_str().map(str::to_ascii_uppercase);
             matches!(
-                key.to_str(),
+                key.as_deref(),
                 Some("PATH" | "SYSTEMROOT" | "TMPDIR" | "TEMP" | "TMP")
             )
         }))
