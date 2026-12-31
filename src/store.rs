@@ -173,9 +173,12 @@ impl Store {
         let mut state = self.lock();
         let before = state.clone();
         let out = f(&mut state);
-        if let Err(error) =
-            database::save_changes(&mut self.db.lock().unwrap(), &before, &mut state)
-        {
+        if let Err(error) = database::save_changes(
+            &mut self.db.lock().unwrap(),
+            &before,
+            &mut state,
+            |_| Ok(()),
+        ) {
             *state = before;
             return Err(error);
         }
@@ -183,6 +186,33 @@ impl Store {
         self.text_wanted.notify_one();
         self.erp_wanted.notify_one();
         Ok(out)
+    }
+
+    /// Changes documents and other rows in one transaction. Nothing is changed if `f` refuses.
+    pub fn update_documents_with<T, E>(
+        &self,
+        f: impl FnOnce(&mut State, &rusqlite::Connection) -> Result<T, E>,
+        save: impl FnOnce(&rusqlite::Connection, &T) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Result<T, E>> {
+        let mut state = self.lock();
+        let before = state.clone();
+        let mut db = self.db.lock().unwrap();
+        let out = match f(&mut state, &db) {
+            Ok(out) => out,
+            Err(refused) => {
+                *state = before;
+                return Ok(Err(refused));
+            }
+        };
+        if let Err(error) =
+            database::save_changes(&mut db, &before, &mut state, |tx| save(tx, &out))
+        {
+            *state = before;
+            return Err(error);
+        }
+        self.text_wanted.notify_one();
+        self.erp_wanted.notify_one();
+        Ok(Ok(out))
     }
 
     /// Reserve before submission; persist before allowing network I/O. Unknown outcomes are not refunded.
@@ -335,6 +365,13 @@ impl Store {
             if doc.email.is_some() {
                 crate::email::assign_vendor(&state, &mut doc);
             }
+            // The vendor may have been merged into another one since it was looked up.
+            let gone = |id: &String| !state.vendors.iter().any(|vendor| vendor.id == *id);
+            if doc.vendor_id.as_ref().is_some_and(gone) {
+                if let Ok(Some(vendor)) = known_vendor(&state, &doc.org_id, &doc.vendor, None) {
+                    (doc.vendor_id, doc.vendor) = (Some(vendor.id), vendor.name);
+                }
+            }
             doc.pdf_sha256 = hash;
             if doc.pdf_file.is_empty() {
                 doc.pdf_file = format!("{}.pdf", doc.id);
@@ -447,31 +484,8 @@ impl Store {
 
     /// Find or create a vendor in this organization. An ambiguous match returns None.
     pub fn vendor_for(&self, org_id: &str, name: &str, domain: Option<&str>) -> Option<Vendor> {
-        fn unique<'a>(
-            mut matches: impl Iterator<Item = &'a Vendor>,
-        ) -> Result<Option<&'a Vendor>, ()> {
-            let first = matches.next();
-            if matches.next().is_some() {
-                Err(())
-            } else {
-                Ok(first)
-            }
-        }
         let name = name.trim();
-        let find = |state: &State| {
-            let vendors = state.vendors.iter().filter(|v| v.org_id == org_id);
-            if let Some(domain) = domain {
-                if let Some(vendor) = unique(vendors.clone().filter(|v| {
-                    v.domains
-                        .iter()
-                        .any(|entry| entry.eq_ignore_ascii_case(domain))
-                }))? {
-                    return Ok(Some(vendor.clone()));
-                }
-            }
-            unique(vendors.filter(|v| !name.is_empty() && v.name.eq_ignore_ascii_case(name)))
-                .map(|vendor| vendor.cloned())
-        };
+        let find = |state: &State| known_vendor(state, org_id, name, domain);
         match self.read(find) {
             Ok(Some(vendor)) => Some(vendor),
             Err(()) => None,
@@ -496,6 +510,53 @@ impl Store {
             }),
         }
     }
+}
+
+/// The vendor with this domain or name. Several matches are an error.
+fn known_vendor(
+    state: &State,
+    org_id: &str,
+    name: &str,
+    domain: Option<&str>,
+) -> Result<Option<Vendor>, ()> {
+    fn unique<'a>(mut matches: impl Iterator<Item = &'a Vendor>) -> Result<Option<&'a Vendor>, ()> {
+        let first = matches.next();
+        if matches.next().is_some() {
+            Err(())
+        } else {
+            Ok(first)
+        }
+    }
+    let vendors = state.vendors.iter().filter(|v| v.org_id == org_id);
+    if let Some(domain) = domain {
+        if let Some(vendor) = unique(vendors.clone().filter(|v| {
+            v.domains
+                .iter()
+                .any(|entry| entry.eq_ignore_ascii_case(domain))
+        }))? {
+            return Ok(Some(vendor.clone()));
+        }
+    }
+    if name.is_empty() {
+        return Ok(None);
+    }
+    // A vendor's own name counts more than another spelling of a merged one. Vendors whose names only
+    // differ in the case of an umlaut stay apart until a person merges them.
+    let named = unique(
+        vendors
+            .clone()
+            .filter(|v| v.name.eq_ignore_ascii_case(name)),
+    )?;
+    let name = name.to_lowercase();
+    let named = match named {
+        None => unique(vendors.clone().filter(|v| v.name.to_lowercase() == name))?,
+        named => named,
+    };
+    if named.is_some() {
+        return Ok(named.cloned());
+    }
+    let other = |v: &&Vendor| v.other_names.iter().any(|n| n.to_lowercase() == name);
+    unique(vendors.filter(other)).map(|vendor| vendor.cloned())
 }
 
 /// Older data had one organization in the settings; give everything an organization.

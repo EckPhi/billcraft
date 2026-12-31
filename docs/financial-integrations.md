@@ -48,6 +48,7 @@ Each organization can connect one ERP. Open the ERP plugin from **Settings → P
 - BillCraft never chooses a record itself. If the ERP links one record to a tag, the page suggests it. If several match, it lists them. Until someone chooses, the tag counts as not mapped.
 - If a tag's group is deleted, its mapping needs a new confirmation.
 - Mappings belong to one connection and company. Another company starts without mappings, and the previous ones return with the previous company. Another ERP address or adapter deletes them. Reinstalling the same adapter keeps them.
+- Merging two vendors moves the mapping. If they belong to different ERP records, a person chooses one. Invoices that were already sent stay linked to their ERP invoice.
 - **Exclude** keeps every invoice with that tag out of the ERP. It is saved with the tag, so backups contain it. A tag that excludes invoices cannot be deleted.
 
 **ERP preview** in the invoice list shows what a sync would do with the selected invoices. It creates nothing in the ERP.

@@ -165,6 +165,20 @@ pub fn remember(list: &mut Vec<Decision>, kind: Traits, document: &str) -> bool 
     true
 }
 
+/// Adds the decisions of a merged vendor. The newest ones stay.
+pub fn combine(list: &mut Vec<Decision>, others: Vec<Decision>) {
+    list.extend(others);
+    list.sort_by_key(|decision| std::cmp::Reverse(decision.created_at));
+    let mut kept: Vec<Decision> = Vec::new();
+    for decision in list.drain(..) {
+        if kept.len() < KEPT && !kept.iter().any(|known| known.kind == decision.kind) {
+            kept.push(decision);
+        }
+    }
+    kept.reverse();
+    *list = kept;
+}
+
 /// The verdict with what a person said earlier, and which decision that was. A document that clearly
 /// is something else only moves back to the invoices to review, where Auto Accept leaves it.
 pub(super) fn apply(

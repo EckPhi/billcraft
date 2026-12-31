@@ -375,6 +375,10 @@ fn router_with_credentials(
             patch(vendors::edit).delete(vendors::remove),
         )
         .route(
+            "/api/vendors/{id}/merge/{duplicate}",
+            get(vendors::merge::review).post(vendors::merge::merge),
+        )
+        .route(
             "/api/vendors/{id}/mail-decisions/{decision}",
             axum::routing::delete(vendors::forget_decision),
         )

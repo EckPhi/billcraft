@@ -111,6 +111,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--green-soft)
 .field[hidden] { display: none; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 .check { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; cursor: pointer; }
+.check[hidden] { display: none; }
 .check input { margin-top: 2px; }
 .check.switch { flex-direction: row-reverse; justify-content: space-between; }
 .check.switch > div { flex: 1; min-width: 0; }
@@ -611,6 +612,9 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .vendor-option:hover, .vendor-option:focus-visible { background: var(--accent); }
 .vendor-lookup { margin-bottom: 12px; }
 .register-source { display: grid; gap: 4px; justify-items: start; overflow-wrap: anywhere; }
+.merge-choice { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
+.merge-choice legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
+.merge-value { white-space: pre-line; overflow-wrap: anywhere; }
 .vendor-update p { margin: 0 0 8px; }
 .vendor-difference { display: grid; grid-template-columns: auto 64px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin: 6px 0; overflow-wrap: anywhere; }
 .vendor-difference select { max-width: 100%; }

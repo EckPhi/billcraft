@@ -212,6 +212,42 @@ pub fn disable_for_vendor(s: &mut State, vendor_id: &str) -> Vec<String> {
     names
 }
 
+/// Rules that test for the duplicate now test for the vendor that stays. Returns the names of these
+/// rules and of those that were disabled: a rule that tested for both vendors never matched, and must
+/// not start to.
+pub fn move_vendor(rules: &mut [TaggingRule], from: &str, to: &str) -> (Vec<String>, Vec<String>) {
+    let (mut moved, mut disabled) = (Vec::new(), Vec::new());
+    for rule in rules {
+        let tests = |id: &str| {
+            let mut conditions = rule.conditions.iter();
+            conditions.any(|c| matches!(c, Condition::Vendor { vendor_id } if vendor_id == id))
+        };
+        if !tests(from) {
+            continue;
+        }
+        if tests(to) {
+            if rule.enabled {
+                rule.enabled = false;
+                disabled.push(rule.name.clone());
+            }
+            let gone = Condition::Vendor {
+                vendor_id: from.into(),
+            };
+            rule.conditions.retain(|condition| *condition != gone);
+            continue;
+        }
+        moved.push(rule.name.clone());
+        for condition in &mut rule.conditions {
+            if let Condition::Vendor { vendor_id } = condition {
+                if vendor_id == from {
+                    *vendor_id = to.into();
+                }
+            }
+        }
+    }
+    (moved, disabled)
+}
+
 // ---------- evaluation ----------
 
 /// What the rules decide for one invoice.

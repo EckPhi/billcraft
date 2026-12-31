@@ -76,7 +76,7 @@ async function api(method, path, body) {
     reload().then(() => { applyHash(); render(); }).catch(fail);
     throw new Error("This organization no longer exists. Switched to another organization; please try again.");
   }
-  if (!r.ok) throw Object.assign(new Error((data && data.error) || `Request failed (${r.status})`), { data });
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || `Request failed (${r.status})`), { data, status: r.status });
   return data;
 }
 
@@ -6518,6 +6518,14 @@ function vendorBankAccountOptions(accounts, inputs, invoice) {
       } }, "Copy account"))));
 }
 
+// As the server does it: the name of a vendor counts more than another name of a merged one.
+function vendorsNamed(vendors, name) {
+  const wanted = plainText(name);
+  if (!wanted) return [];
+  const matches = vendors.filter((vendor) => plainText(vendor.name) === wanted);
+  return matches.length ? matches : vendors.filter((vendor) => vendor.other_names?.some((other) => plainText(other) === wanted));
+}
+
 function inboxVendorPicker(doc, assign, detected) {
   const vendors = [...S.vendors].sort((a, b) => a.name.localeCompare(b.name));
   const current = vendors.find((vendor) => vendor.id === doc.vendor_id);
@@ -6541,7 +6549,7 @@ function inboxVendorPicker(doc, assign, detected) {
       current || doc.vendor_id ? h("button", { class: "btn sm ghost", onclick: (event) => choose(event, { action: "clear" }) }, "Clear assignment") : null));
   const draw = () => {
     const query = search.value.trim().toLowerCase();
-    const matches = vendors.filter((vendor) => vendor.name.toLowerCase().includes(query));
+    const matches = vendors.filter((vendor) => [vendor.name, ...(vendor.other_names || [])].some((name) => name.toLowerCase().includes(query)));
     results.replaceChildren(...matches.map((vendor) => {
       const detail = vendor.contact_email || vendor.postal_address || vendor.sender_addresses?.[0] || vendor.domains?.[0];
       return h("button", { type: "button", class: "vendor-option", disabled: vendor.id === doc.vendor_id,
@@ -6563,7 +6571,7 @@ function inboxVendorPicker(doc, assign, detected) {
     selectedSource.replaceChildren(fieldSource(doc, savedSource, "Vendor", org));
     const detectedName = candidate?.value || doc.vendor;
     if (!current) {
-      const matches = detectedName ? vendors.filter((vendor) => vendor.name.toLowerCase() === detectedName.trim().toLowerCase()) : [];
+      const matches = vendorsNamed(vendors, detectedName);
       suggested = matches.length === 1 ? matches[0] : null;
       title.textContent = suggested ? `Confirm ${suggested.name}` : "Choose vendor";
     }
@@ -7191,12 +7199,12 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   const labels = {
     name: "Vendor name", contact_email: "Contact email", website: "Website",
     postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID", iban: "IBAN", bic: "BIC / SWIFT",
-    sender_addresses: "Exact sender addresses", domains: "Email domains",
+    other_names: "Other names", sender_addresses: "Exact sender addresses", domains: "Email domains",
   };
   const inputs = Object.fromEntries(Object.entries(labels).map(([key, label]) => {
     const value = Array.isArray(data[key]) ? data[key].join("\n") : data[key] || "";
     const attrs = { "aria-label": label };
-    return [key, ["postal_address", "sender_addresses", "domains"].includes(key)
+    return [key, ["postal_address", "other_names", "sender_addresses", "domains"].includes(key)
       ? h("textarea", { ...attrs, rows: 2, value })
       : inp(value, { ...attrs, type: key === "contact_email" ? "email" : "text" })];
   }));
@@ -7215,6 +7223,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
     register.beside.postal_address,
     h("div", { class: "grid2" }, inputField("tax_id"), inputField("vat_id"), inputField("iban"), inputField("bic")),
     detected ? vendorBankAccountOptions(detected.accounts, inputs, detected) : null,
+    vendor ? inputField("other_names", "Use one name per line. New invoices with one of these names belong to this vendor.") : null,
     inputField("sender_addresses", "Use one address per line. Exact addresses take priority over domain rules."),
     sender ? h("button", { class: "btn sm", onclick: () => {
       inputs.sender_addresses.value = [...new Set([...addresses(), sender])].join("\n");
@@ -7233,6 +7242,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
       }
       const payload = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
       payload.sender_addresses = addresses();
+      payload.other_names = payload.other_names.split("\n").map((value) => value.trim()).filter(Boolean);
       payload.domains = payload.domains.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
       if (vendor) payload.remove_register_source = Boolean(vendor.register_source) && !register.source();
       else if (register.source()) payload.register_source = register.source();
@@ -7248,12 +7258,111 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   }], false, undefined, { nativeDialog: true });
 }
 
+const MERGE_LABELS = { name: "Name", contact_email: "Contact email", website: "Website", postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID",
+  bank: "Bank details", acceptance: "Email invoices" };
+const ACCEPTANCE_LABELS = { manual_review: "Manual review", auto_accepted: "Auto accepted", ignored: "Ignored" };
+
+// What a merge does apart from the details that the person chooses.
+function mergeSummary({ keep, duplicate, invoices, pending, rules, disabled_rules: disabled, completes_mapping: completes }) {
+  const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
+  const addresses = [...(duplicate.sender_addresses || []), ...(duplicate.domains || [])];
+  return [
+    `${count(invoices, "invoice moves", "invoices move")} to ${keep.name}.${pending ? ` ${count(pending, "of them is", "of them are")} in the Inbox and will wait there for your review.` : ""}`,
+    addresses.length ? `Emails from ${addresses.join(", ")} will belong to it, too.` : null,
+    rules.length ? `These tagging rules move: ${rules.join(", ")}.` : null,
+    disabled.length ? `These tagging rules test for both vendors and will be turned off: ${disabled.join(", ")}.` : null,
+    completes ? "Only one of the vendors has an ERP vendor. It will count for all invoices, so accepted invoices that waited for one can be sent to the ERP." : null,
+    "Both names stay known, so new invoices with either name go to this vendor.",
+  ].filter(Boolean);
+}
+
+// Merges a duplicate that the person selects into `vendor`, after they reviewed what differs.
+function mergeVendors(vendor) {
+  const org = currentOrg;
+  const others = S.vendors.filter((other) => other.id !== vendor.id).sort((a, b) => a.name.localeCompare(b.name));
+  const details = (other) => [other.name, other.vat_id || other.postal_address || other.contact_email || other.sender_addresses?.[0] || other.domains?.[0]].filter(Boolean).join(" · ");
+  const result = h("div", { "aria-live": "polite" });
+  const confirmed = checkbox("I checked the details. A merge cannot be undone.", false);
+  confirmed.hidden = true;
+  let review = null, choices = {}, erp = {};
+  const options = (name, label, sides, selected, choose) => h("fieldset", { class: "merge-choice" }, h("legend", {}, label),
+    sides.map(([side, value, from]) => h("label", { class: "check" },
+      h("input", { type: "radio", name, checked: side === selected, onchange: () => choose(side) }),
+      h("div", {}, h("div", { class: "merge-value" }, value || "Empty"), value === from ? null : h("div", { class: "muted small" }, from)))));
+  const shown = (field, values) => field === "acceptance" ? ACCEPTANCE_LABELS[values[0]]
+    : field === "bank" ? [printIban(values[0]), values[1]].filter(Boolean).join(" · ") : values[0];
+  const draw = () => {
+    const { keep, duplicate } = review;
+    const sources = [keep, duplicate].map((side) => registerSummary(side));
+    result.replaceChildren(
+      ...review.differences.map(({ field: name, keep: mine, duplicate: other, fuller }) => {
+        // The setting for emails then applies to those of both vendors, so only manual review is a default.
+        const manual = mine[0] === "manual_review" ? "keep" : other[0] === "manual_review" ? "duplicate" : undefined;
+        choices[name] = name === "acceptance" ? manual : fuller || "keep";
+        return options(`merge-${name}`, MERGE_LABELS[name], [["keep", shown(name, mine), keep.name], ["duplicate", shown(name, other), duplicate.name]],
+          choices[name], (side) => { choices[name] = side; });
+      }),
+      ...review.erp.map(({ company, keep: mine, duplicate: other }, index) => options(`merge-erp-${index}`, `ERP vendor in ${company}`,
+        [["keep", mine, keep.name], ["duplicate", other, duplicate.name]].map(([side, target, from]) =>
+          [side, [target.label, target.id !== target.label && target.id, target.detail].filter(Boolean).join(" · "), from]),
+        null, (side) => { erp[company] = side; })),
+      review.erp.length ? h("p", { class: "small muted" }, "Invoices that were already sent stay linked to their ERP invoice. If their ERP vendor changes, ERP Sync shows it, and automatic sending updates drafts.") : "",
+      ...sources.filter(Boolean),
+      h("ul", { class: "small" }, mergeSummary(review).map((line) => h("li", {}, line))));
+  };
+  const load = async () => {
+    const id = picker.value;
+    review = null; choices = {}; erp = {};
+    confirmed.hidden = true;
+    // Another duplicate needs its own confirmation.
+    confirmed.input.checked = false;
+    confirmed.input.dispatchEvent(new Event("change"));
+    result.replaceChildren();
+    if (!id) return;
+    try {
+      const reply = await api("GET", `/api/vendors/${vendor.id}/merge/${id}`);
+      if (picker.value !== id || currentOrg !== org) return;
+      review = reply;
+      draw();
+      confirmed.hidden = false;
+    } catch (error) {
+      if (picker.value === id) result.replaceChildren(h("p", { class: "notice small", role: "alert" }, error.message));
+    }
+  };
+  const picker = sel("", [["", "Choose a vendor…"], ...others.map((other) => [other.id, details(other)])], { "aria-label": "Duplicate", onchange: load });
+  modal(`Merge into ${vendor.name}`, [
+    h("p", {}, h("b", {}, vendor.name), " stays. The duplicate is removed, and its invoices, tagging rules and email addresses move."),
+    field("Duplicate", picker), result, confirmed,
+  ], [{ label: "Merge vendors", class: "primary", pending: "Merging…", confirm: confirmed.input, onclick: async () => {
+    if (currentOrg !== org) throw new Error("The organization changed. Open the merge again.");
+    if (!review) throw new Error("Choose the duplicate first.");
+    if (review.erp.some(({ company }) => !erp[company])) throw new Error("Choose which ERP vendor to keep.");
+    if (review.differences.some(({ field: name }) => !choices[name])) throw new Error("Choose what happens with email invoices.");
+    const { version, duplicate } = review;
+    let merged;
+    // The details that were confirmed must not change while they are sent.
+    result.inert = picker.disabled = confirmed.input.disabled = true;
+    try {
+      merged = await api("POST", `/api/vendors/${vendor.id}/merge/${duplicate.id}`, { version, choices, erp });
+    } catch (error) {
+      // Shows the vendors as they are now.
+      if (error.status === 409) await load();
+      throw error;
+    } finally {
+      result.inert = picker.disabled = confirmed.input.disabled = false;
+    }
+    toast(`${duplicate.name} was merged into ${merged.vendor.name}${disabledRulesNote(merged)}`);
+    await reload("vendors", "docs", "rules", "state");
+    render();
+  } }], false, undefined, { nativeDialog: true });
+}
+
 function vendorsPage() {
   const search = inp("", { placeholder: "Search vendors", style: "width:300px" });
   const table = h("div");
   const draw = () => {
     const q = search.value.toLowerCase();
-    const vs = S.vendors.filter((v) => !q || v.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+    const vs = S.vendors.filter((v) => !q || [v.name, ...(v.other_names || [])].some((name) => name.toLowerCase().includes(q))).sort((a, b) => a.name.localeCompare(b.name));
     const docsByVendor = new Map();
     for (const doc of S.docs) {
       if (!doc.vendor_id || doc.deleted_at) continue;
@@ -7288,6 +7397,7 @@ function vendorsPage() {
           h("td", {}, h("div", { class: "row", style: "justify-content:flex-end;flex-wrap:nowrap" },
             h("button", { class: "btn sm", onclick: () => goToInvoices({ vendor: v.id, integration: "" }) }, "Open ↗"),
             h("button", { class: "btn sm ghost", onclick: () => vendorForm({ vendor: v }) }, "Edit"),
+            S.vendors.length > 1 ? h("button", { class: "btn sm ghost", "aria-label": `Merge a duplicate into ${v.name}`, onclick: () => mergeVendors(v) }, "Merge") : null,
             h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete vendor", `Delete ${v.name}? Its invoices stay.`, "Delete", async () => { const r = await api("DELETE", `/api/vendors/${v.id}`); toast(`${v.name} has been deleted${disabledRulesNote(r)}`); await reload("vendors", "docs", "rules"); render(); }) }, "Delete")))));
       }
     }

@@ -155,6 +155,13 @@ vendor**. Missing details are already ticked. The vendor's name never changes. T
 the invoice without updating. Before another IBAN replaces the saved one, BillCraft asks again: check with the vendor
 first, because criminals send invoices with their own IBAN.
 
+To join two vendors that are the same company, open **Vendors** and choose **Merge** next to the one that stays.
+Select the duplicate, choose which details to keep where the two differ, and confirm. Its invoices, tagging rules,
+sender addresses, email domains, remembered decisions and ERP mapping move, and the duplicate is removed. BillCraft
+never merges vendors by itself, and a merge cannot be undone. Invoices in the Inbox stay there. Both names stay known
+under **Other names**, so new invoices with the old spelling belong to the vendor that stays. A name and an address
+from different company register entries cannot be combined, because a vendor shows one source.
+
 The same form in Inbox and Invoices also covers due date, payment terms, purchase
 order and project, bill-to details, line items, subtotal, outstanding balance and a
 multi-rate tax breakdown. Add or remove rows as needed. Review suggested values

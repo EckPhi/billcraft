@@ -3,6 +3,8 @@ use crate::iban_check::Comparison;
 use crate::mail_check::{remembered::check_again, Verdict};
 use crate::model::RegisterSource;
 
+pub(super) mod merge;
+
 /// A vendor as the API returns it. `register_source.changed` names the details that were edited
 /// after the lookup.
 fn view(vendor: &Vendor) -> Value {
@@ -28,6 +30,7 @@ pub(super) async fn list(State(web): S, headers: HeaderMap) -> ApiResult {
 #[derive(Deserialize, Default)]
 pub(super) struct VendorInput {
     name: Option<String>,
+    other_names: Option<Vec<String>>,
     contact_email: Option<String>,
     website: Option<String>,
     postal_address: Option<String>,
@@ -51,6 +54,9 @@ impl VendorInput {
         if vendor.name.is_empty() {
             return Err(bad("Enter a vendor name"));
         }
+        let other_names = self.other_names;
+        let other_names = other_names.unwrap_or_else(|| std::mem::take(&mut vendor.other_names));
+        vendor.set_other_names(other_names);
         for (field, input) in [
             (&mut vendor.profile.contact_email, self.contact_email),
             (&mut vendor.profile.website, self.website),
