@@ -313,8 +313,11 @@ test('the page is locked while a key file is read, so that turning off cannot be
   let read;
   app.control('Service account (JSON file)').files = [{ name: 'key.json', size: 1, lastModified: 1, text: () => new Promise((resolve) => { read = resolve; }) }];
   const pending = app.click('Approve and save untested');
+  await new Promise(setImmediate);
   assert.deepEqual([app.page.inert, app.page.headActions.inert, app.calls.length], [true, true, 1]);
+  const off = app.click('Turn off');
   read('{}');
-  await pending;
-  assert.deepEqual([app.page.inert, app.calls.at(-1).body.enabled], [false, true]);
+  await Promise.all([pending, off]);
+  await app.confirmations[0]?.();
+  assert.deepEqual([app.page.inert, app.calls.slice(1).map((call) => call.body.enabled)], [false, [true, false]], 'the last click wins');
 });

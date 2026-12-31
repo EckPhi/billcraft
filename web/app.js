@@ -3120,7 +3120,7 @@ function erpSetup(packageId, plugin) {
         if (!changed()) lastTried.details = tried;
         result.replaceChildren(...erpTestResult(tried).filter(Boolean));
       }
-      if (tried.outcome !== "connected") throw new Error(ERP_OUTCOMES[tried.outcome]);
+      if (tried.outcome !== "connected") throw new Error("The test failed.");
       if (tried.health && tried.health.state !== "ready") throw new Error("The credential works, but the ERP reports a problem.");
       return ERP_OUTCOMES.connected;
     };
@@ -4199,19 +4199,25 @@ function ocrSetup(id, plugin) {
   const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, "Loading…"));
   wrap.headActions = h("div");
   const path = "/api/payment-ocr";
+  // One action at a time, in the order of the clicks and also after the page is drawn again, because
+  // turning it off must not race with saving, and a test needs its form for the result.
+  let queue = Promise.resolve(), waiting = 0;
+  const locked = (work) => {
+    waiting += 1;
+    wrap.inert = wrap.headActions.inert = true;
+    const run = queue.then(work).finally(() => {
+      waiting -= 1;
+      wrap.inert = wrap.headActions.inert = waiting > 0;
+    });
+    queue = run.catch(() => {});
+    return run;
+  };
   const draw = (settings, message) => {
     wrap.headActions.replaceChildren();
     const info = settings.plugins[id];
     const chosen = settings.plugin === id;
     const active = chosen && settings.enabled;
     const status = setupStatus(message);
-    // One change at a time, from the click to the answer, because turning it off must not race with
-    // saving. `send` unlocks the page before it draws the answer, so that the message gets the focus.
-    const lock = (on) => { wrap.inert = wrap.headActions.inert = on; };
-    const locked = async (work) => {
-      lock(true);
-      try { await work(); } finally { lock(false); }
-    };
     const button = (label, action, kind = "") => h("button", { class: `btn ${kind}`, onclick: async (event) => {
       const target = event.currentTarget;
       target.disabled = true;
@@ -4221,7 +4227,6 @@ function ocrSetup(id, plugin) {
       if (org !== currentOrg) return;
       try {
         const updated = await api(method, url, payload);
-        lock(false);
         if (org === currentOrg) draw(updated, done(updated));
       } catch (error) { status.textContent = error.message; }
     };
@@ -4312,7 +4317,7 @@ function ocrSetup(id, plugin) {
       onState: (state) => { turnOn.textContent = state === "ready" ? turnOnLabel : `${turnOnLabel} untested`; turnOn.className = `btn${state === "ready" ? " primary" : ""}`; },
       changed: () => edited() || !!(active && settings.approval_required), save: canSave && (() => locked(() => active ? save(true) : save(false, true))),
       hint: active && settings.approval_required ? "The address needs your approval" : "Unsaved changes",
-      ...(info.local ? {} : { test, kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), tested: connectionNow,
+      ...(info.local ? {} : { test: () => locked(test), kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), tested: connectionNow,
         // The new address of an updated plugin needs a test too.
         connection: () => (keyId().length || active && settings.approval_required || connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
     });
