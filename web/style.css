@@ -249,9 +249,8 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .pay-rows { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 0 0 8px; }
 .pay-rows dt { color: var(--muted-fg); font-size: 13px; }
 .pay-rows dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.pay-links { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
 .pay-edit > summary { font-size: 12px; color: var(--muted-fg); cursor: pointer; width: max-content; }
-.pay-edit[open] { flex: 1 1 100%; min-width: 0; }
+.pay-edit { margin-top: 8px; }
 .pay-edit[open] > summary { margin-bottom: 10px; }
 .review-fold { border-top: 1px solid var(--border); }
 .review-fold > summary { display: flex; align-items: center; gap: 10px; min-height: 42px; cursor: pointer; list-style: none; }
@@ -440,7 +439,6 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
   .review-form { display: block; border-left: 0; border-top: 1px solid var(--border); }
   .review-scroll { overflow: visible; }
   .review-bar { position: sticky; bottom: 0; z-index: 3; }
-}
 }
 
 .tile.on { outline: 2px solid var(--green); background: var(--accent); }

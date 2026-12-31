@@ -407,6 +407,29 @@ test('a suggestion is shown only while the field differs from it', () => {
   assert.doesNotMatch(shown(pane), /Use it/);
 });
 
+test('zeros at the start of a number count, but not in an amount', () => {
+  const { ctx, receive } = harness();
+  const pane = ctx.docPane({ id: 'zeros', status: 'pending', invoice_id: '123', amount: 5, metadata: {} }, undefined, {});
+  receive({ invoice_suggestions: { invoice_id: { value: '00123', evidence: { page: 1 } }, amount: { value: '5.00', evidence: { page: 1 } } } });
+  assert.match(shown(pane), /shows.*00123.*Use it/);
+  assert.doesNotMatch(shown(pane), /5\.00/);
+});
+
+test('an invoice that was saved but not accepted opens with the saved values', async () => {
+  const { ctx, nodes } = harness();
+  const review = {};
+  const calls = [];
+  ctx.docPane({ id: 'kept', status: 'pending', invoice_id: 'OLD', metadata: {} }, undefined, review);
+  const number = nodes.find((n) => n.attrs['aria-label'] === 'Invoice ID');
+  number.value = 'NEW';
+  number.input();
+  ctx.api = async (method) => { calls.push(method); if (method === 'POST') throw new Error('Refused'); };
+  ctx.reload = async (...parts) => { calls.push(...parts); };
+  ctx.render = () => calls.push('render');
+  await assert.rejects(ctx.acceptInboxInvoice({ id: 'kept' }, review), /Refused/);
+  assert.deepEqual(calls, ['PATCH', 'docs', 'vendors', 'POST', 'render']);
+});
+
 test('an answered credit note question does not come back', async () => {
   const { ctx, nodes, requests, receive } = harness();
   const invoice = { id: 'self-billed', status: 'pending', type: 'invoice', metadata: {} };

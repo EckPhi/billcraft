@@ -56,6 +56,40 @@ test('different bank details in one document cannot be confirmed at once',async(
   assert.ok(app.nodes.some(n=>n.children.some(c=>/different values for Amount to pay/.test(c))));
   assert.ok(!app.nodes.some(n=>n.children.some(c=>/^Confirm/.test(c))));
 });
+const instruction=(id,printed,qr={})=>({id,evidence:{page:1},printed,qr,warnings:[]});
+const A='AT611904300234573201', B='DE89370400440532013000';
+async function inboxPanel(instructions,fields={}) {
+  const response=data(); response.comparisons={}; response.analysis.instructions=instructions; response.review={revision:0,fields};
+  const app=harness(response);
+  const section=app.context.paymentPanel({id:'doc',status:'pending'}); await section.paymentReady;
+  const words=n=>n&&typeof n==='object'?(n.children||[]).flat(Infinity).map(words).join(' '):String(n??'');
+  return {app,section,summary:()=>words(section.children[0])};
+}
+test('typed bank details are neither hidden nor replaced by Confirm',async()=>{
+  const {app,section,summary}=await inboxPanel([instruction('p',{iban:candidate(A)})]);
+  assert.match(summary(),/Confirm account/);
+  const iban=app.nodes.find(n=>n['aria-label']==='Your IBAN');
+  iban.value=B; iban.oninput();
+  assert.match(summary(),/DE89 3704/); assert.doesNotMatch(summary(),/Confirm|AT61/); assert.match(summary(),/Not saved yet/);
+  assert.equal(await section.savePayment(),true);
+  assert.equal(app.calls.at(-1).body.fields.iban,B);
+  assert.match(summary(),/The document shows something else for IBAN/);
+  assert.doesNotMatch(summary(),/Confirm account/);
+});
+test('bank details of different payments are never mixed',async()=>{
+  const split=await inboxPanel([instruction('p',{payee:candidate('Seller'),iban:candidate(A)}),instruction('q',{reference:candidate('00123'),amount:candidate('50.00')})]);
+  assert.match(split.summary(),/more than one set of payment details/); assert.doesNotMatch(split.summary(),/Confirm|AT61|50\.00/);
+  const chosen=await inboxPanel([instruction('p',{iban:candidate(A),bic:candidate('BKAUATWW')}),instruction('q',{iban:candidate(B)})],{iban:B});
+  assert.match(chosen.summary(),/DE89/); assert.doesNotMatch(chosen.summary(),/BKAUATWW|Confirm account/);
+  const twice=await inboxPanel([instruction('p',{iban:candidate(A),reference:candidate('00123')},{iban:candidate(A),reference:candidate('123')})]);
+  assert.match(twice.summary(),/different values for Structured reference/);
+  const invalid=await inboxPanel([instruction('p',{iban:candidate('AT00','invalid')},{iban:candidate(A)})]);
+  assert.match(invalid.summary(),/could not be read reliably/); assert.doesNotMatch(invalid.summary(),/Confirm/);
+  const currency=await inboxPanel([instruction('p',{currency:candidate('EUR')})]);
+  assert.match(currency.summary(),/No bank account found/); assert.doesNotMatch(currency.summary(),/Confirm/);
+  const both=await inboxPanel([instruction('p',{iban:candidate(A),payee:candidate('Seller')}),instruction('q',{},{iban:candidate(A),amount:candidate('5.00'),currency:candidate('EUR')})]);
+  assert.match(both.summary(),/Confirm account.*Seller.*5\.00 EUR/);
+});
 test('only explicit adoption and save writes the payment endpoint',async()=>{
   const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
   const adopt=app.nodes.find(n=>n['aria-label']==='Use printed Amount to pay');

@@ -1072,17 +1072,22 @@ function invoiceSourcePatch(source) {
 /** The same number can be written with other zeros. */
 const decimalKey = (value) => /^-?\d+(\.\d+)?$/.test(value)
   ? value.replace(/^(-?)0+(?=\d)/, "$1").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : value;
-const sameValue = (a, b) => decimalKey(String(a ?? "").trim()) === decimalKey(String(b ?? "").trim());
+const AMOUNTS = ["amount", "subtotal", "outstanding_balance"];
+/** Zeros at the start mean nothing in an amount, but they are part of a number such as 00123. */
+function sameValue(name, a, b) {
+  const [left, right] = [a, b].map((value) => String(value ?? "").trim());
+  return left === right || (AMOUNTS.includes(name) && decimalKey(left) === decimalKey(right));
+}
 
 /** A saved source has no more than a page. While the value is the one in the document, its place is known. */
-function knownSource(source, candidate, value) {
-  if (!candidate || source?.kind === "manual" || source?.evidence || !sameValue(candidate.value, value)) return source;
+function knownSource(name, source, candidate, value) {
+  if (!candidate || source?.kind === "manual" || source?.evidence || !sameValue(name, candidate.value, value)) return source;
   return !source || source.page === candidate.evidence?.page ? { ...invoiceCandidateSource(candidate), ...(source?.kind ? { kind: source.kind } : {}) } : source;
 }
 
 /** What the document says, if the field has something else. */
-function suggestionHint(d, candidate, current, label, org, use) {
-  if (!candidate || sameValue(candidate.value, current)) return "";
+function suggestionHint(d, name, candidate, current, label, org, use) {
+  if (!candidate || sameValue(name, candidate.value, current)) return "";
   const evidence = candidate.e_invoice ? null : candidate.evidence;
   return h("div", { class: "suggestion" },
     evidence ? h("button", { type: "button", class: "source-link", "aria-label": `Source for ${label}, page ${evidence.page}`,
@@ -1169,13 +1174,13 @@ function docPane(d, extra, review, sourceLabel) {
   const suggested = {};
   const paintSource = (name) => {
     let source = Object.hasOwn(selectedSources, name) ? selectedSources[name] : savedSources[name];
-    source = knownSource(source, suggested[name], f[name].value);
+    source = knownSource(name, source, suggested[name], f[name].value);
     selectedSlots[name].replaceChildren(fieldSource(d, source, labels[name] || (name === "type" ? "Type" : "Note"), sourceOrg));
   };
   const paintHint = (name) => {
     if (!review || !labels[name] || name === "vendor") return;
     const suggestion = suggested[name];
-    sources[name].replaceChildren(suggestionHint(d, suggestion, f[name].value, labels[name], sourceOrg, () => {
+    sources[name].replaceChildren(suggestionHint(d, name, suggestion, f[name].value, labels[name], sourceOrg, () => {
       f[name].value = suggestion.value;
       edited.add(name);
       selectedSources[name] = invoiceCandidateSource(suggestion);
@@ -1347,7 +1352,7 @@ function docPane(d, extra, review, sourceLabel) {
     review.hasUnsavedChanges = () => saving || changedFields().length > 0 || detailEditor.hasChanges();
     // Accept also saves what the form shows.
     review.save = async () => {
-      if (saving) return false;
+      if (saving) return stillSaving();
       if (payment?.savePayment && !(await payment.savePayment())) return false;
       return !review.hasUnsavedChanges() || save(true);
     };
@@ -1361,10 +1366,14 @@ function docPane(d, extra, review, sourceLabel) {
     };
   }
   const saveError = review ? h("p", { class: "notice small", role: "alert", hidden: true }) : null;
+  const stillSaving = () => {
+    toast("BillCraft is still saving. Try again in a moment.", true);
+    return false;
+  };
   const save = async (accepting = false) => {
-    if (saving) return false;
+    if (saving) return stillSaving();
     if (review && !accepting && payment?.savePayment && !(await payment.savePayment())) return false;
-    if (saving) return false;
+    if (saving) return stillSaving();
     saving = true;
     if (saveError) saveError.hidden = true;
     const patch = draft();
@@ -1380,7 +1389,12 @@ function docPane(d, extra, review, sourceLabel) {
       }
       const unchanged = JSON.stringify(draft()) === JSON.stringify(patch);
       if (review && unchanged) S.ui.inboxInvoiceDrafts.delete(draftKey);
-      if (accepting) return unchanged;
+      if (accepting) {
+        // If the invoice stays in the Inbox after all, it must open with the saved values.
+        await reload("docs", "vendors");
+        if (!unchanged) toast("The invoice was changed while it was being saved. Check it, then accept it again.", true);
+        return unchanged;
+      }
       toast("Saved");
       await reload("docs", "vendors");
       if (reviewPane.isConnected !== false && JSON.stringify(draft()) === JSON.stringify(patch)) render();
@@ -1421,7 +1435,7 @@ function docPane(d, extra, review, sourceLabel) {
     summarize = () => {
       const total = Number(f.amount.value);
       amount.textContent = String(f.amount.value ?? "").trim() && Number.isFinite(total) ? money({ ...d, amount: total, currency: f.currency.value.toUpperCase() || d.currency }) : "";
-      const open = (names, part) => names.filter((name) => suggested[name] && !sameValue(suggested[name].value, f[name].value)).length + detailEditor.differing(part);
+      const open = (names, part) => names.filter((name) => suggested[name] && !sameValue(name, suggested[name].value, f[name].value)).length + detailEditor.differing(part);
       const check = (count) => count ? `${count} to check` : null;
       const texts = detailEditor.summaries();
       folds.items.summary(texts.items, check(open([], "items")));
@@ -1523,7 +1537,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     const indicator = h("div", { class: "invoice-source" + (review ? " field-origin" : "") });
     const suggestions = h("div", { class: "invoice-source" });
     const paint = () => {
-      const source = knownSource(Object.hasOwn(selected, path) ? selected[path] : savedSources[path], latest?.candidate(name), scalarInputs[name].value);
+      const source = knownSource(name, Object.hasOwn(selected, path) ? selected[path] : savedSources[path], latest?.candidate(name), scalarInputs[name].value);
       indicator.replaceChildren(review ? fieldSource(d, source, label, sourceOrg) : "");
       paintHint(name);
     };
@@ -1550,12 +1564,12 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     const candidate = latest?.candidate(name);
     // The number of an original invoice means nothing for an ordinary invoice.
     if (!review || !candidate || (name === "credited_invoice" && !isCreditNote)) return null;
-    return sameValue(candidate.value, scalarInputs[name].value) ? null : candidate;
+    return sameValue(name, candidate.value, scalarInputs[name].value) ? null : candidate;
   };
   const paintHint = (name) => {
     if (!latest) return;
     const { label, suggestions } = scalarSources[name];
-    suggestions.replaceChildren(suggestionHint(d, differs(name), scalarInputs[name].value, label, sourceOrg, () => {
+    suggestions.replaceChildren(suggestionHint(d, name, differs(name), scalarInputs[name].value, label, sourceOrg, () => {
       // The dates of a period belong together.
       const names = (Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name]).filter((key) => latest.candidate(key));
       for (const key of names) {
@@ -2132,6 +2146,8 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     } }, data.analysis ? "Analyze again" : "Analyze payment details"));
     to(readings).push(actions);
     const inputs = {};
+    // Shows the payment details of the Inbox as they are now.
+    let summary = null;
     const indicators = {};
     const alternatives = {};
     const currentAdoption = (fieldName) => {
@@ -2172,6 +2188,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         delete draft.adoptions[fieldName];
         delete draft.adoptedSources[fieldName];
         paintSource(fieldName);
+        summary?.draw();
       } });
       inputs[fieldName] = input;
       indicators[fieldName] = h("div", { class: "invoice-source" });
@@ -2190,6 +2207,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       draft.changedAt[fieldName] = ++draft.version;
       inputs[fieldName].value = candidate.value;
       paintSource(fieldName);
+      summary?.draw();
     };
     const evidenceCell = (fieldName, candidate, source, instruction) => {
       const state = candidate?.state || "absent";
@@ -2245,7 +2263,10 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     const evidenceNodes = nodes.splice(1).filter(Boolean);
     const saveStatus = h("p", { class: "muted small", role: "status" });
     const savePayment = async () => {
-      if (draft.busy) return false;
+      if (draft.busy) {
+        toast("BillCraft is still saving the payment details. Try again in a moment.", true);
+        return false;
+      }
       if (!Object.keys(draft.changes).length) return true;
       let saved = false;
       draft.busy = true; save.disabled = true;
@@ -2270,13 +2291,15 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         saveStatus.textContent = `${error.message}. Your draft is preserved. If another save changed the review, reopen it to compare before saving again.`;
         fail(error);
       } finally { draft.busy = false; save.disabled = false; Object.values(inputs).forEach((input) => { input.disabled = false; }); }
+      summary?.draw();
       return saved;
     };
     const save = h("button", { class: "btn sm primary", onclick: savePayment }, "Save payment details");
     const values = [h("div", { class: "grid2" }, userRows), save, saveStatus];
     if (inboxReview) {
       section.savePayment = savePayment;
-      nodes.splice(0, nodes.length, ...payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, adopt, savePayment, refreshPanel, slots: inboxReview === true ? {} : inboxReview }));
+      summary = payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, adopt, savePayment, slots: inboxReview === true ? {} : inboxReview });
+      nodes.splice(0, nodes.length, ...summary.nodes);
     } else {
       nodes.push(...values, h("details", { class: "payment-evidence", open: Boolean(evidenceOpen) }, h("summary", {}, "Payment evidence"), ...evidenceNodes));
     }
@@ -2284,42 +2307,87 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
   }).catch((error) => { section.textContent = `Payment details unavailable: ${error.message}`; });
   return section;
 }
-/** The payment details of an invoice in the Inbox: one account to confirm, with everything else behind Edit. */
-function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, adopt, savePayment, refreshPanel, slots }) {
-  const reviewed = (name) => Object.hasOwn(draft.changes, name) || Object.hasOwn(draft.fields, name);
-  const key = (name, value) => name === "iban" || name === "bic" ? value.replace(/\s/g, "").toUpperCase() : decimalKey(value.trim().replace(/\s+/g, " "));
-  // What the document says about the fields that nobody has decided about yet.
-  const offers = {};
+/** What the document says about a payment, as one set of values. Without `reason`, all of them belong together. */
+function paymentOffer(data, reviewed) {
+  const key = (name, value) => name === "iban" || name === "bic" || name === "currency" ? value.replace(/\s/g, "").toUpperCase()
+    : name === "amount" ? decimalKey(value.trim()) : value.trim().replace(/\s+/g, " ");
+  const same = (name, a, b) => key(name, a) === key(name, b);
+  let unclear = false;
+  let sources = [];
   for (const instruction of data.analysis?.instructions || []) {
     for (const source of ["printed", "qr"]) {
+      const values = {};
       for (const [name, candidate] of Object.entries(instruction[source] || {})) {
-        if (reviewed(name) || !Object.hasOwn(PAYMENT_FIELDS, name) || candidate?.state !== "value" || !candidate.value) continue;
-        const found = offers[name] ??= new Map();
-        if (!found.has(key(name, candidate.value))) found.set(key(name, candidate.value), { candidate, instruction, source });
+        if (!Object.hasOwn(PAYMENT_FIELDS, name)) continue;
+        if (candidate?.state === "value" && candidate.value) values[name] = { candidate, instruction, source };
+        else if (["invalid", "unreadable"].includes(candidate?.state) && ["iban", "bic", "reference", "amount"].includes(name)) unclear = true;
       }
+      if (Object.keys(values).length) sources.push(values);
     }
   }
-  const open = Object.entries(offers);
-  for (const [name, found] of open) if (found.size === 1) inputs[name].setAttribute("placeholder", [...found.values()][0].candidate.value);
-  const conflict = open.filter(([, found]) => found.size > 1).map(([name]) => PAYMENT_FIELDS[name]);
-  const value = (name) => reviewed(name) ? draft.fields[name] : offers[name]?.size === 1 ? [...offers[name].values()][0].candidate.value : null;
-  const spaced = (iban) => iban && iban.replace(/\s/g, "").replace(/(.{4})(?=.)/g, "$1 ");
-  const amount = value("amount");
-  const rows = [["Payee", value("payee")], ["IBAN", spaced(value("iban"))], ["BIC", value("bic")],
-    ["Reference", value("reference")], [value("reference") ? "Text" : "Reference", value("remittance")],
-    ["Amount", amount && `${amount} ${value("currency") || ""}`.trim()]].filter(([, shown]) => shown);
-  const unsaved = Object.keys(draft.changes).length > 0;
-  const confirm = open.length && !conflict.length ? h("button", { type: "button", class: "btn sm", onclick: async (event) => {
-    event.currentTarget.disabled = true;
-    for (const [name, found] of open) {
-      const [offer] = found.values();
-      adopt(name, offer.candidate, offer.instruction, offer.source);
+  const different = new Set();
+  // Values that a person decided about, and that the document shows differently.
+  const deviations = Object.keys(reviewed).filter((name) => {
+    const printed = sources.filter((values) => values[name]);
+    return reviewed[name] && printed.length && !printed.some((values) => same(name, values[name].candidate.value, reviewed[name]));
+  });
+  // Only what is printed for the chosen account can complete it.
+  if (Object.hasOwn(reviewed, "iban")) {
+    sources = sources.filter((values) => reviewed.iban && values.iban && same("iban", values.iban.candidate.value, reviewed.iban));
+  }
+  const values = {};
+  for (const found of sources) {
+    for (const [name, value] of Object.entries(found)) {
+      if (!values[name]) values[name] = value;
+      else if (!same(name, values[name].candidate.value, value.candidate.value)) different.add(name);
     }
-    // A failed save keeps the draft and says why.
-    if (await savePayment()) refreshPanel(); else event.target.disabled = false;
-  } }, value("iban") ? "Confirm account" : "Confirm") : null;
-  const state = confirm ?? (rows.length && !conflict.length ? h("span", { class: "small " + (unsaved ? "muted" : "pay-confirmed") }, unsaved ? "Not saved yet" : "Confirmed") : null);
-  const place = open.flatMap(([, found]) => [...found.values()]).find((offer) => offer.candidate.evidence)?.candidate.evidence;
+  }
+  // Two sets of values are only surely for the same payment if both have the account.
+  const separate = sources.length > 1 && sources.some((found) => !found.iban)
+    && !sources.some((whole) => sources.every((part) => Object.entries(part).every(([name, value]) => whole[name] && same(name, whole[name].candidate.value, value.candidate.value))));
+  const names = [...different].map((name) => PAYMENT_FIELDS[name]).join(", ");
+  const reason = names ? `The document has different values for ${names}. Choose the right ones under Edit.`
+    : separate ? "The document has more than one set of payment details. Choose the right ones under Edit."
+      : unclear && !Object.hasOwn(reviewed, "iban") ? "Some payment details could not be read reliably. Check them under Edit." : null;
+  const open = Object.fromEntries(Object.entries(values).filter(([name]) => !Object.hasOwn(reviewed, name) && (name !== "currency" || values.amount)));
+  return { values: names || separate ? {} : open, reason, deviations };
+}
+
+/** The payment details of an invoice in the Inbox: one account to confirm, with everything else behind Edit. */
+function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, adopt, savePayment, slots }) {
+  const view = h("div", { class: "pay-summary" });
+  const draw = () => {
+    const unsaved = Object.keys(draft.changes).length > 0;
+    const { values, reason, deviations } = paymentOffer(data, draft.fields);
+    const offered = Object.keys(values);
+    const value = (name) => Object.hasOwn(draft.fields, name) ? draft.fields[name]?.trim() : values[name]?.candidate.value;
+    for (const [name, input] of Object.entries(inputs)) input.setAttribute("placeholder", values[name]?.candidate.value ?? "");
+    const spaced = (iban) => iban && iban.replace(/\s/g, "").replace(/(.{4})(?=.)/g, "$1 ");
+    const amount = value("amount");
+    const rows = [["Payee", value("payee")], ["IBAN", spaced(value("iban"))], ["BIC", value("bic")],
+      ["Reference", value("reference")], [value("reference") ? "Text" : "Reference", value("remittance")],
+      ["Amount", amount && `${amount} ${value("currency") || ""}`.trim()]].filter(([, shown]) => shown);
+    // Nothing that a person typed is replaced, and nothing is confirmed that is not shown.
+    const confirm = !unsaved && !reason && offered.length && value("iban") ? h("button", { type: "button", class: "btn sm", onclick: async (event) => {
+      event.currentTarget.disabled = true;
+      for (const [name, offer] of Object.entries(values)) adopt(name, offer.candidate, offer.instruction, offer.source);
+      // A failed save keeps the draft and says why.
+      await savePayment();
+    } }, "Confirm account") : null;
+    const state = confirm ?? (unsaved ? h("span", { class: "small muted" }, "Not saved yet")
+      : draft.fields.iban ? h("span", { class: "small pay-confirmed" }, "Confirmed") : null);
+    const place = Object.values(values).find((offer) => offer.candidate.evidence)?.candidate.evidence;
+    view.replaceChildren(...[
+      h("div", { class: "pay-head" }, h("h3", {}, "Pay to"), state),
+      reason ? h("p", { class: "notice small" }, reason) : null,
+      deviations.length ? h("p", { class: "notice small" }, `The document shows something else for ${deviations.map((name) => PAYMENT_FIELDS[name]).join(", ")}. Compare the values under Edit.`) : null,
+      rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown]) => [h("dt", {}, label), h("dd", {}, shown)])) : null,
+      !value("iban") && !reason ? h("p", { class: "muted small" }, Object.hasOwn(draft.fields, "iban") ? "The account is left empty." : "No bank account found.") : null,
+      value("iban") && !amount ? h("p", { class: "muted small" }, "No separate amount to transfer is printed.") : null,
+      place ? h("button", { type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null,
+    ].filter(Boolean));
+  };
+  draw();
   const readingNodes = readings.filter(Boolean);
   const noticeNodes = notices.filter(Boolean);
   slots.notices?.replaceChildren(...noticeNodes);
@@ -2327,20 +2395,11 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
   const warnings = (data.analysis?.warnings || []).length;
   slots.summary?.(data.e_invoice && !data.e_invoice.error ? "E-invoice data" : data.analysis || !data.invoice_text_pending ? "PDF text" : "Waiting for the PDF text",
     warnings ? `${warnings} ${warnings === 1 ? "warning" : "warnings"}` : null);
-  return [
-    h("div", { class: "pay-head" }, h("h3", {}, "Pay to"), state),
-    conflict.length ? h("p", { class: "notice small" }, `The document has different values for ${conflict.join(", ")}. Choose the right ones under Edit.`) : null,
-    rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown]) => [h("dt", {}, label), h("dd", {}, shown)]))
-      : h("p", { class: "muted small" }, reviewed("iban") ? "Left empty." : "No bank details found."),
-    rows.length && !amount ? h("p", { class: "muted small" }, "No separate amount to transfer is printed.") : null,
-    ...(slots.notices ? [] : noticeNodes),
-    h("div", { class: "pay-links" },
-      place ? h("button", { type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null,
-      reviewPart(`${currentOrg}:${d.id}:pay`, { class: "pay-edit" }, h("summary", {}, "Edit"),
-        h("div", { class: "grid2" }, userRows), saveStatus,
-        evidenceNodes.length ? [h("h4", {}, "What the document says"), ...evidenceNodes] : null,
-        ...(slots.reading ? [] : readingNodes), slots.accounts)),
-  ].filter(Boolean);
+  return { draw, nodes: [view, ...(slots.notices ? [] : noticeNodes),
+    reviewPart(`${currentOrg}:${d.id}:pay`, { class: "pay-edit" }, h("summary", {}, "Edit"),
+      h("div", { class: "grid2" }, userRows), saveStatus,
+      evidenceNodes.length ? [h("h4", {}, "What the document says"), ...evidenceNodes] : null,
+      ...(slots.reading ? [] : readingNodes), slots.accounts)] };
 }
 
 function paymentQrText(payloadBase64) {
@@ -2803,6 +2862,9 @@ async function acceptInboxInvoice(d, review) {
       return;
     }
     await api("POST", "/api/documents/status", { ids: [d.id], status: "accepted" });
+  } catch (error) {
+    if (review) render();
+    throw error;
   } finally {
     if (review) review.accepting = false;
   }
