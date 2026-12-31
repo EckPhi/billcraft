@@ -2,6 +2,8 @@
 //! pages that only hold an image. Extraction runs in the background and is stored per
 //! organization and PDF checksum, so an unchanged PDF is read once. A failed or unavailable
 //! extraction is recorded as such and never blocks collecting the invoice.
+mod lines;
+
 use crate::secrets::WithoutSecrets;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
@@ -11,7 +13,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 
 /// Bump when extraction changes enough that stored text should be read again.
-pub const EXTRACTOR_VERSION: i64 = 1;
+pub const EXTRACTOR_VERSION: i64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -409,7 +411,12 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
         }
         let ocr = match &languages {
             Some(languages) => {
-                ocr_page(tools, &input, dir.path(), index + 1, languages, left(), &[]).await
+                // Whole lines, because a search for columns can lose the amounts at the right.
+                let output = ["--psm", "6", "tsv"];
+                let page = index + 1;
+                ocr_page(tools, &input, dir.path(), page, languages, left(), &output)
+                    .await
+                    .map(|output| lines::arrange(&output))
             }
             None => Err(RunError::Missing),
         };

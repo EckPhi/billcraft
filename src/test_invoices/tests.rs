@@ -119,25 +119,27 @@ fn compares_amounts_as_numbers() {
 
 /// What the review suggests for a page, without a text recognition service.
 async fn suggested(invoice: &Invoice, tools: &Tools) -> Result<Vec<Compared>> {
-    let read = extract(
-        &page::render(invoice, "1", None)?,
-        tools,
-        &Limits::from_env(),
-    )
-    .await;
+    let pdf = page::render(invoice, "1", None)?;
+    Ok(of_text(
+        invoice,
+        &extract(&pdf, tools, &Limits::from_env()).await,
+    ))
+}
+
+fn of_text(invoice: &Invoice, read: &crate::pdf_text::Extraction) -> Vec<Compared> {
     let mut analysis = None;
-    crate::payment::invoice::include_local_payments(&mut analysis, &read);
-    let ibans: Vec<_> = crate::iban_check::found(&read)
+    crate::payment::invoice::include_local_payments(&mut analysis, read);
+    let ibans: Vec<_> = crate::iban_check::found(read)
         .into_iter()
         .map(|(iban, _)| json!({ "iban": iban }))
         .collect();
     let found = json!({
-        "invoice_suggestions": crate::payment::invoice::from_pdf_text(&read),
+        "invoice_suggestions": crate::payment::invoice::from_pdf_text(read),
         "invoice_detail_suggestions": analysis.map(|analysis| analysis.detailed_invoice),
         "found_ibans": ibans,
     });
     let field = |field: &str| crate::web::test_invoices::read(&found, field);
-    Ok(compare(&invoice.expected(), field))
+    compare(&invoice.expected(), field)
 }
 
 #[tokio::test]
@@ -258,4 +260,44 @@ fn a_mix_has_every_kind_that_can_be_made() {
             assert!(data.all(|planned| planned.invoice.sign() == 1));
         }
     }
+}
+
+/// Tesseract can misread a value, so a few may be missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_scans_gives_no_wrong_value() -> Result<()> {
+    let tools = Tools::from_env();
+    let programs = ["pdftotext", "pdftoppm", "tesseract"];
+    if programs.iter().any(|name| tools.find(name).is_none()) {
+        return Ok(());
+    }
+    let (mut wrong, mut missing, mut all) = (Vec::new(), Vec::new(), 0);
+    // One invoice of each layout.
+    let mut layouts = HashSet::new();
+    for invoice in samples() {
+        let layout = format!("{:?}", invoice.supplier.layout);
+        if !layouts.insert(layout.clone()) {
+            continue;
+        }
+        let drawn = invoice.clone();
+        let draw = move || file::render(&drawn, "1", Format::Scan);
+        let pdf = tokio::task::spawn_blocking(draw).await??;
+        let read = extract(&pdf, &tools, &Limits::from_env()).await;
+        if read.missing_tool {
+            return Ok(());
+        }
+        for value in of_text(&invoice, &read) {
+            all += 1;
+            match value.read {
+                _ if value.correct => {}
+                Some(_) => wrong.push(format!("{layout}: {value:?}")),
+                None => missing.push(format!("{layout}: {}", value.field)),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(
+        missing.len() * 5 <= all,
+        "{all} values, without {missing:#?}"
+    );
+    Ok(())
 }
