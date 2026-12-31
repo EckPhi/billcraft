@@ -2309,8 +2309,14 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
 }
 /** What the document says about a payment, as one set of values. Without `reason`, all of them belong together. */
 function paymentOffer(data, reviewed) {
+  // A person may type 1.234,56, which the server accepts as well.
+  const amountKey = (value) => {
+    const compact = value.replace(/\s/g, "");
+    return decimalKey(/,\d\d$/.test(compact) ? compact.replace(/\./g, "").replace(",", ".") : compact);
+  };
   const key = (name, value) => name === "iban" || name === "bic" || name === "currency" ? value.replace(/\s/g, "").toUpperCase()
-    : name === "amount" ? decimalKey(value.trim()) : value.trim().replace(/\s+/g, " ");
+    : name === "amount" ? amountKey(value)
+      : name === "payee" ? value.trim().replace(/\s+/g, " ").toLowerCase() : value.trim().replace(/\s+/g, " ");
   const same = (name, a, b) => key(name, a) === key(name, b);
   let unclear = false;
   let sources = [];
@@ -2320,7 +2326,7 @@ function paymentOffer(data, reviewed) {
       for (const [name, candidate] of Object.entries(instruction[source] || {})) {
         if (!Object.hasOwn(PAYMENT_FIELDS, name)) continue;
         if (candidate?.state === "value" && candidate.value) values[name] = { candidate, instruction, source };
-        else if (["invalid", "unreadable"].includes(candidate?.state) && ["iban", "bic", "reference", "amount"].includes(name)) unclear = true;
+        else if (["invalid", "unreadable", "unsupported"].includes(candidate?.state) && ["iban", "bic", "reference", "amount"].includes(name)) unclear = true;
       }
       if (Object.keys(values).length) sources.push(values);
     }
@@ -2339,7 +2345,7 @@ function paymentOffer(data, reviewed) {
   for (const found of sources) {
     for (const [name, value] of Object.entries(found)) {
       if (!values[name]) values[name] = value;
-      else if (!same(name, values[name].candidate.value, value.candidate.value)) different.add(name);
+      else if (!Object.hasOwn(reviewed, name) && !same(name, values[name].candidate.value, value.candidate.value)) different.add(name);
     }
   }
   // Two sets of values are only surely for the same payment if both have the account.
@@ -2374,7 +2380,7 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
       // A failed save keeps the draft and says why.
       await savePayment();
     } }, "Confirm account") : null;
-    const state = confirm ?? (unsaved ? h("span", { class: "small muted" }, "Not saved yet")
+    const state = confirm ?? (unsaved ? h("span", { class: "small muted" }, offered.length && value("iban") && !Object.hasOwn(draft.fields, "iban") ? "Save, then confirm the account" : "Not saved yet")
       : draft.fields.iban ? h("span", { class: "small pay-confirmed" }, "Confirmed") : null);
     const place = Object.values(values).find((offer) => offer.candidate.evidence)?.candidate.evidence;
     view.replaceChildren(...[

@@ -90,6 +90,23 @@ test('bank details of different payments are never mixed',async()=>{
   const both=await inboxPanel([instruction('p',{iban:candidate(A),payee:candidate('Seller')}),instruction('q',{},{iban:candidate(A),amount:candidate('5.00'),currency:candidate('EUR')})]);
   assert.match(both.summary(),/Confirm account.*Seller.*5\.00 EUR/);
 });
+test('a decided difference is settled, and an unclear printed account blocks Confirm',async()=>{
+  const twoAmounts=[instruction('p',{iban:candidate(A),payee:candidate('Seller GmbH'),amount:candidate('12.30')},{iban:candidate(A),payee:candidate('SELLER GMBH'),amount:candidate('15.00')})];
+  assert.match((await inboxPanel(twoAmounts)).summary(),/different values for Amount to pay\./);
+  const amount=await inboxPanel(twoAmounts,{amount:'15.00'});
+  assert.match(amount.summary(),/Confirm account/); assert.match(amount.summary(),/AT61/); assert.doesNotMatch(amount.summary(),/different values/);
+  assert.doesNotMatch((await inboxPanel(twoAmounts,{amount:'15.00',iban:A})).summary(),/different values/);
+  const printed=await inboxPanel([instruction('p',{iban:{...candidate(B,'unsupported'),value:null}},{iban:candidate(A)})]);
+  assert.match(printed.summary(),/could not be read reliably/); assert.doesNotMatch(printed.summary(),/Confirm/);
+  const comma=await inboxPanel([instruction('p',{iban:candidate(A),amount:candidate('1234.56')})],{iban:A,amount:'1.234,56'});
+  assert.doesNotMatch(comma.summary(),/something else/);
+});
+test('an account that Save does not store is not shown as pending',async()=>{
+  const {app,summary}=await inboxPanel([instruction('p',{iban:candidate(A)})]);
+  const amount=app.nodes.find(n=>n['aria-label']==='Your Amount to pay');
+  amount.value='5.00'; amount.oninput();
+  assert.match(summary(),/Save, then confirm the account/);
+});
 test('only explicit adoption and save writes the payment endpoint',async()=>{
   const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
   const adopt=app.nodes.find(n=>n['aria-label']==='Use printed Amount to pay');
