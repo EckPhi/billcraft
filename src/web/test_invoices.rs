@@ -6,12 +6,31 @@ use crate::test_invoices as invoices;
 /// The newest invoices whose values are compared.
 const SHOWN: usize = 100;
 
+fn check(
+    web: &Web,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<Organization, (StatusCode, Json<Value>)> {
+    let org = check_integration(web, headers, id)?;
+    let test = web.app.store.read(|state| {
+        let mut integrations = state.integrations.iter();
+        integrations.any(|found| found.id == id && found.kind == invoices::KIND)
+    });
+    if !test {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "This integration makes no test invoices",
+        ));
+    }
+    Ok(org)
+}
+
 pub(super) async fn results(
     State(web): S,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> ApiResult {
-    let org = check_integration(&web, &headers, &id)?;
+    let org = check(&web, &headers, &id)?;
     // This reads the text of many documents, so it runs off the async workers.
     let compared = tokio::task::spawn_blocking(move || compared(&web, &org.id, &id)).await;
     compared.map_err(|error| storage_failure(error.into()))?
@@ -80,7 +99,7 @@ fn read(found: &Value, field: &str) -> Option<String> {
 }
 
 pub(super) async fn delete(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
-    check_integration(&web, &headers, &id)?;
+    check(&web, &headers, &id)?;
     let running = web.app.current.lock().unwrap().as_ref().is_some_and(|run| {
         let mut items = run.items.iter();
         items.any(|item| {

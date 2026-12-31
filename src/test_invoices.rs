@@ -107,14 +107,14 @@ impl Settings {
     }
 }
 
+/// A plugin can have the ID "test" as well, but its documents have no known values.
+fn known(doc: &Document) -> Option<&Value> {
+    doc.metadata.get(KEY).filter(|_| doc.provider == KIND)
+}
+
 /// A test invoice that nobody allowed to leave BillCraft.
 pub fn held(doc: &Document) -> bool {
-    doc.provider == KIND
-        && doc
-            .metadata
-            .get(KEY)
-            .and_then(|test| test["export"].as_bool())
-            != Some(true)
+    known(doc).is_some_and(|test| test["export"] != true)
 }
 
 pub const HELD: &str =
@@ -131,13 +131,13 @@ pub fn only_for_tests(state: &State, vendor: &Vendor) -> bool {
 
 /// The values that a reader has to find in the document.
 pub fn expected(doc: &Document) -> Option<&Value> {
-    doc.metadata.get(KEY)?.get("expected")
+    known(doc)?.get("expected")
 }
 
 /// Whether the integration lets its documents leave BillCraft. A removed one does not.
 fn allows_export(state: &State, integration: &str) -> bool {
     let mut integrations = state.integrations.iter();
-    let found = integrations.find(|found| found.id == integration);
+    let found = integrations.find(|found| found.id == integration && found.kind == KIND);
     found.is_some_and(|found| {
         Settings::read(&found.config).is_ok_and(|settings| settings.allow_export)
     })
@@ -154,8 +154,17 @@ pub fn apply_permission(state: &mut State, integration: &str) {
     }
 }
 
+/// The same for all test invoices, for example after settings were left out of a backup.
+pub fn apply_permissions(state: &mut State) {
+    let docs = state.documents.iter().filter(|doc| known(doc).is_some());
+    let made: HashSet<String> = docs.filter_map(|doc| doc.integration_id.clone()).collect();
+    for integration in made {
+        apply_permission(state, &integration);
+    }
+}
+
 pub fn made_by(doc: &Document, integration: &str) -> bool {
-    doc.provider == KIND && doc.integration_id.as_deref() == Some(integration)
+    known(doc).is_some() && doc.integration_id.as_deref() == Some(integration)
 }
 
 /// Deletes the invoices of the integration for good, and the vendors that only they had. Returns the
@@ -261,12 +270,7 @@ pub fn run(app: &App, integration: &Integration, run_id: &str) -> Outcome {
         new,
     };
     let mut new = 0;
-    let made = make(app, integration, run_id, &mut new);
-    // The choice may have changed while the last one was saved.
-    let applied = app
-        .store
-        .update_documents(|state| apply_permission(state, &integration.id));
-    match applied.and(made) {
+    match make(app, integration, run_id, &mut new) {
         Ok(true) => outcome("success", format!("Made {new} test invoices"), new),
         Ok(false) => outcome("stopped", "Stopped".into(), new),
         Err(error) => outcome("failed", format!("{error:#}"), new),
@@ -305,6 +309,15 @@ fn make(app: &App, integration: &Integration, run_id: &str, new: &mut usize) -> 
                     ),
                 );
                 app.item_update(&integration.id, |item| item.new = *new);
+                // The choice may have changed while the invoice was saved.
+                if held(&doc)
+                    == app
+                        .store
+                        .read(|state| allows_export(state, &integration.id))
+                {
+                    app.store
+                        .update_documents(|state| apply_permission(state, &integration.id))?;
+                }
                 if doc.status == DocStatus::Accepted {
                     app.auto_export(doc.id);
                 }

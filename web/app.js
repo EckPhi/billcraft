@@ -8052,17 +8052,25 @@ function testInvoicesForm(config) {
 }
 const TEST_FIELDS = { type: "Type", vendor: "Vendor", invoice_id: "Invoice number", date: "Date", amount: "Total", currency: "Currency", subtotal: "Subtotal", due_date: "Due date", service_start: "First day of service", service_end: "Last day of service", credited_invoice: "Credited invoice", iban: "IBAN" };
 /** What BillCraft read in the test invoices, compared with what they say. */
+const testComparisons = new Map();
 function testInvoiceResults(i) {
-  const panel = h("div", {}, h("div", { class: "muted" }, "Loading…"));
+  const panel = h("div", {});
+  const draw = (found) => panel.replaceChildren(...testResultsContent(found).filter(Boolean));
   const load = async () => {
-    let found;
-    try { found = await api("GET", `/api/integrations/${i.id}/test-invoices`); }
-    catch (e) { panel.replaceChildren(h("div", { class: "notice" }, e.message)); return; }
-    panel.replaceChildren(...testResultsContent(found).filter(Boolean));
-    // The text of new invoices is read some seconds after the run.
-    if (found.invoices.some((row) => row.state === "waiting")) setTimeout(() => { if (panel.isConnected) load(); }, 3000);
+    try {
+      const found = await api("GET", `/api/integrations/${i.id}/test-invoices`);
+      const same = JSON.stringify(testComparisons.get(i.id)?.found) === JSON.stringify(found);
+      testComparisons.set(i.id, { found, at: Date.now() });
+      if (!same || !panel.childNodes.length) draw(found);
+    } catch (e) { panel.replaceChildren(h("div", { class: "notice" }, e.message)); }
   };
-  load();
+  // The page is drawn again every few seconds. The last result stays, so that it does not jump.
+  const known = testComparisons.get(i.id);
+  if (known) draw(known.found);
+  else panel.append(h("div", { class: "muted" }, "Loading…"));
+  // The text of new invoices is read some seconds after the run.
+  const changing = S.state?.running || known?.found.invoices.some((row) => row.state === "waiting");
+  if (!known || changing || Date.now() - known.at > 30000) load();
   return panel;
 }
 function testResultsContent({ invoices, total }) {
@@ -8233,7 +8241,7 @@ function integrationPage(id) {
         rowItem("Show invoices", "Only this integration's invoices in the invoice list.", h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, "Open ↗")),
         i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : null,
         i.kind === "email" ? rowItem("Read emails again", "The next run also reads emails that BillCraft has already seen. Use it to find invoices that were skipped.", h("button", { class: "btn sm", onclick: () => readMailsAgain(i) }, "Read again")) : null,
-        test ? rowItem("Delete test invoices", "All invoices that this integration made, and vendors that have no others.", h("button", { class: "btn sm danger", disabled: runningThis, onclick: () => confirmBox("Delete test invoices", "Delete all invoices of this integration for good? They do not go to Recently Deleted. Copies that were already exported or sent to the ERP stay there.", "Delete", async () => { const { deleted } = await api("DELETE", `/api/integrations/${i.id}/test-invoices`); toast(`${deleted} test ${deleted === 1 ? "invoice" : "invoices"} deleted`); await reload("docs", "vendors", "state", "orgs"); render(); }) }, "Delete")) : null,
+        test ? rowItem("Delete test invoices", "All invoices that this integration made, and vendors that have no others.", h("button", { class: "btn sm danger", disabled: runningThis, onclick: () => confirmBox("Delete test invoices", "Delete all invoices of this integration for good? They do not go to Recently Deleted. Copies that were already exported or sent to the ERP stay there.", "Delete", async () => { const { deleted } = await api("DELETE", `/api/integrations/${i.id}/test-invoices`); testComparisons.delete(i.id); toast(`${deleted} test ${deleted === 1 ? "invoice" : "invoices"} deleted`); await reload("docs", "vendors", "state", "orgs"); render(); }) }, "Delete")) : null,
         rowItem("Remove integration", test ? "Its invoices stay, but can no longer be exported. Delete them first if you do not need them." : "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
       plugin ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), "Plugin steps"), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, "Edit plugin")) : null);
   } else if (tab === "results") {

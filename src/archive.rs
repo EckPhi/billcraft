@@ -224,6 +224,8 @@ fn selected_state(mut state: State, contents: Contents) -> State {
             doc.exports.clear();
         }
     }
+    // Without its settings, an integration no longer allows its test invoices to leave.
+    crate::test_invoices::apply_permissions(&mut state);
     state
 }
 
@@ -721,6 +723,35 @@ mod tests {
             });
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_backup_without_the_choice_to_export_test_invoices_holds_them() {
+        let integration = json!({
+            "id": "t", "org_id": "org", "name": "Test", "kind": "test",
+            "config": {"allow_export": true}, "created_at": "2026-12-01T00:00:00Z"
+        });
+        let doc = json!({
+            "id": "a", "org_id": "org", "type": "invoice", "date": "2026-12-01", "provider": "test",
+            "integration_id": "t", "pdf_file": "a.pdf", "created_at": "2026-12-01T00:00:00Z",
+            "metadata": {"test_invoice": {"export": true, "expected": {}}}
+        });
+        let state = State {
+            integrations: vec![serde_json::from_value(integration).unwrap()],
+            documents: vec![serde_json::from_value(doc).unwrap()],
+            ..Default::default()
+        };
+        let held = |settings, credentials| {
+            let contents = Contents {
+                documents: true,
+                settings,
+                credentials,
+            };
+            crate::test_invoices::held(&selected_state(state.clone(), contents).documents[0])
+        };
+        assert!(!held(true, true));
+        assert!(held(true, false));
+        assert!(held(false, false));
     }
 
     #[test]

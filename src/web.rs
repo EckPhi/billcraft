@@ -1379,7 +1379,7 @@ fn safe_document(doc: &Document) -> Value {
         "amount": doc.amount, "currency": doc.currency, "note": doc.note,
         "service_period": period, "item_service_periods": items, "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
         "deleted_at": doc.deleted_at, "exported_at": doc.exported_at, "run_id": doc.run_id,
-        "tags": doc.tags})
+        "tags": doc.tags, "test": doc.provider == crate::test_invoices::KIND && crate::test_invoices::expected(doc).is_some()})
 }
 
 #[derive(Deserialize)]

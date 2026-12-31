@@ -196,3 +196,70 @@ async fn shows_which_values_were_read() {
         assert!(iban.is_none_or(|iban| iban["correct"] == true), "{row}");
     }
 }
+
+#[tokio::test]
+async fn others_hear_nothing_about_held_invoices() {
+    let world = World::new(json!({"arrival": "accepted", "count": 2})).await;
+    world.run();
+    let group = json!({
+        "id": "g", "org_id": world.org, "name": "Building", "requirement": "error",
+        "created_at": Utc::now(),
+    });
+    let store = &world.app.store;
+    store.update(|s| s.tag_groups.push(serde_json::from_value(group).unwrap()));
+    let count = |found: anyhow::Result<crate::attention::Overview>| found.unwrap().issues.len();
+    let inside = || count(crate::attention::overview(store, &world.org, Utc::now()));
+    let outside = || count(crate::attention::outside(store, &world.org, Utc::now()));
+    assert_eq!((inside(), outside()), (2, 0));
+    world.configure(json!({"allow_export": true})).await;
+    assert_eq!((inside(), outside()), (2, 2));
+}
+
+#[tokio::test]
+async fn documents_of_a_plugin_called_test_are_real() {
+    let world = World::new(json!({"arrival": "accepted", "count": 1})).await;
+    world.run();
+    let store = &world.app.store;
+    store
+        .update_documents(|s| {
+            s.integrations[0].kind = "plugin".into();
+            s.integrations[0].plugin_id = "test".into();
+            s.documents[0].metadata.clear();
+        })
+        .unwrap();
+    assert!(!crate::test_invoices::held(&world.docs()[0]));
+    for method in ["GET", "DELETE"] {
+        let (status, _) = world.call(method, &world.path(), Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(world.docs().len(), 1);
+}
+
+#[tokio::test]
+async fn the_routes_belong_to_one_organization_and_wait_for_the_run() {
+    let mut world = World::new(json!({"count": 1})).await;
+    world.run();
+    let item = json!({
+        "integration_id": world.id, "name": "", "status": "collecting", "found": 0, "new": 0,
+    });
+    let run = json!({
+        "id": "r", "started_at": Utc::now(), "mode": "force", "trigger": "manual",
+        "new_documents": 0, "items": [item],
+    });
+    *world.app.current.lock().unwrap() = Some(serde_json::from_value(run).unwrap());
+    let (status, _) = world.call("DELETE", &world.path(), Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    *world.app.current.lock().unwrap() = None;
+
+    let (status, other) = world
+        .call("POST", "/api/orgs", json!({"name": "Other"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    let own = std::mem::replace(&mut world.org, other["id"].as_str().unwrap().into());
+    assert_ne!(own, world.org);
+    for method in ["GET", "DELETE"] {
+        let (status, _) = world.call(method, &world.path(), Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(world.docs().len(), 1);
+}

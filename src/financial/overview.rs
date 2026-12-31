@@ -339,7 +339,7 @@ fn collect(
         org,
         secret,
     };
-    let mut open = attention::overview(store, org, now)?.issues;
+    let mut open = attention::outside(store, org, now)?.issues;
     // Nobody has to do anything about an invoice before it is due.
     open.retain(|issue| issue.state == Action::Open && issue.kind != Kind::NotDue);
     // The kinds are in the order of their importance.
@@ -352,7 +352,10 @@ fn collect(
             .documents
             .iter()
             .filter(|doc| {
-                doc.org_id == org && doc.deleted_at.is_none() && doc.status == DocStatus::Pending
+                doc.org_id == org
+                    && doc.deleted_at.is_none()
+                    && doc.status == DocStatus::Pending
+                    && !crate::test_invoices::held(doc)
             })
             .collect();
         inbox.sort_by(|a, b| {
@@ -575,5 +578,26 @@ mod tests {
         let kept = "SELECT position || uploads FROM erp_live";
         let kept: String = db.query_row(kept, [], |row| row.get(0)).unwrap();
         assert_eq!(kept, "e:11");
+    }
+
+    #[test]
+    fn the_erp_does_not_hear_about_test_invoices() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let org = store.org("").id;
+        for (id, provider) in [("real", "local"), ("made", "test")] {
+            let doc = serde_json::json!({
+                "id": id, "org_id": org, "type": "invoice", "date": "2026-12-01",
+                "provider": provider, "status": "pending", "pdf_file": "",
+                "created_at": "2026-12-01T00:00:00Z",
+                "metadata": {"test_invoice": {"export": false, "expected": {}}}
+            });
+            let doc = serde_json::from_value(doc).unwrap();
+            assert!(store.store_document(doc, id.as_bytes()).is_ok());
+        }
+        let open = collect(&store, &org, None, "", Utc::now()).unwrap();
+        let inbox = serde_json::to_value(&open.sections[0]).unwrap();
+        assert_eq!(inbox["count"], 1, "{inbox}");
+        assert_eq!(inbox["entries"].as_array().unwrap().len(), 1);
     }
 }

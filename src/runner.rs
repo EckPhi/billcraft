@@ -740,6 +740,12 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                     .read(|s| s.destinations.iter().find(|d| d.id == dest.id).cloned());
                 let Some(dest) = current else { break };
                 todo.retain(|d| crate::export::applies(d, &dest, manual));
+                // Someone can stop the export of test invoices in the meantime.
+                let held: HashSet<String> = app.store.read(|s| {
+                    let docs = s.documents.iter().filter(|d| crate::test_invoices::held(d));
+                    docs.map(|d| d.id.clone()).collect()
+                });
+                todo.retain(|d| !held.contains(&d.id));
                 let plugin = crate::export::plan(&app.store, &dest).map(|(_, manifest)| manifest);
                 let batch = todo.len() > 1
                     && plugin

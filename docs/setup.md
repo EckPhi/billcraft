@@ -194,8 +194,8 @@ then compares what BillCraft found with what each invoice says. They can also ar
 complete, like invoices from a website.
 
 Every page and every supplier name says TEST. The suppliers, VAT IDs and bank codes do not exist.
-Test invoices are not exported, not sent to the ERP and not part of the read API, unless you turn on
-**Allow exports and the ERP** in the integration. You can still download them, also as a ZIP file.
+Test invoices are not exported, not sent to the ERP and not part of the read API or notifications,
+unless you turn on **Allow exports and the ERP** in the integration. You can still download them, also as a ZIP file.
 If you set up a paid service for text recognition, it reads test invoices as well.
 
 The integration runs only when you start it, unless you turn on **Part of Run all** under

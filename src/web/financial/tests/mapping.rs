@@ -1090,6 +1090,30 @@ async fn excluded_invoices_name_their_tag_and_never_reach_the_erp() {
 }
 
 #[tokio::test]
+async fn test_invoices_never_reach_the_erp_unless_allowed() {
+    let world = World::new().await;
+    world.map_vendor().await;
+    let invoice = world.invoice("one", &[]);
+    let mark = |export: bool| {
+        world.edit(&invoice, move |doc| {
+            doc.provider = "test".into();
+            let known = json!({"export": export, "expected": {}});
+            doc.metadata.insert("test_invoice".into(), known);
+        })
+    };
+    mark(false);
+    world.books().seen.clear();
+    let (status, codes, _) = world.preview(&invoice).await;
+    assert_eq!(
+        (status.as_str(), codes),
+        ("excluded", vec!["excluded:test_invoice".into()])
+    );
+    assert!(world.books().seen.is_empty());
+    mark(true);
+    assert_ne!(world.preview(&invoice).await.0, "excluded");
+}
+
+#[tokio::test]
 async fn incomplete_and_unsupported_documents_are_blocked_without_asking_the_erp() {
     let world = World::new().await;
     world.map_vendor().await;
