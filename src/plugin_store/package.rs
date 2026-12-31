@@ -171,6 +171,11 @@ fn minimum_version(def: &Value) -> Result<Option<semver::Version>> {
 }
 
 pub(super) fn meets_minimum(host: &semver::Version, minimum: &semver::Version) -> bool {
+    // CI builds main as 2.13.0-dev.412. That build already has what plugins need from 2.13.0.
+    if host.pre.starts_with("dev.") {
+        let next = semver::Version::new(host.major, host.minor, host.patch);
+        return next.cmp_precedence(minimum).is_ge();
+    }
     host.cmp_precedence(minimum).is_ge()
 }
 

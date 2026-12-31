@@ -10,17 +10,40 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Every push to main publishes a test build, so a later push must not cancel an earlier one.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 jobs:
+  version:
+    name: Choose the version
+    runs-on: ubuntu-24.04
+    outputs:
+      # The tag to publish. Empty if this run publishes nothing, for example for a pull request.
+      release-tag: ${{ steps.version.outputs.release-tag }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Choose the version
+        id: version
+        run: |
+          tag=
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            # A test build of the next version. Run numbers rise with every push.
+            version="$(PYTHONPATH=scripts python3 -c 'import start_release; print(start_release.source_version())')"
+            tag="v$version-dev.$GITHUB_RUN_NUMBER"
+          fi
+          echo "release-tag=$tag" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build and test
+    needs: version
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -72,7 +95,7 @@ jobs:
       - name: Build release
         # Build after the tests so the packaging steps get the tagged binary.
         env:
-          BILLCRAFT_RELEASE_TAG: ${{ env.RELEASE_TAG }}
+          BILLCRAFT_RELEASE_TAG: ${{ needs.version.outputs.release-tag }}
         run: cargo build --release
 
       - name: Verify binary exists
@@ -147,9 +170,11 @@ jobs:
 
   docker:
     name: Build and push Docker image
+    needs: version
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     env:
       # Push only for pushes to main and version tags, not for pull requests.
       DOCKER_PUSH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || startsWith(github.ref, 'refs/tags/v') }}
@@ -166,17 +191,28 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Look for a later push to main
+        id: main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Runs for main can overlap. Only the latest one may move the "latest" and "main" tags.
+        run: |
+          newest="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1" --jq '.workflow_runs[0].run_number')"
+          if [ "$newest" -le "$GITHUB_RUN_NUMBER" ]; then
+            echo "newest=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Docker meta
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/billcraft
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
-            type=ref,event=branch
+            type=semver,pattern={{version}},value=${{ needs.version.outputs.release-tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.version.outputs.release-tag }}
+            type=raw,value=latest,enable=${{ steps.main.outputs.newest == 'true' }}
+            type=raw,value=main,enable=${{ steps.main.outputs.newest == 'true' }}
 
       - name: Build Docker image
         uses: docker/build-push-action@v7
@@ -186,7 +222,7 @@ jobs:
           push: ${{ env.DOCKER_PUSH }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: BILLCRAFT_RELEASE_TAG=${{ env.RELEASE_TAG }}
+          build-args: BILLCRAFT_RELEASE_TAG=${{ needs.version.outputs.release-tag }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -316,8 +352,8 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, browser, docker, exporters, lint, coverage]
+    if: startsWith(needs.version.outputs.release-tag, 'v')
+    needs: [version, build, browser, docker, exporters, lint, coverage]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -341,6 +377,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.version.outputs.release-tag }}
         run: |
           chmod +x linux-build/billcraft linux-build/billcraft-cosign
           tar -czf release-assets/BillCraft-Linux-x86_64.tar.gz -C linux-build billcraft billcraft-cosign Cosign-LICENSE.txt Noto-Sans-LICENSE.txt
@@ -349,7 +386,7 @@ jobs:
             test -s "$asset"
           done
 
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           if existing_assets=$(gh release view "$tag" --json assets --jq '.assets[].name'); then
             for asset in "${assets[@]}"; do
               if ! printf '%s\n' "$existing_assets" | grep -Fxq "${asset##*/}"; then
@@ -357,7 +394,14 @@ jobs:
               fi
             done
           else
-            flags=(--verify-tag --generate-notes)
+            # List all changes since the last stable release, not only since the last test build.
+            previous="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+            flags=(--generate-notes --notes-start-tag "$previous")
+            if [ "$GITHUB_REF_TYPE" = tag ]; then
+              flags+=(--verify-tag)
+            else
+              flags+=(--target "$GITHUB_SHA")
+            fi
             if [[ "${tag%%+*}" == *-* ]]; then
               flags+=(--prerelease)
             fi
@@ -367,6 +411,22 @@ jobs:
           # An existing release can still be a draft or be marked as a prerelease.
           stable="$(gh release view "$tag" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')"
           echo "published-stable=$stable" >> "$GITHUB_OUTPUT"
+
+  update-store:
+    name: Start the Runtipi store update
+    needs: release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Start the store update
+        env:
+          GH_TOKEN: ${{ secrets.MISTBORN_STORE_TOKEN }}
+        # The store also looks for new builds every hour, so a problem here must not fail CI.
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::MISTBORN_STORE_TOKEN is not set. The store finds this build within about an hour."
+          elif ! gh api repos/EckPhi/mistborn-store/actions/workflows/update-billcraft.yml/dispatches -f ref=main; then
+            echo "::warning::Could not start the store update. The store finds this build within about an hour."
+          fi
 
   bump-version:
     name: Set the next version on main

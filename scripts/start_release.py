@@ -24,6 +24,9 @@ VERSION = re.compile(
     rf"({NUMBER})\.({NUMBER})\.({NUMBER})(?:-({IDENTIFIER}(?:\.{IDENTIFIER})*))?", re.ASCII
 )
 
+# CI publishes a test build for every push to main. They do not limit the next release.
+TEST_BUILD = re.compile(r"v.+-dev\.\d+", re.ASCII)
+
 
 class ReleaseError(Exception):
     pass
@@ -153,7 +156,13 @@ def start(github, version, sha, sleep=time.sleep):
             )
         # An earlier attempt created the tag but could not start CI.
     else:
-        newer = [other for other in tags if (key := order(other[1:])) and key > order(version)]
+        newer = [
+            other
+            for other in tags
+            if not TEST_BUILD.fullmatch(other)
+            and (key := order(other[1:]))
+            and key > order(version)
+        ]
         if newer:
             latest = max(newer, key=lambda other: order(other[1:]))
             raise ReleaseError(f"{tag} is lower than {latest}. Enter a higher version.")

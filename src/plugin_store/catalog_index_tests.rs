@@ -76,6 +76,16 @@ fn release_candidate_does_not_meet_a_stable_minimum() -> anyhow::Result<()> {
 }
 
 #[test]
+fn test_build_of_main_counts_as_its_next_version() -> anyhow::Result<()> {
+    let index = Index::parse(&serde_json::to_vec(&catalog())?)?;
+    for (host, compatible) in [("2.8.0-dev.412", true), ("2.7.9-dev.412", false)] {
+        let host = semver::Version::parse(host)?;
+        assert_eq!(index.plugins[0].compatible(&host).is_some(), compatible);
+    }
+    Ok(())
+}
+
+#[test]
 fn incompatible_plugins_name_the_lowest_sufficient_version() -> anyhow::Result<()> {
     let mut value = catalog();
     let releases = &mut value["plugins"][0]["releases"];
