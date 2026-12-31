@@ -142,6 +142,22 @@ After a release is published, CI sets the next minor version in `Cargo.toml` and
 `main`. For example, `v2.25.0` changes the version to `2.26.0`. Drafts and prereleases do not
 change it, and CI never lowers a version that is already higher.
 
+### Test builds from main
+
+Every push to `main` that passes CI is published as a prerelease such as `v2.13.0-dev.412`: the next
+version, followed by the number of the CI run. It has the same downloads as a release, and the Docker
+image has the same version as its tag. A test build is always lower than the release it leads to.
+BillCraft never offers test builds as a new version, and they do not limit which version you can
+release. Plugins that need the next version can be installed in them.
+
+A newer build can upgrade the data folder, and an older version cannot open it afterwards. Use test
+builds with their own data folder.
+
+After publishing, CI starts the *Update BillCraft* workflow of the
+[Runtipi store](https://github.com/EckPhi/mistborn-store). This needs the repository secret
+`MISTBORN_STORE_TOKEN`: a fine-grained token for only that repository, with read and write access
+to Actions. Without it, the store finds new builds itself every hour.
+
 ### Plugins that are not installed
 
 The settings of an organization can need a plugin that is not installed, for example after you

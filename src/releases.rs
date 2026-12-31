@@ -198,10 +198,17 @@ mod tests {
             version("v2.14.0", "2.14.0-rc.1")?.as_deref(),
             Some("2.14.0")
         );
+        // A test build of main.
+        assert_eq!(
+            version("v2.14.0", "2.14.0-dev.412")?.as_deref(),
+            Some("2.14.0")
+        );
         for (tag, current) in [
             ("v2.13.0", "2.13.0"),
             ("v2.12.0", "2.13.0"),
             ("v2.14.0-rc.1", "2.13.0"),
+            ("v2.14.0-dev.412", "2.13.0"),
+            ("v2.13.0", "2.14.0-dev.412"),
             ("v2.13.0+build", "2.13.0"),
         ] {
             assert_eq!(version(tag, current)?, None, "{tag} for {current}");

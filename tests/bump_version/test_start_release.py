@@ -139,6 +139,12 @@ class StartReleaseTest(unittest.TestCase):
         self.start()
         self.assertEqual(self.github.created, [("v2.13.0", "new")])
 
+    def test_test_builds_do_not_limit_the_version(self):
+        self.github.tag_commits["v2.13.0-dev.412"] = "new"
+        self.github.published.add("v2.13.0-dev.412")
+        self.start("2.12.1")
+        self.assertEqual(self.github.created, [("v2.12.1", "new")])
+
     def test_a_started_release_is_not_started_twice(self):
         self.github.tag_commits["v2.13.0"] = "new"
         self.github.tag_runs["v2.13.0"] = PASSED
@@ -179,7 +185,7 @@ class WorkflowTest(unittest.TestCase):
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("\n  workflow_dispatch:\n", text)
         release = text[text.index("\n  release:\n") :]
-        self.assertIn("\n    if: startsWith(github.ref, 'refs/tags/v')\n", release)
+        self.assertIn("\n    if: startsWith(needs.version.outputs.release-tag, 'v')\n", release)
 
 
 if __name__ == "__main__":
