@@ -239,19 +239,27 @@ async fn an_outage_refuses_no_file() {
     let down = (0..200).map(|_| plan(Operation::ReadUpload, 503, false));
     world.books().plans.extend(down);
     world.asks("patient", "upload", b"%PDF-1.7 patient");
+    // An attempt that is still running sets the next time when it ends, so once is not enough.
+    let hurry = || {
+        let due = "UPDATE erp_requests SET due=0";
+        let db = world.fixture.store.db.lock().unwrap();
+        db.execute(due, []).unwrap();
+    };
     for _ in 0..8 {
         let reads = world.count(Operation::ReadUpload);
-        let due = "UPDATE erp_requests SET due=0";
-        let store = world.fixture.store.clone();
-        store.db.lock().unwrap().execute(due, []).unwrap();
-        wait_for(|| (world.count(Operation::ReadUpload) > reads).then_some(())).await;
+        wait_for(|| {
+            hurry();
+            (world.count(Operation::ReadUpload) > reads).then_some(())
+        })
+        .await;
     }
     assert!(world.books().feed.results.is_empty());
     world.books().plans.clear();
-    let due = "UPDATE erp_requests SET due=0";
-    let store = world.fixture.store.clone();
-    store.db.lock().unwrap().execute(due, []).unwrap();
-    let result = world.result("patient").await;
+    let result = wait_for(|| {
+        hurry();
+        world.books().feed.results.first().cloned()
+    })
+    .await;
     assert_eq!(result.outcome, RequestOutcome::Done);
 }
 

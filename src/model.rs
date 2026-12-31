@@ -357,6 +357,50 @@ pub struct RegisterSource {
     pub postal_address: Option<String>,
 }
 
+/// The credit that goes with a vendor's name in an export, for a name from a company register.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorSource {
+    pub source: String,
+    pub jurisdiction: String,
+    pub namespace: String,
+    pub id: String,
+    pub retrieved_at: DateTime<Utc>,
+    /// The export has another name than the register.
+    pub name_changed: bool,
+}
+
+impl VendorSource {
+    /// None if the name of the document does not come from a register.
+    pub fn of(state: &State, doc: &Document) -> Option<Self> {
+        let id = doc.vendor_id.as_ref()?;
+        let mut vendors = state.vendors.iter();
+        let vendor = vendors.find(|vendor| vendor.id == *id && vendor.org_id == doc.org_id)?;
+        // A document can have its vendor's name in another case.
+        if doc.vendor.to_lowercase() != vendor.name.to_lowercase() {
+            return None;
+        }
+        let register = vendor.register_source.as_ref()?;
+        let original = register.name.as_ref()?;
+        Some(Self {
+            source: register.source.clone(),
+            jurisdiction: register.jurisdiction.clone(),
+            namespace: register.namespace.clone(),
+            id: register.id.clone(),
+            retrieved_at: register.retrieved_at,
+            name_changed: doc.vendor != *original,
+        })
+    }
+
+    pub fn reference(&self) -> String {
+        format!("{} {}", self.namespace, self.id)
+    }
+
+    pub fn date(&self) -> String {
+        self.retrieved_at.format("%Y-%m-%d").to_string()
+    }
+}
+
 /// A value still comes from the register while it shares a word or number with the original, or has
 /// a similar word, such as a corrected spelling. In doubt the source stays, and the user can remove it.
 ///

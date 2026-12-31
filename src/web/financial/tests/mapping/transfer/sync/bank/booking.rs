@@ -287,6 +287,55 @@ async fn a_package_follows_booking_dates_and_keeps_its_history() {
 }
 
 #[tokio::test]
+async fn a_supplier_name_from_a_register_keeps_its_source() {
+    let office = Office::new().await;
+    let world = &office.world;
+    let record = office.invoice("one").await;
+    let secret = office.invoice("secret").await;
+    office.pay("p1", day(2, 25), &record, "-100.00");
+    office.pay("p2", day(2, 26), &secret, "-100.00");
+    world.refresh().await;
+    world.paid("one", "paid").await;
+    let private = world.tag("Private", None);
+    world.edit("secret", |doc| doc.tags.manual.push(private.clone()));
+    let (_, dest) = office.destination(&office.folder, json!([private])).await;
+    let dest = dest["id"].as_str().unwrap();
+    let credit = |text: Option<&str>| {
+        world.fixture.store.update(|state| {
+            for vendor in &mut state.vendors {
+                vendor.register_source = text.map(|text| {
+                    serde_json::from_value(json!({
+                        "source": text, "jurisdiction": "AT", "namespace": "firmenbuch",
+                        "id": "123a", "retrieved_at": "2026-12-01T00:00:00Z", "name": vendor.name,
+                    }))
+                    .unwrap()
+                });
+            }
+        });
+    };
+    credit(Some("Data: Register"));
+    let run = office.saved(dest, day(2, 1)).await;
+    let out = files(&office.folder);
+    let manifest = lines(&out[&format!("{}/export_manifest.csv", name(day(2, 1)))]);
+    assert!(manifest[0].contains(",Acme,"), "{manifest:?}");
+    let end = ",Data: Register,firmenbuch 123a,2026-12-01,no";
+    assert!(manifest[0].ends_with(end), "{manifest:?}");
+    // The record of the package has nothing of an invoice that it leaves out.
+    let row = &rows(&world.fixture.store)[0];
+    assert!(!row.contains("\"secret\""), "{row}");
+
+    // Another credit is no reason for a correction, and a repetition keeps the old one.
+    for text in [None, Some("Other")] {
+        credit(text);
+        let preview = office.preview(dest, day(2, 1)).await;
+        assert_eq!(preview["change"], "none", "{preview}");
+        assert_eq!(preview["items"][0]["change"], "same");
+        assert_eq!(office.saved(dest, day(2, 1)).await, run);
+        assert_eq!(files(&office.folder), out);
+    }
+}
+
+#[tokio::test]
 async fn corrections_respect_what_recipients_already_have() {
     let office = Office::new().await;
     let world = &office.world;

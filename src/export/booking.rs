@@ -117,6 +117,10 @@ struct Content {
     /// earlier versions.
     #[serde(default)]
     open: Option<Vec<String>>,
+    /// The register credits for supplier names, by document. They are no facts of the month, so
+    /// they alone never lead to a correction. Missing in packages of earlier versions.
+    #[serde(default)]
+    sources: Option<BTreeMap<String, VendorSource>>,
 }
 
 #[derive(Serialize)]
@@ -128,6 +132,10 @@ struct Total {
 }
 
 impl Content {
+    fn source(&self, document: &str) -> Option<&VendorSource> {
+        self.sources.as_ref()?.get(document)
+    }
+
     fn totals(&self) -> Vec<Total> {
         let mut groups: BTreeMap<_, Vec<&Money>> = BTreeMap::new();
         for item in &self.items {
@@ -185,6 +193,9 @@ struct Obsolete {
     path: String,
     /// The destination leaves the invoice out by now, so the package must not name it.
     withheld: bool,
+    /// The register credit for `vendor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<VendorSource>,
 }
 
 impl Obsolete {
@@ -927,6 +938,18 @@ fn plan_from(
         undecided || hidden.iter().any(|entry| entry.code == UNDECIDED),
     );
     blocked.extend(skipped);
+    // Without the invoices in `hidden`.
+    let named: HashSet<_> = items
+        .iter()
+        .map(|item| &item.document)
+        .chain(blocked.iter().map(|entry| &entry.document))
+        .collect();
+    let sources = state
+        .documents
+        .iter()
+        .filter(|doc| named.contains(&doc.id))
+        .filter_map(|doc| Some((doc.id.clone(), VendorSource::of(state, doc)?)))
+        .collect();
     Ok(Plan {
         content: Content {
             month: input.month.clone(),
@@ -939,6 +962,7 @@ fn plan_from(
             gaps,
             covered,
             open: Some(open),
+            sources: Some(sources),
         },
         blocked: count,
         hidden,
@@ -997,6 +1021,7 @@ impl Plan {
             invoice_number: item.invoice_number.clone(),
             path: item.path.clone(),
             withheld: false,
+            source: run.content.source(&item.document).cloned(),
         });
         let current: HashSet<_> = self.content.items.iter().map(|item| &item.path).collect();
         let mut seen = HashSet::new();
@@ -1427,6 +1452,17 @@ mod tests {
         .unwrap()
     }
 
+    fn source(text: &str) -> VendorSource {
+        VendorSource {
+            source: text.into(),
+            jurisdiction: "AT".into(),
+            namespace: "firmenbuch".into(),
+            id: "123a".into(),
+            retrieved_at: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+            name_changed: true,
+        }
+    }
+
     fn run(items: Vec<Item>) -> Run {
         Run {
             id: "0123456789abcdef".into(),
@@ -1444,6 +1480,7 @@ mod tests {
                 gaps: vec![],
                 covered: vec!["giro".into()],
                 open: Some(vec![]),
+                sources: Some(BTreeMap::new()),
             },
             obsolete: vec![],
         }
@@ -1528,6 +1565,12 @@ mod tests {
             text.lines().map(str::to_owned).collect::<Vec<_>>()
         };
         let new = lines(&run);
+        assert!(
+            new[0].ends_with(",supplier_name_changed") && new.len() == 3,
+            "{new:?}"
+        );
+        run.content.sources = None;
+        let new = lines(&run);
         assert!(new[0].ends_with(",path,note") && new.len() == 3, "{new:?}");
         run.content.open = None;
         let old = lines(&run);
@@ -1536,10 +1579,51 @@ mod tests {
     }
 
     #[test]
+    fn a_register_credit_is_separate_and_no_reason_for_a_correction() {
+        let mut run = run(vec![item("a", "a.pdf"), item("b", "b.pdf")]);
+        let plain = run.clone();
+        let sources = run.content.sources.as_mut().unwrap();
+        sources.insert("a".into(), source("Data: Register, CC BY"));
+        run.obsolete.push(Obsolete {
+            document: "c".into(),
+            vendor: "Old GmbH".into(),
+            invoice_number: "3".into(),
+            path: "c.pdf".into(),
+            withheld: false,
+            source: Some(VendorSource {
+                name_changed: false,
+                ..source("Other")
+            }),
+        });
+        let text = String::from_utf8(manifest::render(&run)).unwrap();
+        let ends = [
+            ",supplier_source,supplier_source_reference,supplier_source_date,supplier_name_changed",
+            ",\"Data: Register, CC BY\",firmenbuch 123a,2027-01-15,yes",
+            ",,,,",
+            ",Other,firmenbuch 123a,2027-01-15,no",
+        ];
+        assert_eq!(text.lines().count(), ends.len());
+        for (line, end) in text.lines().zip(ends) {
+            assert!(line.ends_with(end), "{line}");
+        }
+        assert!(text.contains(",Łódź GmbH,1,"));
+        assert_ne!(
+            report::render(&run, "Org").unwrap(),
+            report::render(&plain, "Org").unwrap()
+        );
+        assert!(plain.content.same(&run.content) && run.content.same(&plain.content));
+        let mut earlier = plain.content.clone();
+        earlier.sources = None;
+        assert!(earlier.same(&run.content));
+    }
+
+    #[test]
     fn the_report_is_reproducible_and_spans_pages() {
         let items = (0..120).map(|n| item(&format!("d{n}"), &format!("2026-12/{n}.pdf")));
         let mut run = run(items.collect());
         run.content.items[0].vendor = "Very long supplier name ".repeat(20) + &"x".repeat(300);
+        let sources = run.content.sources.as_mut().unwrap();
+        sources.insert("d1".into(), source("Data: Register, CC BY 4.0"));
         let first = report::render(&run, "Org").unwrap();
         assert!(first.starts_with(b"%PDF-"));
         assert_eq!(first, report::render(&run, "Org").unwrap());
@@ -1559,6 +1643,7 @@ mod tests {
                 invoice_number: name.into(),
                 path: format!("2026-12/H/{name}.pdf"),
                 withheld: true,
+                source: Some(source(name)),
             }];
             run
         };

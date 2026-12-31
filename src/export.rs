@@ -264,12 +264,16 @@ pub async fn dispatch(
         .iter()
         .map(|d| {
             let context = &contexts[&d.id];
-            json!({
+            let mut document = json!({
                 "id": d.id, "invoiceId": d.invoice_id, "type": d.doc_type,
                 "vendor": d.vendor, "date": d.date, "amount": d.amount, "currency": d.currency,
                 "taxAmount": d.metadata.get("taxAmount"), "filename": file_name(d, context),
                 "classification": context.classification,
-            })
+            });
+            if let Some(source) = &context.vendor_source {
+                document["vendorSource"] = json!(source);
+            }
+            document
         })
         .collect();
     let input = json!({"settings": manifest.public_settings(dest), "documents": documents});

@@ -89,6 +89,7 @@ impl Classification {
 pub struct ExportContext {
     pub org: Organization,
     pub classification: Classification,
+    pub vendor_source: Option<VendorSource>,
 }
 
 impl ExportContext {
@@ -112,6 +113,7 @@ impl ExportContext {
                     created_at: chrono::Utc::now(),
                 }),
             classification: Classification::of(Catalog::of(state), doc),
+            vendor_source: VendorSource::of(state, doc),
         }
     }
 }
