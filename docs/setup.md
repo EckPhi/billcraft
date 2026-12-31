@@ -290,6 +290,50 @@ organization. Upload a ZIP on the same page to restore it to a separate folder u
 `restores/` on the BillCraft server. The page shows the new path to use with `--data`
 or `BC_DATA_DIR`.
 
+### Scheduled backups
+
+Under **Settings → Backup & Restore → Scheduled backups**, BillCraft can write the same ZIP to a folder by itself, every
+day or every week. It contains the documents and settings of all organizations.
+
+- **Folder.** Enter the full path of a folder that exists. BillCraft does not create it, because a missing folder can
+  mean that its disk is not connected. For a disk that is not always connected, choose a subfolder on it, because an
+  empty mount point can stay when the disk is gone. Choose a folder on another disk: the page warns if it is inside the data folder,
+  because losing that disk loses both.
+- **Backups to keep.** After a new backup is complete, BillCraft removes its own oldest ones from the folder. It never
+  removes other files, and none that somebody changed. If you choose another folder, the backups in the old one stay.
+  The folder needs space for one more backup than you keep.
+- **Credentials** are left out unless you turn them on. The ZIP is not encrypted, so everyone who can read it can use them.
+- **Back up now** writes a backup with the saved settings at once. It counts as one of the backups to keep.
+- **If something goes wrong,** the existing backups stay as they are. BillCraft tries again after 15 minutes, later
+  after up to 4 hours. Until a backup succeeds, the failure is shown on the page with its reason, and under **Open Issues**, also if a
+  backup is 3 hours overdue. To get a message, turn on **Backups** under **Settings → Notifications**.
+- You can use BillCraft during a backup, and it does not interrupt collecting. An unfinished file starts with a dot
+  and ends with `.partial`.
+- A restored installation writes no backups until you save these settings again.
+
+**With Docker,** give the container a folder of the host, best on another disk than the volume `billcraft-data`.
+BillCraft runs as the user 1000 there and must be able to write to it:
+
+```sh
+sudo mkdir -p /mnt/backup-disk/billcraft
+sudo chown 1000:1000 /mnt/backup-disk/billcraft
+```
+
+Add the folder in `docker-compose.yml`, run `docker compose up -d`, and enter `/backups` as the folder in BillCraft:
+
+```yaml
+    volumes:
+      - billcraft-data:/data
+      - /mnt/backup-disk/billcraft:/backups
+```
+
+A folder that is not in this list is inside the container and is lost when the container is created again.
+
+**The desktop app** only writes backups while it is open. If it was closed at the chosen time, it writes one after the next start.
+A folder that a cloud service synchronizes also works.
+
+### Backups on the command line
+
 For command-line backups, close BillCraft or stop the server first. Use `--data` to select
 a data folder, or omit it to use the usual local folder.
 

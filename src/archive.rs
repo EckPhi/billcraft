@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
@@ -277,6 +277,13 @@ pub(crate) fn backup_file(
     dir: &Path,
     contents: Contents,
 ) -> Result<tempfile::NamedTempFile> {
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    write_backup(store, tmp.as_file_mut(), contents)?;
+    Ok(tmp)
+}
+
+/// Writes a complete backup to an empty file. BillCraft can be used meanwhile.
+pub(crate) fn write_backup(store: &Store, file: &mut File, contents: Contents) -> Result<()> {
     ensure!(
         contents.documents || contents.settings,
         "Choose documents, settings, or both"
@@ -285,6 +292,21 @@ pub(crate) fn backup_file(
         !contents.credentials || contents.settings,
         "Credentials require settings"
     );
+    // Somebody can delete an invoice for good while the backup reads the others.
+    for _ in 0..5 {
+        let manifest = snapshot(store, contents)?;
+        if write_zip(store, file, &manifest)? {
+            file.sync_all()?;
+            return Ok(());
+        }
+        file.set_len(0)?;
+        file.rewind()?;
+    }
+    bail!("Invoices were deleted during the backup. Try again")
+}
+
+/// Everything except the PDFs, from one moment.
+fn snapshot(store: &Store, contents: Contents) -> Result<Manifest> {
     let full = contents.documents && contents.settings;
     store.read(|state| {
         ensure!(
@@ -300,52 +322,67 @@ pub(crate) fn backup_file(
                 org.payment_ocr.enabled = false;
             }
         }
-        write_backup(store, selected, full, dir)
+        let state = selected;
+        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
+        // Without its invoices, a link has no meaning.
+        let erp = if state.documents.is_empty() {
+            Vec::new()
+        } else {
+            crate::financial::backup::save(&db, &state)?
+        };
+        // They belong to both an invoice and a destination.
+        let booking_exports = if state.documents.is_empty() || state.destinations.is_empty() {
+            Vec::new()
+        } else {
+            crate::export::booking::storage::all(&db)?
+        };
+        let decisions = crate::attention::saved(&db, &state, full)?;
+        Ok(Manifest {
+            version: VERSION,
+            state,
+            erp,
+            booking_exports,
+            decisions,
+        })
     })
 }
 
-fn write_backup(
-    store: &Store,
-    state: State,
-    full: bool,
-    dir: &Path,
-) -> Result<tempfile::NamedTempFile> {
-    // Without its invoices, a link has no meaning.
-    let erp = if state.documents.is_empty() {
-        Vec::new()
-    } else {
-        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-        crate::financial::backup::save(&db, &state)?
-    };
-    // They belong to both an invoice and a destination.
-    let booking_exports = if state.documents.is_empty() || state.destinations.is_empty() {
-        Vec::new()
-    } else {
-        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-        crate::export::booking::storage::all(&db)?
-    };
-    let decisions = {
-        let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-        crate::attention::saved(&db, &state, full)?
-    };
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    let mut zip = ZipWriter::new(tmp.as_file_mut());
+/// Returns false if an invoice was deleted meanwhile, so that the manifest is out of date.
+fn write_zip(store: &Store, file: &mut File, manifest: &Manifest) -> Result<bool> {
+    let mut zip = ZipWriter::new(file);
     let stored = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
         .large_file(true);
     let mut written = BTreeSet::new();
-    for doc in &state.documents {
+    for doc in &manifest.state.documents {
         validate_pdf_name(&doc.pdf_file)?;
         if written.insert(&doc.pdf_file) {
+            let pdf = match File::open(store.pdf_path(&doc.pdf_file)) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && store.read(|state| {
+                            let mut documents = state.documents.iter();
+                            !documents.any(|entry| entry.pdf_file == doc.pdf_file)
+                        }) =>
+                {
+                    return Ok(false)
+                }
+                pdf => pdf.with_context(|| format!("Cannot open {}", doc.pdf_file))?,
+            };
             zip.start_file(format!("documents/{}", doc.pdf_file), stored)?;
-            let pdf = File::open(store.pdf_path(&doc.pdf_file))
-                .with_context(|| format!("Cannot open {}", doc.pdf_file))?;
             copy_pdf(pdf, &mut zip, &doc.pdf_sha256)
                 .with_context(|| format!("Cannot back up {}", doc.pdf_file))?;
-            let xml = store.xml_path(&doc.pdf_file);
-            if xml.is_file() {
-                zip.start_file(format!("documents/{}", xml_name(&doc.pdf_file)), stored)?;
-                std::io::copy(&mut File::open(xml)?, &mut zip)?;
+            match File::open(store.xml_path(&doc.pdf_file)) {
+                Ok(mut xml) => {
+                    zip.start_file(format!("documents/{}", xml_name(&doc.pdf_file)), stored)?;
+                    std::io::copy(&mut xml, &mut zip)?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("Cannot open the e-invoice beside {}", doc.pdf_file)
+                    })
+                }
             }
         }
     }
@@ -353,19 +390,9 @@ fn write_backup(
         MANIFEST,
         stored.compression_method(CompressionMethod::Deflated),
     )?;
-    serde_json::to_writer(
-        &mut zip,
-        &Manifest {
-            version: VERSION,
-            state,
-            erp,
-            booking_exports,
-            decisions,
-        },
-    )?;
+    serde_json::to_writer(&mut zip, manifest)?;
     zip.finish()?;
-    tmp.as_file().sync_all()?;
-    Ok(tmp)
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -408,6 +435,7 @@ pub(crate) fn restore_with(path: &Path, dir: &Path, keys: Keys) -> Result<()> {
     for settings in manifest.state.notifications.values_mut() {
         settings.paused = true;
     }
+    manifest.state.settings.backup.pause();
     let stage = tempfile::tempdir_in(parent(dir))?;
     let documents = stage.path().join("documents");
     fs::create_dir(&documents)?;
@@ -483,6 +511,77 @@ mod tests {
         let target = scratch.path().join("target");
         restore(&path, &target)?;
         assert_eq!(fs::read(target.join("documents/a.xml"))?, xml);
+        Ok(())
+    }
+
+    /// Waits until something reads the pipe, and lets `between` run while the backup waits for it.
+    #[cfg(unix)]
+    fn during_a_backup(between: impl FnOnce(&Store)) -> Result<Vec<String>> {
+        let scratch = tempfile::tempdir()?;
+        let store = Store::open(&scratch.path().join("source"))?;
+        for id in ["slow", "other"] {
+            let doc: Document = serde_json::from_value(json!({
+                "id": id, "org_id": store.org("").id, "type": "invoice", "date": "2026-12-01",
+                "provider": "local", "pdf_file": format!("{id}.pdf"),
+                "created_at": "2026-12-01T00:00:00Z"
+            }))?;
+            let pdf = format!("%PDF-{id}");
+            store.store_document(doc, pdf.as_bytes()).unwrap();
+        }
+        let slow = store.pdf_path("slow.pdf");
+        fs::remove_file(&slow)?;
+        let name = std::ffi::CString::new(slow.as_os_str().as_encoded_bytes())?;
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let path = scratch.path().join("backup.zip");
+        let contents = Contents {
+            documents: true,
+            settings: true,
+            credentials: false,
+        };
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| backup(&store, &path, contents));
+            // Opening it waits for the reader.
+            let mut pipe = File::options().write(true).open(&slow)?;
+            between(&store);
+            // Another attempt reads a normal file.
+            fs::remove_file(&slow)?;
+            fs::write(&slow, "%PDF-slow")?;
+            pipe.write_all(b"%PDF-slow")?;
+            drop(pipe);
+            running.join().unwrap()
+        })?;
+        let target = scratch.path().join("target");
+        restore(&path, &target)?;
+        let mut names = Store::open(&target)?.read(|state| {
+            let names = state.documents.iter().map(|doc| doc.id.clone());
+            names.collect::<Vec<_>>()
+        });
+        names.sort();
+        Ok(names)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn billcraft_can_be_used_during_a_backup() -> Result<()> {
+        let names = during_a_backup(|store| {
+            assert!(store.try_read(|_| ()).is_some());
+            assert!(store.db.try_lock().is_ok());
+        })?;
+        assert_eq!(names, ["other", "slow"]);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_invoice_can_be_deleted_during_a_backup() -> Result<()> {
+        let names = during_a_backup(|store| {
+            assert!(store.try_read(|_| ()).is_some(), "the state is locked");
+            store
+                .update_documents(|state| state.documents.retain(|doc| doc.id != "other"))
+                .unwrap();
+            store.remove_files("other.pdf");
+        })?;
+        assert_eq!(names, ["slow"]);
         Ok(())
     }
 

@@ -65,6 +65,8 @@ pub(crate) enum Kind {
     Collection,
     /// Settings need a plugin that is not installed.
     PluginMissing,
+    /// The scheduled backup of the whole installation failed or did not come.
+    Backup,
 }
 
 /// Whether an issue depends on the payments of an invoice.
@@ -717,6 +719,15 @@ fn evaluate(
     build.missing_invoices(org.date(now));
     build.collection(&plugins);
     build.plugins(&plugins);
+    let backup = crate::scheduled_backup::problem(state, db, &store.backups, now);
+    if let Some((detail, reason)) = backup.map_err(|_| read_failed("the backups"))? {
+        build.add(
+            Kind::Backup,
+            "",
+            json!([detail, stable(&reason)]),
+            detail.into(),
+        );
+    }
     let mut issues = build.issues;
     decide_all(db, &org.id, &mut issues, &uncertain, now)?;
     let mut sums: BTreeMap<_, Vec<&Money>> = BTreeMap::new();

@@ -317,6 +317,8 @@ hour of the day.
   later once a day. If some of its issues are solved by then, the shorter message gets a new `id`.
   Newer issues wait for the next message. If nobody can tell whether a message arrived, for example
   after an error 500 or 502 of a webhook or service, only you can send it again.
+- **Backups** tells about a [scheduled backup](setup.md#scheduled-backups) that failed or is overdue. All organizations share
+  one schedule, so turn this on for one of them.
 - A restored installation sends nothing until you save these settings again.
 
 ##### Chat and push services

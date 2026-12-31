@@ -29,6 +29,7 @@ const ICONS = {
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   updown: '<path d="m7 15 5 5 5-5M7 9l5-5 5 5"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13l3.5 7v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/>',
@@ -4002,7 +4003,7 @@ function itemText(it) {
 const ISSUE_KINDS = {
   overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
   overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], same_invoice: ["Same invoice twice?", "amber"], higher_price: ["Higher than usual", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"], missing_invoice: ["Missing invoice", "amber"],
-  export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"],
+  export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"], backup: ["Backup", "red"],
 };
 const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
 
@@ -4107,6 +4108,7 @@ function issueRow(issue, decide) {
       return vendor && can("editor") ? h("button", { class: "btn sm", title: "Change how often invoices are expected, or turn the warning off", onclick: () => vendorForm({ vendor }) }, "Edit vendor") : null;
     }
     if (issue.kind === "plugin_missing") return link("Find plugin", pluginSearchPath(...issue.plugin));
+    if (issue.kind === "backup") return link("Open backups", "#/settings/backup");
     if (issue.kind === "collection") return link("Open integration", "#/integration/" + issue.integration);
     return issue.kind === "bank_data" ? link("Open bank data", "#/settings/erp-bank") : null;
   };
@@ -5824,6 +5826,7 @@ function notificationForm(data, redraw, body) {
     monthly_export: toggle("Monthly exports", "A month is incomplete, failed, or changed after its export.", settings.monthly_export),
     collection: toggle("Collecting invoices", "An integration failed, or its sign-in expired.", settings.collection),
     missing_invoices: toggle("Missing invoices", "A regular invoice of a vendor did not arrive.", settings.missing_invoices),
+    backup: toggle("Backups", "The scheduled backup of the whole installation failed or is overdue.", settings.backup),
     other: toggle("Missing data and other failures", "Missing tags, PDFs and due dates, failed exports, ERP records and old bank data.", settings.other),
   };
   const details = toggle("Name the invoices", "Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers.", settings.details);
@@ -5839,7 +5842,7 @@ function notificationForm(data, redraw, body) {
   const values = () => ({
     channel: channel.value, recipient: recipient.value, url: address("webhook", url), service: address("service", service), hour: Number(hour.value),
     before_due: kinds.before.input.checked ? Number(days.value) : null, overdue: kinds.overdue.input.checked,
-    monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, missing_invoices: kinds.missing_invoices.input.checked, other: kinds.other.input.checked, details: details.input.checked,
+    monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, missing_invoices: kinds.missing_invoices.input.checked, backup: kinds.backup.input.checked, other: kinds.other.input.checked, details: details.input.checked,
   });
   const run = (work, done) => async (event) => {
     const button = event.currentTarget;
@@ -5875,7 +5878,7 @@ function notificationForm(data, redraw, body) {
     h("p", { class: "muted" }, "BillCraft sends one message a day at most, and only if there is something new under ", h("a", { href: "#/attention" }, "Open Issues"), ". It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent."),
     settings.paused ? h("p", { class: "notice" }, "Notifications are paused, because this installation was restored from a backup. Save these settings to turn them on again.") : null,
     h("div", { class: "section-title" }, "Tell me about"),
-    h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field("Days before the due date", days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.missing_invoices, kinds.other),
+    h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field("Days before the due date", days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.missing_invoices, kinds.backup, kinds.other),
     h("div", { class: "section-title" }, "How"),
     noServer,
     h("div", { class: "rows" }, rowItem("Channel", null, channel), email, chat, hook, rowItem("Not before", "Hour of the day, from 0 to 23.", hour)),
@@ -5946,16 +5949,102 @@ function backupSettings() {
   } }, "Restore to new folder");
   file.addEventListener("change", () => { restore.disabled = !file.files.length; result.textContent = ""; });
 
-  return h("div", { class: "content", style: "max-width:820px" },
+  const scheduled = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  const content = h("div", { class: "content", style: "max-width:820px" },
     h("div", { class: "section-title" }, icon("download"), "Backup"),
     h("div", { class: "card" },
       h("p", {}, "Download one ZIP for this installation, including every organization."),
       documents, settings, credentials,
       h("div", { style: "margin-top:12px" }, download)),
+    h("div", { class: "section-title" }, icon("clock"), "Scheduled backups"),
+    scheduled,
     h("div", { class: "section-title" }, icon("upload"), "Restore"),
     h("div", { class: "card" },
       h("p", {}, "Restore a trusted BillCraft ZIP to a separate data folder. This installation stays active."),
       h("div", { class: "row" }, picker, restore), result));
+  content.headActions = h("div");
+  const load = async () => {
+    try {
+      const data = await api("GET", "/api/backup/schedule");
+      if (content.isConnected) scheduled.replaceChildren(...backupSchedule(data, load, content));
+    } catch (error) { scheduled.replaceChildren(h("p", { class: "notice", role: "alert" }, error.message)); }
+  };
+  queueMicrotask(load);
+  return content;
+}
+
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+function fileSize(bytes) {
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  const power = bytes < 1000 ? 0 : Math.min(units.length - 1, Math.floor(Math.log10(bytes) / 3));
+  return `${(bytes / 1000 ** power).toLocaleString(undefined, { maximumFractionDigits: power ? 1 : 0 })} ${units[power]}`;
+}
+
+/** What happened last and what happens next. */
+function backupStatus({ settings, inside_data, running, next, last, failed }) {
+  return [
+    settings.paused ? h("p", { class: "notice" }, "The backups are paused, because this installation was restored from a backup. Save these settings to turn them on again.") : null,
+    failed ? h("p", { class: "notice", role: "alert" }, `The backup from ${fmtTime(failed.at)} failed. ${failed.error}`) : null,
+    inside_data ? h("p", { class: "notice" }, "The backup folder is inside the BillCraft data folder. If that disk is lost, the backups are lost as well. Choose a folder on another disk.") : null,
+    h("p", {}, running ? "A backup is running…" : last ? ["Last backup: ", h("b", {}, fmtTime(last.at)), `, ${fileSize(last.size)}, `, h("code", {}, last.name)] : "There is no backup yet."),
+    next ? h("p", { class: "muted small" }, `Next backup: ${fmtTime(next)}`) : null,
+  ].filter(Boolean);
+}
+
+function backupSchedule(data, redraw, content) {
+  const { settings } = data;
+  const org = S.orgs.find((entry) => entry.id === currentOrg) || {};
+  const every = sel(settings.every, [["off", "Off"], ["daily", "Every day"], ["weekly", "Every week"]], { "aria-label": "Schedule" });
+  const weekday = sel(String(settings.weekday), WEEKDAYS.map((day, index) => [String(index), day]), { "aria-label": "Day" });
+  const hour = inp(String(settings.hour), { type: "number", min: 0, max: 23, "aria-label": "Hour" });
+  // Nothing was saved yet, so this only suggests the time zone that is known already.
+  const zone = inp(settings.folder ? settings.timezone : settings.timezone || org.timezone, { placeholder: "Time zone of the server", list: "backup-time-zones", "aria-label": "Time zone" });
+  const zones = h("datalist", { id: "backup-time-zones" }, (Intl.supportedValuesOf?.("timeZone") || []).map((value) => h("option", { value })));
+  const folder = inp(settings.folder, { placeholder: "/backups", autocomplete: "off", "aria-label": "Folder" });
+  const keep = inp(String(settings.keep), { type: "number", min: 1, max: 1000, "aria-label": "Backups to keep" });
+  const credentials = checkbox("Saved credentials and custom plugins", settings.credentials, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Everyone who can read the folder can use them. Credentials of data providers and the ERP connection are not included.");
+  const day = rowItem("Day", null, weekday);
+  const draw = () => { day.hidden = every.value !== "weekly"; };
+  every.addEventListener("change", draw);
+  draw();
+  const values = () => ({ every: every.value, weekday: Number(weekday.value), hour: Number(hour.value), timezone: zone.value.trim(),
+    folder: folder.value.trim(), keep: Number(keep.value), credentials: credentials.input.checked });
+
+  const status = h("div", { role: "status" });
+  let timer;
+  const now = h("button", { class: "btn", onclick: async () => {
+    now.disabled = true;
+    try { show(await api("POST", "/api/backup/schedule/run")); } catch (error) { fail(error); now.disabled = false; }
+  } }, "Back up now");
+  // Only this part changes while a backup runs, so nothing that a person enters is lost.
+  const show = (current) => {
+    clearTimeout(timer);
+    status.replaceChildren(...backupStatus(current));
+    now.disabled = current.running || current.settings.paused || !current.settings.folder;
+    if (current.running) timer = setTimeout(refresh, 2000);
+  };
+  const refresh = async () => {
+    if (!status.isConnected) return;
+    try { show(await api("GET", "/api/backup/schedule")); } catch { timer = setTimeout(refresh, 5000); }
+  };
+  show(data);
+
+  const edited = tracked(values);
+  content.headActions.replaceChildren(saveBar(content, {
+    changed: () => settings.paused || edited(), hint: settings.paused ? "Save to turn the backups on again" : "Unsaved changes",
+    save: async () => { await api("PUT", "/api/backup/schedule", values()); clearTimeout(timer); toast("Saved"); await redraw(); },
+  }));
+  return [
+    h("p", { class: "muted" }, "BillCraft writes the ZIP for the whole installation to a folder by itself. It has the documents and settings of every organization, and you can restore it like a downloaded one."),
+    h("div", { class: "card", style: "margin-bottom:12px" }, status, h("div", { style: "margin-top:12px" }, now)),
+    h("div", { class: "rows" }, rowItem("Schedule", null, every), day,
+      rowItem("Hour", "Hour of the day, from 0 to 23. If BillCraft is closed at this time, it makes the backup after its next start.", hour),
+      rowItem("Time zone", null, h("div", {}, zone, zones)),
+      rowItem("Folder", "Full path of an existing folder on the computer or server that runs BillCraft. Best on another disk.", folder),
+      rowItem("Backups to keep", "After a new backup is complete, BillCraft removes its oldest ones from this folder. It never removes other files.", keep)),
+    h("div", { class: "card", style: "margin-top:12px" }, credentials),
+  ];
 }
 
 function generalSettings() {

@@ -875,6 +875,9 @@ pub struct Settings {
     /// Look for a new BillCraft release on GitHub once a day.
     #[serde(default = "default_check_for_updates")]
     pub check_for_updates: bool,
+    /// Backups of the whole installation.
+    #[serde(default)]
+    pub backup: crate::scheduled_backup::Schedule,
 }
 
 fn default_check_for_updates() -> bool {
@@ -915,6 +918,7 @@ impl Default for Settings {
             desktop_instances: vec![],
             desktop_default_instance: None,
             check_for_updates: default_check_for_updates(),
+            backup: Default::default(),
         }
     }
 }

@@ -573,3 +573,53 @@ async fn a_missing_invoice_is_only_told_on_request() {
     let count = json!([{"kind": "missing_invoice", "count": 1}]);
     assert_eq!(messages[0].1["counts"], count);
 }
+
+#[tokio::test]
+async fn a_failed_backup_is_only_told_on_request() {
+    let office = Office::new().await;
+    let hook = Hook::new().await;
+    let fixture = &office.world.fixture;
+    let folder = tempfile::tempdir().unwrap();
+    let path = "/api/backup/schedule";
+    let schedule = json!({"every": "daily", "weekday": 0, "hour": 0, "timezone": "",
+        "folder": folder.path(), "keep": 3, "credentials": false});
+    let (code, view) = fixture.call("PUT", path, schedule.clone()).await;
+    assert_eq!((code, &view["last"]), (StatusCode::OK, &Value::Null));
+    // Nobody can change it, or turn it on again, with the other settings.
+    let backup = json!({"backup": {"folder": "/elsewhere"}});
+    fixture.call("PUT", "/api/settings", backup).await;
+    let (_, view) = fixture.call("GET", path, Value::Null).await;
+    assert_eq!(view["settings"]["folder"], json!(folder.path()));
+
+    let finished = || async {
+        fixture
+            .call("POST", "/api/backup/schedule/run", Value::Null)
+            .await;
+        loop {
+            let (_, view) = fixture.call("GET", path, Value::Null).await;
+            if view["running"] == false {
+                break view;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let view = finished().await;
+    assert_eq!(view["failed"], Value::Null);
+    assert!(view["last"]["size"].as_u64() > Some(0));
+    folder.close().unwrap();
+    let view = finished().await;
+    let error = view["failed"]["error"].as_str().unwrap();
+    assert!(error.contains("does not exist"), "{error}");
+
+    let told = |body: &Value| body.to_string().contains("\"backup\"");
+    office.notify(&hook, json!({"other": true})).await;
+    office.later(1, 0).await;
+    assert!(!hook.take().iter().any(|(_, body)| told(body)));
+    let only = json!({"other": false, "backup": true});
+    office.notify(&hook, only).await;
+    office.later(2, 0).await;
+    let messages = hook.take();
+    assert_eq!(messages.len(), 1);
+    let count = json!([{"kind": "backup", "count": 1}]);
+    assert_eq!(messages[0].1["counts"], count);
+}

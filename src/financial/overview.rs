@@ -340,8 +340,10 @@ fn collect(
         secret,
     };
     let mut open = attention::outside(store, org, now)?.issues;
-    // Nobody has to do anything about an invoice before it is due.
-    open.retain(|issue| issue.state == Action::Open && issue.kind != Kind::NotDue);
+    // Nobody has to do anything about an invoice before it is due. A backup is not about the ERP.
+    open.retain(|issue| {
+        issue.state == Action::Open && !matches!(issue.kind, Kind::NotDue | Kind::Backup)
+    });
     // The kinds are in the order of their importance.
     open.sort_by(|a, b| {
         let key = |issue: &Issue| (issue.kind, issue.due.is_none(), issue.due);
