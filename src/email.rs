@@ -8,8 +8,9 @@ use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use futures_util::StreamExt;
 use mail_parser::{MessageParser, MimeHeaders};
+use regex::Regex;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// How many messages are fetched at once.
@@ -111,20 +112,73 @@ async fn run_inner(
         format!("Connecting to {}", settings.imap_server),
     );
     let host = settings.imap_server.trim().to_string();
-    let tcp = tokio::net::TcpStream::connect((host.as_str(), settings.imap_port))
-        .await
-        .context("Could not reach the mail server")?;
+    let connect = || async {
+        tokio::net::TcpStream::connect((host.as_str(), settings.imap_port))
+            .await
+            .context("Could not reach the mail server")
+    };
     if settings.tls {
         let connector = tokio_rustls::TlsConnector::from(tls_config());
         let name = rustls::pki_types::ServerName::try_from(host.clone())
             .map_err(|_| anyhow!("Bad server name"))?;
-        let stream = connector
-            .connect(name, tcp)
-            .await
-            .context("Secure connection failed")?;
-        scan(stream, app, integration, &settings, run_id).await
+        let connect = || async {
+            let stream = connector.connect(name.clone(), connect().await?);
+            stream.await.context("Secure connection failed")
+        };
+        read_all(connect, &app, integration, &settings, run_id).await
     } else {
-        scan(tcp, app, integration, &settings, run_id).await
+        read_all(connect, &app, integration, &settings, run_id).await
+    }
+}
+
+/// Emails that a person wants to be read again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ReadAgain {
+    /// YYYY-MM-DD
+    pub since: String,
+    /// The mailboxes whose emails are in `left`.
+    pub listed: Vec<String>,
+    /// The emails that are still to be read, as in `Integration::processed`.
+    pub left: Vec<String>,
+}
+
+/// What one run has done so far, also over a second connection.
+#[derive(Default)]
+struct Progress {
+    found: usize,
+    new: usize,
+    /// Emails whose description could not be read. They are read completely.
+    without_description: HashSet<String>,
+}
+
+/// Reads the mailboxes. After an answer that can't be read, the connection is of no use any more, so
+/// the rest needs a new one.
+pub(crate) async fn read_all<S, F>(
+    connect: impl Fn() -> F,
+    app: &Arc<App>,
+    integration: &Integration,
+    settings: &EmailSettings,
+    run_id: &str,
+) -> Result<(usize, usize)>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug,
+    F: std::future::Future<Output = Result<S>>,
+{
+    let mut progress = Progress::default();
+    loop {
+        let known = progress.without_description.len();
+        let stream = connect().await?;
+        let result = scan(stream, app, integration, settings, run_id, &mut progress).await;
+        match result {
+            Err(_) if progress.without_description.len() > known && !app.stopping() => {
+                app.item_log(
+                    &integration.id,
+                    "The mail server described an email in a way that BillCraft can't read. Connecting again to read these emails completely".into(),
+                );
+            }
+            result => return result.map(|()| (progress.found, progress.new)),
+        }
     }
 }
 
@@ -134,22 +188,27 @@ fn imap_date(ymd: &str) -> String {
     d.format("%d-%b-%Y").to_string()
 }
 
-pub(crate) async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
     stream: S,
-    app: Arc<App>,
+    app: &Arc<App>,
     integration: &Integration,
     s: &EmailSettings,
     run_id: &str,
-) -> Result<(usize, usize)> {
+    progress: &mut Progress,
+) -> Result<()> {
     let client = async_imap::Client::new(stream);
     let mut session = client
         .login(&s.username, &s.password)
         .await
         .map_err(|e| anyhow!("Sign-in failed: {}", e.0))?;
-    let processed: HashSet<String> = integration.processed.iter().cloned().collect();
-    // Every email was read.
-    let mut complete = true;
-    let (mut found, mut new) = (0usize, 0usize);
+    let update = |change: &mut dyn FnMut(&mut Integration)| {
+        app.store.update(|st| {
+            let mut integrations = st.integrations.iter_mut();
+            if let Some(i) = integrations.find(|i| i.id == integration.id) {
+                change(i);
+            }
+        });
+    };
     let skip_before = app.store.org(&integration.org_id).skip_before;
     let since = if s.start_date.is_empty() {
         skip_before.clone()
@@ -164,7 +223,6 @@ pub(crate) async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::De
             Ok(m) => m,
             Err(e) => {
                 app.item_log(&integration.id, format!("Could not open {mailbox}: {e}"));
-                complete = false;
                 continue;
             }
         };
@@ -180,19 +238,40 @@ pub(crate) async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::De
             ),
         );
         let key = |uid: &u32| format!("{mailbox}:{validity}:{uid}");
+        let (mut processed, mut again) = (HashSet::new(), None);
+        update(&mut |i| {
+            processed = i.processed.iter().cloned().collect();
+            again.clone_from(&i.read_again);
+        });
         uids.retain(|uid| !processed.contains(&key(uid)));
-        if !integration.read_again.is_empty() {
-            let query = search(&integration.read_again, &s.recipients);
-            let again = session.uid_search(&query).await?;
+        if let Some(again) = again {
+            let query = search(&again.since, &s.recipients);
+            let mut older = session.uid_search(&query).await?;
+            if again.listed.contains(mailbox) {
+                older.retain(|uid| again.left.contains(&key(uid)));
+            }
             app.item_log(
                 &integration.id,
                 format!(
                     "{mailbox}: reading {} message(s) since {} again",
-                    again.len(),
-                    imap_date(&integration.read_again)
+                    older.len(),
+                    imap_date(&again.since)
                 ),
             );
-            uids.extend(again);
+            update(&mut |i| {
+                let Some(again) = &mut i.read_again else {
+                    return;
+                };
+                // Also forgets the emails that are gone from this mailbox.
+                again
+                    .left
+                    .retain(|key| key.rsplitn(3, ':').last() != Some(mailbox.as_str()));
+                again.left.extend(older.iter().map(key));
+                if !again.listed.contains(mailbox) {
+                    again.listed.push(mailbox.clone());
+                }
+            });
+            uids.extend(older);
         }
         let todo: Vec<u32> = uids.into_iter().collect();
         for chunk in todo.chunks(CHUNK) {
@@ -200,37 +279,49 @@ pub(crate) async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::De
                 break;
             }
             let mut done = Vec::new();
-            let result = read_chunk(&mut session, &app, integration, chunk, run_id, &mut done);
+            let describe = !chunk
+                .iter()
+                .any(|uid| progress.without_description.contains(&key(uid)));
+            let parts = match describe {
+                true => descriptions(&mut session, chunk).await,
+                false => Ok(HashMap::new()),
+            };
+            if parts.as_ref().is_err_and(unreadable) {
+                progress.without_description.extend(chunk.iter().map(key));
+            }
+            let mut chunk = Chunk {
+                parts: parts?,
+                uids: chunk,
+                done: &mut done,
+            };
+            let result = chunk.read(&mut session, app, integration, run_id, progress);
             let result = result.await;
             // What was read stays read, also if the connection is lost now.
-            app.store.update(|st| {
-                let mut integrations = st.integrations.iter_mut();
-                if let Some(i) = integrations.find(|i| i.id == integration.id) {
-                    let known: HashSet<String> = i.processed.iter().cloned().collect();
-                    let new = done.iter().map(key).filter(|key| !known.contains(key));
-                    i.processed.extend(new);
-                    let len = i.processed.len();
-                    if len > 50_000 {
-                        i.processed.drain(0..len - 50_000);
-                    }
+            let done: HashSet<String> = done.iter().map(key).collect();
+            update(&mut |i| {
+                let known: HashSet<String> = i.processed.iter().cloned().collect();
+                i.processed.extend(done.difference(&known).cloned());
+                let len = i.processed.len();
+                if len > 50_000 {
+                    i.processed.drain(0..len - 50_000);
+                }
+                if let Some(again) = &mut i.read_again {
+                    again.left.retain(|key| !done.contains(key));
                 }
             });
-            let (f, n) = result?;
-            found += f;
-            new += n;
-            complete &= done.len() == chunk.len();
+            result?;
         }
     }
     let _ = session.logout().await;
-    if complete && !integration.read_again.is_empty() && !app.stopping() {
-        app.store.update(|st| {
-            let mut integrations = st.integrations.iter_mut();
-            if let Some(i) = integrations.find(|i| i.id == integration.id) {
-                i.read_again.clear();
-            }
+    update(&mut |i| {
+        let complete = i.read_again.as_ref().is_some_and(|again| {
+            again.left.is_empty() && s.mailboxes.iter().all(|name| again.listed.contains(name))
         });
-    }
-    Ok((found, new))
+        if complete {
+            i.read_again = None;
+        }
+    });
+    Ok(())
 }
 
 /// The search for emails since a date to these recipients (empty: all).
@@ -275,73 +366,118 @@ fn uid_set(uids: &[u32]) -> String {
     uids.join(",")
 }
 
-/// Reads some emails and saves their invoices. `done` gets the emails that were read. The next run
-/// tries the others again.
-async fn read_chunk<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+/// The server's description of the parts of each email.
+async fn descriptions<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
     session: &mut async_imap::Session<S>,
-    app: &Arc<App>,
-    integration: &Integration,
-    chunk: &[u32],
-    run_id: &str,
-    done: &mut Vec<u32>,
-) -> Result<(usize, usize)> {
-    let mut parts: HashMap<u32, String> = HashMap::new();
-    {
-        let mut items = session
-            .uid_fetch(uid_set(chunk), "(UID BODYSTRUCTURE)")
-            .await?;
-        while let Some(item) = items.next().await {
-            let item = item?;
-            if let (Some(uid), Some(structure)) = (item.uid, item.bodystructure()) {
-                parts.insert(uid, format!("{structure:?}"));
-            }
+    uids: &[u32],
+) -> Result<HashMap<u32, String>> {
+    let mut parts = HashMap::new();
+    let mut items = session
+        .uid_fetch(uid_set(uids), "(UID BODYSTRUCTURE)")
+        .await?;
+    while let Some(item) = items.next().await {
+        let item = item?;
+        if let (Some(uid), Some(structure)) = (item.uid, item.bodystructure()) {
+            parts.insert(uid, decoded(&format!("{structure:?}")));
         }
     }
-    // An email without a description is read completely.
-    let (files, others): (Vec<u32>, Vec<u32>) = chunk
-        .iter()
-        .partition(|uid| parts.get(uid).is_none_or(|parts| can_have_invoice(parts)));
-    // The beginning of the others tells whether they point to an invoice.
-    let previews = fetch(session, &others, PREVIEW).await?;
-    let (mut found, mut new, mut unread) = (0, 0, 0);
-    for uid in files.iter().chain(&others) {
-        if app.stopping() {
-            break;
-        }
-        let preview = previews.get(uid);
-        // Most emails with images only have a logo, so they are not read completely.
-        let photo = |preview: &[u8]| {
-            parts.get(uid).is_some_and(|parts| has_photo(parts))
-                && MessageParser::default()
-                    .parse(preview)
-                    .is_some_and(|mail| crate::missed_mail::points_to_invoice(&mail))
-        };
-        let raw = match preview {
-            Some(preview) if !photo(preview) => Some(preview.clone()),
-            Some(_) | None => fetch(session, &[*uid], "BODY.PEEK[]").await?.remove(uid),
-        };
-        let Some(raw) = raw else {
-            unread += 1;
-            continue;
-        };
-        let (f, n) = save_message(app, integration, &raw, run_id);
-        found += f;
-        new += n;
-        app.item_update(&integration.id, |i| {
-            i.found += f;
-            i.new += n;
+    Ok(parts)
+}
+
+/// Whether the parser did not understand the server, unlike a connection that was lost.
+fn unreadable(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains("during parsing")
+}
+
+/// Names of files are often written as "=?utf-8?B?…?=".
+fn decoded(parts: &str) -> String {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)=\?[^?\s]+\?[bq]\?[^?\s]*\?=(?:\s+=\?[^?\s]+\?[bq]\?[^?\s]*\?=)*")
+            .expect("encoded word")
+    });
+    WORD.replace_all(parts, |word: &regex::Captures| {
+        let header = format!("Subject: {}\r\n\r\n", &word[0]);
+        let mail = MessageParser::default().parse(header.as_bytes());
+        let name = mail.as_ref().and_then(|mail| mail.subject());
+        name.unwrap_or(&word[0]).to_owned()
+    })
+    .into_owned()
+}
+
+/// Some emails of a mailbox.
+struct Chunk<'a> {
+    uids: &'a [u32],
+    /// Their descriptions. An email without one is read completely.
+    parts: HashMap<u32, String>,
+    /// The emails that were read. The next run tries the others again.
+    done: &'a mut Vec<u32>,
+}
+
+impl Chunk<'_> {
+    /// Reads the emails and saves their invoices.
+    async fn read<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+        &mut self,
+        session: &mut async_imap::Session<S>,
+        app: &Arc<App>,
+        integration: &Integration,
+        run_id: &str,
+        progress: &mut Progress,
+    ) -> Result<()> {
+        let parts = &self.parts;
+        let (files, others): (Vec<u32>, Vec<u32>) = self.uids.iter().partition(|uid| {
+            parts
+                .get(uid)
+                .is_none_or(|parts| can_have_invoice(parts) || names_invoice_file(parts))
         });
-        done.push(*uid);
+        // The beginning of the others tells whether they point to an invoice.
+        let previews = fetch(session, &others, PREVIEW).await?;
+        let mut unread = 0;
+        for uid in files.iter().chain(&others) {
+            if app.stopping() {
+                break;
+            }
+            let preview = previews.get(uid);
+            // Most emails with images only have a logo, so they are not read completely.
+            let photo = |preview: &[u8]| {
+                parts.get(uid).is_some_and(|parts| has_photo(parts))
+                    && MessageParser::default()
+                        .parse(preview)
+                        .is_some_and(|mail| crate::missed_mail::points_to_invoice(&mail))
+            };
+            let raw = match preview {
+                Some(preview) if !photo(preview) => Some(preview.clone()),
+                Some(_) | None => fetch(session, &[*uid], "BODY.PEEK[]").await?.remove(uid),
+            };
+            let Some(raw) = raw else {
+                unread += 1;
+                continue;
+            };
+            let (f, n) = save_message(app, integration, &raw, run_id);
+            progress.found += f;
+            progress.new += n;
+            app.item_update(&integration.id, |i| {
+                i.found += f;
+                i.new += n;
+            });
+            self.done.push(*uid);
+        }
+        if unread > 0 {
+            app.item_log(
+                &integration.id,
+                format!(
+                    "The mail server did not return {unread} message(s). The next run tries again."
+                ),
+            );
+        }
+        Ok(())
     }
-    if unread > 0 {
-        app.item_log(
-            &integration.id,
-            format!(
-                "The mail server did not return {unread} message(s). The next run tries again."
-            ),
-        );
-    }
-    Ok((found, new))
+}
+
+/// Whether a file is named like an invoice. It can come after the beginning of the email.
+fn names_invoice_file(parts: &str) -> bool {
+    parts
+        .split('"')
+        .any(|name| name.contains('.') && crate::missed_mail::names_invoice(name))
 }
 
 /// Whether the server's description of a message names a PDF or an XML file. Office files have "xml"

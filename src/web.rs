@@ -2979,7 +2979,7 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
         fresh_session: false,
         last_run: Default::default(),
         processed: vec![],
-        read_again: String::new(),
+        read_again: None,
         created_at: Utc::now(),
     };
     apply_integration(&mut i, &v, false).map_err(bad)?;
@@ -3078,7 +3078,10 @@ async fn read_mails_again(
         if since.is_empty() {
             integration.processed.clear();
         }
-        integration.read_again = since.into();
+        integration.read_again = (!since.is_empty()).then(|| crate::email::ReadAgain {
+            since: since.into(),
+            ..Default::default()
+        });
         Ok(())
     })?;
     ok()

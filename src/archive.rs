@@ -120,6 +120,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
         state.last_scheduled_run = None;
         for integration in &mut state.integrations {
             integration.processed.clear();
+            integration.read_again = None;
             integration.last_run = Default::default();
         }
     }

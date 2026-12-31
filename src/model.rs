@@ -532,9 +532,9 @@ pub struct Integration {
     /// Email: message keys already looked at, so they are not read again.
     #[serde(default)]
     pub processed: Vec<String>,
-    /// Email: the next run reads all emails since this date (YYYY-MM-DD) again.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub read_again: String,
+    /// Email: older emails that the next run reads again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_again: Option<crate::email::ReadAgain>,
     pub created_at: DateTime<Utc>,
 }
 fn yes() -> bool {

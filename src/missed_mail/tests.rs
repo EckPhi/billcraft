@@ -57,6 +57,8 @@ struct World {
 struct Mailbox {
     mails: BTreeMap<u32, (String, Vec<u8>)>,
     broken: Vec<u32>,
+    /// `SELECT` fails.
+    closed: bool,
 }
 
 impl Mailbox {
@@ -78,6 +80,13 @@ impl Mailbox {
             let mut state = "OK";
             let words: Vec<&str> = command.split(' ').collect();
             if command.starts_with("SELECT") {
+                if self.closed {
+                    write
+                        .write_all(format!("{tag} NO closed\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    continue;
+                }
                 out.extend(b"* 9 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n");
             } else if command.starts_with("UID SEARCH") {
                 let since = chrono::NaiveDate::parse_from_str(words[3], "%d-%b-%Y").unwrap();
@@ -127,6 +136,9 @@ fn structure(mail: &[u8]) -> String {
         let kind = part.content_type().unwrap();
         let (main, sub) = (kind.ctype(), kind.subtype().unwrap());
         let name = part.attachment_name().unwrap_or("none");
+        // Real servers send the name as it was written.
+        let encoded = "=?utf-8?B?UmVjaG51bmcgZsO8ci5wZGY=?=";
+        let name = if name == "Rechnung für.pdf" { encoded } else { name };
         let lines = if main == "text" { " 1" } else { "" };
         format!("(\"{main}\" \"{sub}\" (\"NAME\" \"{name}\") NIL NIL \"BASE64\" 900{lines} NIL NIL NIL NIL)")
     });
@@ -167,12 +179,22 @@ impl World {
             "start_date": "2026-12-01"
         }))
         .unwrap();
-        let (client, server) = tokio::io::duplex(1 << 20);
-        let server = tokio::spawn(mailbox.clone().serve(server));
         let integration = self.integration();
-        let scan = crate::email::scan(client, self.app.clone(), &integration, &settings, "run");
-        let result = scan.await.unwrap();
-        (result, server.await.unwrap())
+        let servers = std::sync::Mutex::new(Vec::new());
+        let connect = || {
+            let (client, server) = tokio::io::duplex(1 << 20);
+            let server = tokio::spawn(mailbox.clone().serve(server));
+            servers.lock().unwrap().push(server);
+            std::future::ready(Ok(client))
+        };
+        let result = crate::email::read_all(connect, &self.app, &integration, &settings, "run");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(20), result);
+        let result = result.await.unwrap().unwrap();
+        let mut commands = Vec::new();
+        for server in servers.into_inner().unwrap() {
+            commands.extend(server.await.unwrap());
+        }
+        (result, commands)
     }
 
     fn missed(&self) -> Vec<MissedMail> {
@@ -356,6 +378,122 @@ async fn emails_can_be_read_again_from_a_date() {
     assert_eq!(world.run(&mailbox).await.0, (2, 1));
     assert_eq!(world.documents(), 2);
     assert!(world.missed()[0].dismissed && world.missed().len() == 1);
-    assert_eq!(world.integration().read_again, "");
+    assert!(world.integration().read_again.is_none());
     assert_eq!(world.run(&mailbox).await.0, (0, 0));
+}
+
+fn pdf(name: &str, id: &str) -> Vec<u8> {
+    let content = [PDF, id.as_bytes()].concat();
+    mail(
+        &format!("Subject: Hallo\r\nMessage-ID: <{id}>"),
+        &[("application/pdf", name, "", &content)],
+    )
+}
+
+/// Some servers send such a name as it is, and the parser can't read the answer.
+#[tokio::test]
+async fn an_answer_that_can_not_be_read_does_not_block_the_mailbox() {
+    let world = World::new();
+    let mailbox = Mailbox::default()
+        .with(1, "2026-12-02", pdf("a.pdf", "one"))
+        .with(2, "2026-12-02", pdf("für.pdf", "two"))
+        .with(3, "2026-12-02", pdf("c.pdf", "three"));
+    let (result, commands) = world.run(&mailbox).await;
+    assert_eq!(result, (3, 3));
+    assert_eq!(world.integration().processed.len(), 3);
+    let logins = commands.iter().filter(|line| line.starts_with("LOGIN"));
+    assert_eq!(logins.count(), 2);
+    assert_eq!(world.run(&mailbox).await.0, (0, 0));
+}
+
+#[tokio::test]
+async fn reading_again_repeats_only_what_was_not_read() {
+    let world = World::new();
+    let mut mailbox = Mailbox::default()
+        .with(1, "2026-11-02", pdf("a.pdf", "one"))
+        .with(2, "2026-11-03", pdf("b.pdf", "two"))
+        .with(3, "2026-12-02", pdf("c.pdf", "three"));
+    assert_eq!(world.run(&mailbox).await.0, (1, 1));
+    let since = json!({"since": "2026-11-01"});
+    let path = "/api/integrations/mail/read-again";
+    assert_eq!(world.ask("POST", path, since).await.0, 200);
+    // A mailbox that does not open is read again once it does.
+    mailbox.closed = true;
+    assert_eq!(world.run(&mailbox).await.0, (0, 0));
+    mailbox.closed = false;
+    mailbox.broken = vec![2, 3];
+    assert_eq!(world.run(&mailbox).await.0, (1, 1));
+    // A document that a person deletes for good does not come back.
+    let purge = |state: &mut crate::model::State| state.documents.clear();
+    world.app.store.update_documents(purge).unwrap();
+    assert_eq!(world.run(&mailbox).await.0, (0, 0));
+    mailbox.broken = vec![3];
+    assert_eq!(world.run(&mailbox).await.0, (1, 1));
+    // One that is gone from the mailbox is given up.
+    mailbox.mails.remove(&3);
+    world.run(&mailbox).await;
+    assert!(world.integration().read_again.is_none());
+}
+
+#[tokio::test]
+async fn a_file_after_a_large_logo_is_found() {
+    // Random pixels, so that the logo is larger than the preview.
+    let mut seed = 1u32;
+    let logo = image::RgbImage::from_fn(200, 200, |_, _| {
+        image::Rgb([0; 3].map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        }))
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    logo.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let logo = bytes.into_inner();
+    assert!(logo.len() > 40_000);
+    let photo = image(900, 1200);
+    let after = |id: &str, kind: &str, name: &str, content: &[u8]| {
+        let logo = ("image/png", "logo.png", "Content-ID: <l>\r\n", &logo[..]);
+        let page = html("Hallo <img src=\"cid:l\">");
+        mail(
+            &format!("Subject: Hallo\r\nMessage-ID: <{id}>"),
+            &[page, logo, (kind, name, "", content)],
+        )
+    };
+    let world = World::new();
+    let mailbox = Mailbox::default()
+        .with(
+            1,
+            "2026-12-02",
+            after("1", "image/png", "Rechnung.png", &photo),
+        )
+        .with(
+            2,
+            "2026-12-02",
+            after("2", "application/zip", "Rechnung.zip", b"PK"),
+        )
+        // "Rechnung für.pdf"
+        .with(
+            3,
+            "2026-12-02",
+            after(
+                "3",
+                "application/octet-stream",
+                "=?utf-8?B?UmVjaG51bmcgZsO8ci5wZGY=?=",
+                PDF,
+            ),
+        )
+        .with(4, "2026-12-02", after("4", "image/png", "team.png", &photo));
+    let (result, commands) = world.run(&mailbox).await;
+    assert_eq!(result, (2, 2));
+    let missed = world.missed();
+    assert_eq!(missed.len(), 1);
+    assert_eq!(
+        missed[0].reason,
+        Reason::File {
+            name: "Rechnung.zip".into()
+        }
+    );
+    let full = commands
+        .iter()
+        .filter(|line| line.ends_with("BODY.PEEK[])"));
+    assert_eq!(full.count(), 3, "The team photo is not loaded");
 }
