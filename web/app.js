@@ -739,7 +739,7 @@ function mainSidebar() {
     h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), "Recently Deleted", a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
     S.state?.credentialStorage?.unreadable.length || S.state?.credentialStorage?.status === "locked"
       ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, S.state.credentialStorage.unreadable.length ? "Some saved credentials cannot be read" : "Credentials cannot be saved") : null,
-    newerReleaseNotice(S.state?.newerRelease),
+    h("div", { class: "side-release" }, newerReleaseNotice(S.state?.newerRelease)),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
       S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: async () => { await api("POST", "/api/logout"); location.reload(); } }, "Sign out") : null));
 }
@@ -4625,7 +4625,12 @@ function serverSettings() {
 // The desktop app shows this in its own bar, for its own version.
 function newerReleaseNotice(release) {
   return release && !release.desktop
-    ? h("button", { class: "btn sm", style: "margin:0 10px 8px", onclick: () => newerReleaseDialog(release) }, `Version ${release.version} available`) : null;
+    ? h("button", { class: "btn sm", style: "margin:0 10px 8px;width:calc(100% - 20px)", onclick: () => newerReleaseDialog(release) }, `Version ${release.version} available`) : null;
+}
+// Replaces only the notice, so nothing that a person is editing is drawn again.
+function showNewerRelease() {
+  const place = $(".side-release"), notice = newerReleaseNotice(S.state?.newerRelease);
+  if (place && place.textContent !== (notice?.textContent || "")) place.replaceChildren(...(notice ? [notice] : []));
 }
 function newerReleaseDialog(release) {
   const link = (href, label, className) => h("a", { class: `btn ${className}`, href, target: "_blank", rel: "noopener noreferrer" }, label);
@@ -6519,10 +6524,10 @@ async function poll() {
   clearTimeout(pollTimer);
   if (loginVisible) return;
   try {
-    const wasRunning = S.state?.running, knownRelease = S.state?.newerRelease?.version;
+    const wasRunning = S.state?.running;
     await reload("state", "run");
     const [a, section] = parts();
-    let changed = wasRunning !== S.state.running || knownRelease !== S.state.newerRelease?.version;
+    let changed = wasRunning !== S.state.running;
     if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); toast("Collecting finished"); }
     else if (S.state.running) await reload("docs", "integrations");
     else if (a === "inbox") await refreshMailChecks();
@@ -6532,6 +6537,7 @@ async function poll() {
       changed = true;
     }
     if ($(".side-destinations")) await refreshDestinations();
+    showNewerRelease();
     if (loginVisible) return;
     const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt);
     // A question that is over (answered elsewhere, run stopped) closes its dialog.

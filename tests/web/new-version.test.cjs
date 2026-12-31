@@ -94,3 +94,19 @@ test('the window bar has one open panel', () => {
   assert.equal(el.release.hidden, true);
   assert.deepEqual(sent.at(-1), { action: 'manage', open: false });
 });
+
+test('polling replaces only the notice, and only when it changes', () => {
+  const app = harness();
+  const place = { textContent: '', drawn: [], replaceChildren(...items) { this.drawn.push(items.length); this.textContent = items.map((item) => item.textContent).join(''); } };
+  const h = app.context.h;
+  Object.assign(app.context, { S: { state: { newerRelease: release } }, $: () => place,
+    h: (...args) => { const node = h(...args); node.textContent = node.children.join(''); return node; } });
+  app.context.showNewerRelease();
+  app.context.showNewerRelease();
+  assert.match(place.textContent, /2\.14\.0/);
+  app.context.S.state.newerRelease = null;
+  app.context.showNewerRelease();
+  assert.deepEqual(place.drawn, [1, 0]);
+  app.context.$ = () => null;
+  app.context.showNewerRelease();
+});
