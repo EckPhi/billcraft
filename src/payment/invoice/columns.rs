@@ -495,12 +495,14 @@ pub(crate) fn before_tax<'a>(
             break;
         }
     }
+    // A line without tax still counts with its base.
+    taxes.retain(|(_, net, tax)| *tax > 0. || net.is_some());
+    let bases: Option<f64> = taxes.iter().map(|(_, net, _)| *net).sum();
     taxes.retain(|(_, _, tax)| *tax > 0.);
     if taxes.is_empty() {
         return false;
     }
     let tax: f64 = taxes.iter().map(|(_, _, tax)| tax).sum();
-    let bases: Option<f64> = taxes.iter().map(|(_, net, _)| *net).sum();
     let adds_up = |net: f64| (net + tax - total).abs() < 0.03;
     // The rate tells as well whether the total already contains the tax.
     let contained = match taxes[..] {

@@ -289,8 +289,9 @@ impl Senders {
         let sites: BTreeSet<_> = unpriced.flat_map(|(_, text)| sites(text)).collect();
         let mails: Vec<_> = places().flat_map(|(_, text)| mails(text)).collect();
         // If the page names its recipient, the other addresses are not the ones of the customer.
-        let signs =
-            !sites.is_empty() || !ignored.is_empty() || mails.iter().any(|(_, supplier)| *supplier);
+        let signs = !sites.is_empty()
+            || !self.recipients.is_empty()
+            || mails.iter().any(|(_, supplier)| *supplier);
         let mut domains = sites;
         domains.extend(mails.into_iter().map(|(domain, _)| domain));
         let first = rows.iter().position(|row| !row.is_empty());

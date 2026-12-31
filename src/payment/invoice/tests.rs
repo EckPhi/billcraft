@@ -357,6 +357,7 @@ fn a_sum_before_tax_is_not_the_total() {
         // A summary of the tax below the total.
         "Nettobetrag  107,00\n10% USt  7,00\n20% USt  6,00\nGesamtbetrag  120,00\n\n10% USt  7,00\n20% USt  6,00\n",
         "Gesamtbetrag  120,00\n\n10% USt  70,00  7,00\n20% USt  35,83  7,17\n",
+        "Gesamtbetrag  120,00\n0% USt  60,00  0,00\n20% USt  50,00  10,00\n",
         "Gesamtbetrag  120,00 €\n\nUSt 20%  100,00  20,00  120,00\n",
     ] {
         let total = ("total".to_owned(), "120".to_owned());
@@ -392,6 +393,7 @@ fn the_website_of_the_customer_does_not_make_it_the_supplier() {
         "office@hausverwaltung-donau.at",
         "Per E-Mail: buchhaltung@hausverwaltung-donau.at",
         "rechnung@hausverwaltung-donau.at",
+        "rechnung@hausverwaltung-donau.at\nKunde: 10442\nObjekt: Hauptstraße 7, 1010 Wien",
         "office@webagentur-huber.at    support@hausverwaltung-donau.at",
         "www.webagentur-huber.at    www.hausverwaltung-donau.at",
     ] {
