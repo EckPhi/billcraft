@@ -40,11 +40,12 @@ To provision a credential, set `BC_PASSWORD`, sign in to the web interface, and 
 | Scope | Permits |
 | --- | --- |
 | `read` | Invoice/document lists (with tag assignments), the tag catalogue for resolving tag names, PDFs and ZIPs, safe integration summaries, and sanitized collection status/history for that organization |
+| `finance` | The [read API for invoices and payments](#read-api-for-invoices-and-payments) of that organization: amounts, tags, service periods and payment status, without files or bank details |
 | `upload` | PDF import/scan upload, including the existing authenticated `auto_export=true` scan behavior |
 | `collect` | Start collection for that organization, stop its current collection, or follow its sanitized collection status/history (`billcraft status`) |
 | `notify` | Tell BillCraft that something changed in the ERP (`POST /api/erp-changes`). It returns no data. See [Notifications from the ERP](financial-integrations.md#notifications-from-the-erp) |
 
-Scopes are independent: upload, collect and notify do not imply read. Credentials cannot manage settings,
+Scopes are independent: finance, upload, collect and notify do not imply read, and read does not imply finance. Credentials cannot manage settings,
 other credentials, plugins, integration secrets, live browsers, backups, or document mutations.
 Collection submission returns a run ID immediately; it does not wait for completion. `ready` is
 the CLI default, and bearer-driven runs never wait for interactive browser sign-in. Collection is
@@ -135,6 +136,130 @@ items in the same form.
 
 Concurrent profile changes are serialized with a sibling lock file. Loopback profiles bypass
 environment proxies so the HTTP loopback exception cannot forward credentials to an outbound proxy.
+
+## Read API for invoices and payments
+
+Other programs, such as a Grist document for utility billing or a property management system, can
+copy accepted invoices and their payments from two addresses:
+
+- `GET /api/v1/invoices`: the accepted invoices of the organization.
+- `GET /api/v1/payments`: the payments that the ERP assigned to supplier invoices, and refunds of
+  credit notes. They exist once an [ERP connection](financial-integrations.md) reads a bank account.
+
+Both only read, and both need a credential with the scope `finance`. The credential belongs to one
+organization, and it opens nothing else. Credentials with `read` cannot open these addresses.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$(cat /secure/billcraft-token.txt)" |
+  curl --fail -H @- 'https://billcraft.example.com/api/v1/invoices?payment_status=unpaid,partial'
+```
+
+A reply has this form. Version 1 only gains fields, so ignore those you do not know.
+
+```json
+{"version": 1, "items": [], "next_cursor": null,
+ "bank_data": {"connected": true, "observed_at": "2026-12-31T08:00:00Z"}}
+```
+
+A page has 100 items, or up to 500 with `limit`. To get the next page, repeat the request with
+`cursor` set to `next_cursor`, until that is `null`. The items are ordered by `id`, so changes in
+between never repeat or skip an item that stays in the list. `bank_data.connected` is `false` as long
+as no bank account is selected. No bank data is older than `observed_at`.
+
+- `id` never changes, so use it as the key in the other table. The IDs of payments, bookings and
+  accounts belong to the ERP connection. Another ERP connection gives new ones.
+- `revision` changes with any other field, except for `payment.covered_through`. Compare it only
+  with the revision that you saved for the same `id`.
+- Amounts are `{"amount": "120.00", "currency": "EUR"}`, with an exact decimal as text.
+- `null` means that BillCraft does not know the value. It never stands for zero.
+
+An invoice that is deleted or returned to the Inbox is missing in the next complete copy. So remove
+rows that a complete copy, without filters, does not contain.
+
+### Invoices
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `revision` | See above |
+| `type` | `invoice`, `refund` (a credit note), `receipt`, `outgoing_invoice`, `outgoing_credit_note` or `other` |
+| `number`, `invoice_date`, `due_date` | As reviewed in BillCraft |
+| `vendor` | `id` and `name` |
+| `tags` | The tags that apply, after rules and manual changes, each with `id`, `name` and `group` (`id` and `name`, or `null`). Buildings, cost centers and categories are tags in their groups |
+| `service_period` | `{"from", "through"}` for the whole invoice |
+| `item_service_periods` | The different periods of its line items |
+| `total`, `net`, `tax` | The amounts of the document. `tax` is the sum of `tax_lines` |
+| `tax_lines` | `rate`, `net` and `tax` for each tax rate |
+| `erp` | `record`, `state` (`draft`, `posted`, `cancelled` or `deleted`) and `url` of the linked ERP record, or `null` |
+| `payment` | What the ERP and the bank bookings say, see below |
+
+The amounts of a credit note are positive, whatever sign the supplier printed. So subtract those of
+type `refund` when you add up costs.
+
+| Field of `payment` | Meaning |
+| --- | --- |
+| `status` | `unpaid`, `partial`, `paid`, `overpaid` or `credited` (credit notes cover all of it). For a credit note `open`, `partly_refunded`, `refunded` or `assigned`. Otherwise `unknown` |
+| `reason` | Why the status is `unknown`, such as `no_bank_data`, `not_linked`, `not_posted`, `coverage` (bookings can be missing) or `stale` |
+| `overdue` | `true` only if the due date and the organization's grace days are over, and the bookings show that it is still open. `null` if nobody can tell |
+| `total`, `credited` | The total in the ERP, and how much of it credit notes or discounts settled |
+| `paid`, `remaining` | Confirmed by bank bookings, and what they leave open. For a credit note, `paid` is what the supplier refunded |
+| `pending` | Paid according to the ERP, but not confirmed by a booking |
+| `last_booking_date` | The bank's booking date of the last confirmed payment |
+| `covered_through` | All bookings from the invoice date up to this day are known |
+
+An unpaid invoice can have been paid after `covered_through`. A due date or a QR code never counts as
+a payment.
+
+Every filter narrows the list. An unknown filter or value is refused with status 400, so a typing
+mistake never returns too much. Lists are separated by commas.
+
+| Filter | Finds invoices |
+| --- | --- |
+| `type`, `vendor` | of these types, or of the vendor with this ID |
+| `tags`, `tag_mode` | with all of these tag IDs, or with any of them if `tag_mode=any` |
+| `tag_group` | with any tag of the group with this ID |
+| `invoice_from`, `invoice_through` | with an invoice date in this period |
+| `service_from`, `service_through` | with a service period, also of a line item, that overlaps with this period |
+| `booked_from`, `booked_through` | with a confirmed payment that the bank booked in this period |
+| `payment_status` | with one of these statuses |
+| `overdue` | with exactly this value, `true` or `false` |
+
+Dates have the form `YYYY-MM-DD`, and both ends count. An invoice without the date or period that a
+filter asks for is not found. So look for `"service_period": null` in the complete list before you
+rely on a period for billing.
+
+### Payments
+
+One bank booking can pay several invoices, and one invoice can be paid in parts. Each item is one
+such part:
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `revision` | See above |
+| `standing` | Only `confirmed` counts. `reversed` and `retracted` were undone. `missing`, `unverified` and `mismatched` lack a booking that proves them |
+| `invoice` | The `id` of the invoice, or `null` if it is not in the list of invoices |
+| `invoice_type` | `invoice`, or `refund` for a credit note |
+| `amount` | This part, in the currency of the account. Outgoing money is negative |
+| `paid` | This part in the currency of the invoice. Money that comes back is negative |
+| `booking` | `id`, `account`, `date`, `value_date` and `amount` of the whole booking |
+
+To add up payments, use `amount` or `paid` of the items with `standing=confirmed`. `booking.amount`
+is the same in every part of a booking, so count it once for each `booking.id`.
+
+The filters are `invoice` (an invoice `id`), `booked_from`, `booked_through` and `standing`.
+
+The reply never contains the account number or name, nor the counterparty, its IBAN or the text of a
+booking. `booking.id` and `booking.account` are made for this API and only tell bookings and accounts
+apart.
+
+### What belongs where
+
+BillCraft owns the invoices, their tags and service periods, and copies the payments from the ERP.
+It has no tenants, units, leases or rents, and it does not decide which costs a landlord can pass on.
+Keep these in the other program, next to the BillCraft IDs:
+
+- the building or unit for each tag ID,
+- whether a category can be charged to tenants, and by which key,
+- occupancy, advance payments and contract dates.
 
 ## Upload scanned invoices
 

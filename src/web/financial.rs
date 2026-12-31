@@ -1,3 +1,5 @@
+pub(super) mod records;
+
 use super::*;
 use crate::financial::bank;
 use crate::financial::credits;

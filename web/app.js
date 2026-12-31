@@ -5945,7 +5945,7 @@ function apiCredentialsSettings() {
   }
   const name = inp("", { placeholder: "Credential name", "aria-label": "Credential name", maxlength: 100 });
   const org = sel(currentOrg, S.orgs.map((o) => [o.id, o.name]), { "aria-label": "Credential organization" });
-  const scopes = ["read", "upload", "collect", "notify"].map((scope) => [scope, checkbox(scope, false)]);
+  const scopes = ["read", "finance", "upload", "collect", "notify"].map((scope) => [scope, checkbox(scope, false)]);
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
     const credentials = await api("GET", "/api/credentials");
