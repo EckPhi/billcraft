@@ -448,11 +448,12 @@ fn compare(
         // The rest can be a discount, a credit or still open. Without any payment, the ERP could
         // know one that no booking confirms, so this must not become "unpaid".
         if paid.sign() != Ordering::Greater {
-            return Err(if credit_note {
-                Doubt::CreditNote
-            } else {
-                Doubt::NoAmounts
-            });
+            if credit_note {
+                // The adapter may not report refunds at all, so not even zero is known.
+                verdict.paid = None;
+                return Err(Doubt::CreditNote);
+            }
+            return Err(Doubt::NoAmounts);
         }
         current()?;
         return match paid.compare(exact(total)?).ok_or(Doubt::Mismatch)? {

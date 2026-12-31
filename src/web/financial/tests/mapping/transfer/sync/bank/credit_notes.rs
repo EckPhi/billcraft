@@ -148,7 +148,9 @@ async fn an_older_connector_never_makes_a_credit_note_open() {
     world.in_erp("credit", |row| row.settlement = None);
     world.refresh().await;
     world.recheck("credit").await;
-    world.doubt("credit", "credit_note").await;
+    let view = world.doubt("credit", "credit_note").await;
+    // "Nothing refunded" would be a claim.
+    assert_eq!(view["paid"], Value::Null);
 
     // A record cannot be both, so such a payment proves nothing.
     let booking = ledger.booking("t1", 9, "100.00");

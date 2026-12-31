@@ -643,10 +643,24 @@ impl Selector<'_> {
         }
         match super::hold(doc) {
             Some(super::Hold::Deleted) => {
-                return block("deleted", "The invoice is in the trash".into())
+                return block(
+                    "deleted",
+                    word(
+                        "The invoice is in the trash",
+                        "The credit note is in the trash",
+                    )
+                    .into(),
+                )
             }
             Some(super::Hold::NotAccepted) => {
-                return block("not_accepted", "The invoice is not accepted yet".into())
+                return block(
+                    "not_accepted",
+                    word(
+                        "The invoice is not accepted yet",
+                        "The credit note is not accepted yet",
+                    )
+                    .into(),
+                )
             }
             // The booking date replaces the invoice date here.
             Some(super::Hold::NoDate) | None => {}
