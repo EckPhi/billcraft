@@ -1,7 +1,7 @@
 //! Compares a vendor with its ERP record, and says for each detail what has to happen. Nothing here
 //! reads or changes anything.
 use super::address;
-use crate::financial::contract::VendorValues;
+use crate::financial::contract::{PostalAddress, VendorValues};
 use crate::model::Vendor;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -125,6 +125,11 @@ impl Field {
             Self::PostalAddress => value.trim().is_empty() || address::parts(value).is_some(),
             _ => true,
         }
+    }
+
+    /// The parts of an address, if they are certain.
+    pub fn address(self, value: &str) -> Option<PostalAddress> {
+        (self == Self::PostalAddress).then(|| address::parts(value))?
     }
 
     /// Adds the value to an update for the ERP.

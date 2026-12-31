@@ -375,6 +375,7 @@ The `data` of `find_vendors`:
 
 - `waiting` holds linked vendors that are not the same yet. `condition` is `shared`, `missing`, `inactive`, `start`, `decide` or `waiting`.
 - `field` is `name`, `postal_address`, `vat_id`, `tax_id`, `contact_email`, `website` or `bank`, which is the IBAN, a space and the BIC. `step` is `to_erp`, `from_erp` or `conflict`. `name_taken` means that another BillCraft vendor already has the name from the ERP, so people merge or rename one of them in BillCraft first. `by_hand` means that a person in the ERP has to enter the value there. The ERP then saves it itself, and BillCraft sees that both sides are the same. To take BillCraft's value in a conflict, do the same.
+- `address` has the parts of BillCraft's address, as in `values`. A detail or a vendor of the `billcraft` list has it only if the parts are certain.
 - `problem` is null, `missing`, `not_allowed`, `refused` or `failed`.
 - `billcraft` holds BillCraft vendors without a link, and `suggested` the ERP vendors that match one of them. `reason` is `vat_id` or `iban`. `linked` holds the IDs of up to 5,000 linked ERP vendors.
 - The lists hold 50 entries at a time. They show bank details, so the ERP must show them only to people who may change vendors.

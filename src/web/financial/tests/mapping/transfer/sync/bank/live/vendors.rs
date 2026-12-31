@@ -665,6 +665,7 @@ async fn people_in_the_erp_link_start_and_decide() {
         (&own["id"], &own["matches"][0]["id"]),
         (&json!(id), &json!("V1"))
     );
+    assert_eq!(own["address"]["city"], "Linz");
     let stale = json!({"vendor": id, "version": "old", "record": "V1"});
     let result = world.request("stale", "link_vendor", stale).await;
     assert_eq!(

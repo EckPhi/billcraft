@@ -12,7 +12,7 @@ pub(super) mod sync;
 
 use self::plan::{Common, Field, Step};
 use self::storage::{Entry, Problem, Row, Saved, Side};
-use super::contract::{Data, Operation, RecordKind, Request, Scope, VendorSnapshot};
+use super::contract::{Data, Operation, PostalAddress, RecordKind, Request, Scope, VendorSnapshot};
 use super::service::{self, scope, seen, with_org, Error, Outcome, Session};
 use super::storage::{self as connections, Record, Subject, Target};
 use super::transfer::{now, record_id};
@@ -71,6 +71,9 @@ struct Detail {
     by_hand: bool,
     /// Another vendor in BillCraft has the name that the ERP uses now.
     name_taken: bool,
+    /// The parts of BillCraft's address, if they are certain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    address: Option<PostalAddress>,
 }
 
 /// A linked vendor.
@@ -116,6 +119,7 @@ impl Linked {
                 name_taken: step != Step::ToErp
                     && field == Field::Name
                     && sync::name_taken(state, &vendor.org_id, &vendor.id, erp),
+                address: field.address(&billcraft),
                 field,
                 step,
                 billcraft,
@@ -501,6 +505,9 @@ struct Unlinked {
     /// Names what the person sees here. For an ERP vendor, this is its revision.
     version: String,
     details: Vec<(Field, String)>,
+    /// The parts of a BillCraft address, if they are certain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    address: Option<PostalAddress>,
     url: Option<String>,
     matches: Vec<Match>,
 }
@@ -605,6 +612,7 @@ async fn compare(
                     id,
                     version: vendor.version.revision.clone(),
                     details: filled(values.collect()),
+                    address: None,
                     url: vendor.url.clone(),
                     matches: vec![],
                 }
@@ -623,6 +631,7 @@ async fn compare(
                         .map(|field| (field, field.of(vendor)))
                         .collect(),
                 ),
+                address: Field::PostalAddress.address(&vendor.profile.postal_address),
                 url: None,
                 matches: vec![],
             })
