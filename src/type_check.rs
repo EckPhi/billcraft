@@ -23,6 +23,9 @@ pub enum TypeCheck {
     Unread {
         /// The text of that time. The check runs again when it changes.
         text: String,
+        /// An automatic export was asked for. It counts for a question that comes later.
+        #[serde(default)]
+        export: bool,
     },
     /// A person has to decide.
     Asked {
@@ -33,8 +36,8 @@ pub enum TypeCheck {
     },
     /// A person decided.
     Answered {
-        /// The automatic export that waited has not reached any destination. The next change of the
-        /// type starts it again.
+        /// An automatic export waited for the answer. A change of the type starts it again, for the
+        /// destinations that do not have the document yet.
         #[serde(default)]
         export: bool,
     },
@@ -223,7 +226,7 @@ fn check(doc: &Document, text: &PdfText) -> Option<Option<TypeCheck>> {
     };
     let complete = matches!(read.status, TextStatus::Extracted | TextStatus::Empty);
     let fingerprint = crate::rules::text_fingerprint(text);
-    if matches!(&doc.type_check, Some(TypeCheck::Unread { text }) if *text == fingerprint) {
+    if matches!(&doc.type_check, Some(TypeCheck::Unread { text, .. }) if *text == fingerprint) {
         return None;
     }
     let signs = signs(read, doc.amount);
@@ -235,7 +238,10 @@ fn check(doc: &Document, text: &PdfText) -> Option<Option<TypeCheck>> {
     } else if complete {
         None
     } else {
-        Some(TypeCheck::Unread { text: fingerprint })
+        Some(TypeCheck::Unread {
+            text: fingerprint,
+            export: false,
+        })
     })
 }
 
@@ -353,6 +359,7 @@ fn export(doc: &mut Document) -> Option<&mut bool> {
     match &mut doc.type_check {
         Some(
             TypeCheck::Waiting { export }
+            | TypeCheck::Unread { export, .. }
             | TypeCheck::Asked { export, .. }
             | TypeCheck::Answered { export },
         ) => Some(export),
@@ -387,8 +394,7 @@ pub fn export_waits(store: &crate::store::Store, id: &str) {
 
 /// A person chose the type. Returns whether an automatic export waited for the answer.
 pub fn answer(doc: &mut Document, doc_type: &str, destinations: &[Destination]) -> bool {
-    let sent = doc.exports.values().any(|sent| sent.status == "completed");
-    let waited = export(doc).is_some_and(|export| *export) && !sent;
+    let waited = export(doc).is_some_and(|export| *export);
     doc.doc_type = doc_type.into();
     doc.type_check = Some(TypeCheck::Answered { export: waited });
     // The question is over. An export that waits for something else, such as a tag, stays, also

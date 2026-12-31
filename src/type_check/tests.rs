@@ -169,6 +169,21 @@ impl World {
         self.store.read(find).unwrap()
     }
 
+    /// Waits until the destination has the document "doc".
+    async fn sent(&self, dest: &str) {
+        for _ in 0..500 {
+            let exports = self.doc("doc").exports;
+            if exports
+                .get(dest)
+                .is_some_and(|sent| sent.status == "completed")
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("{dest}: {:?}", self.doc("doc").exports);
+    }
+
     fn save(&self, id: &str, text: &Extraction) {
         let doc = self.doc(id);
         let saved = self.store.save_text(&doc.org_id, &doc.pdf_sha256, text);
@@ -430,14 +445,38 @@ async fn the_answer_decides_which_destination_gets_the_document() {
     world.save("doc", &read(CREDIT));
     let answer = json!({"type": "refund"});
     world.ask("POST", "/api/documents/doc/type", answer).await;
+    world.sent("credit").await;
+    assert!(!world.doc("doc").exports.contains_key("folder"));
+
+    // A corrected answer reaches the other destination, too.
+    let edit = json!({"type": "invoice"});
+    world.ask("PATCH", "/api/documents/doc", edit).await;
+    world.sent("folder").await;
+}
+
+#[tokio::test]
+async fn an_unread_pdf_remembers_that_an_export_waits() {
+    let world = World::new();
+    world
+        .store
+        .update(|state| state.destinations[0].document_types = vec!["refund".into()]);
+    world.add("doc", "local");
+    world.app.auto_export("doc".into());
+    let waits = |world: &World| export(&mut world.doc("doc")).is_some_and(|export| *export);
     for _ in 0..200 {
-        if world.doc("doc").exports.contains_key("credit") {
+        if waits(&world) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    let exports = world.doc("doc").exports;
-    assert!(exports.contains_key("credit") && !exports.contains_key("folder"));
+    let mut failed = read("");
+    failed.status = TextStatus::Unavailable;
+    world.save("doc", &failed);
+    world.save("doc", &read(CREDIT));
+    assert_eq!(open(&world.doc("doc")), Some(Open::Question));
+    let answer = json!({"type": "refund"});
+    world.ask("POST", "/api/documents/doc/type", answer).await;
+    world.sent("folder").await;
 }
 
 #[tokio::test]
