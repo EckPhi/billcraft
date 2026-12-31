@@ -537,32 +537,37 @@ pub(in crate::financial) fn facts<T: Fact>(
             id.into(),
         ),
     };
-    let table = T::TABLE;
-    db.prepare(&format!(
+    db.prepare(&select(T::TABLE, condition))?
+        .query_map(
+            params![
+                scope.organization,
+                scope.connection,
+                scope.company,
+                first,
+                second
+            ],
+            |row| {
+                Ok(Known {
+                    item: decode(row, 0)?,
+                    missing: row.get(1)?,
+                    reversed: row.get(2)?,
+                })
+            },
+        )?
+        .collect()
+}
+
+fn select(table: &str, condition: &str) -> String {
+    // The plus keeps SQLite from reading everything in the order of the date index, instead of the
+    // few rows that the condition finds.
+    format!(
         "SELECT f.data, f.missing IS NOT NULL, EXISTS(
              SELECT 1 FROM {table} r WHERE r.org=f.org AND r.connection=f.connection
                  AND r.company=f.company AND r.account=f.account
                  AND r.reverses=f.id AND r.status='reversed')
          FROM {table} f WHERE f.org=?1 AND f.connection=?2 AND f.company=?3 AND {condition}
-         ORDER BY f.date, f.account, f.id"
-    ))?
-    .query_map(
-        params![
-            scope.organization,
-            scope.connection,
-            scope.company,
-            first,
-            second
-        ],
-        |row| {
-            Ok(Known {
-                item: decode(row, 0)?,
-                missing: row.get(1)?,
-                reversed: row.get(2)?,
-            })
-        },
-    )?
-    .collect()
+         ORDER BY +f.date, f.account, f.id"
+    )
 }
 
 /// Everything that the ERP reported for one month.
@@ -750,4 +755,36 @@ pub(in crate::financial) fn remove_confirmation(
         "DELETE FROM erp_bank_confirmations WHERE org=?1 AND connection=?2 AND company=?3 AND id=?4",
         params![scope.organization, scope.connection, scope.company, id],
     )? > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_filter_uses_its_index() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        for (condition, index) in [
+            ("f.invoice=?4 AND ?5=''", "erp_bank_allocation_invoice"),
+            (
+                "f.account=?4 AND f.transaction_id=?5",
+                "erp_bank_allocation_transaction",
+            ),
+            (
+                "f.account=?4 AND f.id=?5",
+                "sqlite_autoindex_erp_bank_allocations_1",
+            ),
+        ] {
+            let query = select("erp_bank_allocations", condition);
+            let plan: Vec<String> = db
+                .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+                .unwrap()
+                .query_map(["", "", "", "", ""], |row| row.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(plan[0].contains(index), "{condition}: {plan:?}");
+        }
+    }
 }
