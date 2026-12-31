@@ -119,7 +119,12 @@ fn compares_amounts_as_numbers() {
 
 /// What the review suggests for a page, without a text recognition service.
 async fn suggested(invoice: &Invoice, tools: &Tools) -> Result<Vec<Compared>> {
-    let read = extract(&page::render(invoice, "1", None)?, tools, &Limits::from_env()).await;
+    let read = extract(
+        &page::render(invoice, "1", None)?,
+        tools,
+        &Limits::from_env(),
+    )
+    .await;
     let mut analysis = None;
     crate::payment::invoice::include_local_payments(&mut analysis, &read);
     let ibans: Vec<_> = crate::iban_check::found(&read)
