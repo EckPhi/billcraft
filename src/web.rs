@@ -1889,8 +1889,7 @@ async fn doc_patch(
         .as_ref()
         .filter(|name| {
             !name.is_empty()
-                && !(current.vendor_id.is_some()
-                    && current.vendor.to_lowercase() == name.to_lowercase())
+                && !(current.vendor_id.is_some() && current.vendor.eq_ignore_ascii_case(name))
         })
         .map(|name| {
             web.app

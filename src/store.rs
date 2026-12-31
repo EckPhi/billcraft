@@ -540,10 +540,20 @@ fn known_vendor(
     if name.is_empty() {
         return Ok(None);
     }
-    // A vendor's own name counts more than another spelling of a merged one.
+    // A vendor's own name counts more than another spelling of a merged one. Vendors whose names only
+    // differ in the case of an umlaut stay apart until a person merges them.
+    let named = unique(
+        vendors
+            .clone()
+            .filter(|v| v.name.eq_ignore_ascii_case(name)),
+    )?;
     let name = name.to_lowercase();
-    if let Some(vendor) = unique(vendors.clone().filter(|v| v.name.to_lowercase() == name))? {
-        return Ok(Some(vendor.clone()));
+    let named = match named {
+        None => unique(vendors.clone().filter(|v| v.name.to_lowercase() == name))?,
+        named => named,
+    };
+    if named.is_some() {
+        return Ok(named.cloned());
     }
     let other = |v: &&Vendor| v.other_names.iter().any(|n| n.to_lowercase() == name);
     unique(vendors.filter(other)).map(|vendor| vendor.cloned())

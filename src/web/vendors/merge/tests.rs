@@ -358,6 +358,10 @@ async fn umlauts_ignore_case_and_an_invoice_on_its_way_finds_the_vendor() {
         b.profile.iban = "DE89370400440532013000".into();
     });
     world.add("waiting", "a", "pending");
+    for (name, id) in [("Müller GMBH", "a"), ("MÜLLER GMBH", "b")] {
+        let found = world.store.vendor_for(&world.org, name, None);
+        assert_eq!(found.unwrap().id, id, "They are still two vendors");
+    }
     let choices = json!({"name": "keep", "bank": "duplicate"});
     let (status, merged) = world.merge(choices, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
