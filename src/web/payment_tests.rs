@@ -525,7 +525,7 @@ async fn local_invoice_and_qr_conflict_keeps_both_sources_adoptable() -> anyhow:
         &hash,
         &Extraction {
             status: TextStatus::Extracted,
-            text: "Invoice number: A\u{c}Due date: 2026-12-30\nAmount to pay: 12.30 EUR".into(),
+            text: "Invoice number: A-1\u{c}Due date: 2026-12-30\nAmount to pay: 12.30 EUR".into(),
             pages: 2,
             ocr_pages: 1,
             ocr_text_pages: vec![2],

@@ -498,7 +498,10 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
     {
         match &local_text {
             Ok(crate::pdf_text::PdfText::Read(text)) => {
-                for (field, suggestion) in crate::payment::invoice::from_pdf_text(text) {
+                let mut found = crate::payment::invoice::from_pdf_text(text);
+                let own = web.app.store.org(&doc.org_id).name;
+                crate::payment::invoice::drop_recipient(&mut found, &own);
+                for (field, suggestion) in found {
                     invoice_suggestions.entry(field).or_insert(suggestion);
                 }
             }

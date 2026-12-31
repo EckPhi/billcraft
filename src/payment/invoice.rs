@@ -1,8 +1,13 @@
 //! Invoice suggestions with source evidence, separate from printed slip values.
 use super::{layout, Evidence};
+mod columns;
 mod credit;
 mod details;
+#[cfg(test)]
+#[path = "invoice/tests.rs"]
+mod layouts;
 mod period;
+mod sender;
 pub(super) use details::scalar_from_quote;
 pub(crate) use details::{
     details_from_layout, is_detail_label, is_table_header, DetailedSuggestions,
@@ -154,20 +159,16 @@ pub fn normalize(field: &str, raw: &str) -> Option<String> {
     }
 }
 
-fn labeled_value(line: &str, near_invoice_heading: bool) -> Option<(&'static str, &str)> {
+/// The fields that describe the supplier.
+fn vendor_value(line: &str) -> Option<(&'static str, &str)> {
     let line = line.trim();
+    // Only the text next to the label: more columns can follow.
     let (label, raw) = line
         .split_once(':')
         .or_else(|| line.split_once("  "))
         .or_else(|| line.split_once('\t'))?;
     let field = match label.trim().to_lowercase().trim_end_matches('.') {
         "vendor" | "supplier" | "lieferant" | "rechnungsaussteller" => "vendor",
-        "invoice number" | "invoice no" | "invoice #" | "rechnungsnummer" | "rechnung nr"
-        | "rechnungsnr" | "rechnungs-nr" | "rechnung-nr" => "invoice_id",
-        "number" | "nummer" if near_invoice_heading => "invoice_id",
-        "invoice date" | "rechnungsdatum" | "datum" => "date",
-        label if crate::invoice_details::total_label(label) => "amount",
-        "currency" | "währung" => "currency",
         "supplier address"
         | "vendor address"
         | "lieferantenanschrift"
@@ -179,7 +180,8 @@ fn labeled_value(line: &str, near_invoice_heading: bool) -> Option<(&'static str
         "web" | "website" | "homepage" => "vendor_website",
         _ => return None,
     };
-    Some((field, raw.trim()))
+    let raw = invoice_columns(raw).next().unwrap_or_default();
+    (field != "vendor" || !columns::is_label(raw)).then_some((field, raw))
 }
 
 fn pdf_pages(extraction: &crate::pdf_text::Extraction) -> Vec<layout::Page> {
@@ -346,28 +348,108 @@ pub(super) fn merge_printed_instructions(
 }
 
 pub(crate) fn invoice_total_from_quote(quote: &str) -> Option<String> {
-    let (field, raw) = labeled_value(
-        quote.trim().trim_start_matches(['#', '*', '_']).trim(),
-        false,
-    )?;
-    (field == "amount")
-        .then(|| normalize(field, raw.trim_matches(['*', '_'])))
-        .flatten()
+    let mut pairs = columns::pairs_of_quote(quote.trim().trim_start_matches('#')).into_iter();
+    let total = pairs.find(|pair| crate::invoice_details::total_label(&pair.label))?;
+    normalize("amount", &total.amount()?)
 }
 
 pub(super) fn invoice_currency_from_quote(quote: &str) -> Option<String> {
-    let (field, raw) = labeled_value(
-        quote.trim().trim_start_matches(['#', '*', '_']).trim(),
-        false,
-    )?;
-    let raw = raw.trim_matches(['*', '_']);
-    match field {
-        "amount" => {
-            normalize("amount", raw)?;
-            normalize("currency", &crate::template::parse_amount(raw)?.1?)
+    let pairs = columns::pairs_of_quote(quote.trim().trim_start_matches('#'));
+    pairs.iter().find_map(|pair| {
+        if currency_label(&pair.label) {
+            return normalize("currency", pair.value);
         }
-        "currency" => normalize("currency", raw),
-        _ => None,
+        let total = crate::invoice_details::total_label(&pair.label);
+        printed_currency(pair).filter(|_| total)
+    })
+}
+
+fn currency_label(label: &str) -> bool {
+    matches!(label, "currency" | "währung")
+}
+
+/// The currency of an amount, from its value or its label.
+fn printed_currency(pair: &columns::Pair) -> Option<String> {
+    let raw = pair.amount()?;
+    normalize("amount", &raw)?;
+    let (_, code) = crate::template::parse_amount(&raw)?;
+    let code = code.or_else(|| {
+        let last = pair.label.rsplit(' ').next()?.to_uppercase();
+        let last = if last == "EURO" { "EUR" } else { &last };
+        matches!(last, "EUR" | "USD" | "GBP" | "CHF" | "€" | "$" | "£").then(|| last.to_owned())
+    })?;
+    normalize("currency", &code)
+}
+
+/// The fields of a printed label, with how clearly it names them: the lowest rank counts.
+fn printed_fields(
+    pair: &columns::Pair,
+    near_heading: bool,
+    credit_note: bool,
+) -> Vec<(&'static str, u8, String)> {
+    use columns::Number;
+    let mut found = Vec::new();
+    let label = pair.label.as_str();
+    if let Some(kind) = columns::number_label(label) {
+        let rank = match kind {
+            // Next to it, the number of the credited invoice can have the usual label.
+            Number::Credit if credit_note => 0,
+            Number::Credit | Number::Invoice => 1,
+            Number::Plain if near_heading => 2,
+            Number::Plain => return found,
+        };
+        if let Some(number) = columns::number(pair.value) {
+            found.push(("invoice_id", rank, number));
+            let date = columns::date_of_number(pair.value);
+            found.extend(date.map(|date| ("date", rank, date)));
+        }
+    } else if let Some(clear) = columns::date_label(label) {
+        let date = columns::date(pair.value);
+        found.extend(date.map(|date| ("date", if clear { 1 } else { 2 }, date)));
+    } else if currency_label(label) {
+        let code = normalize("currency", pair.value);
+        found.extend(code.map(|code| ("currency", 1, code)));
+    } else {
+        let total = crate::invoice_details::total_label(label);
+        if total {
+            let amount = pair.amount().and_then(|raw| normalize("amount", &raw));
+            found.extend(amount.map(|amount| ("amount", 1, amount)));
+        }
+        if total
+            || crate::invoice_details::subtotal_label(label)
+            || crate::invoice_details::balance_label(label)
+        {
+            found.extend(printed_currency(pair).map(|code| ("currency", 1, code)));
+        }
+    }
+    found
+}
+
+/// The candidates for each field. Different values with the same rank leave it empty.
+#[derive(Default)]
+struct Found(BTreeMap<String, (u8, Option<Suggestion>)>);
+
+impl Found {
+    fn add(&mut self, field: &str, rank: u8, value: String, evidence: &Evidence) {
+        let new = || {
+            Some(Suggestion {
+                ocr: false,
+                e_invoice: false,
+                value: value.clone(),
+                evidence: evidence.clone(),
+            })
+        };
+        match self.0.get_mut(field) {
+            Some((known, _)) if *known < rank => {}
+            Some((known, found)) if *known == rank => {
+                if found.as_ref().is_some_and(|found| found.value != value) {
+                    *found = None;
+                }
+            }
+            _ => {
+                self.0.insert(field.to_owned(), (rank, new()));
+            }
+        }
     }
 }
 
@@ -416,9 +498,21 @@ fn invoice_columns(text: &str) -> impl Iterator<Item = &str> {
 }
 
 pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
-    let mut suggestions = Suggestions::new();
-    let mut ambiguous = BTreeSet::new();
-    for page in pages {
+    let mut suggestions = Found::default();
+    let mut senders = sender::Senders::default();
+    let mut credited = BTreeSet::new();
+    let credit_note = pages.first().is_some_and(|page| {
+        let lines = details::invoice_lines(page).map(|line| line.text.as_str());
+        let lines: Vec<_> = lines.collect();
+        lines.iter().any(|line| credit::title(line))
+            && !lines.iter().any(|line| invoice_title(line))
+    });
+    for (page_index, page) in pages.iter().enumerate() {
+        let texts: Vec<_> = details::invoice_lines(page)
+            .map(|line| line.text.as_str())
+            .collect();
+        let pairs = columns::pairs(&texts);
+        senders.read(page_index, &texts);
         let mut heading = None;
         let mut supplier_heading = None;
         for (index, line) in page
@@ -427,12 +521,7 @@ pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
             .take_while(|line| !layout::form(&line.text))
             .enumerate()
         {
-            if line.text.split("  ").any(|cell| {
-                matches!(
-                    cell.trim().to_ascii_lowercase().as_str(),
-                    "rechnung" | "invoice"
-                )
-            }) {
+            if invoice_title(&line.text) || credit::title(&line.text) {
                 heading = Some(index);
             }
             let near_invoice_heading =
@@ -460,19 +549,23 @@ pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
                 && footer
                     .iter()
                     .any(|cell| cell.starts_with("uid ") || cell.starts_with("vat "));
-            let company = supplier_footer
-                .then(|| invoice_columns(&line.text).next())
-                .flatten()
-                .filter(|cell| {
-                    [" GmbH", " AG", " KG", " Ltd", " LLC", " Inc."]
-                        .iter()
-                        .any(|suffix| cell.ends_with(suffix))
-                });
-            for (field, raw) in labeled_value(&line.text, near_invoice_heading)
+            let evidence = Evidence {
+                page: page.number,
+                quote: line.text.trim().to_owned(),
+                region: line.region,
+            };
+            credited.extend(credit::credited_invoice(&line.text));
+            for pair in &pairs[index] {
+                credited.extend(credit::credited_by(pair));
+                for (field, rank, value) in printed_fields(pair, near_invoice_heading, credit_note)
+                {
+                    suggestions.add(field, rank, value, &evidence);
+                }
+            }
+            for (field, raw) in vendor_value(&line.text)
                 .into_iter()
-                .chain(company.map(|name| ("vendor", name)))
                 .chain(invoice_columns(&line.text).filter_map(|cell| {
-                    let (field, raw) = labeled_value(cell, false).or_else(|| {
+                    let (field, raw) = vendor_value(cell).or_else(|| {
                         let (label, raw) = cell.split_once(' ')?;
                         let field = match label.to_ascii_lowercase().as_str() {
                             "uid" => "vendor_vat_id",
@@ -499,41 +592,52 @@ pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
                     }
                 })
             {
-                let evidence = Evidence {
-                    page: page.number,
-                    quote: line.text.trim().to_owned(),
-                    region: line.region,
-                };
-                let mut add = |field: &str, value: String| {
-                    let candidate = Suggestion {
-                        ocr: false,
-                        e_invoice: false,
-                        value,
-                        evidence: evidence.clone(),
-                    };
-                    if let Some(previous) = suggestions.get(field) {
-                        if previous.value != candidate.value {
-                            ambiguous.insert(field.to_owned());
-                        }
-                    } else {
-                        suggestions.insert(field.to_owned(), candidate);
-                    }
-                };
                 if let Some(value) = normalize(field, raw) {
-                    add(field, value);
-                    if field == "amount" {
-                        if let Some(currency) = crate::template::parse_amount(raw)
-                            .and_then(|(_, code)| normalize("currency", &code?))
-                        {
-                            add("currency", currency);
-                        }
-                    }
+                    suggestions.add(field, 1, value, &evidence);
                 }
             }
         }
     }
-    suggestions.retain(|field, _| !ambiguous.contains(field));
+    if let Some((name, page, line)) = senders.only() {
+        let (page, line) = (&pages[page], &pages[page].lines[line]);
+        let evidence = Evidence {
+            page: page.number,
+            quote: line.text.trim().to_owned(),
+            region: line.region,
+        };
+        // A label for the supplier is clearer.
+        suggestions.add("vendor", 2, name, &evidence);
+    }
+    let mut suggestions: Suggestions = (suggestions.0.into_iter())
+        .filter_map(|(field, (_, found))| Some((field, found?)))
+        .collect();
+    // A credit note can print only the number of the invoice that it is for.
+    if suggestions
+        .get("invoice_id")
+        .is_some_and(|number| credited.contains(&number.value))
+    {
+        suggestions.remove("invoice_id");
+    }
     suggestions
+}
+
+/// The organization receives the invoices, so it is not the supplier.
+pub(crate) fn drop_recipient(found: &mut Suggestions, organization: &str) {
+    if found
+        .get("vendor")
+        .is_some_and(|vendor| sender::same(&vendor.value) == sender::same(organization))
+    {
+        found.remove("vendor");
+    }
+}
+
+fn invoice_title(line: &str) -> bool {
+    invoice_columns(line).any(|cell| {
+        matches!(
+            cell.to_lowercase().as_str(),
+            "rechnung" | "invoice" | "tax invoice"
+        )
+    })
 }
 
 /// Only use explicit payment labels on the invoice portion of each page.

@@ -423,7 +423,7 @@ pub fn parse_date(raw: &str) -> Option<String> {
     }
     let lower = s.to_lowercase();
     let months = [
-        ["jan", "januar"],
+        ["jan", "jän"],
         ["feb", "februar"],
         ["mar", "märz"],
         ["apr", "april"],

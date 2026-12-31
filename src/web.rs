@@ -34,7 +34,7 @@ mod payment;
 mod payment_tests;
 mod people;
 mod supplier;
-mod test_invoices;
+pub(crate) mod test_invoices;
 mod vendors;
 
 use access::Caller;

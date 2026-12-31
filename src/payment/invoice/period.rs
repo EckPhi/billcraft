@@ -4,9 +4,9 @@ use chrono::{Datelike, Months, NaiveDate};
 use regex::Regex;
 use std::sync::LazyLock;
 
-const LABELS: &str = "leistungszeitraum|liefer-?/leistungszeitraum|abrechnungszeitraum|\
+const LABELS: &str = "leistungszeitraum|liefer[- ]?/ ?leistungszeitraum|abrechnungszeitraum|\
     verrechnungszeitraum|verbrauchszeitraum|lieferzeitraum|leistungsmonat|abrechnungsmonat|\
-    liefer-?/leistungsdatum|leistungsdatum|leistungstag|service period|billing period|\
+    liefer[- ]?/ ?leistungsdatum|leistungsdatum|leistungstag|service period|billing period|\
     performance period|period of service|service dates?|date of service";
 
 const MONTHS: [&[&str]; 12] = [
