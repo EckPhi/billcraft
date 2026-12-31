@@ -5,7 +5,7 @@ const vm = require('node:vm');
 function harness(data) {
   const nodes=[], calls=[];
   const h=(tag,attrs={},...children)=>{
-    const node={tag,...attrs,children,value:attrs.value??'',append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},setAttribute(k,v){this[k]=v;}};
+    const node={tag,...attrs,children,value:attrs.value??'',append(...items){this.children.push(...items);},replaceChildren(...items){assert.ok(!items.includes(null),"A browser prints null as text");this.children=items;},setAttribute(k,v){this[k]=v;}};
     nodes.push(node); return node;
   };
   const context=vm.createContext({h,inp:(value,attrs={})=>h('input',{value,...attrs}),field:(label,input)=>h('label',{},label,input),sel:(value)=>({value}),Map,atob,TextDecoder,currentOrg:'org',S:{},icon:()=>'',modal:()=>{},toast:()=>{},fail:()=>{},setTimeout:()=>{},
@@ -24,6 +24,14 @@ test('loads evidence and conflicts without changing invoice or export state',asy
   assert.ok(app.nodes.some(n=>n.children.includes('Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.')));
   assert.ok(app.nodes.some(n=>n.children.includes('Blank')));
   assert.deepEqual(app.calls.map(c=>c.method),['GET']);
+});
+test('the Inbox shows payment values that are only printed',async()=>{
+  const response=data(); response.analysis.instructions[0].qr={};
+  const app=harness(response);
+  const section=app.context.paymentPanel({id:'doc',status:'pending'}); await section.paymentReady;
+  // A null among the nodes fails the check in replaceChildren, and the panel shows the error instead.
+  assert.equal(section.textContent,undefined);
+  assert.ok(section.children.some(n=>n.children.includes('Your payment values')));
 });
 test('only explicit adoption and save writes the payment endpoint',async()=>{
   const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
