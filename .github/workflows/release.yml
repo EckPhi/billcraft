@@ -1,0 +1,35 @@
+name: Release
+
+# The release button: Actions → Release → Run workflow. It tags main and starts CI for the tag.
+# CI builds, tests and publishes the release, then sets the next version on main.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, for example 2.13.1 or 2.13.0-rc.1. Leave empty for the next planned version.
+        required: false
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  start:
+    name: Tag main and start the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Tag main and start CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/start_release.py "$VERSION"

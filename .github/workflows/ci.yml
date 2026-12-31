@@ -6,6 +6,8 @@ on:
     tags: [ "v*" ]
   pull_request:
     branches: [ main ]
+  # The "Release" workflow starts CI for the tag it creates.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -150,7 +152,7 @@ jobs:
       contents: read
     env:
       # Push only for pushes to main and version tags, not for pull requests.
-      DOCKER_PUSH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+      DOCKER_PUSH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v6
 
@@ -314,7 +316,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, browser, docker, exporters, lint, coverage]
     runs-on: ubuntu-24.04
     permissions:
