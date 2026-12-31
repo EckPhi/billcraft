@@ -192,14 +192,26 @@ fn write_folder_file(
 ) -> Result<std::path::PathBuf> {
     let parent = path.parent().context("Export path has no parent folder")?;
     std::fs::create_dir_all(parent)?;
-    let mut builder = tempfile::Builder::new();
+    // Only this form of a path can be longer than 260 characters on Windows. People see the usual one.
+    #[cfg(windows)]
+    let long = parent.canonicalize().ok();
+    #[cfg(windows)]
+    let parent = long.as_deref().unwrap_or(parent);
+    let shown = |file: &std::path::Path| match file.file_name() {
+        Some(name) if cfg!(windows) => path.with_file_name(name),
+        _ => file.to_path_buf(),
+    };
     #[cfg(unix)]
-    {
+    let mut pending = {
         use std::os::unix::fs::PermissionsExt;
         // Keep ordinary file creation permissions, subject to the process umask.
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
-    }
-    let mut pending = builder.tempfile_in(parent)?;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o666))
+            .tempfile_in(parent)?
+    };
+    // Windows takes them from the folder.
+    #[cfg(not(unix))]
+    let mut pending = tempfile::NamedTempFile::new_in(parent)?;
     pending.write_all(pdf)?;
     pending.as_file().sync_all()?;
     let stem = path
@@ -211,15 +223,15 @@ fn write_folder_file(
         .context("Export path has no extension")?
         .to_string_lossy();
     let id = crate::template::safe_name(document_id);
-    let mut candidate = path.to_path_buf();
+    let mut candidate = parent.join(path.file_name().context("Export path has no filename")?);
     let mut collision = 0u64;
     loop {
         match pending.persist_noclobber(&candidate) {
-            Ok(_) => return Ok(candidate),
+            Ok(_) => return Ok(shown(&candidate)),
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 pending = error.file;
                 if same_pdf(&candidate, pdf) {
-                    return Ok(candidate);
+                    return Ok(shown(&candidate));
                 }
                 collision += 1;
                 let suffix = if collision == 1 {

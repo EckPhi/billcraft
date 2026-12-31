@@ -31,7 +31,8 @@ enum DesktopEvent {
         fallback: bool,
     },
     Navigate(String),
-    Download(bool),
+    /// Where the file is, if the download worked.
+    Download(Option<std::path::PathBuf>),
     NewerRelease,
     Stop,
 }
@@ -97,6 +98,27 @@ fn open_external(url: &str) {
     if let Err(error) = result {
         eprintln!("Could not open link: {error}");
     }
+}
+
+/// Whether a page is one that BillCraft gave to the web view as text. Windows loads it from a data
+/// address. The browser engine itself stops websites from opening such an address.
+fn is_built_in(url: &str) -> bool {
+    url == "about:blank" || (cfg!(windows) && url.starts_with("data:text/html"))
+}
+
+/// The path itself, or with a number if there already is such a file.
+fn free_path(path: &std::path::Path) -> std::path::PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let part =
+        |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, extension) = (part(path.file_stem()), part(path.extension()));
+    let dot = if extension.is_empty() { "" } else { "." };
+    (1..)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){dot}{extension}")))
+        .find(|path| !path.exists())
+        .expect("Some number is free")
 }
 
 fn within_instance(base: &str, url: &str) -> bool {
@@ -217,11 +239,18 @@ pub fn run(
     let proxy = event_loop.create_proxy();
     let image = image::load_from_memory(include_bytes!("../assets/icons/green.png"))?.into_rgba8();
     let (width, height) = image.dimensions();
-    let window = WindowBuilder::new()
+    let icon = Icon::from_rgba(image.into_raw(), width, height)?;
+    let window = WindowBuilder::new();
+    #[cfg(windows)]
+    let window = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        window.with_taskbar_icon(Some(icon.clone()))
+    };
+    let window = window
         .with_title("BillCraft")
         .with_inner_size(LogicalSize::new(1280.0, 860.0))
         .with_min_inner_size(LogicalSize::new(760.0, 520.0))
-        .with_window_icon(Some(Icon::from_rgba(image.into_raw(), width, height)?))
+        .with_window_icon(Some(icon))
         .build(&event_loop)?;
     #[cfg(target_os = "macos")]
     let _menu = app_menu()?;
@@ -233,10 +262,13 @@ pub fn run(
     let download_proxy = proxy.clone();
     let context_dir = store.dir.join("desktop-webview");
     std::fs::create_dir_all(&context_dir)?;
+    // Without a folder, Windows would keep the data of the bar beside the program.
+    #[cfg(windows)]
+    let mut toolbar_context = WebContext::new(Some(context_dir.clone()));
     let mut context = WebContext::new(Some(context_dir));
     let content_builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_navigation_handler(move |url| {
-            if url == "about:blank" || within_instance(&navigation_base.borrow(), &url) {
+            if is_built_in(&url) || within_instance(&navigation_base.borrow(), &url) {
                 true
             } else {
                 open_external(&url);
@@ -252,6 +284,11 @@ pub fn run(
             wry::NewWindowResponse::Deny
         })
         .with_download_started_handler(|_, destination| {
+            // Windows can hang when a dialog opens here, so the file goes to the Downloads folder.
+            if cfg!(windows) {
+                *destination = free_path(destination);
+                return true;
+            }
             let name = destination
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -264,8 +301,9 @@ pub fn run(
                 None => false,
             }
         })
-        .with_download_completed_handler(move |_, _, success| {
-            let _ = download_proxy.send_event(DesktopEvent::Download(success));
+        .with_download_completed_handler(move |_, path, success| {
+            let path = success.then(|| path.unwrap_or_default());
+            let _ = download_proxy.send_event(DesktopEvent::Download(path));
         });
     let content_builder = if let Some(url) = &initial_url {
         content_builder.with_url(format!("{url}/"))
@@ -275,9 +313,13 @@ pub fn run(
 
     // Only this bundled toolbar has IPC. Instance pages cannot read local preferences or invoke native commands.
     let shell_proxy = proxy.clone();
-    let toolbar_builder = WebViewBuilder::new()
+    #[cfg(windows)]
+    let toolbar_builder = WebViewBuilder::new_with_web_context(&mut toolbar_context);
+    #[cfg(not(windows))]
+    let toolbar_builder = WebViewBuilder::new();
+    let toolbar_builder = toolbar_builder
         .with_html(include_str!("../web/desktop.html"))
-        .with_navigation_handler(|url| url == "about:blank")
+        .with_navigation_handler(|url| is_built_in(&url))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
             let _ = shell_proxy.send_event(DesktopEvent::Command(request.body().clone()));
@@ -411,7 +453,19 @@ pub fn run(
                     }
                 }
                 Event::UserEvent(DesktopEvent::Navigate(url)) => { content.load_url(&url)?; }
-                Event::UserEvent(DesktopEvent::Download(success)) => { profiles.message = if success { "Download saved." } else { "Download failed or was cancelled." }.into(); }
+                Event::UserEvent(DesktopEvent::Download(path)) => {
+                    profiles.message = match path {
+                        Some(path) if cfg!(windows) => format!("Saved as {}.", path.display()),
+                        Some(_) => "Download saved.".into(),
+                        None => "Download failed or was cancelled.".into(),
+                    };
+                }
+                // Windows gives the focus to the window, not to the page in it.
+                #[cfg(windows)]
+                Event::WindowEvent { event: WindowEvent::Focused(true), .. } => {
+                    if expanded { &toolbar } else { &content }.focus()?;
+                    return Ok(());
+                }
                 Event::UserEvent(DesktopEvent::NewerRelease) => { profiles.newer_release = store.newer_release.get(&store); }
                 Event::LoopDestroyed => {},
                 _ => return Ok(()),
@@ -443,4 +497,27 @@ fn resize(window: &Window, toolbar: &WebView, content: &WebView, expanded: bool)
     #[cfg(target_os = "linux")]
     let _ = (window, toolbar, content, expanded);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::free_path;
+
+    #[test]
+    fn a_download_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, next) in [
+            ("a.pdf", "a (1).pdf"),
+            ("a.pdf", "a (2).pdf"),
+            ("list", "list (1)"),
+        ] {
+            let path = dir.path().join(name);
+            if !path.exists() {
+                assert_eq!(free_path(&path), path);
+                std::fs::write(&path, "x").unwrap();
+            }
+            assert_eq!(free_path(&path), dir.path().join(next));
+            std::fs::write(dir.path().join(next), "x").unwrap();
+        }
+    }
 }

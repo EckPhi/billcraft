@@ -19,7 +19,8 @@ Invoices, settings, and browser sign-ins are stored in the `billcraft-data` Dock
 
 **Desktop.** Download a build from [GitHub Releases](https://github.com/EckPhi/billcraft/releases).
 The app can run BillCraft locally or connect to a server through **Instances**.
-Website integrations need Chrome or Chromium on local desktop installs.
+On Windows, run `BillCraft-Windows-x86_64.exe`; see [Windows](docs/setup.md#windows) for the warning that Windows shows.
+Website integrations need Chrome or Chromium on local desktop installs. On Windows, Microsoft Edge works too.
 
 ## Collect your first invoice
 

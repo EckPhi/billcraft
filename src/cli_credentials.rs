@@ -1,5 +1,7 @@
 use crate::{api_auth::Secret, cli_profiles::Profile};
-use anyhow::{ensure, Context, Result};
+#[cfg(unix)]
+use anyhow::ensure;
+use anyhow::{Context, Result};
 use std::path::Path;
 
 pub fn read_secret_file(path: &Path) -> Result<Secret> {
@@ -66,11 +68,10 @@ pub fn resolve(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]
-    #[cfg(unix)]
     fn secret_files_require_owner_only_access_and_reject_symlinks() -> anyhow::Result<()> {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let dir = tempfile::tempdir()?;

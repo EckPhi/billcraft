@@ -47,12 +47,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-24.04, macos-26]
+        os: [ubuntu-24.04, macos-26, windows-2025]
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: macos-26
             target: aarch64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v6
 
@@ -70,6 +75,23 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install cmake poppler
 
+      - name: Install PDF tools on Windows
+        if: runner.os == 'Windows'
+        env:
+          POPPLER_VERSION: "25.07.0"
+          POPPLER_SHA256: 435e6265738470b7ae6498b8a298a4025bacb9349656207ef54d0f069687ce57
+        run: |
+          archive="$(cygpath "$RUNNER_TEMP")/poppler.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/oschwartz10612/poppler-windows/releases/download/v${POPPLER_VERSION}-0/Release-${POPPLER_VERSION}-0.zip" \
+            --output "$archive"
+          printf '%s  %s\n' "$POPPLER_SHA256" "$archive" | sha256sum --check
+          7z x -y -bso0 "-o$RUNNER_TEMP" "$(cygpath -w "$archive")"
+          tools="$RUNNER_TEMP\\poppler-${POPPLER_VERSION}\\Library\\bin"
+          "$tools/pdftotext.exe" -v
+          # Git for Windows has another pdftotext in PATH, which cannot do everything.
+          echo "BC_PDF_TOOLS_DIR=$tools" >> "$GITHUB_ENV"
+
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
@@ -84,7 +106,19 @@ jobs:
         run: cargo test --release --config 'profile.release.package.billcraft.opt-level=0'
 
       - name: Test headless CLI and API
+        # A server runs on Linux. Without this build, the Windows job takes 10 minutes less.
+        if: runner.os != 'Windows'
         run: cargo test --no-default-features
+
+      - name: Test plugin browser execution on Windows
+        # The "browser" job runs all of these tests on Linux. Here, only what controls Chrome matters.
+        if: runner.os == 'Windows'
+        run: |
+          export CHROME_PATH="$PROGRAMFILES/Google/Chrome/Application/chrome.exe"
+          test -f "$CHROME_PATH"
+          # The build from "Run tests"
+          cargo test --release --config 'profile.release.package.billcraft.opt-level=0' --bin billcraft -- \
+            --ignored --test-threads=1 cdp::tests plugin::tests
 
       - name: Test the build for package tests
         if: runner.os == 'Linux'
@@ -100,8 +134,10 @@ jobs:
 
       - name: Verify binary exists
         run: |
-          ls -lh target/release/billcraft
-          file target/release/billcraft
+          binary=target/release/billcraft
+          if [ "$RUNNER_OS" = Windows ]; then binary+=.exe; fi
+          ls -lh "$binary"
+          file "$binary"
 
       - name: Install the release verifier
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -121,6 +157,36 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           path: dist/BillCraft-macOS-arm64.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Package Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $cosign = (Get-Command cosign).Source
+          ./scripts/package-windows.ps1 target/release/billcraft.exe dist/BillCraft-Windows-x86_64.exe $cosign
+
+      - name: Test the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1 dist/BillCraft-Windows-x86_64.exe dist/window.png
+
+      - name: Upload the picture of the Windows app
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-window
+          path: dist/window.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload Windows app
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/BillCraft-Windows-x86_64.exe
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -366,6 +432,12 @@ jobs:
           name: BillCraft-macOS-arm64.dmg
           path: release-assets
 
+      - name: Download Windows app
+        uses: actions/download-artifact@v8
+        with:
+          name: BillCraft-Windows-x86_64.exe
+          path: release-assets
+
       - name: Download Linux binary
         uses: actions/download-artifact@v8
         with:
@@ -381,7 +453,7 @@ jobs:
         run: |
           chmod +x linux-build/billcraft linux-build/billcraft-cosign
           tar -czf release-assets/BillCraft-Linux-x86_64.tar.gz -C linux-build billcraft billcraft-cosign Cosign-LICENSE.txt Noto-Sans-LICENSE.txt
-          assets=(release-assets/BillCraft-macOS-arm64.dmg release-assets/BillCraft-Linux-x86_64.tar.gz)
+          assets=(release-assets/BillCraft-macOS-arm64.dmg release-assets/BillCraft-Windows-x86_64.exe release-assets/BillCraft-Linux-x86_64.tar.gz)
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done

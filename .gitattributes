@@ -1,3 +1,7 @@
+# Keep every file as it is in the repository. Git for Windows would change the line ends, and with
+# them the checksums of bundled plugins and fixtures.
+* -text
+
 # Preserve generated PDF fixtures byte-for-byte, including cross-reference offsets.
 tests/fixtures/payment-slips/*.pdf binary
 src/payment/sample.pdf binary

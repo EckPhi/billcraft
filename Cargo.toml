@@ -82,6 +82,7 @@ gtk = { version = "0.19", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", optional = true, default-features = false, features = ["windows-native"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 wat = "1"
@@ -96,5 +97,11 @@ harness = false
 [profile.release]
 opt-level = 3
 
+# Without optimization, its C++ code uses the debug runtime of Windows, which Rust cannot link.
+[profile.dev.package.zxing-cpp]
+opt-level = 3
+
 [build-dependencies]
 semver = "1"
+# Puts the icon and the version into the Windows app.
+winresource = "0.1"
