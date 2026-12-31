@@ -259,7 +259,7 @@ async fn a_named_and_assigned_invoice_is_one_link_even_if_its_erp_record_is_unkn
     world.assign("credit", &[("by-hand", "INV-sent", "100.00")], scope);
     world.recheck("credit").await;
     let view = world
-        .links_until("credit", |view| rows(view).len() == 2)
+        .links_until("credit", |view| view["items"][1]["number"] == "INV-sent")
         .await;
     assert_eq!(
         rows(&view),
