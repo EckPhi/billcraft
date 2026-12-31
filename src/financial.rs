@@ -5,6 +5,7 @@
 pub(crate) mod backup;
 pub mod bank;
 pub mod contract;
+pub mod credits;
 pub mod link;
 pub mod live;
 pub mod mapping;
@@ -511,6 +512,21 @@ impl Connection {
                         .total
                         .as_ref()
                         .is_none_or(|total| total.currency == settlement.open.currency)
+            })
+            && invoice.assignments.as_ref().is_none_or(|rows| {
+                let own = &invoice.version.record.id;
+                unique(rows.iter().map(|row| &row.record.id).chain([own]))
+                    && rows.iter().all(|row| {
+                        self.record(&row.record, RecordKind::Invoice, None)
+                            && row.number.as_deref().is_none_or(valid_id)
+                            && row.amount.is_valid()
+                            && !row.amount.amount.starts_with('-')
+                            && self.link(&row.url)
+                            && content
+                                .total
+                                .as_ref()
+                                .is_none_or(|total| total.currency == row.amount.currency)
+                    })
             })
     }
 

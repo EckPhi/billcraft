@@ -378,6 +378,7 @@ impl Books {
                             },
                             attachments: vec![],
                             settlement: None,
+                            assignments: None,
                             url: None,
                         },
                     })
@@ -449,6 +450,7 @@ impl Books {
                         content,
                         attachments: vec![],
                         settlement: None,
+                        assignments: None,
                         url: origin.map(|origin| format!("{origin}/invoices/{id}")),
                     };
                     self.drafts.insert(key.clone(), invoice);

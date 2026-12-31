@@ -104,6 +104,21 @@ pub(in crate::financial) fn owner(
     )
 }
 
+/// The invoice in BillCraft that has this ERP record.
+pub(in crate::financial) fn document(
+    db: &Connection,
+    scope: &Scope,
+    record: &str,
+) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT document FROM erp_links
+         WHERE org=?1 AND connection=?2 AND company=?3 AND record=?4",
+        params![scope.organization, scope.connection, scope.company, record],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 pub(in crate::financial) fn all(
     db: &Connection,
     scope: &Scope,

@@ -276,6 +276,19 @@ pub struct Settlement {
     pub credited: Money,
 }
 
+/// A credit note that somebody assigned to an invoice in the ERP, seen from one of the two.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assignment {
+    /// The invoice of a credit note, or the credit note of an invoice.
+    pub record: RecordId,
+    /// Its number, because BillCraft may not have the document.
+    pub number: Option<String>,
+    /// How much of the credit note the ERP has assigned. Always positive.
+    pub amount: Money,
+    pub url: Option<String>,
+}
+
 /// An original file that the ERP has stored with an invoice.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -295,6 +308,10 @@ pub struct InvoiceSnapshot {
     pub attachments: Vec<Attachment>,
     /// What is left to pay. It changes without a new revision, because a payment is not an edit.
     pub settlement: Option<Settlement>,
+    /// The other side of each assignment of a posted record. Only what the ERP itself records, so a
+    /// number that the document names is no assignment. Missing if the adapter does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignments: Option<Vec<Assignment>>,
     /// Opens the record in the ERP. Must be on the connection's own origin.
     pub url: Option<String>,
 }

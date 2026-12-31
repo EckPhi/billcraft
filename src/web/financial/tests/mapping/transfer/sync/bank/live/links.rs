@@ -36,6 +36,7 @@ impl World {
             },
             attachments: vec![],
             settlement: None,
+            assignments: None,
             url: None,
         };
         self.books().drafts.insert(id.into(), invoice);
