@@ -1792,6 +1792,7 @@ impl PluginRun {
             exports: Default::default(),
             run_id: Some(self.run_id.clone()),
             tags: Default::default(),
+            type_check: None,
         };
         if let Some(saved) = self.app.store.add_document(doc, &pdf) {
             self.new += 1;

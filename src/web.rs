@@ -212,6 +212,8 @@ fn router_with_credentials(
         .route("/api/documents/zip", get(docs_zip).post(docs_zip_post))
         .route("/api/documents/{id}", patch(doc_patch))
         .route("/api/documents/{id}/vendor", patch(vendors::assign))
+        .route("/api/documents/{id}/type", post(doc_type))
+        .route("/api/documents/check-types", post(docs_check_types))
         .route("/api/documents/{id}/is-invoice", post(doc_is_invoice))
         .route("/api/documents/tags", post(docs_tags_bulk))
         .route("/api/documents/{id}/tags", post(doc_tag_add))
@@ -1407,6 +1409,58 @@ async fn doc_is_invoice(State(web): S, headers: HeaderMap, Path(id): Path<String
     ok()
 }
 
+#[derive(Deserialize)]
+struct TypeBody {
+    #[serde(rename = "type")]
+    doc_type: String,
+}
+
+/// A person answers whether the document is an invoice or a credit note.
+async fn doc_type(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<TypeBody>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    if !DOC_TYPES.contains(&body.doc_type.as_str()) {
+        return Err(bad("Unknown document type"));
+    }
+    let waited = web
+        .app
+        .store
+        .update_documents(|s| {
+            let mut docs = s.documents.iter_mut();
+            let doc = docs.find(|d| d.id == id && d.org_id == org.id && d.deleted_at.is_none())?;
+            let dests = &s.destinations;
+            Some(crate::type_check::answer(doc, &body.doc_type, dests))
+        })
+        .map_err(storage_failure)?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Not found"))?;
+    continue_export(&web.app, id, waited);
+    ok()
+}
+
+/// Sends a document on after a person chose its type.
+fn continue_export(app: &App, id: String, waited: bool) {
+    if waited {
+        app.auto_export(id);
+    } else {
+        requeue_document(app, &id);
+    }
+}
+
+/// Check the accepted documents from before the check for credit notes.
+async fn docs_check_types(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let store = web.app.store.clone();
+    let done = tokio::task::spawn_blocking(move || crate::type_check::check_older(&store, &org.id))
+        .await
+        .map_err(|error| storage_failure(error.into()))?
+        .map_err(storage_failure)?;
+    Ok(Json(json!(done)))
+}
+
 #[derive(Clone, Default, Deserialize)]
 struct ExportBody {
     ids: Vec<String>,
@@ -1473,7 +1527,12 @@ fn export_selection(
             let errors: Vec<_> = c.missing_groups.iter().filter(|g| g.requirement == Requirement::Error).collect();
             let warns: Vec<_> = c.missing_groups.iter().filter(|g| g.requirement == Requirement::Warning).collect();
             if !warns.is_empty() { warnings.push(entry(warns)); }
-            if !errors.is_empty() { blocked.push(entry(errors)); }
+            let open = crate::type_check::open(d);
+            if !errors.is_empty() || open.is_some() {
+                let mut entry = entry(errors);
+                entry["reason"] = json!(open.map(crate::type_check::Open::reason));
+                blocked.push(entry);
+            }
             else {
                 docs.push(d.clone());
                 if sendable { without_partial.push(&d.id); }
@@ -1811,6 +1870,7 @@ async fn doc_patch(
                 })
         })
         .transpose()?;
+    let mut answered = None;
     web
         .app
         .store
@@ -1831,8 +1891,9 @@ async fn doc_patch(
                 &v["invoice_vendor_details"],
             );
             if let Some(x) = v.get("type").and_then(|x| x.as_str()) {
-                if DOC_TYPES.contains(&x) {
-                    d.doc_type = x.into();
+                let confirmed = reviewed("type") && crate::type_check::undecided(d);
+                if DOC_TYPES.contains(&x) && (d.doc_type != x || confirmed) {
+                    answered = Some(crate::type_check::answer(d, x, &s.destinations));
                 }
             }
             if let Some(x) = v.get("date").and_then(|x| x.as_str()) {
@@ -1893,6 +1954,9 @@ async fn doc_patch(
             Ok(())
         })
         .map_err(storage_failure)??;
+    if let Some(waited) = answered {
+        continue_export(&web.app, id, waited);
+    }
     if vendor.is_some() {
         requeue_unblocked(&web.app);
     }
@@ -1941,6 +2005,7 @@ fn requeue(app: &App, wanted: impl Fn(&Document) -> bool) -> usize {
                 exports.any(|e| e.status == crate::runner::BLOCKED)
             })
             .filter(|d| catalog.blocking(d).is_empty() && !d.tags.awaiting_text)
+            .filter(|d| crate::type_check::open(d).is_none())
             .flat_map(|d| {
                 let waiting = d.exports.iter().filter(|(dest, e)| {
                     e.status == crate::runner::BLOCKED && dests.contains(dest.as_str())
@@ -2450,6 +2515,7 @@ async fn upload(
             exports: Default::default(),
             run_id: None,
             tags: Default::default(),
+            type_check: None,
         };
         match web.app.store.store_with_xml(doc, &pdf, xml.as_deref()) {
             Ok(_) => added += 1,
@@ -2653,17 +2719,20 @@ async fn upload_scan(
         exports: Default::default(),
         run_id: None,
         tags: Default::default(),
+        type_check: None,
     };
     let (id, status, duplicate, deleted, export_queued, awaiting_text) =
         match web.app.store.store_document(doc, &pdf) {
             Ok(saved) => {
                 // A scan held back by a required tag group waits for its tag (status
-                // "blocked"); one whose tagging rules need its PDF text waits for that first.
+                // "blocked"); one whose tagging rules need its PDF text waits for that first, and
+                // every other one until its text was checked for signs of a credit note.
                 let held = web
                     .app
                     .store
                     .read(|s| !crate::tags::Catalog::of(s).blocking(&saved).is_empty());
-                let awaiting = saved.tags.awaiting_text;
+                let awaiting =
+                    saved.tags.awaiting_text || !held && crate::type_check::open(&saved).is_some();
                 if accepted {
                     web.app.auto_export(saved.id.clone());
                 }
@@ -3849,6 +3918,7 @@ async fn export_preview(
         exports: Default::default(),
         run_id: None,
         tags: Default::default(),
+        type_check: None,
     });
     let classification = web
         .app
@@ -4927,7 +4997,7 @@ mod tag_tests {
         let org = store.org("").id;
         let doc: Document = serde_json::from_value(json!({
             "id": "inv", "org_id": org, "type": "invoice", "date": "2026-12-01",
-            "provider": "local", "pdf_file": "", "created_at": "2026-12-01T00:00:00Z"
+            "provider": "local", "pdf_file": "", "type_check": {"state": "answered"}, "created_at": "2026-12-01T00:00:00Z"
         }))?;
         store.store_document(doc, b"%PDF").ok().unwrap();
 
@@ -5349,7 +5419,7 @@ mod tag_tests {
         });
         let doc = serde_json::from_value(json!({
             "id": "inv", "org_id": org, "type": "invoice", "date": "2026-12-01",
-            "provider": "local", "pdf_file": "", "created_at": "2026-12-01T00:00:00Z"
+            "provider": "local", "pdf_file": "", "type_check": {"state": "answered"}, "created_at": "2026-12-01T00:00:00Z"
         }))?;
         store.store_document(doc, b"%PDF").ok().unwrap();
         store.update_documents(|s| {
@@ -5612,7 +5682,7 @@ mod tag_tests {
         for id in ["kept", "lost"] {
             let doc: Document = serde_json::from_value(json!({
                 "id":id, "org_id":org, "type":"invoice", "date":"2026-12-01", "status":"accepted",
-                "vendor":"Acme", "invoice_id":id, "provider":"local", "pdf_file":"", "created_at":"2026-12-01T00:00:00Z"
+                "vendor":"Acme", "invoice_id":id, "provider":"local", "pdf_file":"", "type_check": {"state": "answered"}, "created_at":"2026-12-01T00:00:00Z"
             }))?;
             store
                 .store_document(doc, format!("%PDF-1.7\n{id}").as_bytes())
@@ -5760,7 +5830,7 @@ mod tag_tests {
         for id in ["partial", "clean"] {
             let doc: Document = serde_json::from_value(json!({
                 "id":id, "org_id":org, "type":"invoice", "date":"2026-12-01",
-                "vendor":"Acme", "provider":"local", "pdf_file":"", "created_at":"2026-12-01T00:00:00Z"
+                "vendor":"Acme", "provider":"local", "pdf_file":"", "type_check": {"state": "answered"}, "created_at":"2026-12-01T00:00:00Z"
             }))?;
             store
                 .store_document(doc, format!("%PDF-1.7\n{id}").as_bytes())
@@ -5905,7 +5975,7 @@ mod tag_tests {
         for id in ["blocked", "warned", "clean"] {
             let doc: Document = serde_json::from_value(json!({
                 "id":id, "org_id":org, "type":"invoice", "date":"2026-12-01",
-                "vendor":"Acme", "provider":"local", "pdf_file":"", "created_at":"2026-12-01T00:00:00Z"
+                "vendor":"Acme", "provider":"local", "pdf_file":"", "type_check": {"state": "answered"}, "created_at":"2026-12-01T00:00:00Z"
             }))?;
             store
                 .store_document(doc, format!("%PDF-1.7\n{id}").as_bytes())
@@ -6010,7 +6080,7 @@ mod tag_tests {
         let other = other["id"].as_str().unwrap().to_string();
         let doc: Document = serde_json::from_value(json!({
             "id": "inv", "org_id": org, "type": "invoice", "date": "2026-12-01",
-            "vendor": "Acme", "provider": "local", "pdf_file": "",
+            "vendor": "Acme", "provider": "local", "pdf_file": "", "type_check": {"state": "answered"},
             "created_at": "2026-12-01T00:00:00Z"
         }))?;
         store.store_document(doc, b"%PDF").ok().unwrap();
@@ -6185,7 +6255,7 @@ mod tag_tests {
         for (id, pdf) in [("a", b"%PDF-a"), ("b", b"%PDF-b")] {
             let doc: Document = serde_json::from_value(json!({
                 "id": id, "org_id": org, "type": "invoice", "date": "2026-12-01",
-                "vendor": "Acme", "invoice_id": id, "provider": "local", "pdf_file": "",
+                "vendor": "Acme", "invoice_id": id, "provider": "local", "pdf_file": "", "type_check": {"state": "answered"},
                 "created_at": "2026-12-01T00:00:00Z"
             }))?;
             store.store_document(doc, pdf).ok().unwrap();
@@ -6316,7 +6386,7 @@ mod tag_tests {
                 "id": format!("d{i:03}"), "org_id": org, "type": "invoice",
                 "date": format!("2026-{:02}-01", 10 + i % 2),
                 "vendor": if i % 3 == 0 { "Acme" } else { "Globex" },
-                "invoice_id": format!("n{i}"), "provider": "local", "pdf_file": "",
+                "invoice_id": format!("n{i}"), "provider": "local", "pdf_file": "", "type_check": {"state": "answered"},
                 "created_at": "2026-12-01T00:00:00Z"
             }))?;
             store
@@ -6470,7 +6540,7 @@ mod tag_tests {
             let doc: Document = serde_json::from_value(json!({
                 "id": format!("d{i:02}"), "org_id": org, "type": "invoice",
                 "date": "2026-10-01", "vendor": "Acme", "invoice_id": format!("n{i}"),
-                "provider": "local", "pdf_file": "", "created_at": "2026-12-01T00:00:00Z"
+                "provider": "local", "pdf_file": "", "type_check": {"state": "answered"}, "created_at": "2026-12-01T00:00:00Z"
             }))?;
             store
                 .store_document(doc, format!("%PDF-{i}").as_bytes())

@@ -149,7 +149,8 @@ async fn intake_and_collection_commands_work_against_a_real_server() {
     let id = uploaded["document_id"].as_str().unwrap().to_owned();
     assert_eq!(uploaded["duplicate"], false);
     assert_eq!(uploaded["review"], "accepted");
-    assert_eq!(uploaded["export"], "queued");
+    // Its text is checked for signs of a credit note first.
+    assert_eq!(uploaded["export"], "held_for_text");
     assert_eq!(uploaded["target"]["org"], org);
 
     // The same PDF again is reported as a duplicate, not as a failure.

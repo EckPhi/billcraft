@@ -489,7 +489,7 @@ fn uploaded(value: Value, auto_export: bool) -> Result<Output> {
             "not_requested" => "not requested (add --auto-export with complete metadata)",
             "queued" => "queued",
             "held_for_tag" => "held until a required tag is assigned",
-            "held_for_text" => "held until tagging rules have read the PDF text",
+            "held_for_text" => "held until the PDF text is read",
             "not_eligible" if duplicate => "skipped for a duplicate",
             "not_eligible" => "skipped: metadata was incomplete, so the scan needs review",
             other => other,

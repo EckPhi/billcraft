@@ -818,6 +818,59 @@ test('an account is matched by its IBAN, not by its bank', async () => {
   assert.deepEqual(saved.map((row) => [row.iban, row.reference]), [['AT1', 'x'], ['AT2', 'b'], ['AT3', 'd']]);
 });
 
+test('nothing is saved from the form while an answer about the type is saved', async () => {
+  for (const review of [{}, undefined]) {
+    const { ctx, nodes, requests } = harness();
+    const said = [];
+    ctx.toast = (message) => said.push(message);
+    ctx.fail = (error) => said.push(error.message);
+    const waiting = [];
+    ctx.api = (method, url, body) => new Promise((done) => { requests.push({ method, url, body }); waiting.push(done); });
+    ctx.docPane({ id: 'doc', type: 'invoice', status: review ? 'pending' : 'accepted', provider: 'local', date: '', metadata: {}, type_check: { state: 'asked', signs: [] } }, undefined, review);
+    const press = (label) => nodes.filter((node) => node.tag === 'button' && node.children.includes(label)).at(-1).attrs.onclick();
+    const answer = press('Credit note');
+    await press('Save');
+    assert.deepEqual(requests.map((request) => request.method), ['POST']);
+    waiting.shift()();
+    await answer;
+    // The other way round, the answer waits for the save.
+    const save = press('Save');
+    await new Promise(setImmediate);
+    await press('Credit note');
+    assert.deepEqual(requests.map((request) => request.method), ['POST', 'PATCH']);
+    waiting.shift()();
+    await save;
+    assert.match(said.join(' '), /still saving.*finish saving/);
+  }
+});
+
+test('a form that stays open after the answer saves the answered type', async () => {
+  for (const review of [{}, undefined]) {
+    const { ctx, nodes, requests } = harness();
+    ctx.reload = async () => { throw new Error('offline'); };
+    ctx.fail = () => {};
+    ctx.docPane({ id: 'doc', type: 'invoice', status: review ? 'pending' : 'accepted', provider: 'local', date: '', metadata: {}, type_check: { state: 'asked', signs: [] } }, undefined, review);
+    const press = (label) => nodes.filter((node) => node.tag === 'button' && node.children.includes(label)).at(-1).attrs.onclick();
+    await press('Credit note');
+    await press('Save');
+    assert.equal(requests.at(-1).method, 'PATCH');
+    assert.equal(requests.at(-1).body.type, 'refund');
+  }
+});
+
+test('the Inbox asks only one of the two questions about a credit note', () => {
+  const { ctx } = harness();
+  const text = (node) => typeof node === 'object' && node ? (node.children ?? []).flat(Infinity).map(text).join('') : String(node ?? '');
+  const shown = (type_check) => {
+    const pane = ctx.docPane({ id: `doc ${type_check?.state}`, type: 'invoice', amount: '-5', status: 'pending', provider: 'local', date: '', metadata: {}, type_check }, undefined, {});
+    const all = text(pane);
+    return ['Invoice or credit note?', 'Is this a credit note?'].map((question) => all.split(question).length - 1);
+  };
+  assert.deepEqual(shown(undefined), [0, 1]);
+  assert.deepEqual(shown({ state: 'asked', signs: [{ kind: 'heading', page: 1, text: 'Gutschrift' }] }), [1, 0]);
+  assert.deepEqual(shown({ state: 'answered' }), [0, 0]);
+});
+
 const box = (text, values = {}) => ({ text, values, region: [0.1, 0.1, 0.2, 0.2] });
 
 test('a value picked from the page counts as typed, keeps its place and can be undone', async () => {

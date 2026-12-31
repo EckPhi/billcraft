@@ -449,6 +449,28 @@ mod intake {
     }
 
     #[tokio::test]
+    async fn auto_accept_does_not_send_a_credit_note_before_the_answer() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        mail.receive(&["a.pdf"]);
+        let text = INVOICE.replace("Rechnung\n", "Gutschrift\n");
+        mail.save("a.pdf", read(&text));
+        crate::type_check::settle_now(&mail.app);
+        let doc = mail.doc("a.pdf");
+        assert_eq!(
+            crate::type_check::open(&doc),
+            Some(crate::type_check::Open::Question)
+        );
+        assert_eq!(doc.status, DocStatus::Accepted);
+        // What the export worker does with the job of Auto Accept.
+        assert_eq!(mail.exports(), 1);
+        crate::type_check::export_waits(&mail.app.store, &doc.id);
+        let path = format!("/api/documents/{}/type", doc.id);
+        let (status, _) = mail.ask("POST", &path, json!({"type": "refund"})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mail.exports(), 1, "It is sent after the answer");
+    }
+
+    #[tokio::test]
     async fn an_invoice_with_another_iban_waits_for_a_person() {
         const SAVED: &str = "AT61 1904 3002 3457 3201";
         const OTHER: &str = "DE89 3704 0044 0532 0130 00";

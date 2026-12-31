@@ -38,7 +38,7 @@ test('warning-only offers proceed; all-blocked offers correction only', async ()
     context.showExportScope = entries => { scope=entries; };
     await context.runInvoiceExport({ids:['w']});
     assert.equal(dialogs[0].actions.some(x=>x.label==='Export with warnings'), !blocked.length);
-    await dialogs[0].actions.find(x=>x.label==='Open invoices to fix tags').onclick();
+    await dialogs[0].actions.find(x=>x.label==='Open these invoices').onclick();
     assert.equal(calls.length,1);
     assert.ok(scope.some(x=>x.id==='w'));
   }

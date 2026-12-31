@@ -1100,6 +1100,12 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
             .await?;
         Ok(())
     };
+    // The form grows when the values from the invoice arrive, and that moves the scroll position.
+    wait_for(
+        &browser,
+        "!!document.querySelector('.inbox-review .vendor-update')",
+    )
+    .await?;
     browser
         .eval(
             r#"(() => {

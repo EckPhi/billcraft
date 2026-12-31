@@ -44,6 +44,12 @@ pub fn hold(doc: &Document) -> Option<Hold> {
     }
 }
 
+/// Whether documents of this type go to the destination without a person.
+pub fn takes(dest: &Destination, doc_type: &str) -> bool {
+    let types = &dest.document_types;
+    doc_type != "other" && (types.is_empty() || types.iter().any(|known| known == doc_type))
+}
+
 /// Does this destination take this document automatically?
 pub fn applies(doc: &Document, dest: &Destination, manual: bool) -> bool {
     // A monthly package has its own export, because the booking date is not known here.

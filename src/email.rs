@@ -476,6 +476,7 @@ pub(crate) fn save_message(
             exports: Default::default(),
             run_id: Some(run_id.to_string()),
             tags: Default::default(),
+            type_check: None,
         };
         let line = match app.store.store_with_xml(doc, &pdf, xml.as_deref()) {
             Ok(saved) => {

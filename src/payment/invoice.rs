@@ -186,9 +186,15 @@ fn pdf_pages(extraction: &crate::pdf_text::Extraction) -> Vec<layout::Page> {
     if extraction.status != crate::pdf_text::TextStatus::Extracted || extraction.pages > 20 {
         return Vec::new();
     }
+    first_pages(extraction)
+}
+
+/// Also those of a PDF that could not be read completely.
+fn first_pages(extraction: &crate::pdf_text::Extraction) -> Vec<layout::Page> {
     extraction
         .text
         .split('\u{c}')
+        .take(20)
         .enumerate()
         .map(|(index, text)| layout::Page {
             number: index as u32 + 1,
@@ -201,6 +207,16 @@ fn pdf_pages(extraction: &crate::pdf_text::Extraction) -> Vec<layout::Page> {
                 .collect(),
         })
         .collect()
+}
+
+/// The total that the pages print, unless they print several.
+pub(crate) fn printed_total(extraction: &crate::pdf_text::Extraction) -> Option<Suggestion> {
+    let pages = first_pages(extraction);
+    let mut details = details_from_layout(&pages).details.fields;
+    let total = details.remove(&crate::invoice_details::Field::Total);
+    total
+        .flatten()
+        .or_else(|| from_layout(&pages).remove("amount"))
 }
 
 pub fn from_pdf_text(extraction: &crate::pdf_text::Extraction) -> Suggestions {

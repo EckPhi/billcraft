@@ -28,6 +28,27 @@ not see an IBAN that is only in a QR code or on a page that could not be read.
 Auto Accept therefore starts a moment after an email arrives, once the text is read. Nothing is deleted. A credit
 note counts as an invoice here, unless its e-invoice data says that it is a credit note.
 
+## Invoice or credit note?
+
+Uploads, scans and PDFs from emails are saved as invoices at first. BillCraft reads their text and looks for signs of a
+credit note before it exports them or sends them to the ERP:
+
+- a title such as **Gutschrift**, **Stornorechnung** or **Credit note** on the first page
+- a negative total
+- e-invoice data that says so
+
+If there is a sign, the document shows the question **Invoice or credit note?** with the words and the page. It is also
+listed under **Open Issues**. Until you answer, it is not exported, not part of a monthly export and not sent to the ERP,
+also not by hand. BillCraft never changes the type by itself, because a customer can also write a "Gutschrift" to pay the
+supplier, and that is an invoice. It remembers your answer and does not ask again. Changing the type of a document is an
+answer too.
+
+- **Text that can't be read.** The document is not held back, because otherwise nothing could be exported without the
+  tools that read PDFs. The document says that the type was not checked.
+- **Documents from before this version.** They are not held back. To check them, choose **Check older documents for
+  credit notes** under **Open Issues**. This covers accepted uploads, scans and emails.
+- **Invoices from websites** are not checked.
+
 ## E-invoices
 
 Some invoices carry their data in a form that a program can read. BillCraft reads ZUGFeRD and Factur-X, where the

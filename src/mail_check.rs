@@ -282,6 +282,11 @@ fn heading(cell: &str) -> Option<Heading> {
     other.filter(|_| !REFERENCE.is_match(cell))
 }
 
+/// Whether the text is the title of an invoice, and not the one of a credit note.
+pub(crate) fn invoice_title(cell: &str) -> bool {
+    heading(cell) == Some(Heading::Invoice) && !crate::payment::invoice::credit_note_heading(cell)
+}
+
 /// A document says what it is near the top of a page, below the letterhead and the address.
 const TITLE_LINES: usize = 30;
 

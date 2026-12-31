@@ -148,6 +148,7 @@ impl Settings {
                 // It also tells why there are no reminders about payments.
                 Kind::BankData => self.other || self.payments(),
                 Kind::NoDueDate
+                | Kind::TypeQuestion
                 | Kind::MissingTag
                 | Kind::MissingPdf
                 | Kind::ExportFailed
@@ -167,6 +168,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::NoDueDate => "Unpaid invoices without a due date",
         Kind::Overpaid => "Overpaid invoices",
         Kind::PaymentUnknown => "Invoices with an unknown payment",
+        Kind::TypeQuestion => "Documents that may be credit notes",
         Kind::MissingTag => "Invoices without a needed tag",
         Kind::MissingPdf => "Invoices without a PDF",
         Kind::ExportFailed => "Failed exports",

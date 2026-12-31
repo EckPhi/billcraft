@@ -85,6 +85,18 @@ async fn a_month_goes_from_the_scan_to_the_adviser() {
     // A scan arrives without a tag. A person assigns it and sends it to the ERP.
     let scan = office.scan("S-1", day(2, 20)).await;
     world.map_vendor().await;
+    let store = &world.fixture.store;
+    store
+        .update_documents(|state| {
+            let mut docs = state.documents.iter_mut();
+            let doc = docs.find(|doc| doc.id == scan).unwrap();
+            assert!(
+                crate::type_check::open(doc).is_some(),
+                "Its text is not read yet"
+            );
+            doc.type_check = None;
+        })
+        .unwrap();
     let matched = world.fixture.store.read(|state| {
         let mut docs = state.documents.iter();
         docs.find(|doc| doc.id == scan).unwrap().vendor_id.clone()
