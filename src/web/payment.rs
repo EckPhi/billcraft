@@ -489,6 +489,8 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
             invoice_suggestions.insert("amount".into(), candidate);
         }
     }
+    let own = web.app.store.org(&doc.org_id).name;
+    crate::payment::invoice::drop_recipient(&mut invoice_suggestions, &own);
     let mut invoice_text_pending = false;
     if job
         .analysis
@@ -498,12 +500,10 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
     {
         match &local_text {
             Ok(crate::pdf_text::PdfText::Read(text)) => {
-                let mut found = crate::payment::invoice::from_pdf_text(text);
-                let own = web.app.store.org(&doc.org_id).name;
-                crate::payment::invoice::drop_recipient(&mut found, &own);
-                for (field, suggestion) in found {
+                for (field, suggestion) in crate::payment::invoice::from_pdf_text(text) {
                     invoice_suggestions.entry(field).or_insert(suggestion);
                 }
+                crate::payment::invoice::drop_recipient(&mut invoice_suggestions, &own);
             }
             Ok(crate::pdf_text::PdfText::Pending) => invoice_text_pending = true,
             Err(_) => {}

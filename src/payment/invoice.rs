@@ -21,6 +21,7 @@ pub(crate) fn credit_note_heading(text: &str) -> bool {
 pub(crate) fn mentions_collection(text: &str) -> bool {
     details::collection_notice(text)
 }
+pub(crate) use columns::{before_tax, number as printed_number};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -390,11 +391,16 @@ fn printed_fields(
     use columns::Number;
     let mut found = Vec::new();
     let label = pair.label.as_str();
-    if let Some(kind) = columns::number_label(label) {
+    if pair.entry()
+        && (columns::number_label(label).is_some() || columns::date_label(label).is_some())
+    {
+        // Another invoice in a list, for example one that was already paid.
+    } else if let Some(kind) = columns::number_label(label) {
         let rank = match kind {
             // Next to it, the number of the credited invoice can have the usual label.
             Number::Credit if credit_note => 0,
-            Number::Credit | Number::Invoice => 1,
+            Number::Invoice => 1,
+            Number::Credit => 3,
             Number::Plain if near_heading => 2,
             Number::Plain => return found,
         };

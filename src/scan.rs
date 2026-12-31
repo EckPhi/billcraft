@@ -1,4 +1,4 @@
-use crate::invoice_details::{printed_decimal, total_label};
+use crate::invoice_details::{bare_total_label, printed_decimal, total_label};
 use crate::model::{new_id, DocStatus, Document};
 use crate::pdf_text::Tools;
 use crate::template::{parse_amount, parse_date};
@@ -57,7 +57,8 @@ impl Metadata {
     }
 
     pub fn fill_missing(&mut self, text: &str) {
-        for line in text.lines().take(500) {
+        let lines: Vec<_> = text.lines().take(500).collect();
+        for (index, line) in lines.iter().enumerate() {
             let Some((label, value)) = line.split_once(':') else {
                 continue;
             };
@@ -72,7 +73,9 @@ impl Metadata {
                 "invoice number" | "invoice no." | "invoice #" | "rechnungsnummer"
                     if self.invoice_id.is_none() =>
                 {
-                    self.invoice_id = Some(value.into());
+                    // More columns can follow.
+                    let value = value.split("  ").next().unwrap_or(value);
+                    self.invoice_id = crate::payment::invoice::printed_number(value);
                 }
                 "invoice date" | "rechnungsdatum" if self.date.is_none() => {
                     self.date = parse_date(value)
@@ -86,6 +89,11 @@ impl Metadata {
                     let Some(exact) = printed_decimal(value) else {
                         continue;
                     };
+                    let below = lines[index + 1..].iter().copied();
+                    if bare_total_label(label) && crate::payment::invoice::before_tax(&exact, below)
+                    {
+                        continue;
+                    }
                     let Ok(amount) = exact.parse::<f64>() else {
                         continue;
                     };
@@ -313,6 +321,16 @@ Invoice total: EUR 100.1234567890123456789",
             metadata.exact_amount.as_deref(),
             Some("100.1234567890123456789")
         );
+    }
+
+    #[test]
+    fn recognition_skips_a_sum_before_tax_and_a_label_as_number() {
+        let mut metadata = Metadata::default();
+        metadata.fill_missing(
+            "Rechnungsnummer: siehe unten\nGesamt: 100,00\n20% USt: 20,00\nZu zahlen: 120,00",
+        );
+        assert_eq!(metadata.amount, None);
+        assert_eq!(metadata.invoice_id, None);
     }
 
     #[test]

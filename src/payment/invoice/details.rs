@@ -311,6 +311,22 @@ fn cells(text: &str) -> Vec<&str> {
     COLUMNS.split(text.trim()).map(str::trim).collect()
 }
 
+/// Whether the label, in the form of `label_key`, heads a column of a table.
+pub(super) fn is_column(label: &str) -> bool {
+    item_header(label).is_some() || tax_header(label).is_some() || is_item_column(label)
+}
+
+/// A column that only a list of items has.
+pub(super) fn is_item_column(label: &str) -> bool {
+    matches!(
+        item_header(label),
+        Some(ItemField::Description | ItemField::Quantity | ItemField::UnitPrice)
+    ) || matches!(
+        label,
+        "pos" | "position" | "preis" | "price" | "einheit" | "unit"
+    )
+}
+
 fn item_header(text: &str) -> Option<ItemField> {
     Some(match text {
         "item" | "description" | "artikel" | "beschreibung" | "bezeichnung" | "leistung" => {
@@ -608,7 +624,9 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
                 }
             }
             let mut scalars = false;
-            for pair in pairs {
+            // The labels of a table are not the labels of the invoice.
+            let header = Table::header(&row).is_some();
+            for pair in pairs.iter().filter(|_| !header) {
                 let Some(key) = scalar(&pair.label) else {
                     continue;
                 };
@@ -645,7 +663,7 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
                 continue;
             }
             if let Some((label, raw)) = label_value(text) {
-                if scalar(&label_key(&label)).is_some() {
+                if !header && scalar(&label_key(&label)).is_some() {
                     continue;
                 }
                 if let Some(key) = account_field(&label) {

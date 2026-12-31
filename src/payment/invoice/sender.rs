@@ -133,7 +133,7 @@ fn parts(text: &str) -> Vec<&str> {
 /// The names of a website that can be the one of a company: "wienenergie" in "www.wienenergie.at".
 fn sites(text: &str) -> impl Iterator<Item = String> + '_ {
     static SITE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:^|[\s:/(|·,])((?:[a-z0-9äöü-]+\.)+[a-z]{2,})(?:[\s/)|·,;]|$)")
+        Regex::new(r"(?i)(?:^|[\s:/(|·,])((?:[a-z0-9äöü-]+\.)+(?:at|de|ch|li|it|com|net|org|eu|io|uk|ie|info|biz|shop|online|cloud|energy|wien|tirol|example))(?:[\s/)|·,;]|$)")
             .expect("website")
     });
     SITE.captures_iter(text).map(|site| domain(&site[1]))
@@ -141,7 +141,8 @@ fn sites(text: &str) -> impl Iterator<Item = String> + '_ {
 
 fn mails(text: &str) -> impl Iterator<Item = String> + '_ {
     static MAIL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)[a-z0-9._%+-]+@((?:[a-z0-9äöü-]+\.)+[a-z]{2,})").expect("email address")
+        // "office@" can be the address of the recipient, for example in "Login: ...".
+        Regex::new(r"(?i)\b(?:billing|invoices?|rechnung(?:en)?|buchhaltung|accounting|support|sales|help|service|kundenservice|no-?reply)@((?:[a-z0-9äöü-]+\.)+[a-z]{2,})").expect("email address")
     });
     MAIL.captures_iter(text).map(|mail| domain(&mail[1]))
 }
@@ -240,10 +241,15 @@ impl Senders {
         }
         for (line, row) in rows.iter().enumerate() {
             for (column, cell) in row.iter().enumerate() {
-                let text = cell
-                    .text
-                    .split_once(": ")
-                    .map_or(cell.text, |(_, value)| value);
+                // Long texts are sentences or lists.
+                if cell.text.len() > 200 {
+                    continue;
+                }
+                let (label, text) = cell.text.split_once(": ").unwrap_or(("", cell.text));
+                let before = column.checked_sub(1).map_or("", |before| row[before].text);
+                if [label, before].iter().any(|label| bank_label(label)) {
+                    continue;
+                }
                 let parts = parts(text);
                 for part in &parts {
                     let Some(name) = company(part) else { continue };
@@ -260,28 +266,35 @@ impl Senders {
                 }
             }
         }
-        let texts = || {
+        let places = || {
             let rows = rows.iter().enumerate();
             rows.flat_map(|(line, row)| {
                 let cells = row.iter().enumerate();
                 cells.map(move |(column, cell)| ((line, column), cell.text))
             })
-            .filter(|(place, _)| !ignored.contains(place))
-            .map(|(_, text)| text)
+            .filter(|(place, text)| !ignored.contains(place) && !about_customer(text))
         };
-        let sites: BTreeSet<_> = texts().flat_map(sites).collect();
-        let mails: BTreeSet<_> = texts()
-            .filter(|text| !personal(text))
-            .flat_map(mails)
+        // An entry of the invoice can name the website of the customer.
+        let priced: Vec<_> = (rows.iter())
+            .map(|row| row.iter().any(|cell| super::columns::money(cell.text)))
+            .collect();
+        let unpriced = places().filter(|((line, _), _)| !priced[*line]);
+        let domains: BTreeSet<_> = unpriced
+            .flat_map(|(_, text)| sites(text))
+            .chain(places().flat_map(|(_, text)| mails(text)))
+            .collect();
+        let first = rows.iter().position(|row| !row.is_empty());
+        let tops: BTreeSet<_> = (names.iter())
+            .filter(|name| Some(name.line) == first)
+            .map(|name| same(name.text))
             .collect();
         for name in &names {
             let owns = |domain: &String| owns(name.name, domain) || owns(name.text, domain);
-            // An email address can be the one of the recipient, for example in "Login: ...".
-            let named =
-                sites.iter().any(owns) || !mails.is_empty() && mails.iter().chain(&sites).all(owns);
+            // With the website of someone else, it is not clear whose the others are.
+            let named = (1..=8).contains(&domains.len()) && domains.iter().all(owns);
             if named
-                || footer(&rows, name.line)
-                || return_address(&rows, &names, name)
+                || !bank(name.name) && footer(&rows, name.line)
+                || return_address(&rows, &tops, name)
                 || labelled(&rows, name)
             {
                 self.found
@@ -292,15 +305,13 @@ impl Senders {
     }
 }
 
-/// An address that the text itself says to be the one of the customer.
-fn personal(text: &str) -> bool {
-    static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?i)\b(?:kunde\w*|ihre?|customer|your|login|user|benutzer\w*|an|to|sent|gesendet)\b",
-        )
-        .expect("words for the customer")
+/// Whether an address in the text can be the one of the customer.
+fn about_customer(text: &str) -> bool {
+    static CUSTOMER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:kunde\w*|ihre?|customer|your|login|user|benutzer\w*|an|to|sent|gesendet|für|for|domain|\w*hosting)\s")
+            .expect("words for the customer")
     });
-    PERSONAL.is_match(text)
+    CUSTOMER.is_match(text)
 }
 
 /// The cells of the block below a label.
@@ -350,18 +361,37 @@ fn footer(rows: &[Vec<Cell>], line: usize) -> bool {
 }
 
 /// The small line above the address of a letter: the name at the top, then name, street and town.
-fn return_address(rows: &[Vec<Cell>], names: &[Name], name: &Name) -> bool {
-    let first = rows.iter().position(|row| !row.is_empty());
+fn return_address(rows: &[Vec<Cell>], tops: &BTreeSet<String>, name: &Name) -> bool {
+    if name.parts < 3 || !tops.contains(&same(name.text)) {
+        return false;
+    }
+    let mut filled = rows.iter().enumerate().filter(|(_, row)| !row.is_empty());
+    let first = filled.next().map(|(line, _)| line);
+    // The address of the recipient can be at the top as well, but on several lines.
     let digits = |cell: &Cell| cell.text.contains(|c: char| c.is_ascii_digit());
-    name.parts >= 3
-        && names.iter().any(|top| {
-            let next = rows[top.line + 1..].iter().find(|row| !row.is_empty());
-            Some(top.line) == first
-                && top.line < name.line
-                && same(top.text) == same(name.text)
-                // The address of the recipient can be at the top as well, but on several lines.
-                && next.is_none_or(|next| {
-                    next.iter().any(|cell| cell.text.contains(name.text)) || !next.iter().any(digits)
-                })
-        })
+    Some(name.line) != first
+        && filled
+            .next()
+            .is_some_and(|(line, next)| line == name.line || !next.iter().any(digits))
+}
+
+fn bank_label(text: &str) -> bool {
+    matches!(
+        label_key(text).as_str(),
+        "bank"
+            | "bankverbindung"
+            | "bankinstitut"
+            | "kreditinstitut"
+            | "bank name"
+            | "bankname"
+            | "bank details"
+    )
+}
+
+/// Whether the name is one of a bank, which is printed beside the account of the supplier.
+fn bank(name: &str) -> bool {
+    static BANK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)bank\b|\bbank|sparkasse|raiffeisen|bawag").expect("bank name")
+    });
+    BANK.is_match(name)
 }

@@ -329,3 +329,146 @@ fn the_own_organization_is_not_the_supplier() {
     drop_recipient(&mut found, "HUBER BAU GMBH");
     assert!(!found.contains_key("vendor"));
 }
+
+#[test]
+fn a_sum_before_tax_is_not_the_total() {
+    for text in [
+        "Gesamt 100,00\n20% USt 20,00\n",
+        "Gesamt: 100,00\n20% USt: 20,00\n",
+        "Gesamtbetrag  100,00 €\n20% MwSt.: 20,00 €\n",
+        "Gesamt  100,00\nzzgl. gesetzl. MwSt 20%  20,00\n",
+        "Gesamt  100,00\nzuzüglich der gesetzlichen MwSt  20,00\n",
+        "Gesamt  100,00\nSteuer 20%  20,00\n",
+        "Gesamt  100,00\nRabatt 5%  -5,00\nVersand  5,00\n20% USt  20,00\n",
+    ] {
+        check(text, &[]);
+    }
+    for text in [
+        "Gesamtbetrag  120,00\n20% USt  20,00\n",
+        "Gesamtbetrag  120,00\nMwSt. 20%  100,00  20,00\n",
+        "Gesamtbetrag  120,00\nUSt  0,00\n",
+        "Gesamtbetrag: 120\n",
+        "Netto gesamt  100,00\n20% USt  20,00\nGesamtbetrag  120,00\n",
+    ] {
+        let total = ("total".to_owned(), "120".to_owned());
+        assert!(read(text).contains(&total), "{text}");
+    }
+    check(
+        "Zwischensumme  110,00\nRabatt  -10,00\nGesamt  100,00\n20% USt  20,00\nZu zahlen  120,00\n",
+        &[("subtotal", "110"), ("balance", "120")],
+    );
+}
+
+#[test]
+fn the_bank_is_not_the_supplier() {
+    let account = "IBAN: AT61 1904 3002 3457 3201    UID: ATU12345678\n";
+    let bank = format!("Bank: UniCredit Bank Austria AG    {account}");
+    check(
+        &format!("Malermeister Huber\nDonau GmbH\nUferstraße 12\n\n{bank}"),
+        &[],
+    );
+    check(&format!("Erste Bank AG    {account}"), &[]);
+    check(
+        "Huber Bau GmbH    Bank: Erste Bank AG\nUID ATU12345678    IBAN AT61 1904 3002 3457 3201\n",
+        &[("vendor", "Huber Bau GmbH")],
+    );
+}
+
+#[test]
+fn the_website_of_the_customer_does_not_make_it_the_supplier() {
+    let customer = "Hausverwaltung Donau GmbH\nUferstraße 12\n1020 Wien\n\n";
+    for line in [
+        "Webhosting für www.hausverwaltung-donau.at    1    120,00",
+        "Domain hausverwaltung-donau.at",
+        "office@hausverwaltung-donau.at",
+        "www.webagentur-huber.at    www.hausverwaltung-donau.at",
+    ] {
+        check(&format!("Webagentur Huber\n{customer}{line}\n"), &[]);
+    }
+}
+
+#[test]
+fn a_date_behind_a_number_is_not_a_part_of_it() {
+    for text in [
+        "Rechnung Nr. 4711 / 01.12.2026\n",
+        "Rechnungsnummer 4711 - 01.12.2026\n",
+        "Rechnungsnummer: 4711 01.12.2026\n",
+        "Rechnungsnummer: 4711 (Kopie)\n",
+        "## Rechnungsnummer: 4711\n",
+    ] {
+        check(text, &[("invoice_id", "4711")]);
+    }
+    check("Rechnungsnummer: 4711 10442\n", &[]);
+}
+
+#[test]
+fn other_dates_are_not_due_dates() {
+    for text in [
+        "Due to our new price list from 1 January 2027, prices will change.\n",
+        "Due to maintenance on 24 December 2026 our office is closed.\n",
+        "Invoices due after 24 December 2026 are charged\n",
+        "Payable in advance for services on 24 December 2026\n",
+        "Fällig sind die Leistungen vom Service am 01.12.2026\n",
+        "Skonto 3 %    zahlbar bis 10.12.2026\n",
+        "Zahlbar bis 10.12.2026    97,00 € (3 % Skonto)\n",
+    ] {
+        check(text, &[]);
+    }
+    for text in [
+        "Zahlbar bis 10.12.2026    97,00 € (3 % Skonto)\nZahlbar bis 24.12.2026    ohne Abzug\n",
+        "Zahlbar bis: 24. Dezember 2026 ohne Abzug\n",
+        "Fällig am: 24.12.2026 (netto)\n",
+        "Due date: 24-Dec-2026\n",
+        "Payment is due on 24 December 2026.\n",
+        "Der Betrag ist zahlbar netto bis 24.12.2026.\n",
+    ] {
+        check(text, &[("due", "2026-12-24")]);
+    }
+}
+
+#[test]
+fn printed_dates_with_other_words() {
+    for text in [
+        "Datum: Wien, 01.12.2026\n",
+        "Rechnungsdatum: 01.12.2026 Seite 1\n",
+        "Rechnungs-Datum: 01.Dezember 2026\n",
+        "Invoice date: Tuesday, December 1, 2026\n",
+    ] {
+        check(text, &[("date", "2026-12-01")]);
+    }
+}
+
+#[test]
+fn lists_and_stacked_labels_are_not_paired() {
+    for text in [
+        "Bisherige Zahlungen\nDatum         Betrag\n03.11.2026    100,00 €\n",
+        "Datum         Zahlungsart    Betrag\n03.11.2026    Überweisung    100,00 €\n",
+        "Rechnungsdatum\n\nFällig am\n\n01.12.2026\n\n15.12.2026\n",
+        "Rechnungsdatum\nLeistung\nFällig am\n\n01.12.2026\nBeratung\n15.12.2026\n",
+        "Rechnungsnummer     Rechnungsdatum     Rechnungsbetrag\n\nRE-1                01.10.2026         100,00\n\nRE-2                01.11.2026         200,00\n",
+    ] {
+        check(text, &[]);
+    }
+    // An earlier invoice in the items.
+    check(
+        "Rechnung Nr. RE-9 vom 01.12.2026\nRechnung Nr. RE-1 vom 01.10.2026    -500,00\nGutschrift Nr. GS-1 vom 01.11.2026    -50,00\n",
+        &[("invoice_id", "RE-9"), ("date", "2026-12-01")],
+    );
+}
+
+#[test]
+fn the_header_of_a_table_is_not_a_value() {
+    let table =
+        "Artikel    Bestellnummer    Menge    Einzelpreis\nSchraube    77    2,00    1,50\n";
+    let found = details_from_layout(&[page(1, table)]).details;
+    assert_eq!(found.items.unwrap().len(), 1);
+    assert!(found.fields.is_empty());
+    for text in [
+        "Projekt    Beschreibung    Menge\n",
+        "Rechnungsadresse    Rechnung\n",
+        "Bill to    Invoice INV-7\n",
+    ] {
+        let found = details_from_layout(&[page(1, text)]).details;
+        assert!(found.fields.is_empty(), "{text}");
+    }
+}

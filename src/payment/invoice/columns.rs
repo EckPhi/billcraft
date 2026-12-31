@@ -31,8 +31,12 @@ pub(super) fn cells(line: &str) -> Vec<Cell<'_>> {
     let gaps = GAP.find_iter(line).map(|gap| (gap.start(), gap.end()));
     for (start, end) in gaps.chain([(line.len(), line.len())]) {
         let text = &line[at..start];
-        let trimmed = text.trim_matches(|c: char| c.is_whitespace() || "*_".contains(c));
-        if !trimmed.is_empty() {
+        let trimmed = text
+            .trim_start_matches('#')
+            .trim_matches(|c: char| c.is_whitespace() || "*_".contains(c));
+        // The line below the header of a Markdown table says nothing.
+        let ruler = trimmed.len() > 2 && trimmed.chars().all(|c| ":-".contains(c));
+        if !trimmed.is_empty() && !ruler {
             let before = &line[..at + text.find(trimmed).unwrap_or(0)];
             let start = before.chars().count();
             found.push(Cell {
@@ -57,6 +61,11 @@ pub(super) struct Pair<'a> {
 }
 
 impl Pair<'_> {
+    /// Whether the line ends with an amount, like an entry of a list.
+    pub fn entry(&self) -> bool {
+        self.more.last().is_some_and(|text| money(text))
+    }
+
     /// The only amount that the label can mean, with its currency.
     pub fn amount(&self) -> Option<String> {
         let mut texts = std::iter::once(self.value).chain(self.more.iter().copied());
@@ -118,6 +127,7 @@ const CREDIT_NUMBERS: &[&str] = &[
 ];
 const DATES: &[&str] = &[
     "rechnungsdatum",
+    "rechnungs datum",
     "datum der rechnung",
     "rechnung vom",
     "ausstellungsdatum",
@@ -264,6 +274,7 @@ pub(super) fn is_label(text: &str) -> bool {
         || OTHER.contains(&key.as_str())
         || layout::field(text).is_some()
         || super::details::scalar(&key).is_some()
+        || super::details::is_column(&key)
         || super::sender::is_label(&key)
     {
         return true;
@@ -272,27 +283,40 @@ pub(super) fn is_label(text: &str) -> bool {
         Regex::new(r"(?:nummer|\bnr|datum|zeitraum|zeichen|\bnumber|\bno|\bdate|\bid|period)$")
             .expect("ending of a label")
     });
-    !key.contains(|c: char| c.is_ascii_digit()) && ENDING.is_match(&key)
+    // "Invoice INV-7" is a title.
+    static TITLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^(?:(?:tax )?invoice|rechnung|gutschrift|credit note)(?:(?: \w{1,6})? \S*\d\S*)?$",
+        )
+        .expect("title of an invoice")
+    });
+    TITLE.is_match(&key) || !key.contains(|c: char| c.is_ascii_digit()) && ENDING.is_match(&key)
 }
 
-/// A printed date and nothing else, except a time or the end of a sentence. If the order of day and
-/// month is not clear, there is none.
+/// A printed date, with its place or weekday in front and other words behind. If the order of day and
+/// month is not clear, or if it is a period, there is none.
 pub(super) fn date(raw: &str) -> Option<String> {
     static DATE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r"(?i)^(?:{DAY})(?:,?\s+\d{{1,2}}:\d{{2}}.*|\s*[.,;)])?$"
+            r"(?i)^(?:\p{{L}}[\p{{L}}. ]{{1,30}},\s+)?{DAY}(?P<rest>(?:[\s.,;)].*)?)$"
         ))
         .expect("printed date")
     });
-    let raw = raw.trim();
-    let day = DATE.captures(raw)?.get(1)?.as_str();
-    clear_date(day)
+    static OTHER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?i)^\s*(?:[-–—]|(?:bis|to|until|through)\b)|{DAY}"
+        ))
+        .expect("end of a period")
+    });
+    let found = DATE.captures(raw.trim())?;
+    let day = clear_date(found.get(1)?.as_str())?;
+    (!OTHER.is_match(&found["rest"])).then_some(day)
 }
 
 /// The ways to print a day.
 const DAY: &str = concat!(
     r"((?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\.\s?\d{1,2}\.\s?(?:\d{4}|\d{2})|\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})",
-    r"|\d{1,2}(?:st|nd|rd|th)?\.?\s\p{L}{3,9}\.?,?\s\d{4}|\p{L}{3,9}\.?\s\d{1,2}(?:st|nd|rd|th)?,?\s\d{4}))"
+    r"|\d{1,2}(?:(?:st|nd|rd|th)?\.?\s|\.|-)\p{L}{3,9}(?:\.?,?\s|-)\d{4}|\p{L}{3,9}\.?\s\d{1,2}(?:st|nd|rd|th)?,?\s\d{4}))"
 );
 
 fn clear_date(day: &str) -> Option<String> {
@@ -308,23 +332,28 @@ fn clear_date(day: &str) -> Option<String> {
     Some(date)
 }
 
+/// Whether the text is about a discount. An earlier payment for it has a date of its own.
+fn discount(text: &str) -> bool {
+    static DISCOUNT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)skonto|discount|rabatt|\d\s*%").expect("discount"));
+    DISCOUNT.is_match(text)
+}
+
 /// A due date in a sentence, such as "Zahlbar ohne Abzug bis 18.09.2026".
 pub(super) fn due_sentence(text: &str) -> Option<String> {
     static SENTENCE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
             r"(?ix)(?:^|[^\p{{L}}])
-              (?:(?:(?:zahlbar|fällig)\b[^.:;\d]{{0,60}}?\b(?:bis|am|per|zum)
-                  |(?:zahlen|bezahlen|überweisen|begleichen)\b[^.:;\d]{{0,60}}?\bbis)
+              (?:(?:(?:zahlbar|zahlen|bezahlen|überweisen|begleichen)\b[^.:;\d]{{0,60}}?\bbis
+                    |(?:zahlbar|fällig)(?:\s+(?:ist|sind|wird|netto|spätestens|ohne\s+abzug|zur\s+zahlung))*\s+(?:bis|am|per|zum))
                   \s+(?:(?:zum|spätestens|einschließlich)\s+)*
-                |(?:please\s+pay|payable|payment(?:\s+is)?\s+due|due(?:\s+date)?)\b[^.:;\d]{{0,40}}?\s(?:(?:by|on|before|until)\s+(?:the\s+)?)?)
+                |(?:please\s+pay\b[^.:;\d]{{0,40}}?|payable|due)\s+(?:by|on|before|until)\s+(?:the\s+)?
+                |due(?:\s+date)?\s+)
               {DAY}(?:[^\d/]|$)",
         ))
         .expect("due date in a sentence")
     });
-    // A discount for an earlier payment has a date of its own.
-    static DISCOUNT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)skonto|discount|rabatt|\d\s*%").expect("discount"));
-    if DISCOUNT.is_match(text) {
+    if discount(text) {
         return None;
     }
     let mut found = SENTENCE.captures_iter(text);
@@ -333,7 +362,7 @@ pub(super) fn due_sentence(text: &str) -> Option<String> {
 }
 
 /// The number of an invoice, without the date that can follow it. Words, labels and dates are none.
-pub(super) fn number(raw: &str) -> Option<String> {
+pub(crate) fn number(raw: &str) -> Option<String> {
     static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"^[\p{L}0-9][\p{L}0-9._/#-]*(?:\s[/-]\s[\p{Lu}0-9][\p{Lu}0-9._/-]*",
@@ -342,13 +371,20 @@ pub(super) fn number(raw: &str) -> Option<String> {
         .expect("invoice number")
     });
     let raw = raw.trim().trim_start_matches('#').trim_start();
-    let raw = TAIL.replace(raw, "");
+    static COPY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\s\(\p{L}+\)$").expect("remark behind a number"));
+    let raw = COPY.replace(raw, "");
+    let raw = TAIL.replace(&raw, "");
     let number = raw.trim_end_matches([',', ';', '.']).trim_end();
     let first = number.split(' ').next()?;
     // "Seite 1" is not a number, but "RE 1" is.
     let word = !first.contains(|c: char| c.is_ascii_digit())
         && (first.chars().count() > 4 || first.chars().any(char::is_lowercase));
+    // Two plain numbers can be two values.
+    let digits = |part: &str| part.chars().all(|c| c.is_ascii_digit());
+    let several = number.contains(' ') && number.split(' ').all(digits);
     let valid = number.chars().count() <= 40
+        && !several
         && number.contains(|c: char| c.is_ascii_digit())
         && (!word || !number.contains(' '))
         && NUMBER.is_match(number)
@@ -381,24 +417,63 @@ pub(super) fn money(text: &str) -> bool {
 
 /// The date behind an invoice number, such as in "4711 vom 01.12.2026".
 pub(super) fn date_of_number(raw: &str) -> Option<String> {
-    clear_date(TAIL.captures(raw.trim())?.get(1)?.as_str())
+    let tail = TAIL.captures(raw.trim())?;
+    tail.name("of")?;
+    clear_date(tail.get(2)?.as_str())
 }
 
 static TAIL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?i),?\s+(?:vom|dated|of|from)\s+{DAY}\.?$")).expect("date of a number")
+    Regex::new(&format!(
+        r"(?i)(?:(?P<of>,?\s+(?:vom|dated|of|from))|\s*,|\s+[/–-]|)\s+{DAY}\.?$"
+    ))
+    .expect("date of a number")
 });
 
-/// An amount of tax that is added to the amounts above it, not one that they already contain.
-fn added_tax(cells: &[Cell]) -> bool {
+/// Whether the total is the sum before tax, or if that is not clear, from the lines below it.
+pub(crate) fn before_tax<'a>(total: &str, below: impl IntoIterator<Item = &'a str>) -> bool {
+    // Tax that the amounts above already contain has other words, such as "inkl." or "davon".
     static TAX: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?ix)^(?:(?:zzgl\.?|zuzüglich|plus|\+|add)\s*)?(?:\d[\d.,]*\s?%\s*)?(?:ust|mwst|umsatzsteuer|mehrwertsteuer|vat|gst|(?:sales\s+)?tax)\b")
-            .expect("tax line")
+        Regex::new(concat!(
+            r"(?ix)^[\s|*_]*(?:(?:zzgl\.?|zuzüglich|plus|\+|add)\s*(?:[^\d\s]+\s+){0,3}?)?(?:gesetzl\.?\s+)?",
+            r"(?:(?P<before>\d{1,2}(?:[.,]\d+)?)\s?%\s*)?(?:ust|mwst|umsatzsteuer|mehrwertsteuer|steuer|vat|gst|(?:sales\s+)?tax)\b",
+            r"[^%]*?(?:(?P<after>\d{1,2}(?:[.,]\d+)?)\s?%.*?)?",
+            r"(?P<tax>-?\s?[€$£]?\s?-?\d[\d.,'\x20]*[.,]\d{2})\s*(?:€|\$|£|[a-z]{3})?[\s|*_]*$"
+        ))
+        .expect("tax line")
     });
-    cells.split_last().is_some_and(|(last, labels)| {
-        labels.iter().any(|cell| TAX.is_match(cell.text))
-            && !last.text.ends_with('%')
-            && printed_decimal(last.text).is_some()
-    })
+    let read = |raw: &str| printed_decimal(raw)?.parse::<f64>().ok().map(f64::abs);
+    let Some(total) = read(total) else {
+        return false;
+    };
+    for line in below
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .take(8)
+    {
+        if let Some(found) = TAX.captures(line) {
+            // Without columns, the last of several amounts is the tax.
+            let raw = found["tax"].trim();
+            let raw = raw.rsplit("  ").next().unwrap_or(raw);
+            let last = || raw.rsplit(' ').next().and_then(read);
+            let Some(tax) = read(raw).filter(|tax| *tax < total).or_else(last) else {
+                return true;
+            };
+            if tax == 0. {
+                continue;
+            }
+            let rate = found.name("before").or(found.name("after"));
+            let rate = rate.and_then(|rate| rate.as_str().replace(',', ".").parse::<f64>().ok());
+            // The rate tells whether the total already contains the tax.
+            return rate.is_none_or(|rate| (total * rate / (100. + rate) - tax).abs() > 0.02);
+        }
+        let ends = beside(&cells(line)).iter().any(|pair| {
+            total_label(&pair.label) && !bare_total_label(&pair.label) || balance_label(&pair.label)
+        });
+        if ends {
+            return false;
+        }
+    }
+    false
 }
 
 pub(super) fn pairs_of_quote(quote: &str) -> Vec<Pair<'_>> {
@@ -414,6 +489,8 @@ pub(super) fn pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {
     let mut found: Vec<Vec<Pair>> = rows.iter().map(|row| beside(row)).collect();
     let next = |from: usize| (from..rows.len()).find(|&index| !rows[index].is_empty());
     let mut used = None;
+    // Labels above that still have no value.
+    let mut open: Vec<usize> = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         if row.is_empty() {
             continue;
@@ -421,19 +498,24 @@ pub(super) fn pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {
         let Some(below) = next(index + 1).filter(|below| below - index <= 2) else {
             continue;
         };
-        if !found[index].is_empty() || !row.iter().all(|cell| is_label(cell.text)) {
+        let column = |cell: &Cell| super::details::is_item_column(&label_key(cell.text));
+        if !found[index].is_empty()
+            || !row.iter().all(|cell| is_label(cell.text))
+            || row.iter().any(column)
+        {
             continue;
         }
+        let waiting = open.last().is_some_and(|&last| index - last <= 8);
+        let named = |cell: &Cell| known(&label_key(cell.text));
+        if row.iter().any(named) && !title(row) {
+            open.push(index);
+        }
         // In a list of labels or a list of values, it is not clear which ones belong together.
-        let above = index
-            .checked_sub(1)
-            .filter(|&above| !rows[above].is_empty());
-        if above.is_some_and(|above| {
-            let single = |cell: &Cell| {
-                is_label(cell.text) || number(cell.text).is_some() || date(cell.text).is_some()
-            };
-            used != Some(above) && rows[above].iter().all(single) && !title(&rows[above])
-        }) {
+        let above = (index.saturating_sub(2)..index).rfind(|&above| !rows[above].is_empty());
+        let value = |cell: &Cell| number(cell.text).is_some() || date(cell.text).is_some();
+        if waiting
+            || above.is_some_and(|above| used != Some(above) && rows[above].iter().all(value))
+        {
             continue;
         }
         let Some(columns) = assign(row, &rows[below]) else {
@@ -441,14 +523,20 @@ pub(super) fn pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {
         };
         let label = |at: usize| label_key(row[at].text);
         // More rows of the same kind are a table.
-        let after = Some(below + 1).filter(|&after| after < rows.len() && !rows[after].is_empty());
+        let after = next(below + 1).filter(|after| after - below <= 2);
         let table = after
             .and_then(|after| assign(row, &rows[after]))
             .is_some_and(|rest| {
                 rest.iter()
                     .any(|&(at, cell)| known(&label(at)) && fits(&label(at), cell.text))
             });
-        if table {
+        // "Datum" can also head a list of payments or services.
+        let clear = row.len() == 1
+            || row.iter().any(|cell| {
+                let label = label_key(cell.text);
+                number_label(&label).is_some() || date_label(&label) == Some(true)
+            });
+        if table || !clear {
             continue;
         }
         let values = columns
@@ -462,10 +550,26 @@ pub(super) fn pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {
             .collect::<Vec<_>>();
         if !values.is_empty() {
             used = Some(below);
+            open.clear();
             found[below].extend(values);
         }
     }
-    drop_net_totals(&rows, &mut found);
+    for (index, pairs) in found.iter_mut().enumerate() {
+        pairs.retain(|pair| {
+            if due_label(&pair.label) {
+                return !discount(lines[index]);
+            }
+            if !bare_total_label(&pair.label) {
+                return true;
+            }
+            let Some(raw) = pair.amount() else {
+                return false;
+            };
+            // "Total 3" can be a count.
+            let count = matches!(pair.label.as_str(), "total" | "gesamt") && !money(&raw);
+            !count && !before_tax(&raw, lines[index + 1..].iter().copied())
+        });
+    }
     found
 }
 
@@ -534,24 +638,4 @@ fn within(text: &str) -> Option<(String, &str)> {
         let (label, value) = (label_key(&text[..at]), text[at..].trim());
         (known(&label) && fits(&label, value)).then_some((label, value))
     })
-}
-
-/// "Total" can be the sum before tax. If tax follows and no sum before tax was printed, it is not
-/// clear which one it is.
-fn drop_net_totals(rows: &[Vec<Cell>], found: &mut [Vec<Pair>]) {
-    let mut subtotal = false;
-    for index in 0..rows.len() {
-        // "Total 3" can be a count.
-        found[index].retain(|pair| {
-            !bare_total_label(&pair.label) || pair.amount().is_some_and(|raw| money(&raw))
-        });
-        subtotal |= found[index].iter().any(|pair| subtotal_label(&pair.label));
-        if subtotal {
-            continue;
-        }
-        let following = rows[index + 1..].iter().filter(|row| !row.is_empty());
-        if following.take(2).any(|row| added_tax(row)) {
-            found[index].retain(|pair| !bare_total_label(&pair.label));
-        }
-    }
 }
