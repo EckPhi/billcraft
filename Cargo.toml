@@ -46,6 +46,8 @@ regex = "1"
 zxing-cpp = { version = "0.5.6", default-features = false, features = ["bundled"] }
 encoding_rs = "0.8"
 html5ever = "0.40"
+# Reads e-invoices. It refuses a DTD, so entities cannot expand or open files.
+roxmltree = "0.21"
 percent-encoding = "2"
 semver = { version = "1", features = ["serde"] }
 anyhow = "1"

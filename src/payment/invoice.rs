@@ -32,6 +32,9 @@ pub const FIELDS: &[&str] = &[
 pub struct Suggestion {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ocr: bool,
+    /// From the invoice data in or beside the PDF, not from a page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub e_invoice: bool,
     pub value: String,
     pub evidence: Evidence,
 }
@@ -483,6 +486,7 @@ pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
                 let mut add = |field: &str, value: String| {
                     let candidate = Suggestion {
                         ocr: false,
+                        e_invoice: false,
                         value,
                         evidence: evidence.clone(),
                     };
@@ -970,12 +974,23 @@ pub(crate) enum FieldSource {
     Manual,
     Ocr { page: u32 },
     PdfText { page: u32 },
+    EInvoice { page: u32 },
 }
 
 impl FieldSource {
+    /// The saved name of where the value comes from.
+    fn origin(&self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Ocr { .. } => "ocr",
+            Self::PdfText { .. } => "pdf_text",
+            Self::EInvoice { .. } => "e_invoice",
+        }
+    }
+
     pub(crate) fn page(&self) -> Option<u32> {
         match self {
-            Self::Ocr { page } | Self::PdfText { page } => Some(*page),
+            Self::Ocr { page } | Self::PdfText { page } | Self::EInvoice { page } => Some(*page),
             Self::Manual => None,
         }
     }
@@ -1072,7 +1087,13 @@ pub(crate) fn record_field_sources(
                 candidate_key(path),
                 text.to_owned(),
                 page,
-                value["ocr"].as_bool() == Some(true),
+                if value["e_invoice"] == true {
+                    "e_invoice"
+                } else if value["ocr"] == true {
+                    "ocr"
+                } else {
+                    "pdf_text"
+                },
             ));
         }
     };
@@ -1103,7 +1124,7 @@ pub(crate) fn record_field_sources(
                 candidate_key(path),
                 value.clone(),
                 u64::from(page),
-                matches!(source, FieldSource::Ocr { .. }),
+                source.origin(),
             ));
         }
     }
@@ -1118,13 +1139,17 @@ pub(crate) fn record_field_sources(
             Some(FieldSource::Manual) if current.contains_key(&path) => {
                 next.insert(path, FieldSource::Manual);
             }
-            Some(source @ (FieldSource::Ocr { page } | FieldSource::PdfText { page })) => {
+            Some(
+                source @ (FieldSource::Ocr { page }
+                | FieldSource::PdfText { page }
+                | FieldSource::EInvoice { page }),
+            ) => {
                 if !current.get(&path).is_some_and(|value| {
                     candidates.contains(&(
                         candidate_key(&path),
                         value.clone(),
                         u64::from(page),
-                        matches!(source, FieldSource::Ocr { .. }),
+                        source.origin(),
                     ))
                 }) {
                     return Err(path);

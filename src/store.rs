@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+#[derive(Debug)]
 pub enum IntakeError {
     Duplicate {
         id: String,
@@ -279,6 +280,17 @@ impl Store {
         self.dir.join("documents").join(file)
     }
 
+    /// Where the e-invoice is that came beside a PDF.
+    pub fn xml_path(&self, pdf_file: &str) -> PathBuf {
+        self.pdf_path(pdf_file).with_extension("xml")
+    }
+
+    /// Removes the files of a document that is gone.
+    pub fn remove_files(&self, pdf_file: &str) {
+        let _ = std::fs::remove_file(self.pdf_path(pdf_file));
+        let _ = std::fs::remove_file(self.xml_path(pdf_file));
+    }
+
     pub fn profile_dir(&self, integration_id: &str) -> PathBuf {
         self.dir.join("profiles").join(integration_id)
     }
@@ -293,7 +305,17 @@ impl Store {
         self.store_document(doc, pdf).ok()
     }
 
-    pub fn store_document(&self, mut doc: Document, pdf: &[u8]) -> Result<Document, IntakeError> {
+    pub fn store_document(&self, doc: Document, pdf: &[u8]) -> Result<Document, IntakeError> {
+        self.store_with_xml(doc, pdf, None)
+    }
+
+    /// Also keeps the e-invoice that came beside the PDF.
+    pub fn store_with_xml(
+        &self,
+        mut doc: Document,
+        pdf: &[u8],
+        xml: Option<&[u8]>,
+    ) -> Result<Document, IntakeError> {
         let hash = hex(&Sha256::digest(pdf));
         {
             let mut state = self.lock();
@@ -322,15 +344,21 @@ impl Store {
             });
             let path = self.pdf_path(&doc.pdf_file);
             use std::io::Write;
-            let mut file = tempfile::NamedTempFile::new_in(self.dir.join("documents"))
-                .map_err(IntakeError::Storage)?;
-            file.write_all(pdf).map_err(IntakeError::Storage)?;
-            file.as_file().sync_all().map_err(IntakeError::Storage)?;
-            file.persist_noclobber(&path)
-                .map_err(|e| IntakeError::Storage(e.error))?;
-            if let Err(error) = database::add_document(&mut db, &doc) {
-                let _ = std::fs::remove_file(&path);
-                return Err(storage_error(error));
+            let write = |path: &std::path::Path, bytes: &[u8]| {
+                let mut file = tempfile::NamedTempFile::new_in(self.dir.join("documents"))?;
+                file.write_all(bytes)?;
+                file.as_file().sync_all()?;
+                file.persist_noclobber(path).map_err(|e| e.error)?;
+                Ok(())
+            };
+            write(&path, pdf).map_err(IntakeError::Storage)?;
+            let saved = xml
+                .map_or(Ok(()), |xml| write(&self.xml_path(&doc.pdf_file), xml))
+                .map_err(IntakeError::Storage)
+                .and_then(|()| database::add_document(&mut db, &doc).map_err(storage_error));
+            if let Err(error) = saved {
+                self.remove_files(&doc.pdf_file);
+                return Err(error);
             }
             state.documents.push(doc.clone());
         }

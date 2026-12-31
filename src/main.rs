@@ -21,6 +21,7 @@ mod desktop;
 mod desktop_keys;
 #[cfg(any(feature = "desktop", test))]
 mod desktop_shell;
+mod einvoice;
 mod email;
 mod export;
 #[allow(

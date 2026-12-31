@@ -236,6 +236,7 @@ pub fn interpret(reading: &Reading, expected_pages: u32) -> Result<Analysis> {
                 field.into(),
                 invoice::Suggestion {
                     ocr: false,
+                    e_invoice: false,
                     value,
                     evidence: Evidence {
                         page: number,
