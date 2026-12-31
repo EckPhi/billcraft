@@ -6,6 +6,7 @@ pub(crate) mod backup;
 pub mod bank;
 pub mod contract;
 pub mod link;
+pub mod live;
 pub mod mapping;
 pub mod notify;
 pub mod preview;
@@ -73,6 +74,7 @@ struct AdapterRelease {
 /// The largest PDF that `attach_original` sends.
 pub const MAX_ORIGINAL: u64 = 25 * 1024 * 1024;
 const MAX_MATCHES: usize = 50;
+const MAX_CHANGES: usize = 500;
 
 pub struct Connection {
     settings: ConnectionSettings,
@@ -88,14 +90,17 @@ impl Connection {
         authorize: transport::Authorize,
         observations: transport::Observations,
         checkpoint: Option<transport::WriteCheckpoint>,
+        live: Option<(transport::Lifeline, transport::Received)>,
     ) -> HostResult<Self> {
         let origin = settings.origin.clone();
         Self::open(store, settings, |definition| {
             let endpoints = transport::granted(definition, &origin)?;
-            Ok(Arc::new(
-                transport::Https::new(&origin, endpoints, authorize, observations)?
-                    .with_checkpoint(checkpoint),
-            ))
+            let mut https = transport::Https::new(&origin, endpoints, authorize, observations)?
+                .with_checkpoint(checkpoint);
+            if let Some((lifeline, received)) = live {
+                https = https.with_lifeline(lifeline, received);
+            }
+            Ok(Arc::new(https))
         })
     }
 
@@ -179,7 +184,11 @@ impl Connection {
             cursor: cursor.map(|cursor| cursor.value.clone()),
         };
         let request = invocation.request.clone();
-        let Ok(permit) = wasm::RUNS.acquire().await else {
+        let runs = match request.operation() {
+            Operation::ReadChanges => &wasm::WAITING_RUNS,
+            _ => &wasm::RUNS,
+        };
+        let Ok(permit) = runs.acquire().await else {
             return Ok((Reply::Error(ProviderError::Unavailable), None));
         };
         let original = match &request {
@@ -391,6 +400,20 @@ impl Connection {
                         candidates,
                     ),
                 HostError::OutOfScope,
+            )?,
+            Request::ReadChanges {
+                reader, position, ..
+            } => require(
+                valid_id(reader) && position.as_deref().is_none_or(valid_id),
+                HostError::InvalidRequest,
+            )?,
+            Request::ReadUpload { request, sha256 } => require(
+                valid_id(request) && valid_digest(sha256),
+                HostError::InvalidRequest,
+            )?,
+            Request::AnswerRequests { results } => require(
+                results.iter().all(|result| valid_id(&result.request)),
+                HostError::InvalidRequest,
             )?,
             _ => {}
         }
@@ -690,10 +713,36 @@ impl Connection {
                 }) && unique(page.items.iter().map(|item| &item.version.record.id))
             }
             (Request::Coverage(query), Data::Coverage(coverage)) => self.coverage(query, coverage),
+            (Request::ReadChanges { .. }, Data::ReadChanges(batch)) => self.changes(batch),
+            (Request::ReadUpload { sha256, .. }, Data::ReadUpload(received)) => {
+                received.eq_ignore_ascii_case(sha256)
+            }
+            (Request::AnswerRequests { .. }, Data::AnswerRequests(())) => true,
             _ => false,
         };
         require(valid, HostError::InvalidResponse)?;
         Ok(next)
+    }
+
+    fn changes(&self, batch: &ChangeBatch) -> bool {
+        valid_id(&batch.position)
+            && batch.bank_periods.len() <= MAX_CHANGES
+            && batch.invoices.len() <= MAX_CHANGES
+            && batch.requests.len() <= MAX_CHANGES
+            // An account that BillCraft does not follow is no error, and is ignored later.
+            && batch
+                .bank_periods
+                .iter()
+                .all(|period| valid_id(&period.account) && period.dates.from <= period.dates.through)
+            && batch
+                .invoices
+                .iter()
+                .all(|invoice| self.record(invoice, RecordKind::Invoice, None))
+            && batch
+                .requests
+                .iter()
+                .all(|request| valid_id(&request.id) && valid_id(&request.kind))
+            && unique(batch.requests.iter().map(|request| &request.id))
     }
 
     fn cursor(&self, request: &Request, value: &Option<String>) -> HostResult<Option<Cursor>> {

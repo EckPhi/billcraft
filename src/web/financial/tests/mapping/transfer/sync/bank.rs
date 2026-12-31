@@ -713,6 +713,7 @@ async fn a_backup_keeps_decisions_and_the_bookings_are_read_again() {
     assert_eq!(world.entries(ago(10)).await[0]["transaction"], "fee");
 }
 
+mod live;
 mod notify;
 
 #[tokio::test]

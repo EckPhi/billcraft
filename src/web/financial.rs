@@ -1,6 +1,7 @@
 use super::*;
 use crate::financial::bank;
 use crate::financial::link;
+use crate::financial::live;
 use crate::financial::mapping::{self, CheckInput, ExclusionInput, MappingInput, SearchInput};
 use crate::financial::notify::{self, Changes};
 use crate::financial::preview::{self, PreviewInput};
@@ -198,6 +199,15 @@ pub(super) async fn set_unattended(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     reply(service::set_unattended(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn allow_requests(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<live::RequestsInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(live::allow(&web.app.store, &org.id, &input))
 }
 
 pub(super) async fn attach(

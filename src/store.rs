@@ -29,6 +29,8 @@ pub struct Store {
     pub payment_wanted: tokio::sync::Notify,
     pub erp_wanted: tokio::sync::Notify,
     pub(crate) erp_worker: tokio::sync::Mutex<()>,
+    pub(crate) erp_live_worker: tokio::sync::Mutex<()>,
+    pub(crate) erp_live: crate::financial::live::Board,
     pub(crate) supplier_fallbacks: crate::supplier::fallback::FallbackProofs,
     pub(crate) supplier_results: crate::supplier::cache::Results,
     /// A newer BillCraft than this one, for the notice about it.
@@ -87,6 +89,8 @@ impl Store {
             payment_wanted: tokio::sync::Notify::new(),
             erp_wanted: tokio::sync::Notify::new(),
             erp_worker: tokio::sync::Mutex::new(()),
+            erp_live_worker: tokio::sync::Mutex::new(()),
+            erp_live: Default::default(),
             supplier_fallbacks: crate::supplier::fallback::FallbackProofs::new()?,
             supplier_results: Default::default(),
             newer_release: Default::default(),
