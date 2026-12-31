@@ -321,7 +321,7 @@ async fn a_self_billed_invoice_stays_one_and_is_not_asked_about_again() {
         .await;
     let doc = world.doc("doc");
     assert_eq!(doc.doc_type, "invoice");
-    assert_eq!(doc.type_check, Some(TypeCheck::Answered { export: false }));
+    assert!(matches!(doc.type_check, Some(TypeCheck::Answered { .. })));
 }
 
 #[tokio::test]
@@ -477,6 +477,34 @@ async fn an_unread_pdf_remembers_that_an_export_waits() {
     let answer = json!({"type": "refund"});
     world.ask("POST", "/api/documents/doc/type", answer).await;
     world.sent("folder").await;
+}
+
+#[tokio::test]
+async fn an_export_after_the_check_is_remembered_too() {
+    for answered in [true, false] {
+        let world = World::new();
+        world
+            .store
+            .update(|state| state.destinations[0].document_types = vec!["refund".into()]);
+        world.add("doc", "local");
+        let mut text = read(CREDIT);
+        if !answered {
+            text = read("");
+            text.status = TextStatus::Unavailable;
+        }
+        world.save("doc", &text);
+        if answered {
+            let answer = json!({"type": "invoice"});
+            world.ask("POST", "/api/documents/doc/type", answer).await;
+        }
+        world.app.auto_export("doc".into());
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(world.doc("doc").exports.is_empty());
+        world.save("doc", &read(CREDIT));
+        let answer = json!({"type": "refund"});
+        world.ask("PATCH", "/api/documents/doc", answer).await;
+        world.sent("folder").await;
+    }
 }
 
 #[tokio::test]

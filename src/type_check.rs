@@ -36,7 +36,7 @@ pub enum TypeCheck {
     },
     /// A person decided.
     Answered {
-        /// An automatic export waited for the answer. A change of the type starts it again, for the
+        /// An automatic export was asked for. A change of the type starts it again, for the
         /// destinations that do not have the document yet.
         #[serde(default)]
         export: bool,
@@ -367,15 +367,19 @@ fn export(doc: &mut Document) -> Option<&mut bool> {
     }
 }
 
-/// Remembers that an automatic export came while the type was open. A destination that only takes
-/// credit notes has no record of that.
+/// Remembers that an automatic export came, because the type can still change. A destination that
+/// only takes the other type has no record of that.
 pub fn export_waits(store: &crate::store::Store, id: &str) {
     let missed = |doc: &Document| {
         doc.id == id
-            && open(doc).is_some()
             && matches!(
                 doc.type_check,
-                Some(TypeCheck::Waiting { export: false } | TypeCheck::Asked { export: false, .. })
+                Some(
+                    TypeCheck::Waiting { export: false }
+                        | TypeCheck::Unread { export: false, .. }
+                        | TypeCheck::Asked { export: false, .. }
+                        | TypeCheck::Answered { export: false }
+                )
             )
     };
     if !store.read(|state| state.documents.iter().any(missed)) {
