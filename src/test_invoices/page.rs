@@ -4,6 +4,7 @@ use super::content::{decimal, Country, Invoice, Language, Layout};
 use anyhow::{anyhow, Context, Result};
 use chrono::{Datelike, NaiveDate};
 use krilla::color::rgb;
+use krilla::embed::{AssociationKind, EmbeddedFile, MimeType};
 use krilla::geom::{PathBuilder, Point, Rect, Transform};
 use krilla::metadata::Metadata;
 use krilla::page::PageSettings;
@@ -24,8 +25,8 @@ const WHITE: Color = (255, 255, 255);
 
 type Color = (u8, u8, u8);
 
-/// `edition` tells two files with the same invoice apart.
-pub fn render(invoice: &Invoice, edition: &str) -> Result<Vec<u8>> {
+/// `edition` tells two files with the same invoice apart, and `data` is the e-invoice in the PDF.
+pub fn render(invoice: &Invoice, edition: &str, data: Option<String>) -> Result<Vec<u8>> {
     let mut document = Document::new();
     document.set_metadata(
         Metadata::new()
@@ -36,6 +37,18 @@ pub fn render(invoice: &Invoice, edition: &str) -> Result<Vec<u8>> {
                 invoice.supplier.name, invoice.number
             )),
     );
+    if let Some(data) = data {
+        document.embed_file(EmbeddedFile {
+            path: "factur-x.xml".into(),
+            mime_type: MimeType::new("text/xml"),
+            description: Some("Factur-X invoice".into()),
+            association_kind: AssociationKind::Alternative,
+            data: data.into_bytes().into(),
+            modification_date: None,
+            compress: Some(true),
+            location: None,
+        });
+    }
     let settings = PageSettings::from_wh(PAGE.0, PAGE.1).context("Invalid page size")?;
     let mut page = document.start_page_with(settings);
     {
