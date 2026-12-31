@@ -5233,7 +5233,7 @@ function inboxVendorPicker(doc, assign, detected) {
     const evidence = candidate?.evidence;
     suggestion.replaceChildren();
     if (detectedName && (detectedName !== current?.name || evidence)) {
-      suggestion.append(`Detected vendor: ${detectedName}`, candidate?.ocr ? h("span", { class: "badge", "data-field-source": "ocr" }, "OCR") : null);
+      suggestion.append(`Detected vendor: ${detectedName}`, candidate?.ocr ? h("span", { class: "badge", "data-field-source": "ocr" }, "OCR") : "");
     }
     if (evidence) {
       suggestion.append(" ", h("button", { class: "btn sm", "aria-label": `Source for detected vendor, page ${evidence.page}`,

@@ -25,6 +25,14 @@ test('loads evidence and conflicts without changing invoice or export state',asy
   assert.ok(app.nodes.some(n=>n.children.includes('Blank')));
   assert.deepEqual(app.calls.map(c=>c.method),['GET']);
 });
+test('the Inbox shows payment values that are only printed',async()=>{
+  const response=data(); response.analysis.instructions[0].qr={};
+  const app=harness(response);
+  const section=app.context.paymentPanel({id:'doc',status:'pending'}); await section.paymentReady;
+  // A null among the nodes fails the check in replaceChildren, and the panel shows the error instead.
+  assert.equal(section.textContent,undefined);
+  assert.ok(section.children.some(n=>n.children.includes('Your payment values')));
+});
 test('only explicit adoption and save writes the payment endpoint',async()=>{
   const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
   const adopt=app.nodes.find(n=>n['aria-label']==='Use printed Amount to pay');
