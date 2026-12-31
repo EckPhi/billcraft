@@ -265,6 +265,29 @@ async fn the_routes_belong_to_one_organization_and_wait_for_the_run() {
 }
 
 #[tokio::test]
+async fn the_expensive_invoice_of_a_series_is_noticed() {
+    for expensive in [true, false] {
+        let world = World::new(json!({
+            "arrival": "accepted", "content": "series", "months": 8, "expensive": expensive,
+        }))
+        .await;
+        world.run();
+        let found = crate::attention::overview(&world.app.store, &world.org, Utc::now());
+        let issues = found.unwrap().issues.into_iter();
+        let higher = issues.filter(|issue| issue.kind == crate::attention::Kind::HigherPrice);
+        assert_eq!(higher.count(), usize::from(expensive));
+        let (_, docs) = world.call("GET", "/api/documents", Value::Null).await;
+        let docs = docs.as_array().unwrap().iter();
+        let noticed = docs.filter(|doc| doc["price_notice"].is_object());
+        assert_eq!(noticed.count(), usize::from(expensive));
+        let (_, page) = world.call("GET", "/api/invoices", Value::Null).await;
+        let page = page["docs"].as_array().unwrap().iter();
+        let noticed = page.filter(|doc| doc["price_notice"].is_object());
+        assert_eq!(noticed.count(), usize::from(expensive));
+    }
+}
+
+#[tokio::test]
 async fn a_series_with_a_gap_is_noticed() {
     for (missing, months) in [(true, 12), (false, 12), (true, 4)] {
         let world = World::new(json!({

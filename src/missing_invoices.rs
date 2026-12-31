@@ -570,7 +570,7 @@ fn same(a: &Entry, b: &Entry) -> bool {
 }
 
 /// Leaves out copies. The first one that arrived stays, with what only the copy knows.
-fn unique(entries: Vec<Entry>) -> Vec<Entry> {
+pub(crate) fn unique(entries: Vec<Entry>) -> Vec<Entry> {
     let mut list: Vec<(Entry, Vec<String>)> = Vec::new();
     for mut entry in entries {
         entry.number = plain(&entry.number);

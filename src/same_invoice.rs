@@ -60,6 +60,9 @@ pub struct Values {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<f64>,
     pub currency: String,
+    /// The first and last day of the service.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub period: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
 }
 
 /// A document whose question is over.
@@ -606,18 +609,23 @@ fn read(store: &crate::store::Store, doc: &Document) -> anyhow::Result<Option<Va
         crate::payment::invoice::suggestions(analysis.as_ref(), Some(&text), &org.name).values;
     let value = |field: &str| found.get(field).map(|found| found.value.trim().to_owned());
     let data = text.e_invoice.as_ref().and_then(|read| read.data());
-    let detailed = analysis.as_ref().and_then(|analysis| {
-        let fields = &analysis.detailed_invoice.details.fields;
-        let total = fields.get(&Field::Total)?.as_ref()?;
-        Some(total.value.clone())
-    });
+    let detailed = |field: Field| {
+        let fields = &analysis.as_ref()?.detailed_invoice.details.fields;
+        Some(fields.get(&field)?.as_ref()?.value.clone())
+    };
+    let period = data.and_then(|data| data.period.clone());
+    let period = period.or_else(|| detailed(Field::ServiceStart).zip(detailed(Field::ServiceEnd)));
+    let period = period.and_then(|(from, through)| from.parse().ok().zip(through.parse().ok()));
     let total = data.and_then(|data| data.total.clone());
-    let total = total.or(detailed).or_else(|| value("amount"));
+    let total = total
+        .or_else(|| detailed(Field::Total))
+        .or_else(|| value("amount"));
     Ok(Some(Values {
         number: value("invoice_id").unwrap_or_default(),
         date: value("date").unwrap_or_default(),
         total: total.and_then(|total| total.parse().ok()),
         currency: value("currency").unwrap_or_default(),
+        period: period.filter(|(from, through)| from <= through),
     }))
 }
 

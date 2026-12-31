@@ -30,10 +30,12 @@ pub(in crate::web) enum Field {
     Acceptance,
     /// How often invoices should arrive.
     Rhythm,
+    /// Whether much higher invoices are pointed out.
+    PriceNotice,
 }
 
 impl Field {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Name,
         Self::ContactEmail,
         Self::Website,
@@ -43,6 +45,7 @@ impl Field {
         Self::Bank,
         Self::Acceptance,
         Self::Rhythm,
+        Self::PriceNotice,
     ];
 
     fn values(self, vendor: &Vendor) -> Vec<String> {
@@ -60,6 +63,10 @@ impl Field {
             Self::Rhythm => {
                 let value = json!(vendor.rhythm);
                 return vec![value.as_str().unwrap_or_default().into()];
+            }
+            Self::PriceNotice => {
+                let off = vendor.price_notice == PriceNotice::Off;
+                return vec![if off { "off".into() } else { String::new() }];
             }
             Self::Acceptance => {
                 let value = json!(vendor.acceptance);
@@ -84,6 +91,7 @@ impl Field {
             }
             Self::Acceptance => vendor.acceptance = from.acceptance.clone(),
             Self::Rhythm => vendor.rhythm = from.rhythm,
+            Self::PriceNotice => vendor.price_notice = from.price_notice,
         }
     }
 }

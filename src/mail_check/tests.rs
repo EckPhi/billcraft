@@ -634,6 +634,68 @@ mod intake {
     }
 
     #[tokio::test]
+    async fn auto_accept_can_wait_for_much_higher_invoices() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        let read = |month: u32, total: &str| {
+            read(&format!(
+                "Rechnung\nRechnungsnummer: {month}7\nRechnungsdatum: 05.{month:02}.2026\n\
+                 Gesamtbetrag {total} EUR\n"
+            ))
+        };
+        for month in 1..=5 {
+            let name = format!("{month}.pdf");
+            mail.receive(&[&name]);
+            mail.save(&name, read(month, "50,00"));
+            assert_eq!(mail.doc(&name).status, DocStatus::Accepted);
+        }
+        // Without the setting, it is only a notice.
+        mail.receive(&["6.pdf"]);
+        mail.save("6.pdf", read(6, "90,00"));
+        assert_eq!(mail.doc("6.pdf").status, DocStatus::Accepted);
+
+        let path = format!("/api/orgs/{}", mail.integration.org_id);
+        let (status, _) = mail
+            .ask("PATCH", &path, json!({"price_notice_percent": 3}))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let holds = json!({"price_notice_holds": true, "price_notice_percent": 50});
+        let (status, _) = mail.ask("PATCH", &path, holds).await;
+        assert_eq!(status, StatusCode::OK);
+        mail.receive(&["7.pdf"]);
+        mail.save("7.pdf", read(7, "140,00"));
+        assert_eq!(mail.doc("7.pdf").status, DocStatus::Pending);
+        assert_eq!(mail.exports(), 6);
+        let (_, docs) = mail.ask("GET", "/api/documents", Value::Null).await;
+        let mut docs = docs.as_array().unwrap().iter();
+        let doc = docs.find(|doc| doc["status"] == "pending").unwrap();
+        assert_eq!(doc["price_notice"]["percent"], 180, "{doc}");
+
+        // Turning Auto Accept on again does not take it either.
+        let auto = json!({"acceptance": "auto_accepted"});
+        let (_, body) = mail.ask("PATCH", "/api/vendors/acme", auto).await;
+        assert_eq!(
+            (&body["accepted"], &body["higher_price"]),
+            (&json!(0), &json!(1))
+        );
+        settle_now(&mail.app);
+        assert_eq!(mail.doc("7.pdf").status, DocStatus::Pending);
+        // While a person corrects it, it is not accepted.
+        mail.receive(&["8.pdf"]);
+        mail.save("8.pdf", read(8, "500,00"));
+        let path = format!("/api/documents/{}", mail.doc("8.pdf").id);
+        let (status, _) = mail.ask("PATCH", &path, json!({"amount": 50.0})).await;
+        assert_eq!(status, StatusCode::OK);
+        settle_now(&mail.app);
+        assert_eq!(mail.doc("8.pdf").status, DocStatus::Pending);
+        // The reason can end, for example when the service period is read later.
+        let off = json!({"price_notice": "off"});
+        mail.ask("PATCH", "/api/vendors/acme", off).await;
+        settle_now(&mail.app);
+        assert_eq!(mail.doc("7.pdf").status, DocStatus::Accepted);
+        assert!(!mail.doc("7.pdf").accepted_by_person);
+    }
+
+    #[tokio::test]
     async fn a_person_can_say_that_it_is_an_invoice() {
         let mut mail = Mail::new(Acceptance::AutoAccepted);
         mail.receive(&["b.pdf"]);

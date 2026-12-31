@@ -159,6 +159,7 @@ impl Settings {
                 Kind::NoDueDate
                 | Kind::TypeQuestion
                 | Kind::SameInvoice
+                | Kind::HigherPrice
                 | Kind::MissingTag
                 | Kind::MissingPdf
                 | Kind::ExportFailed
@@ -181,6 +182,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::PaymentUnknown => "Invoices with an unknown payment",
         Kind::TypeQuestion => "Documents that may be credit notes",
         Kind::SameInvoice => "Invoices that may have arrived twice",
+        Kind::HigherPrice => "Invoices that are much higher than usual",
         Kind::MissingTag => "Invoices without a needed tag",
         Kind::MissingPdf => "Invoices without a PDF",
         Kind::MissingInvoice => "Regular invoices that did not arrive",

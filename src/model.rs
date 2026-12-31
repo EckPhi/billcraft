@@ -154,6 +154,9 @@ pub struct Document {
     /// Other documents that seem to be the same invoice; see `crate::same_invoice`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_invoice: Option<crate::same_invoice::SameInvoice>,
+    /// A person accepted it in the Inbox and saw the notice about its price there, if it had one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accepted_by_person: bool,
 }
 
 /// Metadata key for the name of a mailed or uploaded file. It is not an invoice number.
@@ -333,6 +336,9 @@ pub struct Vendor {
     /// How often invoices should arrive. A person can change it.
     #[serde(default)]
     pub rhythm: crate::missing_invoices::Rhythm,
+    /// Whether BillCraft points out invoices that cost much more than usual.
+    #[serde(default)]
+    pub price_notice: crate::price_notice::PriceNotice,
     pub created_at: DateTime<Utc>,
 }
 
@@ -350,6 +356,7 @@ impl Vendor {
             acceptance: Acceptance::ManualReview,
             mail_decisions: Vec::new(),
             rhythm: Default::default(),
+            price_notice: Default::default(),
             created_at: Utc::now(),
         }
     }
@@ -932,9 +939,19 @@ pub struct Organization {
     /// Days after the due date before an unpaid invoice counts as overdue.
     #[serde(default)]
     pub overdue_after_days: u16,
+    /// From how many percent above the usual amount BillCraft points out an invoice. 0: never.
+    #[serde(default = "default_price_notice_percent")]
+    pub price_notice_percent: u16,
+    /// Auto Accept leaves such an invoice to a person.
+    #[serde(default)]
+    pub price_notice_holds: bool,
     #[serde(default)]
     pub export_pattern: ExportPattern,
     pub created_at: DateTime<Utc>,
+}
+
+fn default_price_notice_percent() -> u16 {
+    crate::price_notice::PERCENT
 }
 
 impl Organization {

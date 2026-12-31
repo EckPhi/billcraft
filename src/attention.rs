@@ -11,6 +11,7 @@ use crate::mail_check::Verdict;
 use crate::missing_invoices::{self, Entry, Late, Rhythm};
 use crate::model::*;
 use crate::plugin_store::missing::{self, Missing};
+use crate::price_notice;
 use crate::store::{hex, Store};
 use crate::tags::Catalog;
 use anyhow::{ensure, Context, Result};
@@ -49,6 +50,8 @@ pub(crate) enum Kind {
     TypeQuestion,
     /// Another document seems to be the same invoice.
     SameInvoice,
+    /// It costs much more than usual, and nobody looked at it in the Inbox.
+    HigherPrice,
     MissingTag,
     MissingPdf,
     /// A regular invoice of a vendor did not arrive.
@@ -466,6 +469,29 @@ impl Builder<'_> {
         }
     }
 
+    fn higher_prices(&mut self, today: NaiveDate) {
+        let unseen = |doc: &Document| price_notice::unseen(doc, today);
+        let state = self.state;
+        let notices = price_notice::notices(state, self.org, unseen);
+        for doc in &state.documents {
+            let Some(found) = notices.get(&doc.id) else {
+                continue;
+            };
+            let detail = format!(
+                "The total of {:.2} {} is {} % higher than the last {} invoices, usually {:.2} {}",
+                found.total,
+                found.currency,
+                found.percent,
+                found.count,
+                found.usual,
+                found.currency
+            );
+            // What is usual can change with older invoices that arrive later.
+            let facts = json!([format!("{:.2}", found.total), found.currency]);
+            self.invoice(Kind::HigherPrice, doc, "", facts, detail);
+        }
+    }
+
     fn missing_invoices(&mut self, today: NaiveDate) {
         let state = self.state;
         // On request, BillCraft also waits for the invoices of an ignored vendor.
@@ -687,6 +713,7 @@ fn evaluate(
         issue.destination = Some(month.destination);
         issue.months = vec![month.month];
     }
+    build.higher_prices(org.date(now));
     build.missing_invoices(org.date(now));
     build.collection(&plugins);
     build.plugins(&plugins);

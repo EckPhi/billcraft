@@ -1790,6 +1790,7 @@ impl PluginRun {
             tags: Default::default(),
             type_check: info.type_check,
             same_invoice: None,
+            accepted_by_person: false,
         };
         if let Some(saved) = self.app.store.add_document(doc, &pdf) {
             self.new += 1;
