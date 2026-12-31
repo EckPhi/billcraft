@@ -118,7 +118,24 @@ pub struct Endpoint {
     pub credential_field: Option<String>,
     #[serde(default)]
     pub credential_prefix: String,
+    /// A GET request that a delivery may use too, to look up what it needs. The exporter can add a
+    /// query. Left out of the grant unless set, so that existing approvals stay valid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lookup: bool,
+    /// How often one delivery may use the endpoint. Left out of the grant if it is not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_calls: Option<u8>,
 }
+
+impl Endpoint {
+    /// Whether requests only add to a delivery, such as those for tags. They share a time limit.
+    pub fn additional(&self) -> bool {
+        self.lookup || self.max_calls.is_some()
+    }
+}
+
+/// The most requests to one endpoint in a delivery.
+const MAX_ENDPOINT_CALLS: u8 = 32;
 
 #[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "UPPERCASE")]
@@ -252,6 +269,18 @@ impl Manifest {
                     ensure!(
                         (endpoint.method == Method::Get) == (endpoint.body == Body::None),
                         "Invalid endpoint method or body"
+                    );
+                    ensure!(
+                        !endpoint.lookup || endpoint.method == Method::Get,
+                        "Exporter lookups must be GET endpoints"
+                    );
+                    // A second upload of the document would create a second record.
+                    ensure!(
+                        endpoint.max_calls.is_none_or(|calls| {
+                            (1..=MAX_ENDPOINT_CALLS).contains(&calls)
+                                && (endpoint.lookup || endpoint.body == Body::Json)
+                        }),
+                        "Invalid exporter request limit"
                     );
                     if let Some(previous) = &endpoint.response_id_from {
                         ensure!(

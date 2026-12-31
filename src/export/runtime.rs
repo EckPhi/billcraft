@@ -12,7 +12,8 @@ use wasmtime::{
 };
 
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
-/// Fuel for a call, plus a share per input byte so a batch can grow with its documents.
+/// Fuel for a call, plus a share for each byte of the input and of host replies, so a batch can grow
+/// with its documents.
 const BASE_FUEL: u64 = 25_000_000;
 const FUEL_PER_BYTE: u64 = 1_000;
 /// Time for the guest to report a delivery that finished just before the deadline.
@@ -34,6 +35,8 @@ pub enum Operation {
 #[serde(deny_unknown_fields)]
 struct Outcome {
     reference: Option<String>,
+    /// What a completed delivery left out.
+    note: Option<String>,
     error: Option<String>,
     code: Option<String>,
     documents: Option<Vec<DocumentOutcome>>,
@@ -93,14 +96,15 @@ impl Failure {
 }
 
 pub enum Report {
-    Shared(String),
+    /// The reference, and what the delivery left out.
+    Shared(String, Option<String>),
     Documents(std::collections::BTreeMap<String, std::result::Result<String, Failure>>),
 }
 
 impl Report {
     pub fn shared(self) -> Result<String> {
         match self {
-            Self::Shared(reference) => Ok(reference),
+            Self::Shared(reference, _) => Ok(reference),
             Self::Documents(_) => anyhow::bail!("Expected a shared exporter result"),
         }
     }
@@ -195,6 +199,9 @@ fn guest_call(
         "Exporter host response exceeds guest buffer"
     );
     memory.write(&mut caller, out as usize, &bytes)?;
+    // The exporter reads the reply, so a long one must not use up what the delivery needs.
+    let fuel = caller.get_fuel()?;
+    caller.set_fuel(fuel.saturating_add(FUEL_PER_BYTE * bytes.len() as u64))?;
     Ok(bytes.len() as i32)
 }
 
@@ -326,6 +333,10 @@ fn report(
         result.code.is_none() || result.error.is_some(),
         "Exporter returned a failure code without an error"
     );
+    ensure!(
+        result.note.is_none() || result.reference.is_some() && result.error.is_none(),
+        "Exporter returned a note without a delivery"
+    );
     match (result.reference, result.error, result.documents) {
         (Some(reference), None, None) => {
             ensure!(
@@ -335,7 +346,11 @@ fn report(
                 "Exporter did not perform a delivery"
             );
             ensure!(reference.len() <= 4096, "Exporter reference exceeds limit");
-            Ok(Report::Shared(host.redact(&reference)))
+            let note = result
+                .note
+                .filter(|note| !note.trim().is_empty())
+                .map(|note| host.redact(&note.chars().take(1000).collect::<String>()));
+            Ok(Report::Shared(host.redact(&reference), note))
         }
         (reference, Some(error), None) => {
             // After a request arrived, do not rely on a code this version cannot interpret.

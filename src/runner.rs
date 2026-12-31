@@ -758,19 +758,19 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
                     .into()),
                 };
                 match result {
-                    Ok(Report::Shared(reference)) => {
+                    Ok(Report::Shared(reference, note)) => {
                         mark(
                             &app,
                             &contexts,
                             &ids,
                             &dest.id,
-                            Progress::Completed(reference),
+                            Progress::Completed(reference, note),
                         );
                     }
                     Ok(Report::Documents(reports)) => {
                         for (id, report) in reports {
                             let progress = match report {
-                                Ok(reference) => Progress::Completed(reference),
+                                Ok(reference) => Progress::Completed(reference, None),
                                 Err(failure) => Progress::Failed(failure),
                             };
                             mark(&app, &contexts, &[id], &dest.id, progress);
@@ -816,7 +816,8 @@ fn settle_interrupted(app: &App) {
 enum Progress {
     Started,
     Blocked(String),
-    Completed(String),
+    /// The reference, and what the delivery left out.
+    Completed(String, Option<String>),
     Failed(Failure),
 }
 
@@ -828,11 +829,11 @@ fn mark(
     dest: &str,
     progress: Progress,
 ) -> bool {
-    let (status, failure, reference) = match progress {
-        Progress::Started => (IN_PROGRESS, None, None),
-        Progress::Blocked(reason) => (BLOCKED, Some((None, reason, None)), None),
-        Progress::Completed(reference) => ("completed", None, Some(reference)),
-        Progress::Failed(f) => ("failed", Some((f.code, f.message, f.reference)), None),
+    let (status, failure, reference, note) = match progress {
+        Progress::Started => (IN_PROGRESS, None, None, None),
+        Progress::Blocked(reason) => (BLOCKED, Some((None, reason, None)), None, None),
+        Progress::Completed(reference, note) => ("completed", None, Some(reference), note),
+        Progress::Failed(f) => ("failed", Some((f.code, f.message, f.reference)), None, None),
     };
     let (code, error, created) = failure.map_or((None, None, None), |(code, error, reference)| {
         (code, Some(error), reference)
@@ -856,6 +857,7 @@ fn mark(
                     error: error.clone(),
                     code,
                     reference: reference.clone(),
+                    note: note.clone(),
                     existing,
                     warnings: contexts
                         .get(&d.id)
