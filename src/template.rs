@@ -142,6 +142,17 @@ fn is_device(name: &str) -> bool {
         || numbered.is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
 }
 
+/// The text of a pattern can have characters that a Windows file name cannot. `D:` would even lead
+/// to another drive.
+fn for_windows(name: &str) -> String {
+    let name = name.replace(['<', '>', ':', '"', '|', '?', '*'], "_");
+    if is_device(&name) {
+        format!("_{name}")
+    } else {
+        name
+    }
+}
+
 fn clean_segments(path: &str) -> String {
     static SEP: OnceLock<Regex> = OnceLock::new();
     let sep = SEP.get_or_init(|| Regex::new(r"([ ._-]){2,}").unwrap());
@@ -153,8 +164,8 @@ fn clean_segments(path: &str) -> String {
         })
         .filter(|s| !s.is_empty())
         .map(|seg| {
-            if cfg!(windows) && is_device(&seg) {
-                format!("_{seg}")
+            if cfg!(windows) {
+                for_windows(&seg)
             } else {
                 seg
             }
@@ -506,6 +517,14 @@ fn ymd(y: &str, m: &str, d: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pattern_text_becomes_a_windows_name() {
+        assert_eq!(for_windows("Acme: 7.pdf"), "Acme_ 7.pdf");
+        assert_eq!(for_windows("D:"), "D_");
+        assert_eq!(for_windows("nul.pdf"), "_nul.pdf");
+        assert_eq!(for_windows("Müller & Co.pdf"), "Müller & Co.pdf");
+    }
+
     #[test]
     fn device_names_of_windows_are_recognized() {
         for name in ["NUL", "nul.pdf", "Con .pdf", "COM1.a.pdf", "lpt9"] {

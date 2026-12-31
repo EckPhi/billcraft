@@ -391,7 +391,7 @@ includes them with English and German OCR data. On a desktop, install them (macO
 [Tesseract installer](https://github.com/UB-Mannheim/tesseract/wiki), where you select German under
 **Additional language data**). BillCraft also looks in
 `/opt/homebrew/bin` and `/usr/local/bin`, so the macOS app finds Homebrew's tools when started
-from the Finder. On Windows, it looks in `C:\Program Files\Tesseract-OCR` and in the folder of winget. After installing them, restart BillCraft: invoices that could not be read
+from the Finder. On Windows, it finds both without changes to `PATH`. After installing them, restart BillCraft: invoices that could not be read
 for lack of tools are read again.
 
 Limits per PDF: the first 200 pages, OCR for up to 20 image-only pages, 1 MiB of text and

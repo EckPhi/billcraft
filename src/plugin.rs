@@ -8,7 +8,7 @@ use crate::model::*;
 use crate::runner::App;
 use crate::template::{parse_amount, parse_date, render, render_value, value_to_text};
 use crate::type_check::TypeCheck;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context as _, Result};
 use base64::Engine;
 use chrono::Utc;
 use futures_util::future::BoxFuture;
@@ -200,7 +200,10 @@ impl PluginRun {
         let profile = app.store.profile_dir(&integration.id);
         if integration.fresh_session {
             // "Fresh browser for every run": no cookies or sign-in from earlier runs.
-            let _ = std::fs::remove_dir_all(&profile);
+            app.store
+                .remove_profile(&integration.id)
+                .await
+                .context("Could not remove the data of the last browser")?;
         }
         let display = app.vnc.get().map(|v| v.display.clone());
         let browser = Arc::new(

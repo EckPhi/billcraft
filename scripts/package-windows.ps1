@@ -23,6 +23,18 @@ try {
     Copy-Item "$root/assets/licenses/cosign.txt" (Join-Path $staging 'Cosign-LICENSE.txt')
     Copy-Item "$root/assets/licenses/noto-sans.txt" (Join-Path $staging 'Noto-Sans-LICENSE.txt')
 
+    # A new Windows does not have the Visual C++ runtime. Microsoft allows apps to bring it along.
+    $runtime = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
+        Sort-Object { [version] $_.Parent.Parent.Name } | Select-Object -Last 1
+    foreach ($file in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
+        Copy-Item (Join-Path $runtime $file) $staging
+    }
+    $dumpbin = Get-ChildItem "$env:ProgramFiles\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+    foreach ($file in & $dumpbin /nologo /dependents $Binary | Select-String '^\s+((vcruntime|msvcp|vcomp|concrt)\S*\.dll)\s*$') {
+        $name = $file.Matches[0].Groups[1].Value
+        if (-not (Test-Path (Join-Path $staging $name))) { throw "The installer does not have $name" }
+    }
+
     $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
     & $compiler /Q "/DVersion=$version" "/DFileVersion=$fileVersion" "/DRoot=$root" "/DStaging=$staging" `
         "/DOutputDir=$(Split-Path $Installer)" "/DOutputName=$([IO.Path]::GetFileNameWithoutExtension($Installer))" `

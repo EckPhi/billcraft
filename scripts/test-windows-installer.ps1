@@ -55,5 +55,6 @@ if (-not (Test-Path "$data\billcraft.sqlite3")) { throw 'The data folder has no 
 Install
 $uninstall = Start-Process "$app\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
 if ($uninstall.ExitCode -ne 0) { throw "The uninstaller failed: $($uninstall.ExitCode)" }
-Wait-For 'the uninstaller' { -not (Test-Path "$app\billcraft.exe") } | Out-Null
+# Nothing may stay behind, such as browser data beside the program.
+Wait-For 'the uninstaller' { -not (Test-Path $app) } | Out-Null
 if (-not (Test-Path "$data\billcraft.sqlite3")) { throw 'The uninstaller removed the data' }

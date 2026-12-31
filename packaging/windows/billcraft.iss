@@ -38,6 +38,8 @@ Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 [CustomMessages]
 en.WebViewMissing=BillCraft needs Microsoft Edge WebView2, which is missing on this computer. Open the Microsoft download page?
 de.WebViewMissing=BillCraft braucht Microsoft Edge WebView2. Es fehlt auf diesem Computer. Downloadseite von Microsoft öffnen?
+en.CloseBillCraft=BillCraft is open. Close it, then choose Retry.
+de.CloseBillCraft=BillCraft ist geöffnet. Bitte schließen und dann „Wiederholen“ wählen.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
@@ -66,6 +68,14 @@ end;
 function WebViewInstalled: Boolean;
 begin
   Result := HasVersion(HKLM32, 'SOFTWARE\' + WebViewKey) or HasVersion(HKCU, 'Software\' + WebViewKey);
+end;
+
+{ Windows cannot remove a running program. }
+function InitializeUninstall: Boolean;
+begin
+  Result := True;
+  while Result and CheckForMutexes('BillCraftWindow') do
+    Result := SuppressibleMsgBox(CustomMessage('CloseBillCraft'), mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

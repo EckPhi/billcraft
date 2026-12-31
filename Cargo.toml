@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:keyring", "dep:wry", "dep:tao", "dep:rfd", "dep:muda", "dep:objc2", "dep:objc2-app-kit", "dep:gtk", "dep:windows-sys"]
+desktop = ["dep:keyring", "dep:wry", "dep:tao", "dep:rfd", "dep:muda", "dep:objc2", "dep:objc2-app-kit", "dep:gtk"]
 # Sends exporter, supplier and ERP requests to local test services. Never enable it in a release.
 package-test = []
 
@@ -80,7 +80,7 @@ gtk = { version = "0.19", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", optional = true, default-features = false, features = ["windows-native"] }
-windows-sys = { version = "0.61", optional = true, features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 wat = "1"

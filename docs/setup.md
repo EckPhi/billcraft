@@ -87,7 +87,7 @@ and **Local**. Selecting Local starts local services on demand. An unavailable
 saved default falls back to Local and shows an error; select that server again to retry.
 An explicit `--instance` (or `BC_INSTANCE_URL`) override never starts local services
 unless you select Local. Use **Reload** to retry an unavailable override. Sign in through the server's usual login page in the window.
-Server sessions stay in the embedded browser; downloads ask where to save files.
+Server sessions stay in the embedded browser; downloads ask where to save files. On Windows, they go to the Downloads folder.
 Servers behind a path prefix are supported when the reverse proxy strips that prefix
 before forwarding requests (for example `https://example.com/billcraft/`).
 
@@ -127,7 +127,7 @@ To update, run the installer of the new version. It offers to close BillCraft fi
 
 The commands in this guide also work in a terminal, with
 `%LOCALAPPDATA%\Programs\BillCraft\billcraft.exe`. A terminal does not wait for BillCraft, because it is an app
-with a window. In PowerShell, add `| Out-Host` to wait for a command. `--credential-file` works only on
+with a window, and closing the terminal does not close the window. In PowerShell, add `| Out-Host` to wait for a command. `--credential-file` works only on
 macOS and Linux; use an environment variable for the API token.
 
 Source builds need the Visual Studio C++ build tools and CMake. `scripts/package-windows.ps1` builds the

@@ -62,7 +62,7 @@ mod totp;
 mod type_check;
 mod vnc;
 mod web;
-#[cfg(all(feature = "desktop", windows))]
+#[cfg(windows)]
 mod windows;
 
 #[cfg(all(feature = "package-test", feature = "desktop"))]
@@ -137,13 +137,7 @@ fn start_workers(
 
 fn main() -> anyhow::Result<()> {
     #[cfg(all(feature = "desktop", windows))]
-    if !windows::use_terminal() {
-        return run().inspect_err(windows::show_error);
-    }
-    run()
-}
-
-fn run() -> anyhow::Result<()> {
+    windows::use_terminal();
     if cli_commands::run_cli()? {
         return Ok(());
     }
@@ -153,6 +147,15 @@ fn run() -> anyhow::Result<()> {
     let opts = cli::parse_args()?;
     #[cfg(feature = "package-test")]
     test_endpoints::check()?;
+    #[cfg(all(feature = "desktop", windows))]
+    if !opts.serve_only {
+        windows::leave_terminal();
+        return run(opts).inspect_err(windows::show_error);
+    }
+    run(opts)
+}
+
+fn run(opts: cli::Options) -> anyhow::Result<()> {
     let store = Arc::new(store::Store::open_with(
         &opts.data_dir,
         secrets::Keys::Environment {

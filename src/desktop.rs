@@ -31,7 +31,8 @@ enum DesktopEvent {
         fallback: bool,
     },
     Navigate(String),
-    Download(bool),
+    /// Where the file is, if the download worked.
+    Download(Option<std::path::PathBuf>),
     NewerRelease,
     Stop,
 }
@@ -246,6 +247,9 @@ pub fn run(
     let download_proxy = proxy.clone();
     let context_dir = store.dir.join("desktop-webview");
     std::fs::create_dir_all(&context_dir)?;
+    // Without a folder, Windows would keep the data of the bar beside the program.
+    #[cfg(windows)]
+    let mut toolbar_context = WebContext::new(Some(context_dir.clone()));
     let mut context = WebContext::new(Some(context_dir));
     let content_builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_navigation_handler(move |url| {
@@ -265,6 +269,11 @@ pub fn run(
             wry::NewWindowResponse::Deny
         })
         .with_download_started_handler(|_, destination| {
+            // Windows can hang when a dialog opens here. The web view already chose a free name in
+            // the Downloads folder.
+            if cfg!(windows) {
+                return true;
+            }
             let name = destination
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -277,8 +286,9 @@ pub fn run(
                 None => false,
             }
         })
-        .with_download_completed_handler(move |_, _, success| {
-            let _ = download_proxy.send_event(DesktopEvent::Download(success));
+        .with_download_completed_handler(move |_, path, success| {
+            let path = success.then(|| path.unwrap_or_default());
+            let _ = download_proxy.send_event(DesktopEvent::Download(path));
         });
     let content_builder = if let Some(url) = &initial_url {
         content_builder.with_url(format!("{url}/"))
@@ -288,7 +298,11 @@ pub fn run(
 
     // Only this bundled toolbar has IPC. Instance pages cannot read local preferences or invoke native commands.
     let shell_proxy = proxy.clone();
-    let toolbar_builder = WebViewBuilder::new()
+    #[cfg(windows)]
+    let toolbar_builder = WebViewBuilder::new_with_web_context(&mut toolbar_context);
+    #[cfg(not(windows))]
+    let toolbar_builder = WebViewBuilder::new();
+    let toolbar_builder = toolbar_builder
         .with_html(include_str!("../web/desktop.html"))
         .with_navigation_handler(|url| is_built_in(&url))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
@@ -424,7 +438,19 @@ pub fn run(
                     }
                 }
                 Event::UserEvent(DesktopEvent::Navigate(url)) => { content.load_url(&url)?; }
-                Event::UserEvent(DesktopEvent::Download(success)) => { profiles.message = if success { "Download saved." } else { "Download failed or was cancelled." }.into(); }
+                Event::UserEvent(DesktopEvent::Download(path)) => {
+                    profiles.message = match path {
+                        Some(path) if cfg!(windows) => format!("Saved as {}.", path.display()),
+                        Some(_) => "Download saved.".into(),
+                        None => "Download failed or was cancelled.".into(),
+                    };
+                }
+                // Windows gives the focus to the window, not to the page in it.
+                #[cfg(windows)]
+                Event::WindowEvent { event: WindowEvent::Focused(true), .. } => {
+                    if expanded { &toolbar } else { &content }.focus()?;
+                    return Ok(());
+                }
                 Event::UserEvent(DesktopEvent::NewerRelease) => { profiles.newer_release = store.newer_release.get(&store); }
                 Event::LoopDestroyed => {},
                 _ => return Ok(()),

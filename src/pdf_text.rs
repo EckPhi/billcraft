@@ -110,17 +110,35 @@ pub struct Tools {
     pub languages: String,
 }
 
+/// winget unpacks Poppler to `<package>/poppler-<version>/Library/bin`.
+fn winget_poppler(packages: &Path) -> Vec<PathBuf> {
+    let folders = |dir: &Path, start: &str| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(start))
+            .map(|entry| entry.path())
+            .collect()
+    };
+    folders(packages, "oschwartz10612.Poppler")
+        .iter()
+        .flat_map(|package| folders(package, "poppler-"))
+        .map(|version| version.join("Library/bin"))
+        .collect()
+}
+
 impl Tools {
     pub fn from_env() -> Self {
         let mut dirs: Vec<PathBuf> = std::env::var_os("BC_PDF_TOOLS_DIR")
             .map(|dir| std::env::split_paths(&dir).collect())
             .unwrap_or_default();
         if cfg!(windows) {
-            // The Tesseract installer does not change PATH. Programs from winget are in the second
-            // folder, which is in PATH only after the next sign-in.
+            // The Tesseract installer does not change PATH. winget does, but a running desktop can
+            // keep the old one until the next sign-in.
             let folder = |name, path| Some(PathBuf::from(std::env::var_os(name)?).join(path));
             dirs.extend(folder("ProgramFiles", "Tesseract-OCR"));
-            dirs.extend(folder("LOCALAPPDATA", r"Microsoft\WinGet\Links"));
+            if let Some(packages) = folder("LOCALAPPDATA", r"Microsoft\WinGet\Packages") {
+                dirs.extend(winget_poppler(&packages));
+            }
         } else {
             dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
         }
@@ -828,6 +846,17 @@ mod tests {
             assert_eq!(version, 12);
             assert_eq!(store.text_rows().unwrap(), 0);
         }
+    }
+
+    #[test]
+    fn finds_poppler_from_winget() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = "oschwartz10612.Poppler_Microsoft.Winget.Source_8wekyb3d8bbwe";
+        let bin = dir.path().join(package).join("poppler-25.07.0/Library/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(dir.path().join("Other.Package/poppler-1")).unwrap();
+        assert_eq!(winget_poppler(dir.path()), [bin]);
+        assert!(winget_poppler(&dir.path().join("missing")).is_empty());
     }
 
     // ---------- extraction, with stand-in tools ----------

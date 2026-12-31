@@ -416,6 +416,10 @@ impl Browser {
             .stdout(std::process::Stdio::null())
             .kill_on_drop(true);
         let mut child = cmd.spawn().context("Could not start the browser")?;
+        #[cfg(windows)]
+        if let Some(process) = child.raw_handle() {
+            crate::windows::stop_with_billcraft(process);
+        }
         let stderr = child
             .stderr
             .take()
