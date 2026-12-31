@@ -19,6 +19,8 @@ use std::time::Duration;
 
 /// How often to look for changes. Without any, this only asks SQLite for two numbers.
 const LOOK: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 });
+/// How long a list for the ERP waits for the changes before it.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 /// The ERP says what changed, but not after a direct change in its database.
 const AGAIN: i64 = 3600;
 /// After a failure that can come from this vendor or from the ERP.
@@ -72,6 +74,7 @@ async fn converse(
         if store.erp_live.contact(org, revision).is_none() {
             continue;
         }
+        let look = store.erp_live.look_begins(org, revision);
         let changes = saved_changes(store);
         let wanted = with_org(store, org, |_, db| {
             let scope = scope(org, &seen(db, org, revision)?);
@@ -83,7 +86,20 @@ async fn converse(
             last = changes;
             *failures = 0;
         }
+        store.erp_live.look_ends(org, revision, look);
     }
+}
+
+/// Waits until everything that arrived until now is read, sent and compared. After a failure, or if
+/// it takes too long, the previous values have to do.
+pub(super) async fn catch_up(store: &Store, org: &str, revision: &str) {
+    let (began, _) = store.erp_live.looks(org, revision);
+    let ended = async {
+        while store.erp_live.looks(org, revision).1 <= began {
+            tokio::time::sleep(LOOK / 10).await;
+        }
+    };
+    let _ = tokio::time::timeout(PATIENCE, ended).await;
 }
 
 async fn pass(

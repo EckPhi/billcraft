@@ -685,7 +685,7 @@ async fn people_in_the_erp_link_start_and_decide() {
         RequestOutcome::Known
     );
 
-    world.synced(&id, "start").await;
+    // The ERP asks for the next list at once. It already has what the request before it changed.
     let found = find("second").await;
     assert_eq!(found["linked"], json!(["V1"]));
     let row = &found["waiting"][0];
@@ -704,6 +704,11 @@ async fn people_in_the_erp_link_start_and_decide() {
     );
     world.synced(&id, "synced").await;
     assert_eq!(world.own(&id).profile.vat_id, "ATU87654321");
+    world.edits("V1", |vendor| {
+        vendor.values.iban = text(OTHER_IBAN);
+    });
+    let found = find("third").await;
+    assert_eq!(found["waiting"][0]["details"][0]["erp"], OTHER_IBAN);
 
     // Nobody in BillCraft has seen the account of a vendor that was created from the ERP.
     let create = json!({"record": "V4", "version": "1", "person": "Ada"});

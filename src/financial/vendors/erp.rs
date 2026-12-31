@@ -141,6 +141,8 @@ async fn find(
     input: &FindInput,
 ) -> Result<Value, Error> {
     let org = &scope.organization;
+    // The ERP asks right after a change. It does not ask again soon, so the list needs that change.
+    super::sync::catch_up(store, org, revision).await;
     let loose = compare(session, store, org, revision).await?;
     with_org(store, org, |state, db| {
         let (record, _) = super::active(db, org, revision)?;
