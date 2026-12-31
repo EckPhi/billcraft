@@ -103,9 +103,12 @@ fn few_or_irregular_invoices_say_nothing() {
 
 #[test]
 fn a_shop_with_many_random_orders_says_nothing() {
-    // Reproducible pseudo-random orders, about five a month.
+    // Reproducible pseudo-random orders, from one to five a month.
     let mut false_alarms = 0;
-    for seed in 0..40_u64 {
+    for (rate, seed) in [12, 30, 60]
+        .into_iter()
+        .flat_map(|rate| (0..15_u64).map(move |seed| (rate, seed)))
+    {
         let mut state = seed * 7919 + 1;
         let mut next = |limit: u64| {
             state = state
@@ -122,11 +125,11 @@ fn a_shop_with_many_random_orders_says_nothing() {
                 amount: Some(5.0 + next(20_000) as f64 / 100.0),
                 ..Entry::default()
             });
-            date = date + Days::new(next(12));
+            date = date + Days::new(next(rate));
         }
         false_alarms += usize::from(!found(&list, "2026-06-20").is_empty());
     }
-    assert!(false_alarms <= 1, "{false_alarms} of 40");
+    assert!(false_alarms <= 2, "{false_alarms} of 45");
 }
 
 #[test]
@@ -285,4 +288,99 @@ fn dates_far_in_the_future_are_mistakes() {
     list.extend(entries(&[("2062-07-05", 50.0)]));
     assert_eq!(found(&list, "2026-07-20"), one(&last, "2026-07-05"));
     assert_eq!(chosen(&list, Rhythm::Monthly, "2026-07-20").len(), 1);
+}
+
+fn replaced(list: &[Entry], index: usize, date: &str) -> Vec<Entry> {
+    let mut list = list.to_vec();
+    list[index].date = day(date);
+    list
+}
+
+#[test]
+fn an_invoice_with_a_late_date_has_arrived() {
+    let list = every(1, "2026-01-05", 8, 50.0);
+    for date in ["2026-05-20", "2026-06-03"] {
+        let list = replaced(&list, 4, date);
+        for rhythm in [Rhythm::Automatic, Rhythm::Monthly] {
+            assert_eq!(chosen(&list, rhythm, "2026-08-10"), [], "{date}");
+        }
+    }
+    for rhythm in [Rhythm::Automatic, Rhythm::Monthly] {
+        for today in ["2026-05-20", "2026-06-03", "2026-06-15"] {
+            let list = replaced(&list, 4, "2026-05-20");
+            assert_eq!(chosen(&list[..5], rhythm, today), [], "{today}");
+        }
+    }
+    let quarterly = replaced(&every(3, "2025-01-05", 6, 50.0), 3, "2025-10-23");
+    assert_eq!(found(&quarterly, "2026-05-01"), []);
+    let yearly = replaced(&every(12, "2022-01-05", 5, 50.0), 4, "2026-02-12");
+    assert_eq!(found(&yearly, "2026-03-01"), []);
+    // The supplier moves the date for good.
+    let mut moved = every(1, "2026-01-05", 5, 50.0);
+    moved.extend(every(1, "2026-06-20", 5, 50.0));
+    for today in ["2026-06-25", "2026-07-25", "2026-08-25", "2026-10-25"] {
+        let known = moved.iter().filter(|entry| entry.date <= day(today));
+        let known: Vec<_> = known.cloned().collect();
+        assert_eq!(found(&known, today), [], "{today}");
+    }
+}
+
+#[test]
+fn a_much_higher_price_is_no_missing_invoice() {
+    for (months, amount) in [(1, 65.0), (3, 60.0), (12, 200.0)] {
+        let mut list = every(1, "2026-01-05", 6, 20.0);
+        list.extend(every(months, "2026-07-05", 6, amount));
+        for today in ["2026-07-20", "2026-08-20", "2026-10-20", "2026-12-20"] {
+            let known = list.iter().filter(|entry| entry.date <= day(today));
+            let known: Vec<_> = known.cloned().collect();
+            assert_eq!(found(&known, today), [], "every {months} on {today}");
+        }
+    }
+}
+
+#[test]
+fn copies_can_differ_a_little() {
+    let list: Vec<_> = (0..6)
+        .map(|index| Entry {
+            number: format!("A-10{index}"),
+            source: "shop".into(),
+            ..every(1, "2026-01-05", 6, 50.0)[index].clone()
+        })
+        .collect();
+    let changes: [fn(&mut Entry); 4] = [
+        |copy| copy.number = format!("RE{}", copy.number),
+        |copy| copy.number = "Customer 7".into(),
+        |copy| (copy.number, copy.amount) = (String::new(), None),
+        |copy| (copy.number, copy.date) = (String::new(), copy.date + Days::new(1)),
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        let mut copies = list.clone();
+        for copy in &mut copies {
+            (copy.id, copy.source) = (format!("copy {}", copy.id), "mail".into());
+            change(copy);
+        }
+        let mut both = [list.clone(), copies].concat();
+        assert_eq!(found(&both, "2026-07-20").len(), 1, "change {index}");
+        // One of the sources is enough.
+        both.push(Entry {
+            id: "new".into(),
+            date: day("2026-07-05"),
+            amount: Some(50.0),
+            source: "mail".into(),
+            ..Entry::default()
+        });
+        assert_eq!(found(&both, "2026-07-20"), [], "change {index}");
+    }
+}
+
+#[test]
+fn a_later_copy_with_an_earlier_date_changes_nothing() {
+    let mut list = every(1, "2026-01-05", 6, 50.0);
+    list[5].number = "R-6".into();
+    let before = found(&list, "2026-07-20");
+    let mut copy = list[5].clone();
+    (copy.id, copy.source) = ("copy".into(), "mail".into());
+    copy.date = day("2026-06-04");
+    list.push(copy);
+    assert_eq!(found(&list, "2026-07-20"), before);
 }

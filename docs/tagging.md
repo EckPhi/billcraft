@@ -271,13 +271,16 @@ BillCraft works out from the invoice dates whether a vendor sends invoices every
 months, or every year. If the next one is late, it is listed with the date it was expected and the last invoice. The
 warning goes away when the invoice arrives, also while it still waits in the Inbox. This needs no ERP and no bank data.
 
-- It takes four regular invoices, or three for six months and a year. Vendors with irregular invoices get no warning.
+- It takes four regular invoices, or three for six months and a year, and two more if both the dates and the prices vary a
+  lot. Vendors with irregular invoices get no warning. A vendor whose orders happen to look regular can still get one.
 - An invoice is late 7 days after the expected date for a monthly rhythm, and up to 21 days for a yearly one. If the
   dates of a vendor vary more, BillCraft waits longer.
-- Several contracts with one vendor are followed separately if they have their own tags or their own nearly constant
-  price. With other amounts, one invoice can hide another that is missing.
+- An invoice with a much later date than usual still counts for the period without one.
+- Several contracts with one vendor are followed separately if they have their own tags, or their own nearly constant
+  price and day of the month (up to 4 days apart). Otherwise one invoice can hide another that is missing.
+- After a new price that is at least three times as high or low, BillCraft waits until it sees the rhythm again.
 - Credit notes, documents in the trash, ignored documents and PDFs that are probably not invoices do not count. The same
-  invoice from two sources counts once.
+  invoice from two sources counts once, also if a mailed copy has no number yet.
 - The warning names a likely reason: collecting from the integration of the last invoice failed, its sign-in expired, or it
   has not run since the expected date.
 - After six months, or a year for a yearly rhythm, BillCraft assumes that the contract ended and the warning

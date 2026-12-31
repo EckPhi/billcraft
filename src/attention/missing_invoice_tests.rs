@@ -155,6 +155,8 @@ fn a_person_decides_about_the_vendor_or_the_invoice() {
     assert!(world.found().is_empty());
     world.vendor(|vendor| vendor.rhythm = Rhythm::Monthly);
     assert_eq!(world.found().len(), 1);
+    world.add(7, json!({"status": "ignored"}));
+    assert!(world.found().is_empty());
 }
 
 #[test]

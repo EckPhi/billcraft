@@ -2,7 +2,7 @@
 //! nothing, because a wrong warning costs more trust than a missing one.
 use chrono::{Days, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[cfg(test)]
 mod tests;
@@ -116,6 +116,13 @@ impl Rhythm {
         }
     }
 
+    /// Whether so many invoices, on average so many days away from their dates, show this rhythm.
+    /// `same_price` says that they are alike in another way.
+    fn shown_by(self, length: usize, days: f64, same_price: bool) -> bool {
+        let chance = !same_price && days * 3.0 > self.tolerance() as f64;
+        length >= self.needed() + if chance { 2 } else { 0 }
+    }
+
     /// How many periods can pass between two invoices of the same contract.
     fn longest_gap(self) -> u32 {
         if self.months() < 6 {
@@ -136,19 +143,23 @@ impl Rhythm {
         expected.checked_add_months(months).unwrap_or(expected)
     }
 
+    /// The most days between two invoices of the same contract.
+    fn furthest(self, tolerance: i64) -> i64 {
+        i64::from(self.months() * self.longest_gap()) * 31 + tolerance
+    }
+
     /// The periods between two invoices, and the days that the second one is late.
     fn periods(self, from: NaiveDate, to: NaiveDate, tolerance: i64) -> Option<(u32, i64)> {
         let days = (to - from).num_days();
         let months = i64::from(self.months());
         // This is asked for every pair, and the calendar takes time.
-        if days < months * 28 - tolerance
-            || days > months * 31 * i64::from(self.longest_gap()) + tolerance
-        {
+        if days < months * 28 - tolerance || days > self.furthest(tolerance) {
             return None;
         }
-        let away = |periods| (to - self.after(from, periods)).num_days();
-        let periods = (1..=self.longest_gap()).min_by_key(|periods| away(*periods).abs())?;
-        Some((periods, away(periods))).filter(|(_, days)| days.abs() <= tolerance)
+        let nearest = (days as f64 / (30.44 * months as f64)).round() as u32;
+        let periods = nearest.clamp(1, self.longest_gap());
+        let away = (to - self.after(from, periods)).num_days();
+        (away.abs() <= tolerance).then_some((periods, away))
     }
 }
 
@@ -171,6 +182,33 @@ fn similar(a: &Entry, b: &Entry) -> bool {
 struct Series {
     rhythm: Rhythm,
     items: Vec<usize>,
+    /// Invoices after which nobody can say what comes next, because the price is very different.
+    unsure: Vec<usize>,
+}
+
+/// An invoice that can come before another one of the same contract.
+struct Link {
+    from: usize,
+    score: f64,
+    /// Periods without an invoice in between.
+    skipped: u32,
+    days: i64,
+}
+
+struct Links {
+    rhythm: Rhythm,
+    /// They only join invoices with a similar price, or nearly all have the same.
+    same_price: bool,
+    before: HashMap<usize, Vec<Link>>,
+}
+
+#[derive(Default)]
+struct Chain {
+    score: f64,
+    length: usize,
+    skipped: u32,
+    days: i64,
+    before: Option<usize>,
 }
 
 struct Vendor {
@@ -199,66 +237,116 @@ impl Vendor {
         known.len() >= 3 && same.count() * 4 >= known.len() * 3
     }
 
-    /// The best chain of regular invoices that ends at each invoice, with the best one first.
-    /// `narrow` only joins invoices with nearly the same price and day.
-    fn chains(&self, pool: &[usize], rhythm: Rhythm, narrow: bool) -> Vec<Series> {
+    /// Which invoices can follow each other. `narrow` only joins those with nearly the same price
+    /// and day.
+    fn links(&self, pool: &[usize], rhythm: Rhythm, narrow: bool) -> Links {
         let steady = self.steady(pool);
         let tolerance = if narrow {
             rhythm.narrow()
         } else {
             rhythm.tolerance()
         };
-        // Score, length, skipped periods and the invoice before it.
-        let mut best: Vec<(f64, usize, u32, Option<usize>)> = Vec::with_capacity(pool.len());
+        let mut before = HashMap::new();
         for (index, item) in pool.iter().enumerate() {
-            let mut found = (0.0, 1, 0, None);
-            for before in 0..index {
-                let (a, b) = (&self.list[pool[before]], &self.list[*item]);
-                let Some((periods, days)) = rhythm.periods(a.date, b.date, tolerance) else {
-                    continue;
-                };
+            let mut found = Vec::new();
+            for earlier in pool[..index].iter().rev() {
+                let (a, b) = (&self.list[*earlier], &self.list[*item]);
+                if (b.date - a.date).num_days() > rhythm.furthest(tolerance) {
+                    break;
+                }
                 let ratio = ratio(a, b);
                 if narrow && ratio.is_none_or(|ratio| ratio > SIMILAR)
                     || steady && ratio.is_some_and(|ratio| ratio >= JUMP)
                 {
                     continue;
                 }
+                let Some((periods, days)) = rhythm.periods(a.date, b.date, tolerance) else {
+                    continue;
+                };
                 let price = ratio.map_or(0.5, |ratio| 1.0 / ratio);
                 let close = 1.0 - days.abs() as f64 / (tolerance + 1) as f64;
-                let (score, length, skipped, _) = best[before];
-                let score = score + 1.0 + (price + close) / 2.0 - f64::from(periods - 1);
-                if score > found.0 {
-                    found = (score, length + 1, skipped + periods - 1, Some(before));
+                found.push(Link {
+                    from: *earlier,
+                    score: 1.0 + (price + close) / 2.0 - f64::from(periods - 1),
+                    skipped: periods - 1,
+                    days: days.abs(),
+                });
+            }
+            before.insert(*item, found);
+        }
+        Links {
+            rhythm,
+            same_price: narrow || steady,
+            before,
+        }
+    }
+
+    /// The best chain of regular invoices that ends at each invoice, with the best one first.
+    fn chains(&self, pool: &[usize], links: &Links) -> Vec<Series> {
+        let rhythm = links.rhythm;
+        let mut best: HashMap<usize, Chain> = HashMap::with_capacity(pool.len());
+        for item in pool {
+            let mut found = Chain {
+                length: 1,
+                ..Chain::default()
+            };
+            for link in &links.before[item] {
+                // Another contract may have it already.
+                let Some(chain) = best.get(&link.from) else {
+                    continue;
+                };
+                let score = chain.score + link.score;
+                if score > found.score {
+                    found = Chain {
+                        score,
+                        length: chain.length + 1,
+                        skipped: chain.skipped + link.skipped,
+                        days: chain.days + link.days,
+                        before: Some(link.from),
+                    };
                 }
             }
-            best.push(found);
+            best.insert(*item, found);
         }
-        let mut ends: Vec<_> = (0..pool.len())
+        let mut ends: Vec<_> = pool
+            .iter()
+            .copied()
             .filter(|end| {
-                let (_, length, skipped, _) = best[*end];
-                length >= rhythm.needed() && skipped as usize * 4 < length
+                let chain = &best[end];
+                let days = chain.days as f64 / (chain.length.max(2) - 1) as f64;
+                rhythm.shown_by(chain.length, days, links.same_price)
+                    && chain.skipped as usize * 4 < chain.length
             })
             .collect();
-        ends.sort_by(|a, b| best[*b].0.total_cmp(&best[*a].0));
+        ends.sort_by(|a, b| best[b].score.total_cmp(&best[a].score));
         ends.into_iter()
             .map(|end| {
                 let mut items = Vec::new();
                 let mut next = Some(end);
-                while let Some(index) = next {
-                    items.push(pool[index]);
-                    next = best[index].3;
+                while let Some(item) = next {
+                    items.push(item);
+                    next = best[&item].before;
                 }
                 items.reverse();
-                Series { rhythm, items }
+                Series {
+                    rhythm,
+                    items,
+                    unsure: Vec::new(),
+                }
             })
             .collect()
     }
 
     /// One contract that explains all of these.
     fn only(&self, pool: &[usize]) -> Option<Series> {
+        // Most shops end here, which saves the work below.
+        let apart = |pair: &[usize]| self.list[pair[1]].date - self.list[pair[0]].date;
+        if pool.windows(2).any(|pair| apart(pair).num_days() < 18) {
+            return None;
+        }
         self.rhythms
             .iter()
-            .flat_map(|rhythm| self.chains(pool, *rhythm, false))
+            .flat_map(|rhythm| self.chains(pool, &self.links(pool, *rhythm, false)))
             .find(|series| series.items.len() == pool.len())
     }
 
@@ -266,7 +354,7 @@ impl Vendor {
     fn main(&self, pool: &[usize]) -> Option<Series> {
         self.rhythms
             .iter()
-            .flat_map(|rhythm| self.chains(pool, *rhythm, false))
+            .flat_map(|rhythm| self.chains(pool, &self.links(pool, *rhythm, false)))
             .filter(|series| {
                 let since = pool.iter().filter(|item| **item >= series.items[0]);
                 (since.count() - series.items.len()) * 4 <= series.items.len()
@@ -277,11 +365,15 @@ impl Vendor {
     /// Several contracts, each with its own price.
     fn by_price(&self, pool: &[usize]) -> Vec<Series> {
         let mut rest = pool.to_vec();
-        let mut found: Vec<Series> = Vec::new();
-        while let Some(series) = self
+        let links: Vec<_> = self
             .rhythms
             .iter()
-            .filter_map(|rhythm| self.chains(&rest, *rhythm, true).into_iter().next())
+            .map(|rhythm| self.links(pool, *rhythm, true))
+            .collect();
+        let mut found: Vec<Series> = Vec::new();
+        while let Some(series) = links
+            .iter()
+            .filter_map(|links| self.chains(&rest, links).into_iter().next())
             .max_by_key(|series| series.items.len())
         {
             rest.retain(|item| !series.items.contains(item));
@@ -319,10 +411,11 @@ impl Vendor {
         tagged.filter_map(|(_, items)| self.only(items)).collect()
     }
 
-    fn series(&self) -> Vec<Series> {
+    /// The contracts, and the invoices that belong to none.
+    fn series(&self) -> (Vec<Series>, Vec<usize>) {
         let mut rest: Vec<_> = (0..self.list.len()).collect();
         if let Some(series) = self.only(&rest) {
-            return vec![series];
+            return (vec![series], Vec::new());
         }
         let mut found = Vec::new();
         for step in [
@@ -334,14 +427,14 @@ impl Vendor {
             rest.retain(|item| !more.iter().any(|series| series.items.contains(item)));
             found.extend(more);
         }
-        self.continued(found, rest)
+        let found = self.continued(found, &mut rest);
+        (found, rest)
     }
 
     /// Joins what follows a series, such as an invoice with a new price.
-    fn continued(&self, found: Vec<Series>, rest: Vec<usize>) -> Vec<Series> {
+    fn continued(&self, found: Vec<Series>, rest: &mut Vec<usize>) -> Vec<Series> {
         let mut open = found;
         open.sort_by_key(|series| std::cmp::Reverse(series.items.last().copied()));
-        let mut rest = rest;
         let mut done = Vec::new();
         while let Some(mut series) = open.pop() {
             let steady = self.steady(&series.items);
@@ -350,12 +443,19 @@ impl Vendor {
                 let cost = |item: usize| {
                     let next = &self.list[item];
                     let tolerance = series.rhythm.tolerance();
-                    let (periods, days) = series.rhythm.periods(last.date, next.date, tolerance)?;
                     let ratio = ratio(last, next);
                     let other = steady && ratio.is_some_and(|ratio| ratio >= JUMP);
+                    let link = series.rhythm.periods(last.date, next.date, tolerance);
+                    let (periods, days) = link.or_else(|| {
+                        // It has a late date, but the next one is not here yet.
+                        let due = series.rhythm.after(last.date, 1);
+                        let after = series.rhythm.after(last.date, 2);
+                        (!other && due < next.date && next.date < after)
+                            .then(|| (1, (next.date - due).num_days()))
+                    })?;
                     let price = ratio.map_or(0.5, f64::ln);
                     let days = days.abs() as f64 / tolerance as f64;
-                    (!other).then_some(f64::from(periods - 1) + price + days)
+                    Some(f64::from(periods - 1) + price + days)
                 };
                 let single = rest.iter().enumerate();
                 let single = single.filter_map(|(index, item)| Some((cost(*item)?, index, false)));
@@ -363,7 +463,21 @@ impl Vendor {
                 let other =
                     other.filter_map(|(index, next)| Some((cost(next.items[0])?, index, true)));
                 match single.chain(other).min_by(|a, b| a.0.total_cmp(&b.0)) {
-                    Some((_, index, false)) => series.items.push(rest.remove(index)),
+                    Some((_, index, false)) => {
+                        let item = rest.remove(index);
+                        let before = series.items[series.items.len() - 1];
+                        let (from, next) = (&self.list[before], &self.list[item]);
+                        let tolerance = series.rhythm.tolerance();
+                        let link = series.rhythm.periods(from.date, next.date, tolerance);
+                        let other = steady && ratio(from, next).is_some_and(|ratio| ratio >= JUMP);
+                        if other
+                            || series.unsure.contains(&before)
+                                && link.is_none_or(|(periods, _)| periods > 1)
+                        {
+                            series.unsure.push(item);
+                        }
+                        series.items.push(item);
+                    }
                     Some((_, index, true)) => {
                         let next = &mut open[index];
                         if next.rhythm == series.rhythm {
@@ -382,7 +496,7 @@ impl Vendor {
     }
 
     /// What is missing in a series and after it.
-    fn late(&self, series: &Series, today: NaiveDate) -> Vec<Late> {
+    fn late(&self, series: &Series, others: &[usize], today: NaiveDate) -> Vec<Late> {
         let rhythm = series.rhythm;
         let mut grace = rhythm.grace();
         let mut late = Vec::new();
@@ -400,11 +514,23 @@ impl Vendor {
             let link = rhythm.periods(from, to, rhythm.tolerance());
             let (periods, days) = link.unwrap_or((1, 0));
             grace = grace.max(days + 3);
-            if periods > 1 {
-                add(pair[0]);
+            if periods > 1 && !series.unsure.contains(&pair[0]) {
+                // One with a very late date may be the missing one.
+                let tolerance = Days::new(rhythm.tolerance().unsigned_abs());
+                let since = rhythm.after(from, 1) - tolerance;
+                let between = others.iter().filter(|item| {
+                    let date = self.list[**item].date;
+                    since <= date && date <= to + tolerance
+                });
+                if between.count() < periods as usize - 1 {
+                    add(pair[0]);
+                }
             }
         }
-        add(series.items[series.items.len() - 1]);
+        let last = series.items[series.items.len() - 1];
+        if !series.unsure.contains(&last) {
+            add(last);
+        }
         late.retain(|late| {
             (today - late.expected).num_days() > grace && today <= rhythm.forgotten(late.expected)
         });
@@ -418,14 +544,47 @@ fn plain(number: &str) -> String {
     letters.flat_map(char::to_lowercase).collect()
 }
 
-/// Whether both are the same invoice, for example from a website and from an email.
+/// Whether both are the same invoice. The numbers are plain already.
 fn same(a: &Entry, b: &Entry) -> bool {
-    let (one, other) = (plain(&a.number), plain(&b.number));
-    if one.is_empty() || other.is_empty() {
-        return a.date == b.date && a.source != b.source && a.amount == b.amount;
-    }
+    let days = (a.date - b.date).num_days().abs();
+    let (one, other) = (&a.number, &b.number);
     // Some suppliers start again with the same numbers.
-    one == other && (a.date - b.date).num_days().abs() <= 10
+    if !one.is_empty() && one == other {
+        return days <= 10;
+    }
+    // From a website and from an email, the values can be read in another way.
+    if a.source == b.source || days > 3 {
+        return false;
+    }
+    match (a.amount, b.amount) {
+        (Some(one), Some(other)) if one != other => false,
+        _ if one.is_empty() || other.is_empty() => true,
+        (Some(_), Some(_)) if days == 0 => true,
+        _ => one.len().min(other.len()) > 2 && (one.contains(&**other) || other.contains(&**one)),
+    }
+}
+
+/// Leaves out copies. The first one that arrived stays, with what only the copy knows.
+fn unique(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut list: Vec<(Entry, Vec<String>)> = Vec::new();
+    for mut entry in entries {
+        entry.number = plain(&entry.number);
+        // Two invoices from one source are not both copies of the same one.
+        let known = list.iter_mut().find(|(other, copies)| {
+            same(other, &entry) && (other.number == entry.number || !copies.contains(&entry.source))
+        });
+        match known {
+            Some((other, copies)) => {
+                if other.number.is_empty() {
+                    other.number = entry.number;
+                }
+                other.amount = other.amount.or(entry.amount);
+                copies.push(entry.source);
+            }
+            None => list.push((entry, Vec::new())),
+        }
+    }
+    list.into_iter().map(|(entry, _)| entry).collect()
 }
 
 /// Enough for ten years of monthly invoices.
@@ -439,23 +598,25 @@ pub(crate) fn missing(mut entries: Vec<Entry>, rhythm: Rhythm, today: NaiveDate)
     }
     // A wrong year would hide everything before it.
     entries.retain(|entry| entry.date <= today + Days::new(45));
-    // Of two copies with the same date, the first one in the list counts.
-    entries.sort_by_key(|entry| entry.date);
-    let mut list: Vec<Entry> = Vec::new();
-    for entry in entries {
-        let near = list.iter().rev();
-        let mut near = near.take_while(|other| (entry.date - other.date).num_days() <= 10);
-        if !near.any(|other| same(other, &entry)) {
-            list.push(entry);
-        }
+    // A copy would push out an older invoice, so this looks at more of them first.
+    let mut dates: Vec<_> = entries.iter().map(|entry| entry.date).collect();
+    dates.sort();
+    if let Some(first) = dates.iter().rev().nth(LATEST * 3) {
+        entries.retain(|entry| entry.date > *first);
     }
+    let long_ago = |last: &NaiveDate| *last + Months::new(24) < today;
+    if rhythm == Rhythm::Automatic && dates.last().is_none_or(long_ago) {
+        return Vec::new();
+    }
+    let mut list = unique(entries);
+    list.sort_by_key(|entry| entry.date);
     list.drain(..list.len().saturating_sub(LATEST));
     let rhythms = match rhythm {
         Rhythm::Automatic => Rhythm::ALL.to_vec(),
         chosen => vec![chosen],
     };
     let vendor = Vendor { list, rhythms };
-    let mut series = vendor.series();
+    let (mut series, others) = vendor.series();
     if rhythm != Rhythm::Automatic {
         series.retain(|series| {
             let last = &vendor.list[series.items[series.items.len() - 1]];
@@ -477,6 +638,6 @@ pub(crate) fn missing(mut entries: Vec<Entry>, rhythm: Rhythm, today: NaiveDate)
     }
     series
         .iter()
-        .flat_map(|series| vendor.late(series, today))
+        .flat_map(|series| vendor.late(series, &others, today))
         .collect()
 }

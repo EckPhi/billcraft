@@ -461,16 +461,23 @@ impl Builder<'_> {
 
     fn missing_invoices(&mut self, today: NaiveDate) {
         let state = self.state;
+        // On request, BillCraft also waits for the invoices of an ignored vendor.
+        let ignored: HashSet<_> = state
+            .vendors
+            .iter()
+            .filter(|vendor| vendor.acceptance == Acceptance::Ignored)
+            .map(|vendor| vendor.id.as_str())
+            .collect();
         let mut arrived: HashMap<&str, Vec<&Document>> = HashMap::new();
         for doc in &state.documents {
             let check = doc.email.as_ref().and_then(|email| email.check.as_ref());
             let other = doc.status == DocStatus::Pending
                 && check.is_some_and(|check| check.verdict == Verdict::NotInvoice);
-            if let Some(vendor) = doc.vendor_id.as_deref().filter(|_| {
+            if let Some(vendor) = doc.vendor_id.as_deref().filter(|vendor| {
                 doc.org_id == self.org.id
                     && doc.deleted_at.is_none()
                     && doc.doc_type == "invoice"
-                    && doc.status != DocStatus::Ignored
+                    && (doc.status != DocStatus::Ignored || ignored.contains(vendor))
                     && !other
             }) {
                 arrived.entry(vendor).or_default().push(doc);
