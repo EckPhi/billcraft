@@ -409,7 +409,7 @@ const S = { state: null, docs: [], vendors: [], integrations: [], plugins: [], p
   search: "", period: "all", group: "date", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "", scope: null, dropped: null, selected: null, checked: new Set(), liveFor: null, pluginTab: "all", integTab: "autofill",
   inboxInvoiceDrafts: new Map(),
 } };
-const SOURCES = { state: "/api/state", docs: "/api/documents", vendors: "/api/vendors", integrations: "/api/integrations", plugins: "/api/plugins", pluginSources: "/api/plugin-sources", destinations: "/api/destinations", tags: "/api/tags", tagCounts: "/api/tag-groups", rules: "/api/tagging-rules", settings: "/api/settings", orgs: "/api/orgs", run: "/api/run" };
+const SOURCES = { state: "/api/state", docs: "/api/documents", missedMails: "/api/missed-mails", vendors: "/api/vendors", integrations: "/api/integrations", plugins: "/api/plugins", pluginSources: "/api/plugin-sources", destinations: "/api/destinations", tags: "/api/tags", tagCounts: "/api/tag-groups", rules: "/api/tagging-rules", settings: "/api/settings", orgs: "/api/orgs", run: "/api/run" };
 async function reload(...what) {
   const keys = what.length ? what : Object.keys(SOURCES);
   const org = currentOrg;
@@ -417,6 +417,7 @@ async function reload(...what) {
   // Counts change with tags and the listed invoice population (upload, accept, delete, restore).
   // Refresh even when this page skips the full document list; state-only polling stays cheap.
   if ((keys.includes("docs") || keys.includes("tags")) && !requested.includes("tagCounts")) requested.push("tagCounts");
+  if (keys.includes("docs") && !requested.includes("missedMails")) requested.push("missedMails");
   const vals = await Promise.all(requested.map((key) => api("GET", SOURCES[key])));
   if (org !== currentOrg) return;
   if (keys.includes("docs")) invoiceResults = null;
@@ -3473,6 +3474,44 @@ function mailCheckNote(d) {
   return otherIban(vendor, check?.ibans) ? h("span", { class: "small" }, `Shows another IBAN than the one saved for ${vendor.name}.`) : null;
 }
 
+function readMailsAgain(integration) {
+  const since = h("input", { type: "date" });
+  modal("Read emails again", [
+    h("p", {}, "The next run reads the emails since this date again, also from before the start date of the integration. PDFs that are already saved are not added twice. PDFs that you deleted for good come back. New invoices from vendors with Auto Accept are accepted and exported as usual."),
+    field("Since", since),
+    h("p", { class: "small muted" }, "Leave it empty to read all emails since the start date."),
+  ], [{ label: "Read again", class: "primary", onclick: async () => {
+    await api("POST", `/api/integrations/${integration.id}/read-again`, { since: since.value });
+    toast("The next run reads these emails again");
+    await reload("integrations");
+    render();
+  } }]);
+}
+
+/** Emails that point to an invoice, but brought no file. */
+function missedMailList() {
+  if (!S.missedMails?.length) return null;
+  const why = {
+    file: ({ name }) => `BillCraft can't read the attached file “${name}”.`,
+    image: () => "Its image is too small for a scan or belongs to the text.",
+    link: () => "It has a link to an invoice. BillCraft does not open links from emails.",
+    text: () => "The invoice may be in the text of the email.",
+  };
+  const dismiss = async (mail) => {
+    await api("POST", `/api/missed-mails/${mail.id}/dismiss`);
+    await reload("missedMails");
+    render();
+  };
+  return h("details", { class: "card missed-mails", open: inboxView.missedOpen, ontoggle: (e) => { inboxView.missedOpen = e.target.open; } },
+    h("summary", {}, `Emails without an invoice file (${S.missedMails.length})`),
+    h("p", { class: "small muted" }, "These emails point to an invoice, but BillCraft found no file that it can read. Open the email in your mail program and add the invoice with Upload scan."),
+    S.missedMails.map((mail) => h("div", { class: "row" },
+      h("div", { class: "missed-mail" },
+        h("div", {}, h("b", {}, mail.from_name || mail.from_address || "Unknown sender"), ` · ${mail.subject || "No subject"}`),
+        h("div", { class: "small muted" }, [fmtDate(mail.date), mail.from_name && mail.from_address, why[mail.reason.kind](mail.reason)].filter(Boolean).join(" · "))),
+      h("button", { type: "button", class: "btn sm", "aria-label": `Dismiss ${mail.subject || "email"}`, onclick: () => dismiss(mail).catch(fail) }, "Dismiss"))));
+}
+
 function inboxPage() {
   const pending = S.docs.filter((d) => !d.deleted_at && d.status === "pending");
   if (inboxView.org !== currentOrg) {
@@ -3557,6 +3596,8 @@ function inboxPage() {
   main.append(heading);
   const body = h("div", { class: "page-body inbox-body" });
   main.append(body);
+  const missed = reviewing ? null : missedMailList();
+  if (missed) body.append(missed);
   if (!pending.length) {
     const hasEmail = S.integrations.some((i) => i.kind === "email");
     body.append(h("div", { class: "card empty" }, h("h3", {}, "Inbox is empty"), h("div", {}, hasEmail ? "Run your email integrations to check for new documents." : "Connect an email integration to collect documents from your inbox."),
@@ -7580,7 +7621,7 @@ function integrationPage(id) {
           h("input", { type: "checkbox", role: "switch", checked: !!i.fresh_session, "aria-label": "Fresh browser for every run", onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { fresh_session: e.target.checked }); toast("Saved"); await reload("integrations"); } })) : null,
         rowItem("Show invoices", "Only this integration's invoices in the invoice list.", h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, "Open ↗")),
         i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : null,
-        i.kind === "email" ? rowItem("Read all emails again", "The next run also reads the emails that BillCraft has already seen. Use it to find invoices that were skipped.", h("button", { class: "btn sm", onclick: () => confirmBox("Read all emails again", "The next run reads all emails since the start date again. PDFs that are already saved are not added twice. PDFs that you deleted for good come back. New invoices from vendors with Auto Accept are accepted and exported as usual.", "Read again", async () => { try { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("The next run reads all emails again"); await reload("integrations"); render(); } catch (e) { fail(e); } }) }, "Read again")) : null,
+        i.kind === "email" ? rowItem("Read emails again", "The next run also reads emails that BillCraft has already seen. Use it to find invoices that were skipped.", h("button", { class: "btn sm", onclick: () => readMailsAgain(i) }, "Read again")) : null,
         rowItem("Remove integration", "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
       plugin ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), "Plugin steps"), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, "Edit plugin")) : null);
   } else {
