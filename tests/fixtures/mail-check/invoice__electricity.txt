@@ -1,0 +1,4 @@
+Stromrechnung
+Rechnungsnummer  88 123 456
+Zeitraum 01.11.2026 bis 30.11.2026
+Rechnungsbetrag inkl. USt    73,20 EUR

@@ -1,0 +1,5 @@
+Rechnung 4711
+Lieferschein 881 vom 30.11.2026
+Kundennummer 12
+Schrauben   12,00
+Gesamt EUR  14,40

@@ -1,0 +1,7 @@
+Mahnung
+Rechnung     Fällig am      Betrag
+815          01.11.2026     12,00
+=== page ===
+Rechnung
+Rechnungsnummer: 815
+Gesamtbetrag   12,00 EUR

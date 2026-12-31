@@ -9,6 +9,23 @@ stored as a one-page PDF preview with the original orientation applied.
 A file from an email or an upload starts without an invoice ID. BillCraft shows the file name instead, but
 never sends it to the ERP as the invoice number.
 
+## PDFs from emails that are not invoices
+
+An email can also bring terms and conditions, an order confirmation, a quote, a delivery note, a payment
+reminder or an account statement. BillCraft reads the text of every PDF from an email and looks for a heading, an
+invoice number, a total, a VAT number and an IBAN, in German and English. The file name and the subject only add to
+that. Nothing leaves your computer for this check. Each PDF gets one of three results, with the reason:
+
+- **Invoice.** It waits under **To review** in the Inbox. If its vendor has Auto Accept, BillCraft accepts it.
+- **Probably not an invoice.** It has its own view in the Inbox. Choose **It is an invoice** to move it back.
+- **Not sure.** It waits under **To review**, also for a vendor with Auto Accept. A PDF without readable text, such
+  as a scan without text recognition, always ends up here.
+
+Auto Accept therefore starts a moment after an email arrives, once the text is read. Nothing is deleted. A credit
+note counts as an invoice here.
+
+## Invoice fields and payment details
+
 In the Inbox, invoice OCR can prefill missing vendor, invoice ID, issue date, total and currency
 for review. Page buttons open the evidence. Save the invoice to keep the reviewed values.
 Mistral proposes invoice fields with supporting page text. Azure, Google Document AI, Docling

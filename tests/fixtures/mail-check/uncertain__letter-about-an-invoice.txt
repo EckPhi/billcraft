@@ -1,0 +1,3 @@
+Billing question
+Invoice number: 12345
+We have received your message.

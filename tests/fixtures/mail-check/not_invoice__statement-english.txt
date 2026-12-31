@@ -1,0 +1,4 @@
+Statement of Account
+Invoice number   Date         Amount
+5510             2026-11-01   99.00
+Balance due      99.00

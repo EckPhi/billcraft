@@ -1,0 +1,92 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { harness, nodes, text } = require('./inbox-harness.cjs');
+
+const mail = (id, verdict, reason = '', extra = {}) => ({
+  id, invoice_id: '', date: '2026-12-27', status: 'pending', provider: 'email', integration_id: 'm1', vendor_id: 'v1',
+  metadata: { file_name: `${id}.pdf` }, email: { subject: id, check: verdict && { verdict, reason } }, ...extra,
+});
+const withMail = (docs) => {
+  const app = harness();
+  app.S.docs = docs;
+  app.ctx.render();
+  return app;
+};
+const terms = () => mail('terms', 'not_invoice', 'It is headed “AGB”, so it looks like terms and conditions.');
+
+test('PDFs that are probably no invoices have their own Inbox view with the reason', () => {
+  const app = withMail([mail('bill', 'invoice'), terms(), mail('old', null)]);
+  assert.equal(app.rows().length, 2);
+  assert.ok(app.rows().every((row) => !row.includes('terms')));
+  app.click('Probably not an invoice (1)');
+  assert.equal(app.rows().length, 1);
+  assert.match(app.rows()[0], /terms.*looks like terms and conditions/);
+  app.click('To review (2)');
+  assert.equal(app.rows().length, 2);
+});
+
+test('the views are absent while there is nothing to separate', () => {
+  const app = withMail([mail('bill', 'invoice')]);
+  assert.doesNotMatch(text(app.page()), /Probably not an invoice/);
+});
+
+test('an Inbox with only such PDFs says so and opens their view', () => {
+  const app = withMail([terms()]);
+  assert.equal(app.rows().length, 0);
+  assert.match(text(app.page()), /No invoices to review/);
+  app.click('Probably not an invoice (1)');
+  assert.equal(app.rows().length, 1);
+});
+
+test('one click moves a PDF back to the invoices', async () => {
+  const app = withMail([mail('bill', 'invoice'), terms()]);
+  app.click('Probably not an invoice (1)');
+  app.ctx.reload = async () => { app.S.docs[1].email.check = { verdict: 'invoice', by_person: true }; };
+  const button = nodes(app.page()).find((n) => n.tag === 'button' && text(n) === 'It is an invoice');
+  await button.attrs.onclick({ stopPropagation() {} });
+  assert.equal(app.requests[0].method, 'POST');
+  assert.equal(app.requests[0].path, '/api/documents/terms/is-invoice');
+  assert.match(text(app.page()), /No PDFs here/);
+  app.click('To review (2)');
+  assert.equal(app.rows().length, 2);
+});
+
+test('uncertain and unchecked PDFs stay with the invoices and say why', () => {
+  const app = withMail([mail('letter', 'uncertain', 'The PDF has no readable text.'), mail('new', 'waiting')]);
+  assert.match(app.rows()[0], /Not sure if it is an invoice.*no readable text/);
+  assert.match(app.rows()[1], /Checking if it is an invoice/);
+});
+
+test('vendor actions confirm when the view hides PDFs of the vendor', async () => {
+  const app = withMail([mail('bill', 'invoice'), terms()]);
+  app.click('Always Ignore');
+  assert.equal(app.requests.length, 0);
+  assert.match(app.confirmations[0].message, /ignore all pending documents.*Hosting Co.*not shown/);
+  app.click('Enable Auto Accept');
+  assert.match(app.confirmations[1].message, /not sure about stay in the Inbox/);
+  app.ctx.api = async () => ({ ok: true, accepted: 1, waiting: 1 });
+  await app.confirmations[1].confirm();
+  assert.match(app.notices.at(-1), /accepted automatically from now on.*1 PDF stays in the Inbox/);
+});
+
+test('a finished check is drawn once the page is free again', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  let draws = 0;
+  let verdict = 'waiting';
+  const ctx = vm.createContext({
+    S: { docs: [mail('a', 'waiting')] }, inboxView: { reviewing: false }, $: () => null,
+    document: { activeElement: { tagName: 'SELECT' } },
+    async reload() { ctx.S.docs = [mail('a', verdict)]; }, render() { draws += 1; },
+  });
+  vm.runInContext(source.slice(source.indexOf('const waitsForMailCheck'), source.indexOf('async function poll(')), ctx);
+  await ctx.refreshMailChecks();
+  verdict = 'invoice';
+  await ctx.refreshMailChecks();
+  assert.equal(draws, 0);
+  ctx.document.activeElement = null;
+  await ctx.refreshMailChecks();
+  await ctx.refreshMailChecks();
+  assert.equal(draws, 1);
+});

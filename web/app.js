@@ -828,7 +828,7 @@ function invoicePage() {
   const query = invoiceQuery();
   const key = currentOrg + "\n" + JSON.stringify(query);
   if (invoiceResults?.key === key) return invoiceResults;
-  const request = { key };
+  const request = { key, accepted: S.state?.counts?.invoices };
   invoiceResults = request;
   api("POST", "/api/invoices", query).then((data) => { request.data = data; }).catch((error) => {
     request.error = error.message;
@@ -2417,7 +2417,7 @@ const INBOX_EMAIL_SOURCE = { key: "email", label: "Email" };
 const INBOX_UPLOAD_SOURCE = { key: "manual_upload", label: "Manual upload" };
 const INBOX_UNAVAILABLE_SOURCE = { key: "unavailable_integration", label: "Unavailable integration" };
 const INBOX_OTHER_SOURCE = { key: "other", label: "Other source" };
-let inboxView = { org: null, selected: null, reviewing: false, listTop: 0, sourceKey: "all" };
+let inboxView = { org: null, selected: null, reviewing: false, listTop: 0, sourceKey: "all", others: false };
 
 function inboxIntegrationSources(integrations) {
   const labelCounts = new Map([
@@ -2478,10 +2478,20 @@ async function acceptInboxInvoice(d, review) {
   render();
 }
 
+const notAnInvoice = (d) => d.email?.check?.verdict === "not_invoice";
+
+/** Why BillCraft is not sure about a PDF from an email. Nothing for invoices and other sources. */
+function mailCheckNote(d) {
+  const check = d.email?.check;
+  if (check?.verdict === "waiting") return h("span", { class: "small muted" }, "Checking if it is an invoice…");
+  if (check?.verdict === "uncertain") return h("span", { class: "small" }, "Not sure if it is an invoice. ", check.reason);
+  return notAnInvoice(d) ? h("span", { class: "small" }, check.reason) : null;
+}
+
 function inboxPage() {
   const pending = S.docs.filter((d) => !d.deleted_at && d.status === "pending");
   if (inboxView.org !== currentOrg) {
-    inboxView = { org: currentOrg, selected: null, reviewing: false, listTop: 0, sourceKey: "all" };
+    inboxView = { org: currentOrg, selected: null, reviewing: false, listTop: 0, sourceKey: "all", others: false };
   }
   const integrationSources = inboxIntegrationSources(S.integrations);
   const options = new Map();
@@ -2491,7 +2501,10 @@ function inboxPage() {
   const sources = new Map(pending.map((d) => [d.id, inboxInvoiceSource(d, integrationSources)]));
   for (const { key, label } of sources.values()) options.set(key, label);
   if (!options.has(inboxView.sourceKey)) inboxView.sourceKey = "all";
-  const visible = inboxView.sourceKey === "all" ? pending : pending.filter((d) => sources.get(d.id).key === inboxView.sourceKey);
+  const fromSource = inboxView.sourceKey === "all" ? pending : pending.filter((d) => sources.get(d.id).key === inboxView.sourceKey);
+  // PDFs from emails that are probably no invoices, such as terms and conditions.
+  const others = fromSource.filter(notAnInvoice);
+  const visible = inboxView.others ? others : fromSource.filter((d) => !notAnInvoice(d));
   const selected = visible.find((d) => d.id === inboxView.selected);
   if (!selected) {
     inboxView.selected = null;
@@ -2507,6 +2520,7 @@ function inboxPage() {
     if (selectedReview.retainDraft?.() === false) return;
     if (inboxView.uploadedId === doc.id) inboxView.uploadedId = null;
     inboxView.sourceKey = sourceKey;
+    inboxView.others = notAnInvoice(doc);
     inboxView.selected = doc.id;
     inboxView.reviewing = true;
     render();
@@ -2564,8 +2578,18 @@ function inboxPage() {
       hasEmail ? null : h("div", { style: "margin-top:12px" }, h("button", { class: "btn primary", onclick: newEmailIntegration }, "Add email integration"))));
     return main;
   }
+  if (others.length || inboxView.others) {
+    const view = (isOthers, label, count) => h("button", { class: inboxView.others === isOthers ? "on" : "", "aria-pressed": String(inboxView.others === isOthers), onclick: () => {
+      if (inboxView.others === isOthers || selectedReview.retainDraft?.() === false) return;
+      inboxView.others = isOthers;
+      render();
+      $(".inbox-views .on")?.focus({ preventScroll: true });
+    } }, `${label} (${count})`);
+    body.append(h("div", { class: "seg inbox-views", role: "group", "aria-label": "Inbox view" },
+      view(false, "To review", fromSource.length - others.length), view(true, "Probably not an invoice", others.length)));
+  }
   if (!visible.length) {
-    body.append(h("div", { class: "card empty" }, h("h3", {}, "No invoices from this source")));
+    body.append(h("div", { class: "card empty" }, h("h3", {}, inboxView.others ? "No PDFs here" : others.length ? "No invoices to review" : "No invoices from this source")));
     return main;
   }
   const groups = Object.create(null);
@@ -2583,6 +2607,13 @@ function inboxPage() {
     await reload("docs", "state");
     render();
   };
+  const isInvoice = async (d) => {
+    if (selected === d && selectedReview.retainDraft?.() === false) return;
+    await api("POST", `/api/documents/${d.id}/is-invoice`);
+    toast("Moved to the invoices to review");
+    await reload("docs", "state");
+    render();
+  };
   split.append(left); body.append(split);
   for (const [vid, docs] of Object.entries(groups)) {
     const vendor = S.vendors.find((v) => v.id === vid);
@@ -2593,19 +2624,24 @@ function inboxPage() {
       const org = currentOrg;
       const apply = async () => {
         if (currentOrg !== org) return;
-        await api("PATCH", `/api/vendors/${vendor.id}`, { acceptance: mode });
-        toast(autoAccept ? `${name}: invoices are accepted automatically from now on` : `${name} will be ignored`);
+        const result = await api("PATCH", `/api/vendors/${vendor.id}`, { acceptance: mode });
+        const waiting = !result?.waiting ? "" : result.waiting === 1
+          ? ". 1 PDF stays in the Inbox, because it is not clear that it is an invoice"
+          : `. ${result.waiting} PDFs stay in the Inbox, because it is not clear that they are invoices`;
+        toast(autoAccept ? `${name}: invoices are accepted automatically from now on${waiting}` : `${name} will be ignored`);
         await reload("docs", "vendors", "state");
         render();
       };
-      if (inboxView.sourceKey === "all") return apply();
-      const verb = autoAccept ? "accept" : "ignore";
-      const scope = `This will ${verb} all pending invoices for ${name}, including those hidden by the source filter. Future email invoices from ${name} will be ${autoAccept ? "accepted automatically" : "ignored"}.`;
+      const hidden = pending.some((d) => d.vendor_id === vendor.id && !visible.includes(d));
+      if (inboxView.sourceKey === "all" && !hidden) return apply();
+      const scope = autoAccept
+        ? `This will accept all pending invoices for ${name}, including those not shown here. PDFs from emails that BillCraft is not sure about stay in the Inbox. Future email invoices from ${name} will be accepted automatically.`
+        : `This will ignore all pending documents for ${name}, including those not shown here. Future emails from ${name} will be ignored.`;
       confirmBox(label, scope + (autoAccept ? " Accepted invoices are queued for automatic export where configured." : ""), label, apply);
     };
     const block = h("div", { class: "vendor-block" },
       h("div", { class: "head" }, avatar(name, "avatar", vendorWebsite(vendor)), h("div", {}, h("b", {}, name), h("div", { class: "small muted" }, vendor ? [...(vendor.sender_addresses || []), ...(vendor.domains || [])].join(", ") : "")), h("span", { class: "spacer" }),
-        vendor && hasEmail ? h("button", { class: "btn sm", onclick: () => setMode("auto_accepted", "Enable Auto Accept") }, "Enable Auto Accept") : null,
+        vendor && hasEmail && !inboxView.others ? h("button", { class: "btn sm", onclick: () => setMode("auto_accepted", "Enable Auto Accept") }, "Enable Auto Accept") : null,
         vendor && hasEmail ? h("button", { class: "btn sm danger", onclick: () => setMode("ignored", "Always Ignore") }, "Always Ignore") : null));
     for (const d of docs) {
       const on = selected === d;
@@ -2614,9 +2650,11 @@ function inboxPage() {
         h("button", { type: "button", class: "inbox-open", "aria-current": on ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } },
           h("span", {}, d.email?.subject || (d.provider === "scan" ? "Scanned invoice" : "No subject")),
           h("span", { class: "small muted" }, fmtDate(d.date), " · ", d.invoice_id || d.metadata?.file_name || "", !vendor && d.email?.from_address ? ` · ${d.email.from_address}` : ""),
-          h("span", { class: "small muted" }, sources.get(d.id).label)),
+          h("span", { class: "small muted" }, sources.get(d.id).label),
+          mailCheckNote(d)),
+        inboxView.others ? h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return isInvoice(d); } }, "It is an invoice") : null,
         h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return ignore(d); } }, "Ignore"),
-        h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, on ? selectedReview : null); } }, "Accept")));
+        inboxView.others ? null : h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, on ? selectedReview : null); } }, "Accept")));
     }
     left.append(block);
   }
@@ -2627,6 +2665,7 @@ function inboxPage() {
       render();
     } }, "Back to Inbox");
     const actions = [
+      inboxView.others ? h("button", { class: "btn sm", onclick: () => isInvoice(selected) }, "It is an invoice") : null,
       h("button", { class: "btn sm", onclick: () => ignore(selected) }, "Ignore"),
       h("button", { class: "btn sm primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, "Accept"),
     ];
@@ -6430,6 +6469,18 @@ function showLogin() {
 }
 
 let pollTimer = null;
+const waitsForMailCheck = (d) => !d.deleted_at && d.status === "pending" && d.email?.check?.verdict === "waiting";
+let mailChecksChanged = false;
+/** The check of an email attachment ends some seconds after the run. An open review stays as it is. */
+async function refreshMailChecks() {
+  const waiting = S.docs.filter(waitsForMailCheck).length;
+  if (waiting) await reload("docs");
+  mailChecksChanged ||= S.docs.filter(waitsForMailCheck).length !== waiting;
+  // Draw on a later poll if a person is using the page now.
+  if (!mailChecksChanged || inboxView.reviewing || document.activeElement?.tagName === "SELECT" || $(".modal-back") || $(".menu")) return;
+  mailChecksChanged = false;
+  render();
+}
 async function poll() {
   clearTimeout(pollTimer);
   if (loginVisible) return;
@@ -6437,9 +6488,15 @@ async function poll() {
     const wasRunning = S.state?.running;
     await reload("state", "run");
     const [a, section] = parts();
-    const changed = wasRunning !== S.state.running;
+    let changed = wasRunning !== S.state.running;
     if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); toast("Collecting finished"); }
     else if (S.state.running) await reload("docs", "integrations");
+    else if (a === "inbox") await refreshMailChecks();
+    else if ((!a || a === "invoices") && !S.ui.selected && invoiceResults?.accepted !== S.state.counts?.invoices) {
+      // Auto Accept takes an invoice from an email some seconds after the run.
+      await reload("docs");
+      changed = true;
+    }
     if ($(".side-destinations")) await refreshDestinations();
     if (loginVisible) return;
     const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt);

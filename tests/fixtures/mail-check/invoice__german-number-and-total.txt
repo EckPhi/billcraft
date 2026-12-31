@@ -1,0 +1,18 @@
+Muster Hosting GmbH                                  Musterweg 1, 1010 Wien
+
+Beispiel OG
+Testgasse 2
+4020 Linz
+
+                                                     Rechnungsnummer:   RE-2026-0815
+                                                     Rechnungsdatum:    01.12.2026
+Rechnung
+
+Pos  Beschreibung                    Menge     Einzelpreis      Gesamt
+1    Webhosting Dezember             1         10,00            10,00
+
+                                               Nettobetrag      10,00
+                                               USt. 20 %         2,00
+                                               Gesamtbetrag     12,00 EUR
+
+UID: ATU00000000     IBAN AT00 0000 0000 0000 0000

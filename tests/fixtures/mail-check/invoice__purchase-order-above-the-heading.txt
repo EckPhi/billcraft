@@ -1,0 +1,5 @@
+Example Ltd
+Purchase Order    4500012345
+INVOICE
+Invoice number: 77
+Total   100.00 EUR

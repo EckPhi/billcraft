@@ -1,0 +1,3 @@
+Zahlungsbestätigung
+Rechnungsnummer: 4711
+Gesamtbetrag   105,00 EUR

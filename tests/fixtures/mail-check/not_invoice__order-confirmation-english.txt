@@ -1,0 +1,5 @@
+Example Shop
+Order Confirmation
+Order number 8812
+Payment method   Invoice
+Total   $144.00

@@ -1,0 +1,5 @@
+Kontoauszug
+Kontonummer 1234
+Saldo alt    500,00
+Rechnung 4711 vom 01.11.2026   -120,00
+Saldo neu    380,00

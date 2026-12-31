@@ -133,6 +133,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
             // These classifications are detached from their rules in an invoice-only backup.
             doc.tags.awaiting_text = false;
             doc.tags.retry_text = None;
+            crate::mail_check::stop_auto_accept(doc);
         }
         state.runs.clear();
         state.last_scheduled_run = None;

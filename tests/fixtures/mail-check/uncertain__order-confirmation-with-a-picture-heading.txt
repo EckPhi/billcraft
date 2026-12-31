@@ -1,0 +1,4 @@
+Muster Shop
+Bestellnummer 5512
+Zahlungsart     Rechnung
+Gesamtbetrag    144,00 EUR

@@ -1,0 +1,830 @@
+//! Whether a PDF from an email is an invoice. An email can also bring terms and conditions, an
+//! order confirmation or a reminder. The printed text decides; the file name and the subject only
+//! add to it. Without readable text the answer is always "uncertain".
+use crate::model::{Acceptance, DocStatus, Document, State};
+use crate::pdf_text::{Extraction, PdfText, TextStatus};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// The PDF text is not read yet.
+    #[default]
+    Waiting,
+    Invoice,
+    NotInvoice,
+    Uncertain,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailCheck {
+    pub verdict: Verdict,
+    /// Why, in one sentence for people.
+    pub reason: String,
+    /// The vendor's Auto Accept waits for this check. Only an invoice is accepted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto_accept: bool,
+    /// A person decided, so the check leaves it alone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_person: bool,
+    /// How well the text was read. A better reading later leads to a new check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Documents that come with invoices but are none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Other {
+    Terms,
+    OrderConfirmation,
+    Quote,
+    DeliveryNote,
+    Reminder,
+    Statement,
+    PaymentAdvice,
+    ProForma,
+}
+
+impl Other {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Terms => "terms and conditions",
+            Self::OrderConfirmation => "an order confirmation",
+            Self::Quote => "a quote",
+            Self::DeliveryNote => "a delivery note",
+            Self::Reminder => "a payment reminder",
+            Self::Statement => "an account statement",
+            Self::PaymentAdvice => "a notice about a payment",
+            Self::ProForma => "a pro forma invoice",
+        }
+    }
+}
+
+/// What may follow the word in a heading: a number, a date, and what it is for.
+const TAIL: &str = r"(?:\s*\([^()]{1,30}\))?
+    (?:[\s-]*(?:nr\.?|nummer|no\.?|number|\#))?\s*:?
+    (?:\s*[a-z]{0,6}[\s-]?[a-z0-9/_.-]*[0-9][a-z0-9/_.-]*)?
+    (?:\s+(?:jan|feb|mär|mar|apr|mai|may|jun|jul|aug|sep|o[ck]t|nov|de[cz])[a-zä]*\.?\s+[0-9]{4})?
+    (?:\s+(?:vom|dated|of|from|date)\s+[0-9a-z].{0,20})?
+    (?:\s+(?:für|for|zu|zur|to)\s+.{1,60})?
+    (?:[\s,|-]+(?:seite|page|blatt)\s*[0-9]{1,3}(?:\s*(?:von|of|/)\s*[0-9]{1,3})?)?$";
+
+fn heading_pattern(words: &str) -> Regex {
+    Regex::new(&format!("(?ix)^(?:{words}){TAIL}")).expect("document heading")
+}
+
+static INVOICE: LazyLock<Regex> = LazyLock::new(|| {
+    heading_pattern(
+        r"(?:(?:ihre|unsere|your|tax|vat|sales|commercial|online|original)[\s-]+)?
+          (?:(?P<compound>[a-zäöüß]*-?)(?:rechnung|vorschreibung)(?:skopie|sduplikat|sbeleg)?
+            |invoice|bill|(?:payment\s+)?receipt|faktura|honorarnote|quittung|zahlungsbeleg|kassenbon)",
+    )
+});
+/// Yearly bills for energy and running costs. Other "Abrechnungen", such as payslips, are none.
+static BILLED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:jahres|strom|gas|energie|betriebskosten|nebenkosten|heizkosten|verbrauchs)-?abrechnung")
+        .expect("yearly bill")
+});
+
+static OTHERS: LazyLock<Vec<(Other, Regex)>> = LazyLock::new(|| {
+    [
+        (
+            Other::Terms,
+            r"agb|(?:unsere\s+)?(?:allgemeine[nr]?\s+)?(?:geschäfts|vertrags|nutzungs|liefer|verkaufs|zahlungs|versicherungs)-?bedingungen(?:\s+\(agb\))?
+              |(?:general\s+)?terms\s+(?:and|&)\s+conditions(?:\s+of\s+\w+)?
+              |(?:general\s+)?terms\s+of\s+(?:service|use|sale|business)
+              |datenschutz(?:erklärung|hinweise|information(?:en)?)?|privacy\s+(?:policy|notice)
+              |widerrufs(?:belehrung|recht|formular)|muster-?widerrufsformular|right\s+of\s+withdrawal",
+        ),
+        (
+            Other::OrderConfirmation,
+            r"(?:ihre\s+|unsere\s+|your\s+)?(?:auftrags|bestell|buchungs|reservierungs)-?bestätigung
+              |bestellung|(?:order|booking)\s+confirmation|(?:purchase|sales)\s+order",
+        ),
+        (
+            Other::Quote,
+            r"(?:ihr\s+|unser\s+|your\s+)?(?:angebot|offert|offerte|kostenvoranschlag|quote|quotation|cost\s+estimate|estimate)",
+        ),
+        (
+            Other::DeliveryNote,
+            r"liefer(?:schein|nachweis)|packliste|packzettel|delivery\s+(?:note|slip)|packing\s+(?:slip|list)",
+        ),
+        (
+            Other::Reminder,
+            r"(?:(?:[1-4]\.|erste|zweite|dritte|letzte|letztmalige|first|second|third|final)\s+)?
+              (?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder|overdue\s+notice|dunning\s+letter)",
+        ),
+        (
+            Other::Statement,
+            r"konto-?auszug|saldenliste|offene\s+posten|(?:account\s+|bank\s+)?statement(?:\s+of\s+account)?",
+        ),
+        (
+            Other::PaymentAdvice,
+            r"zahlungs-?avis|überweisungs-?avis|avis|zahlungsbestätigung|remittance(?:\s+advice)?|bestätigung\s+ihrer\s+zahlung|payment\s+(?:advice|confirmation)|ankündigung\s+(?:der\s+|einer\s+)?(?:sepa-?\s?)?lastschrift|(?:sepa-?\s?)?(?:lastschrift|vorab)-?ankündigung|(?:direct\s+debit\s+)?pre-?notification",
+        ),
+        (
+            Other::ProForma,
+            r"pro-?\s?forma(?:[\s-]*(?:rechnung|invoice))?",
+        ),
+    ]
+    .into_iter()
+    .map(|(kind, words)| (kind, heading_pattern(words)))
+    .collect()
+});
+
+static NUMBER_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)(?:^|[^a-zäöüß])
+          (?:rechnungs?[\s-]*(?:nummer|nr\b\.?|no\b\.?|\#)|(?:invoice|bill)\s*(?:number|no\b\.?|nr\b\.?|id\b|\#))
+          (?:\s*[/|]\s*(?:rechnungs?[\s-]*(?:nummer|nr\.?)|invoice\s*(?:number|no\.?)))?",
+    )
+    .expect("invoice number label")
+});
+/// The value right after the label.
+static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[\s:|]*[a-z]{0,6}[-_/ ]?[a-z0-9/_.-]*[0-9]").expect("invoice number")
+});
+static TOTAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)(?:^|\s{2,}|\|)\s*
+          (?:(?:rechnungs|gesamt|end|brutto|zahl|fakturen)-?(?:betrag|summe)|gesamt|summe|betrag\s+brutto
+            |zu\s+zahlen(?:der\s+betrag)?|offener\s+betrag|restbetrag
+            |(?:invoice\s+|grand\s+)?total(?:\s+amount)?(?:\s+(?:due|payable))?|amount\s+(?:due|paid|payable)|balance\s+due)
+          (?:[^a-z0-9\n]|\b(?:inkl\.?|incl\.?|ust\.?|mwst\.?|vat|brutto|netto|in|eur|usd|gbp|chf|aud|cad|nzd|sek|nok|dkk|pln|czk|huf|total)\b|[0-9]{1,2}\s?%){0,12}
+          -?[0-9][0-9.,'\x20]*[.,][0-9]{2}(?:[^0-9]|$)",
+    )
+    .expect("total")
+});
+static VAT_ID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:ATU\s?[0-9]{8}|(?:DE|GB)\s?[0-9]{9}|IT\s?[0-9]{11}|CHE[-\s]?[0-9]{3}\.?[0-9]{3}\.?[0-9]{3})\b")
+        .expect("VAT number")
+});
+static IBAN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b[A-Z]{2}[0-9]{2}(?:\s?[A-Z0-9]{4}){3,7}").expect("IBAN"));
+/// "Bill to", "Invoice to" and "Bill of materials" are no heading of an invoice.
+static ADDRESSED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:invoice|bill|receipt)\s+(?:to|of|from|for)\b(?:\s*[^0-9\s]|\s*$)")
+        .expect("invoice address label")
+});
+/// "Invoice number: 12" announces a number, unlike the heading "Invoice: 12".
+static NUMBER_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:nummer|number)\b.*[0-9]|\b(?:nr|no|id)\b\.?\s*:").expect("number label")
+});
+/// The number of a related document: "Purchase order: 45".
+static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:nummer|number)\b.*[0-9]|:\s*[a-z0-9/_.-]*[0-9]").expect("reference")
+});
+static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:(?:€|EUR|USD|GBP|CHF|AUD|CAD)\s*)?[^0-9a-z]{0,3}-?[0-9][0-9.,'\x20]*[.,][0-9]{2}(?:\s*(?:€|EUR|USD|GBP|CHF))?$")
+        .expect("amount")
+});
+/// A column or label for how the order is paid, above its value.
+static PAYMENT_COLUMN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:zahlungs?-?(?:art|weise|methode|mittel|bedingung)|zahlart|bezahlart|payment\s+(?:method|type|terms)|paid\s+by)")
+        .expect("payment column")
+});
+static PRO_FORMA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bpro-?\s?forma\b|proforma").expect("pro forma"));
+/// A line that starts like a reminder or a notice about a payment, but is no clean heading.
+static NOTICE_START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)^(?:(?:betreff|betr\.|subject|re)\s*:?\s+)?
+            (?:(?:[1-4]\.|erste|zweite|dritte|letzte|letztmalige|freundliche|ihre|first|second|third|final|friendly|gentle|your)\s+)?
+            (?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder|(?:past\s+due|overdue)\s+(?:notice|invoice)
+              |(?:final|second|third|last)\s+notice|(?:your\s+)?invoice\s+is\s+(?:now\s+)?(?:over|past\s+)due
+              |zahlungsavis|zahlungsbestätigung|remittance(?:\s+advice|\s*$)|payment\s+(?:advice|confirmation))(?:\b|$)",
+    )
+    .expect("start of a notice")
+});
+/// The same for a payment that arrived, which paid invoices print as well.
+static PAID_START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:zahlungseingang|payment\s+received)\b").expect("payment that arrived")
+});
+/// The same for documents around an order.
+static OTHER_START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)^(?:auftragsbestätigung|bestellbestätigung|order\s+confirmation|bestellübersicht|order\s+summary
+              |angebot|kostenvoranschlag|quot(?:e|ation)|kontoauszug|(?:account\s+)?statement)\b[^:]*$",
+    )
+    .expect("start of another document")
+});
+/// Suppliers do not send orders, so this only says what an invoice or a letter is about.
+static ORDER_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:bestellung|purchase\s+order)\b").expect("order line"));
+static DATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)[0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{2,4}|(?:[0-9]{1,2}\.?\s*)?\b(?:jan|feb|mär|mar|apr|mai|may|jun|jul|aug|sep|o[ck]t|nov|de[cz])[a-zä]*\.?\s+(?:[0-9]{1,2},?\s+)?[0-9]{4}",
+    )
+    .expect("printed date")
+});
+static PAYMENT_METHOD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:zahlung|zahlart|bezahl|payment|paid by|:$)").expect("payment method")
+});
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Heading {
+    Invoice,
+    Other(Other),
+}
+
+fn heading(cell: &str) -> Option<Heading> {
+    let cell = cell.trim_matches(|c: char| c.is_whitespace() || "#*_:=".contains(c));
+    if cell.is_empty() || cell.chars().count() > 90 {
+        return None;
+    }
+    // Some layouts print "R E C H N U N G".
+    let letters: Vec<&str> = cell.split(' ').collect();
+    if letters.len() > 4 && letters.iter().all(|part| part.chars().count() == 1) {
+        return heading(&letters.concat());
+    }
+    let other = OTHERS
+        .iter()
+        .find(|(_, pattern)| pattern.is_match(cell))
+        .map(|(kind, _)| Heading::Other(*kind));
+    if other == Some(Heading::Other(Other::ProForma)) {
+        return other;
+    }
+    let invoice = INVOICE.captures(cell).is_some_and(|found| {
+        // "Berechnung" and the like only end in the same letters.
+        let compound = found.name("compound").map_or("", |part| part.as_str());
+        let compound = compound.to_lowercase();
+        // "Invoice number" heads a column, not the document.
+        let label = NUMBER_LABEL
+            .find(cell)
+            .is_some_and(|label| label.end() == cell.len());
+        !label
+            && !ADDRESSED.is_match(cell)
+            && !NUMBER_ONLY.is_match(cell)
+            && (BILLED.is_match(cell)
+                || !compound.ends_with("ab")
+                    && !["be", "ver", "an", "um", "hoch"].contains(&compound.as_str()))
+    });
+    if invoice || crate::payment::invoice::credit_note_heading(cell) {
+        return Some(Heading::Invoice);
+    }
+    // "Rechnung / Lieferschein" is both, so it is an invoice.
+    if let Some((first, second)) = cell.split_once('/') {
+        if let (Some(first), Some(second)) = (heading(first), heading(second)) {
+            return Some(if second == Heading::Invoice {
+                second
+            } else {
+                first
+            });
+        }
+    }
+    other.filter(|_| !REFERENCE.is_match(cell))
+}
+
+/// A document says what it is near the top of a page, below the letterhead and the address.
+const TITLE_LINES: usize = 30;
+
+fn cells(line: &str) -> impl Iterator<Item = &str> {
+    line.split("  ")
+        .map(str::trim)
+        .filter(|cell| !cell.is_empty())
+}
+
+/// No printed line is this long. The rest only costs time.
+fn shortened(line: &str) -> &str {
+    let line = line.trim_start();
+    let end = line
+        .char_indices()
+        .nth(500)
+        .map_or(line.len(), |(end, _)| end);
+    &line[..end]
+}
+
+/// Page and line of a heading, in reading order.
+type Place = (usize, usize);
+
+#[derive(Default)]
+struct Facts {
+    /// The first possible invoice heading of each page, and whether it is the bare word on a line
+    /// of its own, not a column or an entry of a list.
+    invoices: Vec<(Place, String, bool)>,
+    /// Every heading of another document near the top of a page.
+    others: Vec<(Place, Other, String)>,
+    number: Option<Place>,
+    total: Option<Place>,
+    /// The first page starts like another document, without a clean heading.
+    other_start: bool,
+    /// Where it starts like a reminder or a notice, and like a payment that arrived.
+    notice: Option<Place>,
+    paid: Option<Place>,
+    /// "Invoice number" is printed with a value, not only a number in the heading.
+    labelled: bool,
+    pro_forma: bool,
+    vat_id: bool,
+    iban: bool,
+}
+
+impl Facts {
+    fn read(text: &str) -> Self {
+        let mut facts = Self::default();
+        for (page, text) in text.split('\u{c}').enumerate() {
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(shortened)
+                .collect();
+            for (index, line) in lines.iter().enumerate() {
+                let place = (page, index);
+                let line = line.replace('\t', "  ");
+                let cells: Vec<&str> = cells(&line).collect();
+                // "Invoice 4711   2026-10-01   100.00" is a row of a list.
+                let row = cells.len() > 1 && cells[1..].iter().any(|cell| AMOUNT.is_match(cell));
+                let above = index.checked_sub(1).map_or("", |above| lines[above]);
+                if page == 0 && index < TITLE_LINES {
+                    facts.other_start |= OTHER_START.is_match(cells[0]);
+                    if NOTICE_START.is_match(cells[0]) {
+                        facts.notice.get_or_insert(place);
+                    }
+                    if PAID_START.is_match(cells[0]) {
+                        facts.paid.get_or_insert(place);
+                    }
+                }
+                facts.pro_forma |= PRO_FORMA.is_match(&line);
+                for (column, cell) in cells.iter().enumerate().filter(|_| !row) {
+                    let Some(title) = heading(cell) else { continue };
+                    // "Payment method   Invoice" is no heading, nor is a value below it.
+                    let paid = column > 0 && PAYMENT_METHOD.is_match(cells[column - 1])
+                        || PAYMENT_COLUMN.is_match(above);
+                    match title {
+                        Heading::Invoice => {
+                            if paid
+                                || facts
+                                    .invoices
+                                    .last()
+                                    .is_some_and(|(known, ..)| known.0 == page)
+                            {
+                                continue;
+                            }
+                            // The date of "Invoice of 2026-12-01" is no number.
+                            if DATE
+                                .replace_all(cell, "")
+                                .contains(|c: char| c.is_ascii_digit())
+                            {
+                                facts.number.get_or_insert(place);
+                            }
+                            let bare =
+                                cells.len() == 1 && !cell.contains(|c: char| c.is_ascii_digit());
+                            facts.invoices.push((place, (*cell).to_owned(), bare));
+                        }
+                        Heading::Other(kind) if index < TITLE_LINES => {
+                            // Links in a footer.
+                            let link = cells.len() > 1
+                                && cell.chars().count() < 17
+                                && kind == Other::Terms;
+                            if !link {
+                                facts.others.push((place, kind, (*cell).to_owned()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !facts.labelled && numbered(&line, lines.get(index + 1).copied()) {
+                    facts.labelled = facts.invoices.last().is_none_or(|(at, ..)| *at != place);
+                    facts.number.get_or_insert(place);
+                }
+                if facts.total.is_none() && TOTAL.is_match(&line) {
+                    facts.total = Some(place);
+                }
+                facts.vat_id |= VAT_ID.is_match(&line);
+                facts.iban |= IBAN.is_match(&line);
+            }
+        }
+        facts
+    }
+}
+
+/// Whether the line prints an invoice number, or heads a column that does.
+fn numbered(line: &str, next: Option<&str>) -> bool {
+    NUMBER_LABEL.find_iter(line).any(|label| {
+        let rest = &line[label.end()..];
+        if NUMBER.is_match(rest) {
+            return true;
+        }
+        let ends_cell = rest.trim().is_empty() || rest.starts_with("  ") || rest.trim() == ":";
+        let starts_cell = {
+            let before = &line[..label.start()];
+            before.trim().is_empty() || before.ends_with(' ')
+        };
+        // A sentence that wraps after the word is no column.
+        let alone = cells(line).any(|cell| {
+            NUMBER_LABEL.find(cell).is_some_and(|m| {
+                m.start() == 0 && cell[m.end()..].trim_matches([' ', ':']).is_empty()
+            })
+        });
+        ends_cell
+            && starts_cell
+            && alone
+            && next.is_some_and(|next| {
+                next.split_whitespace().any(|word| {
+                    word.len() > 1
+                        && word.chars().any(|c| c.is_ascii_digit())
+                        && !word.ends_with('.')
+                })
+            })
+    })
+}
+
+/// What a file name or a subject says about the document.
+fn named(name: &str) -> Option<Heading> {
+    let name = name.to_lowercase();
+    let name = name.strip_suffix(".pdf").unwrap_or(&name);
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let text = format!(" {} ", words.join(" "));
+    let has = |list: &[&str]| list.iter().any(|word| text.contains(word));
+    let other = if has(&[
+        " agb ",
+        "bedingungen ",
+        " terms ",
+        "datenschutz",
+        "widerruf",
+    ]) {
+        Some(Other::Terms)
+    } else if has(&[
+        "bestätigung ",
+        "bestaetigung ",
+        "order confirmation",
+        "orderconfirmation",
+    ]) {
+        Some(Other::OrderConfirmation)
+    } else if has(&[
+        " angebot",
+        " offert",
+        "kostenvoranschlag",
+        " quote ",
+        " quotation ",
+    ]) {
+        Some(Other::Quote)
+    } else if has(&["lieferschein", "delivery note", "packing "]) {
+        Some(Other::DeliveryNote)
+    } else if has(&["mahnung", "zahlungserinnerung", "reminder", "overdue"]) {
+        Some(Other::Reminder)
+    } else if has(&["kontoauszug", " statement "]) {
+        Some(Other::Statement)
+    } else if has(&[" proforma", " pro forma"]) {
+        Some(Other::ProForma)
+    } else {
+        None
+    };
+    other.map(Heading::Other).or_else(|| {
+        has(&["rechnung", "invoice", "receipt", "faktura", "honorarnote"])
+            .then_some(Heading::Invoice)
+    })
+}
+
+/// Judge one PDF. A missed invoice is worse than an extra document, so doubt means "uncertain".
+pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, String) {
+    let uncertain = |reason: String| (Verdict::Uncertain, reason);
+    if text.text.trim().is_empty() {
+        return uncertain(
+            match text.status {
+                TextStatus::Extracted | TextStatus::Empty => "The PDF has no readable text.",
+                TextStatus::Unavailable => {
+                    "The PDF text could not be read, because a tool for it is not installed."
+                }
+                TextStatus::Partial | TextStatus::Failed => "The PDF text could not be read.",
+            }
+            .into(),
+        );
+    }
+    let facts = Facts::read(&text.text);
+    let printed = match (facts.number, facts.total) {
+        (Some(_), Some(_)) => Some("an invoice number and a total"),
+        (Some(_), None) => Some("an invoice number"),
+        (None, Some(_)) => Some("a total"),
+        (None, None) => None,
+    };
+    let (file, subject) = (named(file_name), named(subject));
+    let names_other = |name| matches!(name, Some(Heading::Other(_)));
+    let unread = text.unread_pages > 0;
+    // Reminders and statements list invoices on the same page.
+    let about_payment = |kind: &Other| {
+        matches!(
+            kind,
+            Other::Reminder | Other::Statement | Other::PaymentAdvice
+        )
+    };
+    let listed = |place: &Place, bare: bool| {
+        !bare
+            && facts
+                .others
+                .iter()
+                .any(|(other, kind, _)| about_payment(kind) && other < place && other.0 == place.0)
+    };
+    let mut headings = facts.invoices.iter();
+    if let Some((place, title, bare)) = headings.find(|(at, _, bare)| !listed(at, *bare)) {
+        // "Invoice 4711" can also be the subject of a reminder or of an order confirmation.
+        let subject_of = facts.others.iter().find(|(other, kind, _)| {
+            let above_total = facts.total.is_none_or(|total| *other < total);
+            let order = title.contains(':')
+                && above_total
+                && matches!(kind, Other::OrderConfirmation | Other::Quote);
+            // Many invoices end with a slip for the payment.
+            let slip = (*bare || facts.labelled) && !above_total && *kind == Other::PaymentAdvice;
+            let payment = about_payment(kind) && !slip;
+            other > place && other.0 == place.0 && (payment || order)
+        });
+        let above = || {
+            let others = facts.others.iter();
+            others.filter(|(other, _, title)| other < place && !ORDER_LINE.is_match(title))
+        };
+        let above = above()
+            .find(|(_, kind, _)| about_payment(kind))
+            .or_else(|| above().find(|(_, kind, _)| *kind != Other::Terms));
+        let title = quoted(title);
+        let Some(printed) = printed else {
+            return uncertain(format!(
+                "It is headed {title}, but prints neither an invoice number nor a total."
+            ));
+        };
+        return match above {
+            _ if facts.pro_forma => {
+                uncertain("It calls itself an invoice and also a pro forma invoice.".into())
+            }
+            _ if facts.total.is_none() && facts.number == Some(*place) => {
+                uncertain(format!("It is headed {title}, but prints no total."))
+            }
+            _ if unread && place.0 > 0 => uncertain(format!(
+                "Page {} is headed {title}, but not every page could be read.",
+                place.0 + 1
+            )),
+            _ if facts.notice.is_some_and(|notice| notice < *place)
+                || !bare && facts.paid.is_some_and(|paid| paid < *place) =>
+            {
+                uncertain(format!(
+                    "It is headed {title}, but starts like a notice about a payment."
+                ))
+            }
+            _ if [file, subject].contains(&Some(Heading::Other(Other::Reminder))) => uncertain(
+                format!("It is headed {title}, but came with a payment reminder."),
+            ),
+            _ if subject_of.is_some_and(|(_, _, other)| !ORDER_LINE.is_match(other)) => {
+                uncertain(format!(
+                    "It is headed {title}, but may be {}.",
+                    subject_of.map_or("another document", |(_, kind, _)| kind.name())
+                ))
+            }
+            // An invoice can name its order or delivery, and carry the terms.
+            Some((other, kind, other_title))
+                if !(matches!(
+                    kind,
+                    Other::OrderConfirmation | Other::Quote | Other::DeliveryNote
+                ) && other.0 == place.0
+                    && facts.number.is_some_and(|number| number != *place)
+                    && facts.total.is_some()) =>
+            {
+                uncertain(format!(
+                    "It is headed {} and also {title}, so it may contain an invoice.",
+                    quoted(other_title)
+                ))
+            }
+            _ if facts.number.is_none() && names_other(file) => uncertain(format!(
+                "It is headed {title}, but the file name suggests another document."
+            )),
+            _ => (
+                Verdict::Invoice,
+                format!("It is headed {title} and prints {printed}."),
+            ),
+        };
+    }
+    // Words below the invoice number or the total are a label, such as "Offene Posten   0,00".
+    let title = facts.others.iter().find(|(place, kind, _)| {
+        let above = |fact: Option<Place>| fact.is_some_and(|fact| fact < *place);
+        let number = above(facts.number) && !matches!(kind, Other::Reminder | Other::PaymentAdvice);
+        !number && !above(facts.total)
+    });
+    if let Some(((page, _), kind, title)) = title {
+        let is = format!(
+            "It is headed {}, so it looks like {}",
+            quoted(title),
+            kind.name()
+        );
+        // Reminders and statements name the invoices they are about.
+        let expected = match kind {
+            kind if about_payment(kind) => true,
+            Other::OrderConfirmation | Other::Quote => facts.number.is_none(),
+            Other::Terms | Other::DeliveryNote => printed.is_none(),
+            _ => false,
+        };
+        return if unread {
+            uncertain(format!("{is}, but not every page could be read."))
+        } else if *page > 0 {
+            uncertain(format!(
+                "Page {} looks like {}, but the first page does not say what it is.",
+                page + 1,
+                kind.name()
+            ))
+        } else if file == Some(Heading::Invoice) {
+            uncertain(format!("{is}, but the file name says invoice."))
+        } else if ORDER_LINE.is_match(title) {
+            uncertain(format!(
+                "It names an order ({}), but not what it is.",
+                quoted(title)
+            ))
+        } else if expected {
+            (Verdict::NotInvoice, format!("{is}."))
+        } else {
+            uncertain(match printed {
+                Some(printed) => format!("{is}, but it prints {printed}."),
+                None => format!("{is}."),
+            })
+        };
+    }
+    let payment = facts.others.iter().any(|(_, kind, _)| about_payment(kind));
+    if unread
+        || facts.pro_forma
+        || facts.other_start
+        || payment
+        || facts.notice.is_some()
+        || facts.paid.is_some()
+    {
+        return uncertain(match printed {
+            _ if unread => {
+                "Not every page could be read, and the rest does not say what it is.".into()
+            }
+            Some(printed) => format!("It prints {printed}, but may be another kind of document."),
+            None => "It prints neither an invoice number nor a total.".into(),
+        });
+    }
+    match (printed, file) {
+        (Some(printed), _)
+            if facts.number.is_some()
+                && facts.total.is_some()
+                && !names_other(file)
+                && !names_other(subject) =>
+        {
+            (Verdict::Invoice, format!("It prints {printed}."))
+        }
+        (Some(printed), Some(Heading::Invoice))
+            if facts.number.is_some() || (facts.vat_id && facts.iban) =>
+        {
+            (
+                Verdict::Invoice,
+                format!("It prints {printed}, and the file name says invoice."),
+            )
+        }
+        (Some(printed), None)
+            if facts.number.is_some() && subject == Some(Heading::Invoice) =>
+        {
+            (
+                Verdict::Invoice,
+                format!("It prints {printed}, and the subject says invoice."),
+            )
+        }
+        (Some(printed), _) => uncertain(format!("It prints {printed}, but no heading says what it is.")),
+        (None, Some(Heading::Other(kind))) => (
+            Verdict::NotInvoice,
+            format!(
+                "The file name suggests {}, and the PDF prints neither an invoice number nor a total.",
+                kind.name()
+            ),
+        ),
+        (None, _) => uncertain(
+            "It prints no invoice heading, no invoice number and no total.".into(),
+        ),
+    }
+}
+
+/// Printed words for a sentence, shortened.
+fn quoted(title: &str) -> String {
+    let title = title.trim_matches(|c: char| c.is_whitespace() || "#*_:=".contains(c));
+    let short: String = title.chars().take(60).collect();
+    let more = if short.len() < title.len() { "…" } else { "" };
+    format!("“{}{more}”", short.trim_end())
+}
+
+/// A person changed the document, so its vendor's Auto Accept no longer applies to it.
+pub fn stop_auto_accept(doc: &mut Document) {
+    if let Some(check) = doc.email.as_mut().and_then(|email| email.check.as_mut()) {
+        check.auto_accept = false;
+    }
+}
+
+/// The vendor's Auto Accept reaches a document in the Inbox. Returns whether it is accepted now.
+/// An email attachment has to be an invoice; one that is not checked yet waits for its text.
+pub fn auto_accept(doc: &mut Document) -> bool {
+    if let Some(email) = &mut doc.email {
+        let check = email.check.get_or_insert_default();
+        if check.verdict != Verdict::Invoice {
+            check.auto_accept = true;
+            return false;
+        }
+        check.auto_accept = false;
+    }
+    doc.status = DocStatus::Accepted;
+    true
+}
+
+/// Whether the document still needs a check: none yet, or its text was not fully read back then.
+fn unsettled(doc: &Document) -> bool {
+    doc.status == DocStatus::Pending
+        && doc.email.as_ref().is_some_and(|email| {
+            email.check.as_ref().is_none_or(|check| {
+                !check.by_person && (check.verdict == Verdict::Waiting || check.text.is_some())
+            })
+        })
+}
+
+/// Check the Inbox attachments whose text was read, and accept the invoices that waited for it.
+/// Runs whenever text is saved.
+pub fn settle_now(app: &crate::runner::App) {
+    let store = &app.store;
+    let waiting: Vec<Document> = store.read(|state| {
+        let docs = state.documents.iter();
+        docs.filter(|doc| unsettled(doc)).cloned().collect()
+    });
+    let mut checks = std::collections::HashMap::new();
+    for doc in waiting {
+        let Some(email) = &doc.email else { continue };
+        let text = match store.pdf_text(&doc) {
+            Ok(PdfText::Read(text)) => text,
+            Ok(PdfText::Pending) => continue,
+            Err(error) => {
+                eprintln!("Could not read PDF text to check an email attachment: {error:#}");
+                continue;
+            }
+        };
+        let complete = matches!(text.status, TextStatus::Extracted | TextStatus::Empty);
+        let text = PdfText::Read(text);
+        let fingerprint = (!complete).then(|| crate::rules::text_fingerprint(&text));
+        let known = email.check.as_ref();
+        if fingerprint.is_some() && known.is_some_and(|check| check.text == fingerprint) {
+            continue;
+        }
+        let PdfText::Read(text) = &text else { continue };
+        let (verdict, reason) = judge(text, doc.file_name(), &email.subject);
+        checks.insert(doc.id, (verdict, reason, fingerprint));
+    }
+    if checks.is_empty() {
+        return;
+    }
+    match store.update_documents(|state| settle(state, checks)) {
+        Ok(accepted) => {
+            for id in accepted {
+                app.auto_export(id);
+            }
+        }
+        Err(error) => eprintln!("Could not save the check of email attachments: {error:#}"),
+    }
+}
+
+type Checks = std::collections::HashMap<String, (Verdict, String, Option<String>)>;
+
+/// Returns the documents that are accepted now.
+fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
+    let mut accepted = Vec::new();
+    for doc in &mut state.documents {
+        // A person may have decided in the meantime.
+        if !unsettled(doc) {
+            continue;
+        }
+        let Some((verdict, reason, text)) = checks.remove(&doc.id) else {
+            continue;
+        };
+        let Some(email) = &mut doc.email else {
+            continue;
+        };
+        let check = email.check.get_or_insert_default();
+        (check.verdict, check.reason, check.text) = (verdict, reason, text);
+        let wanted = check.auto_accept
+            && doc.deleted_at.is_none()
+            && state.vendors.iter().any(|vendor| {
+                doc.vendor_id.as_ref() == Some(&vendor.id)
+                    && vendor.acceptance == Acceptance::AutoAccepted
+            });
+        if wanted && auto_accept(doc) {
+            accepted.push(doc.id.clone());
+        }
+    }
+    accepted
+}
+
+/// A person says that the document is an invoice. It stays in the Inbox.
+pub fn confirm_invoice(doc: &mut Document) -> bool {
+    let Some(email) = doc
+        .email
+        .as_mut()
+        .filter(|_| doc.status == DocStatus::Pending)
+    else {
+        return false;
+    };
+    email.check = Some(MailCheck {
+        verdict: Verdict::Invoice,
+        reason: "You said that it is an invoice.".into(),
+        by_person: true,
+        ..MailCheck::default()
+    });
+    true
+}
+
+#[cfg(test)]
+mod tests;

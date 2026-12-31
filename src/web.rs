@@ -212,6 +212,7 @@ fn router_with_credentials(
         .route("/api/documents/zip", get(docs_zip).post(docs_zip_post))
         .route("/api/documents/{id}", patch(doc_patch))
         .route("/api/documents/{id}/vendor", patch(vendors::assign))
+        .route("/api/documents/{id}/is-invoice", post(doc_is_invoice))
         .route("/api/documents/tags", post(docs_tags_bulk))
         .route("/api/documents/{id}/tags", post(doc_tag_add))
         .route("/api/documents/{id}/tags/{tag_id}", delete(doc_tag_remove))
@@ -1357,6 +1358,7 @@ async fn docs_status(State(web): S, Json(b): Json<StatusBody>) -> ApiResult {
         .update_documents(|s| {
             for d in s.documents.iter_mut().filter(|d| b.ids.contains(&d.id)) {
                 d.status = b.status.clone();
+                crate::mail_check::stop_auto_accept(d);
             }
         })
         .map_err(storage_failure)?;
@@ -1364,6 +1366,30 @@ async fn docs_status(State(web): S, Json(b): Json<StatusBody>) -> ApiResult {
         for id in b.ids {
             web.app.auto_export(id);
         }
+    }
+    // An invoice that returns to the Inbox may still need its check.
+    web.app.store.rules_wanted.notify_one();
+    ok()
+}
+
+/// A person moves an email attachment to the invoices of the Inbox.
+async fn doc_is_invoice(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let found = web
+        .app
+        .store
+        .update_documents(|s| {
+            s.documents
+                .iter_mut()
+                .find(|d| d.id == id && d.org_id == org.id && d.deleted_at.is_none())
+                .is_some_and(crate::mail_check::confirm_invoice)
+        })
+        .map_err(storage_failure)?;
+    if !found {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "No email attachment in the Inbox with this ID",
+        ));
     }
     ok()
 }
@@ -1847,6 +1873,7 @@ async fn doc_patch(
             })?;
             s.documents[index] = draft;
             if vendor_changed {
+                crate::mail_check::stop_auto_accept(&mut s.documents[index]);
                 let doc = s.documents[index].clone();
                 crate::rules::refresh(s, index, &|| pdf_text_for_rules(&web.app.store, &doc));
             }

@@ -1,0 +1,4 @@
+Zahlungsart   Lastschrift
+Rechnung
+Rechnungsnummer: 4711
+Gesamtbetrag   119,00 EUR

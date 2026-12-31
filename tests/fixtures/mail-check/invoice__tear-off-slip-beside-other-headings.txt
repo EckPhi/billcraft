@@ -1,0 +1,5 @@
+TAX INVOICE   Invoice Date   Demo Company
+1 Dec 2026
+Invoice Number: INV-77
+TOTAL AUD   110.00
+PAYMENT ADVICE   Customer   City Agency

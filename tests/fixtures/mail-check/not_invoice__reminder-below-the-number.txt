@@ -1,0 +1,3 @@
+Rechnungsnummer: 4711
+Zweite Mahnung
+Gesamtbetrag   105,00 EUR
