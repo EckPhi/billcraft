@@ -106,6 +106,21 @@ fn is_built_in(url: &str) -> bool {
     url == "about:blank" || (cfg!(windows) && url.starts_with("data:text/html"))
 }
 
+/// The path itself, or with a number if there already is such a file.
+fn free_path(path: &std::path::Path) -> std::path::PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let part =
+        |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, extension) = (part(path.file_stem()), part(path.extension()));
+    let dot = if extension.is_empty() { "" } else { "." };
+    (1..)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){dot}{extension}")))
+        .find(|path| !path.exists())
+        .expect("Some number is free")
+}
+
 fn within_instance(base: &str, url: &str) -> bool {
     if let Some(inner) = url.strip_prefix("blob:") {
         return reqwest::Url::parse(base)
@@ -269,9 +284,9 @@ pub fn run(
             wry::NewWindowResponse::Deny
         })
         .with_download_started_handler(|_, destination| {
-            // Windows can hang when a dialog opens here. The web view already chose a free name in
-            // the Downloads folder.
+            // Windows can hang when a dialog opens here, so the file goes to the Downloads folder.
             if cfg!(windows) {
+                *destination = free_path(destination);
                 return true;
             }
             let name = destination
@@ -482,4 +497,27 @@ fn resize(window: &Window, toolbar: &WebView, content: &WebView, expanded: bool)
     #[cfg(target_os = "linux")]
     let _ = (window, toolbar, content, expanded);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::free_path;
+
+    #[test]
+    fn a_download_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, next) in [
+            ("a.pdf", "a (1).pdf"),
+            ("a.pdf", "a (2).pdf"),
+            ("list", "list (1)"),
+        ] {
+            let path = dir.path().join(name);
+            if !path.exists() {
+                assert_eq!(free_path(&path), path);
+                std::fs::write(&path, "x").unwrap();
+            }
+            assert_eq!(free_path(&path), dir.path().join(next));
+            std::fs::write(dir.path().join(next), "x").unwrap();
+        }
+    }
 }

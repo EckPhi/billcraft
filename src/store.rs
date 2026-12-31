@@ -332,8 +332,8 @@ impl Store {
     /// Removes the browser data of an integration, with its sign-in.
     pub async fn remove_profile(&self, integration_id: &str) -> std::io::Result<()> {
         let dir = self.profile_dir(integration_id);
-        // On Windows, a browser that is just closing still locks its files.
-        let mut attempts = if cfg!(windows) { 40 } else { 1 };
+        // A browser that is just closing can still write files, and on Windows it locks them.
+        let mut attempts = if cfg!(windows) { 40 } else { 8 };
         loop {
             attempts -= 1;
             match std::fs::remove_dir_all(&dir) {
