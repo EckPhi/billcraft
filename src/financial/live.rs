@@ -52,6 +52,8 @@ const TICK: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 1000 })
 const ATTEMPTS: u32 = 5;
 /// While the ERP cannot be reached, a request waits for most of a day.
 const OUTAGE_ATTEMPTS: u32 = 100;
+/// Errors and timeouts can come from an outage or from one file. This takes most of an hour.
+const UNCLEAR_ATTEMPTS: u32 = 10;
 /// How long to carry out requests before asking for changes again.
 const SLICE: Duration = Duration::from_secs(5);
 /// The ERP keeps the list this long for a BillCraft that was just closed.
@@ -313,7 +315,7 @@ impl Pace {
         }
         if self.steady >= 30 && self.wait < WAIT {
             self.steady = 0;
-            self.wait = (self.wait * 2).max(3).min(WAIT);
+            self.wait = (self.wait * 2).clamp(WAIT.min(3), WAIT);
         }
         if waited {
             Duration::ZERO
@@ -611,13 +613,9 @@ async fn work(session: &Session<'_>, store: &Arc<Store>, scope: &Scope) -> Resul
             Err(error) => {
                 let limit = match error {
                     Error::RateLimited(_)
-                    | Error::Erp(
-                        Outcome::Unreachable
-                        | Outcome::TimedOut
-                        | Outcome::RateLimited
-                        | Outcome::ErpError,
-                        _,
-                    ) => OUTAGE_ATTEMPTS,
+                    | Error::Erp(Outcome::Unreachable | Outcome::RateLimited, _)
+                    | Error::Erp(_, Some(502..=504)) => OUTAGE_ATTEMPTS,
+                    Error::Erp(Outcome::TimedOut | Outcome::ErpError, _) => UNCLEAR_ATTEMPTS,
                     _ => ATTEMPTS,
                 };
                 // One request that keeps failing must not hold up the changes.
