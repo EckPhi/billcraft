@@ -223,6 +223,8 @@ pub(super) async fn edit(
         } else {
             Default::default()
         };
+    // Auto Accept can wait because of the price.
+    let price_changed = input.profile.price_notice.is_some();
     let (accepted, waiting, other_iban, same_invoice, higher_price) = web
         .app
         .store
@@ -319,7 +321,7 @@ pub(super) async fn edit(
     for id in accepted {
         web.app.auto_export(id);
     }
-    if waiting > 0 {
+    if waiting > 0 || price_changed {
         web.app.store.rules_wanted.notify_one();
     }
     Ok(Json(

@@ -1379,7 +1379,8 @@ fn validate_org_pattern(
 }
 
 async fn org_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
-    web.app
+    let saved = web
+        .app
         .store
         .update(|s| {
             let index = s
@@ -1396,8 +1397,10 @@ async fn org_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) 
             s.organizations[index] = org.clone();
             Ok::<_, String>(json!(org))
         })
-        .map(Json)
-        .map_err(bad)
+        .map_err(bad)?;
+    // Auto Accept can wait because of the price.
+    web.app.store.rules_wanted.notify_one();
+    Ok(Json(saved))
 }
 
 /// Remove an organization with everything in it (not the last one).
@@ -1524,6 +1527,7 @@ async fn invoice_list(
     credential: Option<Extension<Credential>>,
 ) -> ApiResult {
     let org = org_of(&web, &headers)?;
+    let organization = org.clone();
     let store = web.app.store.clone();
     // Both steps walk many invoices, so they run off the async workers. The state lock is
     // released before the database lock is taken.
@@ -1544,6 +1548,17 @@ async fn invoice_list(
         }
         web.app.store.read(|s| {
             let catalog = crate::tags::Catalog::of(s);
+            let prices = match credential {
+                Some(_) => Default::default(),
+                None => {
+                    let ids: std::collections::HashSet<_> =
+                        docs.iter().filter_map(|d| d["id"].as_str()).collect();
+                    let today = organization.date(Utc::now());
+                    crate::price_notice::notices(s, &organization, |doc| {
+                        ids.contains(doc.id.as_str()) && crate::price_notice::recent(doc, today)
+                    })
+                }
+            };
             docs.iter_mut().for_each(|d| {
                 if let Some(object) = d.as_object_mut() {
                     object.remove("payment_review");
@@ -1554,7 +1569,10 @@ async fn invoice_list(
                         metadata.remove(crate::payment::invoice::FIELD_SOURCES);
                     }
                 }
-                catalog.annotate(d)
+                catalog.annotate(d);
+                if let Some(price) = d["id"].as_str().and_then(|id| prices.get(id)) {
+                    d["price_notice"] = json!(price);
+                }
             });
         });
     }

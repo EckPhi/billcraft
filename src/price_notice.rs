@@ -23,7 +23,8 @@ pub const PERCENT: u16 = 30;
 const NEEDED: usize = 3;
 /// The latest invoices that count for what is usual.
 const SHOWN: usize = 6;
-/// The latest invoices that show whether the price is steady, or which prices there are.
+/// The latest invoices that show whether the price is steady, or which prices there are. All of the
+/// last year count, because a vendor can have many contracts.
 const WINDOW: usize = 12;
 /// The most invoices of a vendor to look at.
 const LATEST: usize = 240;
@@ -31,6 +32,10 @@ const LATEST: usize = 240;
 const MONTHS: u32 = 48;
 /// Service periods with this ratio in days are of the same kind.
 const SAME_PERIOD: f64 = 1.5;
+/// Up to so many days, a service period is not longer than usual.
+const MONTH: i64 = 45;
+/// Amounts with this ratio can belong to one contract.
+const SIMILAR: f64 = 1.3;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Notice {
@@ -108,24 +113,42 @@ fn median(sorted: &[f64]) -> f64 {
     }
 }
 
+/// The usual days between the invoices with about the same price, by document. Contracts with other
+/// prices have their own dates.
+fn gaps<'a>(list: &[&'a Price]) -> HashMap<&'a str, f64> {
+    let mut sorted = list.to_vec();
+    sorted.sort_by(|a, b| a.amount.total_cmp(&b.amount));
+    let mut found = HashMap::new();
+    for group in sorted.chunk_by(|a, b| b.amount < a.amount * SIMILAR) {
+        let mut dates: Vec<_> = group.iter().map(|other| other.entry.date).collect();
+        dates.sort();
+        dates.dedup();
+        let days = |pair: &[NaiveDate]| (pair[1] - pair[0]).num_days() as f64;
+        let mut gaps: Vec<_> = dates.windows(2).map(days).collect();
+        gaps.sort_by(f64::total_cmp);
+        if !gaps.is_empty() {
+            let gap = median(&gaps);
+            found.extend(group.iter().map(|other| (other.entry.id.as_str(), gap)));
+        }
+    }
+    found
+}
+
 /// The earlier invoices that are about the same thing as this one, the oldest first.
 fn comparable<'a>(price: &Price, earlier: &[&'a Price]) -> Vec<&'a Price> {
     let mut list: Vec<_> = earlier.to_vec();
     if let Some(days) = price.days {
-        // Without a period, the time between the invoices tells its length.
-        let mut gaps: Vec<_> = list
-            .windows(2)
-            .map(|pair| (pair[1].entry.date - pair[0].entry.date).num_days() as f64)
-            .collect();
-        gaps.sort_by(f64::total_cmp);
-        let gap = if gaps.is_empty() { 0.0 } else { median(&gaps) };
-        let days = days as f64;
+        let gaps = gaps(&list);
         list.retain(|other| match other.days {
             Some(other) => {
-                let ratio = days / other as f64;
+                let ratio = days as f64 / other as f64;
                 (1.0 / SAME_PERIOD..=SAME_PERIOD).contains(&ratio)
             }
-            None => gap == 0.0 || days <= gap * SAME_PERIOD,
+            // Without a period, the time between the invoices tells its length.
+            None => {
+                let gap = gaps.get(other.entry.id.as_str());
+                days <= MONTH || gap.is_some_and(|gap| days as f64 <= gap * SAME_PERIOD)
+            }
         });
     }
     // Tags can stand for contracts, such as one for each building.
@@ -154,14 +177,20 @@ fn compare(price: &Price, earlier: &[&Price], percent: u16) -> Option<Notice> {
     }) {
         return None;
     }
-    let latest = &list[list.len().saturating_sub(WINDOW)..];
+    let year = price.entry.date - Months::new(12);
+    let before = list.partition_point(|other| other.entry.date < year);
+    let latest = &list[before.min(list.len().saturating_sub(WINDOW))..];
     let mut sorted: Vec<_> = latest.to_vec();
     sorted.sort_by(|a, b| a.amount.total_cmp(&b.amount));
     // A vendor can have several contracts, each with its own price.
     let mut usual: Vec<(f64, usize)> = Vec::new();
     let mut steady = 0;
     for group in sorted.chunk_by(|a, b| b.amount < a.amount * limit) {
+        // One is an exception. Two can be a new price or contract, for which nothing is usual yet.
         if group.len() < NEEDED {
+            if group.len() > 1 {
+                usual.push((group[0].amount, 0));
+            }
             continue;
         }
         let mut group = group.to_vec();
@@ -169,7 +198,7 @@ fn compare(price: &Price, earlier: &[&Price], percent: u16) -> Option<Notice> {
         let shown = &group[group.len().saturating_sub(SHOWN)..];
         let mut amounts: Vec<_> = shown.iter().map(|other| other.amount).collect();
         amounts.sort_by(f64::total_cmp);
-        let middle = median(&amounts);
+        let middle = (median(&amounts) * 100.0).round() / 100.0;
         let within = |other: &&&Price| (middle / limit..=middle * limit).contains(&other.amount);
         steady += group.iter().filter(within).count();
         usual.push((middle, shown.len()));
@@ -181,7 +210,8 @@ fn compare(price: &Price, earlier: &[&Price], percent: u16) -> Option<Notice> {
     let away = |usual: f64| (price.amount / usual).ln().abs();
     let (usual, count) = usual
         .into_iter()
-        .min_by(|a, b| away(a.0).total_cmp(&away(b.0)))?;
+        .min_by(|a, b| away(a.0).total_cmp(&away(b.0)))
+        .filter(|(_, count)| *count > 0)?;
     let higher = (price.amount / usual - 1.0) * 100.0;
     (higher + 1e-6 >= f64::from(percent)).then(|| Notice {
         percent: higher.round() as u64,

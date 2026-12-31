@@ -102,6 +102,48 @@ fn contracts_with_their_own_price_are_told_apart() {
     assert_eq!(with(200.0), None);
     assert_eq!(with(280.0), Some(40));
     assert_eq!(with(80.0), Some(60));
+    // Five buildings with four invoices each.
+    let five: Vec<f64> = (0..20)
+        .map(|index| [50.0, 90.0, 150.0, 260.0, 450.0][index % 5])
+        .collect();
+    let world = World::new(&[]);
+    for (index, amount) in five.iter().enumerate() {
+        world.add(index as u32 / 5 + 1, *amount, json!({}));
+    }
+    world.add(5, 700.0, json!({}));
+    assert_eq!(world.last().unwrap().percent, 56);
+}
+
+#[test]
+fn a_new_contract_is_not_compared_with_the_other_one() {
+    let mut amounts = vec![50.0; 10];
+    amounts.extend([200.0, 200.0, 250.0]);
+    assert_eq!(percent(&amounts), None);
+}
+
+#[test]
+fn a_period_is_compared_with_the_dates_of_each_contract() {
+    let period = |start: &str, end: &str| json!({"invoice_details": {"fields": {"service_start": start, "service_end": end}}});
+    // Two contracts are invoiced on the same day.
+    let world = World::new(&[]);
+    for month in 1..=6 {
+        world.add(month, 50.0, json!({}));
+        world.add(month, 50.0, json!({}));
+    }
+    world.add(7, 600.0, period("2026-01-01", "2026-12-31"));
+    assert_eq!(world.last(), None);
+    world.add(7, 80.0, period("2026-07-01", "2026-07-31"));
+    assert_eq!(world.last().unwrap().percent, 60);
+    // Quarterly invoices of one contract between monthly ones of another.
+    let world = World::new(&[]);
+    for month in 1..=12 {
+        world.add(month, 20.0, json!({}));
+        if month % 3 == 0 {
+            world.add(month, 300.0, json!({}));
+        }
+    }
+    world.add(15, 450.0, period("2027-01-01", "2027-03-31"));
+    assert_eq!(world.last().unwrap().percent, 50);
 }
 
 #[test]

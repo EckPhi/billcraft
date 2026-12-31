@@ -774,7 +774,9 @@ pub fn stop_auto_accept(doc: &mut Document) {
 pub fn auto_accept(doc: &mut Document, iban: Comparison, held: bool) -> bool {
     if let Some(email) = &mut doc.email {
         let check = email.check.get_or_insert_default();
-        if check.verdict != Verdict::Invoice || iban == Comparison::Unknown {
+        // The price is compared again with every check, for example once the service period is read.
+        let price = held && iban == Comparison::Fine;
+        if check.verdict != Verdict::Invoice || iban == Comparison::Unknown || price {
             check.auto_accept = true;
             return false;
         }
@@ -792,7 +794,7 @@ fn unsettled(doc: &Document) -> bool {
     doc.status == DocStatus::Pending
         && doc.email.as_ref().is_some_and(|email| {
             email.check.as_ref().is_none_or(|check| {
-                // Auto Accept waits for the text to compare the IBAN.
+                // Auto Accept waits for the text to compare the IBAN, or because of the price.
                 check.verdict == Verdict::Invoice && check.auto_accept
                     || !check.by_person
                         && (check.verdict == Verdict::Waiting || check.text.is_some())

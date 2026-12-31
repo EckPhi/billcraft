@@ -672,15 +672,17 @@ mod intake {
 
         // Turning Auto Accept on again does not take it either.
         let auto = json!({"acceptance": "auto_accepted"});
-        let (_, body) = mail.ask("PATCH", "/api/vendors/acme", auto.clone()).await;
+        let (_, body) = mail.ask("PATCH", "/api/vendors/acme", auto).await;
         assert_eq!(
             (&body["accepted"], &body["higher_price"]),
             (&json!(0), &json!(1))
         );
+        settle_now(&mail.app);
+        assert_eq!(mail.doc("7.pdf").status, DocStatus::Pending);
+        // The reason can end, for example when the service period is read later.
         let off = json!({"price_notice": "off"});
         mail.ask("PATCH", "/api/vendors/acme", off).await;
-        let (_, body) = mail.ask("PATCH", "/api/vendors/acme", auto).await;
-        assert_eq!(body["accepted"], 1);
+        settle_now(&mail.app);
         assert_eq!(mail.doc("7.pdf").status, DocStatus::Accepted);
         assert!(!mail.doc("7.pdf").accepted_by_person);
     }

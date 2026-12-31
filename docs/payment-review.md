@@ -124,7 +124,8 @@ only a notice: the invoice can be accepted, exported and sent to the ERP as alwa
   as **Higher than usual**, for 90 days after its date or until you acknowledge or ignore it.
 
 Under **Settings → General** you choose from how many percent an invoice is pointed out (5 to 1000, or 0 to turn it off).
-There you can also let Auto Accept leave such invoices in the Inbox. This is off at first. It only works if BillCraft can
+There you can also let Auto Accept leave such invoices in the Inbox. This is off at first. If the
+reason ends, for example because the service period is read later, Auto Accept goes on. It only works if BillCraft can
 read the total in the PDF. For one vendor, choose **Vendors → Edit → Much higher invoices → Do not point out**.
 
 ## E-invoices

@@ -3646,12 +3646,12 @@ const notAnInvoice = (d) => d.email?.check?.verdict === "not_invoice";
 const sameInvoiceIds = (d) => [...new Set([...(d.same_invoice?.with || []),
   ...S.docs.filter((other) => !other.deleted_at && other.same_invoice?.with?.includes(d.id)).map((other) => other.id)])];
 
-/** Says that an invoice costs much more than usual. The page with all invoices loads them without this. */
+/** Says that an invoice costs much more than usual. */
 function priceNote(d) {
-  const found = d.price_notice || S.docs.find((other) => other.id === d.id)?.price_notice;
+  const found = d.price_notice;
   if (!found) return null;
   const amount = (value) => money({ amount: value, currency: found.currency });
-  return `${amount(found.total)} is ${found.percent} % higher than the last ${found.count} invoices of this vendor. Usual are ${amount(found.usual)}, so it is ${amount(found.difference)} more.`;
+  return `${amount(found.total)} is ${found.percent} % higher than the last ${found.count} invoices of this vendor. Usually it is ${amount(found.usual)}, so this is ${amount(found.difference)} more.`;
 }
 
 /** Why BillCraft is not sure about a PDF from an email. Nothing for invoices and other sources. */

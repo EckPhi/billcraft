@@ -280,6 +280,10 @@ async fn the_expensive_invoice_of_a_series_is_noticed() {
         let docs = docs.as_array().unwrap().iter();
         let noticed = docs.filter(|doc| doc["price_notice"].is_object());
         assert_eq!(noticed.count(), usize::from(expensive));
+        let (_, page) = world.call("GET", "/api/invoices", Value::Null).await;
+        let page = page["docs"].as_array().unwrap().iter();
+        let noticed = page.filter(|doc| doc["price_notice"].is_object());
+        assert_eq!(noticed.count(), usize::from(expensive));
     }
 }
 
