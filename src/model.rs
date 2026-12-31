@@ -787,8 +787,14 @@ pub struct Settings {
     pub desktop_instances: Vec<InstanceProfile>,
     #[serde(default)]
     pub desktop_default_instance: Option<String>,
+    /// Look for a new BillCraft release on GitHub once a day.
+    #[serde(default = "default_check_for_updates")]
+    pub check_for_updates: bool,
 }
 
+fn default_check_for_updates() -> bool {
+    true
+}
 fn default_plugin_repo() -> String {
     "invoiceradar/plugins".into()
 }
@@ -823,6 +829,7 @@ impl Default for Settings {
             remote_instance_url: String::new(),
             desktop_instances: vec![],
             desktop_default_instance: None,
+            check_for_updates: default_check_for_updates(),
         }
     }
 }

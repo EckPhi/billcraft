@@ -30,6 +30,8 @@ pub struct Store {
     pub(crate) erp_worker: tokio::sync::Mutex<()>,
     pub(crate) supplier_fallbacks: crate::supplier::fallback::FallbackProofs,
     pub(crate) supplier_results: crate::supplier::cache::Results,
+    /// A newer BillCraft than this one, for the notice about it.
+    pub newer_release: crate::releases::Newer,
     _lock_file: std::fs::File,
 }
 
@@ -86,6 +88,7 @@ impl Store {
             erp_worker: tokio::sync::Mutex::new(()),
             supplier_fallbacks: crate::supplier::fallback::FallbackProofs::new()?,
             supplier_results: Default::default(),
+            newer_release: Default::default(),
             _lock_file: lock_file,
         })
     }

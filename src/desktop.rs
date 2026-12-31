@@ -32,6 +32,7 @@ enum DesktopEvent {
     },
     Navigate(String),
     Download(bool),
+    NewerRelease,
     Stop,
 }
 
@@ -57,6 +58,8 @@ enum Command {
         open: bool,
     },
     Reload,
+    DownloadRelease,
+    OpenRelease,
 }
 
 const TOOLBAR_HEIGHT: f64 = 48.0;
@@ -315,6 +318,10 @@ pub fn run(
         container.show_all();
         (toolbar, content, toolbar_box)
     };
+    let release_proxy = proxy.clone();
+    rt.spawn(crate::releases::worker(store.clone(), true, move || {
+        let _ = release_proxy.send_event(DesktopEvent::NewerRelease);
+    }));
     let mut expanded = false;
     let mut generation = 0;
     if let Some(id) = startup {
@@ -363,6 +370,13 @@ pub fn run(
                             { use gtk::prelude::*; toolbar_box.set_size_request(-1, if open { 360 } else { TOOLBAR_HEIGHT as i32 }); }
                             resize(&window, &toolbar, &content, expanded)?;
                         }
+                        // The page only names the action. The address comes from the app.
+                        Command::DownloadRelease => {
+                            if let Some(url) = profiles.newer_release.as_ref().and_then(|r| r.download.as_ref()) { open_external(url); }
+                        }
+                        Command::OpenRelease => {
+                            if let Some(release) = &profiles.newer_release { open_external(&release.page); }
+                        }
                         Command::Reload => {
                             if let Some(id) = profiles.active.clone() {
                                 let profile = profiles.find(&id)?.clone();
@@ -398,6 +412,7 @@ pub fn run(
                 }
                 Event::UserEvent(DesktopEvent::Navigate(url)) => { content.load_url(&url)?; }
                 Event::UserEvent(DesktopEvent::Download(success)) => { profiles.message = if success { "Download saved." } else { "Download failed or was cancelled." }.into(); }
+                Event::UserEvent(DesktopEvent::NewerRelease) => { profiles.newer_release = store.newer_release.get(&store); }
                 Event::LoopDestroyed => {},
                 _ => return Ok(()),
             }
