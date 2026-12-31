@@ -110,6 +110,17 @@ fn address(service: &str) -> String {
     origin
 }
 
+/// Whether the connection of this plugin is the current one, and its settings.
+fn connection_of(overview: &Value, package: &str) -> (bool, Value) {
+    let current = &overview["connection"];
+    if current["package"] == package {
+        return (true, current.clone());
+    }
+    let mut parked = overview["parked"].as_array().unwrap().iter();
+    let found = parked.find(|saved| saved["package"] == package);
+    (false, found.cloned().unwrap_or(Value::Null))
+}
+
 struct Fixture {
     directory: tempfile::TempDir,
     store: Arc<Store>,
@@ -185,6 +196,42 @@ impl Fixture {
         let text = String::from_utf8(bytes.unwrap().to_vec()).unwrap();
         assert!(!text.contains("marker-"), "{method} {path}: {text}");
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    /// Installs a second ERP plugin and saves a connection for it, without turning it on.
+    async fn add_other_erp(&self, origin: &str) -> Value {
+        let (mut definition, module) = adapter("1.0.0", HEALTH, "health");
+        definition["id"] = json!("other-erp");
+        definition["name"] = json!("Other ERP");
+        let file = self.directory.path().join("packages/other.zip");
+        std::fs::write(file, test_archive(&definition, &module)).unwrap();
+        let body = json!({"source": self.source, "file": "other.zip"});
+        let (status, reply) = self.call("POST", "/api/plugins/install", body).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let body =
+            json!({"revision": null, "package": "other-erp", "origin": origin, "company": "1"});
+        let (status, reply) = self.call("PUT", PATH, body).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let (_, saved) = connection_of(&reply, "other-erp");
+        let body =
+            json!({"revision": saved["revision"], "credential": "marker-other:marker-secret"});
+        let (status, reply) = self
+            .call("PUT", "/api/erp-connection/credential", body)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        reply
+    }
+
+    /// Turns on the connection of this plugin. The person agreed to turn `off` off for it.
+    async fn turn_on(&self, package: &str, off: Value) -> (StatusCode, Value) {
+        let overview = self.overview().await;
+        let mut adapters = overview["adapters"].as_array().unwrap().iter();
+        let adapter = adapters.find(|adapter| adapter["id"] == package).unwrap();
+        let body = json!({
+            "enabled": true, "revision": connection_of(&overview, package).1["revision"],
+            "package_revision": adapter["package_revision"], "turns_off": off,
+        });
+        self.call("PUT", &format!("{PATH}/enabled"), body).await
     }
 
     async fn overview(&self) -> Value {
@@ -616,6 +663,93 @@ async fn another_erp_gets_a_new_connection_without_the_credential() {
     assert_ne!(&moved["connection"]["id"], id);
     assert_eq!(moved["connection"]["credential_saved"], false);
     assert_eq!(fixture.credentials(), 0);
+}
+
+#[tokio::test]
+async fn each_erp_plugin_keeps_its_connection_and_only_one_is_on() {
+    let (first, second) = (Erp::answering(200).await, Erp::answering(200).await);
+    let fixture = Fixture::new().await;
+    let before = fixture.connect(&first.origin).await["connection"].clone();
+    let both = fixture.add_other_erp(&second.origin).await;
+    assert_eq!(
+        both["connection"], before,
+        "setting up another ERP changes nothing"
+    );
+    let other = connection_of(&both, "other-erp").1;
+    assert_eq!(
+        (&other["status"], &other["credential_saved"]),
+        (&json!("disabled"), &json!(true))
+    );
+    assert_eq!(fixture.credentials(), 2);
+
+    // An outdated page does not know what it would turn off.
+    for off in [Value::Null, other["id"].clone()] {
+        let (status, _) = fixture.turn_on("other-erp", off).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    assert_eq!(fixture.overview().await, both);
+    let (status, switched) = fixture.turn_on("other-erp", before["id"].clone()).await;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+    let (current, on) = connection_of(&switched, "other-erp");
+    assert_eq!(
+        (current, &on["id"], &on["status"]),
+        (true, &other["id"], &json!("enabled"))
+    );
+    let (current, off) = connection_of(&switched, "mock-erp");
+    assert!(!current);
+    for key in ["id", "origin", "company", "credential_saved"] {
+        assert_eq!(off[key], before[key], "{key}");
+    }
+    assert_eq!(off["status"], "disabled");
+    assert_ne!(off["revision"], before["revision"]);
+    assert_eq!(fixture.test().await.0, StatusCode::OK);
+    assert_eq!(first.requests(), 0);
+    assert!(second.requests() > 0);
+
+    // Its settings can change meanwhile, and its saved key still works for a trial.
+    let mut adapters = switched["adapters"].as_array().unwrap().iter();
+    let adapter = adapters
+        .find(|adapter| adapter["id"] == "mock-erp")
+        .unwrap();
+    let body = json!({
+        "package": "mock-erp", "package_revision": adapter["package_revision"],
+        "origin": first.origin, "company": "Example GmbH", "credential": null,
+    });
+    let (status, tried) = fixture.call("POST", &format!("{PATH}/try"), body).await;
+    assert_eq!(
+        (status, &tried["outcome"]),
+        (StatusCode::OK, &json!("connected"))
+    );
+    assert!(first.seen.lock().unwrap()[0].ends_with(SECRET));
+    let body = json!({"revision": off["revision"], "package": "mock-erp", "origin": first.origin, "company": "Next"});
+    let (status, changed) = fixture.call("PUT", PATH, body).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(
+        changed["connection"],
+        fixture.overview().await["connection"]
+    );
+    let off = connection_of(&changed, "mock-erp").1;
+    assert_eq!(
+        (&off["id"], &off["company"]),
+        (&before["id"], &json!("Next"))
+    );
+
+    // Uninstalling and removing one of them leaves the other alone.
+    let (status, _) = fixture
+        .call("DELETE", "/api/plugins/mock-erp", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fixture.credentials(), 1);
+    let now = fixture.overview().await;
+    assert_eq!(now["connection"]["status"], "enabled");
+    assert_eq!(
+        connection_of(&now, "mock-erp").1["status"],
+        "adapter_missing"
+    );
+    let body = json!({"revision": connection_of(&now, "mock-erp").1["revision"]});
+    let (status, left) = fixture.call("DELETE", PATH, body).await;
+    assert_eq!((status, &left["parked"]), (StatusCode::OK, &json!([])));
+    assert_eq!(left["connection"], now["connection"]);
 }
 
 #[tokio::test]

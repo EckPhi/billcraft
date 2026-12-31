@@ -4274,14 +4274,18 @@ function erpOverviewSetting(overview, save, typed) {
 function erpSettings() {
   const org = currentOrg;
   const wrap = h("div", { class: "content" }, h("p", { class: "muted" }, "Loading…"));
-  api("GET", "/api/erp-connection").then(({ connection }) => {
+  api("GET", "/api/erp-connection").then(({ connection: current, parked }) => {
     if (org !== currentOrg || !wrap.isConnected) return;
+    const connection = current ?? parked[0];
     location.replace(connection ? pluginSetupPath(connection.package) : "#/settings/plugins/erp");
   }, (error) => wrap.replaceChildren(h("p", { class: "notice" }, error.message)));
   return wrap;
 }
 
-// The setup page of an ERP plugin. An organization has one ERP connection, so it can belong to another plugin.
+// The connection of an ERP plugin. Each plugin keeps its own, and at most the current one is on.
+const erpConnectionOf = (overview, packageId) => [overview.connection, ...overview.parked].find((saved) => saved?.package === packageId) ?? null;
+
+// The setup page of an ERP plugin.
 function erpSetup(packageId, plugin) {
   const org = currentOrg;
   const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, "Loading…"));
@@ -4291,11 +4295,16 @@ function erpSetup(packageId, plugin) {
   // The browser reports a change when it removes a field that somebody is typing in. That must not save it.
   let redrawing = false;
   const draw = (...args) => { redrawing = true; try { build(...args); } finally { redrawing = false; } };
-  const build = ({ connection: saved, adapters }, message, kept = {}) => {
+  const build = (overview, message, kept = {}) => {
     if (org !== currentOrg) return;
+    const { adapters, connection: current, parked } = overview;
     const adapter = adapters.find((a) => a.id === packageId);
-    const connection = saved?.package === packageId ? saved : null;
-    const other = connection ? null : saved;
+    const connection = erpConnectionOf(overview, packageId);
+    // Mappings, bank data and the sync belong to the current connection.
+    const isCurrent = !!connection && connection === current;
+    const nameOf = (saved) => adapters.find((a) => a.id === saved.package)?.name || saved.package;
+    const other = [current, ...parked].filter((saved) => saved && saved !== connection);
+    const otherOn = !isCurrent && ["enabled", "approval_required"].includes(current?.status) ? current : null;
     wrap.headActions.replaceChildren();
     if (!adapter && !connection) { wrap.replaceChildren(...pluginMissing("erp", packageId)); return; }
     const enabled = connection?.status === "enabled";
@@ -4331,9 +4340,9 @@ function erpSetup(packageId, plugin) {
       });
       let overview;
       try {
-        if (edited()) overview = await api("PUT", "/api/erp-connection", { revision: saved?.revision ?? null, package: packageId, origin: sent.origin, company: sent.company });
-        if (sent.credential.trim()) overview = await api("PUT", "/api/erp-connection/credential", { revision: (overview?.connection ?? connection).revision, credential: sent.credential });
-        draw(overview, enabled && overview.connection.status !== "enabled" ? "Saved. Turn the connection on again to use it." : "Saved", rest(true));
+        if (edited()) overview = await api("PUT", "/api/erp-connection", { revision: connection?.revision ?? null, package: packageId, origin: sent.origin, company: sent.company });
+        if (sent.credential.trim()) overview = await api("PUT", "/api/erp-connection/credential", { revision: (overview ? erpConnectionOf(overview, packageId) : connection).revision, credential: sent.credential });
+        draw(overview, enabled && erpConnectionOf(overview, packageId).status !== "enabled" ? "Saved. Turn the connection on again to use it." : "Saved", rest(true));
       } catch (error) {
         // The settings can be saved even if the credential was refused.
         if (overview) draw(overview, `The settings were saved, but not the ${keyLabel}: ${error.message}`, rest(false));
@@ -4341,8 +4350,8 @@ function erpSetup(packageId, plugin) {
       }
     };
     const save = () => {
-      if (!other && !(connection && movedAddress())) return store();
-      confirmBox("Connect another ERP", "BillCraft treats another address or plugin as a new ERP. It deletes the saved key and mappings, and turns the connection off.", "Continue", () => store());
+      if (!(connection && movedAddress())) return store();
+      confirmBox("Connect another ERP", `BillCraft treats another address as a new ERP. It deletes the saved key and mappings of ${adapter.name}, and turns this connection off.`, "Continue", () => store());
     };
     // Later steps use the saved settings, so they must match what the person sees.
     const afterSaving = (action) => (event) => {
@@ -4389,12 +4398,13 @@ function erpSetup(packageId, plugin) {
     const follow = async () => {
       if (!live?.isConnected || org !== currentOrg) return;
       const now = await api("GET", "/api/erp-connection").catch(() => null);
+      const own = now && erpConnectionOf(now, packageId);
       if (!live.isConnected || org !== currentOrg) return;
       // Turned off elsewhere, or by a rejected credential.
-      if (now && now.connection?.revision !== connection.revision) return draw(now, "The connection was changed", unsaved());
-      if (now?.connection.live) {
-        live.replaceChildren(...erpLiveState(now.connection.live));
-        share?.follow(now.connection.live.overview);
+      if (now && own?.revision !== connection.revision) return draw(now, "The connection was changed", unsaved());
+      if (own?.live) {
+        live.replaceChildren(...erpLiveState(own.live));
+        share?.follow(own.live.overview);
       }
       setTimeout(follow, 5000);
     };
@@ -4430,6 +4440,13 @@ function erpSetup(packageId, plugin) {
       unattended.input.onchange = (event) => send("PUT", "/unattended", { revision: connection.revision, unattended: !connection.unattended },
         connection.unattended ? "Unattended sync is off" : "Unattended sync is on")(event);
     }
+    const turnOn = (event) => {
+      const start = send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision, turns_off: otherOn?.id ?? null }, otherOn
+        ? `${adapter.name} is on, and ${nameOf(otherOn)} is off` : "The connection is on");
+      if (!otherOn) return start(event);
+      confirmBox(`Switch to ${adapter.name}`, `Only one ERP can be on in an organization, so this turns ${nameOf(otherOn)} off. It keeps its settings, key, mappings and linked invoices, and you can switch back at any time. While it is off, BillCraft sends it nothing. You can send invoices from that time later under ERP Sync.`,
+        `Switch to ${adapter.name}`, () => start());
+    };
     wrap.replaceChildren(...setupLayout({
       name: adapter?.name || packageId, website: plugin?.homepage, description: plugin?.definition?.description,
       meta: ["ERP", adapter ? `Version ${displayVersion(adapter.version)}` : null],
@@ -4439,7 +4456,8 @@ function erpSetup(packageId, plugin) {
     },
     connection?.status === "adapter_missing" ? h("div", { class: "row" }, pluginMissing("erp", packageId, "Install it again to use the connection. The settings stay.")) : null,
     connection && !enabled && ERP_STATUS[connection.status] ? h("p", { class: "notice" }, ERP_STATUS[connection.status]) : null,
-    other ? h("p", { class: "notice" }, `This organization is connected through ${adapters.find((a) => a.id === other.package)?.name || other.package}. Saving a connection here replaces it.`) : null,
+    other.map((saved) => h("p", { class: "notice" }, saved === otherOn ? `${nameOf(saved)} is on in this organization. You can set up ${adapter?.name || packageId} without changing it. Only one ERP can be on, so turning this one on turns ${nameOf(saved)} off.`
+      : `${nameOf(saved)} is also set up in this organization, but off. Its settings stay. Only one ERP can be on at a time.`)),
     adapter ? setupSection("connection",
       field("ERP address", origin, "The address where you open the ERP, starting with https://."),
       field("Company", company, "The company's ID or name, as the ERP identifies it."),
@@ -4450,12 +4468,12 @@ function erpSetup(packageId, plugin) {
     adapter ? setupSection("requests", setupRequests(requests),
       folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
     unattended ? setupSection("options", unattended,
-      adapter && h("div", { class: "row" }, h("a", { class: "btn", href: "#/settings/erp-mappings" }, "Map vendors and tags"), h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync"), h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
+      adapter && isCurrent && h("div", { class: "row" }, h("a", { class: "btn", href: "#/settings/erp-mappings" }, "Map vendors and tags"), h("a", { class: "btn", href: "#/settings/erp-sync" }, "Open ERP Sync"), h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
     live ? setupSection("live", live, uploads, linking, vendors, share) : null,
     adapter && !enabled ? setupSection("enable", h("div", { class: "row" }, button(review ? "Approve and turn on" : "Turn on",
-      afterSaving(send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision }, "The connection is on")), "primary"))) : null,
+      afterSaving(turnOn), "primary"))) : null,
     setupSection("remove", h("p", { class: "muted" }, "Records in the ERP stay unchanged."), h("div", { class: "row" },
-      connection ? button("Remove connection", () => confirmBox("Remove ERP connection", "Remove this connection, its key and its mappings? Records in the ERP stay unchanged.", "Remove",
+      connection ? button("Remove connection", () => confirmBox("Remove ERP connection", `Remove the connection of ${adapter?.name || packageId}, its key and its mappings? Records in the ERP stay unchanged.`, "Remove",
         () => send("DELETE", "", { revision: connection.revision }, "Connection removed")()), "danger") : null,
       plugin ? button("Delete plugin", () => deletePlugin(plugin), "danger") : h("a", { class: "btn", href: "#/settings/plugins/erp" }, "Browse ERP plugins")))));
   };
@@ -4589,7 +4607,7 @@ function erpMappings() {
       return parts.length ? parts.map(([title, rows]) => [h("h3", {}, `${title} (${rows.length})`), h("div", { class: "rows" }, rows.map(row(kind)))]) : h("p", { class: "muted" }, empty);
     };
     list.replaceChildren(...[
-      connected ? h("div", { class: "row" }, h("span", { class: "muted small" }, `Company: ${listing.company}`), h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => check(true) }, "Check mappings"))
+      connected ? h("div", { class: "row" }, h("span", { class: "muted small" }, `${listing.erp} · Company: ${listing.company}`), h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => check(true) }, "Check mappings"))
         : h("p", { class: "notice" }, "This organization has no ERP connection. ", h("a", { href: "#/settings/erp" }, "Connect an ERP"), " to map vendors and tags."),
       h("h2", {}, "Tags"),
       h("p", { class: "muted small" }, "Exclude keeps all invoices with the tag out of the ERP, for example Private. Exports are not affected."),
@@ -6544,7 +6562,7 @@ async function loadPluginStates() {
   for (const provider of providers ?? []) states.set(provider.id, providerState(provider));
   if (erp) {
     for (const p of S.plugins.filter((plugin) => pluginType(plugin, isInvoiceCollector) === "erp")) {
-      const status = erp.connection?.package === p.definition?.id ? erp.connection.status : null;
+      const status = erpConnectionOf(erp, p.definition?.id)?.status;
       states.set(p.id, status === "enabled" ? ["On", "on"] : status === "approval_required" ? ["Needs approval", "warn"] : status ? ["Off", ""] : ["Not set up", ""]);
     }
   }
@@ -7822,10 +7840,10 @@ function mergeVendors(vendor) {
         return options(`merge-${name}`, MERGE_LABELS[name], [["keep", shown(name, mine), keep.name], ["duplicate", shown(name, other), duplicate.name]],
           choices[name], (side) => { choices[name] = side; });
       }),
-      ...review.erp.map(({ company, keep: mine, duplicate: other }, index) => options(`merge-erp-${index}`, `ERP vendor in ${company}`,
+      ...review.erp.map(({ key, erp: plugin, company, keep: mine, duplicate: other }, index) => options(`merge-erp-${index}`, `ERP vendor in ${company} (${plugin})`,
         [["keep", mine, keep.name], ["duplicate", other, duplicate.name]].map(([side, target, from]) =>
           [side, [target.label, target.id !== target.label && target.id, target.detail].filter(Boolean).join(" · "), from]),
-        null, (side) => { erp[company] = side; })),
+        null, (side) => { erp[key] = side; })),
       review.erp.length ? h("p", { class: "small muted" }, "Invoices that were already sent stay linked to their ERP invoice. If their ERP vendor changes, ERP Sync shows it, and automatic sending updates drafts.") : "",
       ...sources.filter(Boolean),
       h("ul", { class: "small" }, mergeSummary(review).map((line) => h("li", {}, line))));
@@ -7856,7 +7874,7 @@ function mergeVendors(vendor) {
   ], [{ label: "Merge vendors", class: "primary", pending: "Merging…", confirm: confirmed.input, onclick: async () => {
     if (currentOrg !== org) throw new Error("The organization changed. Open the merge again.");
     if (!review) throw new Error("Choose the duplicate first.");
-    if (review.erp.some(({ company }) => !erp[company])) throw new Error("Choose which ERP vendor to keep.");
+    if (review.erp.some(({ key }) => !erp[key])) throw new Error("Choose which ERP vendor to keep.");
     if (review.differences.some(({ field: name }) => !choices[name])) throw new Error("Choose what happens with email invoices.");
     const { version, duplicate } = review;
     let merged;

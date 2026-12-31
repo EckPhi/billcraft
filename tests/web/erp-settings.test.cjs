@@ -27,7 +27,7 @@ async function harness(overview, responses = {}, open = (context) => context.erp
       calls.push({ method, path, body: body && JSON.parse(JSON.stringify(body)) });
       const response = responses[path] ?? overview;
       if (response instanceof Error) throw response;
-      return response;
+      return { parked: [], ...response };
     },
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
@@ -102,17 +102,31 @@ test('a refused key keeps the input and reports that the settings were saved', a
   assert.equal(page.input('API key and secret').value, 'wrong');
 });
 
-test('a connection of another plugin is replaced only after a confirmation', async () => {
-  const page = await harness({ connection: { ...connection, package: 'other-erp', status: 'enabled' }, adapters: [adapter] });
-  assert.match(page.text(), /connected through other-erp/);
-  assert.match(page.text(), /Not set up/);
-  assert.equal(page.input('ERP address').value, '');
-  assert.equal(page.button('Remove connection'), undefined);
-  await page.click('Save');
+test('another plugin keeps its connection until a person switches', async () => {
+  const other = { ...connection, id: 'c2', revision: 'r2', package: 'other-erp', status: 'enabled' };
+  const adapters = [adapter, { ...adapter, id: 'other-erp', name: 'Other ERP' }];
+  const fresh = await harness({ connection: other, adapters });
+  assert.match(fresh.text(), /Other ERP is on in this organization/);
+  assert.match(fresh.text(), /Not set up/);
+  assert.equal(fresh.input('ERP address').value, '');
+  assert.equal(fresh.button('Remove connection'), undefined);
+  fresh.input('ERP address').value = 'https://erp.example.com';
+  await fresh.click('Save');
+  assert.equal(fresh.confirmations.length, 0);
+  assert.equal(fresh.calls.at(-1).body.revision, null);
+
+  const switched = { connection, parked: [{ ...other, status: 'disabled' }], adapters };
+  const page = await harness({ connection: other, parked: [connection], adapters }, { '/api/erp-connection/enabled': switched });
+  assert.equal(page.input('Company').value, 'Example');
+  assert.equal(page.button('Turn off'), undefined);
+  assert.equal(page.nodes().some((node) => node.attrs?.href === '#/settings/erp-mappings'), false, 'those pages show the other ERP');
+  await page.click('Turn on');
   assert.equal(page.calls.length, 1);
   await page.confirmations[0]();
-  assert.equal(page.calls.at(-1).body.revision, 'r1');
-  assert.equal(page.calls.at(-1).body.package, 'erp');
+  assert.deepEqual(page.calls.at(-1), { method: 'PUT', path: '/api/erp-connection/enabled',
+    body: { enabled: true, revision: 'r1', package_revision: 'package-1', turns_off: 'c2' } });
+  assert.match(page.text(), /ERP is on, and Other ERP is off/);
+  assert.match(page.text(), /Other ERP is also set up in this organization, but off/);
 });
 
 test('an enabled connection folds the request list and an unapproved one shows all of it', async () => {
@@ -138,7 +152,7 @@ test('enabling approves the listed endpoints of the reviewed package', async () 
   assert.match(page.text(), /Create and update drafts POST https:\/\/erp\.example\.com\/api\/draft/);
   await page.click('Turn on');
   assert.deepEqual(page.calls.at(-1), { method: 'PUT', path: '/api/erp-connection/enabled',
-    body: { enabled: true, revision: 'r1', package_revision: 'package-1' } });
+    body: { enabled: true, revision: 'r1', package_revision: 'package-1', turns_off: null } });
 });
 
 test('unsaved settings and credentials block the next step', async () => {

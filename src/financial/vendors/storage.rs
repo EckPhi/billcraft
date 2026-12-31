@@ -278,11 +278,11 @@ pub fn changed(db: &Connection, scope: &Scope, record: Option<&str>) -> rusqlite
 
 /// Nothing is synced until a person starts it again. The common values stay, so BillCraft still knows
 /// which side changed something meanwhile.
-pub fn stop(db: &Connection, org: &str) -> rusqlite::Result<()> {
+pub fn stop(db: &Connection, connection: &str) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE erp_vendor_sync SET due=0, data=json_set(data, '$.started', json('false'))
-         WHERE connection IN (SELECT id FROM erp_connections WHERE org_id=?1)",
-        [org],
+         WHERE connection=?1",
+        [connection],
     )?;
     Ok(())
 }
