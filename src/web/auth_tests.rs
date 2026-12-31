@@ -791,3 +791,100 @@ async fn readers_get_pdf_text_of_their_own_organization_only() -> anyhow::Result
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     Ok(())
 }
+
+#[tokio::test]
+async fn ids_only_reach_objects_of_the_selected_organization() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let own = store.org("").id;
+    let mut other = store.org("");
+    other.id = "other-org".into();
+    other.name = "Other".into();
+    store.update(|s| s.organizations.push(other));
+    let doc = json!({"id": "doc", "org_id": "other-org", "type": "invoice", "date": "2026-11-17", "vendor": "Shop", "provider": "scan", "pdf_file": "", "created_at": "2026-11-17T12:00:00Z"});
+    store
+        .store_document(serde_json::from_value(doc)?, b"%PDF-1.7\ndoc")
+        .map_err(|_| anyhow::anyhow!("fixture intake failed"))?;
+    let integration = json!({"id": "mail", "org_id": "other-org", "name": "Mail", "kind": "email", "created_at": "2026-11-17T12:00:00Z"});
+    let integration: Integration = serde_json::from_value(integration)?;
+    let (group, tag) = store.update(|s| {
+        s.integrations.push(integration);
+        let group = crate::tags::create_group(s, "other-org", "Group", Default::default());
+        let tag = crate::tags::create_tag(s, "other-org", "Tag", None);
+        (group.unwrap().id, tag.unwrap().id)
+    });
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let send = |method: &str, path: &str, org: &str, body: &Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("X-Org", org)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let router = router.clone();
+        async move { router.oneshot(request).await.unwrap().status() }
+    };
+    let ids = json!({"ids": ["doc"], "status": "ignored"});
+    let tag_path = format!("/api/tags/{tag}");
+    let group_path = format!("/api/tag-groups/{group}");
+    let requests = [
+        ("POST", "/api/documents/status", ids.clone()),
+        ("POST", "/api/documents/delete", ids.clone()),
+        ("POST", "/api/documents/restore", ids.clone()),
+        ("PATCH", tag_path.as_str(), json!({"name": "Renamed"})),
+        ("DELETE", tag_path.as_str(), Value::Null),
+        ("PATCH", group_path.as_str(), json!({"name": "Renamed"})),
+        ("DELETE", group_path.as_str(), Value::Null),
+        (
+            "PATCH",
+            "/api/integrations/mail",
+            json!({"name": "Renamed"}),
+        ),
+        (
+            "POST",
+            "/api/integrations/mail/read-again",
+            json!({"since": ""}),
+        ),
+        ("POST", "/api/integrations/mail/forget-session", Value::Null),
+        ("DELETE", "/api/integrations/mail", Value::Null),
+        ("POST", "/api/documents/purge", ids),
+    ];
+    let doc = json!({"id": "own-doc", "org_id": own, "type": "invoice", "date": "2026-11-17", "vendor": "Shop", "provider": "scan", "pdf_file": "", "created_at": "2026-11-17T12:00:00Z"});
+    store
+        .store_document(serde_json::from_value(doc)?, b"%PDF-1.7\nown-doc")
+        .map_err(|_| anyhow::anyhow!("fixture intake failed"))?;
+    let before = store.read(|s| json!([s, s.documents]));
+    for (method, path, body) in &requests {
+        let status = send(method, path, &own, body).await;
+        assert!(status.is_client_error(), "{method} {path}: {status}");
+    }
+    for path in ["run", "test-sign-in", "load-options"] {
+        let path = format!("/api/integrations/mail/{path}");
+        let status = send("POST", &path, &own, &Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(store.read(|s| json!([s, s.documents])), before);
+    // One invoice of another organization stops the whole batch, a deleted one does not.
+    for (path, fields) in [("status", "ignored"), ("delete", ""), ("purge", "")] {
+        let path = format!("/api/documents/{path}");
+        let mixed = json!({"ids": ["own-doc", "doc"], "status": fields});
+        let status = send("POST", &path, &own, &mixed).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(store.read(|s| json!([s, s.documents])), before);
+    let gone = json!({"ids": ["own-doc", "gone"]});
+    let status = send("POST", "/api/documents/purge", &own, &gone).await;
+    assert_eq!(status, StatusCode::OK);
+    // The same requests work in the organization that the objects belong to.
+    for (method, path, body) in &requests {
+        let status = send(method, path, "other-org", body).await;
+        assert_eq!(status, StatusCode::OK, "{method} {path}");
+        if path.starts_with("/api/documents/") {
+            let doc = store.read(|s| s.documents.first().cloned());
+            assert_eq!(doc.is_none(), path.ends_with("purge"), "{path}");
+        }
+    }
+    Ok(())
+}
