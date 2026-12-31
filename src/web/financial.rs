@@ -37,6 +37,12 @@ fn reply<T: serde::Serialize>(result: Result<T, Error>) -> ApiResult {
         })
 }
 
+/// Which ERP a page is about. Without one, it is the main ERP.
+#[derive(serde::Deserialize)]
+pub(super) struct Which {
+    connection: Option<String>,
+}
+
 fn erp_failure(outcome: service::Outcome, http_status: Option<u16>) -> (StatusCode, Json<Value>) {
     (
         StatusCode::BAD_GATEWAY,
@@ -117,9 +123,17 @@ pub(super) async fn remove(
     reply(service::remove(&web.app.store, &org.id, input))
 }
 
-pub(super) async fn mappings(State(web): S, headers: HeaderMap) -> ApiResult {
+pub(super) async fn mappings(
+    State(web): S,
+    headers: HeaderMap,
+    Query(erp): Query<Which>,
+) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(mapping::list(&web.app.store, &org.id))
+    reply(mapping::list(
+        &web.app.store,
+        &org.id,
+        erp.connection.as_deref(),
+    ))
 }
 
 pub(super) async fn save_mapping(
@@ -184,12 +198,14 @@ pub(super) async fn transfer_status(
     State(web): S,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(erp): Query<Which>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     reply(crate::financial::transfer::status(
         &web.app.store,
         &org.id,
         &id,
+        erp.connection.as_deref(),
     ))
 }
 
@@ -197,6 +213,7 @@ pub(super) async fn transfer_action(
     State(web): S,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(erp): Query<Which>,
     Json(action): Json<crate::financial::transfer::ActionInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
@@ -204,6 +221,7 @@ pub(super) async fn transfer_action(
         &web.app.store,
         &org.id,
         &id,
+        erp.connection.as_deref(),
         action,
     ))
 }
@@ -248,24 +266,45 @@ pub(super) async fn link_status(
     State(web): S,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(erp): Query<Which>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(link::status(&web.app.store, &org.id, &id))
+    reply(link::status(
+        &web.app.store,
+        &org.id,
+        &id,
+        erp.connection.as_deref(),
+    ))
 }
 
 pub(super) async fn link_action(
     State(web): S,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(erp): Query<Which>,
     Json(input): Json<link::ActionInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(link::act(&web.app.store, &org.id, &id, input))
+    reply(link::act(
+        &web.app.store,
+        &org.id,
+        &id,
+        erp.connection.as_deref(),
+        input,
+    ))
 }
 
-pub(super) async fn sync_overview(State(web): S, headers: HeaderMap) -> ApiResult {
+pub(super) async fn sync_overview(
+    State(web): S,
+    headers: HeaderMap,
+    Query(erp): Query<Which>,
+) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(sync::overview(&web.app.store, &org.id))
+    reply(sync::overview(
+        &web.app.store,
+        &org.id,
+        erp.connection.as_deref(),
+    ))
 }
 
 pub(super) async fn check_links(

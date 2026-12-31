@@ -1024,7 +1024,10 @@ async fn state(
         crate::plugin_store::missing::missing(state, &db, &org.id)
     });
     s["missingPlugins"] = json!(missing.map_err(|error| storage_failure(error.into()))?);
-    s["erpConnection"] = json!(crate::financial::service::connected(&app.store, &org.id));
+    let (erp, copies) = crate::financial::service::erps(&app.store, &org.id);
+    s["erpConnection"] = json!(erp.is_some());
+    s["erp"] = json!(erp);
+    s["erpCopies"] = json!(copies);
     s["credentialStorage"] = match caller.role() {
         Role::Admin => app.store.credential_storage().map_err(storage_failure)?,
         // It names the credentials of all organizations.

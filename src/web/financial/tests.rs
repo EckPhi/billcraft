@@ -200,7 +200,12 @@ impl Fixture {
 
     /// Installs a second ERP plugin and saves a connection for it, without turning it on.
     async fn add_other_erp(&self, origin: &str) -> Value {
-        let (mut definition, module) = adapter("1.0.0", HEALTH, "health");
+        let package = adapter("1.0.0", HEALTH, "health");
+        self.add_erp(origin, package).await
+    }
+
+    async fn add_erp(&self, origin: &str, package: (Value, Vec<u8>)) -> Value {
+        let (mut definition, module) = package;
         definition["id"] = json!("other-erp");
         definition["name"] = json!("Other ERP");
         let file = self.directory.path().join("packages/other.zip");

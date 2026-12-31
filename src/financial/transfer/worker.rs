@@ -93,8 +93,8 @@ pub async fn run(store: Arc<Store>) {
 async fn step(store: &Arc<Store>, mut job: Job) {
     let org = job.scope().organization.clone();
     let context = with_org(store, &org, |state, db| {
-        let current =
-            crate::financial::storage::connection(db, &org)?.ok_or(service::SETTINGS_CHANGED)?;
+        let current = crate::financial::storage::used_as(db, &org, Some(&job.scope().connection))?
+            .ok_or(service::SETTINGS_CHANGED)?;
         let context = super::context(state, db, &org, &current.revision)?;
         if context.settings.scope != *job.scope() {
             return Err(service::SETTINGS_CHANGED);
@@ -156,8 +156,8 @@ async fn step(store: &Arc<Store>, mut job: Job) {
 fn overtaken(store: &Store, job: &Job) -> bool {
     let org = &job.scope().organization;
     with_org(store, org, |state, db| {
-        let record =
-            crate::financial::storage::connection(db, org)?.ok_or(service::SETTINGS_CHANGED)?;
+        let record = crate::financial::storage::used_as(db, org, Some(&job.scope().connection))?
+            .ok_or(service::SETTINGS_CHANGED)?;
         let local = preview::Locals::load(state, db, &record, org)?.get(job.document());
         Ok(local.is_none_or(|local| {
             local.undecided() || local.stamp.as_ref() != Some(&job.candidate.stamp)

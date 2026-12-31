@@ -2,7 +2,7 @@
 //! their IDs. Names are only shown, so a rename on either side changes nothing.
 use super::contract::TagResolution;
 use super::contract::{Data, RecordId, RecordKind, RecordSummary, Request, Scope, TagMapping};
-use super::service::{scope, seen, with_org, Error, Session};
+use super::service::{scope, seen_used, with_org, Error, Session};
 use super::storage::{self, Record, Subject, Target};
 use crate::model::{Requirement, State};
 use crate::store::Store;
@@ -43,6 +43,8 @@ pub struct MappingInput {
 pub struct ExclusionInput {
     pub tag: String,
     pub excluded: bool,
+    /// Whose mappings to return.
+    pub connection: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -198,8 +200,13 @@ fn unexpected() -> Error {
     Error::Erp(super::service::Outcome::AdapterError, None)
 }
 
-fn listing(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Listing, Error> {
-    let connection = storage::connection(db, org)?;
+fn listing(
+    state: &State,
+    db: &rusqlite::Connection,
+    org: &str,
+    connection: Option<&str>,
+) -> Result<Listing, Error> {
+    let connection = storage::used_as(db, org, connection)?;
     let mut choices = connection
         .as_ref()
         .map(|record| Choices::load(db, org, record))
@@ -251,8 +258,8 @@ fn listing(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Listin
     })
 }
 
-pub fn list(store: &Store, org: &str) -> Result<Listing, Error> {
-    with_org(store, org, |state, db| listing(state, db, org))
+pub fn list(store: &Store, org: &str, connection: Option<&str>) -> Result<Listing, Error> {
+    with_org(store, org, |state, db| listing(state, db, org, connection))
 }
 
 pub fn exclude(store: &Store, org: &str, input: ExclusionInput) -> Result<Listing, Error> {
@@ -266,7 +273,7 @@ pub fn exclude(store: &Store, org: &str, input: ExclusionInput) -> Result<Listin
         })
         .map_err(Error::Storage)?
         .ok_or(Error::NotFound("Unknown tag"))?;
-    list(store, org)
+    list(store, org, input.connection.as_deref())
 }
 
 pub async fn search(store: &Arc<Store>, org: &str, input: SearchInput) -> Result<Found, Error> {
@@ -414,7 +421,7 @@ pub async fn check(store: &Arc<Store>, org: &str, input: CheckInput) -> Result<C
         return Err(Error::Invalid("Check fewer mappings at once"));
     }
     let (choices, tags) = with_org(store, org, |state, db| {
-        let record = seen(db, org, &input.revision)?;
+        let record = seen_used(db, org, &input.revision)?;
         for vendor in &input.vendors {
             require_vendor(state, org, vendor)?;
         }
@@ -443,7 +450,7 @@ pub async fn save(store: &Arc<Store>, org: &str, input: MappingInput) -> Result<
         Subject::Tag => tag_key(state, org, &input.id).map(Some),
     };
     let (mut choices, tag) = with_org(store, org, |state, db| {
-        let record = seen(db, org, &input.revision)?;
+        let record = seen_used(db, org, &input.revision)?;
         Ok((Choices::load(db, org, &record)?, current(state)?))
     })?;
     let group = tag.as_ref().and_then(|tag| tag.group.clone());
@@ -494,12 +501,12 @@ pub async fn save(store: &Arc<Store>, org: &str, input: MappingInput) -> Result<
         }
     };
     with_org(store, org, |state, db| {
-        let record = seen(db, org, &input.revision)?;
+        let record = seen_used(db, org, &input.revision)?;
         if current(state)? != tag {
             return Err(Error::Changed("The tag changed. Try again."));
         }
         storage::save_mapping(db, &record, input.subject, &input.id, target.as_ref())?;
         store.erp_wanted.notify_one();
-        listing(state, db, org)
+        listing(state, db, org, Some(&record.id))
     })
 }

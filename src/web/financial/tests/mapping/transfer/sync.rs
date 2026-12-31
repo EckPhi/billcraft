@@ -2,6 +2,7 @@
 use super::*;
 
 mod bank;
+mod copies;
 mod credit_notes;
 
 const SYNC: &str = "/api/erp-sync";

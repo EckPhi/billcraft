@@ -68,6 +68,9 @@ pub struct EnabledInput {
     /// The current connection, if it is on or collects invoices for the unattended sync, and the person
     /// agreed to turn it off for this one.
     pub turns_off: Option<String>,
+    /// Use it next to the current connection, for copies of the invoices.
+    #[serde(default)]
+    pub copies: bool,
 }
 
 /// Names the connection that the person saw, so an outdated page cannot act on another one.
@@ -79,9 +82,9 @@ pub struct RevisionInput {
 
 #[derive(Serialize)]
 pub struct Overview {
-    /// The only connection that can be on.
+    /// The main ERP.
     connection: Option<View>,
-    /// The saved connections of other ERP plugins. They are off.
+    /// The saved connections of other ERP plugins. They are off, except for one that gets copies.
     parked: Vec<View>,
     adapters: Vec<Adapter>,
 }
@@ -114,6 +117,8 @@ struct View {
     origin: String,
     company: String,
     status: Status,
+    /// Gets copies next to the main ERP.
+    copies: bool,
     unattended: bool,
     /// The adapter can update drafts and read them back.
     can_sync_unattended: bool,
@@ -225,7 +230,7 @@ fn overview_in(
             _ => Status::ApprovalRequired,
         };
         let live = adapter(state, &record.package)
-            .filter(|entry| super::live::supported(&entry.definition))
+            .filter(|entry| !record.copies && super::live::supported(&entry.definition))
             .map(|entry| {
                 let enabled = status == Status::Enabled;
                 super::live::view(board, db, org, &record, &entry.definition, enabled)
@@ -234,6 +239,7 @@ fn overview_in(
         Ok::<_, Error>(View {
             status,
             live,
+            copies: record.copies,
             unattended: record.unattended,
             can_sync_unattended: super::transfer::context(state, db, org, &record.revision)
                 .is_ok_and(|context| context.can_update),
@@ -280,6 +286,17 @@ pub(super) fn seen(db: &rusqlite::Connection, org: &str, revision: &str) -> Resu
         .ok_or(SETTINGS_CHANGED)
 }
 
+/// Like [`seen`], but also a connection that gets copies.
+pub(super) fn seen_used(
+    db: &rusqlite::Connection,
+    org: &str,
+    revision: &str,
+) -> Result<Record, Error> {
+    let mut used = storage::used(db, org)?.into_iter();
+    used.find(|record| record.revision == revision)
+        .ok_or(SETTINGS_CHANGED)
+}
+
 /// Like [`seen`], but for the setup, which also covers the connections of other ERP plugins.
 fn seen_any(db: &rusqlite::Connection, org: &str, revision: &str) -> Result<Record, Error> {
     let mut all = storage::connections(db, org)?.into_iter();
@@ -302,12 +319,29 @@ pub fn overview(store: &Store, org: &str) -> Result<Overview, Error> {
     })
 }
 
-/// Whether the organization has a current connection, enabled or not.
-pub fn connected(store: &Store, org: &str) -> bool {
-    with_org(store, org, |_, db| {
-        Ok(storage::connection(db, org)?.is_some())
+#[derive(Default, Serialize)]
+pub struct Erp {
+    id: String,
+    name: String,
+}
+
+/// The main ERP, enabled or not, and those that get copies.
+pub fn erps(store: &Store, org: &str) -> (Option<Erp>, Vec<Erp>) {
+    with_org(store, org, |state, db| {
+        let mut erps = (None, Vec::new());
+        for record in storage::used(db, org)? {
+            let erp = Erp {
+                name: plugin_name(state, &record.package),
+                id: record.id,
+            };
+            match record.copies {
+                true => erps.1.push(erp),
+                false => erps.0 = Some(erp),
+            }
+        }
+        Ok(erps)
     })
-    .unwrap_or(false)
+    .unwrap_or_default()
 }
 
 fn entered_origin(origin: &str) -> Result<Url, Error> {
@@ -334,6 +368,7 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
             return Err(SETTINGS_CHANGED);
         }
         let before = current.as_ref().map(|record| record.id.clone());
+        let copies = current.as_ref().is_some_and(|record| record.copies);
         // Another address can be another ERP, where existing record IDs and the credential must not
         // be used.
         let same_erp = current.filter(|record| record.origin == origin);
@@ -353,10 +388,11 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
                 revision: new_id(),
                 last_test: None,
                 unattended: false,
+                copies,
             };
             let tx = db.transaction()?;
             if let Some(before) = before {
-                leave(&tx, org, &before)?;
+                leave(&tx, &before)?;
                 super::live::revoke(&tx, &before)?;
             }
             storage::save(&tx, org, &record)?;
@@ -366,14 +402,10 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
     })
 }
 
-/// Ends the work for the ERP company that the connection leaves. Waiting invoices and transfers belong
-/// to the current connection, so there is nothing to do for another one.
-fn leave(tx: &rusqlite::Connection, org: &str, connection: &str) -> Result<(), Error> {
-    if storage::is_current(tx, org, connection)? {
-        super::transfer::storage::guard_removal(tx, org, None).map_err(connection_change_error)?;
-        super::link::storage::clear_work(tx, org)?;
-    }
-    Ok(())
+/// Ends the work for the ERP company that the connection leaves.
+fn leave(tx: &rusqlite::Connection, connection: &str) -> Result<(), Error> {
+    super::transfer::storage::guard_connection(tx, connection).map_err(connection_change_error)?;
+    Ok(super::link::storage::clear_work(tx, connection)?)
 }
 
 pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Result<Overview, Error> {
@@ -400,6 +432,7 @@ pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Resul
 pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Overview, Error> {
     let overview = with_org(store, org, |state, db| {
         let mut record = seen_any(db, org, &input.revision)?;
+        let copies = input.enabled && input.copies;
         let other = storage::connection(db, org)?.filter(|current| current.id != record.id);
         record.approval = if input.enabled {
             let current = adapter(state, &record.package)
@@ -413,13 +446,18 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
             if !storage::has_credential(db, &state.secrets.vault, &record.id)? {
                 return Err(Error::Invalid("Save the credential first"));
             }
+            if copies && other.is_none() {
+                return Err(Error::Invalid(
+                    "Copies need another ERP as the main one. Turn this one on instead.",
+                ));
+            }
             // Even while it is off, unattended sync collects invoices, which the switch forgets.
             // Without a usable plugin, the page does not show a connection as on.
             let used = other.as_ref().filter(|other| {
                 other.unattended
                     || other.approval.is_some() && adapter(state, &other.package).is_some()
             });
-            if used.is_some_and(|used| input.turns_off.as_ref() != Some(&used.id)) {
+            if !copies && used.is_some_and(|used| input.turns_off.as_ref() != Some(&used.id)) {
                 return Err(Error::Changed(
                     "This organization uses another ERP connection. Reload the page and try again.",
                 ));
@@ -429,10 +467,13 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
             None
         };
         record.revision = new_id();
+        if input.enabled {
+            record.copies = copies;
+        }
         let tx = db.transaction()?;
         match other {
-            Some(other) if input.enabled => {
-                leave(&tx, org, &other.id)?;
+            Some(other) if input.enabled && !copies => {
+                leave(&tx, &other.id)?;
                 super::live::pause(&tx, &other.id)?;
                 storage::switch(&tx, org, &record)?;
             }
@@ -464,9 +505,9 @@ pub fn set_unattended(store: &Store, org: &str, input: UnattendedInput) -> Resul
                     "The ERP adapter cannot update drafts and read them back",
                 ));
             }
-        } else if storage::is_current(&tx, org, &record.id)? {
-            super::link::storage::clear_queue(&tx, org)?;
-            super::transfer::stop_unattended(&tx, org)?;
+        } else {
+            super::link::storage::clear_queue(&tx, &record.id)?;
+            super::transfer::stop_unattended(&tx, org, &record.id)?;
         }
         storage::set_unattended(&tx, &record.id, input.unattended)?;
         let overview = overview_in(&store.erp_live, state, &tx, org)?;
@@ -481,14 +522,20 @@ pub fn remove(store: &Store, org: &str, input: RevisionInput) -> Result<Overview
     with_org(store, org, |state, db| {
         let record = seen_any(db, org, &input.revision)?;
         let tx = db.transaction()?;
-        leave(&tx, org, &record.id)?;
+        leave(&tx, &record.id)?;
         storage::remove_connection(&tx, org, &record.id)?;
         // With only one left, it is clear which ERP the mappings, links and bank data belong to.
         if let (None, [left]) = (
             storage::connection(&tx, org)?,
             storage::parked(&tx, org)?.as_slice(),
         ) {
-            storage::switch(&tx, org, left)?;
+            // The main ERP reads more than one that gets copies, so a person has to turn it on.
+            let left = Record {
+                approval: None,
+                revision: new_id(),
+                ..left.clone()
+            };
+            storage::switch(&tx, org, &left)?;
         }
         tx.commit()?;
         overview_in(&store.erp_live, state, db, org)
@@ -506,25 +553,45 @@ fn connection_change_error(error: anyhow::Error) -> Error {
 pub(super) fn pause_unauthorized(store: &Store, org: &str, revision: &str) -> Result<(), Error> {
     with_org(store, org, |_, db| {
         // The rejected request may have used a credential that has since been replaced.
-        db.execute(
-            "UPDATE erp_connections SET approval=NULL, revision=?3, last_test=NULL
-             WHERE org_id=?1 AND revision=?2 AND approval IS NOT NULL",
-            rusqlite::params![org, revision, new_id()],
-        )?;
+        for table in storage::TABLES {
+            db.execute(
+                &format!(
+                    "UPDATE {table} SET approval=NULL, revision=?3, last_test=NULL
+                     WHERE org_id=?1 AND revision=?2 AND approval IS NOT NULL"
+                ),
+                rusqlite::params![org, revision, new_id()],
+            )?;
+        }
         Ok(())
     })
 }
 
-/// The connection and its adapter, only while it is enabled and its package approved.
+/// The adapter of a connection, only while it is enabled and its package approved.
+fn approved<'a>(state: &'a State, record: &Record) -> Option<&'a PluginEntry> {
+    adapter(state, &record.package)
+        .filter(|entry| record.approval.as_ref() == Some(&package_revision(entry)))
+}
+
+/// The main connection and its adapter, only while it is enabled and its package approved.
 pub(super) fn usable<'a>(
     state: &'a State,
     db: &rusqlite::Connection,
     org: &str,
 ) -> Result<Option<(Record, &'a PluginEntry)>, Error> {
-    Ok(storage::connection(db, org)?.and_then(|record| {
-        let entry = adapter(state, &record.package)?;
-        (record.approval == Some(package_revision(entry))).then_some((record, entry))
-    }))
+    Ok(storage::connection(db, org)?
+        .and_then(|record| approved(state, &record).map(|entry| (record, entry))))
+}
+
+/// Like [`usable`], for every connection that sends invoices.
+pub(super) fn sending<'a>(
+    state: &'a State,
+    db: &rusqlite::Connection,
+    org: &str,
+) -> Result<Vec<(Record, &'a PluginEntry)>, Error> {
+    let used = storage::used(db, org)?.into_iter();
+    Ok(used
+        .filter_map(|record| approved(state, &record).map(|entry| (record, entry)))
+        .collect())
 }
 
 /// The settings of the connection that the person saw, if it may call the ERP.
@@ -534,8 +601,8 @@ pub(super) fn prepare(
     org: &str,
     revision: &str,
 ) -> Result<(Record, String, ConnectionSettings), Error> {
-    seen(db, org, revision)?;
-    let (record, entry) = usable(state, db, org)?.ok_or(Error::Invalid(
+    let record = seen_used(db, org, revision)?;
+    let entry = approved(state, &record).ok_or(Error::Invalid(
         "Approve and enable the ERP connection first",
     ))?;
     let settings = ConnectionSettings {
@@ -562,9 +629,8 @@ pub(super) fn scope(org: &str, record: &Record) -> Scope {
 /// Reads the credential if the connection is still usable and has the same revision.
 fn authorize(store: &Store, org: &str, revision: &str) -> Option<HeaderValue> {
     with_org(store, org, |state, db| {
-        let Some((record, entry)) =
-            usable(state, db, org)?.filter(|(record, _)| record.revision == revision)
-        else {
+        let mut sending = sending(state, db, org)?.into_iter();
+        let Some((record, entry)) = sending.find(|(record, _)| record.revision == revision) else {
             return Ok(None);
         };
         storage::credential(db, &state.secrets.vault, &record.id)?
@@ -584,8 +650,9 @@ pub async fn test(store: &Arc<Store>, org: &str, input: RevisionInput) -> Result
     let probe = probe(store, authorize, settings, &observations).await;
     let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
     with_org(store, org, |state, db| {
-        let (mut current, _) = usable(state, db, org)?
-            .filter(|(current, _)| {
+        let (mut current, _) = sending(state, db, org)?
+            .into_iter()
+            .find(|(current, _)| {
                 current.revision == record.revision
                     && current.approval.as_ref() == Some(&package_revision)
             })
