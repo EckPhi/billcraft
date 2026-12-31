@@ -816,14 +816,14 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
 
     wait_for(
         &browser,
-        "document.querySelector('.vendor-block')?.textContent.includes('Scanned invoice') === true",
+        "document.querySelector('.vendor-block')?.textContent.includes('Manual upload') === true",
     )
     .await?;
     browser
         .eval("document.querySelector('.vendor-block .row').click()")
         .await?;
-    wait_for(&browser, "document.querySelector('.payment-review')?.textContent.includes('Hosted OCR is off') === true").await?;
-    browser.eval("[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Analyze payment details').click()").await?;
+    wait_for(&browser, "document.querySelector('.inbox-review')?.textContent.includes('Hosted OCR is off') === true").await?;
+    browser.eval("[...document.querySelectorAll('.inbox-review button')].find(button => button.textContent === 'Analyze payment details').click()").await?;
 
     let id = store.read(|s| s.documents[0].id.clone());
     let payment = serde_json::to_string(&format!("/api/documents/{id}/payment"))?;
@@ -839,9 +839,12 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
     let expected = "BCD\n002\n1\nSCT\n\nExample\nAT611904300234573201\nEUR15.00\n\n\nTEST-001";
     let base64 = STANDARD.encode(expected);
     assert_eq!(evidence["payload_base64"], base64);
-    browser.eval("[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Refresh evidence').click()").await?;
-    let inspect = "[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Inspect QR · page 2')";
+    browser.eval("[...document.querySelectorAll('.inbox-review button')].find(button => button.textContent === 'Refresh evidence').click()").await?;
+    let inspect = "[...document.querySelectorAll('.inbox-review button')].find(button => button.textContent === 'Inspect QR · page 2')";
     wait_for(&browser, &format!("!!{inspect}")).await?;
+    browser
+        .eval("document.querySelectorAll('.review-fold, .pay-edit').forEach(part => { part.open = true; })")
+        .await?;
     browser.eval(&format!("{inspect}.focus()")).await?;
     browser.press_key("Enter").await?;
     assert_eq!(
@@ -898,11 +901,11 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
         .eval("document.querySelector('button[aria-label=\"Use QR Amount to pay\"]').click()")
         .await?;
     browser
-        .eval("[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Save payment details').click()")
+        .eval("[...document.querySelectorAll('.inbox-review button')].find(button => button.textContent === 'Save').click()")
         .await?;
     wait_for(
         &browser,
-        "document.querySelector('.payment-review')?.textContent.includes('Payment details saved.') === true",
+        &format!("api('GET', {payment}).then(data => data.review.fields.amount === '15.00')"),
     )
     .await?;
     // A different OCR cache identity leaves the saved QR snapshot as the only evidence.
@@ -917,9 +920,9 @@ async fn inbox_qr_inspection_shows_the_exact_decoded_payload() -> anyhow::Result
     assert_eq!(stale["source_stale"], true);
     assert!(stale["analysis"].is_null());
     browser
-        .eval("[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Refresh evidence').click()")
+        .eval("[...document.querySelectorAll('.inbox-review button')].find(button => button.textContent === 'Refresh evidence').click()")
         .await?;
-    let saved = "[...document.querySelectorAll('.payment-review button')].find(button => button.textContent === 'Saved Amount to pay evidence · page 2')";
+    let saved = "[...document.querySelectorAll('.inbox-review button')].find(button => button.textContent === 'Saved Amount to pay evidence · page 2')";
     wait_for(&browser, &format!("!!{saved}")).await?;
     browser.eval(&format!("{saved}.click()")).await?;
     wait_for(
@@ -1018,6 +1021,13 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
         .await
         .map_err(|_| anyhow::anyhow!("Timed out waiting for: {expression}"))?
     }
+    // The list is only next to the review on a wide screen.
+    browser
+        .call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": false}),
+        )
+        .await?;
     browser.navigate(&url).await?;
     wait_for(
         &browser,
@@ -1079,27 +1089,28 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
     browser
         .eval(
             r#"(() => {
-        const pane = document.querySelector('.inbox-review .pane');
+        document.querySelectorAll('.review-fold, .pay-edit').forEach(part => { part.open = true; });
+        const pane = document.querySelector('.inbox-review .review-scroll');
         pane.scrollTop = pane.scrollHeight;
         window.inboxReviewTop = pane.scrollTop;
     })()"#,
         )
         .await?;
-    wheel(".inbox-review .pane", -300).await?;
+    wheel(".inbox-review .review-scroll", -300).await?;
     wait_for(
         &browser,
-        r#"document.querySelector('.inbox-review .pane').scrollTop < window.inboxReviewTop &&
+        r#"document.querySelector('.inbox-review .review-scroll').scrollTop < window.inboxReviewTop &&
         document.querySelector('.inbox-list').scrollTop === window.inboxListTop"#,
     )
     .await?;
     browser
-        .eval("window.inboxReviewTop = document.querySelector('.inbox-review .pane').scrollTop")
+        .eval("window.inboxReviewTop = document.querySelector('.inbox-review .review-scroll').scrollTop")
         .await?;
     wheel(".inbox-list", 200).await?;
     wait_for(
         &browser,
         r#"document.querySelector('.inbox-list').scrollTop > window.inboxListTop &&
-        document.querySelector('.inbox-review .pane').scrollTop === window.inboxReviewTop"#,
+        document.querySelector('.inbox-review .review-scroll').scrollTop === window.inboxReviewTop"#,
     )
     .await?;
     browser
@@ -1139,7 +1150,7 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
             .eval(r#"(() => {
             const row = document.activeElement.closest('.inbox-row');
             [...row.querySelectorAll('button')].find(button => button.textContent === "Accept").click();
-            return document.body.textContent.includes('Save the invoice details before accepting.');
+            return document.body.textContent.includes('Open the invoice and save its details before accepting.');
         })()"#)
             .await?,
         true
@@ -1155,7 +1166,7 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
     browser
         .call(
             "Emulation.setDeviceMetricsOverride",
-            json!({"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false}),
+            json!({"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": false}),
         )
         .await?;
     browser.eval("reload('docs').then(() => render())").await?;
@@ -1177,7 +1188,7 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
         "10"
     );
     browser
-        .eval(r#"document.querySelector('[aria-label="Source for Bank name, page 1"]').click()"#)
+        .eval(r#"document.querySelector('[aria-label="Source for Account 1, page 1"]').click()"#)
         .await?;
     wait_for(
         &browser,
@@ -1192,20 +1203,20 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
             input.value = value;
             input.dispatchEvent(new Event('input'));
         }
-        const pane = document.querySelector('.inbox-review .pane');
+        const pane = document.querySelector('.inbox-review .review-scroll');
         pane.scrollTop = pane.scrollHeight - pane.clientHeight - 200;
         window.inboxPaneBeforeSave = pane;
         window.inboxTopBeforeSave = pane.scrollTop;
         [...document.querySelectorAll('.pane button')].find(button => button.textContent === "Save").click();
     })()"#).await?;
-    wait_for(&browser, r#"[...document.querySelectorAll('.vendor-block button')].some(button => button.textContent === "Accept") &&
+    wait_for(&browser, r#"[...document.querySelectorAll('.inbox-review button')].some(button => button.textContent === "Accept") &&
         document.querySelector('[aria-label="Unit price 2"]')?.value === "10.00000000000000001" &&
         api("GET", "/api/documents").then(docs => api("GET", `/api/documents/${docs[0].id}/payment`))
            .then(data => data.invoice_details?.fields?.due_date === null && data.invoice_details.items[1].unit_price === "10.00000000000000001")"#).await?;
     wait_for(
         &browser,
         r#"(() => {
-            const pane = document.querySelector('.inbox-review .pane');
+            const pane = document.querySelector('.inbox-review .review-scroll');
             return pane !== window.inboxPaneBeforeSave && window.inboxTopBeforeSave > 1000 &&
                 pane.scrollTop === window.inboxTopBeforeSave &&
                 pane.querySelector('[aria-label="Payment reference 2"]')?.value === "EXAMPLE-B";
@@ -1995,20 +2006,13 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
         [...document.querySelectorAll('.payment-selection')].some(marker =>
           marker.textContent === 'Selected' && marker.parentElement.textContent.includes('Use QR')) &&
         !!document.querySelector('[aria-label="Source for Amount to pay, page 2"]')"#).await?;
-    browser
-        .eval("button('Save payment details').click()")
-        .await?;
-    wait(
-        "document.querySelector('.payment-review').textContent.includes('Payment details saved.')",
-    )
-    .await?;
     analysis
         .invoice
         .insert("invoice_id".into(), suggestion("099"));
     store.save_payment_analysis(&org, &doc.pdf_sha256, &fingerprint, &analysis)?;
     browser.eval("button('Refresh evidence').click()").await?;
     wait(
-        r#"!!button('Use OCR value · 099') && source('Invoice ID') === 'OCR' &&
+        r#"!!document.querySelector('[aria-label="Use OCR value 099 for Invoice ID"]') && source('Invoice ID') === 'OCR' &&
         input('Invoice ID').value === '007' && input('Your Amount to pay').value === '15.00' &&
         source('Your Amount to pay') === 'QR'"#,
     )
@@ -2025,7 +2029,7 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
     wait("input('Invoice ID').value === '007' && source('Invoice ID') === 'Manual'").await?;
 
     browser.eval("button('Analyze again').click()").await?;
-    wait(r#"document.querySelector('.payment-review').textContent.includes('Payment analysis queued.') &&
+    wait(r#"document.querySelector('.inbox-review').textContent.includes('Payment analysis queued.') &&
         source('Invoice ID') === 'Manual' && input('Invoice ID').value === '007'"#).await?;
     analysis
         .invoice
@@ -2033,7 +2037,7 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
     store.save_payment_analysis(&org, &doc.pdf_sha256, &fingerprint, &analysis)?;
     browser.eval("button('Refresh evidence').click()").await?;
     wait(
-        r#"!!button('Use OCR value · 101') && source('Invoice ID') === 'Manual' &&
+        r#"!!document.querySelector('[aria-label="Use OCR value 101 for Invoice ID"]') && source('Invoice ID') === 'Manual' &&
         input('Invoice ID').value === '007' && source('Your Amount to pay') === 'QR'"#,
     )
     .await?;
