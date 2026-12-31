@@ -476,39 +476,15 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
             }
         }
     }
-    let mut invoice_suggestions = job
-        .analysis
-        .as_ref()
-        .map(|analysis| analysis.invoice.clone())
-        .unwrap_or_default();
-    if let Some(mut candidate) = invoice_suggestions.remove("amount") {
-        if let Some(value) =
-            crate::payment::invoice::invoice_total_from_quote(&candidate.evidence.quote)
-        {
-            candidate.value = value;
-            invoice_suggestions.insert("amount".into(), candidate);
-        }
-    }
     let own = web.app.store.org(&doc.org_id).name;
-    crate::payment::invoice::drop_recipient(&mut invoice_suggestions, &own);
-    let mut invoice_text_pending = false;
-    if job
-        .analysis
-        .as_ref()
-        .is_none_or(|analysis| analysis.classification != "standalone_slip")
-        && invoice_suggestions.len() < crate::payment::invoice::FIELDS.len()
-    {
-        match &local_text {
-            Ok(crate::pdf_text::PdfText::Read(text)) => {
-                for (field, suggestion) in crate::payment::invoice::from_pdf_text(text) {
-                    invoice_suggestions.entry(field).or_insert(suggestion);
-                }
-                crate::payment::invoice::drop_recipient(&mut invoice_suggestions, &own);
-            }
-            Ok(crate::pdf_text::PdfText::Pending) => invoice_text_pending = true,
-            Err(_) => {}
-        }
-    }
+    let read = match &local_text {
+        Ok(crate::pdf_text::PdfText::Read(text)) => Some(text),
+        _ => None,
+    };
+    let found = crate::payment::invoice::suggestions(job.analysis.as_ref(), read, &own);
+    let invoice_suggestions = found.values;
+    let invoice_text_pending =
+        !found.complete && matches!(local_text, Ok(crate::pdf_text::PdfText::Pending));
     let mut detail_suggestions = job
         .analysis
         .as_ref()
@@ -522,7 +498,6 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
             .collect();
         e_invoice = match &text.e_invoice {
             Some(crate::einvoice::Reading::Data(data)) => {
-                invoice_suggestions.extend(data.suggestions());
                 data.complete(detail_suggestions.get_or_insert_default());
                 let shown = data.matches(&text.text);
                 Some(json!({"format": data.format, "kind": data.kind, "matches": shown}))

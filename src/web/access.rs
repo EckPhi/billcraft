@@ -197,6 +197,7 @@ const EDITOR: &[(&str, &[&str])] = &[
             "/api/documents/check-types",
             "/api/documents/tags",
             "/api/documents/{}/type",
+            "/api/documents/{}/same-invoice",
             "/api/documents/{}/is-invoice",
             "/api/documents/{}/tags",
             "/api/documents/{}/tags/{}/reset",

@@ -52,6 +52,7 @@ mod plugin_store;
 mod releases;
 mod rules;
 mod runner;
+mod same_invoice;
 mod scan;
 mod secrets;
 mod store;

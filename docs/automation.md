@@ -78,7 +78,7 @@ the server and organization the request actually went to, plus:
 | --- | --- |
 | `status` | `running` (bool), `run`: `null` or `{id, org_id, mode, started_at, finished_at, new_documents, items: [{integration_id, name, status, found, new}]}` for the organization's latest collection |
 | `invoices list` | `total`, `invoices`: accepted invoices with `id`, `date`, `vendor`, `invoice_id`, `amount`, `currency`, `status`, `tags`, … |
-| `invoices upload` | `document_id`, `duplicate`, `status` (`pending`/`accepted`/…), `review` (`needs_review`, `accepted`, or the existing status of a duplicate), `export` (`not_requested`, `queued`, `held_for_tag`, `held_for_text`, `not_eligible`) |
+| `invoices upload` | `document_id`, `duplicate`, `status` (`pending`/`accepted`/…), `review` (`needs_review`, `accepted`, or the existing status of a duplicate), `export` (`not_requested`, `queued`, `held_for_tag`, `held_for_text`, `held_for_same_invoice`, `not_eligible`) |
 | `collect` | `run_id`, `mode`, `only` (submission only; follow it with `status`) |
 
 A duplicate upload succeeds with `duplicate: true` and the existing `document_id`. Failures print
@@ -289,7 +289,7 @@ billcraft --profile production invoices upload invoice.pdf --credential-file /se
 ```
 
 The HTTP response includes `id`, `status`, `duplicate`, `deleted`, `export_queued`, and `export`
-(`not_requested`, `queued`, `held_for_tag`, `held_for_text`, or `not_eligible`); the CLI reports them as described
+(`not_requested`, `queued`, `held_for_tag`, `held_for_text`, `held_for_same_invoice`, or `not_eligible`); the CLI reports them as described
 in [Output and exit codes](#output-and-exit-codes). Re-uploading the same
 PDF within an organization returns the existing document ID and leaves its status unchanged.
 `deleted` is `true` if that document is in the trash. It stays there until someone restores it.
@@ -304,5 +304,8 @@ scans stay in the Inbox for review, including when recognition suggests the miss
 `export_queued` is also `false` when a required tag group blocks export (`export` is then
 `held_for_tag`); the scan is sent once it is tagged. Otherwise `export` is `held_for_text`: the scan
 waits until its text has been read, because it could be a credit note, and a tagging rule can test
-the text. It is then sent, or a person is asked **Invoice or credit note?** first.
+the text. It is then sent, or a person is asked **Invoice or credit note?** first. With
+`held_for_same_invoice`, another document seems to be
+[the same invoice](payment-review.md#the-same-invoice-from-two-sources), and the scan stays in the
+Inbox until a person compares them.
 The existing browser PDF import continues to work with the original request and response format.

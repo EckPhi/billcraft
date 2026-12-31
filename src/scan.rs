@@ -217,6 +217,7 @@ pub(crate) fn document(store: &crate::store::Store, org: &str, metadata: Metadat
         run_id: None,
         tags: Default::default(),
         type_check: None,
+        same_invoice: None,
     }
 }
 

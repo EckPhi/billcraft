@@ -323,6 +323,9 @@ fn run(
     store: &crate::store::Store,
     wanted: impl Fn(&Document) -> bool,
 ) -> anyhow::Result<(usize, Requested)> {
+    // Nothing is released before its number was compared.
+    crate::same_invoice::settle(store)?;
+    let wanted = |doc: &Document| wanted(doc) && !crate::same_invoice::unread(doc);
     let docs: Vec<Document> = store.read(|state| {
         state
             .documents

@@ -582,6 +582,29 @@ async fn read_pdf(store: &Store, file: &str) -> Option<Vec<u8>> {
     tokio::fs::read(store.pdf_path(file)).await.ok()
 }
 
+#[cfg(all(test, unix))]
+pub(crate) mod testing {
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    /// A shell script in place of a program. Another process writes it, because a program that a
+    /// different test starts at that moment would inherit the open file, and then the script can't
+    /// run ("Text file busy").
+    pub(crate) fn tool(dir: &Path, name: &str, body: &str) {
+        let mut writer = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(dir.join(name))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut script = writer.stdin.take().unwrap();
+        write!(script, "#!/bin/sh\n{body}\n").unwrap();
+        drop(script);
+        assert!(writer.wait().unwrap().success());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,12 +890,7 @@ mod tests {
     const LONG: &str = "Rechnung Projekt Apollo Gesamtbetrag 1.234,56 EUR";
 
     #[cfg(unix)]
-    fn tool(dir: &Path, name: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    use super::testing::tool;
 
     #[cfg(unix)]
     /// Three pages: page 1 has text, pages 2 and 3 only images (a footer is not enough text).

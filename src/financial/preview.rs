@@ -154,6 +154,10 @@ pub(super) enum Reason {
     TypeQuestion,
     /// The text that shows whether it is a credit note is not read yet.
     TypeNotChecked,
+    /// Another document seems to be the same invoice, and a person has not decided yet.
+    SameInvoice,
+    /// The number in the PDF is not read yet, so nobody knows whether the invoice is here already.
+    NumberNotChecked,
     /// A tagging rule may still add a tag that excludes the invoice.
     AwaitingText,
     /// The PDF text could not be read completely, so tagging rules may have missed a tag.
@@ -347,6 +351,11 @@ fn judge(state: &State, doc: &Document, credit_notes: bool, text: &dyn Fn() -> P
         Some(crate::type_check::Open::Question) => findings.push(block(Reason::TypeQuestion)),
         Some(crate::type_check::Open::Waiting) => findings.push(block(Reason::TypeNotChecked)),
         None => {}
+    }
+    if crate::same_invoice::open(doc) {
+        findings.push(block(Reason::SameInvoice));
+    } else if crate::same_invoice::waiting(doc) {
+        findings.push(block(Reason::NumberNotChecked));
     }
     if doc.tags.awaiting_text {
         findings.push(block(Reason::AwaitingText));
