@@ -895,6 +895,10 @@ async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Respons
         eprintln!("Could not check a sign-in: {error:#}");
         access::storage_unavailable().into_response()
     };
+    // It would not cost a check, and so fill the list of names cheaply.
+    if !crate::people::possible_password(&b.password) {
+        return Err(wrong_password("Wrong name or password").await);
+    }
     let name = crate::people::sign_in_name(&b.name);
     let slowdown = &web.slowdown;
     let started = slowdown.passwords.start(&name);

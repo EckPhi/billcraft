@@ -384,6 +384,12 @@ async fn changes_to_a_person_count_at_once() {
     let wrong = json!({"current": "wrong", "new": "even longer than before"});
     let wrong = server.send(&cookie, "PUT", own, None, wrong).await;
     assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    // A new password that is too short is not an attempt to guess the current one.
+    for _ in 0..6 {
+        let short = json!({"current": "long enough", "new": "short"});
+        let short = server.send(&cookie, "PUT", own, None, short).await;
+        assert_eq!(short.status, StatusCode::BAD_REQUEST);
+    }
     let second_device = server.sign_in("Person").await;
     let new = json!({"current": "long enough", "new": "even longer than before"});
     let new = server.send(&cookie, "PUT", own, None, new).await;

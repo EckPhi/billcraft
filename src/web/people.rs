@@ -98,6 +98,7 @@ pub(super) async fn change_password(
             "The server password can only be changed where BillCraft is set up",
         ));
     };
+    crate::people::check_new_password(&change.new).map_err(bad)?;
     web.slowdown.own.start(&person.id)?;
     let id = person.id.clone();
     let store = web.app.store.clone();

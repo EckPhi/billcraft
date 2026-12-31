@@ -106,11 +106,21 @@ fn new_stamp() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-fn hash(password: &str) -> Result<String> {
+/// Whether someone could have this password.
+pub fn possible_password(password: &str) -> bool {
+    password.len() <= MAX_PASSWORD
+}
+
+pub fn check_new_password(password: &str) -> Result<()> {
     ensure!(
-        password.chars().count() >= MIN_PASSWORD && password.len() <= MAX_PASSWORD,
+        password.chars().count() >= MIN_PASSWORD && possible_password(password),
         "The password needs at least {MIN_PASSWORD} characters"
     );
+    Ok(())
+}
+
+fn hash(password: &str) -> Result<String> {
+    check_new_password(password)?;
     let hash = Argon2::default().hash_password(password.as_bytes());
     Ok(hash
         .map_err(|error| anyhow::anyhow!("Could not protect the password: {error}"))?
@@ -213,7 +223,7 @@ impl Store {
     /// nobody can find out who has access.
     pub fn sign_in(&self, name: &str, password: &str) -> Result<SignIn> {
         static NOBODY: OnceLock<String> = OnceLock::new();
-        if password.len() > MAX_PASSWORD {
+        if !possible_password(password) {
             return Ok(SignIn::WrongPassword);
         }
         let found = {
