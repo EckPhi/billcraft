@@ -557,6 +557,9 @@ pub struct RequestResult {
     pub document: Option<String>,
     /// A code for more detail, such as where a known document is.
     pub reason: Option<String>,
+    /// What the request asked for, if it is more than a document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
 }
 
 impl Request {

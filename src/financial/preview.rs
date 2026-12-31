@@ -76,6 +76,36 @@ impl Row {
     pub fn undecided(&self) -> bool {
         self.findings.iter().any(Finding::undecided)
     }
+
+    /// The ERP records that may already be this invoice, and why.
+    pub fn matches(&self) -> impl Iterator<Item = (MatchBasis, &str)> {
+        self.findings.iter().flat_map(|finding| {
+            let (basis, records) = match &finding.reason {
+                Reason::InErp { records } => (MatchBasis::Document, &records[..]),
+                Reason::SameNumber { records } => (MatchBasis::InvoiceNumber, &records[..]),
+                _ => (MatchBasis::InvoiceNumber, &[][..]),
+            };
+            records.iter().map(move |record| (basis, &*record.id))
+        })
+    }
+
+    /// Why the ERP was not searched for this invoice.
+    pub fn obstacle(&self) -> Option<&'static str> {
+        let has = |test: fn(&Reason) -> bool| self.findings.iter().any(|found| test(&found.reason));
+        if has(|reason| matches!(reason, Reason::MissingVendor | Reason::Vendor { .. })) {
+            Some("vendor")
+        } else if self
+            .findings
+            .iter()
+            .any(|found| found.level == Status::Blocked)
+        {
+            Some("blocked")
+        } else if has(|reason| matches!(reason, Reason::DuplicatesNotChecked)) {
+            Some("not_checked")
+        } else {
+            None
+        }
+    }
 }
 
 /// The most important finding decides, so the order matters.

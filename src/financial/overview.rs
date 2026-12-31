@@ -3,7 +3,7 @@
 //!
 //! The ERP shows it to everybody who can read supplier invoices of the company. So it contains only
 //! the fields below: no texts of errors, no bank details and nothing about credentials.
-use super::contract::{Money, OpenEntry, OpenSection, OpenWork, Request, SectionId};
+use super::contract::{Money, OpenEntry, OpenSection, OpenWork, Request, Scope, SectionId};
 use super::live::seconds;
 use super::service::{self, with_org, Error, Outcome, Session};
 use super::{preview, transport};
@@ -34,7 +34,12 @@ const AGAIN: Duration = Duration::from_secs(3600);
 
 /// Adds the settings to the table of the live connection.
 pub(crate) fn migrate(db: &Connection) -> rusqlite::Result<()> {
-    for column in ["overview INTEGER NOT NULL DEFAULT 0", "address TEXT"] {
+    for column in [
+        "overview INTEGER NOT NULL DEFAULT 0",
+        "address TEXT",
+        // Whether people in the ERP may link invoices.
+        "links INTEGER NOT NULL DEFAULT 0",
+    ] {
         let name = column.split(' ').next().unwrap_or_default();
         let exists: bool = db.query_row(
             "SELECT count(*) > 0 FROM pragma_table_info('erp_live') WHERE name=?1",
@@ -69,6 +74,11 @@ fn setting(db: &Connection, connection: &str, company: &str) -> rusqlite::Result
         )
         .optional()?;
     Ok(found.unwrap_or_default())
+}
+
+/// Where people open BillCraft, if an administrator has said so.
+pub(super) fn address(db: &Connection, scope: &Scope) -> rusqlite::Result<Option<String>> {
+    Ok(setting(db, &scope.connection, &scope.company)?.address)
 }
 
 fn setting_of(db: &Connection, org: &str, revision: &str) -> Result<Setting, Error> {
@@ -169,15 +179,32 @@ pub fn configure(store: &Store, org: &str, input: &Input) -> Result<service::Ove
 }
 
 /// Builds the links that `openFromErp` in the web interface understands.
-struct Links<'a> {
+pub(super) struct Links<'a> {
     address: Option<&'a str>,
     org: &'a str,
     /// The ERP never gets it, so an ID that is hashed with it cannot be guessed.
     secret: &'a str,
 }
 
-impl Links<'_> {
+impl<'a> Links<'a> {
+    /// Links to invoices need no secret, because their ID is the one in the web interface.
+    pub(super) fn of(address: Option<&'a str>, org: &'a str) -> Self {
+        Self {
+            address,
+            org,
+            secret: "",
+        }
+    }
+
+    pub(super) fn invoice(&self, id: &str) -> Option<String> {
+        self.build("invoices", Some(id))
+    }
+
     fn to(&self, section: SectionId, id: Option<&str>) -> Option<String> {
+        self.build(section.name(), id)
+    }
+
+    fn build(&self, section: &str, id: Option<&str>) -> Option<String> {
         let part = |text: &str| -> String {
             text.bytes()
                 .map(|byte| match byte {
@@ -189,7 +216,7 @@ impl Links<'_> {
                 .collect()
         };
         let address = self.address.filter(|address| !address.is_empty())?;
-        let mut url = format!("{address}/#/open/{}/{}", part(self.org), section.name());
+        let mut url = format!("{address}/#/open/{}/{}", part(self.org), section);
         if let Some(id) = id {
             url = format!("{url}/{}", part(id));
         }
@@ -207,14 +234,14 @@ impl Links<'_> {
 }
 
 /// One line without control characters, or nothing.
-fn short(text: &str) -> Option<String> {
+pub(super) fn short(text: &str) -> Option<String> {
     let text = text.split(|c: char| c.is_control() || c.is_whitespace());
     let text = text.filter(|word| !word.is_empty()).collect::<Vec<_>>();
     let text: String = text.join(" ").chars().take(MAX_TEXT).collect();
     (!text.is_empty()).then_some(text)
 }
 
-fn total(doc: &Document) -> Option<Money> {
+pub(super) fn total(doc: &Document) -> Option<Money> {
     let amount = preview::total(doc)?;
     let decimals = amount.split_once('.').map_or(0, |(_, digits)| digits.len());
     let money = Money {

@@ -158,8 +158,16 @@ Scheduled reads continue at the same intervals. They are cheap, and they find wh
 | Request | What BillCraft does |
 | --- | --- |
 | Upload | Fetches a PDF that was uploaded in the ERP and adds it to the Inbox, like an [upload with an automation credential](automation.md). A person still reviews it |
+| Link | Lists accepted invoices without an ERP record, and links one of them to an ERP record that a person chose |
 
 BillCraft answers requests of an unknown kind as unsupported. It remembers finished requests for 90 days, so a request that arrives twice is carried out once.
+
+**Links from the ERP.** **Let people link invoices in the ERP** does the same as **Link to** in the [review of existing invoices](#existing-invoices), but on the BillCraft page in the ERP.
+
+- BillCraft lists the invoices with the possible ERP records and the reason for each: the same invoice number from the mapped vendor, or the BillCraft document ID on the ERP record. It never chooses one. Invoices with a tag that excludes them are left out.
+- The rules are those of the web interface: an ERP record belongs to one invoice, nothing is written to the ERP, and the PDF is not uploaded. BillCraft refuses the link if the invoice or the ERP record has changed since the person saw it.
+- The ERP checks what a person may do. BillCraft saves the time and the name that the ERP reports, and shows both with the ERP record. The connection is the one of the link.
+- A link cannot be undone, neither here nor in the web interface. If it is wrong, correct the invoice in BillCraft or its record in the ERP. If the ERP record is deleted, the invoice can be linked or sent again.
 
 **Open work in the ERP.** The BillCraft page in the ERP can show what is open in BillCraft. An administrator turns this on with **Show open work in the ERP** on the ERP plugin's page. It is off by default, and off again for another company or ERP.
 
@@ -262,6 +270,31 @@ These three operations are optional and belong together. An adapter without them
 `read_upload` returns the file of a request. The endpoint sends the raw PDF, up to 20 MiB. The host keeps it, and gives the adapter only `{"sha256": "<hex digest>", "size": 1234}`. The adapter returns the digest, and the host accepts only the one in the request.
 
 `answer_requests` reports results. An outcome is `done`, `known` for a file that BillCraft already has, `refused`, `not_allowed` or `unsupported`. `document` is the BillCraft document, and `reason` is a short code. The ERP must accept the same result more than once, and ignore results of requests that it no longer has.
+
+### Requests
+
+New kinds of requests need no new operation. So an adapter passes `input` and each result on unchanged, including the optional `data` of a result.
+
+| Kind | Input | Result |
+| --- | --- | --- |
+| `upload` | `file_name`, `sha256` | The new or known document |
+| `find_unlinked` | `skip`, the number of newest invoices to leave out, and `records`, up to 500 IDs of ERP invoices without a BillCraft document | `data`, see below |
+| `link_invoice` | `document` and `version` from `find_unlinked`, `record` and `revision` of the ERP invoice as the person saw it, and `person`, the name to save | `done`, or `known` if exactly this link exists |
+
+```json
+{"version": 1, "made_at": "2026-12-31T10:00:00Z", "count": 63, "skip": 0, "linked": ["ACC-7"], "entries": [
+  {"id": "<document>", "version": "<opaque>", "vendor": "Example Energy", "vendor_record": "17", "kind": "invoice",
+   "invoice_number": "R-1", "invoice_date": "2026-12-01", "due_date": null,
+   "total": {"amount": "120.10", "currency": "EUR", "scale": 2},
+   "url": "https://billcraft.example.com/#/open/<organization>/invoices/<document>", "obstacle": null,
+   "matches": [{"record": "ACC-3", "basis": "invoice_number", "linked": false}]}]}
+```
+
+- `count` is the number of all accepted invoices without an ERP record. BillCraft searches the ERP for 50 of them at a time. Those with a match come first.
+- `matches` holds IDs only, so that the ERP can check what a person may see. `basis` is `invoice_number` or `document`. `linked` means that another invoice has this record.
+- `obstacle` explains why the search is not complete: `vendor` if the vendor has no usable ERP record, `blocked` if the invoice lacks other data or a required tag, and `not_checked` if the ERP could not search.
+- The top-level `linked` holds those of the requested `records` that belong to a BillCraft invoice, because a link is not visible in the ERP.
+- `link_invoice` is refused with one of these reasons: `invoice_changed`, `record_changed`, `invoice_linked`, `record_linked`, `record_gone`, `cancelled`, `other_kind`, `not_accepted`, `transfer_open`, `rejected` or `unavailable`.
 
 ### Open work
 
