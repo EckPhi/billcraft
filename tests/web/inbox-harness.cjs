@@ -47,6 +47,7 @@ function harness() {
   };
   let confirm;
   const ctx = vm.createContext({
+    ...require('./roles.cjs'),
     S, currentOrg: 'org', h, fmtDate: (date) => date, money: () => '',
     popup(anchor, content) { menu = h('div', {}, content); return () => { menu = null; }; },
     avatar() {}, vendorWebsite() {}, newEmailIntegration() {},

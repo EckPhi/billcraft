@@ -406,6 +406,34 @@ function invoiceAvatar(doc) {
   return avatar(doc.vendor, undefined, plugin?.homepage || vendorWebsite(vendor));
 }
 
+// ---------- who is signed in ----------
+// The server checks every request. This only hides what it would refuse.
+const ROLES = ["reader", "editor", "admin"];
+const ROLE_LABELS = { admin: "Administrator", editor: "Editor", reader: "Read only" };
+let account = { role: "admin", people: false, person: null };
+const can = (role) => ROLES.indexOf(S.state?.role || account.role) >= ROLES.indexOf(role);
+const only = (role, element) => can(role) ? element : null;
+/** The controls of a form. People who may only read can use those with `data-reads`, which only show something. */
+function editable(...content) {
+  if (can("editor")) return content;
+  const form = h("div", { class: "read-only" }, content);
+  const lock = () => {
+    for (const control of form.querySelectorAll("input:enabled, select:enabled, textarea:enabled, button:enabled")) {
+      if (!control.closest("[data-reads]")) control.disabled = true;
+    }
+  };
+  lock();
+  // Some parts arrive or change later.
+  new MutationObserver(lock).observe(form, { childList: true, subtree: true, attributeFilter: ["disabled"] });
+  return form;
+}
+/** Tells what is missing in the settings, and opens them for people who may change them. */
+function needsSettings(message, path) {
+  if (!can("admin")) return toast(`${message}. Ask an administrator`, true);
+  toast(message, true);
+  location.hash = path;
+}
+
 // ---------- state ----------
 const S = { state: null, docs: [], vendors: [], integrations: [], plugins: [], pluginSources: [], destinations: [], tags: { groups: [], tags: [] }, tagCounts: { groups: [] }, rules: [], settings: null, orgs: [], run: null, ui: {
   search: "", period: "all", group: "date", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "", scope: null, dropped: null, selected: null, checked: new Set(), liveFor: null, pluginTab: "all", integTab: "autofill",
@@ -415,7 +443,7 @@ const SOURCES = { state: "/api/state", docs: "/api/documents", missedMails: "/ap
 async function reload(...what) {
   const keys = what.length ? what : Object.keys(SOURCES);
   const org = currentOrg;
-  const requested = keys.filter((key) => key !== "docs" || usesFullDocumentList());
+  const requested = keys.filter((key) => key === "docs" ? usesFullDocumentList() : key !== "pluginSources" || can("admin"));
   // Counts change with tags and the listed invoice population (upload, accept, delete, restore).
   // Refresh even when this page skips the full document list; state-only polling stays cheap.
   if ((keys.includes("docs") || keys.includes("tags")) && !requested.includes("tagCounts")) requested.push("tagCounts");
@@ -662,7 +690,9 @@ function render() {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
   let view;
   try {
-    if (a === "orgs") view = orgsPage();
+    if (["orgs", "settings", "integration"].includes(a) && b !== "vendors" && !can("admin")) view = mainShell(noAccessPage());
+    else if (a === "account") view = mainShell(accountPage());
+    else if (a === "orgs") view = orgsPage();
     else if (a === "vendors" || (a === "settings" && b === "vendors")) view = mainShell(vendorsPage());
     else if (a === "settings") view = settingsShell(...settingsRoute(b, c, d));
     else if (a === "inbox") view = mainShell(inboxPage(), "inbox-shell");
@@ -781,7 +811,7 @@ function invoiceSourceFilters() {
   return h("div", { class: "source-filters" },
     S.integrations.map((i) => row("integration", i,
       integrationAvatar(i),
-      h("a", { class: "icon-btn source-settings", href: "#/integration/" + i.id, title: `Settings for ${i.name}`, "aria-label": `Settings for ${i.name}` }, integrationDot(i), icon("gear")))),
+      can("admin") ? h("a", { class: "icon-btn source-settings", href: "#/integration/" + i.id, title: `Settings for ${i.name}`, "aria-label": `Settings for ${i.name}` }, integrationDot(i), icon("gear")) : integrationDot(i))),
     S.settings?.show_vendor_filters !== false && S.vendors.length ? h("div", { class: "side-head" }, "Vendors") : null,
     S.settings?.show_vendor_filters !== false ? S.vendors.map((v) => row("vendor", v, null, null)) : null,
     S.ui.integration || S.ui.vendor ? h("button", { class: "btn sm ghost", style: "margin:6px 10px", onclick: () => setFilters({ integration: "", vendor: "" }) }, "Clear source filters") : null);
@@ -792,7 +822,7 @@ function mainSidebar() {
   const addBtn = h("button", { class: "icon-btn", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus", "ico"));
   const orgBtn = h("button", { class: "org-switch", onclick: (e) => orgMenu(e.currentTarget) }, h("span", { class: "label" }, S.state?.organization || ""), icon("updown"));
   return h("aside", { class: "side" },
-    h("div", { class: "side-top" }, addBtn, h("button", { class: "icon-btn", title: "Settings", onclick: () => (location.hash = "#/settings/general") }, icon("gear", "ico"))),
+    can("admin") ? h("div", { class: "side-top" }, addBtn, h("button", { class: "icon-btn", title: "Settings", onclick: () => (location.hash = "#/settings/general") }, icon("gear", "ico"))) : null,
     orgBtn,
     h("nav", { class: "side-nav" },
       sideNavLink("#/invoices", icon("stack"), "All Invoices", (!a || a === "invoices") && !S.ui.integration && !S.ui.vendor),
@@ -801,16 +831,17 @@ function mainSidebar() {
       sideNavLink("#/vendors", icon("users"), "Vendors", a === "vendors" || (a === "settings" && parts()[1] === "vendors")),
       sideNavLink("#/collect", icon("radar"), "Collect", a === "collect", S.state?.running ? h("span", { class: "badge green" }, "Running") : null),
       missingGroupLinks(a),
-      h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
+      h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), only("admin", h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")))),
       invoiceSourceFilters(),
-      S.integrations.length ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, "Start syncing your email account, or add a web portal."),
+      S.integrations.length || !can("admin") ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, "Start syncing your email account, or add a web portal."),
     ),
     h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), "Recently Deleted", a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
     S.state?.credentialStorage?.unreadable.length || S.state?.credentialStorage?.status === "locked"
       ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, S.state.credentialStorage.unreadable.length ? "Some saved credentials cannot be read" : "Credentials cannot be saved") : null,
     h("div", { class: "side-release" }, newerReleaseNotice(S.state?.newerRelease)),
-    h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
-      S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: async () => { await api("POST", "/api/logout"); location.reload(); } }, "Sign out") : null));
+    h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), S.state?.person ? h("a", { href: "#/account", style: "flex:1;min-width:0;text-decoration:none;color:inherit", title: "Your account" }, h("b", {}, S.state.person.name), h("div", { class: "muted small" }, ROLE_LABELS[S.state.role]))
+        : h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
+      S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: signOut }, "Sign out") : null));
 }
 function mainShell(content, className = "") { return h("div", { class: `shell ${className}`.trim() }, mainSidebar(), content); }
 
@@ -818,9 +849,9 @@ function orgMenu(anchor) {
   popup(anchor, [
     h("div", { class: "mh" }, "Your organizations"),
     S.orgs.map((o) => h("div", { class: "mi" + (o.id === currentOrg ? " on" : ""), onclick: () => switchOrg(o.id) }, avatar(o.name), h("span", { style: "flex:1" }, o.name), h("span", { class: "muted small" }, o.invoices))),
-    h("hr"),
-    h("div", { class: "mi", onclick: () => { location.hash = "#/orgs"; } }, icon("grid"), "Manage organizations"),
-    h("div", { class: "mi", onclick: () => newOrgDialog() }, icon("plus"), "Create New Organization"),
+    can("admin") ? [h("hr"),
+      h("div", { class: "mi", onclick: () => { location.hash = "#/orgs"; } }, icon("grid"), "Manage organizations"),
+      h("div", { class: "mi", onclick: () => newOrgDialog() }, icon("plus"), "Create New Organization")] : null,
   ]);
 }
 
@@ -1019,8 +1050,8 @@ function invoicesView() {
   const filterLabel = sourceNames.length > 1 ? `${sourceNames.length} sources` : sourceNames[0];
   const listCol = h("section", { class: "col" },
     h("div", { class: "col-head" }, "Invoices", filterLabel ? h("span", { class: "pill" }, filterLabel, " ", h("a", { href: "#", title: "Clear source filters", "aria-label": "Clear source filters", onclick: (e) => { e.preventDefault(); setFilters({ vendor: "", integration: "" }); } }, "×")) : null, h("span", { class: "spacer" }),
-      fileInput, h("button", { class: "icon-btn", title: "Import PDF", onclick: () => fileInput.click() }, icon("upload", "ico")),
-      h("button", { class: "btn sm primary", disabled: S.state.running, onclick: () => startRun("smart") }, S.state.running ? "Collecting…" : "Collect all")),
+      fileInput, only("editor", h("button", { class: "icon-btn", title: "Import PDF", onclick: () => fileInput.click() }, icon("upload", "ico"))),
+      only("editor", h("button", { class: "btn sm primary", disabled: S.state.running, onclick: () => startRun("smart") }, S.state.running ? "Collecting…" : "Collect all"))),
     tagFilterTools(),
     h("div", { class: "col-tools" }, allBox,
       h("label", { class: "invoice-search" }, h("span", { class: "ico", "aria-hidden": "true" }, icon("search")), search),
@@ -1028,10 +1059,10 @@ function invoicesView() {
       sel(u.group, [["session", "By Session"], ["date", "By Date"]], { title: "View Mode", onchange: (e) => setFilters({ group: e.target.value }) })),
     checkedIds.length ? h("div", { class: "col-tools", style: "background:var(--muted)" }, h("b", { class: "small" }, `${checkedIds.length} selected`), h("span", { class: "spacer" }),
       h("button", { class: "btn sm", onclick: () => downloadInvoices(checkedIds).catch(fail) }, "ZIP"),
-      h("button", { class: "btn sm", onclick: () => bulkTagDialog(checkedIds) }, icon("tag"), "Tags"),
-      h("button", { class: "btn sm", onclick: () => exportDialog(checkedIds) }, "Export"),
-      S.state.erpConnection ? h("button", { class: "btn sm", onclick: () => erpPreview(checkedIds).catch(fail) }, "ERP preview") : null,
-      h("button", { class: "btn sm danger", onclick: async () => { await api("POST", "/api/documents/delete", { ids: checkedIds }); u.checked.clear(); toast("Moved to Recently Deleted"); await reload("docs", "state"); render(); } }, "Delete")) : null,
+      only("editor", h("button", { class: "btn sm", onclick: () => bulkTagDialog(checkedIds) }, icon("tag"), "Tags")),
+      only("editor", h("button", { class: "btn sm", onclick: () => exportDialog(checkedIds) }, "Export")),
+      S.state.erpConnection && can("editor") ? h("button", { class: "btn sm", onclick: () => erpPreview(checkedIds).catch(fail) }, "ERP preview") : null,
+      only("editor", h("button", { class: "btn sm danger", onclick: async () => { await api("POST", "/api/documents/delete", { ids: checkedIds }); u.checked.clear(); toast("Moved to Recently Deleted"); await reload("docs", "state"); render(); } }, "Delete"))) : null,
     total > limit ? h("div", { class: "col-tools" },
       h("button", { class: "btn sm", disabled: offset === 0, onclick: () => { u.invoiceOffset = offset - limit; render(); } }, "Previous"),
       h("span", { class: "small muted" }, `${offset + 1}–${offset + list.length} of ${total}`),
@@ -1109,7 +1140,7 @@ function fieldSource(d, selected, label, org, title = "Invoice source") {
     name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
     evidence ? h("button", { type: "button", class: "btn sm",
       "aria-label": `Source for ${label}, page ${evidence.page}`,
-      onclick: () => paymentSource(d, evidence, org, selected.payload ?? null, title) }, `Page ${evidence.page}`) : null);
+      "data-reads": true, onclick: () => paymentSource(d, evidence, org, selected.payload ?? null, title) }, `Page ${evidence.page}`) : null);
 }
 
 /** Where a value is printed. Invoice data is in a file and not at a place on a page. */
@@ -1155,7 +1186,7 @@ function typeCheckNote(d, beforeAnswer) {
   return h("div", { class: "notice", role: "group", "aria-label": "Invoice or credit note?" },
     h("b", {}, "Invoice or credit note?"),
     h("ul", {}, check.signs.map((sign) => h("li", {}, why[sign.kind](sign), " ",
-      sign.page ? h("button", { type: "button", class: "btn sm", onclick: () => paymentSource(d, { page: sign.page, quote: sign.text }, currentOrg, null, "Invoice source") }, `Page ${sign.page}`) : null))),
+      sign.page ? h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => paymentSource(d, { page: sign.page, quote: sign.text }, currentOrg, null, "Invoice source") }, `Page ${sign.page}`) : null))),
     h("p", { class: "small" }, "It is not exported or sent to the ERP until you answer. A “Gutschrift” that the customer wrote to pay the supplier is an invoice."),
     h("div", { class: "row" },
       h("button", { type: "button", class: "btn sm", onclick: () => answer("refund") }, "Credit note"),
@@ -1193,7 +1224,7 @@ function suggestionHint(d, name, candidate, current, label, org, use) {
   const evidence = candidate.e_invoice ? null : candidate.evidence;
   return h("div", { class: "suggestion" },
     evidence ? h("button", { type: "button", class: "source-link", "aria-label": `Source for ${label}, page ${evidence.page}`,
-      onclick: () => paymentSource(d, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "The e-invoice",
+      "data-reads": true, onclick: () => paymentSource(d, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "The e-invoice",
     candidate.ocr ? " shows (OCR) " : " shows ", h("b", {}, candidate.value), ". ",
     h("button", { type: "button", class: "source-link", "aria-label": `Use ${candidateOrigin(candidate)} value ${candidate.value} for ${label}`, onclick: use }, "Use it"));
 }
@@ -1350,7 +1381,7 @@ function reviewViewer(d, picker) {
       marked = page?.boxes ? boxOfField(target, page.number, page.boxes) : null;
     }
     const unread = [...pages.values()].find((page) => page.problem)?.problem;
-    status.textContent = message ?? (mode !== "pages" ? "" : target ? `Click the value for ${target.label} on the page.`
+    status.textContent = message ?? (mode !== "pages" || !can("editor") ? "" : target ? `Click the value for ${target.label} on the page.`
       : unread ?? (matchMedia("(hover: hover)").matches ? "Click a value on the page, or drag it onto a field." : "Tap a value on the page to use it."));
     undo.hidden = !picker.undo;
     cancel.hidden = !(target && mode === "pages");
@@ -1521,8 +1552,11 @@ function reviewViewer(d, picker) {
   const loadPage = (page, picture) => {
     if (page.loading) return page.loading;
     // A scan can take a while to read, and its picture does not wait for that.
-    unread.add(page);
-    readPages();
+    // The values on the page are for filling in fields.
+    if (can("editor")) {
+      unread.add(page);
+      readPages();
+    }
     page.loading = pictures = pictures.then(async () => {
       if (leaving.signal.aborted) return;
       try {
@@ -1559,7 +1593,7 @@ function reviewViewer(d, picker) {
       }
       if (count === 20) list.append(h("p", { class: "muted small" }, "Only the first 20 pages can be shown here. Use Show PDF for more."));
       const [first, ...others] = pages.values();
-      if (mode === "pages" || again) show("pages", READING);
+      if (mode === "pages" || again) show("pages", can("editor") ? READING : undefined);
       loadPage(first, picture);
       for (const page of others) near.observe(page.area);
     } catch (error) {
@@ -1624,7 +1658,7 @@ function creditNoteQuestion(d, heading, negative, org, answer) {
     h("div", { class: "row" },
       h("button", { type: "button", class: "btn sm", onclick: () => answer("refund") }, "Credit note"),
       h("button", { type: "button", class: "btn sm", onclick: () => answer("invoice") }, "Invoice"),
-      heading ? h("button", { type: "button", class: "source-link", onclick: () => paymentSource(d, heading, org) }, `Page ${heading.page}`) : null));
+      heading ? h("button", { "data-reads": true, type: "button", class: "source-link", onclick: () => paymentSource(d, heading, org) }, `Page ${heading.page}`) : null));
 }
 
 function docPane(d, extra, review, sourceLabel) {
@@ -1632,7 +1666,7 @@ function docPane(d, extra, review, sourceLabel) {
   openViewer?.leave();
   if (!d) {
     return h("section", { class: "pane" }, h("div", { class: "pane-empty" }, h("div", {}, icon("pointer", "big"), h("div", { style: "margin:10px 0 14px" }, "Choose an invoice to preview"),
-      h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), "Add Integration"))));
+      only("admin", h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), "Add Integration")))));
   }
   const f = {
     vendor: inp(d.vendor, { list: "vendor-list" }), invoice_id: inp(d.invoice_id, { "aria-label": "Invoice ID" }), date: h("input", { type: "date", value: d.date }),
@@ -2025,9 +2059,9 @@ function docPane(d, extra, review, sourceLabel) {
       const item = (label, onclick, attrs = {}) => h("button", { type: "button", class: "mi", onclick: () => { close(); return onclick(); }, ...attrs }, label);
       const close = popup(more, [
         item("Download", () => h("a", { href: `/api/documents/${d.id}/pdf?download=1` }).click()),
-        item("Export…", () => exportDialog([d.id])),
-        S.state?.erpConnection ? item("ERP preview", () => erpPreview([d.id]).catch(fail)) : null,
-        item("Delete", remove, { class: "mi danger" }),
+        can("editor") ? item("Export…", () => exportDialog([d.id])) : null,
+        S.state?.erpConnection && can("editor") ? item("ERP preview", () => erpPreview([d.id]).catch(fail)) : null,
+        can("editor") ? item("Delete", remove, { class: "mi danger" }) : null,
       ]);
     } }, "More");
     const viewer = openViewer = reviewViewer(d, picks);
@@ -2037,14 +2071,14 @@ function docPane(d, extra, review, sourceLabel) {
           h("div", { class: "review-title" }, h("h2", {}, d.vendor || "Unknown Vendor"),
             h("div", { class: "muted small" }, `${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`)),
           amount, extra?.close),
-        h("div", { class: "review-scroll" },
+        h("div", { class: "review-scroll" }, editable(
           h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, h("p", {}, mailNote), extra?.confirm) : null, asked ? typeCheck : null, typeQuestion, paymentNotices, vendorUpdate.element),
           picker.element, detailEditor.parts.main, payment,
           h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
           creditLinksLine(d.id), erpPaymentLine(d.id), erpLinkLine(d.id), erpTransferLine(d.id),
-          exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null),
-        h("div", { class: "review-bar" }, saveError, h("div", { class: "row" }, more, h("span", { class: "spacer" }), extra?.before,
-          h("button", { class: "btn", onclick: () => save() }, "Save"), extra?.accept))));
+          exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null)),
+        h("div", { class: "review-bar" }, saveError, h("div", { class: "row" }, more, h("span", { class: "spacer" }), only("editor", [extra?.before,
+          h("button", { class: "btn", onclick: () => save() }, "Save"), extra?.accept])))));
     summarize();
     return pane;
   }
@@ -2053,7 +2087,7 @@ function docPane(d, extra, review, sourceLabel) {
       h("span", { class: "amount-big", style: "font-size:17px" }, money(d)),
       h("a", { class: "icon-btn", title: "Download", href: `/api/documents/${d.id}/pdf?download=1` }, icon("download", "ico"))),
     h("iframe", { src: `/api/documents/${d.id}/pdf#toolbar=0&view=FitH`, title: "Invoice viewer" }),
-    h("div", { class: "meta" },
+    h("div", { class: "meta" }, editable(
       h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
       pdfTextLine(d),
       typeCheckNote(d, () => {
@@ -2078,12 +2112,12 @@ function docPane(d, extra, review, sourceLabel) {
       erpLinkLine(d.id),
       erpTransferLine(d.id),
       exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null,
-      saveError,
-      h("div", { class: "row" }, extra, h("span", { class: "spacer" }),
+      saveError),
+      only("editor", h("div", { class: "row" }, extra, h("span", { class: "spacer" }),
         h("button", { class: "btn sm", onclick: () => exportDialog([d.id]) }, "Export"),
         S.state?.erpConnection ? h("button", { class: "btn sm", onclick: () => erpPreview([d.id]).catch(fail) }, "ERP preview") : null,
         h("button", { class: "btn sm danger", onclick: remove }, "Delete"),
-        h("button", { class: "btn sm primary", onclick: () => save() }, "Save"))));
+        h("button", { class: "btn sm primary", onclick: () => save() }, "Save")))));
   return pane;
 }
 
@@ -2596,7 +2630,7 @@ function exportNextStep(dest, e) {
   const line = ([label, advice]) => h("div", {}, h("b", {}, label), ". ", advice);
   if (!EXPORT_FAILURES[code]) return null;
   let action = null;
-  if (dest && ["invalid_configuration", "authentication_failed"].includes(e.code)) {
+  if (dest && can("admin") && ["invalid_configuration", "authentication_failed"].includes(e.code)) {
     const definition = exporterDefinitions().get(dest.exporter_id);
     const settings = () => h("button", { class: "btn sm", onclick: () => editDestination(dest) }, "Open destination settings");
     const server = () => h("a", { class: "btn sm", href: "#/settings/server" }, "Open mail server settings");
@@ -2614,7 +2648,7 @@ function exportNextStep(dest, e) {
 function exportDialog(ids, destinationId = null) {
   // A destination by booking month receives whole months, not single invoices.
   const enabled = S.destinations.filter((d) => d.enabled && !d.booking);
-  if (!enabled.length) { toast("Add an export destination first", true); location.hash = "#/settings/export"; return; }
+  if (!enabled.length) return needsSettings("Add an export destination first", "#/settings/export");
   const s = sel(destinationId || "", [["", "All destinations"], ...enabled.map((d) => [d.id, d.name || d.type])]);
   modal(`Export ${ids.length} ${ids.length === 1 ? "document" : "documents"}`, [field("Send to", s, "Explicit exports send documents again. Current tags and names are used; older exported files stay where they are.")],
     [{ label: "Export", class: "primary", onclick: () => runInvoiceExport({ ids, destination_id: s.value || null }) }]);
@@ -2740,12 +2774,12 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       to(notices).push(h("div", { class: "notice" },
         h("p", {}, "The invoice mentions direct debit or prior payment. Check whether a transfer is required."),
         h("div", { class: "invoice-source" }, h("span", {}, evidence.quote),
-          h("button", { type: "button", class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) },
+          h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) },
             `Page ${evidence.page}`))));
     }
     if (data.source_stale) to(notices).push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
     const actions = h("div", { class: "row" });
-    const refresh = h("button", { class: "btn sm", onclick: refreshPanel }, "Refresh evidence");
+    const refresh = h("button", { "data-reads": true, class: "btn sm", onclick: refreshPanel }, "Refresh evidence");
     actions.append(refresh);
     if (!["queued", "processing", "plugin_missing", "setup_needed"].includes(data.status)) actions.append(h("button", { class: "btn sm", onclick: async (event) => {
       const button = event.currentTarget; button.disabled = true;
@@ -2826,7 +2860,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       return h("td", {}, h("div", {}, state === "value" ? candidate.raw : labels[state] || "Unavailable"),
         state === "invalid" && candidate.raw ? h("div", {}, candidate.raw) : null,
         candidate?.evidence?.quote ? h("div", { class: "muted small payment-quote" }, candidate.evidence.quote) : null,
-        candidate?.evidence ? h("button", { class: "btn sm", onclick: () =>
+        candidate?.evidence ? h("button", { "data-reads": true, class: "btn sm", onclick: () =>
           paymentSource(d, candidate.evidence, sourceOrg) }, `Page ${candidate.evidence.page}`) : null,
         canAdopt ? h("button", { type: "button", class: "btn sm", "aria-label": `Use ${label} ${PAYMENT_FIELDS[fieldName]}`,
           onclick: () => adopt(fieldName, candidate, instruction, source) }, `Use ${label}`) : null, marker);
@@ -2838,7 +2872,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         const payload = code.payload_base64;
         const page = code.evidence.page;
         nodes.push(h("div", { class: "row" }, h("span", {}, qrLabels[code.status]),
-          h("button", { class: "btn sm", onclick: () => paymentSource(d, code.evidence, sourceOrg, payload) },
+          h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, code.evidence, sourceOrg, payload) },
             payload == null ? `Page ${page}` : `Inspect QR · page ${page}`)));
         if (!Object.keys(instruction.qr).length) continue;
       }
@@ -2849,7 +2883,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         return h("tr", { class: comparison === "conflict" ? "payment-conflict" : "" }, h("th", { scope: "row" }, label, h("div", { class: "small" }, status)),
           evidenceCell(fieldName, instruction.printed[fieldName], "printed", instruction), evidenceCell(fieldName, instruction.qr[fieldName], "qr", instruction));
       });
-      nodes.push(h("div", { class: "row" }, h("b", {}, instruction.invoice_text ? `Printed on invoice · page ${instruction.evidence.page}` : `Source page ${instruction.evidence.page}`), h("button", { class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
+      nodes.push(h("div", { class: "row" }, h("b", {}, instruction.invoice_text ? `Printed on invoice · page ${instruction.evidence.page}` : `Source page ${instruction.evidence.page}`), h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
         samePage ? h("p", { class: "notice small" }, instruction.invoice_text
           ? "Unverified same-page comparison. Check that the QR and printed bank details refer to the same payment."
           : "Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.") : null,
@@ -2863,9 +2897,9 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       const code = kind === "qr" ? source.qr_code : null;
       const evidence = candidate?.evidence || code?.evidence || source.evidence;
       nodes.push(h("p", { class: "muted small" }, `Saved ${kind === "qr" ? "QR" : "printed"} ${PAYMENT_FIELDS[fieldName]}: ${candidate?.raw || ""}`, candidate?.evidence?.quote ? ` · ${candidate.evidence.quote}` : ""),
-        h("button", { class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg, code?.payload_base64) }, `Saved ${PAYMENT_FIELDS[fieldName]} evidence · page ${evidence.page}`));
+        h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg, code?.payload_base64) }, `Saved ${PAYMENT_FIELDS[fieldName]} evidence · page ${evidence.page}`));
     }
-    if (data.review.source) nodes.push(h("button", { class: "btn sm", onclick: () => paymentSource(d, data.review.source.evidence, sourceOrg) }, "Saved source evidence"));
+    if (data.review.source) nodes.push(h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, data.review.source.evidence, sourceOrg) }, "Saved source evidence"));
     Object.keys(inputs).forEach(paintSource);
     const evidenceNodes = nodes.splice(1).filter(Boolean);
     const saveStatus = h("p", { class: "muted small", role: "status" });
@@ -3037,7 +3071,7 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
       rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown, name]) => [h("dt", {}, label), h("dd", { "data-field": `pay_${name}` }, shown)])) : null,
       !value("iban") && !reason ? h("p", { class: "muted small" }, Object.hasOwn(draft.fields, "iban") ? "The account is left empty." : "No bank account found.") : null,
       value("iban") && !amount ? h("p", { class: "muted small" }, "No separate amount to transfer is printed.") : null,
-      place ? h("button", { type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null,
+      place ? h("button", { "data-reads": true, type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null,
     ].filter(Boolean));
     slots.picks?.changed();
   };
@@ -3153,7 +3187,7 @@ const resetDocTag = (d, tagId) => changeDocTag(d, "POST", `tags/${tagId}/reset`)
 const resetDocGroup = (d, groupId) => changeDocTag(d, "POST", `tag-groups/${groupId}/reset`);
 const clearDocGroup = (d, groupId) => changeDocTag(d, "POST", `tag-groups/${groupId}/clear`);
 const LEAVE_EMPTY = "__empty__";
-const resetLink = (title, onclick) => h("a", { href: "#", class: "small", title, onclick: (e) => { e.preventDefault(); onclick(); } }, "Reset");
+const resetLink = (title, onclick) => only("editor", h("a", { href: "#", class: "small", title, onclick: (e) => { e.preventDefault(); onclick(); } }, "Reset"));
 // One choice per group (a group holds at most one tag) plus any number of ungrouped tags. Each
 // assignment shows whether a rule or a person made it; a person's choice can be reset to the
 // rule's, and the rule's result stays visible while a manual choice hides it.
@@ -3197,16 +3231,16 @@ function tagEditor(d) {
       const ruleName = ruleById(u?.rule_id)?.name;
       chips.push(h("span", { class: "pill", title: manual ? (automatic ? "Added manually; a rule also chose it" : "Added manually") : ruleName ? `Chosen by the rule ${ruleName}` : "Chosen by a tagging rule" },
         t.name, " ", h("span", { class: "small" }, manual ? "· manual" : "· rule"), " ",
-        manual && automatic ? [h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "↺"), " "] : null,
-        h("a", { href: "#", title: "Remove", onclick: (e) => { e.preventDefault(); removeDocTag(d, t.id); } }, "×")));
+        manual && automatic && can("editor") ? [h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "↺"), " "] : null,
+        only("editor", h("a", { href: "#", title: "Remove", onclick: (e) => { e.preventDefault(); removeDocTag(d, t.id); } }, "×"))));
     } else if (u?.excluded) {
       chips.push(h("span", { class: "pill", title: "A rule chose this tag; it was removed manually" },
-        h("s", {}, t.name), " ", h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "Undo")));
+        h("s", {}, t.name), " ", only("editor", h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "Undo"))));
     }
   }
   const addable = ungrouped.filter((t) => !effective.has(t.id));
   if (addable.length) chips.push(sel("", [["", "Add tag…"], ...addable.map((t) => [t.id, t.name])], { style: "width:auto;min-width:140px", onchange: (e) => e.target.value && addDocTag(d, e.target.value) }));
-  if (!rows.length && !ungrouped.length) return h("div", { class: "muted small" }, "No tags yet. ", h("a", { href: "#/settings/tags" }, "Create tags"));
+  if (!rows.length && !ungrouped.length) return h("div", { class: "muted small" }, "No tags yet. ", only("admin", h("a", { href: "#/settings/tags" }, "Create tags")));
   const waiting = d.awaiting_text ? h("div", { class: "hint" }, "Tagging rules are waiting for the PDF text; automatic export waits too.") : null;
   return h("div", { style: "display:grid;gap:6px" }, rows, ungrouped.length ? h("div", { class: "chips", style: "align-items:center" }, chips) : null, waiting);
 }
@@ -3214,7 +3248,7 @@ function tagEditor(d) {
 // Change the tags of many invoices: preview what changes (including tags replaced within a
 // group), then apply.
 function bulkTagDialog(ids) {
-  if (!S.tags.tags.length) { toast("Create tags first", true); location.hash = "#/settings/tags"; return; }
+  if (!S.tags.tags.length) return needsSettings("Create tags first", "#/settings/tags");
   const ACTIONS = [["add", "Set tag"], ["remove", "Remove tag"], ...(S.tags.groups.length ? [["reset", "Reset group to rules"], ["clear", "Leave group empty"]] : [])];
   const action = sel("add", ACTIONS);
   const target = sel("", []);
@@ -3579,7 +3613,7 @@ function missedMailList() {
       h("div", { class: "missed-mail" },
         h("div", {}, h("b", {}, mail.from_name || mail.from_address || "Unknown sender"), ` · ${mail.subject || "No subject"}`),
         h("div", { class: "small muted" }, [fmtDate(mail.date), mail.from_name && mail.from_address, why[mail.reason.kind](mail.reason)].filter(Boolean).join(" · "))),
-      h("button", { type: "button", class: "btn sm", "aria-label": `Dismiss ${mail.subject || "email"}`, onclick: () => dismiss(mail).catch(fail) }, "Dismiss"))));
+      only("editor", h("button", { type: "button", class: "btn sm", "aria-label": `Dismiss ${mail.subject || "email"}`, onclick: () => dismiss(mail).catch(fail) }, "Dismiss")))));
 }
 
 function inboxPage() {
@@ -3659,9 +3693,9 @@ function inboxPage() {
   });
   const heading = pageHead("Inbox", null,
     h("label", { class: "inbox-source-control" }, h("span", {}, "Source"), sourceFilter),
-    h("button", { class: "btn", onclick: () => scanInput.click() }, "Upload scan"),
+    only("editor", h("button", { class: "btn", onclick: () => scanInput.click() }, "Upload scan")),
     showUploaded ? h("button", { class: "btn", onclick: () => openInvoice(uploaded, sources.get(uploaded.id).key) }, "Review uploaded scan") : null,
-    h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast("Connect an email integration first", true); return; } startRun("force", ids); } }, "Run email integrations"));
+    only("editor", h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast("Connect an email integration first", true); return; } startRun("force", ids); } }, "Run email integrations")));
   $("h1", heading).tabIndex = -1;
   main.append(heading);
   const body = h("div", { class: "page-body inbox-body" });
@@ -3671,7 +3705,7 @@ function inboxPage() {
   if (!pending.length) {
     const hasEmail = S.integrations.some((i) => i.kind === "email");
     body.append(h("div", { class: "card empty" }, h("h3", {}, "Inbox is empty"), h("div", {}, hasEmail ? "Run your email integrations to check for new documents." : "Connect an email integration to collect documents from your inbox."),
-      hasEmail ? null : h("div", { style: "margin-top:12px" }, h("button", { class: "btn primary", onclick: newEmailIntegration }, "Add email integration"))));
+      hasEmail || !can("admin") ? null : h("div", { style: "margin-top:12px" }, h("button", { class: "btn primary", onclick: newEmailIntegration }, "Add email integration"))));
     return main;
   }
   if (others.length || inboxView.others) {
@@ -3741,7 +3775,7 @@ function inboxPage() {
       confirmBox(label, scope + (autoAccept ? " Accepted invoices are queued for automatic export where configured." : ""), label, apply);
     };
     const block = h("div", { class: "vendor-block" });
-    const vendorActions = vendor && hasEmail ? h("button", { type: "button", class: "icon-btn vendor-menu", title: `Rules for ${name}`, "aria-label": `Rules for ${name}`, "aria-haspopup": "true", onclick: (e) => {
+    const vendorActions = vendor && hasEmail && can("editor") ? h("button", { type: "button", class: "icon-btn vendor-menu", title: `Rules for ${name}`, "aria-label": `Rules for ${name}`, "aria-haspopup": "true", onclick: (e) => {
       e.stopPropagation();
       const item = (label, mode, danger) => h("button", { type: "button", class: "mi" + (danger ? " danger" : ""), onclick: () => { close(); return setMode(mode, label); } }, label);
       const close = popup(e.currentTarget, [h("div", { class: "mh" }, name),
@@ -3759,7 +3793,7 @@ function inboxPage() {
           mailCheckNote(d)),
         d === docs[0] ? vendorActions : null,
         // An open invoice has these buttons in its form.
-        reviewing ? null : [inboxView.others ? h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return isInvoice(d); } }, "It is an invoice") : null,
+        reviewing || !can("editor") ? null : [inboxView.others ? h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return isInvoice(d); } }, "It is an invoice") : null,
           h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return ignore(d); } }, "Ignore"),
           inboxView.others ? null : h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, null); } }, "Accept")]));
     }
@@ -3805,7 +3839,7 @@ function itemText(it) {
   if (it.status === "collecting") return it.found ? `${it.found} ${it.found === 1 ? "invoice" : "invoices"} found` : "Collecting invoices";
   if (it.status === "done" && it.reason) return it.reason;
   if (it.status === "done") return it.new ? `${it.new} new ${it.new === 1 ? "invoice" : "invoices"}` : "No new invoices";
-  if (it.status === "failed") return "Failed: " + (it.reason || "");
+  if (it.status === "failed") return it.reason ? "Failed: " + it.reason : "Failed";
   if (it.status === "skipped") return it.reason || "Skipped";
   return (STATUS_TEXT[it.status] || ["", it.status])[1];
 }
@@ -3854,8 +3888,12 @@ function attentionPage() {
     } catch (error) { fail(error); } finally { event.target.disabled = false; }
   };
   return h("main", { class: "main" }, pageHead("Open Issues", "Unpaid invoices, missing data and failures that need a person.",
-    h("button", { class: "btn", title: "New documents are checked by themselves. This checks the ones from before.", onclick: checkOlder }, "Check older documents for credit notes")), body);
+    only("editor", bookingExportButtons()), only("editor", h("button", { class: "btn", title: "New documents are checked by themselves. This checks the ones from before.", onclick: checkOlder }, "Check older documents for credit notes"))), body);
 }
+
+// Administrators also find these next to the settings of the destination.
+const bookingExportButtons = () => S.destinations.filter((d) => d.booking && d.enabled)
+  .map((d) => h("button", { class: "btn", onclick: () => bookingDialog(d) }, `Export month to ${d.name || d.type}`));
 
 function typeCheckSummary({ checked, questions, unread }) {
   const count = (number) => `${number} ${number === 1 ? "document" : "documents"}`;
@@ -3888,7 +3926,7 @@ function issueList(data, view, { redraw, decide }) {
   return [
     payments ? h("p", {}, `${count(payments.settled, "invoice is", "invoices are")} paid, ${payments.open} open, and ${payments.unknown} unknown.`,
       payments.not_in_erp ? h("span", { class: "muted" }, ` ${count(payments.not_in_erp, "invoice has", "invoices have")} no ERP record, so nothing is known about a payment.`) : null)
-      : h("p", { class: "muted" }, "Payments are unknown, because no ERP bank account is selected. ", h("a", { href: "#/settings/erp-bank" }, "Open bank data")),
+      : h("p", { class: "muted" }, "Payments are unknown, because no ERP bank account is selected. ", only("admin", h("a", { href: "#/settings/erp-bank" }, "Open bank data"))),
     data.bank_data_old ? h("p", { class: "notice" }, "The bank data is not recent, so newer payments may be missing here.") : null,
     totals.length ? h("div", { class: "chips", style: "margin-bottom:12px" }, totals.map((total) => h("span", { class: "pill" }, `${ISSUE_KINDS[total.kind][0]}: ${exactMoney(total.amount)} (${total.count})`))) : null,
     filters,
@@ -3900,7 +3938,7 @@ function issueList(data, view, { redraw, decide }) {
 function issueRow(issue, decide) {
   const invoice = issue.document ? [h("b", {}, issue.vendor || "Unknown Vendor"), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : null;
   const last = issue.decisions.at(-1);
-  const link = (label, href) => h("a", { class: "btn sm", href }, label);
+  const link = (label, href) => only("admin", h("a", { class: "btn sm", href }, label));
   const target = () => {
     if (issue.document) return h("button", { class: "btn sm", onclick: () => {
       S.ui.selected = issue.document; S.ui.scope = null;
@@ -3908,7 +3946,7 @@ function issueRow(issue, decide) {
     } }, "Open invoice");
     if (issue.kind === "monthly_export") {
       const dest = S.destinations.find((dest) => dest.id === issue.destination);
-      return dest ? h("button", { class: "btn sm", onclick: () => bookingDialog(dest, issue.months[0]) }, "Open month") : null;
+      return dest && can("editor") ? h("button", { class: "btn sm", onclick: () => bookingDialog(dest, issue.months[0]) }, "Open month") : null;
     }
     if (issue.kind === "plugin_missing") return link("Find plugin", pluginSearchPath(...issue.plugin));
     if (issue.kind === "collection") return link("Open integration", "#/integration/" + issue.integration);
@@ -3930,7 +3968,7 @@ function issueRow(issue, decide) {
   issue.kind === "erp_sync" ? link("Open ERP Sync", "#/settings/erp-sync") : null,
   issue.kind === "vendor_sync" ? link("Open vendors", "#/settings/erp-vendors") : null,
   target(),
-  issue.state === "open" ? [h("button", { class: "btn sm", onclick: () => decide(issue, "acknowledged") }, "Acknowledge"), h("button", { class: "btn sm", onclick: ignore }, "Ignore…")]
+  !can("editor") ? null : issue.state === "open" ? [h("button", { class: "btn sm", onclick: () => decide(issue, "acknowledged") }, "Acknowledge"), h("button", { class: "btn sm", onclick: ignore }, "Ignore…")]
     : h("button", { class: "btn sm", onclick: () => decide(issue, "open") }, "Reopen"));
 }
 
@@ -3938,18 +3976,18 @@ function collectPage() {
   const data = S.run || {};
   const run = data.run, running = !!data.running;
   const main = h("main", { class: "main" });
-  main.append(pageHead("Collect", running ? "Sign-ins show up here when an integration needs you. You can leave this view, collecting continues." : "Run all checks each integration, asks you to sign in where needed, and collects new invoices in the background.",
-    running ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop all") : null));
+  main.append(pageHead("Collect", !can("admin") ? "Collects new invoices in the background. If an integration needs a sign-in, an administrator has to do it." : running ? "Sign-ins show up here when an integration needs you. You can leave this view, collecting continues." : "Run all checks each integration, asks you to sign in where needed, and collects new invoices in the background.",
+    running && (can("admin") || can("editor") && run.org_id) ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop all") : null));
   const body = h("div", { class: "page-body" });
   main.append(body);
-  if (!running) {
+  if (!running && can("editor")) {
     body.append(h("div", { class: "cards", style: "margin-bottom:16px" },
       modeCard("Run all", "Skips integrations that already collected today.", "smart", true),
-      modeCard("Only ready ones", "You won’t be asked to sign in, handy when you are short on time.", "ready"),
+      only("admin", modeCard("Only ready ones", "You won’t be asked to sign in, handy when you are short on time.", "ready")),
       modeCard("Run every integration", "Runs every integration, even ones that are up to date.", "force")));
   }
   if (!S.integrations.length && !run) {
-    body.append(h("div", { class: "card empty" }, h("h3", {}, "Add your first integration"), h("div", {}, "Start syncing your email account, or add a web portal.")));
+    body.append(h("div", { class: "card empty" }, h("h3", {}, can("admin") ? "Add your first integration" : "No integrations yet"), h("div", {}, can("admin") ? "Start syncing your email account, or add a web portal." : "An administrator can add them.")));
     return main;
   }
   if (!run) { body.append(h("div", { class: "muted" }, "Never run")); return main; }
@@ -3958,11 +3996,11 @@ function collectPage() {
   const newCount = items.reduce((a, i) => a + i.new, 0);
   const headline = run.mode === "options" ? (running ? "Loading choices" : items[0]?.status === "done" ? items[0].reason || "Choices loaded" : "Loading choices: " + (items[0]?.reason || items[0]?.status || "not finished")) : run.mode === "sign-in" ? (running ? "Testing the sign-in" : items.every((i) => i.status === "done") ? "Sign-in works" : "Sign-in test: " + (items[0]?.reason || "not finished")) : running ? `Collecting from ${items.filter((i) => i.status !== "skipped").length} integrations` : newCount ? `${newCount} new ${newCount === 1 ? "invoice" : "invoices"} collected` : items.some((i) => i.status === "failed" || i.reason === "Needs sign-in") ? "Needs your attention" : "You are up to date";
   body.append(h("div", { class: "card" },
-    h("div", { class: "row" }, h("b", {}, headline), h("span", { class: "spacer" }), h("span", { class: "muted small" }, `${running ? "Started" : "Last run"} ${fmtTime(run.started_at)} · ${run.trigger === "schedule" ? "automatic" : "started by you"}`)),
+    h("div", { class: "row" }, h("b", {}, headline), h("span", { class: "spacer" }), h("span", { class: "muted small" }, `${running ? "Started" : "Last run"} ${fmtTime(run.started_at)}${run.trigger ? ` · ${run.trigger === "schedule" ? "automatic" : "started by hand"}` : ""}`)),
     h("div", { class: "progress" }, h("div", { style: `width:${items.length ? (finished / items.length) * 100 : 0}%` })),
     h("div", { class: "muted small" }, `${finished} of ${items.length} done`)));
   if (!running && items.length && items.every((i) => i.status === "skipped" && i.reason === "Up to date")) {
-    body.append(h("div", { class: "card" }, h("h2", {}, "Everything is up to date"), h("div", { class: "desc" }, "Every integration collected invoices within the last day. Run them anyway to check for new ones."), h("button", { class: "btn primary", onclick: () => startRun("force") }, "Run anyway")));
+    body.append(h("div", { class: "card" }, h("h2", {}, "Everything is up to date"), h("div", { class: "desc" }, "Every integration collected invoices within the last day. Run them anyway to check for new ones."), only("editor", h("button", { class: "btn primary", onclick: () => startRun("force") }, "Run anyway"))));
   }
   const live = data.live || [];
   const signIn = items.find((i) => i.status === "sign_in");
@@ -3990,9 +4028,9 @@ function runItem(it, hasLive, running) {
     h("div", { class: "run-item" }, h("span", { class: "dot " + dot }), h("div", { style: "flex:1" }, h("b", {}, it.name), multiOrg && it.org_name ? h("span", { class: "pill", style: "margin-left:8px" }, it.org_name) : null, h("div", { class: "small muted" }, itemText(it))),
       hasLive ? h("button", { class: "btn sm" + (it.status === "sign_in" ? " primary" : ""), onclick: () => { S.ui.liveFor = it.integration_id; render(); } }, it.status === "sign_in" ? "Sign in" : "Watch") : null,
       it.status === "choosing" && it.prompt ? h("button", { class: "btn sm primary", onclick: () => choiceDialog(it, true) }, "Choose") : null,
-      it.reason === "Needs sign-in" && !running ? h("button", { class: "btn sm primary", onclick: () => startRun("force", [it.integration_id]) }, "Sign in") : null,
-      it.status === "failed" && !running ? h("button", { class: "btn sm", onclick: () => startRun("force", [it.integration_id]) }, "Try again") : null,
-      h("button", { class: "btn sm ghost", onclick: () => { if (openLogs.has(it.integration_id)) openLogs.delete(it.integration_id); else openLogs.add(it.integration_id); logBox.style.display = openLogs.has(it.integration_id) ? "block" : "none"; } }, "Details")),
+      it.reason === "Needs sign-in" && !running && can("admin") ? h("button", { class: "btn sm primary", onclick: () => startRun("force", [it.integration_id]) }, "Sign in") : null,
+      it.status === "failed" && !running && can("editor") ? h("button", { class: "btn sm", onclick: () => startRun("force", [it.integration_id]) }, "Try again") : null,
+      it.log && h("button", { class: "btn sm ghost", onclick: () => { if (openLogs.has(it.integration_id)) openLogs.delete(it.integration_id); else openLogs.add(it.integration_id); logBox.style.display = openLogs.has(it.integration_id) ? "block" : "none"; } }, "Details")),
     logBox);
 }
 
@@ -4060,7 +4098,7 @@ function runHistory() {
     if (!runs.length) { wrap.append(h("div", { class: "muted" }, "Never run")); return; }
     const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Started"), h("th", {}, "How"), h("th", {}, "Integrations"), h("th", { style: "text-align:right" }, "New invoices"))));
     const tb = h("tbody");
-    for (const r of runs.slice(0, 15)) tb.append(h("tr", {}, h("td", { style: "white-space:nowrap" }, fmtTime(r.started_at)), h("td", { class: "muted" }, r.trigger === "schedule" ? "Automatic" : "By you", " · ", { smart: "Run all", ready: "Only ready", force: "Every integration" }[r.mode] || r.mode),
+    for (const r of runs.slice(0, 15)) tb.append(h("tr", {}, h("td", { style: "white-space:nowrap" }, fmtTime(r.started_at)), h("td", { class: "muted" }, r.trigger ? [r.trigger === "schedule" ? "Automatic" : "By hand", " · "] : null, { smart: "Run all", ready: "Only ready", force: "Every integration" }[r.mode] || r.mode),
       h("td", { class: "small" }, r.items.map((i) => `${i.name}: ${i.status === "done" ? i.new + " new" : i.reason || i.status}`).join(" · ") || "Nothing to run"), h("td", { class: "num" }, r.new_documents)));
     tbl.append(tb);
     wrap.append(h("div", { class: "card", style: "padding:0" }, tbl));
@@ -4073,21 +4111,21 @@ function deletedPage() {
   const del = S.docs.filter((d) => d.deleted_at).sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
   const main = h("main", { class: "main" });
   main.append(pageHead("Recently Deleted", "Documents you delete will appear here",
-    del.length ? h("button", { class: "btn danger", onclick: () => confirmBox("Permanently Delete Documents", `Delete ${del.length} documents for good?`, "Delete Permanently", async () => { await api("POST", "/api/documents/purge", { ids: del.map((d) => d.id) }); await reload("docs", "state"); render(); }) }, "Empty") : null));
+    del.length && can("editor") ? h("button", { class: "btn danger", onclick: () => confirmBox("Permanently Delete Documents", `Delete ${del.length} documents for good?`, "Delete Permanently", async () => { await api("POST", "/api/documents/purge", { ids: del.map((d) => d.id) }); await reload("docs", "state"); render(); }) }, "Empty") : null));
   const body = h("div", { class: "page-body" });
   main.append(body);
   if (!del.length) { body.append(h("div", { class: "card empty" }, h("h3", {}, "No deleted documents"), h("div", {}, "Documents you delete will appear here"))); return main; }
   const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Date"), h("th", {}, "Vendor"), h("th", {}, "Invoice ID"), h("th", { style: "text-align:right" }, "Amount"), h("th", {}, "Deleted"), h("th", {}, ""))));
   const tb = h("tbody");
   for (const d of del) tb.append(h("tr", {}, h("td", {}, fmtDate(d.date)), h("td", {}, d.vendor), h("td", { class: "mono" }, d.invoice_id || d.metadata?.file_name || ""), h("td", { class: "num" }, money(d)), h("td", { class: "muted" }, ago(d.deleted_at)),
-    h("td", {}, h("div", { class: "row", style: "justify-content:flex-end" },
+    h("td", {}, only("editor", h("div", { class: "row", style: "justify-content:flex-end" },
       h("button", { class: "btn sm", onclick: async () => { await api("POST", "/api/documents/restore", { ids: [d.id] }); toast("Restored"); await reload("docs", "state"); render(); } }, "Restore"),
       h("button", { class: "btn sm ghost danger", onclick: async () => {
         try {
           await api("POST", "/api/documents/purge", { ids: [d.id] });
           await reload("docs", "state"); render();
         } catch (error) { fail(error); }
-      } }, "Delete Permanently")), S.state?.erpConnection ? [erpLinkLine(d.id), erpTransferLine(d.id)] : null)));
+      } }, "Delete Permanently"))), S.state?.erpConnection && can("editor") ? [erpLinkLine(d.id), erpTransferLine(d.id)] : null)));
   tbl.append(tb);
   body.append(h("div", { class: "card", style: "padding:0" }, tbl));
   return main;
@@ -4122,7 +4160,7 @@ function settingsRoute(page = "general", arg, extra) {
   if (page === "exporter-plugins") return ["plugins", "exporter", arg];
   return [page, arg, extra];
 }
-const SETTINGS_TITLES = { notifications: "Notifications", plugins: "Plugins", erp: "ERP", "erp-mappings": "ERP Mappings", "erp-sync": "ERP Sync", "erp-vendors": "ERP Vendors", "erp-bank": "ERP Bank Data" };
+const SETTINGS_TITLES = { people: "People", notifications: "Notifications", plugins: "Plugins", erp: "ERP", "erp-mappings": "ERP Mappings", "erp-sync": "ERP Sync", "erp-vendors": "ERP Vendors", "erp-bank": "ERP Bank Data" };
 
 function settingsShell(page, arg, extra) {
   const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p || (p === "plugins" && ["plugin", "erp"].includes(page)));
@@ -4130,14 +4168,14 @@ function settingsShell(page, arg, extra) {
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
       h("div", { class: "side-head" }, "General"),
-      link("general", "sliders", "Settings"), link("plugins", "box", "Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("notifications", "alert", "Notifications"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
+      link("general", "sliders", "Settings"), link("plugins", "box", "Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("notifications", "alert", "Notifications"), link("people", "users", "People"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
       h("div", { class: "side-head" }, "ERP"),
       link("erp-mappings", "tag", "Mappings"), link("erp-sync", "upload", "Sync"), link("erp-vendors", "users", "Vendors"), link("erp-bank", "building", "Bank Data"),
-      h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
+      h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), only("admin", h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
       destinationNav()),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
-  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-vendors": erpVendors, "erp-bank": erpBank, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
+  const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-vendors": erpVendors, "erp-bank": erpBank, people: peopleSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
   const setupName = page === "plugin" ? installedPlugin(decode(arg || ""))?.name : null;
   const title = page === "plugin" ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, "Plugins"), " / ", setupName || "Not installed")
     : h("h1", {}, SETTINGS_TITLES[page] || "Settings");
@@ -4618,7 +4656,7 @@ async function erpPreview(ids) {
   const org = currentOrg;
   const { revision } = await api("GET", "/api/erp-mappings");
   if (org !== currentOrg) return;
-  if (!revision) { toast("Connect an ERP first", true); location.hash = "#/settings/erp"; return; }
+  if (!revision) return needsSettings("Connect an ERP first", "#/settings/erp");
   const progress = h("p", { role: "status" }, "");
   const results = h("div", {});
   const rows = [];
@@ -4683,7 +4721,7 @@ async function erpPreview(ids) {
   };
   modal("ERP preview", [h("p", { class: "muted" }, "Review the selected invoices before sending them as drafts with their original PDFs."), progress, results,
     h("div", { class: "row" }, send,
-      h("a", { href: "#/settings/erp-mappings", onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings"))], [], true);
+      only("admin", h("a", { href: "#/settings/erp-mappings", onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings")))], [], true);
   try {
     for (let at = 0; at < ids.length; at += 10) {
       progress.textContent = `Checking ${at + 1}–${Math.min(at + 10, ids.length)} of ${ids.length}…`;
@@ -5211,7 +5249,7 @@ function erpPaymentLine(id) {
 // The invoices of a credit note, or the credit notes of an invoice. The document names one, and the ERP assigns them.
 function creditLinksContent(view) {
   const credit = view.kind === "credit_note";
-  const open = (item) => item.status === "accepted" ? h("button", { class: "btn sm", onclick: () => {
+  const open = (item) => item.status === "accepted" ? h("button", { "data-reads": true, class: "btn sm", onclick: () => {
     S.ui.selected = item.document; S.ui.scope = null;
     goToInvoices({ search: item.number || "", period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
   } }, credit ? "Open invoice" : "Open credit note")
@@ -5394,7 +5432,7 @@ function erpTransferContent(transfer, act) {
       transfer.url ? h("a", { href: transfer.url, target: "_blank", rel: "noreferrer" }, "Open in ERP")
         : transfer.record ? h("span", { class: "muted" }, `ERP record ${transfer.record}`) : null),
     transfer.error ? h("div", { class: "muted" }, transfer.error) : null,
-    transfer.paused ? h("a", { href: "#/settings/erp" }, "ERP connection settings")
+    transfer.paused ? only("admin", h("a", { href: "#/settings/erp" }, "ERP connection settings"))
       : retry ? h("div", { class: "muted" }, `Next retry ${retry}`) : null,
     transfer.can_retry ? h("button", { class: "btn sm", onclick: () => act(transfer, "retry") }, "Retry") : null,
     transfer.can_confirm_absent ? h("button", { class: "btn sm", onclick: () => confirmBox(
@@ -5951,7 +5989,7 @@ function apiCredentialsSettings() {
   }
   const name = inp("", { placeholder: "Credential name", "aria-label": "Credential name", maxlength: 100 });
   const org = sel(currentOrg, S.orgs.map((o) => [o.id, o.name]), { "aria-label": "Credential organization" });
-  const scopes = ["read", "finance", "upload", "collect", "notify"].map((scope) => [scope, checkbox(scope, false)]);
+  const scopes = ["read", "finance", "upload", "collect", "notify"].map((scope) => [scope, checkbox(scope === "read" ? "read (read only)" : scope, false)]);
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
     const credentials = await api("GET", "/api/credentials");
@@ -5984,6 +6022,113 @@ function apiCredentialsSettings() {
     h("div", { class: "row", style: "margin:14px 0" }, create), list);
   refresh().catch((error) => { list.textContent = error.message; });
   return section;
+}
+
+function noAccessPage() {
+  return h("main", { class: "main" }, pageHead("Settings"), h("div", { class: "page-body" }, h("div", { class: "card empty" }, h("h3", {}, "Only for administrators"), h("div", {}, "Ask an administrator if something here needs a change."))));
+}
+
+/** What the person can change about their own access. */
+function accountPage() {
+  const person = S.state.person;
+  const body = h("div", { class: "page-body" });
+  const main = h("main", { class: "main" }, pageHead("Your account", null), body);
+  if (!person) {
+    body.append(h("p", { class: "muted" }, "You use BillCraft with the server password or without a sign-in. Administrators can give each person their own access under ", h("a", { href: "#/settings/people" }, "Settings → People"), "."));
+    return main;
+  }
+  const secret = (label, autocomplete) => inp("", { type: "password", "aria-label": label, autocomplete, maxlength: 1000 });
+  const current = secret("Current password", "current-password"), next = secret("New password", "new-password"), again = secret("Repeat the new password", "new-password");
+  const change = h("button", { class: "btn primary", onclick: async () => {
+    if (next.value !== again.value) { toast("The new passwords are different", true); return; }
+    change.disabled = true;
+    try {
+      await api("PUT", "/api/account/password", { current: current.value, new: next.value });
+      for (const input of [current, next, again]) input.value = "";
+      toast("Password changed. Your other devices have to sign in again.");
+    } catch (error) { fail(error); } finally { change.disabled = false; }
+  } }, "Change password");
+  body.append(h("div", { class: "rows" }, rowItem("Name", "An administrator can change it.", h("span", {}, person.name)), rowItem("Role", ROLE_HINTS[S.state.role], h("span", {}, ROLE_LABELS[S.state.role]))),
+    h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), "Password"),
+      h("div", { class: "rows" }, rowItem("Current password", null, current), rowItem("New password", "At least 10 characters.", secretField(next)), rowItem("Repeat the new password", null, again)),
+      h("div", { class: "row", style: "margin-top:14px" }, change)));
+  return main;
+}
+
+const ROLE_HINTS = {
+  admin: "Can do everything in all organizations, including all settings.",
+  editor: "Can add, review, edit, delete and export invoices, edit vendors and start collecting. No settings.",
+  reader: "Can see and download invoices. Cannot change anything.",
+};
+
+/** Requests that decide who has access carry a header that other websites cannot send. */
+async function adminRequest(method, path, body) {
+  const response = await fetch(instancePath(path), { method, headers: { "Content-Type": "application/json", "X-BillCraft-Admin": "1" }, body: body && JSON.stringify(body) });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(data?.error || `Request failed (${response.status})`);
+  return data;
+}
+
+function peopleSettings() {
+  const section = h("div", { class: "page-body" });
+  if (!S.state.passwordProtected) {
+    section.append(h("p", { class: "muted" }, "Everyone who can open this BillCraft can do everything. To give people their own access, set BC_PASSWORD on the server, restart it and sign in with that password."));
+    return section;
+  }
+  const list = h("div", { class: "rows", "aria-live": "polite" });
+  const refresh = async () => {
+    const { people, server_password: serverPassword } = await api("GET", "/api/people");
+    const orgNames = (person) => person.all_organizations ? "All organizations"
+      : person.organizations.map((id) => S.orgs.find((org) => org.id === id)?.name).filter(Boolean).join(", ") || "No organization";
+    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, "You") : null], `${ROLE_LABELS[person.role]} · ${orgNames(person)}`,
+      h("div", { class: "row" }, h("button", { class: "btn sm", "aria-label": `Edit ${person.name}`, onclick: () => personDialog(person, refresh) }, "Edit"),
+        h("button", { class: "btn sm danger", "aria-label": `Remove ${person.name}`, onclick: () => confirmBox("Remove person", `${person.name} is signed out at once and cannot sign in again.`, "Remove", async () => {
+          await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}`);
+          if (person.id === S.state.person?.id) return location.reload();
+          await refresh();
+        }) }, "Remove")))));
+    if (!people.length) list.append(h("p", { class: "muted" }, "Nobody has their own access yet. Everyone signs in with the server password."));
+    note.textContent = !people.length ? "" : serverPassword
+      ? "The server password still signs in as an administrator. To turn that off once an administrator is in this list, set BC_PASSWORD to an empty value and restart BillCraft. If nobody can sign in any more, set a password there again."
+      : "The server has no password of its own. If no administrator can sign in any more, set BC_PASSWORD and restart BillCraft.";
+  };
+  const note = h("p", { class: "muted small" });
+  section.append(h("p", { class: "muted" }, "Each person signs in with their own name and password. Backups do not contain people."),
+    h("div", { class: "rows" }, Object.entries(ROLE_LABELS).map(([role, label]) => rowItem(label, ROLE_HINTS[role], null))),
+    h("div", { class: "section-title", style: "margin-top:26px" }, "Who has access"), list, note);
+  section.headActions = h("button", { class: "btn primary", onclick: () => personDialog(null, refresh) }, icon("plus"), "Add person");
+  refresh().catch((error) => { list.textContent = error.message; });
+  return section;
+}
+
+function personDialog(person, saved) {
+  const name = inp(person?.name, { maxlength: 100, "aria-label": "Name", autocomplete: "off" });
+  const password = inp("", { type: "password", "aria-label": "Password", autocomplete: "new-password", maxlength: 1000 });
+  const all = checkbox("All organizations, including new ones", person ? person.all_organizations : S.orgs.length === 1);
+  const orgs = S.orgs.map((org) => [org.id, checkbox(org.name, person?.organizations.includes(org.id))]);
+  const hint = h("div", { class: "hint" });
+  const role = sel(person?.role || "editor", Object.entries(ROLE_LABELS), { "aria-label": "Role", onchange: () => update() });
+  const access = field("Organizations", h("div", { style: "display:grid;gap:6px" }, all, orgs.map(([, option]) => option)));
+  const update = () => {
+    hint.textContent = ROLE_HINTS[role.value];
+    access.hidden = role.value === "admin";
+    for (const [, option] of orgs) option.hidden = all.input.checked;
+  };
+  all.input.addEventListener("change", update);
+  update();
+  modal(person ? `Edit ${person.name}` : "Add person", [field("Name", name, "They sign in with it."), field("Role", h("div", {}, role, hint)), access,
+    field(person ? "New password" : "Password", secretField(password), person ? "Leave it empty to keep the current one. A new one signs the person out everywhere." : "At least 10 characters. They can change it under their account.")],
+  [{ label: person ? "Save" : "Add", class: "primary", onclick: async () => {
+    const organizations = orgs.filter(([, option]) => option.input.checked).map(([id]) => id);
+    if (role.value !== "admin" && !all.input.checked && !organizations.length) throw new Error("Choose at least one organization");
+    if (!person && !password.value) throw new Error("Enter a password");
+    const input = { name: name.value, role: role.value, all_organizations: all.input.checked, organizations: all.input.checked ? [] : organizations, password: password.value || null };
+    await adminRequest(person ? "PATCH" : "POST", person ? `/api/people/${encodeURIComponent(person.id)}` : "/api/people", input);
+    account.people = true;
+    if (person && person.id === S.state.person?.id) { await reload(); render(); }
+    else await saved();
+    toast(person ? "Saved" : `${name.value.trim()} can sign in now`);
+  } }]);
 }
 
 /** The outgoing mail server. Every organization uses the same one. */
@@ -6699,7 +6844,7 @@ function vendorUpdateNotice(doc, update) {
       const pageButton = () => {
         const place = row.key === "iban" ? row.choices.find((item) => item.iban === chosenIban)?.evidence : row.evidence;
         return place ? [h("button", { type: "button", class: "btn sm", "aria-label": `Source for ${row.label}, page ${place.page}`,
-          onclick: () => paymentSource(doc, place, org, null, "Invoice source") }, `Page ${place.page}`)] : [];
+          "data-reads": true, onclick: () => paymentSource(doc, place, org, null, "Invoice source") }, `Page ${place.page}`)] : [];
       };
       const page = h("span", {}, pageButton());
       if (row.key === "iban") {
@@ -6762,7 +6907,7 @@ function vendorBankAccountOptions(accounts, inputs, invoice) {
       h("div", {}, h("b", {}, account.payee || "Payee unavailable"),
         h("div", { class: "small" }, [account.iban, account.bic].filter(Boolean).join(" · ")),
         h("div", { class: "small muted" }, account.source)),
-      account.evidence ? h("button", { class: "btn sm", onclick: () => paymentSource(invoice.doc, account.evidence, invoice.org, null, "Invoice account source") }, "Page " + account.evidence.page) : null,
+      account.evidence ? h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(invoice.doc, account.evidence, invoice.org, null, "Invoice account source") }, "Page " + account.evidence.page) : null,
       h("button", { class: "btn sm", onclick: () => {
         inputs.iban.value = account.iban;
         inputs.bic.value = account.bic || "";
@@ -6829,7 +6974,7 @@ function inboxVendorPicker(doc, assign, detected) {
     const evidence = candidate?.evidence;
     suggestion.replaceChildren();
     const page = evidence ? h("button", { type: "button", class: "source-link", "aria-label": `Source for detected vendor, page ${evidence.page}`,
-      onclick: () => paymentSource(doc, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "";
+      "data-reads": true, onclick: () => paymentSource(doc, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "";
     // The name is only worth a line if the field shows another one.
     if (detectedName && detectedName !== (current || suggested)?.name) {
       suggestion.append(`Detected vendor: ${detectedName}`, candidate?.ocr ? h("span", { class: "badge", "data-field-source": "ocr" }, "OCR") : "", " ", page);
@@ -7161,6 +7306,7 @@ function supplierReview(doc) {
 }
 
 function reconcileCharge(provider, org, otherwise) {
+  if (!can("admin")) return [h("p", {}, "An administrator has to clear a pending charge first. ", otherwise)];
   const message = h("p", {});
   const reconcile = h("button", { class: "btn sm", onclick: async () => {
     if (org !== currentOrg) return;
@@ -7660,14 +7806,14 @@ function vendorsPage() {
       if (!list.length) continue;
       tb.append(h("tr", {}, h("td", { colspan: 5, class: "small muted", style: "text-transform:uppercase;letter-spacing:.04em;font-weight:600" }, title)));
       for (const { vendor: v, count, channels } of list) {
-        const acc = channels.includes("Email") ? sel(v.acceptance, [["manual_review", "Manual review"], ["auto_accepted", "Auto accepted"], ["ignored", "Ignored"]], { onchange: async (e) => { await api("PATCH", `/api/vendors/${v.id}`, { acceptance: e.target.value }); toast("Vendor updated"); await reload("vendors", "docs", "state"); } }) : h("span", { class: "muted" }, "—");
+        const acc = channels.includes("Email") ? sel(v.acceptance, [["manual_review", "Manual review"], ["auto_accepted", "Auto accepted"], ["ignored", "Ignored"]], { disabled: !can("editor"), onchange: async (e) => { await api("PATCH", `/api/vendors/${v.id}`, { acceptance: e.target.value }); toast("Vendor updated"); await reload("vendors", "docs", "state"); } }) : h("span", { class: "muted" }, "—");
         tb.append(h("tr", {}, h("td", {}, h("div", { class: "row" }, avatar(v.name, undefined, vendorWebsite(v)), h("div", {}, h("b", {}, v.name), h("div", { class: "small muted" }, [...(v.sender_addresses || []), ...(v.domains || [])].join(", ")), registerSummary(v)))),
           h("td", {}, channels.length ? h("div", { class: "row" }, channels.map((channel) => h("span", { class: "pill" }, channel))) : h("span", { class: "muted" }, "—")), h("td", {}, acc), h("td", { class: "num" }, count),
           h("td", {}, h("div", { class: "row", style: "justify-content:flex-end;flex-wrap:nowrap" },
             h("button", { class: "btn sm", onclick: () => goToInvoices({ vendor: v.id, integration: "" }) }, "Open ↗"),
-            h("button", { class: "btn sm ghost", onclick: () => vendorForm({ vendor: v }) }, "Edit"),
-            S.vendors.length > 1 ? h("button", { class: "btn sm ghost", "aria-label": `Merge a duplicate into ${v.name}`, onclick: () => mergeVendors(v) }, "Merge") : null,
-            h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete vendor", `Delete ${v.name}? Its invoices stay.`, "Delete", async () => { const r = await api("DELETE", `/api/vendors/${v.id}`); toast(`${v.name} has been deleted${disabledRulesNote(r)}`); await reload("vendors", "docs", "rules"); render(); }) }, "Delete")))));
+            only("editor", h("button", { class: "btn sm ghost", onclick: () => vendorForm({ vendor: v }) }, "Edit")),
+            S.vendors.length > 1 && can("editor") ? h("button", { class: "btn sm ghost", "aria-label": `Merge a duplicate into ${v.name}`, onclick: () => mergeVendors(v) }, "Merge") : null,
+            only("editor", h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete vendor", `Delete ${v.name}? Its invoices stay.`, "Delete", async () => { const r = await api("DELETE", `/api/vendors/${v.id}`); toast(`${v.name} has been deleted${disabledRulesNote(r)}`); await reload("vendors", "docs", "rules"); render(); }) }, "Delete"))))));
       }
     }
     tbl.append(tb);
@@ -7675,7 +7821,7 @@ function vendorsPage() {
   };
   search.addEventListener("input", draw); draw();
   return h("main", { class: "main" },
-    pageHead("Vendors", null, h("button", { class: "btn primary", onclick: () => vendorForm() }, "Add vendor")),
+    pageHead("Vendors", null, only("editor", h("button", { class: "btn primary", onclick: () => vendorForm() }, "Add vendor"))),
     h("div", { class: "page-body" }, h("div", { class: "row vendor-toolbar" }, search), table));
 }
 
@@ -8055,13 +8201,18 @@ const TEST_FIELDS = { type: "Type", vendor: "Vendor", invoice_id: "Invoice numbe
 const testComparisons = new Map();
 function testInvoiceResults(i) {
   const panel = h("div", {});
-  const draw = (found) => panel.replaceChildren(...testResultsContent(found).filter(Boolean));
+  let shown = null;
+  const draw = (found) => {
+    // An unchanged list is left alone, so that a selection in it stays.
+    if (shown === JSON.stringify(found)) return;
+    shown = JSON.stringify(found);
+    panel.replaceChildren(...testResultsContent(found).filter(Boolean));
+  };
   const load = async () => {
     try {
       const found = await api("GET", `/api/integrations/${i.id}/test-invoices`);
-      const same = JSON.stringify(testComparisons.get(i.id)?.found) === JSON.stringify(found);
       testComparisons.set(i.id, { found, at: Date.now() });
-      if (!same || !panel.childNodes.length) draw(found);
+      draw(found);
     } catch (e) { panel.replaceChildren(h("div", { class: "notice" }, e.message)); }
   };
   // The page is drawn again every few seconds. The last result stays, so that it does not jump.
@@ -8283,18 +8434,31 @@ function showLogin() {
   clearTimeout(pollTimer);
   if (loginVisible) return;
   loginVisible = true;
-  const pw = h("input", { type: "password", placeholder: "Password", style: "width:100%;margin:12px 0" });
+  const name = account.people ? h("input", { type: "text", placeholder: "Name", "aria-label": "Name", autocomplete: "username", style: "width:100%;margin:12px 0 0" }) : null;
+  const pw = h("input", { type: "password", placeholder: "Password", "aria-label": "Password", autocomplete: "current-password", style: "width:100%;margin:12px 0" });
   const go = async () => {
     try {
-      const r = await fetch(instancePath("/api/login"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw.value }) });
+      const r = await fetch(instancePath("/api/login"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name?.value || "", password: pw.value }) });
       if (!r.ok) throw new Error((await r.json()).error || "Login Failed");
+      // Someone else can sign in here than before.
+      S.state = null;
       start();
     } catch (e) { fail(e); }
   };
-  pw.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
-  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), h("div", { class: "muted small" }, "Enter the password of this server."), pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"))));
-  pw.focus();
+  const enter = (e) => { if (e.key === "Enter") go(); };
+  name?.addEventListener("keydown", enter);
+  pw.addEventListener("keydown", enter);
+  const hint = !name ? "Enter the password of this server." : account.serverPassword ? "Leave the name empty to use the password of this server." : "Enter your name and password.";
+  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), h("div", { class: "muted small" }, hint), name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"))));
+  (name || pw).focus();
 }
+
+/** Someone signed in, but sees no organization yet. */
+function showNoOrganization(message) {
+  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "No access yet"), h("p", { class: "muted small" }, message),
+    h("button", { class: "btn", onclick: () => start() }, "Try again"), " ", h("button", { class: "btn", onclick: signOut }, "Sign out"))));
+}
+async function signOut() { await fetch(instancePath("/api/logout"), { method: "POST" }); location.reload(); }
 
 let pollTimer = null;
 const waitsForMailCheck = (d) => !d.deleted_at && d.status === "pending" && d.email?.check?.verdict === "waiting";
@@ -8349,6 +8513,7 @@ async function poll() {
 async function start() {
   try {
     const auth = await fetch(instancePath("/api/auth")).then((r) => r.json());
+    account = { ...account, people: !!auth.people, serverPassword: !!auth.serverPassword, role: auth.role || "admin" };
     if (auth.required && !auth.signedIn) return showLogin();
     await reload();
     loginVisible = false;
@@ -8358,7 +8523,8 @@ async function start() {
     }
     poll();
   } catch (e) {
-    if (e.message !== "Please sign in") $("#root").replaceChildren(h("div", { class: "boot" }, "Could not load: " + e.message));
+    if (e.status === 403) { loginVisible = false; showNoOrganization(e.message); }
+    else if (e.message !== "Please sign in") $("#root").replaceChildren(h("div", { class: "boot" }, "Could not load: " + e.message));
   }
 }
 start();

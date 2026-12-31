@@ -39,6 +39,7 @@ mod model;
 mod notifications;
 mod payment;
 mod pdf_text;
+mod people;
 mod plugin;
 mod plugin_store;
 mod releases;
@@ -158,7 +159,7 @@ fn main() -> anyhow::Result<()> {
             tokio::spawn(releases::worker(store.clone(), false, || {}));
             println!("BillCraft is running. Web interface: {url}  (listening on {}:{})", opts.host, url.rsplit(':').next().unwrap_or(""));
             println!("Data folder: {}", opts.data_dir.display());
-            if web::password_from_env().is_none() {
+            if web::password_from_env().is_none() && !app.store.has_people()? {
                 println!("Warning: web password protection is off, so anyone who can reach this port can use the web interface.");
             }
             if let Some(problem) = app.store.read(|state| state.secrets.vault.problem().map(str::to_owned)) {

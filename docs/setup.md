@@ -61,6 +61,32 @@ dialog, so websites such as Amazon can offer their other sign-in methods.
 Several organizations: use the organization switcher at the top of the sidebar, or
 **Manage organizations**. Each one has its own invoices, vendors, integrations, tags and exports.
 
+## People and roles
+
+Everyone who signs in with `BC_PASSWORD` is an administrator. To give people their own access, sign in and
+open **Settings → People**. Each person gets a name, a password with at least 10 characters and one role:
+
+| Role | Can do |
+| --- | --- |
+| Administrator | Everything in all organizations, including all settings, people and backups |
+| Editor | See, upload, review, edit, tag, delete, export and send invoices to the ERP, edit vendors, start collecting |
+| Read only | See invoices, vendors, payment status and open issues, and download PDFs |
+
+For editors and read-only people, choose the organizations that they see, or all of them, including new ones.
+A change counts at once, also for people who are signed in. Editors can start collecting, but only
+administrators can sign in to a website or answer a question of an integration while it runs.
+People change their own password by clicking their name at the bottom of the sidebar.
+
+The server password still works beside people: leave the name empty. If you no longer want that, add an
+administrator first, then set `BC_PASSWORD` to an empty string (`BC_PASSWORD: ""` in Docker Compose) and recreate
+the container. Do not only delete the variable, because `docker-compose.yml` then uses its example password. A server
+with people always asks for a sign-in. If no administrator can sign in any more, set the server password again and restart.
+
+Backups contain no people. Set `BC_PASSWORD` before you start a server with a restored folder, because without people
+and without that password everyone can open it. Then add the people again. Everyone has to sign in again after a restart.
+The window of the desktop app needs no sign-in for its local data, unless its data folder contains people. To give programs access, use
+[automation credentials](automation.md). Their scope `read` is the read-only role for one organization.
+
 ## Desktop and external instances
 
 The desktop app displays the same web interface as the server in its own window.
@@ -296,11 +322,11 @@ integrations, which contain signed-in sessions, and the token of the MCP server 
 
 To disable the web password, set `BC_PASSWORD` to an empty string (`BC_PASSWORD: ""`
 in Docker Compose) and recreate the container. Anyone who can reach the server can then
-use the web interface.
+use the web interface, unless [people](#people-and-roles) have their own access. They still sign in.
 
 | Variable | Meaning |
 |---|---|
-| `BC_PASSWORD` / `BC_PASSWORD_FILE` | Password for the web interface. An explicitly empty `BC_PASSWORD` disables protection, even if `BC_PASSWORD_FILE` is set. When `BC_PASSWORD` is unset, the password file is used. Restart the server after changing this. |
+| `BC_PASSWORD` / `BC_PASSWORD_FILE` | Password for the web interface. An explicitly empty `BC_PASSWORD` turns this password off, even if `BC_PASSWORD_FILE` is set. When `BC_PASSWORD` is unset, the password file is used. Restart the server after changing this. |
 | `BC_SECRET_KEY_FILE` | File with the key that [encrypts saved credentials](#encrypt-saved-credentials). It must not be in the data folder. Restart the server after changing this. |
 | `BC_PORT`, `BC_HOST` | Where the web interface listens (8080, 0.0.0.0 in Docker) |
 | `BC_DATA_DIR` | Data folder (`/data` in Docker) |
@@ -308,6 +334,7 @@ use the web interface.
 | `BC_PLUGIN_REPO` | Another GitHub plugin collection (`owner/repo`) |
 | `BC_VNC` | `1` (Docker default): live browser window via noVNC; `0`: picture view |
 | `BC_OCR_LANGUAGES` | Tesseract languages, `deu+eng` by default (the first one leads) |
+| `BC_TEST_APP` | `1`: the green icon in the web interface is orange with a TEST banner, also while a normal release is installed. [Test builds](#test-builds-from-main) always have it there. |
 | `BC_PDF_TOOLS_DIR` | Folder(s) with Poppler and Tesseract, searched before `PATH` |
 | `BC_PDF_TEXT_MAX_PAGES`, `BC_PDF_OCR_MAX_PAGES`, `BC_PDF_TEXT_TIMEOUT_SECS` | Limits per PDF (200, 20, 60) |
 

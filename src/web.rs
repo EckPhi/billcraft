@@ -2,6 +2,7 @@
 use crate::api_auth::Credential;
 use crate::model::*;
 use crate::notifications::MailServer;
+use crate::people::Role;
 use crate::plugin_store::package;
 use crate::runner::App;
 use crate::store::IntakeError;
@@ -20,6 +21,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod access;
 mod attention;
 mod booking;
 mod financial;
@@ -29,15 +31,20 @@ mod notifications;
 mod payment;
 #[cfg(test)]
 mod payment_tests;
+mod people;
 mod supplier;
 mod test_invoices;
 mod vendors;
+
+use access::Caller;
 
 const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const STYLE: &str = include_str!("../web/style.css");
 const LOGO: &str = include_str!("../web/logo.svg");
-/// The app icons (256 px; full-size originals in assets/icons/original).
+/// The app icons (256 px, "touch" 180 px; larger originals in assets/icons/original). Browsers, windows and the
+/// ICNS file show an icon as it is, so its corners are round. Only "touch" is square, because
+/// phones cut the corners of a home screen icon themselves and fill transparent ones.
 pub const ICONS: &[(&str, &[u8])] = &[
     ("green", include_bytes!("../assets/icons/green.png")),
     ("grey-dark", include_bytes!("../assets/icons/grey-dark.png")),
@@ -53,12 +60,15 @@ pub const ICONS: &[(&str, &[u8])] = &[
         "purple-light",
         include_bytes!("../assets/icons/purple-light.png"),
     ),
+    ("touch", include_bytes!("../assets/icons/touch.png")),
 ];
 pub const MASK: &str = "********";
 
 pub struct Web {
     pub app: Arc<App>,
-    sessions: Mutex<HashSet<String>>,
+    sessions: Mutex<HashMap<String, access::Session>>,
+    /// Checking a password takes much memory, so only a few run at once.
+    password_checks: tokio::sync::Semaphore,
     password: Option<String>,
     upload_token: Option<String>,
     /// When each credential sent its notifications of the last minute.
@@ -164,14 +174,33 @@ fn check_integration(
     Ok(org)
 }
 
+/// Orange icons with a banner that replace the green ones, so that a test build is easy to tell
+/// from a normal installation.
+const TEST_ICON: &[u8] = include_bytes!("../assets/icons/green-test.png");
+const TEST_TOUCH_ICON: &[u8] = include_bytes!("../assets/icons/touch-test.png");
+
+/// Whether this is a build of main, or an installation for testing that runs a normal release.
+fn is_test_app(version: &str, setting: Option<&str>) -> bool {
+    setting == Some("1")
+        || semver::Version::parse(version).is_ok_and(|version| version.pre.starts_with("dev."))
+}
+
+fn icon_bytes(name: &str, test_app: bool) -> &'static [u8] {
+    let (name, bytes) = ICONS.iter().find(|(n, _)| *n == name).unwrap_or(&ICONS[0]);
+    match *name {
+        "green" if test_app => TEST_ICON,
+        "touch" if test_app => TEST_TOUCH_ICON,
+        _ => bytes,
+    }
+}
+
 /// One of the app icons as PNG ("green", "grey-dark", ...); unknown names give the green one.
 async fn icon(Path(name): Path<String>) -> Response {
-    let name = name.trim_end_matches(".png");
-    let bytes = ICONS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .unwrap_or(&ICONS[0])
-        .1;
+    let test_app = is_test_app(
+        env!("BILLCRAFT_VERSION"),
+        std::env::var("BC_TEST_APP").ok().as_deref(),
+    );
+    let bytes = icon_bytes(name.trim_end_matches(".png"), test_app);
     (
         [
             (header::CONTENT_TYPE, "image/png"),
@@ -215,7 +244,8 @@ fn router_with_credentials(
 ) -> Router {
     let web = Arc::new(Web {
         app,
-        sessions: Mutex::new(HashSet::new()),
+        sessions: Default::default(),
+        password_checks: tokio::sync::Semaphore::new(2),
         password,
         upload_token,
         notified: Default::default(),
@@ -226,6 +256,12 @@ fn router_with_credentials(
             get(credentials_list).post(credentials_create),
         )
         .route("/api/credentials/{id}", delete(credentials_revoke))
+        .route("/api/people", get(people::list).post(people::add))
+        .route(
+            "/api/people/{id}",
+            patch(people::edit).delete(people::remove),
+        )
+        .route("/api/account/password", put(people::change_password))
         .route("/api/state", get(state))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/settings/mail-test", post(test_mail_server))
@@ -565,13 +601,6 @@ fn session_cookie(headers: &HeaderMap) -> Option<String> {
         })
 }
 
-fn logged_in(web: &Web, headers: &HeaderMap) -> bool {
-    web.password.is_none()
-        || session_cookie(headers)
-            .map(|s| web.sessions.lock().unwrap().contains(&s))
-            .unwrap_or(false)
-}
-
 /// Whether the request uses the Bearer scheme (case-insensitive, RFC 7235). Other schemes,
 /// such as Basic credentials forwarded by a reverse proxy, are left to cookie sign-in.
 fn uses_bearer(headers: &HeaderMap) -> bool {
@@ -628,6 +657,13 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
         (&Method::POST, ["", "api", "integrations", _, "run"]) => &["collect"],
         _ => &[],
     }
+}
+
+/// Whether a person or the server password may change everything. Automation never may.
+fn is_admin(caller: &Option<Extension<Caller>>) -> bool {
+    caller
+        .as_ref()
+        .is_some_and(|caller| caller.role() == Role::Admin)
 }
 
 async fn require_login(State(web): S, mut req: Request, next: Next) -> Response {
@@ -697,11 +733,16 @@ async fn require_login(State(web): S, mut req: Request, next: Next) -> Response 
         }
         return next.run(req).await;
     }
-    if logged_in(&web, req.headers()) {
-        next.run(req).await
-    } else {
-        err(StatusCode::UNAUTHORIZED, "Please sign in").into_response()
+    let caller = match access::caller(&web, req.headers()) {
+        Ok(Some(caller)) => caller,
+        Ok(None) => return err(StatusCode::UNAUTHORIZED, "Please sign in").into_response(),
+        Err(error) => return error.into_response(),
+    };
+    if let Err(error) = access::admit(&web, &caller, &mut req) {
+        return error.into_response();
     }
+    req.extensions_mut().insert(caller);
+    next.run(req).await
 }
 
 fn credential_admin(
@@ -709,10 +750,13 @@ fn credential_admin(
     headers: &HeaderMap,
     mutation: bool,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    if web.password.is_none() || !logged_in(web, headers) || uses_bearer(headers) {
+    if !access::protected(web).map_err(|_| access::storage_unavailable())?
+        || uses_bearer(headers)
+        || access::caller(web, headers)?.is_none_or(|caller| caller.role() != Role::Admin)
+    {
         return Err(err(
             StatusCode::UNAUTHORIZED,
-            "Sign in to a password-protected server to manage credentials",
+            "Sign in to a password-protected server to manage who has access",
         ));
     }
     // Requiring a custom header blocks cross-origin form submissions; CORS is not enabled.
@@ -795,39 +839,70 @@ async fn credentials_revoke(
     }
 }
 
-async fn auth_status(State(web): S, headers: HeaderMap) -> Json<Value> {
-    Json(json!({"required": web.password.is_some(), "signedIn": logged_in(&web, &headers)}))
+async fn auth_status(State(web): S, headers: HeaderMap) -> ApiResult {
+    let people = web.app.store.has_people().map_err(|error| {
+        eprintln!("Could not read who has access: {error:#}");
+        access::storage_unavailable()
+    })?;
+    let caller = access::caller(&web, &headers)?;
+    Ok(Json(json!({
+        "required": web.password.is_some() || people,
+        "signedIn": caller.is_some(),
+        "role": caller.map(|caller| caller.role()),
+        "people": people,
+        "serverPassword": web.password.is_some(),
+    })))
 }
 
 #[derive(Deserialize)]
 struct LoginBody {
+    /// Empty for the server password.
+    #[serde(default)]
+    name: String,
     password: String,
 }
 
+const WRONG_PASSWORD_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
+/// How often a long connection checks that its sender still has access.
+const ACCESS_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
+
 async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
-    match &web.password {
-        Some(p) if constant_eq(p.as_bytes(), b.password.as_bytes()) => {
-            let token = format!("{}{}", new_id(), new_id());
-            web.sessions.lock().unwrap().insert(token.clone());
-            (
-                [(
-                    header::SET_COOKIE,
-                    format!("ir_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000"),
-                )],
-                Json(json!({"ok": true})),
-            )
-                .into_response()
+    let person = if b.name.trim().is_empty() {
+        match (&web.password, access::protected(&web)) {
+            (Some(p), _) if constant_eq(p.as_bytes(), b.password.as_bytes()) => None,
+            (None, Ok(false)) => return Json(json!({"ok": true})).into_response(),
+            _ => return wrong_password("Wrong password").await,
         }
-        None => Json(json!({"ok": true})).into_response(),
-        _ => {
-            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error": "Wrong password"})),
-            )
-                .into_response()
+    } else {
+        let Ok(_slot) = web.password_checks.acquire().await else {
+            return access::storage_unavailable().into_response();
+        };
+        let store = web.app.store.clone();
+        let checked =
+            tokio::task::spawn_blocking(move || store.sign_in(&b.name, &b.password)).await;
+        drop(_slot);
+        match checked.unwrap_or_else(|error| Err(error.into())) {
+            Ok(Some(person)) => Some((person.id, person.stamp)),
+            Ok(None) => return wrong_password("Wrong name or password").await,
+            Err(error) => {
+                eprintln!("Could not check a password: {error:#}");
+                return access::storage_unavailable().into_response();
+            }
         }
-    }
+    };
+    let token = format!("{}{}", new_id(), new_id());
+    let since = Instant::now();
+    let mut sessions = web.sessions.lock().unwrap();
+    sessions.retain(|_, old| old.since.elapsed().as_secs() < access::SESSION_SECONDS);
+    sessions.insert(token.clone(), access::Session { person, since });
+    let age = access::SESSION_SECONDS;
+    let cookie = format!("ir_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}");
+    ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response()
+}
+
+async fn wrong_password(message: &str) -> Response {
+    tokio::time::sleep(WRONG_PASSWORD_DELAY).await;
+    err(StatusCode::UNAUTHORIZED, message).into_response()
 }
 
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
@@ -848,7 +923,11 @@ async fn logout(State(web): S, headers: HeaderMap) -> Response {
         .into_response()
 }
 
-async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
+async fn state(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> ApiResult {
     let app = &web.app;
     let org = org_of(&web, &headers)?;
     let s = app.store.read(|s| {
@@ -857,7 +936,7 @@ async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
         json!({
             "organization": org.name,
             "orgId": org.id,
-            "organizations": s.organizations.iter().map(|o| json!({"id": o.id, "name": o.name})).collect::<Vec<_>>(),
+            "organizations": s.organizations.iter().filter(|o| caller.sees(&o.id)).map(|o| json!({"id": o.id, "name": o.name})).collect::<Vec<_>>(),
             "theme": s.settings.theme,
             "appIcon": s.settings.app_icon,
             "counts": {
@@ -879,14 +958,24 @@ async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
     });
     s["missingPlugins"] = json!(missing.map_err(|error| storage_failure(error.into()))?);
     s["erpConnection"] = json!(crate::financial::service::connected(&app.store, &org.id));
-    s["credentialStorage"] = app.store.credential_storage().map_err(storage_failure)?;
+    s["credentialStorage"] = match caller.role() {
+        Role::Admin => app.store.credential_storage().map_err(storage_failure)?,
+        // It names the credentials of all organizations.
+        _ => Value::Null,
+    };
+    s["role"] = json!(caller.role());
+    s["person"] = match &caller {
+        Caller::Server => Value::Null,
+        Caller::Person(person) => json!({"id": person.id, "name": person.name}),
+    };
     s["running"] = json!(app.is_running());
     s["browserFound"] = json!(crate::cdp::find_chrome().is_some());
     s["pdfTools"] = json!(crate::pdf_text::Tools::from_env().complete());
     s["version"] = json!(env!("BILLCRAFT_VERSION"));
     s["newerRelease"] = json!(app.store.newer_release.get(&app.store));
-    s["passwordProtected"] = json!(web.password.is_some());
-    s["vnc"] = json!(app.vnc.get().is_some());
+    s["passwordProtected"] =
+        json!(access::protected(&web).map_err(|_| access::storage_unavailable())?);
+    s["vnc"] = json!(caller.role() == Role::Admin && app.vnc.get().is_some());
     s["docTypes"] = json!(DOC_TYPES);
     s["destinationKinds"] = json!(app.store.read(|state| crate::export::package::exporters(state)
         .map(|p| json!({"type": crate::export::package::public_type(p.definition["id"].as_str().unwrap_or_default()), "name": p.name}))
@@ -1006,7 +1095,15 @@ fn smtp_view(state: &crate::model::State) -> Value {
     smtp
 }
 
-async fn get_settings(State(web): S) -> impl IntoResponse {
+async fn get_settings(State(web): S, Extension(caller): Extension<Caller>) -> impl IntoResponse {
+    if caller.role() != Role::Admin {
+        // Only how the interface looks. The rest contains the MCP token, for example.
+        let shown = web.app.store.read(|s| {
+            let settings = &s.settings;
+            json!({"theme": settings.theme, "app_icon": settings.app_icon, "show_vendor_filters": settings.show_vendor_filters})
+        });
+        return ([(header::CACHE_CONTROL, "no-store")], Json(shown));
+    }
     let mcp = web.app.mcp.lock().await;
     let (settings, smtp) = web.app.store.read(|s| (s.settings.clone(), smtp_view(s)));
     let mut s = serde_json::to_value(settings).unwrap_or_default();
@@ -1086,13 +1183,17 @@ async fn test_mail_server(State(web): S, Json(input): Json<Value>) -> ApiResult 
 
 // ---------- organizations ----------
 
-async fn orgs(State(web): S) -> Json<Value> {
+async fn orgs(State(web): S, Extension(caller): Extension<Caller>) -> Json<Value> {
     Json(web.app.store.read(|s| {
         json!(s
             .organizations
             .iter()
+            .filter(|o| caller.sees(&o.id))
             .map(|o| {
-                let mut v = serde_json::to_value(o).unwrap_or_default();
+                let mut v = match caller.role() {
+                    Role::Admin => serde_json::to_value(o).unwrap_or_default(),
+                    _ => json!({"id": o.id, "name": o.name}),
+                };
                 v["invoices"] = json!(s
                     .documents
                     .iter()
@@ -1813,9 +1914,24 @@ async fn pdf_text_summary(State(web): S, headers: HeaderMap) -> ApiResult {
     })))
 }
 
+/// Links to a PDF name no organization, so the invoice decides.
+fn may_open(
+    caller: &Option<Extension<Caller>>,
+    credential: &Option<Extension<Credential>>,
+    doc: &Document,
+) -> bool {
+    match (caller, credential) {
+        (Some(caller), _) => caller.sees(&doc.org_id),
+        (None, Some(credential)) => doc.org_id == credential.org_id,
+        // BC_UPLOAD_TOKEN reads nothing.
+        (None, None) => false,
+    }
+}
+
 /// The text read from an invoice's PDF for tagging rules, or `{"status": "pending"}`.
 async fn doc_text(
     State(web): S,
+    caller: Option<Extension<Caller>>,
     credential: Option<Extension<Credential>>,
     Path(id): Path<String>,
 ) -> ApiResult {
@@ -1825,7 +1941,7 @@ async fn doc_text(
         .read(|s| {
             s.documents
                 .iter()
-                .find(|d| d.id == id && credential.as_ref().is_none_or(|c| d.org_id == c.org_id))
+                .find(|d| d.id == id && may_open(&caller, &credential, d))
                 .cloned()
         })
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown invoice"))?;
@@ -1837,6 +1953,7 @@ async fn doc_text(
 
 async fn doc_pdf(
     State(web): S,
+    caller: Option<Extension<Caller>>,
     credential: Option<Extension<Credential>>,
     Path(id): Path<String>,
     Query(q): Query<BTreeMap<String, String>>,
@@ -1844,7 +1961,7 @@ async fn doc_pdf(
     let Some(doc) = web.app.store.read(|s| {
         s.documents
             .iter()
-            .find(|d| d.id == id && credential.as_ref().is_none_or(|c| d.org_id == c.org_id))
+            .find(|d| d.id == id && may_open(&caller, &credential, d))
             .cloned()
     }) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -2698,7 +2815,8 @@ async fn upload_scan(
         && !has_upload_token(web, headers)
         // require_login already authenticated the bearer and checked its upload scope.
         && credential.is_none_or(|c| !c.scopes.iter().any(|s| s == "upload"))
-        && !(web.password.is_some() && logged_in(web, headers))
+        && !(access::protected(web).map_err(|_| access::storage_unavailable())?
+            && access::caller(web, headers)?.is_some())
     {
         return Err(err(
             StatusCode::FORBIDDEN,
@@ -2889,6 +3007,13 @@ fn forget_replaced(state: &mut crate::model::State, org: &str, id: &str, request
     }
 }
 
+/// Removes everything but the listed fields.
+fn keep(value: &mut Value, fields: &[&str]) {
+    if let Some(object) = value.as_object_mut() {
+        object.retain(|field, _| fields.contains(&field.as_str()));
+    }
+}
+
 fn mask_integration(state: &crate::model::State, i: &Integration) -> Value {
     use crate::secrets::{blank, config_place, integration_place, password_config};
     let mut v = serde_json::to_value(i).unwrap_or_default();
@@ -2922,6 +3047,7 @@ fn mask_integration(state: &crate::model::State, i: &Integration) -> Value {
 async fn integrations(
     State(web): S,
     headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
     credential: Option<Extension<Credential>>,
 ) -> ApiResult {
     let org = org_of(&web, &headers)?;
@@ -2933,7 +3059,24 @@ async fn integrations(
                 if credential.is_some() {
                     json!({"id": i.id, "name": i.name, "kind": i.kind, "org_id": i.org_id})
                 } else {
-                    mask_integration(s, i)
+                    let mut listed = mask_integration(s, i);
+                    if !is_admin(&caller) {
+                        // The account and the settings are for administrators.
+                        keep(
+                            &mut listed,
+                            &[
+                                "id",
+                                "org_id",
+                                "name",
+                                "kind",
+                                "plugin_id",
+                                "in_run_all",
+                                "last_run",
+                                "created_at",
+                            ],
+                        );
+                    }
+                    listed
                 }
             })
             .collect::<Vec<_>>()
@@ -3236,7 +3379,7 @@ async fn missed_mail_dismiss(
 async fn integration_run(
     State(web): S,
     headers: HeaderMap,
-    credential: Option<Extension<Credential>>,
+    caller: Option<Extension<Caller>>,
     Path(id): Path<String>,
 ) -> ApiResult {
     let org = check_integration(&web, &headers, &id)?;
@@ -3246,7 +3389,7 @@ async fn integration_run(
             "force",
             "manual",
             Some(vec![id]),
-            credential.is_none(),
+            is_admin(&caller),
             Some(org.id),
         )
         .map_err(run_error)?;
@@ -3357,7 +3500,8 @@ async fn email_test(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> 
 
 // ---------- plugins ----------
 
-async fn plugins(State(web): S) -> Json<Value> {
+async fn plugins(State(web): S, caller: Option<Extension<Caller>>) -> Json<Value> {
+    let admin = is_admin(&caller);
     Json(json!(web.app.store.read(|s| s
         .included_plugins
         .iter()
@@ -3386,6 +3530,23 @@ async fn plugins(State(web): S) -> Json<Value> {
                 v["option_keys"] = json!(crate::plugin::option_keys(
                     &p.definition["getConfigOptions"]
                 ));
+            }
+            if !admin {
+                // Enough for names and pictures, without where a plugin comes from or how it works.
+                keep(
+                    &mut v,
+                    &[
+                        "id",
+                        "name",
+                        "homepage",
+                        "definition",
+                        "collector",
+                        "included",
+                        "replaced",
+                        "kind",
+                    ],
+                );
+                keep(&mut v["definition"], &["id", "name", "kind"]);
             }
             v
         })
@@ -3642,7 +3803,11 @@ fn mask_destination(state: &crate::model::State, d: &Destination) -> Value {
     v
 }
 
-async fn destinations(State(web): S, headers: HeaderMap) -> ApiResult {
+async fn destinations(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> ApiResult {
     let org = org_of(&web, &headers)?;
     Ok(Json(json!(web.app.store.read(|s| {
         let mut failed = std::collections::HashMap::<&str, usize>::new();
@@ -3660,6 +3825,25 @@ async fn destinations(State(web): S, headers: HeaderMap) -> ApiResult {
             .filter(|d| d.org_id == org.id)
             .map(|d| {
                 let mut listed = mask_destination(s, d);
+                if caller.role() != Role::Admin {
+                    // How a destination is set up is for administrators.
+                    keep(
+                        &mut listed,
+                        &[
+                            "id",
+                            "org_id",
+                            "type",
+                            "exporter_id",
+                            "name",
+                            "enabled",
+                            "manual_only",
+                            "start_date",
+                            "document_types",
+                            "booking",
+                            "exporter_error",
+                        ],
+                    );
+                }
                 listed["failed_exports"] = json!(failed.get(d.id.as_str()).unwrap_or(&0));
                 listed
             })
@@ -4148,20 +4332,38 @@ async fn export_preview(
 
 // ---------- runs ----------
 
-async fn run_get(State(web): S, credential: Option<Extension<Credential>>) -> Json<Value> {
-    if let Some(c) = credential {
-        return Json(match web.app.latest_run_for_org(&c.org_id) {
-            Some((r, running)) => json!({"run": safe_run(&r), "running": running}),
+async fn run_get(
+    State(web): S,
+    headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
+) -> ApiResult {
+    // Everyone but administrators sees the runs of one organization, without their logs.
+    if !is_admin(&caller) {
+        let org = org_of(&web, &headers)?;
+        let latest = if caller.is_some() {
+            let current = web.app.current.lock().unwrap().clone();
+            web.app.store.read(|s| {
+                let own = |run: &RunRecord| run_of_org(run, &s.integrations, &org.id);
+                let current = current.as_ref().and_then(own).map(|run| (run, true));
+                current.or_else(|| s.runs.iter().find_map(own).map(|run| (run, false)))
+            })
+        } else {
+            web.app.latest_run_for_org(&org.id)
+        };
+        return Ok(Json(match latest {
+            Some((r, running)) => {
+                json!({"run": safe_run(&r, caller.is_some()), "running": running})
+            }
             None => json!({"run": null, "running": false}),
-        });
+        }));
     }
-    match web.app.latest_run() {
+    Ok(Json(match web.app.latest_run() {
         Some((r, running)) => {
             let live: Vec<String> = web.app.live.lock().unwrap().keys().cloned().collect();
-            Json(json!({"run": r, "running": running, "live": live}))
+            json!({"run": r, "running": running, "live": live})
         }
-        None => Json(json!({"run": null, "running": false, "live": []})),
-    }
+        None => json!({"run": null, "running": false, "live": []}),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -4178,7 +4380,7 @@ fn smart() -> String {
 async fn run_start(
     State(web): S,
     headers: HeaderMap,
-    credential: Option<Extension<Credential>>,
+    caller: Option<Extension<Caller>>,
     Json(b): Json<RunBody>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
@@ -4187,7 +4389,7 @@ async fn run_start(
     } else {
         "smart".into()
     };
-    if credential.is_some()
+    if !is_admin(&caller)
         && b.only.as_ref().is_some_and(|ids| {
             !web.app.store.read(|s| {
                 ids.iter().all(|id| {
@@ -4200,7 +4402,8 @@ async fn run_start(
     {
         return Err(err(StatusCode::NOT_FOUND, "Integration not found"));
     }
-    let interactive = credential.is_none() && mode != "ready";
+    // Only administrators see the live browser window to sign in there.
+    let interactive = is_admin(&caller) && mode != "ready";
     let id = web
         .app
         .start_run(&mode, "manual", b.only, interactive, Some(org.id))
@@ -4208,9 +4411,14 @@ async fn run_start(
     Ok(Json(json!({"run": id})))
 }
 
-async fn run_stop(State(web): S, credential: Option<Extension<Credential>>) -> ApiResult {
-    if let Some(c) = credential {
-        if !web.app.request_stop_for_org(&c.org_id) {
+async fn run_stop(
+    State(web): S,
+    headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
+) -> ApiResult {
+    if !is_admin(&caller) {
+        let org = org_for_write(&web, &headers)?;
+        if !web.app.request_stop_for_org(&org.id) {
             return Err(err(
                 StatusCode::NOT_FOUND,
                 "No collection for this organization",
@@ -4222,22 +4430,49 @@ async fn run_stop(State(web): S, credential: Option<Extension<Credential>>) -> A
     ok()
 }
 
-fn safe_run(r: &RunRecord) -> Value {
-    json!({"id": r.id, "org_id": r.org_id, "started_at": r.started_at, "finished_at": r.finished_at, "mode": r.mode, "new_documents": r.new_documents,
-        "items": r.items.iter().map(|i| json!({"integration_id": i.integration_id, "name": i.name, "status": i.status, "found": i.found, "new": i.new})).collect::<Vec<_>>()})
+/// The part of a run that belongs to an organization. A scheduled run covers all of them.
+fn run_of_org(run: &RunRecord, integrations: &[Integration], org: &str) -> Option<RunRecord> {
+    if run.org_id == org {
+        return Some(run.clone());
+    }
+    let mut run = run.clone();
+    run.items.retain(|item| {
+        let mut own = integrations.iter().filter(|i| i.org_id == org);
+        own.any(|i| i.id == item.integration_id)
+    });
+    run.new_documents = run.items.iter().map(|item| item.new).sum();
+    (run.org_id.is_empty() && !run.items.is_empty()).then_some(run)
 }
-async fn runs(State(web): S, credential: Option<Extension<Credential>>) -> Json<Value> {
-    Json(web.app.store.read(|s| match credential {
-        Some(c) => {
-            json!(s
-                .runs
-                .iter()
-                .filter(|r| r.org_id == c.org_id)
-                .map(safe_run)
-                .collect::<Vec<_>>())
+/// A run without its logs. People also see why something needs attention.
+fn safe_run(r: &RunRecord, reasons: bool) -> Value {
+    let mut run = json!({"id": r.id, "org_id": r.org_id, "started_at": r.started_at, "finished_at": r.finished_at, "mode": r.mode, "new_documents": r.new_documents,
+        "items": r.items.iter().map(|i| json!({"integration_id": i.integration_id, "name": i.name, "status": i.status, "found": i.found, "new": i.new})).collect::<Vec<_>>()});
+    if reasons {
+        for (shown, item) in run["items"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .zip(&r.items)
+        {
+            shown["reason"] = json!(item.reason);
         }
-        None => json!(s.runs),
-    }))
+    }
+    run
+}
+async fn runs(State(web): S, headers: HeaderMap, caller: Option<Extension<Caller>>) -> ApiResult {
+    if is_admin(&caller) {
+        return Ok(Json(web.app.store.read(|s| json!(s.runs))));
+    }
+    let org = org_of(&web, &headers)?;
+    Ok(Json(web.app.store.read(|s| {
+        let runs = s.runs.iter().filter_map(|run| match caller {
+            Some(_) => run_of_org(run, &s.integrations, &org.id),
+            None => (run.org_id == org.id).then(|| run.clone()),
+        });
+        json!(runs
+            .map(|run| safe_run(&run, caller.is_some()))
+            .collect::<Vec<_>>())
+    })))
 }
 
 // ---------- live browser (sign in from the web interface) ----------
@@ -4296,12 +4531,33 @@ async fn live_input(State(web): S, Path(id): Path<String>, Json(b): Json<InputBo
 }
 
 /// noVNC's connection to the live browser screen (signed-in users only).
-async fn vnc_ws(State(web): S, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn vnc_ws(
+    State(web): S,
+    headers: HeaderMap,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> Response {
     let Some(port) = web.app.vnc.get().map(|v| v.port) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     ws.protocols(["binary"])
-        .on_upgrade(move |socket| crate::vnc::bridge(socket, port))
+        .on_upgrade(move |socket| async move {
+            // The window stays open for long, so it has to notice when the access ends.
+            tokio::select! {
+                _ = crate::vnc::bridge(socket, port) => {}
+                _ = administrator_left(&web, &headers) => {}
+            }
+        })
+}
+
+/// Waits until the sender of the request is no longer signed in as an administrator.
+async fn administrator_left(web: &Web, headers: &HeaderMap) {
+    let stays = || {
+        let caller = access::caller(web, headers);
+        caller.is_ok_and(|caller| caller.is_some_and(|caller| caller.role() == Role::Admin))
+    };
+    while stays() {
+        tokio::time::sleep(ACCESS_CHECK).await;
+    }
 }
 
 /// noVNC's own web files.
@@ -6825,7 +7081,37 @@ mod tag_tests {
 }
 
 #[cfg(test)]
+mod access_tests;
+#[cfg(test)]
 mod auth_tests;
 
 #[cfg(test)]
 mod plugin_source_tests;
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn only_test_apps_have_the_banner() {
+        for (version, setting, expected) in [
+            ("2.15.0-dev.480", None, true),
+            ("2.15.0", Some("1"), true),
+            ("2.15.0", None, false),
+            ("2.15.0", Some("0"), false),
+            ("2.15.0-rc.1", None, false),
+        ] {
+            assert_eq!(is_test_app(version, setting), expected, "{version}");
+        }
+        assert_eq!(icon_bytes("green", true), TEST_ICON);
+        assert_eq!(icon_bytes("green", false), ICONS[0].1);
+        assert_eq!(icon_bytes("touch", true), TEST_TOUCH_ICON);
+        assert_ne!(icon_bytes("touch", false), TEST_TOUCH_ICON);
+        // An unknown name gives the default icon.
+        assert_eq!(icon_bytes("missing", true), TEST_ICON);
+        assert_eq!(
+            icon_bytes("purple-dark", true),
+            icon_bytes("purple-dark", false)
+        );
+    }
+}

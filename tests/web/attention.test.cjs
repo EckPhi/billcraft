@@ -12,6 +12,7 @@ function harness() {
   const opened = [], modals = [];
   const h = (tag, attrs = {}, ...children) => ({ tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity).map((child) => typeof child === 'number' ? String(child) : child) });
   const context = vm.createContext({
+    ...require('./roles.cjs'),
     h, S: { ui: {}, destinations: [{ id: 'adviser' }] }, icon: () => null, inp: (value, attrs) => h('input', { value, ...attrs }), field: (label, input) => h('div', {}, label, input),
     sel: (value, options, attrs) => h('select', { value, options, ...attrs }), fmtDate: (value) => value, fmtTime: (value) => value,
     exactMoney: (m) => `${m.amount} ${m.currency}`, goToInvoices: (filters) => opened.push(filters), bookingDialog: (dest, month) => opened.push([dest.id, month]),

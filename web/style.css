@@ -619,3 +619,6 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .vendor-difference { display: grid; grid-template-columns: auto 64px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin: 6px 0; overflow-wrap: anywhere; }
 .vendor-difference select { max-width: 100%; }
 .vendor-lookup-result { justify-content: space-between; margin: 8px 0; white-space: pre-line; }
+
+/* A form that the person may only read. It takes part in the layout as if it were not there. */
+.read-only { display: contents; }

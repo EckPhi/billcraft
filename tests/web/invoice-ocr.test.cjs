@@ -26,6 +26,7 @@ function harness() {
   };
   const status = [];
   const ctx = vm.createContext({
+    ...require('./roles.cjs'),
     Event, h, inp: (value, attrs) => h('input', { ...attrs, value }),
     sel: (value) => ({ value }), field: (_, input) => input,
     TYPE_LABELS: {}, paymentDrafts: new Map(), currentOrg: "org", S: { vendors: [], destinations: [], ui: { inboxInvoiceDrafts: new Map() } },

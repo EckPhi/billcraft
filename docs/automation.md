@@ -59,7 +59,7 @@ The server stores only its hash. Move it to protected storage and run `chmod 600
 Revoke a managed credential in the same Settings section; subsequent requests fail immediately,
 including after a server restart. Portable backups exclude API credentials even when saved
 integration credentials are included; provision new API credentials after restoring a backup.
-Credential management requires a real password-authenticated session, even on an otherwise open
+Credential management requires an administrator who signed in, even on an otherwise open
 server. The administration API is `GET/POST /api/credentials` and `DELETE /api/credentials/{id}`;
 mutations require `X-BillCraft-Admin: 1`. Creation accepts `label`, `org_id`, and `scopes` JSON and
 returns a non-cacheable file attachment, while listing returns public metadata only.
