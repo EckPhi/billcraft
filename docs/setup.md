@@ -128,7 +128,9 @@ and do not need desktop libraries. macOS uses the system WebKit framework.
 
 To publish a release, open [Actions → Release](https://github.com/EckPhi/billcraft/actions/workflows/release.yml),
 choose **Run workflow** and leave the version empty to release `main` with the version in `Cargo.toml`.
-Enter a version for a patch release or a prerelease. The workflow needs a passed CI run on `main`.
+Enter a version for a patch release or a prerelease. The workflow needs a passed CI run on `main`
+and waits up to an hour if CI is still running. Changes merged during the wait are not part of the release.
+To include them, cancel the waiting run and start a new one.
 It creates the tag and starts CI for it. If a job fails there, re-run the failed jobs of that CI run.
 
 You can also push a release tag such as `v1.2.3` or `v1.2.3-rc.1` yourself. When CI passes, the macOS ARM64 disk image
