@@ -45,7 +45,7 @@ function harness() {
       doc('deleted', 'email', 'm1', 'v1', { deleted_at: '2026-12-27' }),
     ],
   };
-  let before;
+  let confirm;
   const ctx = vm.createContext({
     S, currentOrg: 'org', h, fmtDate: (date) => date, money: () => '',
     popup(anchor, content) { menu = h('div', {}, content); return () => { menu = null; }; },
@@ -61,7 +61,7 @@ function harness() {
     },
     docPane(doc, actions, review, sourceLabel) {
       review.retainDraft = () => { retained += 1; return canRetain; };
-      before = actions?.before;
+      confirm = actions?.confirm;
       return h('section', {}, sourceLabel);
     },
     render() { page = ctx.inboxPage(); },
@@ -87,7 +87,7 @@ function harness() {
   return {
     ctx, S, control, choose, confirmations, requests, notices,
     page: () => page, focused: () => focused,
-    before: () => before, retained: () => retained, refuseRetention() { canRetain = false; },
+    confirm: () => confirm, retained: () => retained, refuseRetention() { canRetain = false; },
     rows: () => rows().map(text),
     groups: () => nodes(page).filter((n) => withClass(n, 'vendor-block'))
       .map((group) => nodes(group).find((n) => n.tag === 'b').children[0]),

@@ -141,7 +141,7 @@ test('a PDF that BillCraft is not sure about can be confirmed in its review', as
   const app = withMail([mail('letter', 'uncertain', 'It prints a total.')]);
   app.openFirst();
   app.ctx.api = async (method, path) => { app.requests.push({ method, path }); return { remembered: true }; };
-  await app.before().find((n) => n && text(n) === 'It is an invoice').attrs.onclick();
+  await app.confirm().attrs.onclick();
   assert.equal(app.requests.at(-1).path, '/api/documents/letter/is-invoice');
   assert.match(app.notices.at(-1), /Saved as an invoice. BillCraft remembers this for/);
 });

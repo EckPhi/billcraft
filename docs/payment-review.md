@@ -25,7 +25,7 @@ An invoice that shows only other IBANs than the one saved for its vendor also st
 Auto Accept. BillCraft compares the IBANs in the text. IBANs in e-invoice data count only if no page shows one. It does
 not see an IBAN that is only in a QR code or on a page that could not be read.
 
-BillCraft remembers **It is an invoice** for the vendor of the document. The button is also in the review of a PDF that
+BillCraft remembers **It is an invoice** for the vendor of the document. The button is also next to the note on a PDF that
 BillCraft is **not sure** about. The next PDF of that vendor with the same heading, or the same file name without its
 numbers, is treated like this:
 

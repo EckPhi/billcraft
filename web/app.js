@@ -1953,7 +1953,7 @@ function docPane(d, extra, review, sourceLabel) {
       picks.changed();
     };
     // The notice about the vendor says more about another IBAN than the note in the list.
-    const mailNote = notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : null;
+    const mailNote = notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : d.email?.check?.remembered;
     const more = h("button", { type: "button", class: "btn", "aria-haspopup": "true", onclick: () => {
       const item = (label, onclick, attrs = {}) => h("button", { type: "button", class: "mi", onclick: () => { close(); return onclick(); }, ...attrs }, label);
       const close = popup(more, [
@@ -1971,7 +1971,7 @@ function docPane(d, extra, review, sourceLabel) {
             h("div", { class: "muted small" }, `${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`)),
           amount, extra?.close),
         h("div", { class: "review-scroll" },
-          h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, mailNote) : null, asked ? typeCheck : null, typeQuestion, paymentNotices, vendorUpdate.element),
+          h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, h("p", {}, mailNote), extra?.confirm) : null, asked ? typeCheck : null, typeQuestion, paymentNotices, vendorUpdate.element),
           picker.element, detailEditor.parts.main, payment,
           h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
           erpPaymentLine(d.id), erpLinkLine(d.id), erpTransferLine(d.id),
@@ -3705,7 +3705,8 @@ function inboxPage() {
     const pane = docPane(selected, {
       close,
       before: [h("button", { class: "btn", onclick: () => ignore(selected) }, "Ignore"),
-        inboxView.others || selected.email?.check?.verdict === "uncertain" ? h("button", { class: "btn", onclick: () => isInvoice(selected) }, "It is an invoice") : null],
+        inboxView.others ? h("button", { class: "btn", onclick: () => isInvoice(selected) }, "It is an invoice") : null],
+      confirm: selected.email?.check?.verdict === "uncertain" ? h("button", { class: "btn sm", onclick: () => isInvoice(selected) }, "It is an invoice") : null,
       accept: h("button", { class: "btn primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, "Accept"),
     }, selectedReview, sources.get(selected.id).label);
     pane.setAttribute("aria-label", "Invoice review");
