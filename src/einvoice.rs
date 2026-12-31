@@ -853,7 +853,9 @@ fn pair(
     };
     let by_stem = |(pdf, _): &Pdf, (xml, _): &File| stem(pdf) == stem(xml);
     let by_number = |(name, _): &Pdf, (_, read): &File| {
-        let Some(number) = number(read).filter(|number| number.len() >= 4) else {
+        // Nobody sends more, and comparing every name would take long.
+        let few = pdfs.len() <= 100;
+        let Some(number) = number(read).filter(|number| few && number.len() >= 4) else {
             return false;
         };
         // The longest file names that systems allow. An email can claim any length.
