@@ -36,9 +36,9 @@ async fn the_page_prints_the_known_values_and_the_mark_is_not_text() -> Result<(
         return Ok(());
     }
     for invoice in samples() {
-        let pdf = page::render(&invoice, "1")?;
-        assert_eq!(pdf, page::render(&invoice, "1")?);
-        assert_ne!(pdf, page::render(&invoice, "2")?);
+        let pdf = page::render(&invoice, "1", None)?;
+        assert_eq!(pdf, page::render(&invoice, "1", None)?);
+        assert_ne!(pdf, page::render(&invoice, "2", None)?);
         let read = extract(&pdf, &tools, &Limits::from_env()).await;
         let text = read.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let (layout, supplier) = (invoice.supplier.layout, &invoice.supplier);
@@ -75,7 +75,7 @@ fn settings_have_defaults_and_limits() {
 fn a_repeated_invoice_arrives_the_other_way() {
     let config = json!({"content": "series", "arrival": "accepted", "months": 6, "twice": true, "missing": true});
     let settings = Settings::read(&serde_json::from_value(config).unwrap()).unwrap();
-    let planned = plan(&settings, &mut Random::new(1), day(), &HashSet::new());
+    let planned = plan(&settings, &mut Random::new(1), day(), &HashSet::new(), true);
     assert_eq!(planned.len(), 7);
     let copy = &planned[6];
     let first = planned
@@ -91,7 +91,7 @@ fn a_repeated_invoice_arrives_the_other_way() {
 
     // A new series has a supplier that is not used yet.
     let known = HashSet::from([copy.invoice.supplier.name.clone()]);
-    let next = plan(&settings, &mut Random::new(1), day(), &known);
+    let next = plan(&settings, &mut Random::new(1), day(), &known, true);
     assert!(!known.contains(&next[0].invoice.supplier.name));
 }
 
@@ -115,4 +115,90 @@ fn compares_amounts_as_numbers() {
             ("vendor", false, true)
         ]
     );
+}
+
+#[test]
+fn the_e_invoice_data_says_the_same_as_the_known_values() {
+    for mut invoice in samples() {
+        invoice.negative = false;
+        let known = invoice.expected();
+        for xml in [xml::cii(&invoice), xml::ubl(&invoice, "1")] {
+            let data = crate::einvoice::parse(xml.as_bytes()).unwrap();
+            let credit = data.kind == crate::einvoice::Kind::CreditNote;
+            assert_eq!(credit, invoice.credit);
+            assert_eq!(data.items.len(), invoice.items.len());
+            let iban = data.accounts.first().map(|account| account.iban.clone());
+            let (start, end) = data.period.unzip();
+            let read = [
+                ("service_start", start),
+                ("service_end", end),
+                ("vendor", data.supplier),
+                ("invoice_id", Some(data.number)),
+                ("date", data.date),
+                ("due_date", data.due_date),
+                ("amount", data.total),
+                ("subtotal", data.subtotal),
+                ("currency", data.currency),
+                ("iban", iban),
+                ("credited_invoice", data.credited_invoice),
+            ];
+            for field in known.as_object().unwrap().keys() {
+                let checked = read.iter().any(|(name, _)| name == field);
+                assert!(checked || field == "type", "{field}");
+            }
+            for (field, value) in read {
+                assert_eq!(known.get(field), value.map(Value::from).as_ref(), "{field}");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_kind_of_file_is_a_pdf_and_only_scans_have_no_text() -> Result<()> {
+    let tools = Tools::from_env();
+    if tools.find("pdftotext").is_none() || !file::can_scan() {
+        return Ok(());
+    }
+    let mut invoice = samples().swap_remove(0);
+    invoice.negative = false;
+    for format in Format::ALL {
+        let draw = |edition: &'static str| {
+            let invoice = invoice.clone();
+            tokio::task::spawn_blocking(move || file::render(&invoice, edition, format))
+        };
+        let pdf = draw("1").await??;
+        assert_ne!(pdf, draw("2").await??, "{format:?}");
+        if let Ok(dir) = std::env::var("BC_TEST_INVOICE_DIR") {
+            std::fs::write(format!("{dir}/{}.pdf", format.name()), &pdf)?;
+        }
+        assert!(pdf.len() < 2 << 20, "{format:?}: {}", pdf.len());
+        let data = crate::einvoice::in_pdf(&pdf);
+        assert_eq!(data.is_some(), format.has_data(), "{format:?}");
+        let path = tempfile::NamedTempFile::new()?;
+        std::fs::write(path.path(), &pdf)?;
+        let arguments = [path.path().to_str().unwrap(), "-"];
+        let time = std::time::Duration::from_secs(10);
+        let text = tools.run("pdftotext", &arguments, time).await;
+        let text = String::from_utf8(text.map_err(|error| anyhow::anyhow!("{error:?}"))?)?;
+        assert_eq!(text.contains(&invoice.number), format != Format::Scan);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_mix_has_every_kind_that_can_be_made() {
+    let config = json!({"files": "mixed", "count": 8});
+    let settings = Settings::read(&serde_json::from_value(config).unwrap()).unwrap();
+    for seed in 0..20 {
+        for can_scan in [true, false] {
+            let known = HashSet::new();
+            let list = plan(&settings, &mut Random::new(seed), day(), &known, can_scan);
+            for format in Format::ALL {
+                let made = list.iter().any(|planned| planned.format == format);
+                assert_eq!(made, can_scan || format != Format::Scan);
+            }
+            let mut data = list.iter().filter(|planned| planned.format.has_data());
+            assert!(data.all(|planned| planned.invoice.sign() == 1));
+        }
+    }
 }

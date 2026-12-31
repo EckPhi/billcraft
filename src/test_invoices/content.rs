@@ -10,7 +10,7 @@ impl Random {
         Self(seed)
     }
 
-    fn of(text: &str) -> Self {
+    pub fn of(text: &str) -> Self {
         // FNV-1a
         let seed = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
@@ -439,6 +439,8 @@ pub struct Invoice {
     pub items: Vec<Item>,
     /// The number and date of the invoice that a credit note belongs to.
     pub credited: Option<(String, NaiveDate)>,
+    /// Some suppliers print the amounts of a credit note with a minus.
+    pub negative: bool,
 }
 
 impl Invoice {
@@ -469,9 +471,9 @@ impl Invoice {
         self.net() + self.taxes().iter().map(|tax| tax.tax).sum::<i64>()
     }
 
-    /// Some suppliers print the amounts of a credit note with a minus.
+    /// For the printed amounts.
     pub fn sign(&self) -> i64 {
-        match self.credit && self.supplier.numbers & 16 != 0 {
+        match self.negative {
             true => -1,
             false => 1,
         }
@@ -563,6 +565,7 @@ pub fn single(random: &mut Random, language: Language, today: NaiveDate, credit:
         period: (supplier.trade.monthly && !credit).then(|| month_before(date)),
         items,
         credited,
+        negative: credit && supplier.numbers & 16 != 0,
         supplier,
     }
 }
@@ -643,6 +646,7 @@ pub fn series(
                 period: supplier.trade.monthly.then(|| month_before(date)),
                 items,
                 credited: None,
+                negative: false,
                 supplier: supplier.clone(),
             }
         })

@@ -8276,11 +8276,12 @@ function newPluginIntegration(p) {
   integrationDialog({ kind: "plugin", plugin_id: p.id, name: p.name, in_run_all: true, credentials: {}, config: {} });
 }
 function testInvoicesForm(config) {
-  const c = { language: "mixed", arrival: "inbox", content: "single", count: 5, credit_notes: true, months: 12, missing: false, twice: false, expensive: false, allow_export: false, ...config };
+  const c = { language: "mixed", files: "text", arrival: "inbox", content: "single", count: 5, credit_notes: true, months: 12, missing: false, twice: false, expensive: false, allow_export: false, ...config };
   const number = (value, max, min) => h("input", { type: "number", value, min, max });
   const f = {
     content: sel(c.content, [["single", "Single invoices from different suppliers"], ["series", "A monthly series from one supplier"]]),
     language: sel(c.language, [["mixed", "German and English"], ["de", "German"], ["en", "English"]]),
+    files: sel(c.files, [["text", "PDF with text"], ["scan", "Scans, only a picture of the page"], ["e_invoice", "PDF with e-invoice data (like ZUGFeRD)"], ["xml", "E-invoices as XML (like XRechnung)"], ["mixed", "A mix of all"]]),
     arrival: sel(c.arrival, [["inbox", "In the Inbox, like emails"], ["accepted", "Accepted and complete, like from a website"]]),
     count: number(c.count, 50, 1), months: number(c.months, 36, 3),
     credit_notes: checkbox("Include credit notes", c.credit_notes, null, true),
@@ -8298,6 +8299,7 @@ function testInvoicesForm(config) {
   return [[
     h("p", { class: "muted small", style: "margin-top:0" }, "Random invoices from made-up suppliers, marked with TEST. If text recognition uses a paid service, it also reads them."),
     field("Make", f.content), single, series,
+    field("Files", f.files, "BillCraft needs text recognition (OCR) for scans. In a mix, a monthly series has one kind, chosen at random."),
     h("div", { class: "grid2" }, field("Language", f.language), field("They arrive", f.arrival)), f.allow_export,
   ], collect];
 }
@@ -8341,7 +8343,7 @@ function testResultsContent({ invoices, total }) {
       const wrong = row.fields.filter((field) => !field.correct);
       const state = { waiting: "Waiting for the text", no_tool: "The PDF tools are missing" }[row.state] || `${right(row.fields)} of ${row.fields.length}`;
       return h("div", { class: "rowi" },
-        h("div", { class: "t" }, h("div", {}, h("a", { href: `/api/documents/${row.id}/pdf`, target: "_blank" }, row.number), ` ${row.vendor} `, h("span", { class: "muted small" }, `Layout “${row.layout}”`)),
+        h("div", { class: "t" }, h("div", {}, h("a", { href: `/api/documents/${row.id}/pdf`, target: "_blank" }, row.number), ` ${row.vendor} `, h("span", { class: "muted small" }, row.format === "xml" ? "XML e-invoice" : `Layout “${row.layout}”${{ scan: ", scan", e_invoice: ", with e-invoice data" }[row.format] || ""}`)),
           wrong.map((field) => h("div", { class: "d" }, `${TEST_FIELDS[field.field] || field.field}: ${field.read ? `read ${text(field.field, field.read)}` : "not found"}, printed ${text(field.field, field.expected)}`))),
         h("span", { class: `badge ${row.state !== "read" ? "" : wrong.length ? "amber" : "green"}` }, state));
     })),

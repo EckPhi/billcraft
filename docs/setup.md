@@ -236,11 +236,16 @@ Collectors**, and click **Start**.
 - **A monthly series** comes from one supplier. The newest invoice can be missing, one can arrive
   twice, and one can be much more expensive than the others.
 
+**Files** sets what kind of file the invoices are: PDFs with text, scans, PDFs with e-invoice data
+(like ZUGFeRD and Factur-X), e-invoices as XML (like XRechnung), or a mix of all. A monthly
+series has only one kind, which a mix chooses at random. Scans need the
+program `pdftoppm` (Poppler). The e-invoice files are simplified, so a strict validator may reject them.
+
 The invoices arrive in the Inbox like emails, so BillCraft has to read their values. **Values read**
 then compares what BillCraft found with what each invoice says. They can also arrive accepted and
 complete, like invoices from a website.
 
-Every page and every supplier name says TEST. The suppliers, VAT IDs and bank codes do not exist.
+Every supplier name says TEST, and so does every page that BillCraft draws as an invoice. The suppliers, VAT IDs and bank codes do not exist.
 Test invoices are not exported, not sent to the ERP and not part of the read API or notifications,
 unless you turn on **Allow exports and the ERP** in the integration. You can still download them, also as a ZIP file.
 If you set up a paid service for text recognition, it reads test invoices as well.
