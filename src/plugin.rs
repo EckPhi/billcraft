@@ -1715,17 +1715,8 @@ impl PluginRun {
         }
         // Currency falls back to "USD" when none is known.
         let currency = currency.or_else(|| Some(DEFAULT_CURRENCY.to_string()));
-        let mut doc_type = d
-            .get("type")
-            .map(value_to_text)
-            .unwrap_or_else(|| "auto".into());
-        if !DOC_TYPES.contains(&doc_type.as_str()) {
-            doc_type = if amount.map(|a| a < 0.0).unwrap_or(false) {
-                "refund".into()
-            } else {
-                "invoice".into()
-            };
-        }
+        let doc_type = d.get("type").map(value_to_text).unwrap_or_default();
+        let (doc_type, amount) = type_and_total(&doc_type, amount);
         let metadata = d
             .get("metadata")
             .and_then(|m| m.as_object())
@@ -1770,7 +1761,7 @@ impl PluginRun {
                 .unwrap_or(vendor_name),
             vendor_id: vendor.as_ref().map(|vendor| vendor.id.clone()),
             invoice_id: info.id.clone(),
-            amount: info.amount.map(|a| a.abs()),
+            amount: info.amount,
             currency: info.currency,
             note: String::new(),
             provider: self.integration.plugin_id.clone(),
@@ -1956,6 +1947,25 @@ setTimeout(() => {{ if (b) b.click(); else {{ const f = (p || o || u).form; f &&
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// The type and the total to save for what a plugin says. Without a known type, the sign of the
+/// total decides. An invoice keeps its minus, so that BillCraft can ask whether it is a credit note.
+pub fn type_and_total(doc_type: &str, total: Option<f64>) -> (String, Option<f64>) {
+    let negative = total.is_some_and(|total| total < 0.0);
+    let doc_type = match doc_type {
+        known if DOC_TYPES.contains(&known) => known,
+        _ if negative => "refund",
+        _ => "invoice",
+    };
+    let total = total.map(|total| {
+        if doc_type == "invoice" {
+            total
+        } else {
+            total.abs()
+        }
+    });
+    (doc_type.into(), total)
 }
 
 struct DocInfo {

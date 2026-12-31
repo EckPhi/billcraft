@@ -96,9 +96,10 @@ pub fn undecided(doc: &Document) -> bool {
     matches!(&doc.type_check, Some(check) if !matches!(check, TypeCheck::Answered { .. }))
 }
 
-/// Uploads, scans and emails are saved as invoices without knowing it.
+/// Uploads, scans and emails are saved as invoices without knowing it. A plugin can call every
+/// document of a website an invoice. A type other than that was set on purpose.
 fn assumed(doc: &Document) -> bool {
-    doc.doc_type == "invoice" && matches!(doc.provider.as_str(), "local" | "scan" | "email")
+    doc.doc_type == "invoice"
 }
 
 /// Holds a new document back until `settle_now` has seen its text.
@@ -401,9 +402,23 @@ pub fn export_waits(store: &crate::store::Store, id: &str) {
     }
 }
 
+/// The total of a collected invoice keeps its minus only until the answer. Then it is saved like
+/// other collected totals, unless the page itself prints a negative total for an invoice.
+fn collected_total(doc: &mut Document, doc_type: &str) {
+    let Some(TypeCheck::Asked { signs, .. }) = &doc.type_check else {
+        return;
+    };
+    let printed = |sign: &Sign| sign.kind == SignKind::NegativeTotal && sign.page.is_some();
+    let keep = doc_type == "invoice" && signs.iter().any(printed);
+    if !keep && !matches!(doc.provider.as_str(), "local" | "scan" | "email") {
+        doc.amount = doc.amount.map(f64::abs);
+    }
+}
+
 /// A person chose the type. Returns whether an automatic export waited for the answer.
 pub fn answer(doc: &mut Document, doc_type: &str, destinations: &[Destination]) -> bool {
     let waited = export(doc).is_some_and(|export| *export);
+    collected_total(doc, doc_type);
     doc.doc_type = doc_type.into();
     doc.type_check = Some(TypeCheck::Answered { export: waited });
     // The question is over. An export that waits for something else, such as a tag, stays, also

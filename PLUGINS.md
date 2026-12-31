@@ -68,6 +68,19 @@ Each extracted invoice is classified as:
 - `outgoing_credit_note`: Outgoing credit/refund
 - `other`: Miscellaneous document
 
+Set `type` only as far as the website knows it:
+
+- **`refund`** if the website marks the document as a credit note, for example in its own column or
+  list. BillCraft keeps it and does not ask, also if the total is positive.
+- **No `type`** if the website shows credit notes with a minus. A negative `total` is saved as
+  `refund`, any other as `invoice`.
+- **`invoice`** if the list holds only invoices. Leave out a minus that does not mean a credit note,
+  such as in a list of payments.
+
+A document saved as `invoice` is a contradiction if its `total` is negative or its PDF looks like a
+credit note. BillCraft then asks the user and holds the document back from exports and the ERP. The
+`total` keeps its minus until then; for all other types it is saved without one.
+
 ### Selecting network responses
 
 `extractNetworkResponse` waits for a response whose URL contains (or `*`-matches)

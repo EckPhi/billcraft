@@ -30,7 +30,8 @@ note counts as an invoice here, unless its e-invoice data says that it is a cred
 
 ## Invoice or credit note?
 
-Uploads, scans and PDFs from emails are saved as invoices at first. BillCraft reads their text and looks for signs of a
+Uploads, scans and PDFs from emails are saved as invoices at first, and most plugins do the same with documents from
+websites. BillCraft reads their text and looks for signs of a
 credit note before it exports them or sends them to the ERP:
 
 - a title such as **Gutschrift**, **Stornorechnung** or **Credit note** on the first page
@@ -46,8 +47,9 @@ answer too.
 - **Text that can't be read.** The document is not held back, because otherwise nothing could be exported without the
   tools that read PDFs. The document says that the type was not checked.
 - **Documents from before this version.** They are not held back. To check them, choose **Check older documents for
-  credit notes** under **Open Issues**. This covers accepted uploads, scans and emails.
-- **Invoices from websites** are not checked.
+  credit notes** under **Open Issues**. This covers all accepted invoices.
+- **Invoices from websites.** A document that the website itself calls a credit note stays one, without a question. If only
+  the website shows a negative total and you answer **Invoice**, BillCraft saves the total without the minus.
 
 ## E-invoices
 
