@@ -391,6 +391,7 @@ pub(crate) fn remove_document(db: &Connection, org: &str, document: &str) -> any
         params![org, document],
     )?;
     crate::financial::link::storage::remove_document(db, org, document)?;
+    crate::financial::live::forget_found(db, org)?;
     Ok(())
 }
 

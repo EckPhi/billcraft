@@ -267,3 +267,14 @@ test('an administrator turns the open work on, with an address for its links', a
   const none = await harness(at(null));
   assert.equal(none.input(label), undefined, 'an older adapter cannot send it');
 });
+
+test('an administrator allows links apart from uploads', async () => {
+  const at = (links) => ({ connection: { ...connection, status: 'enabled', live: { status: { condition: 'connected' }, heard_at: null, uploads: true, links, overview: null } }, adapters: [adapter] });
+  const path = '/api/erp-connection/requests', label = 'Let people link invoices in the ERP';
+  const page = await harness(at(false), { [path]: at(true) });
+  assert.equal(page.input(label).attrs.checked, false);
+  await page.input(label).onchange({ currentTarget: page.input(label) });
+  assert.deepEqual(page.calls.at(-1), { method: 'PUT', path, body: { revision: 'r1', links: true } });
+  assert.match(page.text(), /Links from the ERP are on/);
+  assert.equal(page.input(label).attrs.checked, true);
+});

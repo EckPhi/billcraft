@@ -89,6 +89,17 @@ pub(super) struct Link {
     pub problem: Option<String>,
     /// The situation that a person has dismissed.
     pub dismissed: Option<String>,
+    /// Who made the link in the ERP. Missing if BillCraft or a person in BillCraft made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<Linked>,
+}
+
+/// A link that was made in the ERP. The connection is the one that the link belongs to.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct Linked {
+    pub at: i64,
+    /// The name as the ERP reports it.
+    pub person: Option<String>,
 }
 
 impl Link {
@@ -114,6 +125,7 @@ impl Link {
             settled: None,
             problem: None,
             dismissed: None,
+            linked: None,
         })
     }
 
@@ -179,6 +191,7 @@ impl Link {
         self.edit = None;
         self.hold = None;
         self.settled = None;
+        self.linked = None;
     }
 
     /// The ERP version that an overwrite replaces.
@@ -227,9 +240,10 @@ pub(super) fn after_step(
     if wrote {
         if let Some(mut link) = Link::sent(job) {
             let previous = storage::get(db, &scope, job.document())?;
-            link.url = previous
-                .filter(|previous| previous.record == link.record)
-                .and_then(|previous| previous.url);
+            if let Some(previous) = previous.filter(|found| found.record == link.record) {
+                link.url = previous.url;
+                link.linked = previous.linked;
+            }
             storage::save(db, &scope, &link, Some(time))?;
         }
     }
@@ -487,6 +501,7 @@ pub struct View {
     message: Option<String>,
     problem: Option<String>,
     checked_at: Option<i64>,
+    linked: Option<Linked>,
     /// Names what the person sees, so an action never applies to anything newer.
     version: String,
     attention: bool,
@@ -645,6 +660,7 @@ impl<'a> Desk<'a> {
             message: link.held(stamp).map(|hold| hold.message.clone()),
             problem: link.problem.clone(),
             checked_at: link.checked_at,
+            linked: link.linked.clone(),
             attention: link.dismissed.as_ref() != Some(&version)
                 && (orphan.is_some()
                     || link.problem.is_some()
@@ -803,8 +819,88 @@ pub struct AttachInput {
     pub record: String,
 }
 
+/// Why an ERP record cannot be linked to an invoice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Refusal {
+    NotAccepted,
+    InvoiceLinked,
+    TransferOpen,
+    RecordLinked,
+    RecordGone,
+    Cancelled,
+    /// The kind of the invoice in BillCraft, which the ERP record does not have.
+    OtherKind(InvoiceKind),
+    /// The invoice or the record is no longer what the person saw.
+    InvoiceChanged,
+    RecordChanged,
+    /// The permission was withdrawn while the ERP was asked.
+    NotAllowed,
+}
+
+impl Refusal {
+    /// For the ERP, which has its own texts.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::NotAccepted => "not_accepted",
+            Self::InvoiceLinked => "invoice_linked",
+            Self::TransferOpen => "transfer_open",
+            Self::RecordLinked => "record_linked",
+            Self::RecordGone => "record_gone",
+            Self::Cancelled => "cancelled",
+            Self::OtherKind(_) => "other_kind",
+            Self::InvoiceChanged => "invoice_changed",
+            Self::RecordChanged => "record_changed",
+            Self::NotAllowed => "not_allowed",
+        }
+    }
+}
+
+impl From<Refusal> for Error {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::NotAccepted => Self::NotFound("Unknown invoice"),
+            Refusal::InvoiceLinked => Self::Changed("This invoice already has an ERP record."),
+            Refusal::TransferOpen => Self::Changed("Resolve the invoice's ERP transfer first."),
+            Refusal::RecordLinked => {
+                Self::Changed("Another invoice is already linked to this ERP record.")
+            }
+            Refusal::RecordGone => Self::Changed("The ERP does not have this invoice any more."),
+            Refusal::Cancelled => Self::Invalid("The ERP invoice is cancelled."),
+            Refusal::OtherKind(InvoiceKind::Invoice) => {
+                Self::Invalid("The ERP record is a credit note, not an invoice.")
+            }
+            Refusal::OtherKind(InvoiceKind::CreditNote) => {
+                Self::Invalid("The ERP record is an invoice, not a credit note.")
+            }
+            Refusal::InvoiceChanged | Refusal::RecordChanged => {
+                Self::Changed("The invoice or its ERP record changed.")
+            }
+            Refusal::NotAllowed => Self::Changed("Links from the ERP are off."),
+        }
+    }
+}
+
+/// A link that somebody asked for in the ERP, instead of in BillCraft.
+pub(super) struct Remote<'a> {
+    /// What the person saw of the invoice and of the ERP record.
+    pub version: &'a str,
+    pub record_revision: &'a str,
+    pub person: Option<String>,
+    /// Whether an administrator still allows it.
+    pub allowed: &'a (dyn Fn(&rusqlite::Connection) -> Result<bool, Error> + Sync),
+}
+
 /// Links an existing ERP invoice instead of creating a draft. It writes nothing to the ERP.
 pub async fn attach(store: &Arc<Store>, org: &str, input: AttachInput) -> Result<View, Error> {
+    Ok(attach_as(store, org, &input, None).await??)
+}
+
+pub(super) async fn attach_as(
+    store: &Arc<Store>,
+    org: &str,
+    input: &AttachInput,
+    remote: Option<Remote<'_>>,
+) -> Result<Result<View, Refusal>, Error> {
     if !super::valid_id(&input.record) {
         return Err(Error::Invalid("Choose an ERP invoice"));
     }
@@ -817,36 +913,32 @@ pub async fn attach(store: &Arc<Store>, org: &str, input: AttachInput) -> Result
                 && doc.deleted_at.is_none()
                 && doc.status == DocStatus::Accepted
         });
-        if !accepted {
-            return Err(Error::NotFound("Unknown invoice"));
-        }
-        if storage::get(db, &scope, &input.document)?
+        let refusal = if !accepted {
+            Some(Refusal::NotAccepted)
+        } else if storage::get(db, &scope, &input.document)?
             .is_some_and(|link| link.state != State::Deleted)
         {
-            return Err(Error::Changed("This invoice already has an ERP record."));
-        }
-        if transfer::storage::active(db, &scope, &input.document)? {
-            return Err(Error::Changed("Resolve the invoice's ERP transfer first."));
-        }
-        if storage::owner(db, &scope, &input.record, &input.document)? {
-            return Err(Error::Changed(
-                "Another invoice is already linked to this ERP record.",
-            ));
-        }
-        Ok((record, scope))
+            Some(Refusal::InvoiceLinked)
+        } else if transfer::storage::active(db, &scope, &input.document)? {
+            Some(Refusal::TransferOpen)
+        } else if storage::owner(db, &scope, &input.record, &input.document)? {
+            Some(Refusal::RecordLinked)
+        } else {
+            None
+        };
+        Ok::<_, Error>(refusal.map_or(Ok((record, scope)), Err))
     };
-    let (_, scope) = with_org(store, org, |state, db| ready(state, db))?;
+    let scope = match with_org(store, org, |state, db| ready(state, db))? {
+        Ok((_, scope)) => scope,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
     let session = Session::open(store, org, &input.revision).await?;
     let request = Request::ReadInvoice {
         invoice: transfer::record_id(&scope, RecordKind::Invoice, &input.record),
     };
     let invoice = match session.ask(request, None).await? {
         Some((Data::ReadInvoice(Some(invoice)), _)) => *invoice,
-        Some((Data::ReadInvoice(None), _)) => {
-            return Err(Error::Changed(
-                "The ERP does not have this invoice any more.",
-            ))
-        }
+        Some((Data::ReadInvoice(None), _)) => return Ok(Err(Refusal::RecordGone)),
         _ => return Err(Error::Invalid("The ERP adapter cannot read invoices")),
     };
     if invoice
@@ -854,27 +946,42 @@ pub async fn attach(store: &Arc<Store>, org: &str, input: AttachInput) -> Result
         .as_ref()
         .is_some_and(|document| *document != input.document)
     {
-        return Err(Error::Invalid(
-            "The ERP record belongs to a different BillCraft invoice.",
-        ));
+        return match remote {
+            Some(_) => Ok(Err(Refusal::RecordLinked)),
+            None => Err(Error::Invalid(
+                "The ERP record belongs to a different BillCraft invoice.",
+            )),
+        };
     }
     if invoice.state == InvoiceState::Cancelled {
-        return Err(Error::Invalid("The ERP invoice is cancelled."));
+        return Ok(Err(Refusal::Cancelled));
     }
     with_org(store, org, |state, db| {
         let tx = db.transaction()?;
-        let (record, scope) = ready(state, &tx)?;
+        let (record, scope) = match ready(state, &tx)? {
+            Ok(found) => found,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
         let desk = Desk::open(state, &tx, &record, org)?;
         let local = desk
             .locals
             .get(&input.document)
             .ok_or(Error::NotFound("Unknown invoice"))?;
+        if let Some(remote) = &remote {
+            if !(remote.allowed)(&tx)? {
+                return Ok(Err(Refusal::NotAllowed));
+            }
+            let current = super::unlinked::version(&local, &desk.locals.choices);
+            if current.as_deref() != Some(remote.version) {
+                return Ok(Err(Refusal::InvoiceChanged));
+            }
+            if invoice.version.revision != remote.record_revision {
+                return Ok(Err(Refusal::RecordChanged));
+            }
+        }
         let kind = InvoiceKind::of(&local.doc.doc_type).unwrap_or_default();
         if kind != invoice.content.kind {
-            return Err(Error::Invalid(match kind {
-                InvoiceKind::Invoice => "The ERP record is a credit note, not an invoice.",
-                InvoiceKind::CreditNote => "The ERP record is an invoice, not a credit note.",
-            }));
+            return Ok(Err(Refusal::OtherKind(kind)));
         }
         let time = now();
         let mut link = Link {
@@ -894,6 +1001,10 @@ pub async fn attach(store: &Arc<Store>, org: &str, input: AttachInput) -> Result
             settled: None,
             problem: None,
             dismissed: None,
+            linked: remote.map(|remote| Linked {
+                at: time,
+                person: remote.person,
+            }),
         };
         link.observe(Some(invoice), time);
         storage::save(&tx, &scope, &link, Some(link.next_check(time)))?;
@@ -901,7 +1012,7 @@ pub async fn attach(store: &Arc<Store>, org: &str, input: AttachInput) -> Result
         let view = desk.view(&tx, &link)?;
         drop(desk);
         tx.commit()?;
-        Ok(view)
+        Ok(Ok(view))
     })
 }
 
@@ -953,6 +1064,7 @@ mod tests {
             settled: None,
             problem: None,
             dismissed: None,
+            linked: None,
         }
     }
 

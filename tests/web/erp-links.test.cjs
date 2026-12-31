@@ -47,6 +47,19 @@ test('an invoice that is no longer waiting is explained', async () => {
   }
 });
 
+test('an invoice from the list of links opens without a remark', async () => {
+  const accepted = harness('#/open/one/invoices/d1', [doc({ status: 'accepted' })]);
+  await accepted.context.openFromErp();
+  assert.deepEqual([accepted.location.hash, accepted.context.S.ui.selected, accepted.toasts], ['#/invoices', 'd1', []]);
+  const pending = harness('#/open/one/invoices/d1', [doc()]);
+  await pending.context.openFromErp();
+  assert.deepEqual([pending.location.hash, pending.context.inboxView.selected], ['#/inbox', 'd1']);
+  const gone = harness('#/open/one/invoices/d1');
+  await gone.context.openFromErp();
+  assert.equal(gone.location.hash, '#/invoices');
+  assert.match(gone.toasts[0], /no longer in BillCraft/);
+});
+
 test('an unknown organization changes nothing', async () => {
   const app = harness('#/open/three/inbox/d1');
   await app.context.openFromErp();

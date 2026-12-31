@@ -9,7 +9,7 @@
 use super::contract::{ChangeBatch, Data, ErpRequest, Operation, RequestOutcome, RequestResult};
 use super::contract::{Request, Scope};
 use super::service::{self, scope, with_org, Error, Outcome, Session};
-use super::{bank, link, notify, overview, storage, transfer, transport, valid_digest};
+use super::{bank, link, notify, overview, storage, transfer, transport, unlinked, valid_digest};
 use crate::model::DocStatus;
 use crate::store::{IntakeError, Store};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -59,6 +59,10 @@ const SLICE: Duration = Duration::from_secs(5);
 /// The ERP keeps the list this long for a BillCraft that was just closed.
 const RESERVED: Duration = seconds(90);
 const ANSWERS: usize = 50;
+/// Lists of invoices are long, and a request to the ERP may have 512 KiB.
+const ANSWER_BYTES: usize = 256 * 1024;
+/// A search takes a while, so this many seconds pass before the next one if the ERP did not take the result.
+const REPEAT: i64 = 60;
 const REMEMBERED: i64 = 90 * 24 * 3600;
 
 pub(super) const fn seconds(count: u64) -> Duration {
@@ -68,9 +72,30 @@ pub(super) const fn seconds(count: u64) -> Duration {
 /// Withdraws what people in the ERP may ask for and see. The permission belongs to one company.
 pub(super) fn revoke(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE erp_live SET uploads=0, overview=0, address=NULL WHERE connection IN
+        "UPDATE erp_live SET uploads=0, links=0, overview=0, address=NULL WHERE connection IN
          (SELECT id FROM erp_connections WHERE org_id=?1)",
         [org],
+    )?;
+    forget_found(db, org)
+}
+
+/// Drops lists of invoices that are still on their way. They are made again if that is allowed.
+pub(super) fn forget_found(db: &Connection, org: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE erp_requests SET result=NULL, attempts=0, due=0
+         WHERE kind=?2 AND (result IS NOT NULL OR answered=0) AND connection IN
+         (SELECT id FROM erp_connections WHERE org_id=?1)",
+        [org, unlinked::FIND],
+    )?;
+    Ok(())
+}
+
+/// Drops finished lists that the ERP did not get. Until it is back, somebody can delete or exclude an invoice.
+fn search_again(db: &Connection, scope: &Scope, due: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE erp_requests SET result=NULL, attempts=0, due=?4
+         WHERE connection=?1 AND company=?2 AND kind=?3 AND answered=0 AND result LIKE '%\"data\":{%'",
+        params![scope.connection, scope.company, unlinked::FIND, due],
     )?;
     Ok(())
 }
@@ -166,6 +191,7 @@ pub(super) struct View {
     status: Option<Status>,
     heard_at: Option<i64>,
     uploads: bool,
+    links: bool,
     /// `null` if the adapter cannot send the overview.
     overview: Option<overview::View>,
 }
@@ -193,6 +219,7 @@ pub(super) fn view(
         status,
         heard_at: saved.heard_at,
         uploads: saved.uploads,
+        links: saved.links,
     })
 }
 
@@ -201,18 +228,30 @@ struct Saved {
     position: Option<String>,
     heard_at: Option<i64>,
     uploads: bool,
+    links: bool,
+}
+
+impl Saved {
+    /// The kinds of requests that an administrator allows.
+    fn accepts(&self) -> Vec<String> {
+        let uploads = self.uploads.then_some(UPLOAD);
+        let links = [unlinked::FIND, unlinked::LINK].into_iter();
+        let kinds = uploads.into_iter().chain(links.filter(|_| self.links));
+        kinds.map(str::to_owned).collect()
+    }
 }
 
 fn saved(db: &Connection, scope: &Scope) -> rusqlite::Result<Saved> {
     let found = db
         .query_row(
-            "SELECT position, heard_at, uploads FROM erp_live WHERE connection=?1 AND company=?2",
+            "SELECT position, heard_at, uploads, links FROM erp_live WHERE connection=?1 AND company=?2",
             [&scope.connection, &scope.company],
             |row| {
                 Ok(Saved {
                     position: row.get(0)?,
                     heard_at: row.get(1)?,
                     uploads: row.get(2)?,
+                    links: row.get(3)?,
                 })
             },
         )
@@ -238,7 +277,9 @@ pub(super) fn forget(db: &Connection, org: &str, keep: Option<&str>) -> rusqlite
 #[serde(deny_unknown_fields)]
 pub struct RequestsInput {
     pub revision: String,
-    pub uploads: bool,
+    /// What is missing stays as it is.
+    pub uploads: Option<bool>,
+    pub links: Option<bool>,
 }
 
 /// Chooses what people in the ERP may ask for.
@@ -246,10 +287,15 @@ pub fn allow(store: &Store, org: &str, input: &RequestsInput) -> Result<service:
     with_org(store, org, |_, db| {
         let record = service::seen(db, org, &input.revision)?;
         db.execute(
-            "INSERT INTO erp_live(connection, company, uploads) VALUES(?1, ?2, ?3)
-             ON CONFLICT(connection, company) DO UPDATE SET uploads=excluded.uploads",
-            params![record.id, record.company, input.uploads],
+            "INSERT INTO erp_live(connection, company, uploads, links)
+             VALUES(?1, ?2, coalesce(?3, 0), coalesce(?4, 0))
+             ON CONFLICT(connection, company) DO UPDATE
+             SET uploads=coalesce(?3, uploads), links=coalesce(?4, links)",
+            params![record.id, record.company, input.uploads, input.links],
         )?;
+        if input.links == Some(false) {
+            forget_found(db, org)?;
+        }
         Ok(())
     })?;
     service::overview(store, org)
@@ -485,7 +531,9 @@ async fn converse(
     })
     .map_err(at_once)?;
     loop {
-        let answered = work(&session, store, &scope).await.map_err(at_once)?;
+        let answered = work(&session, store, revision, &scope)
+            .await
+            .map_err(at_once)?;
         let due = next_due(store, &scope).map_err(at_once)?;
         // Results that could not be sent must not hold up the changes, but are sent again soon.
         let longest = if answered {
@@ -496,13 +544,9 @@ async fn converse(
         let saved = with_org(store, org, |_, db| Ok(saved(db, &scope)?)).map_err(at_once)?;
         let request = Request::ReadChanges {
             reader: reader.to_owned(),
+            accepts: saved.accepts(),
             position: saved.position,
             wait_seconds: due.map_or(longest, |due| longest.min(due)),
-            accepts: saved
-                .uploads
-                .then(|| UPLOAD.to_owned())
-                .into_iter()
-                .collect(),
         };
         let start = Instant::now();
         let answer = session.ask(request, None).await;
@@ -620,7 +664,16 @@ const fn concerns_all(error: &Error) -> bool {
 }
 
 /// Carries out requests for a while and sends their results. Returns whether the ERP has them all.
-async fn work(session: &Session<'_>, store: &Arc<Store>, scope: &Scope) -> Result<bool, Error> {
+async fn work(
+    session: &Session<'_>,
+    store: &Arc<Store>,
+    revision: &str,
+    scope: &Scope,
+) -> Result<bool, Error> {
+    // BillCraft stopped before it sent them.
+    with_org(store, &scope.organization, |_, db| {
+        Ok(search_again(db, scope, 0)?)
+    })?;
     let start = Instant::now();
     while start.elapsed() < SLICE {
         let pending = with_org(store, &scope.organization, |_, db| {
@@ -642,7 +695,7 @@ async fn work(session: &Session<'_>, store: &Arc<Store>, scope: &Scope) -> Resul
                 .optional()?)
         })?;
         let Some(pending) = pending else { break };
-        let (result, limited) = match carry_out(session, store, scope, &pending).await {
+        let (result, limited) = match carry_out(session, store, revision, scope, &pending).await {
             Ok(result) => (Some(result), None),
             Err(error @ (Error::Erp(_, Some(401)) | Error::Changed(_) | Error::Missing)) => {
                 return Err(error)
@@ -664,12 +717,17 @@ async fn work(session: &Session<'_>, store: &Arc<Store>, scope: &Scope) -> Resul
                 )
             }
         };
+        let found = result.as_ref().is_some_and(|result| result.data.is_some());
         let result = result
             .map(|result| serde_json::to_string(&result))
             .transpose()
             .map_err(|error| Error::Storage(error.into()))?;
         let retry = transfer::now() + (10 << pending.attempts.min(6));
         with_org(store, &scope.organization, |_, db| {
+            // An administrator can have changed it meanwhile. Then it is carried out again, and refused.
+            if found && !saved(db, scope)?.links {
+                return Ok(());
+            }
             db.execute(
                 "UPDATE erp_requests SET result=?4, attempts=attempts+1, due=?5
                  WHERE connection=?1 AND company=?2 AND id=?3",
@@ -679,6 +737,10 @@ async fn work(session: &Session<'_>, store: &Arc<Store>, scope: &Scope) -> Resul
         })?;
         if let Some(error) = limited {
             return Err(error);
+        }
+        if found {
+            // The next request can take long, or stop everything.
+            break;
         }
     }
     match answer(session, store, scope).await {
@@ -699,26 +761,43 @@ async fn answer(session: &Session<'_>, store: &Store, scope: &Scope) -> Result<(
                 params![scope.connection, scope.company, ANSWERS as i64],
                 |row| row.get::<_, String>(0),
             )?;
-            rows.map(|row| {
-                serde_json::from_str::<RequestResult>(&row?)
-                    .map_err(|error| Error::Storage(error.into()))
-            })
-            .collect::<Result<Vec<_>, _>>()
+            let (mut results, mut size) = (Vec::new(), 0);
+            for row in rows {
+                let row = row?;
+                size += row.len();
+                if size > ANSWER_BYTES && !results.is_empty() {
+                    break;
+                }
+                let result = serde_json::from_str::<RequestResult>(&row);
+                results.push(result.map_err(|error| Error::Storage(error.into()))?);
+            }
+            Ok(results)
         })?;
         if results.is_empty() {
             return Ok(());
         }
         let ids: Vec<_> = results.iter().map(|row| row.request.clone()).collect();
         let request = Request::AnswerRequests { results };
-        let Some((Data::AnswerRequests(()), _)) = session.ask(request, None).await? else {
-            return Err(Error::Erp(Outcome::AdapterError, None));
+        let error = match session.ask(request, None).await {
+            Ok(Some((Data::AnswerRequests(()), _))) => None,
+            Ok(_) => Some(Error::Erp(Outcome::AdapterError, None)),
+            Err(error) => Some(error),
         };
+        if let Some(error) = error {
+            with_org(store, &scope.organization, |_, db| {
+                Ok(search_again(db, scope, transfer::now() + REPEAT)?)
+            })?;
+            return Err(error);
+        }
         with_org(store, &scope.organization, |_, db| {
             for id in &ids {
+                // A list of invoices is not kept. If the ERP asks for it again, it is made again.
                 db.execute(
-                    "UPDATE erp_requests SET answered=1
+                    "UPDATE erp_requests SET answered=1, due=0,
+                         attempts=CASE kind WHEN ?4 THEN 0 ELSE attempts END,
+                         result=CASE kind WHEN ?4 THEN NULL ELSE result END
                      WHERE connection=?1 AND company=?2 AND id=?3",
-                    [&scope.connection, &scope.company, id],
+                    [&*scope.connection, &*scope.company, &**id, unlinked::FIND],
                 )?;
             }
             Ok(())
@@ -738,6 +817,7 @@ impl Pending {
             outcome,
             document,
             reason: reason.map(str::to_owned),
+            data: None,
         }
     }
 
@@ -750,19 +830,51 @@ impl Pending {
 async fn carry_out(
     session: &Session<'_>,
     store: &Arc<Store>,
+    revision: &str,
     scope: &Scope,
     pending: &Pending,
 ) -> Result<RequestResult, Error> {
-    if pending.kind != UPLOAD {
+    let known = [UPLOAD, unlinked::FIND, unlinked::LINK];
+    if !known.contains(&pending.kind.as_str()) {
         return Ok(pending.result(RequestOutcome::Unsupported, None, None));
     }
     let allowed = || {
         with_org(store, &scope.organization, |_, db| {
-            Ok(saved(db, scope)?.uploads)
+            Ok(saved(db, scope)?.accepts().contains(&pending.kind))
         })
     };
     if !allowed()? {
         return Ok(pending.result(RequestOutcome::NotAllowed, None, None));
+    }
+    if pending.kind == unlinked::FIND {
+        let Ok(input) = serde_json::from_str(&pending.input) else {
+            return Ok(pending.refused("rejected"));
+        };
+        let found = unlinked::find(store, revision, scope, &input).await?;
+        return Ok(RequestResult {
+            data: Some(found),
+            ..pending.result(RequestOutcome::Done, None, None)
+        });
+    }
+    if pending.kind == unlinked::LINK {
+        let Ok(input) = serde_json::from_str::<unlinked::LinkInput>(&pending.input) else {
+            return Ok(pending.refused("rejected"));
+        };
+        let allowed = |db: &Connection| Ok(saved(db, scope)?.links);
+        return Ok(
+            match unlinked::link(store, revision, scope, &input, &allowed).await? {
+                unlinked::Linked::Now => {
+                    pending.result(RequestOutcome::Done, Some(input.document), None)
+                }
+                unlinked::Linked::Before => {
+                    pending.result(RequestOutcome::Known, Some(input.document), None)
+                }
+                unlinked::Linked::NotAllowed => {
+                    pending.result(RequestOutcome::NotAllowed, None, None)
+                }
+                unlinked::Linked::Refused(code) => pending.refused(code),
+            },
+        );
     }
     #[derive(Deserialize)]
     struct Upload {
