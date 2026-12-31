@@ -141,31 +141,11 @@ pub async fn recognize(pdf: &[u8]) -> Option<String> {
     {
         return Some(text);
     }
-    let prefix = dir.path().join("page");
-    let render = [
-        "-f",
-        "1",
-        "-l",
-        "1",
-        "-scale-to",
-        "2400",
-        "-singlefile",
-        "-png",
-        input,
-        prefix.to_str()?,
-    ];
-    tools.run("pdftoppm", &render, TOOL_TIME).await.ok()?;
-    let page = prefix.with_extension("png");
     let languages = tools.ocr_languages(TOOL_TIME).await?;
-    tools
-        .run(
-            "tesseract",
-            &[page.to_str()?, "stdout", "-l", &languages],
-            TOOL_TIME,
-        )
+    crate::pdf_text::scanned_page(&tools, input, dir.path(), 1, &languages, 2 * TOOL_TIME)
         .await
         .ok()
-        .and_then(text)
+        .filter(|text| !text.trim().is_empty())
 }
 
 /// An unreviewed invoice for the Inbox, with what the scan or its sender says about it.

@@ -472,6 +472,10 @@ pub fn settle(s: &mut State, text: &dyn Fn(&Document) -> PdfText) -> Vec<String>
     for index in waiting {
         let doc = s.documents[index].clone();
         let current = text(&doc);
+        // The PDF is read again. Until then, the tags from its old text stay.
+        if !doc.tags.awaiting_text && current == PdfText::Pending {
+            continue;
+        }
         if !doc.tags.awaiting_text
             && doc.tags.retry_text.as_deref() == Some(text_fingerprint(&current).as_str())
         {

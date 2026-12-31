@@ -611,6 +611,12 @@ fn migrate(db: &mut Connection) -> Result<()> {
     if !has_e_invoice {
         tx.execute_batch("ALTER TABLE document_text ADD COLUMN e_invoice TEXT;")?;
     }
+    // Version 2 only changed the text of scanned pages, so other PDFs need not be read again.
+    tx.execute(
+        "UPDATE document_text SET version = 2
+         WHERE version = 1 AND ocr_pages = 0 AND unread_pages = 0",
+        [],
+    )?;
     let has_digest: bool = tx.query_row(
         "SELECT count(*) > 0 FROM pragma_table_info('notifications') WHERE name = 'digest'",
         [],

@@ -411,12 +411,7 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
         }
         let ocr = match &languages {
             Some(languages) => {
-                // Whole lines, because a search for columns can lose the amounts at the right.
-                let output = ["--psm", "6", "tsv"];
-                let page = index + 1;
-                ocr_page(tools, &input, dir.path(), page, languages, left(), &output)
-                    .await
-                    .map(|output| lines::arrange(&output))
+                scanned_page(tools, &input, dir.path(), index + 1, languages, left()).await
             }
             None => Err(RunError::Missing),
         };
@@ -447,6 +442,26 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
     finish(texts, pages, read, limits)
 }
 
+/// The text of a page that is an image, with its lines and columns.
+pub(crate) async fn scanned_page(
+    tools: &Tools,
+    input: &str,
+    dir: &Path,
+    page: usize,
+    languages: &str,
+    time: Duration,
+) -> Result<String, RunError> {
+    let started = Instant::now();
+    let left = || time.saturating_sub(started.elapsed());
+    let image = page_image(tools, input, dir, page, left()).await?;
+    let reading = Instant::now();
+    let blocks = ocr(tools, &image, languages, left(), &["tsv"]).await?;
+    // Reading photos as text takes very long.
+    let time = left().min(4 * reading.elapsed().max(Duration::from_secs(1)));
+    let whole = ocr(tools, &image, languages, time, &["--psm", "6", "tsv"]).await;
+    Ok(lines::arrange(&blocks, &whole.unwrap_or_default()))
+}
+
 /// Extra arguments for Tesseract can choose another output than plain text.
 pub(crate) async fn ocr_page(
     tools: &Tools,
@@ -457,6 +472,20 @@ pub(crate) async fn ocr_page(
     time: Duration,
     output: &[&str],
 ) -> Result<String, RunError> {
+    let started = Instant::now();
+    let image = page_image(tools, input, dir, page, time).await?;
+    let time = time.saturating_sub(started.elapsed());
+    ocr(tools, &image, languages, time, output).await
+}
+
+/// Draws the page. The file is deleted with the result.
+async fn page_image(
+    tools: &Tools,
+    input: &str,
+    dir: &Path,
+    page: usize,
+    time: Duration,
+) -> Result<tempfile::TempPath, RunError> {
     if time.is_zero() {
         return Err(RunError::Failed("The time limit was reached".into()));
     }
@@ -478,21 +507,24 @@ pub(crate) async fn ocr_page(
         &prefix_arg,
     ];
     tools.run("pdftoppm", &args, time).await?;
-    let image = prefix.with_extension("png");
-    let image_arg = image.to_string_lossy();
-    let started = Instant::now();
-    let args = [&[&image_arg, "stdout", "-l", languages], output].concat();
+    let image = tempfile::TempPath::try_from_path(prefix.with_extension("png"));
+    image.map_err(|error| RunError::Failed(format!("pdftoppm: {error}")))
+}
+
+async fn ocr(
+    tools: &Tools,
+    image: &Path,
+    languages: &str,
+    time: Duration,
+    output: &[&str],
+) -> Result<String, RunError> {
+    let image = image.to_string_lossy();
+    let args = [&[&image, "stdout", "-l", languages], output].concat();
     let text = tools
-        .run_up_to(
-            "tesseract",
-            &args,
-            time.saturating_sub(started.elapsed()),
-            MAX_OCR_OUTPUT,
-        )
-        .await;
-    let _ = tokio::fs::remove_file(&image).await;
+        .run_up_to("tesseract", &args, time, MAX_OCR_OUTPUT)
+        .await?;
     // The extractor joins physical pages with form feeds after reading them.
-    Ok(String::from_utf8_lossy(&text?).replace('\u{c}', "\n"))
+    Ok(String::from_utf8_lossy(&text).replace('\u{c}', "\n"))
 }
 
 /// Read the text of new invoices, and of older ones that have none yet, newest first.
@@ -739,6 +771,27 @@ mod tests {
             .unwrap();
         assert_eq!(store.pdf_text(&a).unwrap(), PdfText::Pending);
         assert_eq!(store.missing_texts(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_scans_are_read_again_after_the_text_of_scans_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let printed = add(&store, "a", "org", b"%PDF-1.7 a");
+        let scan = add(&store, "b", "org", b"%PDF-1.7 b");
+        for (doc, ocr_pages) in [(&printed, 0), (&scan, 1)] {
+            let text = Extraction {
+                ocr_pages,
+                ..extraction(TextStatus::Extracted, "x")
+            };
+            store.save_text("org", &doc.pdf_sha256, &text).unwrap();
+        }
+        let sql = "UPDATE document_text SET version = 1";
+        store.db.lock().unwrap().execute(sql, []).unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_ne!(store.pdf_text(&printed).unwrap(), PdfText::Pending);
+        assert_eq!(store.pdf_text(&scan).unwrap(), PdfText::Pending);
     }
 
     #[test]
