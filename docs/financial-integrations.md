@@ -163,7 +163,7 @@ BillCraft answers requests of an unknown kind as unsupported. It remembers finis
 The plugin's page shows whether the connection works and when a change or request last arrived.
 
 - Turning the connection off, another credential or another company ends the open request at once.
-- After an error BillCraft waits longer before each new attempt, up to five minutes. If a proxy ends requests early, BillCraft asks the ERP to answer sooner. Allow requests of at least 40 seconds in the ERP's web server to avoid this.
+- After an error BillCraft waits longer before each new attempt, up to five minutes, or one minute if the ERP cannot be reached. An upload that is waiting then stays in line for most of a day. If a proxy ends requests early, BillCraft asks the ERP to answer sooner. Allow requests of at least 40 seconds in the ERP's web server to avoid this.
 - Only one BillCraft can use the live connection of a company. A second one, such as a copy of the same data, shows that it is in use and continues with scheduled reads.
 - While the live connection works, the ERP does not also send notifications for the same changes.
 - An open request holds up no transfers, bank reads or shutdown.

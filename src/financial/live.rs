@@ -45,14 +45,32 @@ const UPLOAD: &str = "upload";
 const WAIT: u16 = if cfg!(test) { 1 } else { 25 };
 /// An answer that came faster did not wait.
 const WAITED: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 2000 });
+/// Connecting fails after 3 seconds. Only a request that took longer was ended on the way.
+const CONNECTED: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 /// How often the connections are compared with the settings.
 const TICK: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 1000 });
 const ATTEMPTS: u32 = 5;
+/// While the ERP cannot be reached, a request waits for most of a day.
+const OUTAGE_ATTEMPTS: u32 = 100;
+/// How long to carry out requests before asking for changes again.
+const SLICE: Duration = Duration::from_secs(5);
+/// The ERP keeps the list this long for a BillCraft that was just closed.
+const RESERVED: Duration = seconds(90);
 const ANSWERS: usize = 50;
 const REMEMBERED: i64 = 90 * 24 * 3600;
 
 const fn seconds(count: u64) -> Duration {
     Duration::from_millis(count * if cfg!(test) { 20 } else { 1000 })
+}
+
+/// Withdraws what people in the ERP may ask for. The permission belongs to one company.
+pub(super) fn revoke(db: &Connection, org: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE erp_live SET uploads=0 WHERE connection IN
+         (SELECT id FROM erp_connections WHERE org_id=?1)",
+        [org],
+    )?;
+    Ok(())
 }
 
 /// What the settings page shows about each organization's connection.
@@ -209,8 +227,9 @@ pub async fn run(store: Arc<Store>) {
     // Dropping a task drops its lifeline, which ends a request that is still waiting. This also
     // happens when BillCraft stops.
     let mut open: HashMap<String, (String, tokio::task::JoinSet<()>)> = HashMap::new();
-    // Tells this process apart from another BillCraft with a copy of the same data.
-    let reader = crate::model::new_id();
+    // Tell this process apart from another BillCraft with a copy of the same data, and organizations
+    // with the same company apart from each other.
+    let mut readers: HashMap<String, String> = HashMap::new();
     let mut tick = tokio::time::interval(TICK);
     loop {
         tick.tick().await;
@@ -219,6 +238,9 @@ pub async fn run(store: Arc<Store>) {
         };
         open.retain(|org, (revision, _)| wanted.get(org) == Some(revision));
         for (org, revision) in wanted {
+            let reader = readers
+                .entry(org.clone())
+                .or_insert_with(crate::model::new_id);
             open.entry(org.clone()).or_insert_with(|| {
                 let mut task = tokio::task::JoinSet::new();
                 task.spawn(keep_open(
@@ -285,24 +307,30 @@ impl Pace {
         if !empty {
             return Duration::ZERO;
         }
-        if took < WAITED {
-            // The ERP is too busy to let requests wait, or was asked not to.
-            return seconds(10);
+        let waited = took >= WAITED;
+        if waited || self.wait == 0 {
+            self.steady += 1;
         }
-        self.steady += 1;
         if self.steady >= 30 && self.wait < WAIT {
             self.steady = 0;
-            self.wait = (self.wait * 2).clamp(1, WAIT);
+            self.wait = (self.wait * 2).max(3).min(WAIT);
         }
-        Duration::ZERO
+        if waited {
+            Duration::ZERO
+        } else {
+            // The ERP is too busy to let requests wait, or was asked not to.
+            seconds(10)
+        }
     }
 
     /// Something between BillCraft and the ERP may not allow requests to last this long.
     fn cut_off(&mut self, outcome: Outcome, status: Option<u16>, took: Duration) -> bool {
-        let cut = took >= WAITED
-            && self.wait > 0
-            && (matches!(outcome, Outcome::TimedOut | Outcome::Unreachable)
-                || matches!(status, Some(408 | 502 | 504)));
+        let cut = self.wait > 0
+            && match outcome {
+                Outcome::Unreachable => took >= CONNECTED,
+                Outcome::TimedOut => took >= WAITED,
+                _ => took >= WAITED && matches!(status, Some(408 | 502 | 504)),
+            };
         if cut {
             self.steady = 0;
             self.wait = if self.wait > 4 { self.wait / 2 } else { 0 };
@@ -314,10 +342,16 @@ impl Pace {
         self.failures += 1;
         seconds((1_u64 << self.failures.min(9)).min(300))
     }
+
+    /// Asking an ERP that is off or out of reach costs nothing, for example after the computer slept.
+    fn unreachable(&mut self) -> Duration {
+        self.failed().min(seconds(60))
+    }
 }
 
 async fn keep_open(store: Arc<Store>, org: String, revision: String, reader: String) {
     let mut pace = Pace::new();
+    let start = Instant::now();
     store.erp_live.change(&org, &revision, |_| {});
     loop {
         let (error, took) = match converse(&store, &org, &revision, &reader, &mut pace).await {
@@ -339,9 +373,16 @@ async fn keep_open(store: Arc<Store>, org: String, revision: String, reader: Str
             }
             Error::Erp(_, Some(409)) => {
                 pace.failures = 0;
-                (Condition::Occupied, None, None, seconds(20))
+                // Usually this BillCraft was only restarted.
+                let condition = if start.elapsed() < RESERVED {
+                    Condition::Connecting
+                } else {
+                    Condition::Occupied
+                };
+                (condition, None, None, seconds(20))
             }
-            Error::Erp(Outcome::EndpointMissing, status) => {
+            // Frappe answers with 417 if a method does not exist.
+            Error::Erp(Outcome::EndpointMissing, status) | Error::Erp(_, status @ Some(417)) => {
                 let missing = Some(Outcome::EndpointMissing);
                 (Condition::ModuleOutdated, missing, status, seconds(300))
             }
@@ -353,7 +394,10 @@ async fn keep_open(store: Arc<Store>, org: String, revision: String, reader: Str
             Error::Erp(outcome, status) => {
                 let first = pace.failures == 0;
                 let cut = pace.cut_off(outcome, status, took);
-                let pause = pace.failed();
+                let pause = match outcome {
+                    Outcome::Unreachable | Outcome::TimedOut => pace.unreachable(),
+                    _ => pace.failed(),
+                };
                 if cut && first {
                     // Asking again with a shorter wait usually works, so this is no problem yet.
                     tokio::time::sleep(seconds(1)).await;
@@ -399,17 +443,19 @@ async fn converse(
     })
     .map_err(at_once)?;
     loop {
-        work(&session, store, &scope).await.map_err(at_once)?;
+        let answered = work(&session, store, &scope).await.map_err(at_once)?;
+        let due = next_due(store, &scope).map_err(at_once)?;
+        // Results that could not be sent must not hold up the changes, but are sent again soon.
+        let longest = if answered {
+            pace.wait
+        } else {
+            pace.wait.min(10)
+        };
         let saved = with_org(store, org, |_, db| Ok(saved(db, &scope)?)).map_err(at_once)?;
         let request = Request::ReadChanges {
             reader: reader.to_owned(),
             position: saved.position,
-            // Something that failed is tried again soon.
-            wait_seconds: if unfinished(store, &scope).map_err(at_once)? {
-                0
-            } else {
-                pace.wait
-            },
+            wait_seconds: due.map_or(longest, |due| longest.min(due)),
             accepts: saved
                 .uploads
                 .then(|| UPLOAD.to_owned())
@@ -431,7 +477,10 @@ async fn converse(
             seen.http_status = None;
             seen.contact_at = Some(transfer::now());
         });
-        tokio::time::sleep(pause).await;
+        // The next request in line does not wait.
+        if due != Some(0) {
+            tokio::time::sleep(pause).await;
+        }
     }
 }
 
@@ -443,8 +492,7 @@ fn receive(store: &Store, revision: &str, scope: &Scope, batch: ChangeBatch) -> 
         let tx = db.transaction()?;
         service::seen(&tx, org, revision)?;
         let time = transfer::now();
-        let heard = batch.reset
-            || !batch.bank_periods.is_empty()
+        let heard = !batch.bank_periods.is_empty()
             || !batch.invoices.is_empty()
             || !batch.requests.is_empty();
         if batch.reset {
@@ -474,7 +522,7 @@ fn receive(store: &Store, revision: &str, scope: &Scope, batch: ChangeBatch) -> 
             ],
         )?;
         tx.commit()?;
-        Ok(heard)
+        Ok(heard || batch.reset)
     })?;
     if due {
         store.erp_wanted.notify_one();
@@ -512,19 +560,30 @@ struct Pending {
     attempts: u32,
 }
 
-/// Whether a request has no result yet, or the ERP does not have the result.
-fn unfinished(store: &Store, scope: &Scope) -> Result<bool, Error> {
+/// The seconds until the next request without a result can be carried out.
+fn next_due(store: &Store, scope: &Scope) -> Result<Option<u16>, Error> {
     let db = store.db.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM erp_requests WHERE connection=?1 AND company=?2 AND answered=0)",
+    let due: Option<i64> = db.query_row(
+        "SELECT min(due) FROM erp_requests
+         WHERE connection=?1 AND company=?2 AND answered=0 AND result IS NULL",
         [&scope.connection, &scope.company],
         |row| row.get(0),
-    )?)
+    )?;
+    Ok(due.map(|due| (due - transfer::now()).clamp(0, WAIT.into()) as u16))
 }
 
-/// Carries out requests and sends their results.
-async fn work(session: &Session<'_>, store: &Arc<Store>, scope: &Scope) -> Result<(), Error> {
-    loop {
+/// The credential or the settings are the problem, not one request.
+const fn concerns_all(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Erp(_, Some(401)) | Error::Changed(_) | Error::Missing | Error::Storage(_)
+    )
+}
+
+/// Carries out requests for a while and sends their results. Returns whether the ERP has them all.
+async fn work(session: &Session<'_>, store: &Arc<Store>, scope: &Scope) -> Result<bool, Error> {
+    let start = Instant::now();
+    while start.elapsed() < SLICE {
         let pending = with_org(store, &scope.organization, |_, db| {
             Ok(db
                 .query_row(
@@ -544,17 +603,31 @@ async fn work(session: &Session<'_>, store: &Arc<Store>, scope: &Scope) -> Resul
                 .optional()?)
         })?;
         let Some(pending) = pending else { break };
-        let result = match carry_out(session, store, scope, &pending).await {
-            Ok(result) => Some(result),
-            // The credential or the settings are the problem, not this request.
+        let (result, limited) = match carry_out(session, store, scope, &pending).await {
+            Ok(result) => (Some(result), None),
             Err(error @ (Error::Erp(_, Some(401)) | Error::Changed(_) | Error::Missing)) => {
                 return Err(error)
             }
-            // One request that keeps failing must not hold up the changes.
-            Err(_) if pending.attempts + 1 >= ATTEMPTS => {
-                Some(pending.result(RequestOutcome::Refused, None, Some("unavailable")))
+            Err(error) => {
+                let limit = match error {
+                    Error::RateLimited(_)
+                    | Error::Erp(
+                        Outcome::Unreachable
+                        | Outcome::TimedOut
+                        | Outcome::RateLimited
+                        | Outcome::ErpError,
+                        _,
+                    ) => OUTAGE_ATTEMPTS,
+                    _ => ATTEMPTS,
+                };
+                // One request that keeps failing must not hold up the changes.
+                let refused =
+                    (pending.attempts + 1 >= limit).then(|| pending.refused("unavailable"));
+                (
+                    refused,
+                    Some(error).filter(|error| matches!(error, Error::RateLimited(_))),
+                )
             }
-            Err(_) => None,
         };
         let result = result
             .map(|result| serde_json::to_string(&result))
@@ -569,8 +642,15 @@ async fn work(session: &Session<'_>, store: &Arc<Store>, scope: &Scope) -> Resul
             )?;
             Ok(())
         })?;
+        if let Some(error) = limited {
+            return Err(error);
+        }
     }
-    answer(session, store, scope).await
+    match answer(session, store, scope).await {
+        Ok(()) => Ok(true),
+        Err(error) if concerns_all(&error) => Err(error),
+        Err(_) => Ok(false),
+    }
 }
 
 async fn answer(session: &Session<'_>, store: &Store, scope: &Scope) -> Result<(), Error> {
@@ -641,10 +721,12 @@ async fn carry_out(
     if pending.kind != UPLOAD {
         return Ok(pending.result(RequestOutcome::Unsupported, None, None));
     }
-    // Asked right before the action, because an administrator can change it at any time.
-    if !with_org(store, &scope.organization, |_, db| {
-        Ok(saved(db, scope)?.uploads)
-    })? {
+    let allowed = || {
+        with_org(store, &scope.organization, |_, db| {
+            Ok(saved(db, scope)?.uploads)
+        })
+    };
+    if !allowed()? {
         return Ok(pending.result(RequestOutcome::NotAllowed, None, None));
     }
     #[derive(Deserialize)]
@@ -667,12 +749,24 @@ async fn carry_out(
         Ok(_) => return Err(Error::Erp(Outcome::AdapterError, None)),
         // The person deleted the file, or it changed.
         Err(Error::Erp(_, Some(400 | 409))) => return Ok(pending.refused("missing")),
+        // The file arrived, but it is not the one that the request describes.
+        Err(Error::Erp(Outcome::AdapterError, _)) if session.take_received().is_some() => {
+            return Ok(pending.refused("missing"))
+        }
         Err(error) => return Err(error),
     };
     let Some(pdf) = pdf.filter(|pdf| pdf.starts_with(b"%PDF-")) else {
         return Ok(pending.refused("rejected"));
     };
-    into_inbox(store, scope, pending, &upload.file_name, pdf).await
+    let mut metadata = crate::scan::Metadata::default();
+    if let Some(text) = crate::scan::recognize(&pdf).await {
+        metadata.fill_missing(&text);
+    }
+    // An administrator can have changed it meanwhile.
+    if !allowed()? {
+        return Ok(pending.result(RequestOutcome::NotAllowed, None, None));
+    }
+    into_inbox(store, scope, pending, &upload.file_name, metadata, pdf).await
 }
 
 const REQUEST: &str = "erp_request";
@@ -682,12 +776,9 @@ async fn into_inbox(
     scope: &Scope,
     pending: &Pending,
     file_name: &str,
+    metadata: crate::scan::Metadata,
     pdf: Vec<u8>,
 ) -> Result<RequestResult, Error> {
-    let mut metadata = crate::scan::Metadata::default();
-    if let Some(text) = crate::scan::recognize(&pdf).await {
-        metadata.fill_missing(&text);
-    }
     let mut doc = crate::scan::document(store, &scope.organization, metadata);
     doc.metadata
         .insert("file_name".into(), file_name.trim().into());
@@ -758,13 +849,22 @@ mod tests {
             assert_eq!(pace.wait, expected);
         }
         assert!(!pace.cut_off(Outcome::ErpError, Some(504), WAITED));
+        for _ in 0..30 {
+            assert_eq!(pace.answered(&batch(false), Duration::ZERO), seconds(10));
+        }
+        assert_eq!(pace.wait, WAIT.min(3), "the proxy may allow it again");
         pace.wait = 12;
-        assert!(!pace.cut_off(Outcome::Unreachable, None, Duration::ZERO));
+        assert!(
+            !pace.cut_off(Outcome::Unreachable, None, WAITED),
+            "a failed connection"
+        );
+        assert!(pace.cut_off(Outcome::Unreachable, None, CONNECTED));
         assert!(!pace.cut_off(Outcome::ErpError, Some(500), WAITED));
 
         let pauses: Vec<_> = (0..10).map(|_| pace.failed()).collect();
         assert_eq!(pauses[..3], [seconds(2), seconds(4), seconds(8)]);
         assert_eq!(pauses[9], seconds(300));
+        assert_eq!(pace.unreachable(), seconds(60));
         pace.answered(&batch(false), WAITED);
         assert_eq!(pace.failed(), seconds(2));
 

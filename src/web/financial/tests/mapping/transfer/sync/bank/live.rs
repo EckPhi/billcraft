@@ -227,6 +227,48 @@ async fn requests_need_a_permission_and_get_a_result() {
     let origin = world.books().origins[&world.fixture.org].clone();
     world.fixture.save(&origin, "Another GmbH").await;
     assert_eq!(world.live(|_| true).await["uploads"], false);
+    world.fixture.save(&origin, "Example GmbH").await;
+    assert_eq!(world.live(|_| true).await["uploads"], false);
+}
+
+#[tokio::test]
+async fn an_outage_refuses_no_file() {
+    let world = World::new().await;
+    let _live = world.open().await;
+    assert_eq!(world.uploads(true).await, StatusCode::OK);
+    let down = (0..200).map(|_| plan(Operation::ReadUpload, 503, false));
+    world.books().plans.extend(down);
+    world.asks("patient", "upload", b"%PDF-1.7 patient");
+    for _ in 0..8 {
+        let reads = world.count(Operation::ReadUpload);
+        let due = "UPDATE erp_requests SET due=0";
+        let store = world.fixture.store.clone();
+        store.db.lock().unwrap().execute(due, []).unwrap();
+        wait_for(|| (world.count(Operation::ReadUpload) > reads).then_some(())).await;
+    }
+    assert!(world.books().feed.results.is_empty());
+    world.books().plans.clear();
+    let due = "UPDATE erp_requests SET due=0";
+    let store = world.fixture.store.clone();
+    store.db.lock().unwrap().execute(due, []).unwrap();
+    let result = world.result("patient").await;
+    assert_eq!(result.outcome, RequestOutcome::Done);
+}
+
+#[tokio::test]
+async fn turning_uploads_off_stops_a_file_on_its_way() {
+    let world = World::new().await;
+    let _live = world.open().await;
+    assert_eq!(world.uploads(true).await, StatusCode::OK);
+    let store = world.fixture.store.clone();
+    world.books().during_upload = Some(Box::new(move || {
+        let off = "UPDATE erp_live SET uploads=0";
+        store.db.lock().unwrap().execute(off, []).unwrap();
+    }));
+    world.asks("late", "upload", b"%PDF-1.7 late");
+    let result = world.result("late").await;
+    assert_eq!(result.outcome, RequestOutcome::NotAllowed);
+    assert_eq!(world.inbox(), 0);
 }
 
 #[tokio::test]
@@ -244,6 +286,7 @@ async fn an_interruption_repeats_no_request() {
     wait_for(|| (world.books().feed.results.len() >= 4).then_some(())).await;
     // The ERP was restored from a backup, and sends the request again.
     drop(live);
+    wait_for(|| (!world.waiting()).then_some(())).await;
     let again = {
         let mut books = world.books();
         books.feed.results.clear();
@@ -252,7 +295,10 @@ async fn an_interruption_repeats_no_request() {
         std::mem::take(&mut books.feed.batches).swap_remove(0)
     };
     let _live = Live::start(&world);
-    world.condition("connected").await;
+    wait_for(|| world.waiting().then_some(())).await;
+    // The first answer was a reset.
+    let resets = world.count(Operation::ReadChanges);
+    wait_for(|| (world.count(Operation::ReadChanges) > resets).then_some(())).await;
     world.books().feed.batches.push(again);
     let result = world.result("once").await;
     assert_eq!(result.outcome, RequestOutcome::Done);
@@ -277,7 +323,7 @@ async fn a_file_that_keeps_failing_does_not_hold_up_changes() {
     world.books().feed.batches.push(change);
     wait_for(|| (world.count(Operation::BookedTransactions) > reads).then_some(())).await;
     assert!(world.books().feed.results.is_empty());
-    let expire = "UPDATE erp_requests SET due=0, attempts=4";
+    let expire = "UPDATE erp_requests SET due=0, attempts=99";
     world
         .fixture
         .store
@@ -297,13 +343,14 @@ async fn problems_are_shown_and_the_connection_returns() {
     for (status, condition) in [
         (409, "occupied"),
         (404, "module_outdated"),
+        (417, "module_outdated"),
         (503, "interrupted"),
     ] {
         world.books().status = Some(status);
         let live = world.condition(condition).await;
         assert!(!live["status"]["contact_at"].is_null());
         world.books().status = None;
-        if status == 404 {
+        if condition == "module_outdated" {
             // This pause is long, because only an update of the ERP helps.
             assert_eq!(world.fixture.disable().await.0, StatusCode::OK);
             assert_eq!(world.fixture.enable().await.0, StatusCode::OK);

@@ -4241,7 +4241,10 @@ function erpSetup(packageId, plugin) {
     const follow = async () => {
       if (!live?.isConnected || org !== currentOrg) return;
       const now = await api("GET", "/api/erp-connection").catch(() => null);
-      if (now?.connection?.revision === connection.revision && now.connection.live) live.replaceChildren(...erpLiveState(now.connection.live));
+      if (!live.isConnected || org !== currentOrg) return;
+      // Turned off elsewhere, or by a rejected credential.
+      if (now && now.connection?.revision !== connection.revision) return draw(now, "The connection was changed", unsaved());
+      if (now?.connection.live) live.replaceChildren(...erpLiveState(now.connection.live));
       setTimeout(follow, 5000);
     };
     if (live) setTimeout(follow, connection.live.status?.condition === "connected" ? 5000 : 1500);

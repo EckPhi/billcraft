@@ -23,7 +23,7 @@ const FUEL_PER_BYTE: u64 = 1_000;
 pub(super) const MAX_RUNS: u32 = 4;
 pub(super) static RUNS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(MAX_RUNS as usize);
-/// Requests that wait for changes spend their time idle, so they must not use up the runs above.
+/// Requests that wait for changes or a file spend their time idle, so they must not use up the runs above.
 pub(super) static WAITING_RUNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
 pub type Permit = tokio::sync::SemaphorePermit<'static>;
 

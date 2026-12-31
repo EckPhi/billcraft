@@ -185,7 +185,7 @@ impl Connection {
         };
         let request = invocation.request.clone();
         let runs = match request.operation() {
-            Operation::ReadChanges => &wasm::WAITING_RUNS,
+            Operation::ReadChanges | Operation::ReadUpload => &wasm::WAITING_RUNS,
             _ => &wasm::RUNS,
         };
         let Ok(permit) = runs.acquire().await else {

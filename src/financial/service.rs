@@ -321,6 +321,7 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
                 unattended: false,
             };
             super::link::storage::clear_work(db, org)?;
+            super::live::revoke(db, org)?;
             storage::save(db, org, &record)?;
         }
         overview_in(&store.erp_live, state, db, org)

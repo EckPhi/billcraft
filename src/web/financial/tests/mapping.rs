@@ -195,6 +195,8 @@ struct Books {
     feed: Feed,
     /// Runs during the next request.
     meanwhile: Option<Hook>,
+    /// Runs while BillCraft fetches a file.
+    during_upload: Option<Hook>,
 }
 
 /// The list of the live connection, without the time limits and the other readers of a real module.
@@ -641,6 +643,12 @@ impl World {
                 let meanwhile = books.lock().unwrap().meanwhile.take();
                 if let Some(action) = meanwhile {
                     action();
+                }
+                if operation == Operation::ReadUpload {
+                    let action = books.lock().unwrap().during_upload.take();
+                    if let Some(action) = action {
+                        action();
+                    }
                 }
                 let (reply, status, plan) = {
                     let mut books = books.lock().unwrap();
