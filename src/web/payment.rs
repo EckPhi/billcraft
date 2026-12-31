@@ -510,8 +510,13 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
         .analysis
         .as_ref()
         .map(|analysis| analysis.detailed_invoice.clone());
-    let mut e_invoice = None;
+    let (mut e_invoice, mut ibans, mut collection) = (None, Vec::new(), false);
     if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
+        collection = crate::payment::invoice::mentions_collection(&text.text);
+        ibans = crate::iban_check::found(text)
+            .into_iter()
+            .map(|(iban, page)| json!({"iban": iban, "page": page}))
+            .collect();
         e_invoice = match &text.e_invoice {
             Some(crate::einvoice::Reading::Data(data)) => {
                 invoice_suggestions.extend(data.suggestions());
@@ -545,7 +550,7 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
     );
     let template = setup.settings.template.as_ref().filter(|_| recognizes);
     Ok(
-        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"e_invoice":e_invoice,"invoice_detail_suggestions":detail_suggestions,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
+        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"e_invoice":e_invoice,"found_ibans":ibans,"collection":collection,"invoice_detail_suggestions":detail_suggestions,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
     )
 }
 pub(super) async fn analyze(

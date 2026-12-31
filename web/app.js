@@ -1574,6 +1574,7 @@ function docPane(d, extra, review, sourceLabel) {
       paintHint(name);
       retainDraft();
       if (name === "amount") askForType();
+      if (Object.hasOwn(vendorLabels, name)) showVendorUpdate();
       summarize();
     }));
   };
@@ -1589,6 +1590,7 @@ function docPane(d, extra, review, sourceLabel) {
       }
       if (name === "type" || name === "amount") askForType();
       if (review) summarize();
+      if (Object.hasOwn(vendorLabels, name)) showVendorUpdate();
     };
     if (name === "type") input.onchange = onEdit;
     else input.addEventListener("input", onEdit);
@@ -1619,6 +1621,7 @@ function docPane(d, extra, review, sourceLabel) {
           retainDraft();
           if (name === "amount") askForType();
           summarize();
+          if (Object.hasOwn(vendorLabels, name)) showVendorUpdate();
         },
       });
     }
@@ -1649,7 +1652,7 @@ function docPane(d, extra, review, sourceLabel) {
   const vendorGrid = h("div", { class: "grid2" }, ...issuer.map((key) => controls[key]));
   const vendorDetails = h("details", {}, h("summary", {}, "Vendor details"), vendorGrid);
   let currentLayout;
-  const detailEditor = invoiceDetailEditor(d, controls, Boolean(review), retained?.details, retained?.detailSources, () => { if (review) { retainDraft(); summarize(); } }, typeField, picks);
+  const detailEditor = invoiceDetailEditor(d, controls, Boolean(review), retained?.details, retained?.detailSources, () => { if (review) { retainDraft(); summarize(); } showVendorUpdate(); }, typeField, picks);
   let savedAmount = String(d.amount ?? "");
   let saving = false;
   let paymentEvidence;
@@ -1658,6 +1661,45 @@ function docPane(d, extra, review, sourceLabel) {
   let reviewPane;
   let summarize = () => {};
   const amount = h("span", { class: "amount-big" });
+  const vendorUpdate = vendorUpdateNotice(d, async (send) => {
+    if (saving) throw new Error("Wait for the invoice to finish saving.");
+    // After a conflict, the notice has to show the vendor as it is now.
+    try { await send(); } finally { await reload("vendors"); showVendorUpdate(); }
+    // Drawing the page again would lose edits outside the Inbox, which keeps them as a draft.
+    if (!review || saving || reviewPane.isConnected === false) return;
+    retainDraft();
+    render();
+  });
+  const showVendorUpdate = () => {
+    if (!paymentEvidence) return;
+    const suggestions = paymentEvidence.invoice_suggestions || {};
+    const values = Object.fromEntries(Object.entries(INVOICE_VENDOR_FIELDS).map(([key, name]) =>
+      [key, f[name].value || (edited.has(name) || reviewed.has(name) ? "" : suggestions[name]?.value)]));
+    // Once a person changed an IBAN in the account rows, the rows win over what was found in the text.
+    // Saving stores untouched rows too, so rows with the same IBANs say nothing about a review.
+    const edits = detailEditor.patch(false).accounts?.filter((account) => account.iban);
+    const ibansOf = (accounts) => [...new Set(accounts.map((account) => plainIban(account.iban)))].sort();
+    // The rows are only filled from these suggestions, and not from every account in the text.
+    const suggested = (paymentEvidence.invoice_detail_suggestions?.details?.accounts || [])
+      .map((account) => ({ iban: account.iban?.value })).filter((account) => account.iban);
+    const rows = edits || paymentEvidence.invoice_details?.accounts?.filter((account) => account.iban);
+    const reviewedAccounts = Boolean(rows) && ibansOf(rows).join() !== ibansOf(suggested).join();
+    const read = new Set(ibansOf([...invoiceBankAccounts({ ...paymentEvidence, invoice_details: null }), ...(paymentEvidence.found_ibans || [])]));
+    const found = reviewedAccounts ? [] : paymentEvidence.found_ibans || [];
+    const saved = S.vendors.find((vendor) => vendor.id === d.vendor_id)?.iban;
+    // People pay what the page shows, so the saved IBAN in the e-invoice data alone hides nothing.
+    const onPage = found.filter(({ page }) => page).map(({ iban }) => iban);
+    const onlyInData = (iban) => otherIban({ iban: saved }, onPage) && plainIban(iban) === plainIban(saved);
+    const labeled = (edits || invoiceBankAccounts(paymentEvidence))
+      .filter((account) => reviewedAccounts || !onlyInData(account.iban))
+      .map((account) => ({ ...account, labeled: !paymentEvidence.collection || !read.has(plainIban(account.iban)) }));
+    const others = found.filter(({ iban }) => !onlyInData(iban)).map(({ iban, page }) => ({ iban, evidence: page ? { page, quote: iban } : null }));
+    const evidence = Object.fromEntries(Object.entries(INVOICE_VENDOR_FIELDS).map(([key, name]) => {
+      const suggestion = suggestions[name];
+      return [key, suggestion?.value === values[key] && !suggestion?.e_invoice ? suggestion?.evidence : null];
+    }));
+    vendorUpdate.show(values, [...labeled, ...others], sourceOrg, evidence);
+  };
   askForType();
   const receiveInvoiceSuggestions = (data, org) => {
     paymentEvidence = data;
@@ -1714,6 +1756,7 @@ function docPane(d, extra, review, sourceLabel) {
       if (!data.invoice_text_pending) picks.ready();
     }
     askForType();
+    showVendorUpdate();
   };
   const saved = { ...savedVendorDetails, vendor: d.vendor, invoice_id: d.invoice_id,
     date: d.date, currency: d.currency, type: d.type || d.doc_type, note: d.note };
@@ -1860,7 +1903,8 @@ function docPane(d, extra, review, sourceLabel) {
       folds.recipient.element.hidden = recipient.hidden;
       picks.changed();
     };
-    const mailNote = mailCheckNote(d);
+    // The notice about the vendor says more about another IBAN than the note in the list.
+    const mailNote = notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : null;
     const more = h("button", { type: "button", class: "btn", "aria-haspopup": "true", onclick: () => {
       const item = (label, onclick, attrs = {}) => h("button", { type: "button", class: "mi", onclick: () => { close(); return onclick(); }, ...attrs }, label);
       const close = popup(more, [
@@ -1878,7 +1922,7 @@ function docPane(d, extra, review, sourceLabel) {
             h("div", { class: "muted small" }, `${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`)),
           amount, extra?.close),
         h("div", { class: "review-scroll" },
-          h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, mailNote) : null, typeQuestion, paymentNotices),
+          h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, mailNote) : null, typeQuestion, paymentNotices, vendorUpdate.element),
           picker.element, detailEditor.parts.main, payment,
           h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
           erpPaymentLine(d.id), erpLinkLine(d.id), erpTransferLine(d.id),
@@ -1899,6 +1943,7 @@ function docPane(d, extra, review, sourceLabel) {
       paymentPanel(d, receiveInvoiceSuggestions, undefined, false, false),
       detailEditor.accounts,
       h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
+      vendorUpdate.element,
       basicGrid,
       vendorDetails,
       detailEditor.form,
@@ -3367,7 +3412,9 @@ function mailCheckNote(d) {
   const check = d.email?.check;
   if (check?.verdict === "waiting") return h("span", { class: "small muted" }, "Checking if it is an invoice…");
   if (check?.verdict === "uncertain") return h("span", { class: "small" }, "Not sure if it is an invoice. ", check.reason);
-  return notAnInvoice(d) ? h("span", { class: "small" }, check.reason) : null;
+  if (notAnInvoice(d)) return h("span", { class: "small" }, check.reason);
+  const vendor = S.vendors.find((v) => v.id === d.vendor_id);
+  return otherIban(vendor, check?.ibans) ? h("span", { class: "small" }, `Shows another IBAN than the one saved for ${vendor.name}.`) : null;
 }
 
 function inboxPage() {
@@ -3510,14 +3557,17 @@ function inboxPage() {
         const waiting = !result?.waiting ? "" : result.waiting === 1
           ? ". 1 PDF stays in the Inbox, because it is not clear that it is an invoice"
           : `. ${result.waiting} PDFs stay in the Inbox, because it is not clear that they are invoices`;
-        toast(autoAccept ? `${name}: invoices are accepted automatically from now on${waiting}` : `${name} will be ignored`);
+        const held = !result?.other_iban ? "" : result.other_iban === 1
+          ? ". 1 invoice stays in the Inbox, because its IBAN is not the saved one"
+          : `. ${result.other_iban} invoices stay in the Inbox, because their IBAN is not the saved one`;
+        toast(autoAccept ? `${name}: invoices are accepted automatically from now on${waiting}${held}` : `${name} will be ignored`);
         await reload("docs", "vendors", "state");
         render();
       };
       const hidden = pending.some((d) => d.vendor_id === vendor.id && !visible.includes(d));
       if (inboxView.sourceKey === "all" && !hidden) return apply();
       const scope = autoAccept
-        ? `This will accept all pending invoices for ${name}, including those not shown here. PDFs from emails that BillCraft is not sure about stay in the Inbox. Future email invoices from ${name} will be accepted automatically.`
+        ? `This will accept all pending invoices for ${name}, including those not shown here. PDFs from emails that BillCraft is not sure about stay in the Inbox, and so do invoices with another IBAN than the saved one. Future email invoices from ${name} will be accepted automatically.`
         : `This will ignore all pending documents for ${name}, including those not shown here. Future emails from ${name} will be ignored.`;
       confirmBox(label, scope + (autoAccept ? " Accepted invoices are queued for automatic export where configured." : ""), label, apply);
     };
@@ -6064,6 +6114,132 @@ function invoiceBankAccounts(data) {
       Object.fromEntries(Object.entries(printed).filter(([, field]) => field.state === "value")),
       "Printed invoice account"));
   return [...extracted, ...printed].filter((account) => account.iban);
+}
+
+// Values that only differ in how they are written count as the same.
+const plainText = (value) => String(value ?? "").trim().toLowerCase();
+const VENDOR_COMPARE = {
+  contact_email: plainText,
+  website: (value) => plainText(value).replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, ""),
+  postal_address: (value) => plainText(value).replace(/stra(ß|ss)e(?![\p{L}])/gu, "str").match(/[\p{L}\p{N}]+/gu)?.sort().join(" ") || "",
+  tax_id: (value) => plainText(value).replace(/[^\p{L}\p{N}]/gu, ""),
+  vat_id: (value) => plainText(value).replace(/[^\p{L}\p{N}]/gu, ""),
+};
+const VENDOR_LABELS = { contact_email: "Email", website: "Website", postal_address: "Address", tax_id: "Tax ID", vat_id: "VAT ID" };
+const plainIban = (value) => String(value ?? "").replace(/\s/g, "").toUpperCase();
+const printIban = (value) => plainIban(value).replace(/(.{4})(?=.)/g, "$1 ");
+const otherIban = (vendor, ibans) => Boolean(vendor?.iban && ibans?.length)
+  && !ibans.some((iban) => plainIban(iban) === plainIban(vendor.iban));
+
+// What the invoice says about the seller that the vendor does not have, or has in another way.
+// `values` has the invoice's details by vendor field, `accounts` its bank accounts, and `evidence` the
+// place of a detail in the PDF.
+function vendorDifferences(vendor, values, accounts, evidence = {}) {
+  const rows = Object.keys(VENDOR_LABELS).flatMap((key) => {
+    const same = VENDOR_COMPARE[key];
+    const value = String(values[key] ?? "").trim();
+    if (!same(value) || same(value) === same(vendor[key])) return [];
+    return [{ key, label: VENDOR_LABELS[key], saved: vendor[key] || "", value, evidence: evidence[key] }];
+  });
+  const known = new Map();
+  for (const account of accounts) {
+    const iban = plainIban(account.iban);
+    if (iban && !known.get(iban)?.bic) known.set(iban, { ...known.get(iban), ...account, iban });
+  }
+  const choices = [...known.values()];
+  const same = known.get(plainIban(vendor.iban));
+  if (same?.bic && !vendor.bic) rows.unshift({ key: "bic", label: "BIC", saved: "", value: same.bic });
+  if (choices.length && !same) rows.unshift({ key: "iban", label: "IBAN", saved: vendor.iban || "", choices });
+  return rows;
+}
+
+// The notice in an invoice that offers to update its vendor. Without a click, the vendor stays as it is.
+function vendorUpdateNotice(doc, update) {
+  const element = h("div");
+  // A tick only counts for the values that the person saw.
+  const ticks = new Map();
+  const seen = (row) => JSON.stringify([row.saved, row.value, row.choices?.map(({ iban, bic, labeled }) => [iban, bic, labeled])]);
+  const ticked = { get: (row) => ticks.get(row.key)?.seen === seen(row) ? ticks.get(row.key).on : undefined,
+    set: (row, on) => ticks.set(row.key, { seen: seen(row), on }) };
+  let chosenIban = "";
+  let shown;
+  const show = (values, accounts, org, evidence) => {
+    const vendor = S.vendors.find((item) => item.id === doc.vendor_id);
+    const rows = vendor && currentOrg === org ? vendorDifferences(vendor, values, accounts, evidence) : [];
+    // A redraw would interrupt the person and make screen readers repeat the notice.
+    const next = JSON.stringify([vendor, rows]);
+    if (next === shown) return;
+    shown = next;
+    if (!rows.length) return element.replaceChildren();
+    const bank = rows.find((row) => row.key === "iban");
+    if (bank && ticked.get(bank) === undefined) chosenIban = bank.choices.length === 1 ? bank.choices[0].iban : "";
+    const ownIban = bank && !bank.choices.some((choice) => choice.labeled) ? "Check that the IBAN on the invoice is the vendor's and not your own." : null;
+    const button = h("button", { type: "button", class: "btn sm primary" }, "Update vendor");
+    const refresh = () => { button.disabled = !rows.some((row) => ticked.get(row)); };
+    const line = (row) => {
+      // A person has to choose what replaces a saved value, and which of several accounts to save.
+      // An account without a label can belong to the customer, for example for a direct debit.
+      if (ticked.get(row) === undefined) ticked.set(row, !row.saved && (row.key !== "iban" || row.choices.length === 1 && row.choices[0].labeled));
+      const box = h("input", { type: "checkbox", checked: ticked.get(row), disabled: row.key === "iban" && !chosenIban,
+        "aria-label": `${row.saved ? "Replace" : "Add"} ${row.label}`,
+        onchange: () => { ticked.set(row, box.checked); refresh(); } });
+      let value = row.value;
+      const pageButton = () => {
+        const place = row.key === "iban" ? row.choices.find((item) => item.iban === chosenIban)?.evidence : row.evidence;
+        return place ? [h("button", { type: "button", class: "btn sm", "aria-label": `Source for ${row.label}, page ${place.page}`,
+          onclick: () => paymentSource(doc, place, org, null, "Invoice source") }, `Page ${place.page}`)] : [];
+      };
+      const page = h("span", {}, pageButton());
+      if (row.key === "iban") {
+        const name = (choice) => [printIban(choice.iban), choice.payee].filter(Boolean).join(" · ");
+        value = row.choices.length === 1 ? name(row.choices[0])
+          : sel(chosenIban, [["", "Choose an IBAN…"], ...row.choices.map((choice) => [choice.iban, name(choice)])], { "aria-label": "IBAN from the invoice", onchange: (event) => {
+            chosenIban = event.target.value;
+            box.disabled = !chosenIban;
+            box.checked = Boolean(chosenIban);
+            ticked.set(row, box.checked);
+            page.replaceChildren(...pageButton());
+            refresh();
+          } });
+      }
+      return h("div", { class: "vendor-difference" }, box, h("b", {}, row.label),
+        h("div", {}, h("span", { class: "muted" }, row.saved ? (row.key === "iban" ? printIban(row.saved) : row.saved) : "empty", " → "), value), page);
+    };
+    const save = async () => {
+      const chosen = rows.filter((row) => ticked.get(row));
+      const payload = Object.fromEntries(chosen.map((row) => [row.key, row.key === "iban" ? chosenIban : row.value]));
+      const expected = Object.fromEntries(chosen.map((row) => [row.key, vendor[row.key] || ""]));
+      if (payload.iban) {
+        // The old BIC belongs to the old account.
+        payload.bic = bank.choices.find((choice) => choice.iban === chosenIban).bic || "";
+        expected.bic = vendor.bic || "";
+      }
+      if (currentOrg !== org) throw new Error("The organization changed. Open the invoice again.");
+      await update(() => api("PATCH", `/api/vendors/${vendor.id}`, { ...payload, expected }));
+      toast(`${vendor.name} updated`);
+    };
+    button.onclick = async () => {
+      if (bank?.saved && ticked.get(bank)) {
+        return confirmBox("Replace the saved IBAN?", [
+          h("span", { style: "display:block" }, `Saved for ${vendor.name}: ${printIban(bank.saved)}`),
+          h("span", { style: "display:block" }, `On this invoice: ${printIban(chosenIban)}`),
+          h("span", { style: "display:block;margin-top:10px" }, "Criminals send invoices with their own IBAN. Ask the vendor first, with a phone number or address that you already know and not one from this invoice."),
+          ownIban ? h("span", { style: "display:block;margin-top:10px" }, ownIban) : null,
+        ], "Replace IBAN", save);
+      }
+      button.disabled = true;
+      try { await save(); } catch (error) { fail(error); } finally { refresh(); }
+    };
+    element.replaceChildren(h("div", { class: "notice vendor-update" },
+      bank?.saved ? h("p", {}, h("b", {}, `This invoice shows another IBAN than the one saved for ${vendor.name}.`), " Check with the vendor before you pay.") : null,
+      vendor.vat_id && rows.some((row) => row.key === "vat_id") ? h("p", {}, `The VAT ID is different. Check that ${vendor.name} is the right vendor.`) : null,
+      h("p", {}, `Details on this invoice that are missing or different for ${vendor.name}:`),
+      rows.map(line),
+      ownIban ? h("p", { class: "small" }, ownIban) : null,
+      h("div", { class: "row" }, button)));
+    refresh();
+  };
+  return { element, show };
 }
 
 function vendorBankAccountOptions(accounts, inputs, invoice) {

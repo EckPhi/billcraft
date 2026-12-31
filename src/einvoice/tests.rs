@@ -365,11 +365,22 @@ fn many_files_with_long_numbers_are_paired_quickly() {
     let xml = xml.replace("INV-77", &"7".repeat(200)).into_bytes();
     let pdfs = (0..300).map(|n| (format!("{n}.pdf"), b"%PDF".to_vec()));
     let xmls = (0..150).map(|n| (format!("x{n}.xml"), xml.clone()));
-    let started = std::time::Instant::now();
     let long = (0..2).map(|n| (format!("{n}{}", "7".repeat(500_000)), b"%PDF".to_vec()));
+    // Only the pairing is timed. Making the readable pages takes most of the time in a debug build.
+    let read = Reading::of(&xml);
+    let names: Vec<_> = (0..100).map(|n| format!("x{n}.xml")).collect();
+    let named: Vec<_> = names.iter().map(|name| (name.as_str(), &read)).collect();
+    for files in [long.clone().collect::<Vec<_>>(), pdfs.clone().collect()] {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, _)| (name.as_str(), None))
+            .collect();
+        let started = std::time::Instant::now();
+        pair(&files, &named, true);
+        assert!(started.elapsed().as_secs() < 20);
+    }
     let (found, _) = intake(long.chain(xmls.clone()).collect(), true);
     assert_eq!(found.len(), 102);
     let (found, problems) = intake(pdfs.chain(xmls).collect(), true);
     assert_eq!((found.len(), problems.len()), (400, 50));
-    assert!(started.elapsed().as_secs() < 20);
 }
