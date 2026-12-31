@@ -304,6 +304,10 @@ pub struct Vendor {
     #[serde(default)]
     pub org_id: String,
     pub name: String,
+    /// Other spellings, such as the name of a merged duplicate. New invoices with one of them belong
+    /// to this vendor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_names: Vec<String>,
     /// Email domains whose invoices belong to this vendor.
     #[serde(default)]
     pub domains: Vec<String>,
@@ -329,6 +333,7 @@ impl Vendor {
             id: new_id(),
             org_id: org_id.into(),
             name: name.into(),
+            other_names: Vec::new(),
             domains: Vec::new(),
             sender_addresses: Vec::new(),
             profile: VendorProfile::default(),
@@ -452,6 +457,15 @@ fn similar(a: &str, b: &str, allowed_edits: usize) -> bool {
 }
 
 impl Vendor {
+    /// Saves other spellings, each once and without the name itself.
+    pub fn set_other_names(&mut self, names: impl IntoIterator<Item = String>) {
+        let mut seen = std::collections::HashSet::from([self.name.to_lowercase()]);
+        let names = names.into_iter().map(|name| name.trim().to_owned());
+        self.other_names = names
+            .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+            .collect();
+    }
+
     /// Forgets register values that were replaced completely, and the source once none is left.
     pub fn settle_register_source(&mut self) {
         let Some(source) = &mut self.register_source else {

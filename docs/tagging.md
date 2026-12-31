@@ -91,7 +91,8 @@ A rule assigns at most one tag per group. Rules are ordered: when several match,
 wins each group, while the others still add their tags in other groups and their ungrouped
 tags. Your manual changes always win over rules (see above), and the invoice details name the
 rule behind each automatic tag. Disabled rules don't run. Deleting a vendor disables the rules
-that test for it; a rule left without tags after a tag is deleted is disabled too.
+that test for it. Merging a duplicate into another vendor moves its rules, but does not run them
+again on older invoices, and a rule that tested for both vendors is disabled. A rule left without tags after a tag is deleted is disabled too.
 
 Rules tag new invoices when they arrive and run again when you change an invoice's vendor.
 When a rule tests the PDF text, a new invoice is tagged again once its text is read, and its

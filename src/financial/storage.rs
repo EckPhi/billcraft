@@ -3,7 +3,7 @@
 use crate::secrets::{erp_place, Vault};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS erp_connections (
@@ -278,6 +278,59 @@ pub fn save_mapping(
             params![connection.id, connection.company, key, local],
         )?,
     };
+    Ok(())
+}
+
+/// The ERP record of a vendor in each company that the organization's connection was used for.
+pub fn vendor_targets(
+    db: &Connection,
+    org: &str,
+    vendor: &str,
+) -> rusqlite::Result<BTreeMap<String, Target>> {
+    db.prepare(
+        "SELECT company, target_id, label, detail FROM erp_mappings
+         WHERE connection_id IN (SELECT id FROM erp_connections WHERE org_id = ?1)
+             AND kind = 'vendor' AND local_id = ?2",
+    )?
+    .query_map([org, vendor], |row| {
+        Ok((
+            row.get(0)?,
+            Target {
+                id: row.get(1)?,
+                label: row.get(2)?,
+                detail: row.get(3)?,
+                group: None,
+            },
+        ))
+    })?
+    .collect()
+}
+
+/// Moves the mappings of a merged vendor. If both vendors have one for a company, the duplicate's only
+/// counts for the companies in `replace`. Call it in a transaction.
+pub fn move_vendor(
+    db: &Connection,
+    org: &str,
+    from: &str,
+    to: &str,
+    replace: &[String],
+) -> rusqlite::Result<()> {
+    const MINE: &str = "connection_id IN (SELECT id FROM erp_connections WHERE org_id = ?1)
+         AND kind = 'vendor' AND local_id = ?2";
+    for company in replace {
+        db.execute(
+            &format!("DELETE FROM erp_mappings WHERE {MINE} AND company = ?3"),
+            [org, to, company],
+        )?;
+    }
+    db.execute(
+        &format!("UPDATE OR IGNORE erp_mappings SET local_id = ?3 WHERE {MINE}"),
+        [org, from, to],
+    )?;
+    db.execute(
+        &format!("DELETE FROM erp_mappings WHERE {MINE}"),
+        [org, from],
+    )?;
     Ok(())
 }
 

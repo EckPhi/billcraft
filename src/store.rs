@@ -173,9 +173,12 @@ impl Store {
         let mut state = self.lock();
         let before = state.clone();
         let out = f(&mut state);
-        if let Err(error) =
-            database::save_changes(&mut self.db.lock().unwrap(), &before, &mut state)
-        {
+        if let Err(error) = database::save_changes(
+            &mut self.db.lock().unwrap(),
+            &before,
+            &mut state,
+            |_| Ok(()),
+        ) {
             *state = before;
             return Err(error);
         }
@@ -183,6 +186,33 @@ impl Store {
         self.text_wanted.notify_one();
         self.erp_wanted.notify_one();
         Ok(out)
+    }
+
+    /// Changes documents and other rows in one transaction. Nothing is changed if `f` refuses.
+    pub fn update_documents_with<T, E>(
+        &self,
+        f: impl FnOnce(&mut State, &rusqlite::Connection) -> Result<T, E>,
+        save: impl FnOnce(&rusqlite::Connection, &T) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Result<T, E>> {
+        let mut state = self.lock();
+        let before = state.clone();
+        let mut db = self.db.lock().unwrap();
+        let out = match f(&mut state, &db) {
+            Ok(out) => out,
+            Err(refused) => {
+                *state = before;
+                return Ok(Err(refused));
+            }
+        };
+        if let Err(error) =
+            database::save_changes(&mut db, &before, &mut state, |tx| save(tx, &out))
+        {
+            *state = before;
+            return Err(error);
+        }
+        self.text_wanted.notify_one();
+        self.erp_wanted.notify_one();
+        Ok(Ok(out))
     }
 
     /// Reserve before submission; persist before allowing network I/O. Unknown outcomes are not refunded.
@@ -469,8 +499,21 @@ impl Store {
                     return Ok(Some(vendor.clone()));
                 }
             }
-            unique(vendors.filter(|v| !name.is_empty() && v.name.eq_ignore_ascii_case(name)))
-                .map(|vendor| vendor.cloned())
+            if name.is_empty() {
+                return Ok(None);
+            }
+            // A vendor's own name counts more than another spelling of a merged one.
+            let named = unique(
+                vendors
+                    .clone()
+                    .filter(|v| v.name.eq_ignore_ascii_case(name)),
+            )?;
+            if named.is_some() {
+                return Ok(named.cloned());
+            }
+            let lowercase = name.to_lowercase();
+            let other = |v: &&Vendor| v.other_names.iter().any(|n| n.to_lowercase() == lowercase);
+            unique(vendors.filter(other)).map(|vendor| vendor.cloned())
         };
         match self.read(find) {
             Ok(Some(vendor)) => Some(vendor),

@@ -232,8 +232,14 @@ pub fn add_document(db: &mut Connection, doc: &Document) -> Result<()> {
     Ok(())
 }
 
-pub fn save_changes(db: &mut Connection, before: &State, after: &mut State) -> Result<()> {
+pub fn save_changes(
+    db: &mut Connection,
+    before: &State,
+    after: &mut State,
+    more: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
     let tx = db.transaction()?;
+    more(&tx)?;
     save_state(&tx, after)?;
     let mut old: HashMap<_, _> = before.documents.iter().map(|doc| (&doc.id, doc)).collect();
     for doc in &after.documents {
