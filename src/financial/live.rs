@@ -61,6 +61,8 @@ const RESERVED: Duration = seconds(90);
 const ANSWERS: usize = 50;
 /// Lists of invoices are long, and a request to the ERP may have 512 KiB.
 const ANSWER_BYTES: usize = 256 * 1024;
+/// A search takes a while, so this many seconds pass before the next one if the ERP did not take the result.
+const REPEAT: i64 = 60;
 const REMEMBERED: i64 = 90 * 24 * 3600;
 
 pub(super) const fn seconds(count: u64) -> Duration {
@@ -84,6 +86,16 @@ pub(super) fn forget_found(db: &Connection, org: &str) -> rusqlite::Result<()> {
          WHERE kind=?2 AND (result IS NOT NULL OR answered=0) AND connection IN
          (SELECT id FROM erp_connections WHERE org_id=?1)",
         [org, unlinked::FIND],
+    )?;
+    Ok(())
+}
+
+/// Drops finished lists that the ERP did not get. Until it is back, somebody can delete or exclude an invoice.
+fn search_again(db: &Connection, scope: &Scope, due: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE erp_requests SET result=NULL, attempts=0, due=?4
+         WHERE connection=?1 AND company=?2 AND kind=?3 AND answered=0 AND result LIKE '%\"data\":{%'",
+        params![scope.connection, scope.company, unlinked::FIND, due],
     )?;
     Ok(())
 }
@@ -658,6 +670,10 @@ async fn work(
     revision: &str,
     scope: &Scope,
 ) -> Result<bool, Error> {
+    // BillCraft stopped before it sent them.
+    with_org(store, &scope.organization, |_, db| {
+        Ok(search_again(db, scope, 0)?)
+    })?;
     let start = Instant::now();
     while start.elapsed() < SLICE {
         let pending = with_org(store, &scope.organization, |_, db| {
@@ -722,6 +738,10 @@ async fn work(
         if let Some(error) = limited {
             return Err(error);
         }
+        if found {
+            // The next request can take long, or stop everything.
+            break;
+        }
     }
     match answer(session, store, scope).await {
         Ok(()) => Ok(true),
@@ -764,16 +784,8 @@ async fn answer(session: &Session<'_>, store: &Store, scope: &Scope) -> Result<(
             Err(error) => Some(error),
         };
         if let Some(error) = error {
-            // Invoices can be deleted or excluded until the ERP is back, so they are searched again.
             with_org(store, &scope.organization, |_, db| {
-                for id in &ids {
-                    db.execute(
-                        "UPDATE erp_requests SET result=NULL, due=?5 + (10 << min(attempts, 6))
-                         WHERE connection=?1 AND company=?2 AND id=?3 AND kind=?4 AND result LIKE '%\"data\":{%'",
-                        params![scope.connection, scope.company, id, unlinked::FIND, transfer::now()],
-                    )?;
-                }
-                Ok(())
+                Ok(search_again(db, scope, transfer::now() + REPEAT)?)
             })?;
             return Err(error);
         }
