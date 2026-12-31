@@ -202,7 +202,7 @@ impl InvoiceKind {
     }
 
     /// Invoices leave the field out, as adapters without credit notes refuse unknown fields.
-    pub(super) fn is_invoice(&self) -> bool {
+    pub(crate) fn is_invoice(&self) -> bool {
         *self == Self::Invoice
     }
 }
@@ -263,14 +263,16 @@ pub struct InvoiceContent {
     pub payment: Option<PaymentDetails>,
 }
 
-/// The ERP's own view of a posted invoice. It never proves a bank payment, because a credit note or
-/// a payment without a bank booking lowers the open amount as well.
+/// The ERP's own view of a posted invoice or credit note. It never proves a bank payment, because a
+/// credit note or a payment without a bank booking lowers the open amount as well.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settlement {
-    /// Still open after all payments and credits. Negative if too much was paid.
+    /// Still open after all payments and credits. Negative if too much was paid. For a credit note,
+    /// what the supplier still owes.
     pub open: Money,
-    /// Settled by credit notes, write-offs and discounts instead of payments. Never negative.
+    /// Settled by credit notes, write-offs and discounts instead of payments. Never negative. For a
+    /// credit note, what is assigned to invoices.
     pub credited: Money,
 }
 
@@ -693,6 +695,9 @@ pub struct BankTransaction {
 #[serde(deny_unknown_fields)]
 pub struct Allocation {
     pub version: RecordVersion,
+    /// The kind of the record in `invoice`. A bank refund of a credit note is an incoming booking.
+    #[serde(default, skip_serializing_if = "InvoiceKind::is_invoice")]
+    pub kind: InvoiceKind,
     pub invoice: RecordId,
     pub transaction: RecordId,
     pub booking_date: NaiveDate,

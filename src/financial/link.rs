@@ -129,6 +129,11 @@ impl Link {
         })
     }
 
+    /// What the posted ERP record is.
+    pub fn kind(&self) -> Option<InvoiceKind> {
+        self.settled.as_ref().map(|settled| settled.kind)
+    }
+
     pub fn record_id(&self, scope: &Scope) -> RecordId {
         transfer::record_id(scope, RecordKind::Invoice, &self.record)
     }

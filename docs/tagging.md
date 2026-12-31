@@ -150,6 +150,8 @@ the preview, and save to the folder or download a ZIP with the same files:
 - Only payments that the ERP confirms with a bank booking count. The invoice date is never used
   instead. An invoice that was paid in two months is in both, each time with the first booking date
   and the amount paid in that month. Refunds are named `refund-20.00`.
+- A supplier credit note is in the month in which the refund was booked, as its own document. One that is
+  assigned to an invoice instead has no booking, so no package contains it.
 - An invoice is **blocked** if you can correct the reason, such as a missing or ambiguous tag of a
   group in the path, a missing tag of a group that blocks export, a missing PDF, an unconfirmed
   payment, or an invoice that is not accepted. The package does not contain it, and the report gives
@@ -161,7 +163,7 @@ the preview, and save to the folder or download a ZIP with the same files:
 - Invoices that are not in the ERP have no booking, so no package contains them. This includes
   private invoices that are never sent to the ERP.
 - A month is **incomplete** if its bank data is not complete or not recent, an invoice is blocked, a
-  payment is not confirmed, the ERP has a paid invoice that BillCraft does not have, or a tagging
+  payment is not confirmed, the ERP has a paid invoice or a refunded credit note that BillCraft does not have, or a tagging
   rule could not be checked. You can export it anyway. The preview, the report and `incomplete`
   lines in the manifest give the reasons.
 - If a PDF is damaged or disappears, nothing is exported.
@@ -171,11 +173,14 @@ which repeats on each line. `other_months` names the other months with a confirm
 same invoice at the time of the export, so a later payment in another month leads to a correction. The manifest is written last, so a month folder without one
 is not finished. Export it again to complete it.
 
+The last column, `document_type`, is `invoice` or `credit_note`. For a credit note, `allocated_amount` and
+`invoice_total` are negative. The column is empty on lines that are not `exported`.
+
 If a supplier's name comes from a company register, `supplier_source` has the credit of the register,
 `supplier_source_reference` its reference and `supplier_source_date` the date of the lookup.
 `supplier_name_changed` is `yes` if the name was edited in BillCraft since then, otherwise `no`. The report lists the
 same under **Sources of supplier names**. A new or removed credit alone does not lead to a correction, and packages
-from versions before 2.14.0 stay without these columns.
+from versions before 2.14.0 stay without these columns and without `document_type`.
 
 Exporting an unchanged month again gives the same run ID and files. If an invoice, tag or payment of
 the month changed, the preview offers a **correction**. It adds the new files with
