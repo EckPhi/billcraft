@@ -429,6 +429,8 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .inv-row .r { text-align: right; white-space: nowrap; }
 .inv-row .v { display: flex; align-items: center; gap: 7px; font-weight: 550; }
 .inv-row .sub { color: var(--muted-fg); font-size: 13px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inv-row .excerpt { color: var(--muted-fg); font-size: 13px; margin-top: 3px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.inv-row .excerpt mark { background: #f59e0b59; color: inherit; border-radius: 2px; }
 .inv-row .amt { font-weight: 600; font-variant-numeric: tabular-nums; }
 
 .pane { display: flex; flex-direction: column; min-height: 0; overflow: auto; }

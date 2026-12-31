@@ -397,7 +397,7 @@ backups retain referenced tags/groups, required groups and manual overrides, whi
 omitting rule definitions and destination settings. Backups without saved credentials retain
 safe custom folder-pattern settings.
 
-### PDF text for tagging rules
+### PDF text for tagging rules and search
 
 BillCraft reads the text of every invoice PDF in the background, whether it came from a
 website, an email or an upload, so tagging rules can look inside the PDF and not only at the
@@ -420,6 +420,19 @@ includes them with English and German OCR data. On a desktop, install them (macO
 `/opt/homebrew/bin` and `/usr/local/bin`, so the macOS app finds Homebrew's tools when started
 from the Finder. On Windows, it finds both without changes to `PATH`. After installing them, restart BillCraft: invoices that could not be read
 for lack of tools are read again.
+
+The search under **All Invoices** also looks inside the PDFs, for example for a meter number, an
+address or an item. If an invoice only matches there, the list shows the words around the match.
+The search runs on your BillCraft server and sends nothing to another service:
+
+- Enter at least 3 letters or digits. Shorter searches only look at the vendor, invoice number,
+  file name, note, email subject and amount.
+- Upper and lower case, accents and line breaks don't matter. `Müller` also finds `Mueller` and
+  `Muller`, and both of these find `Müller`. `Straße` and `Strasse` find each other.
+- Spaces inside numbers with at least 6 digits don't matter: `12345678` also finds `12 34 56 78`. In
+  shorter numbers, only a space before the thousands is skipped: `1234` finds `1 234`, but `119` does
+  not find `1 19 %`.
+- If the text of some invoices is missing, the list says how many the search could miss.
 
 Limits per PDF: the first 200 pages, OCR for up to 20 image-only pages, 1 MiB of text and
 60 seconds. An invoice past a limit is marked as partly read.

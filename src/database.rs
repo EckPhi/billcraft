@@ -410,16 +410,11 @@ fn optional_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<St
 
 pub fn invoices(db: &Connection, org: &str, query: &InvoiceQuery) -> Result<serde_json::Value> {
     let mut filters = String::from("org_id = ? AND status = 'accepted' AND deleted_at IS NULL");
-    let search = query.search.to_lowercase();
     let mut values = vec![org];
     for (value, condition) in [
         (query.period.as_str(), "period = ?"),
         (query.vendor.as_str(), "vendor_id = ?"),
         (query.integration.as_str(), "integration_id = ?"),
-        (
-            search.as_str(),
-            "EXISTS (SELECT 1 FROM json_each(search_fields) WHERE instr(value, ?) > 0)",
-        ),
     ] {
         if !value.is_empty() {
             filters.push_str(" AND ");
@@ -450,6 +445,25 @@ pub fn invoices(db: &Connection, org: &str, query: &InvoiceQuery) -> Result<serd
             " AND period = ?"
         });
         values.push(group);
+    }
+    let found = if query.search.is_empty() {
+        None
+    } else {
+        // Once, because the queries below would each search all the texts again.
+        Some(crate::invoice_search::find(
+            db,
+            &filters,
+            &values,
+            &query.search,
+        )?)
+    };
+    let found_ids = found
+        .as_ref()
+        .map(|found| serde_json::to_string(&found.ids))
+        .transpose()?;
+    if let Some(ids) = &found_ids {
+        filters.push_str(" AND id IN (SELECT value FROM json_each(?))");
+        values.push(ids);
     }
     let order = if query.session {
         "session_day DESC, date DESC, id DESC"
@@ -494,9 +508,18 @@ pub fn invoices(db: &Connection, org: &str, query: &InvoiceQuery) -> Result<serd
     let periods = stmt
         .query_map([org], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(
-        serde_json::json!({ "docs": docs, "total": total, "offset": offset, "limit": PAGE_SIZE, "periods": periods }),
-    )
+    let mut page = serde_json::json!({ "docs": docs, "total": total, "offset": offset, "limit": PAGE_SIZE, "periods": periods });
+    if let Some(mut found) = found {
+        let shown = docs.iter().map(|doc| &doc.id);
+        let excerpts: HashMap<_, _> = shown
+            .filter_map(|id| Some((id, found.excerpts.remove(id)?)))
+            .collect();
+        page["pdf_search"] = serde_json::json!({
+            "excerpts": excerpts, "fields_only": found.fields_only,
+            "waiting": found.waiting, "unread": found.unread,
+        });
+    }
+    Ok(page)
 }
 
 /// Older records may lack the PDF checksum, which PDF text and duplicate detection are keyed
