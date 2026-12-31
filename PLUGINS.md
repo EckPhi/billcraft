@@ -900,6 +900,14 @@ Pass it on if the destination has a place for it, such as a note or description,
 name was changed. Do not add it to the vendor name, because destinations match vendors by name. The
 included webhook sends the same `vendorSource`, and the included email lists the sources below the invoices.
 
+#### Tags
+
+`classification.tags` of a document lists the tags that the invoice shows in BillCraft, each with its `name`.
+Send them if the destination has tags. They are additional information, so do not fail a delivery because
+of them. If the destination does not accept some of them, return a `note` next to the `reference`, for example
+`{"reference":"…","note":"Sent without the tag Office"}`. BillCraft shows it with the invoice's export. A
+`note` needs BillCraft 2.14.0, and results for each document of a batch cannot have one.
+
 #### Failure codes
 
 Every `error`, shared or per document, can have a `code` next to it. Set `minBillCraftVersion` to
@@ -933,7 +941,7 @@ some documents.
 The optional import `billcraft_exporter_v1.call(input: i32, length: i32, output: i32, capacity: i32) -> i32`
 takes a JSON request and copies the JSON reply into the caller's output buffer. The return value
 is its length. Calls are bounded, and the same operation or HTTP endpoint can be used once per
-invocation. The sandbox exposes no WASI imports.
+invocation, unless the endpoint sets `maxCalls`. The sandbox exposes no WASI imports.
 
 An invocation may use 32 MiB of linear memory, 2 MiB of input, and 25 million fuel plus 1,000
 per input byte. A delivery has 90 seconds, and an email gets more time for large attachments.
@@ -949,7 +957,7 @@ Once a server answers with a 2xx status, a reply that breaks off still counts as
 An `error` from any host request can have a `code` from the table above. Return it with your own
 error unless you know better. A request without an answer has the code `partial_delivery`, while a
 server that could not be reached has `service_unavailable`. Once a delivery request succeeded or was
-not answered, every later `error` has `partial_delivery`. The HTTP statuses 500, 502, 504 and 524 count
+not answered, every later `error` has `partial_delivery`, except after requests to `temporaryEndpoints`. The HTTP statuses 500, 502, 504 and 524 count
 as no answer, because the service can have saved the document before. After a delivery request without an
 answer, BillCraft records a possible partial delivery even if the exporter returns `temporary_failure` or
 `service_unavailable`, because exporters built for earlier versions use these codes for such statuses.
@@ -961,10 +969,12 @@ Earlier versions of BillCraft ignore the field.
 
 HTTP endpoints name an exact `url` or a destination `urlField`. They can append a fixed
 `suffix` or, for a multipart follow-up, insert a prior response's `id` path segment using
-`responseIdFrom`. GET with `body: "none"` is for probes. POST accepts `json`, `json_pdf`
+`responseIdFrom`. GET with `body: "none"` is for probes. With `"lookup": true`, a delivery can use it too,
+and the request can have a `query` object with text values, which BillCraft adds to the address. `maxCalls` (1 to 32)
+allows several requests to a lookup or a `json` endpoint in one delivery. Both settings need BillCraft 2.14.0. POST accepts `json`, `json_pdf`
 (injects `pdfBase64`), `json_pdf_batch` (injects it into each object in the ordered
 `documents` array), or `multipart` (takes a `field`, `filename` and optional text
-`fields` and attaches the original PDF). The host supplies declared headers, including
+`fields` and attaches the original PDF; since BillCraft 2.14.0, a list of texts repeats a field). The host supplies declared headers, including
 `headersField` and `credentialField`. Users may set `Host` in their own headers. BillCraft
 rejects `Content-Length`, `Transfer-Encoding`, and `Upgrade`. Redirects are disabled. Configured HTTP and HTTPS
 targets may be on private networks, including a locally hosted Paperless instance.

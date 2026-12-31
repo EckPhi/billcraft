@@ -1972,7 +1972,7 @@ function docPane(d, extra, review, sourceLabel) {
   };
   const exports = Object.entries(d.exports || {}).map(([id, e]) => {
     const dest = S.destinations.find((x) => x.id === id);
-    return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, e.status), " ", dest ? dest.name || dest.type : "Removed destination", " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, e.error) : null, exportNextStep(dest, e), e.warnings?.length ? h("div", { class: "muted" }, "Missing recommended tags: " + e.warnings.map((g) => g.name).join(", ")) : null);
+    return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, e.status), " ", dest ? dest.name || dest.type : "Removed destination", " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, e.error) : null, e.note ? h("div", { class: "muted" }, e.note) : null, exportNextStep(dest, e), e.warnings?.length ? h("div", { class: "muted" }, "Missing recommended tags: " + e.warnings.map((g) => g.name).join(", ")) : null);
   });
   const remove = async () => { await api("POST", "/api/documents/delete", { ids: [d.id] }); toast("Moved to Recently Deleted"); await reload("docs", "state"); render(); };
   if (review) {

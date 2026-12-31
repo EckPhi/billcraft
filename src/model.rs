@@ -73,6 +73,9 @@ pub struct ExportRecord {
     /// The recipient's reference for a completed delivery.
     #[serde(default)]
     pub reference: Option<String>,
+    /// What a completed delivery left out, for example tags that the recipient did not accept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Set once an attempt was a partial delivery, until a later one succeeds. Lists the records
     /// it left at the recipient, and is empty if their references are unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]

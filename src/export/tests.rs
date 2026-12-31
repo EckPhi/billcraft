@@ -1454,7 +1454,8 @@ mod failures {
         dir: tempfile::TempDir,
         store: Arc<Store>,
         origin: String,
-        paths: Arc<Mutex<Vec<String>>>,
+        /// The address and body of each request.
+        received: Arc<Mutex<Vec<(String, String)>>>,
         replies: Arc<Mutex<VecDeque<Reply>>>,
         /// Another address for the guest's second request.
         attach: Option<String>,
@@ -1465,11 +1466,12 @@ mod failures {
     impl Service {
         async fn start(replies: impl IntoIterator<Item = Reply>) -> Result<Self> {
             let replies = Arc::new(Mutex::new(replies.into_iter().collect::<VecDeque<_>>()));
-            let paths = Arc::new(Mutex::new(vec![]));
+            let received = Arc::new(Mutex::new(vec![]));
             let app = Router::new().fallback({
-                let (replies, paths) = (replies.clone(), paths.clone());
+                let (replies, received) = (replies.clone(), received.clone());
                 move |request: Request| {
-                    paths.lock().unwrap().push(request.uri().path().to_owned());
+                    let received = received.clone();
+                    let uri = request.uri().to_string();
                     let reply = replies
                         .lock()
                         .unwrap()
@@ -1477,7 +1479,9 @@ mod failures {
                         .expect("unexpected request");
                     async move {
                         // Read the upload, so closing early does not reset the connection.
-                        let _ = axum::body::to_bytes(request.into_body(), 1 << 20).await;
+                        let body = axum::body::to_bytes(request.into_body(), 1 << 20).await;
+                        let body = String::from_utf8_lossy(&body.unwrap_or_default()).into_owned();
+                        received.lock().unwrap().push((uri, body));
                         match reply {
                             Some((status, body)) => {
                                 (StatusCode::from_u16(status).unwrap(), body).into_response()
@@ -1503,7 +1507,7 @@ mod failures {
                 dir,
                 store,
                 origin,
-                paths,
+                received,
                 replies,
                 attach: None,
                 temporary: &[],
@@ -1536,7 +1540,7 @@ mod failures {
         }
 
         fn requests(&self) -> usize {
-            self.paths.lock().unwrap().len()
+            self.received.lock().unwrap().len()
         }
 
         fn record(&self) -> ExportRecord {
@@ -1546,6 +1550,31 @@ mod failures {
 
         /// Run a guest that makes `calls` requests and then returns `result`.
         async fn guest(&self, calls: usize, result: &str, batch: bool) -> Result<Report> {
+            let endpoint = json!({"method":"POST","body":"json","url":self.origin});
+            let mut attach = endpoint.clone();
+            if let Some(url) = &self.attach {
+                attach["url"] = json!(url);
+            }
+            let operation = if batch {
+                Operation::Batch
+            } else {
+                Operation::One
+            };
+            self.run(
+                json!({"create":endpoint,"attach":attach}),
+                guest(calls, result),
+                operation,
+            )
+            .await
+        }
+
+        async fn run(
+            &self,
+            endpoints: Value,
+            module: Vec<u8>,
+            operation: Operation,
+        ) -> Result<Report> {
+            let batch = operation == Operation::Batch;
             let (docs, contexts, org) = self.store.read(|s| {
                 let docs: Vec<_> = s
                     .documents
@@ -1559,27 +1588,16 @@ mod failures {
                     .collect();
                 (docs, contexts, s.organizations[0].id.clone())
             });
-            let module = guest(calls, result);
-            let endpoint = json!({"method":"POST","body":"json","url":self.origin});
-            let mut attach = endpoint.clone();
-            if let Some(url) = &self.attach {
-                attach["url"] = json!(url);
-            }
             let manifest = package::Manifest::parse(&json!({
                 "id":"test-guest", "name":"Test", "version":"1.0.0", "kind":"exporter",
                 "schemaVersion":1, "contractVersion":1, "wasmAbiVersion":1,
                 "description":"Test", "fields":[],
-                "hostCapability":{"kind":"http","endpoints":{"create":endpoint,"attach":attach}},
+                "hostCapability":{"kind":"http","endpoints":endpoints},
                 "temporaryEndpoints":self.temporary,
                 "wasm":test_digest(&module),
             }))?;
             let dest: Destination =
                 serde_json::from_value(destination("test-guest", &org, json!({})))?;
-            let operation = if batch {
-                Operation::Batch
-            } else {
-                Operation::One
-            };
             let host = host::Invocation::new(
                 &manifest,
                 operation,
@@ -1613,11 +1631,20 @@ mod failures {
     const FORWARD: &str = "forward";
 
     fn guest(calls: usize, result: &str) -> Vec<u8> {
+        let requests = ENDPOINTS.iter().take(calls);
+        let requests: Vec<_> = requests
+            .map(|endpoint| json!({"op":"http","endpoint":endpoint,"json":{}}))
+            .collect();
+        guest_with(&requests, result)
+    }
+
+    /// A guest that makes these requests and then returns `result`.
+    fn guest_with(requests: &[Value], result: &str) -> Vec<u8> {
         let mut data = String::new();
         let mut code = String::new();
-        for (n, endpoint) in ENDPOINTS.iter().enumerate().take(calls) {
-            let request = json!({"op":"http","endpoint":endpoint,"json":{}}).to_string();
-            let at = 1024 * (n + 1);
+        for (n, request) in requests.iter().enumerate() {
+            let request = request.to_string();
+            let at = 1024 * (n + 16);
             data += &format!("(data (i32.const {at}) {request:?})");
             code += &format!(
                 "(local.set $size (call $call (i32.const {at}) (i32.const {}) (i32.const 65536) (i32.const 65536)))",
@@ -1786,7 +1813,7 @@ mod failures {
             dir,
             store: store.clone(),
             origin: service.origin,
-            paths: service.paths,
+            received: service.received,
             replies: service.replies,
             attach: None,
             temporary: &[],
@@ -1923,6 +1950,118 @@ mod failures {
         let failure = service.failure(2, r#"{"error":"no"}"#).await;
         assert_eq!(failure.code, Some(PartialDelivery));
         Ok(())
+    }
+
+    fn lookup_endpoints(origin: &str) -> Value {
+        json!({
+            "find":{"method":"GET","body":"none","url":format!("{origin}/tags?v=1"),
+                "lookup":true,"maxCalls":2},
+            "probe":{"method":"GET","body":"none","url":origin},
+            "tag":{"method":"POST","body":"json","url":format!("{origin}/tags"),"maxCalls":2},
+            "send":{"method":"POST","body":"multipart","url":origin},
+        })
+    }
+
+    #[tokio::test]
+    async fn a_delivery_can_look_up_what_it_needs() -> Result<()> {
+        let mut service = Service::start([]).await?;
+        service.temporary = &["tag"];
+        let find = |name: &str| json!({"op":"http","endpoint":"find","query":{"name":name}});
+        let tag = json!({"op":"http","endpoint":"tag","json":{"name":"B"}});
+        let send = json!({"op":"http","endpoint":"send","multipart":{
+            "field":"document","filename":"a.pdf","fields":{"title":"T","tags":["1","2"]}}});
+        let ok = || Some((200, "{}"));
+        let done = r#"{"reference":"task","note":"Without the tag C"}"#;
+        let endpoints = lookup_endpoints(&service.origin);
+        let run = async |requests: &[Value], result: &str, operation| {
+            let module = guest_with(requests, result);
+            service.run(endpoints.clone(), module, operation).await
+        };
+
+        service.answer([ok(), ok(), ok(), ok()]);
+        let requests = [find("A&B ü"), find("B"), tag.clone(), send.clone()];
+        let report = run(&requests, done, Operation::One).await?;
+        let Report::Shared(reference, note) = report else {
+            panic!("Expected a shared result")
+        };
+        assert_eq!(reference, "task");
+        assert_eq!(note.as_deref(), Some("Without the tag C"));
+        let received = service.received.lock().unwrap().clone();
+        assert_eq!(received[0].0, "/tags?v=1&name=A%26B+%C3%BC");
+        assert_eq!(received[1].0, "/tags?v=1&name=B");
+        for value in ["1", "2"] {
+            let part = format!("name=\"tags\"\r\n\r\n{value}\r\n");
+            assert!(received[3].1.contains(&part), "{}", received[3].1);
+        }
+
+        // Looking up and adding tags is not a delivery.
+        service.answer([ok(), ok()]);
+        let error = run(&[find("A"), tag.clone()], done, Operation::One).await;
+        let error = error.err().unwrap().to_string();
+        assert!(error.contains("did not perform a delivery"), "{error}");
+
+        // Each endpoint has its own limit, and only lookups take a query or run in a delivery.
+        let mut probe = json!({"op":"http","endpoint":"probe"});
+        for (requests, answered, reason) in [
+            (vec![find("A"), find("B"), find("C")], 2, "budget"),
+            (vec![send.clone(), send.clone()], 1, "budget"),
+            (vec![probe.clone()], 0, "denied"),
+        ] {
+            service.answer((0..answered).map(|_| ok()));
+            let error = run(&requests, done, Operation::One).await.err().unwrap();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+        service.answer([ok()]);
+        run(&[find("A")], done, Operation::Test).await?;
+        for request in [&tag, &send] {
+            let error = run(std::slice::from_ref(request), done, Operation::Test).await;
+            assert!(error.err().unwrap().to_string().contains("denied"));
+        }
+        probe["query"] = json!({"name":"A"});
+        let error = run(&[probe], done, Operation::Test).await.err().unwrap();
+        assert!(error.to_string().contains("denied"), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn requests_without_a_record_do_not_hide_why_the_delivery_failed() -> Result<()> {
+        let mut service = Service::start([CREATED]).await?;
+        service.temporary = &["create"];
+        service.attach = Some(format!("http://127.0.0.1:{}", closed_port().await?));
+        let failure = service.failure(2, FORWARD).await;
+        assert_eq!(failure.code, Some(ServiceUnavailable));
+        assert_eq!(failure.reference, None);
+        Ok(())
+    }
+
+    #[test]
+    fn lookup_settings_are_checked_and_keep_earlier_grants() {
+        let parse = |change: &dyn Fn(&mut Value)| {
+            let mut endpoints = lookup_endpoints("https://example.test");
+            change(&mut endpoints);
+            package::Manifest::parse(&json!({
+                "id":"test-guest", "name":"Test", "version":"1.0.0", "kind":"exporter",
+                "schemaVersion":1, "contractVersion":1, "wasmAbiVersion":1, "fields":[],
+                "hostCapability":{"kind":"http","endpoints":endpoints},
+                "wasm":{"sha256":"0".repeat(64)},
+            }))
+        };
+        let valid = parse(&|_| {}).unwrap();
+        let access = serde_json::to_value(&valid.host_capability).unwrap();
+        assert_eq!(access["endpoints"]["find"]["lookup"], true);
+        // The grant is a digest of this, so endpoints without the new settings look as before.
+        for key in ["lookup", "maxCalls"] {
+            assert!(access["endpoints"]["send"].get(key).is_none());
+        }
+        for (endpoint, key, value) in [
+            ("tag", "lookup", json!(true)),
+            ("tag", "maxCalls", json!(0)),
+            ("tag", "maxCalls", json!(33)),
+            ("send", "maxCalls", json!(2)),
+            ("probe", "maxCalls", json!(2)),
+        ] {
+            assert!(parse(&|e| e[endpoint][key] = value.clone()).is_err());
+        }
     }
 
     /// A closed port, where connections are refused.
