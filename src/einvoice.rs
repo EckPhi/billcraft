@@ -174,10 +174,10 @@ fn decode(xml: &[u8]) -> String {
 fn harmless(text: &str) -> bool {
     const MAX_DEPTH: usize = 100;
     const MAX_ATTRIBUTES: usize = 200;
-    const MAX_NAMESPACES: usize = 20_000_000;
+    const MAX_NAMESPACES: usize = 5_000_000;
     // The namespaces in scope of each open element.
     let mut scopes = vec![0_usize];
-    let mut copied = 0;
+    let mut compared = 0;
     let mut rest = text;
     while let Some(start) = rest.find('<') {
         rest = &rest[start + 1..];
@@ -209,12 +209,14 @@ fn harmless(text: &str) -> bool {
             }
             continue;
         }
-        let scope = scopes.last().unwrap_or(&0) + tag.matches("xmlns").count();
-        copied += scope;
+        let own = tag.matches("xmlns").count();
+        let scope = scopes.last().unwrap_or(&0) + own;
+        // Each new one is compared with all others.
+        compared += scope * (own + 1);
         if !tag.ends_with('/') {
             scopes.push(scope);
         }
-        if attributes > MAX_ATTRIBUTES || copied > MAX_NAMESPACES || scopes.len() > MAX_DEPTH {
+        if attributes > MAX_ATTRIBUTES || compared > MAX_NAMESPACES || scopes.len() > MAX_DEPTH {
             return false;
         }
     }
@@ -531,51 +533,126 @@ fn ubl(root: Node, credit_note: bool) -> EInvoice {
     }
 }
 
-/// Whether a text has these letters and digits in this order, whatever separates them, and not
-/// as a part of a longer number.
-fn has_number(text: &str, number: &str) -> bool {
-    let parts: Vec<String> = number
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .map(|c| regex::escape(&c.to_string()))
-        .collect();
-    !parts.is_empty()
-        && alone(
-            text,
-            &format!("(?i){}", parts.join(r"[^\p{L}\p{N}]{0,3}")),
-            "",
-        )
+/// What may be before a character of a number or an amount.
+#[derive(Clone, Copy, PartialEq)]
+enum Gap {
+    None,
+    /// "INV-77" is also "INV 77" and "INV77".
+    Separators,
+    Thousands,
+    DecimalPoint,
+}
+
+impl Gap {
+    /// Where the next character is.
+    fn skip(self, text: &[char], at: usize) -> Option<usize> {
+        let space = |at: usize| usize::from(text.get(at).copied().is_some_and(space_in_line));
+        match self {
+            Self::None => Some(at),
+            Self::Separators => {
+                let rest = text[at..].iter().take(4);
+                let count = rest.take_while(|c| !c.is_alphanumeric()).count();
+                (count < 4).then_some(at + count)
+            }
+            Self::Thousands => {
+                let mark = text.get(at).is_some_and(|c| ".,'’".contains(*c));
+                Some(at + usize::from(mark).max(space(at)))
+            }
+            Self::DecimalPoint => {
+                let at = at + space(at);
+                let point = text.get(at).is_some_and(|c| ".,".contains(*c));
+                point.then(|| at + 1 + space(at + 1))
+            }
+        }
+    }
+}
+
+/// Every place where the text has these characters, as start and end.
+fn places<'a>(
+    text: &'a [char],
+    wanted: &'a [(Gap, char)],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    (0..text.len()).filter_map(move |start| {
+        let end = wanted.iter().try_fold(start, |at, (gap, c)| {
+            let at = gap.skip(text, at)?;
+            (text.get(at) == Some(c)).then_some(at + 1)
+        });
+        Some((start, end.filter(|_| !wanted.is_empty())?))
+    })
+}
+
+fn space_in_line(c: char) -> bool {
+    c.is_whitespace() && !c.is_control()
+}
+
+fn letters(text: &str) -> Vec<char> {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Whether a text has this invoice number, and not only as a part of another one.
+fn has_number(text: &[char], number: &str) -> bool {
+    let mut wanted: Vec<(Gap, char)> = Vec::new();
+    let mut gap = Gap::None;
+    for c in letters(number) {
+        if !c.is_alphanumeric() {
+            gap = Gap::Separators;
+            continue;
+        }
+        let known = wanted.last();
+        if known.is_some_and(|(_, last)| last.is_ascii_digit() != c.is_ascii_digit()) {
+            gap = Gap::Separators;
+        }
+        let first = wanted.is_empty();
+        wanted.push((if first { Gap::None } else { gap }, c));
+        gap = Gap::None;
+    }
+    // "2026-12" is not in "2026-12-05", and "INV-77" is not in "INV-77A".
+    let goes_on = |next: Option<&char>, after: Option<&char>| {
+        next.is_some_and(|c| {
+            c.is_alphanumeric()
+                || "-/.".contains(*c) && after.is_some_and(|after| after.is_ascii_digit())
+        })
+    };
+    let found = places(text, &wanted).any(|(start, end)| {
+        let before = |back: usize| start.checked_sub(back).map(|at| &text[at]);
+        !goes_on(before(1), before(2)) && !goes_on(text.get(end), text.get(end + 1))
+    });
+    found
 }
 
 /// Whether a text has the amount, in any usual way to write it.
-fn has_amount(text: &str, amount: &str) -> bool {
+fn has_amount(text: &[char], amount: &str) -> bool {
     let amount = amount.trim_start_matches('-');
     let (whole, part) = amount.split_once('.').unwrap_or((amount, "00"));
-    let whole: Vec<String> = whole.chars().map(String::from).collect();
-    let whole = whole.join(r"[.,'’\s]?");
-    alone(text, &format!(r"{whole}\s?[.,]\s?{part}"), ".,'’")
-}
-
-/// Whether the pattern is somewhere with no further digit beside it, also not after a separator.
-fn alone(text: &str, pattern: &str, separators: &str) -> bool {
-    // Long numbers can make the pattern larger than the crate allows.
-    let Ok(pattern) = regex::Regex::new(pattern) else {
-        return false;
-    };
-    let joined = |mut next: Box<dyn Iterator<Item = char> + '_>| match next.next() {
-        Some(c) if separators.contains(c) => next.next().is_some_and(|c| c.is_ascii_digit()),
-        c => c.is_some_and(|c| c.is_ascii_digit()),
-    };
-    let mut from = 0;
-    while let Some(found) = pattern.find_at(text, from) {
-        let before = Box::new(text[..found.start()].chars().rev());
-        if !joined(before) && !joined(Box::new(text[found.end()..].chars())) {
-            return true;
-        }
-        let first = text[found.start()..].chars().next();
-        from = found.start() + first.map_or(1, char::len_utf8);
-    }
-    false
+    let size = whole.len();
+    let whole = whole.chars().enumerate().map(|(index, c)| {
+        let group = index > 0 && (size - index) % 3 == 0;
+        (if group { Gap::Thousands } else { Gap::None }, c)
+    });
+    let part = part.chars().enumerate().map(|(index, c)| {
+        let first = index == 0;
+        (if first { Gap::DecimalPoint } else { Gap::None }, c)
+    });
+    let wanted: Vec<_> = whole.chain(part).collect();
+    let digit = |c: Option<&char>| c.is_some_and(|c| c.is_ascii_digit());
+    let mark = |c: Option<&char>| c.is_some_and(|c| ".,'’".contains(*c));
+    let found = places(text, &wanted).any(|(start, end)| {
+        let before = |back: usize| start.checked_sub(back).map(|at| &text[at]);
+        // "1 234,50" is not 234.50, but the 77 of "INV-77 234,50" is not a part of the amount.
+        let thousands = || {
+            let mut back = 2;
+            while digit(before(back)) {
+                back += 1;
+            }
+            let joined = before(back).is_some_and(|c| "-/_".contains(*c))
+                && before(back + 1).is_some_and(|c| c.is_alphanumeric());
+            size % 3 == 0 && before(1).copied().is_some_and(space_in_line) && back > 2 && !joined
+        };
+        let larger = digit(before(1)) || mark(before(1)) && digit(before(2)) || thousands();
+        let longer = digit(text.get(end)) || mark(text.get(end)) && digit(text.get(end + 1));
+        !larger && !longer
+    });
+    found
 }
 
 impl EInvoice {
@@ -586,8 +663,9 @@ impl EInvoice {
             return None;
         }
         let total = self.total.as_deref().or(self.payable.as_deref());
-        let total = total.is_some_and(|total| has_amount(printed, total));
-        Some(total && has_number(printed, &self.number))
+        let printed = letters(printed);
+        let total = total.is_some_and(|total| has_amount(&printed, total));
+        Some(total && has_number(&printed, &self.number))
     }
 
     /// The fields that an invoice has in the Inbox.
@@ -771,7 +849,7 @@ fn pair(
     };
     let by_stem = |(pdf, _): &Pdf, (xml, _): &File| stem(pdf) == stem(xml);
     let by_number = |(pdf, _): &Pdf, (_, read): &File| {
-        number(read).is_some_and(|number| number.len() >= 4 && has_number(pdf, &number))
+        number(read).is_some_and(|number| number.len() >= 4 && has_number(&letters(pdf), &number))
     };
     let only = |(pdf, _): &Pdf, _: &File| {
         alone && pdfs.len() == 1 && xmls.len() == 1 && !crate::mail_check::names_other_document(pdf)
@@ -809,7 +887,8 @@ pub struct Intake {
 /// Turns the files that came together into documents. XML files that are no e-invoices are left
 /// out, and e-invoices that can't be read are returned as problems.
 pub fn intake(files: Vec<(String, Vec<u8>)>, alone: bool) -> (Vec<Intake>, Vec<(String, String)>) {
-    let (mut documents, mut xmls) = (Vec::new(), Vec::new());
+    const MAX_FILES: usize = 100;
+    let (mut documents, mut xmls, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for (name, bytes) in files {
         if bytes.starts_with(b"%PDF") {
             documents.push(Intake {
@@ -817,6 +896,11 @@ pub fn intake(files: Vec<(String, Vec<u8>)>, alone: bool) -> (Vec<Intake>, Vec<(
                 pdf: bytes,
                 xml: None,
             });
+        } else if xmls.len() >= MAX_FILES {
+            if claims(&bytes) {
+                let problem = format!("There are more than {MAX_FILES} e-invoices");
+                problems.push((name, problem));
+            }
         } else {
             let read = Reading::of(&bytes);
             if read.data().is_some() || claims(&bytes) {
@@ -835,7 +919,6 @@ pub fn intake(files: Vec<(String, Vec<u8>)>, alone: bool) -> (Vec<Intake>, Vec<(
         .map(|(name, _, read)| (name.as_str(), read))
         .collect();
     let pairs = pair(&pdfs, &named, alone);
-    let mut problems = Vec::new();
     for ((name, bytes, read), pdf) in xmls.into_iter().zip(pairs) {
         if let Some(pdf) = pdf {
             documents[pdf].xml = Some(bytes);

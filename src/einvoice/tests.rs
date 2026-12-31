@@ -242,6 +242,7 @@ fn small_files_cannot_keep_the_parser_busy() {
         format!("{root}{some}>{}</Invoice>", "<b/>".repeat(400_000)),
         format!("{root}>{}", "<b x='/>'>".repeat(200_000)),
         format!("{root}><!-- <b> "),
+        format!("{root}>{}", format!("<b{some}>").repeat(90)),
     ] {
         assert!(parse(xml.as_bytes()).is_err());
     }
@@ -271,6 +272,18 @@ fn only_the_same_number_and_total_match() {
         ("INV-77", ">120.00<", "INV-77 1.120,00", false),
         ("INV-77", ">120.00<", "INV-77 120,005", false),
         ("INV-77", ">120.00<", "INV-770 120,00", false),
+        ("INV-77", ">234.50<", "INV-77 Gesamt 1 234,50 EUR", false),
+        ("INV-77", ">234.50<", "INV-77 Menge 2   234,50 EUR", true),
+        ("INV-77", ">120.00<", "INV-77A 120,00", false),
+        (
+            "2026-12",
+            ">120.00<",
+            "2026-11 vom 2026-12-05 120,00",
+            false,
+        ),
+        ("2026-12", ">120.00<", "2026-1 2 Stück 120,00", false),
+        ("RE12", ">120.00<", "Nr. RE 12. Summe 120,00", true),
+        ("77", ">120.00<", "INV-77 120,00", true),
         ("INV-77", ">999,00<", "INV-77 999,00", false),
     ] {
         let found = data(number, total).matches(text);
@@ -286,11 +299,12 @@ fn an_xml_never_goes_to_the_pdf_of_another_invoice() {
     let plain = |name: &str| (name.to_owned(), b"%PDF-1.7".to_vec());
     let files = vec![
         plain("Rechnung_2026-10.pdf"),
+        plain("Rechnung_2026-11_2026-1-05.pdf"),
         plain("Lieferung.pdf"),
         ("x.xml".into(), xml.clone()),
     ];
     let (found, _) = intake(files, true);
-    assert_eq!(found.len(), 3);
+    assert_eq!(found.len(), 4);
 
     let other = fixture("cii-invoice");
     let pdf = preview(&parse(&other).unwrap(), &other).unwrap();
@@ -336,4 +350,16 @@ fn the_payee_and_every_account_are_suggested() {
     let payee = "<ram:PayeeTradeParty><ram:Name>Factoring GmbH</ram:Name></ram:PayeeTradeParty>";
     let data = parse(cii.replacen(end, &format!("{payee}{end}"), 1).as_bytes()).unwrap();
     assert_eq!(data.payee.as_deref(), Some("Factoring GmbH"));
+}
+
+#[test]
+fn many_files_with_long_numbers_are_paired_quickly() {
+    let xml = String::from_utf8(fixture("ubl-invoice")).unwrap();
+    let xml = xml.replace("INV-77", &"7".repeat(200)).into_bytes();
+    let pdfs = (0..300).map(|n| (format!("{n}.pdf"), b"%PDF".to_vec()));
+    let xmls = (0..150).map(|n| (format!("x{n}.xml"), xml.clone()));
+    let started = std::time::Instant::now();
+    let (found, problems) = intake(pdfs.chain(xmls).collect(), true);
+    assert_eq!((found.len(), problems.len()), (400, 50));
+    assert!(started.elapsed().as_secs() < 20);
 }

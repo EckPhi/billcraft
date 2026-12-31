@@ -859,21 +859,16 @@ fn same_invoice(
         });
         docs.cloned().collect()
     });
-    let mut pending = false;
     for other in siblings {
         match store.pdf_text(&other) {
             Ok(PdfText::Read(read)) if data.matches(&read.text) == Some(true) => {
                 return Ok(Some(other.label().to_owned()));
             }
-            Ok(PdfText::Pending) => pending = true,
+            Ok(PdfText::Pending) => return Err(()),
             _ => {}
         }
     }
-    if pending {
-        Err(())
-    } else {
-        Ok(None)
-    }
+    Ok(None)
 }
 
 /// Whether the file name says that it is something else than an invoice.
