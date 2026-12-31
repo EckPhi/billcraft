@@ -104,3 +104,11 @@ test('a result without changes stays when the page is drawn again, but never an 
   assert.equal(context.keptTest('mail', { host: 'a' }), context.keptTest('mail', { host: 'a' }));
   assert.notEqual(context.keptTest('mail', { host: 'a' }), context.keptTest('mail', { host: 'b' }), 'saved again elsewhere');
 });
+
+test('a failed test of the saved settings is reported too', async () => {
+  const { context, content } = harness();
+  const states = [];
+  const bar = context.saveBar(content, { changed: () => false, save: async () => {}, test: async () => { throw new Error('Rejected'); }, onState: (state) => states.push(state) });
+  await bar.testRow.children[1].onclick();
+  assert.deepEqual([states[0], states.at(-1)], ['ready', 'failed']);
+});

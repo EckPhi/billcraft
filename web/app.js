@@ -281,7 +281,7 @@ function saveBar(content, { changed, save, connection, test, testLabel = "Test c
       saveButton.textContent = unsaved && state !== "ready" ? "Save untested" : "Save";
       saveButton.disabled = !!busy || !unsaved;
     }
-    onState?.(state);
+    onState?.(gate.failed() ? "failed" : state);
     if (testButton) testButton.disabled = !!busy || !testable();
     if (testButton) testButton.className = `btn${unsaved && state === "untested" ? " primary" : ""}`;
     note.className = `save-note${problem ? " problem" : ""}`;
@@ -4212,10 +4212,14 @@ function ocrSetup(id, plugin) {
     } }, label);
     const send = async (method, url, payload, done) => {
       if (org !== currentOrg) return;
+      // One request at a time, because turning it off must not race with saving.
+      const lock = (on) => { wrap.inert = wrap.headActions.inert = on; };
+      lock(true);
       try {
         const updated = await api(method, url, payload);
+        lock(false);
         if (org === currentOrg) draw(updated, done(updated));
-      } catch (error) { status.textContent = error.message; }
+      } catch (error) { status.textContent = error.message; } finally { lock(false); }
     };
     // Everything except the switch stays as it is until the plugin is back.
     if (!info) {
@@ -4310,11 +4314,7 @@ function ocrSetup(id, plugin) {
     });
     if (bar) wrap.headActions.replaceChildren(bar);
     // It must always work, so it does not depend on other settings and changes none.
-    const turnOff = async () => {
-      // Saving at the same time could turn it on again.
-      wrap.headActions.inert = true;
-      try { await send("PUT", path, { enabled: false, plugin: id }, () => "Text recognition is off"); } finally { wrap.headActions.inert = false; }
-    };
+    const turnOff = () => send("PUT", path, { enabled: false, plugin: id }, () => "Text recognition is off");
     const removeKey = () => {
       testResults.delete(id);
       return send("DELETE", `${path}/key/${encodeURIComponent(id)}`, undefined, () => `The ${keyName} was removed`);

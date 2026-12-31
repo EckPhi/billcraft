@@ -62,7 +62,7 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
   const control = (label) => nodes().find((node) => node['aria-label'] === label);
   const button = (label) => nodes().find((node) => node.tag === 'button' && node.children.includes(label));
   return {
-    context, calls, control, button, get focused() { return focused; },
+    page: tree, context, calls, control, button, get focused() { return focused; },
     text: () => nodes().flatMap((node) => node.children.filter((child) => typeof child === 'string')).join(' '),
     click: async (label) => { const target = button(label); await target.onclick({ currentTarget: target }); },
   };
@@ -295,4 +295,13 @@ test('turning off keeps the saved key, and an address to approve is marked as un
   assert.deepEqual(app.calls.at(-1).body, { enabled: false, plugin: 'mistral' });
   const updated = await harness('mistral', { plugin: 'mistral', enabled: true, approval_required: true, key_configured: false, values: { region: 'eu' } });
   assert.ok(updated.button('Approve and save untested'));
+});
+
+test('nothing else can be pressed while a change is sent', async () => {
+  const during = [];
+  let app;
+  app = await harness('mistral', { plugin: 'mistral', enabled: true, key_configured: true, key_source: 'server', values: { region: 'eu' } },
+    (body) => { during.push(app.page.inert, app.page.headActions.inert); return { ...body }; });
+  await app.click('Turn off');
+  assert.deepEqual([during, app.page.inert], [[true, true], false]);
 });
