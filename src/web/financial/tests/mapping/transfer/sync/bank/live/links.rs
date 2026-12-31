@@ -400,7 +400,7 @@ async fn found_invoices_are_not_kept_or_sent_too_late() {
         .books()
         .feed
         .batches
-        .push(batch(&[], &[], &[request.clone()]));
+        .push(batch(&[], &[], std::slice::from_ref(&request)));
     wait_for(|| (kept() == 1).then_some(())).await;
     world.allow_links(false).await;
     wait_for(|| {
