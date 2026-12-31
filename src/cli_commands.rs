@@ -490,6 +490,7 @@ fn uploaded(value: Value, auto_export: bool) -> Result<Output> {
             "queued" => "queued",
             "held_for_tag" => "held until a required tag is assigned",
             "held_for_text" => "held until the PDF text is read",
+            "held_for_same_invoice" => "held: another document seems to be the same invoice",
             "not_eligible" if duplicate => "skipped for a duplicate",
             "not_eligible" => "skipped: metadata was incomplete, so the scan needs review",
             other => other,

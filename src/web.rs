@@ -33,6 +33,7 @@ mod payment;
 #[cfg(test)]
 mod payment_tests;
 mod people;
+mod same_invoice;
 mod supplier;
 pub(crate) mod test_invoices;
 mod vendors;
@@ -302,6 +303,10 @@ fn router_with_credentials(
         .route("/api/documents/{id}", patch(doc_patch))
         .route("/api/documents/{id}/vendor", patch(vendors::assign))
         .route("/api/documents/{id}/type", post(doc_type))
+        .route(
+            "/api/documents/{id}/same-invoice",
+            get(same_invoice::compare).post(same_invoice::answer),
+        )
         .route("/api/documents/check-types", post(docs_check_types))
         .route("/api/documents/{id}/is-invoice", post(doc_is_invoice))
         .route("/api/documents/tags", post(docs_tags_bulk))
@@ -1581,6 +1586,8 @@ async fn docs_restore(State(web): S, headers: HeaderMap, Json(b): Json<Ids>) -> 
             }
         })
         .map_err(storage_failure)?;
+    // The text may have been read in the trash.
+    web.app.store.rules_wanted.notify_one();
     web.app.store.payment_wanted.notify_one();
     ok()
 }
@@ -1620,19 +1627,33 @@ async fn docs_status(State(web): S, headers: HeaderMap, Json(b): Json<StatusBody
         .store
         .update_documents(|s| {
             for d in s.documents.iter_mut().filter(|d| b.ids.contains(&d.id)) {
+                // A person compares the documents first, and nothing hides the question.
+                if b.status == DocStatus::Accepted && crate::same_invoice::open(d) {
+                    continue;
+                }
                 d.status = b.status.clone();
                 crate::mail_check::stop_auto_accept(d);
+                crate::same_invoice::stop_accept(d);
             }
         })
         .map_err(storage_failure)?;
+    // Accepting a document can also lead to the question.
+    let asked: Vec<String> = web.app.store.read(|s| {
+        let docs = s.documents.iter().filter(|d| {
+            b.status == DocStatus::Accepted
+                && b.ids.contains(&d.id)
+                && d.status == DocStatus::Pending
+        });
+        docs.map(|d| d.id.clone()).collect()
+    });
     if b.status == DocStatus::Accepted {
-        for id in b.ids {
+        for id in b.ids.into_iter().filter(|id| !asked.contains(id)) {
             web.app.auto_export(id);
         }
     }
     // An invoice that returns to the Inbox may still need its check.
     web.app.store.rules_wanted.notify_one();
-    ok()
+    Ok(Json(json!({"ok": true, "asked": asked})))
 }
 
 /// A person moves an email attachment to the invoices of the Inbox.
@@ -1799,10 +1820,11 @@ fn export_selection(
             let errors: Vec<_> = c.missing_groups.iter().filter(|g| g.requirement == Requirement::Error).collect();
             let warns: Vec<_> = c.missing_groups.iter().filter(|g| g.requirement == Requirement::Warning).collect();
             if !warns.is_empty() { warnings.push(entry(warns)); }
-            let open = crate::type_check::open(d);
+            let open = crate::type_check::open(d).map(crate::type_check::Open::reason);
+            let open = open.or(crate::same_invoice::hold(d));
             if !errors.is_empty() || open.is_some() {
                 let mut entry = entry(errors);
-                entry["reason"] = json!(open.map(crate::type_check::Open::reason));
+                entry["reason"] = json!(open);
                 blocked.push(entry);
             }
             else {
@@ -2295,7 +2317,9 @@ fn requeue(app: &App, wanted: impl Fn(&Document) -> bool) -> usize {
                 exports.any(|e| e.status == crate::runner::BLOCKED)
             })
             .filter(|d| catalog.blocking(d).is_empty() && !d.tags.awaiting_text)
-            .filter(|d| crate::type_check::open(d).is_none())
+            .filter(|d| {
+                crate::type_check::open(d).is_none() && crate::same_invoice::hold(d).is_none()
+            })
             .flat_map(|d| {
                 let waiting = d.exports.iter().filter(|(dest, e)| {
                     e.status == crate::runner::BLOCKED && dests.contains(dest.as_str())
@@ -2838,6 +2862,7 @@ async fn upload(
             run_id: None,
             tags: Default::default(),
             type_check: None,
+            same_invoice: None,
         };
         match web.app.store.store_with_xml(doc, &pdf, xml.as_deref()) {
             Ok(_) => added += 1,
@@ -2996,6 +3021,7 @@ async fn upload_scan(
     if accepted {
         doc.status = DocStatus::Accepted;
     }
+    let mut same_invoice = false;
     let (id, status, duplicate, deleted, export_queued, awaiting_text) =
         match web.app.store.store_document(doc, &pdf) {
             Ok(saved) => {
@@ -3008,7 +3034,8 @@ async fn upload_scan(
                     .read(|s| !crate::tags::Catalog::of(s).blocking(&saved).is_empty());
                 let awaiting =
                     saved.tags.awaiting_text || !held && crate::type_check::open(&saved).is_some();
-                if accepted {
+                same_invoice = crate::same_invoice::open(&saved);
+                if accepted && !same_invoice {
                     web.app.auto_export(saved.id.clone());
                 }
                 (
@@ -3016,7 +3043,7 @@ async fn upload_scan(
                     saved.status,
                     false,
                     false,
-                    accepted && !held && !awaiting,
+                    accepted && !held && !awaiting && !same_invoice,
                     awaiting,
                 )
             }
@@ -3038,6 +3065,8 @@ async fn upload_scan(
         "not_requested"
     } else if export_queued {
         "queued"
+    } else if accepted && same_invoice {
+        "held_for_same_invoice"
     } else if accepted && awaiting_text {
         "held_for_text"
     } else if accepted && !duplicate {
@@ -4383,6 +4412,7 @@ async fn export_preview(
         run_id: None,
         tags: Default::default(),
         type_check: None,
+        same_invoice: None,
     });
     let classification = web
         .app

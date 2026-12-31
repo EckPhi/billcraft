@@ -81,6 +81,30 @@ pub(super) fn save(
     Ok(())
 }
 
+/// The destinations that received a package with this document.
+pub(crate) fn destinations_with(
+    db: &Connection,
+    org: &str,
+    document: &str,
+) -> anyhow::Result<Vec<String>> {
+    // The first condition is only faster. The ID can also be in another place.
+    let mut found = Vec::new();
+    let mut rows = db.prepare(
+        "SELECT destination, data FROM booking_exports WHERE org=?1 AND instr(data, ?2)
+         ORDER BY destination, month, revision",
+    )?;
+    let runs = rows.query_map([org, document], |row| {
+        Ok((row.get::<_, String>(0)?, decode(row.get_ref(1)?.as_str()?)?))
+    })?;
+    for run in runs {
+        let (destination, run) = run?;
+        if run.visible() && run.content.has(document) && !found.contains(&destination) {
+            found.push(destination);
+        }
+    }
+    Ok(found)
+}
+
 pub(crate) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute("DELETE FROM booking_exports WHERE org=?1", [org])?;
     db.execute("DELETE FROM booking_jobs WHERE org=?1", [org])?;

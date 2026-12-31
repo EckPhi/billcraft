@@ -630,6 +630,43 @@ pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
     suggestions
 }
 
+pub(crate) struct Suggested {
+    pub values: Suggestions,
+    /// The PDF text would not add anything.
+    pub complete: bool,
+}
+
+/// What the review of a document suggests: the invoice data first, then the analysis, then the text.
+pub(crate) fn suggestions(
+    analysis: Option<&super::Analysis>,
+    text: Option<&crate::pdf_text::Extraction>,
+    organization: &str,
+) -> Suggested {
+    let mut values = analysis
+        .map(|analysis| analysis.invoice.clone())
+        .unwrap_or_default();
+    if let Some(mut candidate) = values.remove("amount") {
+        if let Some(value) = invoice_total_from_quote(&candidate.evidence.quote) {
+            candidate.value = value;
+            values.insert("amount".into(), candidate);
+        }
+    }
+    drop_recipient(&mut values, organization);
+    let complete = analysis.is_some_and(|found| found.classification == "standalone_slip")
+        || values.len() >= FIELDS.len();
+    if let Some(text) = text.filter(|_| !complete) {
+        for (field, suggestion) in from_pdf_text(text) {
+            values.entry(field).or_insert(suggestion);
+        }
+        drop_recipient(&mut values, organization);
+    }
+    let data = text.and_then(|text| text.e_invoice.as_ref());
+    if let Some(data) = data.and_then(|read| read.data()) {
+        values.extend(data.suggestions());
+    }
+    Suggested { values, complete }
+}
+
 /// The organization receives the invoices, so it is not the supplier.
 pub(crate) fn drop_recipient(found: &mut Suggestions, organization: &str) {
     if found

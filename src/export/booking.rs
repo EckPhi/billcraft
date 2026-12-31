@@ -140,6 +140,10 @@ struct Total {
 }
 
 impl Content {
+    fn has(&self, document: &str) -> bool {
+        self.items.iter().any(|item| item.document == document)
+    }
+
     fn source(&self, document: &str) -> Option<&VendorSource> {
         self.sources.as_ref()?.get(document)
     }
@@ -673,6 +677,9 @@ impl Selector<'_> {
         }
         if let Some(open) = crate::type_check::open(doc) {
             return block("document_type_open", open.reason().into());
+        }
+        if let Some(reason) = crate::same_invoice::hold(doc) {
+            return block("same_invoice_open", reason.into());
         }
         if invoice.void {
             return block(

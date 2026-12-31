@@ -47,6 +47,8 @@ pub(crate) enum Kind {
     PaymentUnknown,
     /// The document may be a credit note.
     TypeQuestion,
+    /// Another document seems to be the same invoice.
+    SameInvoice,
     MissingTag,
     MissingPdf,
     /// A regular invoice of a vendor did not arrive.
@@ -424,6 +426,11 @@ impl Builder<'_> {
                               you answer";
                 let facts = json!(doc.type_check);
                 self.invoice(Kind::TypeQuestion, doc, "", facts, detail.into());
+            }
+            if let Some(others) = crate::same_invoice::others(doc) {
+                let detail = "Another document seems to be the same invoice. It is not exported \
+                              or sent to the ERP until you answer";
+                self.invoice(Kind::SameInvoice, doc, "", json!(others), detail.into());
             }
             let missing = Classification::of(Catalog::of(self.state), doc).missing_groups;
             let missing: Vec<_> = missing

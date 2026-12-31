@@ -29,7 +29,7 @@ function harness() {
     ...require('./roles.cjs'),
     Event, h, inp: (value, attrs) => h('input', { ...attrs, value }),
     sel: (value) => ({ value }), field: (_, input) => input,
-    TYPE_LABELS: {}, paymentDrafts: new Map(), currentOrg: "org", S: { vendors: [], destinations: [], ui: { inboxInvoiceDrafts: new Map() } },
+    TYPE_LABELS: {}, paymentDrafts: new Map(), currentOrg: "org", S: { docs: [], vendors: [], destinations: [], ui: { inboxInvoiceDrafts: new Map() } },
     invoiceAvatar() {}, icon() {}, money() {}, providerLabel() {}, fmtTime() {},
     pdfTextLine() {}, erpLines() {}, erpPaymentLine() {}, creditLinksLine() {}, tagEditor() {}, exportDialog() {}, toast() {}, render() {}, fail(error) { throw error; },
     paymentPanel: (_, onResult) => { receiveSuggestions = onResult; },

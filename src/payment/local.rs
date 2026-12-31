@@ -536,6 +536,8 @@ fn region(edges: [f64; 4], (width, height): (f64, f64)) -> Option<[f64; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::pdf_text::testing::tool;
 
     #[test]
     fn embedded_words_keep_their_line_and_place() {
@@ -645,7 +647,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_few_words_of_a_scan_that_are_text_are_not_replaced() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let row = |line, left, width, text| {
             format!("5\t1\t1\t1\t{line}\t1\t{left}\t20\t{width}\t10\t96\t{text}\n")
@@ -670,9 +671,7 @@ mod tests {
             ("pdftoppm", "for last; do :; done; touch \"$last.png\""),
             ("tesseract", "[ \"$1\" = --list-langs ] && printf 'List\\neng\\n' || cat \"$(dirname \"$0\")/table\""),
         ] {
-            let program = dir.path().join(name);
-            std::fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
-            std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755))?;
+            tool(dir.path(), name, script);
         }
         let tools = Tools {
             dirs: vec![dir.path().into()],
@@ -720,16 +719,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_scan_gives_words_to_pick_or_says_what_is_missing() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
-        let install = |name: &str, script: &str| -> Result<()> {
-            let program = dir.path().join(name);
-            std::fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
-            Ok(std::fs::set_permissions(
-                &program,
-                PermissionsExt::from_mode(0o755),
-            )?)
-        };
+        let install = |name: &str, script: &str| tool(dir.path(), name, script);
         let tools = Tools {
             dirs: vec![dir.path().into()],
             search_path: false,
@@ -739,11 +730,11 @@ mod tests {
         install(
             "pdftotext",
             r#"echo '<page width="100" height="200"></page>'"#,
-        )?;
+        );
         let read = page_words(&tools, b"%PDF-", 2).await?;
         assert!(read.problem.unwrap().contains("Install Tesseract"));
 
-        install("pdftoppm", "for last; do :; done; touch \"$last.png\"")?;
+        install("pdftoppm", "for last; do :; done; touch \"$last.png\"");
         let rows = [
             "1\t1\t0\t0\t0\t0\t0\t0\t100\t200\t-1\t",
             "4\t1\t1\t1\t1\t0\t10\t20\t50\t10\t-1\t",
@@ -753,7 +744,7 @@ mod tests {
         install(
             "tesseract",
             r#"[ "$1" = --list-langs ] && printf 'List\neng\n' || cat "$(dirname "$0")/table""#,
-        )?;
+        );
         let read = page_words(&tools, b"%PDF-", 2).await?;
         assert_eq!((read.ocr, read.problem), (true, None));
         assert_eq!(read.words[0].text, "17.12.2026");
@@ -817,7 +808,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn nothing_is_suggested_for_the_invoice_when_a_page_was_not_read() -> Result<()> {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::symlink;
         let Some(program) = worker::tools().find("pdftotext") else {
             eprintln!("skipped: Poppler is not installed");
             return Ok(());
@@ -832,13 +823,15 @@ mod tests {
         let settings = json!({"enabled": true, "plugin": plugin::testing::LOCAL});
         let setup = Setup::new(serde_json::from_value(settings)?, &[]);
         let pdf = include_bytes!("../../tests/fixtures/payment-slips/detailed-invoice.pdf");
-        let images = dir.path().join("pdfimages");
         for (row, partial) in [
             ("", false),
             ("1 0 image 999 999 rgb 3 8 jpeg no 8 0 150 150 1K 1%", true),
         ] {
-            std::fs::write(&images, format!("#!/bin/sh\necho\necho\necho '{row}'\n"))?;
-            std::fs::set_permissions(&images, PermissionsExt::from_mode(0o755))?;
+            tool(
+                dir.path(),
+                "pdfimages",
+                &format!("echo\necho\necho '{row}'"),
+            );
             let analysis = recognize_with(&tools, pdf, 1, &setup).await?;
             assert_eq!(analysis.partial, partial);
             assert_eq!(analysis.instructions.is_empty(), partial);
@@ -850,9 +843,7 @@ mod tests {
             ("tesseract", "echo List; echo eng"),
             ("pdftoppm", "for last; do :; done; touch \"$last.png\""),
         ] {
-            let program = dir.path().join(name);
-            std::fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
-            std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755))?;
+            tool(dir.path(), name, script);
         }
         let analysis = recognize_with(&tools, pdf, 1, &setup).await?;
         assert!(analysis.partial && analysis.instructions.is_empty());
@@ -868,16 +859,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_program_that_writes_too_much_is_stopped() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
         let tools = Tools {
             dirs: vec![dir.path().into()],
             search_path: false,
             languages: "eng".into(),
         };
-        let program = dir.path().join("pdftotext");
-        std::fs::write(&program, "#!/bin/sh\nwhile :; do echo text; done\n")?;
-        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755))?;
+        tool(dir.path(), "pdftotext", "while :; do echo text; done");
         let result = read(b"%PDF-", 1, &tools).await;
         assert!(result.unwrap_err().to_string().contains("too much"));
         Ok(())
@@ -902,21 +890,16 @@ mod tests {
             .starts_with("Tesseract is not"));
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let program = dir.path().join("tesseract");
             for (languages, expected) in [("eng", Some("data for deu,")), ("deu\neng", None)] {
-                std::fs::write(
-                    &program,
-                    format!("#!/bin/sh\necho List\nprintf '{languages}\\n'\n"),
-                )?;
-                std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755))?;
+                let script = format!("echo List\nprintf '{languages}\\n'");
+                tool(dir.path(), "tesseract", &script);
                 let found = problem(&tools).await;
                 match expected {
                     Some(expected) => assert!(found.unwrap().contains(expected)),
                     None => assert_eq!(found, None),
                 }
             }
-            std::fs::write(&program, "#!/bin/sh\necho broken >&2\nexit 1\n")?;
+            tool(dir.path(), "tesseract", "echo broken >&2\nexit 1");
             assert!(problem(&tools).await.unwrap().contains("broken"));
         }
         Ok(())

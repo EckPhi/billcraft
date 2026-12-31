@@ -765,6 +765,7 @@ pub fn stop_auto_accept(doc: &mut Document) {
     if let Some(check) = doc.email.as_mut().and_then(|email| email.check.as_mut()) {
         check.auto_accept = false;
     }
+    crate::same_invoice::stop_auto_accept(doc);
 }
 
 /// The vendor's Auto Accept reaches a document in the Inbox. Returns whether it is accepted now.
@@ -779,7 +780,7 @@ pub fn auto_accept(doc: &mut Document, iban: Comparison) -> bool {
         }
         check.auto_accept = false;
     }
-    if iban != Comparison::Fine {
+    if iban != Comparison::Fine || crate::same_invoice::accept_later(doc) {
         return false;
     }
     doc.status = DocStatus::Accepted;
@@ -803,10 +804,14 @@ fn unsettled(doc: &Document) -> bool {
 /// Runs whenever text is saved.
 pub fn settle_now(app: &crate::runner::App) {
     let store = &app.store;
-    let waiting: Vec<Document> = store.read(|state| {
-        let docs = state.documents.iter();
-        docs.filter(|doc| unsettled(doc)).cloned().collect()
-    });
+    // Auto Accept never takes an invoice before its number was compared.
+    if let Err(error) = crate::same_invoice::settle(store) {
+        eprintln!("Could not compare invoice numbers: {error:#}");
+        return;
+    }
+    let ready = |doc: &&Document| unsettled(doc) && !crate::same_invoice::unread(doc);
+    let waiting: Vec<Document> =
+        store.read(|state| state.documents.iter().filter(ready).cloned().collect());
     let mut checks = std::collections::HashMap::new();
     for doc in waiting {
         let Some(email) = &doc.email else { continue };

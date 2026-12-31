@@ -474,18 +474,20 @@ mod intake {
     async fn an_invoice_with_another_iban_waits_for_a_person() {
         const SAVED: &str = "AT61 1904 3002 3457 3201";
         const OTHER: &str = "DE89 3704 0044 0532 0130 00";
-        let with = |ibans: &str| read(&format!("{INVOICE}\nIBAN: {ibans}\n"));
+        let numbered = |number: &str| INVOICE.replace("12", number);
+        let with =
+            |number: &str, ibans: &str| read(&format!("{}\nIBAN: {ibans}\n", numbered(number)));
         let mut mail = Mail::new(Acceptance::AutoAccepted);
         mail.receive(&["first.pdf", "same.pdf", "other.pdf", "both.pdf", "none.pdf"]);
         // Without a saved IBAN, there is nothing to compare.
-        mail.save("first.pdf", with(OTHER));
+        mail.save("first.pdf", with("21", OTHER));
         assert_eq!(mail.doc("first.pdf").status, DocStatus::Accepted);
         mail.ask("PATCH", "/api/vendors/acme", json!({"iban": SAVED}))
             .await;
-        mail.save("same.pdf", with(SAVED));
-        mail.save("other.pdf", with(OTHER));
-        mail.save("both.pdf", with(&format!("{OTHER}\nIBAN: {SAVED}")));
-        mail.save("none.pdf", read(INVOICE));
+        mail.save("same.pdf", with("22", SAVED));
+        mail.save("other.pdf", with("23", OTHER));
+        mail.save("both.pdf", with("24", &format!("{OTHER}\nIBAN: {SAVED}")));
+        mail.save("none.pdf", read(&numbered("25")));
         for name in ["same.pdf", "both.pdf", "none.pdf"] {
             assert_eq!(mail.doc(name).status, DocStatus::Accepted, "{name}");
         }
@@ -551,8 +553,8 @@ mod intake {
         assert_eq!(body["accepted"], 0);
         assert_eq!(body["other_iban"], 1, "only the scan, not the terms");
         assert_eq!(body["waiting"], 3);
-        mail.save("later.pdf", read(&other));
-        mail.save("same.pdf", read(INVOICE));
+        mail.save("later.pdf", read(&other.replace("12", "13")));
+        mail.save("same.pdf", read(&INVOICE.replace("12", "14")));
         assert_eq!(mail.doc("later.pdf").status, DocStatus::Pending);
         assert!(mail.check("later.pdf").by_person);
         assert_eq!(mail.doc("same.pdf").status, DocStatus::Accepted);
@@ -626,7 +628,7 @@ mod intake {
         for name in ["terms.pdf", "letter.pdf", "later.pdf"] {
             assert_eq!(mail.doc(name).status, DocStatus::Pending, "{name}");
         }
-        mail.save("later.pdf", read(INVOICE));
+        mail.save("later.pdf", read(&INVOICE.replace("12", "13")));
         assert_eq!(mail.doc("later.pdf").status, DocStatus::Accepted);
         assert_eq!(mail.exports(), 1);
     }

@@ -237,9 +237,10 @@ pub fn save_changes(
     before: &State,
     after: &mut State,
     more: impl FnOnce(&Connection) -> Result<()>,
-) -> Result<()> {
+) -> Result<Vec<crate::same_invoice::Released>> {
     let tx = db.transaction()?;
     more(&tx)?;
+    let released = crate::same_invoice::refresh(&tx, &before.documents, &mut after.documents)?;
     save_state(&tx, after)?;
     let mut old: HashMap<_, _> = before.documents.iter().map(|doc| (&doc.id, doc)).collect();
     for doc in &after.documents {
@@ -305,7 +306,7 @@ pub fn save_changes(
         drop_unused_texts(&tx)?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(released)
 }
 
 /// The saved document with the same PDF, or with the same invoice number from the same collector.
