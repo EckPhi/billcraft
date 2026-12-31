@@ -28,7 +28,9 @@ pub struct Release {
     pub notes: String,
     /// The page of the release on GitHub.
     pub page: String,
-    /// Only for the desktop app. Servers are usually updated with Docker.
+    /// Whether the desktop app looked for it. A server is usually updated with Docker.
+    pub desktop: bool,
+    /// The file for this computer. Only for the desktop app.
     pub download: Option<String>,
 }
 
@@ -90,8 +92,9 @@ pub async fn worker(store: std::sync::Arc<Store>, desktop: bool, changed: impl F
             shown = current;
             changed();
         }
-        // The wall clock decides, because a computer can sleep in between.
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        // The wall clock decides, because a computer can sleep in between. The pause is short, so
+        // the window bar follows the setting.
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
 }
 
@@ -114,7 +117,8 @@ async fn check(desktop: bool) -> Result<Option<Release>> {
         bytes.extend_from_slice(&chunk);
     }
     let file = FILE.filter(|_| desktop);
-    newer(&bytes, env!("BILLCRAFT_VERSION"), file)
+    let release = newer(&bytes, env!("BILLCRAFT_VERSION"), file)?;
+    Ok(release.map(|release| Release { desktop, ..release }))
 }
 
 /// The release in the answer from GitHub, if it is stable and newer than `current`.
@@ -139,6 +143,7 @@ fn newer(answer: &[u8], current: &str, file: Option<&str>) -> Result<Option<Rele
         version: version.to_string(),
         notes: plain(&release.body.unwrap_or_default()),
         page: format!("{PAGES}/tag/{tag}"),
+        desktop: false,
         download,
     }))
 }

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const release = { version: '2.14.0', notes: '<b>New</b>', page: 'https://github.com/EckPhi/billcraft/releases/tag/v2.14.0', download: null };
+const release = { version: '2.14.0', notes: '<b>New</b>', page: 'https://github.com/EckPhi/billcraft/releases/tag/v2.14.0', desktop: false, download: null };
 const download = 'https://github.com/EckPhi/billcraft/releases/download/v2.14.0/BillCraft-macOS-arm64.dmg';
 
 function harness() {
@@ -27,8 +27,8 @@ test('a server shows the new version in the sidebar, without a download', () => 
 
 test('the desktop app offers the download and has no second notice in the sidebar', () => {
   const app = harness();
-  assert.equal(app.context.newerReleaseNotice({ ...release, download }), null);
-  const [, text, control] = app.context.versionRow('2.13.0', { ...release, download });
+  assert.equal(app.context.newerReleaseNotice({ ...release, desktop: true, download }), null);
+  const [, text, control] = app.context.versionRow('2.13.0', { ...release, desktop: true, download });
   assert.match(text, /2\.14\.0/);
   control.children.at(-1).attrs.onclick();
   assert.deepEqual(app.links(), [download, release.page]);
@@ -38,4 +38,59 @@ test('the version row has no button without a new version', () => {
   const [, text, control] = harness().context.versionRow('2.13.0', null);
   assert.equal(text, null);
   assert.equal(control.children.at(-1), null);
+});
+
+test('a desktop app without a file for this computer is not treated as a server', () => {
+  const app = harness();
+  const own = { ...release, desktop: true };
+  assert.equal(app.context.newerReleaseNotice(own), null);
+  app.context.newerReleaseDialog(own);
+  assert.deepEqual(app.links(), [release.page]);
+  assert.doesNotMatch(JSON.stringify(app.dialogs[0].body), /Docker/);
+});
+
+function windowBar() {
+  const sent = [], elements = {};
+  const element = () => ({ hidden: false, attrs: {}, children: [], setAttribute(name, value) { this.attrs[name] = value; }, append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; } });
+  const page = fs.readFileSync('web/desktop.html', 'utf8');
+  for (const [, tag, id] of page.matchAll(/<(\w+) [^>]*?\bid="([\w-]+)"/g)) elements[id] = Object.assign(element(), { tag });
+  for (const id of ['manage', 'release', 'release-toggle']) elements[id].hidden = true;
+  const window = { ipc: { postMessage: (text) => sent.push(JSON.parse(text)) } };
+  const context = vm.createContext({ window, document: { getElementById: (id) => elements[id], createElement: element } });
+  vm.runInContext(page.slice(page.indexOf('<script>') + 8, page.indexOf('</script>')), context);
+  const show = (newer_release) => window.updateState({ instances: [], active: null, default_instance: null, message: '', newer_release });
+  return { elements, sent, show };
+}
+
+test('the window bar shows the new version and names only the action', () => {
+  const { elements: el, sent, show } = windowBar();
+  show(null);
+  assert.equal(el['release-toggle'].hidden, true);
+  show({ ...release, desktop: true, download });
+  assert.equal(el['release-toggle'].hidden, false);
+  assert.match(el['release-toggle'].textContent, /2\.14\.0/);
+  assert.equal(el.notes.textContent, release.notes);
+  el['release-toggle'].onclick();
+  assert.equal(el.release.hidden, false);
+  el.download.onclick();
+  el['release-page'].onclick();
+  assert.deepEqual(sent.slice(1), [{ action: 'manage', open: true }, { action: 'download_release' }, { action: 'open_release' }]);
+  show({ ...release, desktop: true });
+  assert.equal(el.download.hidden, true);
+  show(null);
+  assert.equal(el.release.hidden, true, 'the panel closes when the check is turned off');
+  assert.deepEqual(sent.at(-1), { action: 'manage', open: false });
+});
+
+test('the window bar has one open panel', () => {
+  const { elements: el, sent, show } = windowBar();
+  show({ ...release, desktop: true, download });
+  el['manage-toggle'].onclick();
+  assert.equal(el.manage.hidden, false);
+  el['release-toggle'].onclick();
+  assert.deepEqual([el.manage.hidden, el.release.hidden], [true, false]);
+  assert.equal(el['manage-toggle'].attrs['aria-expanded'], 'false');
+  el['release-toggle'].onclick();
+  assert.equal(el.release.hidden, true);
+  assert.deepEqual(sent.at(-1), { action: 'manage', open: false });
 });

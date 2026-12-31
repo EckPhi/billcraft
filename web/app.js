@@ -4624,14 +4624,14 @@ function serverSettings() {
 }
 // The desktop app shows this in its own bar, for its own version.
 function newerReleaseNotice(release) {
-  return release && !release.download
+  return release && !release.desktop
     ? h("button", { class: "btn sm", style: "margin:0 10px 8px", onclick: () => newerReleaseDialog(release) }, `Version ${release.version} available`) : null;
 }
 function newerReleaseDialog(release) {
   const link = (href, label, className) => h("a", { class: `btn ${className}`, href, target: "_blank", rel: "noopener noreferrer" }, label);
   modal(`BillCraft ${release.version} is available`, [
     h("p", { style: "white-space:pre-wrap;max-height:50vh;overflow:auto" }, release.notes || "This release has no notes."),
-    h("p", { class: "muted small" }, release.download ? "Close BillCraft before you replace it with the new version." : "If BillCraft runs in Docker, update it the same way you installed it."),
+    h("p", { class: "muted small" }, release.desktop ? "Close BillCraft before you replace it with the new version." : "If BillCraft runs in Docker, update it the same way you installed it."),
     h("div", { class: "row" }, release.download ? link(release.download, "Download", "primary") : null, link(release.page, "Open on GitHub", "")),
   ], []);
 }
@@ -6519,10 +6519,10 @@ async function poll() {
   clearTimeout(pollTimer);
   if (loginVisible) return;
   try {
-    const wasRunning = S.state?.running;
+    const wasRunning = S.state?.running, knownRelease = S.state?.newerRelease?.version;
     await reload("state", "run");
     const [a, section] = parts();
-    let changed = wasRunning !== S.state.running;
+    let changed = wasRunning !== S.state.running || knownRelease !== S.state.newerRelease?.version;
     if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); toast("Collecting finished"); }
     else if (S.state.running) await reload("docs", "integrations");
     else if (a === "inbox") await refreshMailChecks();
