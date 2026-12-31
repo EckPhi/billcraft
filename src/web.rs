@@ -1973,6 +1973,9 @@ async fn doc_patch(
             s.documents[index] = draft;
             if vendor_changed {
                 crate::mail_check::stop_auto_accept(&mut s.documents[index]);
+                if s.documents[index].status != DocStatus::Accepted {
+                    crate::mail_check::remembered::check_again(&mut s.documents[index]);
+                }
                 let doc = s.documents[index].clone();
                 crate::rules::refresh(s, index, &|| pdf_text_for_rules(&web.app.store, &doc));
             }
@@ -1983,6 +1986,7 @@ async fn doc_patch(
         continue_export(&web.app, id, waited);
     }
     if vendor.is_some() {
+        web.app.store.rules_wanted.notify_one();
         requeue_unblocked(&web.app);
     }
     ok()

@@ -27,7 +27,8 @@ pub struct Traits {
     /// The file name without its numbers. Empty for names such as "Scan 12.pdf".
     pub file: String,
     /// Everything else that the check found. `None` if a person always has to look at such a
-    /// document: it has no heading, not all of its text was read, or it can be about a payment.
+    /// document: it has no heading, number or total, not all of its text was read, or it can be about
+    /// a payment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signs: Option<Vec<String>>,
 }
@@ -119,12 +120,12 @@ impl Traits {
                 && !text.text.trim().is_empty()
         });
         let headed = heading.is_some_and(|(_, title)| !words(title).is_empty());
-        let text = text.filter(|_| complete && headed && !payment);
+        // Without a number and a total, a letter about an invoice looks the same.
+        let printed = facts.number.is_some() && facts.total.is_some();
+        let text = text.filter(|_| complete && headed && printed && !payment);
         let signs = text.map(|text| {
             let mut signs: Vec<String> = kinds.iter().map(|kind| kind.name().into()).collect();
             for (found, sign) in [
-                (facts.number.is_some(), "a number"),
-                (facts.total.is_some(), "a total"),
                 (!facts.invoices.is_empty(), "an invoice"),
                 (facts.other_start, "another start"),
             ] {
@@ -202,4 +203,12 @@ pub(super) fn apply(
             quoted(&decision.document)
         ),
     ))
+}
+
+/// The decision that changed this result no longer counts for the document.
+pub fn check_again(doc: &mut Document) {
+    let check = doc.email.as_mut().and_then(|email| email.check.as_mut());
+    if let Some(check) = check.filter(|check| check.remembered.is_some()) {
+        (check.verdict, check.remembered, check.text) = (Verdict::Waiting, None, None);
+    }
 }

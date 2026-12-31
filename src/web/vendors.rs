@@ -1,6 +1,6 @@
 use super::*;
 use crate::iban_check::Comparison;
-use crate::mail_check::Verdict;
+use crate::mail_check::{remembered::check_again, Verdict};
 use crate::model::RegisterSource;
 
 /// A vendor as the API returns it. `register_source.changed` names the details that were edited
@@ -301,6 +301,9 @@ pub(super) async fn remove(State(web): S, headers: HeaderMap, Path(id): Path<Str
                     doc.org_id == org.id && doc.vendor_id.as_deref() == Some(id.as_str())
                 }) {
                     doc.vendor_id = None;
+                    if doc.status != DocStatus::Accepted {
+                        check_again(doc);
+                    }
                 }
                 Ok(crate::rules::disable_for_vendor(state, &id))
             })
@@ -369,6 +372,7 @@ pub(super) async fn assign(
                 .unwrap_or_default();
             doc.metadata.remove("vendor_match_ambiguous");
             crate::mail_check::stop_auto_accept(doc);
+            check_again(doc);
             record_field_sources(
                 doc,
                 &previous_fields,
@@ -381,6 +385,7 @@ pub(super) async fn assign(
             Ok(vendor)
         })
         .map_err(storage_failure)??;
+    web.app.store.rules_wanted.notify_one();
     Ok(Json(json!({"vendor": vendor.as_ref().map(view)})))
 }
 
@@ -401,11 +406,8 @@ pub(super) async fn forget_decision(
         }
         // The Inbox is checked again without it.
         for doc in &mut state.documents {
-            if doc.status == DocStatus::Pending && doc.vendor_id.as_deref() == Some(&id) {
-                let check = doc.email.as_mut().and_then(|email| email.check.as_mut());
-                if let Some(check) = check.filter(|check| check.remembered.is_some()) {
-                    (check.verdict, check.remembered) = (Verdict::Waiting, None);
-                }
+            if doc.status != DocStatus::Accepted && doc.vendor_id.as_deref() == Some(&id) {
+                check_again(doc);
             }
         }
         Some(())

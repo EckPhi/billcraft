@@ -31,8 +31,9 @@ numbers, is treated like this:
 
 - **Probably not an invoice** becomes **Not sure**, so it waits under **To review**. Auto Accept still leaves it to you.
 - **Not sure** becomes **Invoice**, also for Auto Accept, if the heading, the reason for the doubt and everything else
-  that BillCraft found are the same. The file name alone is not enough. A PDF with pages that can't be read, or one that
-  can be a reminder, a statement or another notice about a payment, stays **Not sure**.
+  that BillCraft found are the same. The file name alone is not enough. A PDF without a heading, an invoice number or a
+  total stays **Not sure**. So does one with pages that can't be read, and one that can be a reminder, a statement or
+  another notice about a payment.
 
 The Inbox shows which decision was used. To see or remove the decisions, open the vendor under **Vendors**. They count
 only for this vendor and stay on your computer.

@@ -742,6 +742,13 @@ mod intake {
         let no_total = "Muster GmbH\n\nRechnung 4711\n\nBitte zahlen Sie 119 Euro.\n";
         assert_eq!(mail.arrives("a.pdf", no_total).verdict, Verdict::Uncertain);
         assert!(mail.confirm("a.pdf").await);
+        for (name, line) in [
+            ("p1.pdf", "Vielen Dank, Ihre Zahlung ist eingegangen."),
+            ("p2.pdf", "Erinnerung: Der Betrag ist noch offen."),
+        ] {
+            let letter = no_total.replace("Bitte zahlen Sie 119 Euro.", line);
+            assert_eq!(mail.arrives(name, &letter).verdict, Verdict::Uncertain);
+        }
         let unpaid = "Muster GmbH\n\nRechnung 4711\n\nTrotz unserer Zahlungserinnerung ist \
                       der Betrag offen. Dies ist die 2. Mahnung.\n";
         assert_eq!(mail.arrives("b.pdf", unpaid).verdict, Verdict::Uncertain);
@@ -757,14 +764,42 @@ mod intake {
             Verdict::Uncertain
         );
         assert_eq!(mail.exports(), 0);
-        assert_eq!(mail.arrives("c.pdf", no_total).verdict, Verdict::Invoice);
-        assert_eq!(mail.exports(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_decision_does_not_follow_a_document_to_another_vendor() {
+        let mail = Mail::new(Acceptance::ManualReview);
+        mail.arrives("a.pdf", CONFIRMED);
+        mail.confirm("a.pdf").await;
+        for name in ["b.pdf", "c.pdf"] {
+            assert_eq!(mail.arrives(name, CONFIRMED).verdict, Verdict::Invoice);
+        }
+        let (b, c) = (mail.doc("b.pdf").id, mail.doc("c.pdf").id);
+        let clear = json!({"action": "clear", "previous_vendor_id": "acme"});
+        let uri = format!("/api/documents/{b}/vendor");
+        assert_eq!(mail.ask("PATCH", &uri, clear).await.0, StatusCode::OK);
+        settle_now(&mail.app);
+        assert_eq!(mail.check("b.pdf").verdict, Verdict::Uncertain);
+        // An ignored document forgets it too.
+        let ignore = json!({"ids": [c], "status": "ignored"});
+        mail.ask("POST", "/api/documents/status", ignore).await;
+        let (_, vendors) = mail.ask("GET", "/api/vendors", Value::Null).await;
+        let id = vendors[0]["mail_decisions"][0]["id"].as_str().unwrap();
+        let uri = format!("/api/vendors/acme/mail-decisions/{id}");
+        assert_eq!(
+            mail.ask("DELETE", &uri, Value::Null).await.0,
+            StatusCode::OK
+        );
+        let restore = json!({"ids": [c], "status": "pending"});
+        mail.ask("POST", "/api/documents/status", restore).await;
+        settle_now(&mail.app);
+        assert_eq!(mail.check("c.pdf").verdict, Verdict::Uncertain);
     }
 
     #[tokio::test]
     async fn a_heading_with_the_month_is_the_same_every_month() {
         let mail = Mail::new(Acceptance::ManualReview);
-        let october = "Muster GmbH\n\nRechnung Oktober 2026\n\nBitte zahlen Sie 119 Euro.\n";
+        let october = "Muster GmbH\n\nBestellbestätigung Oktober 2026\n\nRechnungsnummer: 4711\nGesamtbetrag   119,00 EUR\n";
         mail.arrives("a.pdf", october);
         assert!(mail.confirm("a.pdf").await);
         let november = october.replace("Oktober", "November");
