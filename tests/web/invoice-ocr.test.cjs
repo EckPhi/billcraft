@@ -844,6 +844,20 @@ test('nothing is saved from the form while an answer about the type is saved', a
   }
 });
 
+test('a form that stays open after the answer saves the answered type', async () => {
+  for (const review of [{}, undefined]) {
+    const { ctx, nodes, requests } = harness();
+    ctx.reload = async () => { throw new Error('offline'); };
+    ctx.fail = () => {};
+    ctx.docPane({ id: 'doc', type: 'invoice', status: review ? 'pending' : 'accepted', provider: 'local', date: '', metadata: {}, type_check: { state: 'asked', signs: [] } }, undefined, review);
+    const press = (label) => nodes.filter((node) => node.tag === 'button' && node.children.includes(label)).at(-1).attrs.onclick();
+    await press('Credit note');
+    await press('Save');
+    assert.equal(requests.at(-1).method, 'PATCH');
+    assert.equal(requests.at(-1).body.type, 'refund');
+  }
+});
+
 test('the Inbox asks only one of the two questions about a credit note', () => {
   const { ctx } = harness();
   const text = (node) => typeof node === 'object' && node ? (node.children ?? []).flat(Infinity).map(text).join('') : String(node ?? '');

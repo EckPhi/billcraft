@@ -47,14 +47,14 @@ test('unsaved entries stop the answer', async () => {
 
 test('the form is held until the answer is saved and drawn', async () => {
   const { context, calls } = harness();
-  const note = context.typeCheckNote(asked([]), () => { calls.push('held'); return () => calls.push('released'); });
+  const note = context.typeCheckNote(asked([]), () => { calls.push('held'); return (type) => calls.push(`released ${type}`); });
   await button(note, 'Credit note').attrs.onclick();
-  assert.deepEqual(calls.map((call) => Array.isArray(call) ? call[0] : call), ['held', 'POST', 'Saved as a credit note', 'render', 'released']);
+  assert.deepEqual(calls.map((call) => Array.isArray(call) ? call[0] : call), ['held', 'POST', 'Saved as a credit note', 'render', 'released refund']);
   context.api = async () => { throw new Error('offline'); };
   context.fail = () => calls.push('failed');
   calls.length = 0;
   await button(note, 'Credit note').attrs.onclick();
-  assert.deepEqual(calls, ['held', 'failed', 'released']);
+  assert.deepEqual(calls, ['held', 'failed', 'released undefined']);
 });
 
 test('only an open question asks, and a missing check is named', () => {

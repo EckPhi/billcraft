@@ -1072,16 +1072,17 @@ function typeCheckNote(d, beforeAnswer) {
   if (check?.state !== "asked") return null;
   const why = { heading: (sign) => `The document says “${sign.text}”.`, negative_total: (sign) => `The total is negative: “${sign.text}”.`, e_invoice: () => "The e-invoice data says that it is a credit note." };
   const answer = async (type) => {
-    let done;
+    let done, saved;
     try {
       // Answering loads the document again. Until then, the form must not save the old type.
       done = beforeAnswer(type);
       await api("POST", `/api/documents/${d.id}/type`, { type });
+      saved = type;
       toast(type === "refund" ? "Saved as a credit note" : "It stays an invoice");
       await reload("docs", "state");
       render();
     } catch (error) { fail(error); }
-    finally { done?.(); }
+    finally { done?.(saved); }
   };
   return h("div", { class: "notice", role: "group", "aria-label": "Invoice or credit note?" },
     h("b", {}, "Invoice or credit note?"),
@@ -1860,7 +1861,12 @@ function docPane(d, extra, review, sourceLabel) {
   const holdForAnswer = () => {
     if (saving) throw new Error("Wait for the invoice to finish saving.");
     saving = true;
-    return () => { saving = false; };
+    // A save can already wait for the payment details, or the page is not drawn again. This form
+    // must not undo the answer then.
+    return (answered) => {
+      if (answered) f.type.value = answered;
+      saving = false;
+    };
   };
   const save = async (accepting = false) => {
     if (saving) return stillSaving();
@@ -1983,8 +1989,12 @@ function docPane(d, extra, review, sourceLabel) {
       h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
       pdfTextLine(d),
       typeCheckNote(d, () => {
-        if (changedFields().length || detailEditor.hasChanges()) throw new Error("Save your changes first, then answer the question.");
-        return holdForAnswer();
+        const done = holdForAnswer();
+        if (changedFields().length || detailEditor.hasChanges()) {
+          done();
+          throw new Error("Save your changes first, then answer the question.");
+        }
+        return done;
       }),
       paymentPanel(d, receiveInvoiceSuggestions, undefined, false, false),
       detailEditor.accounts,
