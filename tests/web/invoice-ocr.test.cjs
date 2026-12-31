@@ -42,7 +42,7 @@ function harness() {
   // The viewer needs a browser. Its picker, which fills the fields, does not.
   ctx.reviewViewer = (_, picker) => {
     ctx.picker = picker;
-    picker.view = { element: h('section'), draw: (text) => status.push(text), paint() {}, retry() {}, contains: () => false };
+    picker.view = { element: h('section'), draw: (text) => status.push(text), paint() {}, retry() {}, leave() {}, contains: () => false };
     return picker.view;
   };
   return { ctx, inputs, nodes, requests, status, receive: (data) => receiveSuggestions(data, 'org') };

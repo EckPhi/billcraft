@@ -1206,7 +1206,7 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
         .await?;
     wait_for(
         &browser,
-        "document.querySelector('.payment-source img')?.naturalWidth > 0",
+        "document.querySelector('.viewer-page img')?.naturalWidth > 0 && document.querySelector('.viewer-status').textContent.startsWith('Page 1')",
     )
     .await?;
     browser.press_key("Escape").await?;

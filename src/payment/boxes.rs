@@ -241,15 +241,24 @@ fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
         let name = words[index].text.trim_end_matches(['.', ':']);
         NUMBER_NAME.is_match(name)
     });
-    let count = groups("./-");
-    if count > 1
-        && (named || at + count == words.len())
-        && close_together(&words[at..at + count])
-        && (1..count).all(|index| {
-            let word = words[at + index].text.trim_end_matches([',', ';']);
-            !DATE.is_match(word) && !AMOUNT.is_match(word)
+    // A date or an amount after a number is not a part of it.
+    let other_value = |start: usize| {
+        (1..=3).any(|count| {
+            let text = words.get(start..start + count).map(|words| {
+                let texts = words.iter().map(|word| word.text.as_str());
+                texts.collect::<Vec<_>>().join(" ")
+            });
+            text.is_some_and(|text| {
+                let text = text.trim_end_matches([',', ';', '.', ')']);
+                DATE.is_match(text) || (count == 1 && AMOUNT.is_match(text))
+            })
         })
-    {
+    };
+    let count = groups("./-");
+    let count = (1..count)
+        .find(|index| other_value(at + index))
+        .unwrap_or(count);
+    if count > 1 && (named || at + count == words.len()) && close_together(&words[at..at + count]) {
         let text = joined(count)?;
         if text.bytes().filter(u8::is_ascii_digit).count() >= 5 {
             let values = phone(&text).map(|phone| ("phone", phone)).into_iter();
@@ -257,16 +266,19 @@ fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
         }
     }
     let digits = text.bytes().filter(u8::is_ascii_digit).count();
-    // Postal codes stay in their address, as in "Springfield, IL 62704".
+    // Postal codes stay in their address, as in "Springfield, IL 62704" and "Ring 5, A-4020 Linz".
+    static COUNTRY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[A-Z]{1,3}-\d{4,5}$").expect("valid pattern"));
+    static ZIP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\d{5}(?:-\d{4})?$").expect("valid pattern"));
     let last = at + 1 == words.len();
     let state = at.checked_sub(1).is_some_and(|index| {
         let word = &words[index].text;
         word.ends_with(',') || (word.len() == 2 && word.bytes().all(|b| b.is_ascii_uppercase()))
     });
-    let postal = digits == 5 && state && !named;
+    let postal = (state && ZIP.is_match(&text)) || (!last && COUNTRY.is_match(&text));
     let code = digits >= 3
-        && text.chars().count() >= 5
-        && (digits < text.len() || named || (last && !postal));
+        && (named || (text.chars().count() >= 5 && !postal && (digits < text.len() || last)));
     let values = phone(&text).map(|phone| ("phone", phone)).into_iter();
     (code && !text.contains(',')).then(|| found(1, text, values.collect()))?
 }
@@ -416,7 +428,18 @@ mod tests {
             plain("Kundennummer 20418 Rechnungsnummer 2026001187"),
             ["20418", "2026001187"]
         );
-        assert_eq!(plain("Springfield, IL 62704"), ["Springfield, IL 62704"]);
+        assert_eq!(
+            plain("Rechnung Nr. 1187 17. Dezember 2026"),
+            ["1187", "17. Dezember 2026"]
+        );
+        for address in [
+            "Springfield, IL 62704",
+            "Springfield, IL 62704-1234",
+            "Ring 5, A-4020 Linz",
+            "D-80331 München",
+        ] {
+            assert_eq!(plain(address), [address]);
+        }
         assert_eq!(
             plain("Wien 12, Ring 5 1010 Wien"),
             ["Wien 12, Ring 5 1010 Wien"]

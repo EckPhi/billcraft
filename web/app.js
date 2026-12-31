@@ -611,6 +611,7 @@ function render() {
     view = h("div", { class: "boot" }, "Something went wrong: " + e.message);
   }
   $("#root").replaceChildren(view);
+  if (openViewer && !openViewer.element.isConnected) openViewer.leave();
   if (a === "inbox") {
     const list = $(".inbox-list", view);
     if (list?.clientHeight) list.scrollTop = inboxView.listTop;
@@ -1226,6 +1227,8 @@ function reviewViewer(d, picker) {
   let started = false;
   // The text of a new PDF is read after it arrives.
   let waiting = false;
+  // A place that a person asked for before the pages were there.
+  let wanted = null;
   const leaving = new AbortController();
   const fetchHere = (path) => fetchPage(path, org, live, leaving.signal);
 
@@ -1396,19 +1399,40 @@ function reviewViewer(d, picker) {
     page.area.append(...buttons);
   };
   const path = (number) => `/api/documents/${d.id}/payment/pages/${number}`;
+  const READING = "Reading the values of the page…";
+  let pictures = Promise.resolve();
+  const unread = new Set();
+  let busy = false;
+  /** Reads one page at a time, first the one a person looks at, so that the rest of the app is not kept waiting. */
+  const readPages = async () => {
+    if (busy) return;
+    busy = true;
+    while (unread.size && live() && !leaving.signal.aborted) {
+      const view = scroll.getBoundingClientRect();
+      const visible = ({ area }) => { const place = area.getBoundingClientRect(); return place.bottom > view.top && place.top < view.bottom; };
+      const page = [...unread].find(visible) ?? [...unread][0];
+      unread.delete(page);
+      try {
+        addBoxes(page, await (await fetchHere(`${path(page.number)}/boxes`)).json());
+      } catch { page.note.textContent ||= "The values of this page could not be read. Type them into the fields."; }
+      if (live()) draw(message === READING ? undefined : message ?? undefined);
+    }
+    busy = false;
+  };
   const loadPage = (page, picture) => {
-    page.loading ??= (async () => {
+    if (page.loading) return page.loading;
+    // A scan can take a while to read, and its picture does not wait for that.
+    unread.add(page);
+    readPages();
+    page.loading = pictures = pictures.then(async () => {
+      if (leaving.signal.aborted) return;
       try {
         const url = URL.createObjectURL(await (picture ?? await fetchHere(path(page.number))).blob());
         page.image.onload = page.image.onerror = () => URL.revokeObjectURL(url);
         page.image.src = url;
         page.area.classList.remove("loading");
       } catch { page.note.textContent = "This page can't be shown here. Use Show PDF."; }
-    })();
-    // A scan can take a while to read, and its picture does not wait for that.
-    page.reading ??= fetchHere(`${path(page.number)}/boxes`).then((response) => response.json()).then((found) => addBoxes(page, found))
-      .catch(() => { page.note.textContent ||= "The values of this page could not be read. Type them into the fields."; })
-      .then(() => { if (live()) draw(message ?? undefined); });
+    });
     return page.loading;
   };
   const near = new IntersectionObserver((entries) => {
@@ -1436,15 +1460,15 @@ function reviewViewer(d, picker) {
       }
       if (count === 20) list.append(h("p", { class: "muted small" }, "Only the first 20 pages can be shown here. Use Show PDF for more."));
       const [first, ...others] = pages.values();
-      const reading = "Reading the values of the page…";
-      if (mode === "pages" || again) show("pages", reading);
+      if (mode === "pages" || again) show("pages", READING);
       loadPage(first, picture);
-      first.reading.then(() => { if (message === reading) draw(); });
       for (const page of others) near.observe(page.area);
     } catch (error) {
       waiting = error.status === 404;
       if (live()) show("pdf", error.status === 404 ? "Values can be picked once the text of the PDF is read." : "The values of this PDF could not be read.");
     } finally { started = false; }
+    if (wanted && live()) viewer.show(wanted);
+    wanted = null;
   };
   const viewer = {
     id: d.id, org, element, draw, paint, load,
@@ -1455,6 +1479,7 @@ function reviewViewer(d, picker) {
     // A small screen shows the document above the form, and a dialog covers it.
     ready: () => element.isConnected && innerWidth > 900 && !document.querySelector("dialog[open]"),
     async show(evidence) {
+      if (started) { wanted = evidence; return; }
       const page = pages.get(evidence.page);
       if (!page) {
         const back = h("button", { type: "button", class: "btn sm", onclick: () => show(mode) }, "Close");
@@ -1505,7 +1530,7 @@ function creditNoteQuestion(d, heading, negative, org, answer) {
 
 function docPane(d, extra, review, sourceLabel) {
   // The server stops reading a scan that nobody looks at.
-  openViewer?.leave?.();
+  openViewer?.leave();
   if (!d) {
     return h("section", { class: "pane" }, h("div", { class: "pane-empty" }, h("div", {}, icon("pointer", "big"), h("div", { style: "margin:10px 0 14px" }, "Choose an invoice to preview"),
       h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), "Add Integration"))));
