@@ -103,8 +103,11 @@ fn lines(invoice: &EInvoice) -> Vec<(String, String)> {
     add("Subtotal", money(&invoice.subtotal));
     add("Total", money(&invoice.total));
     add("Amount due", money(&invoice.payable));
-    add("IBAN", invoice.iban.clone());
-    add("BIC", invoice.bic.clone());
+    add("Payee", invoice.payee.clone());
+    for account in &invoice.accounts {
+        add("IBAN", Some(account.iban.clone()));
+        add("BIC", account.bic.clone());
+    }
     add("Reference", invoice.reference.clone());
     for item in &invoice.items {
         let quantity = item

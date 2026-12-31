@@ -420,14 +420,12 @@ pub(crate) fn restore_with(path: &Path, dir: &Path, keys: Keys) -> Result<()> {
                 .with_context(|| format!("Cannot restore {}", doc.pdf_file))?;
             file.sync_all()?;
             let name = xml_name(&doc.pdf_file);
-            if let Ok(entry) = zip.by_name(&format!("documents/{name}")) {
-                let limit = crate::einvoice::MAX_BYTES as u64;
-                ensure!(entry.size() <= limit, "The e-invoice {name} is too large");
+            if let Ok(mut entry) = zip.by_name(&format!("documents/{name}")) {
                 let mut file = File::options()
                     .write(true)
                     .create_new(true)
                     .open(documents.join(&name))?;
-                std::io::copy(&mut entry.take(limit), &mut file)?;
+                std::io::copy(&mut entry, &mut file)?;
                 file.sync_all()?;
             }
         }
@@ -464,13 +462,13 @@ mod tests {
     fn a_backup_keeps_the_e_invoice_beside_a_pdf() -> Result<()> {
         let scratch = tempfile::tempdir()?;
         let store = Store::open(&scratch.path().join("source"))?;
+        // The original is kept even when it is too large to be read.
+        let xml = vec![b' '; crate::einvoice::MAX_BYTES + 1];
         let doc: Document = serde_json::from_value(json!({
             "id": "a", "org_id": store.org("").id, "type": "invoice", "date": "2026-12-01",
             "provider": "local", "pdf_file": "a.pdf", "created_at": "2026-12-01T00:00:00Z"
         }))?;
-        store
-            .store_with_xml(doc, b"%PDF-1.7", Some(b"<Invoice/>"))
-            .unwrap();
+        store.store_with_xml(doc, b"%PDF-1.7", Some(&xml)).unwrap();
         let path = scratch.path().join("backup.zip");
         let contents = Contents {
             documents: true,
@@ -480,7 +478,7 @@ mod tests {
         backup(&store, &path, contents)?;
         let target = scratch.path().join("target");
         restore(&path, &target)?;
-        assert_eq!(fs::read(target.join("documents/a.xml"))?, b"<Invoice/>");
+        assert_eq!(fs::read(target.join("documents/a.xml"))?, xml);
         Ok(())
     }
 

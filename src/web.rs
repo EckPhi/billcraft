@@ -2519,8 +2519,11 @@ async fn upload_scan(
                     bytes
                 } else if !auto_export && crate::einvoice::claims(&bytes) {
                     let name = field.file_name().unwrap_or("e-invoice.xml").to_owned();
-                    let (mut documents, problems) =
-                        crate::einvoice::intake(vec![(name, bytes)], false);
+                    let (mut documents, problems) = tokio::task::spawn_blocking(|| {
+                        crate::einvoice::intake(vec![(name, bytes)], false)
+                    })
+                    .await
+                    .map_err(|_| bad("Could not read the e-invoice"))?;
                     if let Some((_, error)) = problems.into_iter().next() {
                         return Err(err(
                             StatusCode::UNSUPPORTED_MEDIA_TYPE,

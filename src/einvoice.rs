@@ -50,10 +50,11 @@ pub struct EInvoice {
     pub recipient: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<String>,
+    /// Who gets the money, if it is not the supplier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub iban: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bic: Option<String>,
+    pub payee: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<Account>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
     /// The invoice that a credit note corrects.
@@ -65,6 +66,14 @@ pub struct EInvoice {
 }
 
 const MAX_ITEMS: usize = 200;
+const MAX_ACCOUNTS: usize = 10;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub iban: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bic: Option<String>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
@@ -120,7 +129,7 @@ pub fn claims(xml: &[u8]) -> bool {
 pub fn parse(xml: &[u8]) -> Result<EInvoice> {
     ensure!(xml.len() <= MAX_BYTES, "The XML file is too large");
     let text = decode(xml);
-    ensure!(shallow(&text), "The XML is nested too deeply");
+    ensure!(harmless(&text), "The XML file is broken or too complex");
     let options = ParsingOptions {
         // Without a DTD there are no entities that expand or open other files.
         allow_dtd: false,
@@ -151,28 +160,61 @@ fn decode(xml: &[u8]) -> String {
         .split_once("encoding=")
         .and_then(|(_, rest)| rest.get(1..))
         .and_then(|rest| rest.split(['"', '\'']).next())
-        .and_then(|name| encoding_rs::Encoding::for_label(name.as_bytes()));
+        .and_then(|name| encoding_rs::Encoding::for_label(name.as_bytes()))
+        // The name could be read as ASCII, so this one is wrong.
+        .filter(|name| ![encoding_rs::UTF_16LE, encoding_rs::UTF_16BE].contains(name));
     // A byte order mark wins over the name.
     let (text, ..) = named.unwrap_or(encoding_rs::UTF_8).decode(xml);
     text.into_owned()
 }
 
-/// The parser and the calls below go down one level at a time, so a file must not nest endlessly.
-fn shallow(text: &str) -> bool {
-    let mut depth = 0_i64;
-    for (index, _) in text.match_indices('<') {
-        let rest = &text[index + 1..];
-        match rest.bytes().next() {
-            Some(b'/') => depth -= 1,
-            Some(b'!' | b'?') => {}
-            _ => {
-                let end = rest.find('>').unwrap_or(rest.len());
-                if !rest[..end].ends_with('/') {
-                    depth += 1;
-                }
-            }
+/// The parser goes down one level at a time, compares the attributes of an element with each other,
+/// and copies the namespaces in scope. So a small file could keep it busy for minutes or fill the
+/// memory. Real invoices stay far below these limits.
+fn harmless(text: &str) -> bool {
+    const MAX_DEPTH: usize = 100;
+    const MAX_ATTRIBUTES: usize = 200;
+    const MAX_NAMESPACES: usize = 20_000_000;
+    // The namespaces in scope of each open element.
+    let mut scopes = vec![0_usize];
+    let mut copied = 0;
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start + 1..];
+        let special = [("!--", "-->"), ("![CDATA[", "]]>"), ("?", "?>")];
+        if let Some((_, end)) = special.iter().find(|(start, _)| rest.starts_with(start)) {
+            let Some(at) = rest.find(end) else {
+                return false;
+            };
+            rest = &rest[at + end.len()..];
+            continue;
         }
-        if depth > 100 {
+        let (mut quote, mut attributes) = (None, 0);
+        let end = rest.bytes().position(|c| {
+            match quote {
+                Some(open) if open == c => quote = None,
+                Some(_) => {}
+                None if c == b'"' || c == b'\'' => quote = Some(c),
+                None if c == b'=' => attributes += 1,
+                None => return c == b'>',
+            }
+            false
+        });
+        let Some(end) = end else { return false };
+        let tag = &rest[..end];
+        rest = &rest[end + 1..];
+        if tag.starts_with('/') {
+            if scopes.len() > 1 {
+                scopes.pop();
+            }
+            continue;
+        }
+        let scope = scopes.last().unwrap_or(&0) + tag.matches("xmlns").count();
+        copied += scope;
+        if !tag.ends_with('/') {
+            scopes.push(scope);
+        }
+        if attributes > MAX_ATTRIBUTES || copied > MAX_NAMESPACES || scopes.len() > MAX_DEPTH {
             return false;
         }
     }
@@ -248,6 +290,20 @@ fn bank(field: &str, raw: Option<String>) -> Option<String> {
     crate::payment::normalize(field, &raw?)
 }
 
+fn accounts(means: Vec<Node>, iban: &[&str], bic: &[&str]) -> Vec<Account> {
+    let mut found: Vec<Account> = Vec::new();
+    for means in means {
+        let Some(iban) = bank("iban", text(means, iban)) else {
+            continue;
+        };
+        if found.len() < MAX_ACCOUNTS && found.iter().all(|known| known.iban != iban) {
+            let bic = bank("bic", text(means, bic));
+            found.push(Account { iban, bic });
+        }
+    }
+    found
+}
+
 fn address(parts: [Option<String>; 5]) -> Option<String> {
     let [street, extra, code, city, country] = parts;
     let town: Vec<String> = [code, city].into_iter().flatten().collect();
@@ -320,7 +376,6 @@ fn cii(root: Node) -> EInvoice {
             .find(|id| id.attribute("schemeID") == Some(scheme));
         number.and_then(text_of)
     };
-    let means = "SpecifiedTradeSettlementPaymentMeans";
     let place = |name: &str| seller(&["PostalTradeAddress", name]);
     let profile = here(&[
         "ExchangedDocumentContext",
@@ -366,19 +421,11 @@ fn cii(root: Node) -> EInvoice {
             agreement,
             &["BuyerOrderReferencedDocument", "IssuerAssignedID"],
         ),
-        iban: bank(
-            "iban",
-            text(
-                settlement,
-                &[means, "PayeePartyCreditorFinancialAccount", "IBANID"],
-            ),
-        ),
-        bic: bank(
-            "bic",
-            text(
-                settlement,
-                &[means, "PayeeSpecifiedCreditorFinancialInstitution", "BICID"],
-            ),
+        payee: text(settlement, &["PayeeTradeParty", "Name"]),
+        accounts: accounts(
+            all(settlement, &["SpecifiedTradeSettlementPaymentMeans"]),
+            &["PayeePartyCreditorFinancialAccount", "IBANID"],
+            &["PayeeSpecifiedCreditorFinancialInstitution", "BICID"],
         ),
         reference: text(settlement, &["PaymentReference"]),
         credited_invoice: text(
@@ -431,7 +478,6 @@ fn ubl(root: Node, credit_note: bool) -> EInvoice {
     let sum = |name: &str| amount(here(&["LegalMonetaryTotal", name]));
     let place = |name: &str| seller(&["PostalAddress", name]);
     let code = here(&["InvoiceTypeCode"]).or_else(|| here(&["CreditNoteTypeCode"]));
-    let account = &["PaymentMeans", "PayeeFinancialAccount"];
     EInvoice {
         kind: if credit_note {
             Kind::CreditNote
@@ -461,10 +507,12 @@ fn ubl(root: Node, credit_note: bool) -> EInvoice {
         recipient: buyer(&["PartyLegalEntity", "RegistrationName"])
             .or_else(|| buyer(&["PartyName", "Name"])),
         order: here(&["OrderReference", "ID"]),
-        iban: bank("iban", here(&[account[0], account[1], "ID"])),
-        bic: bank(
-            "bic",
-            here(&[account[0], account[1], "FinancialInstitutionBranch", "ID"]),
+        payee: here(&["PayeeParty", "PartyName", "Name"])
+            .or_else(|| here(&["PayeeParty", "PartyLegalEntity", "RegistrationName"])),
+        accounts: accounts(
+            all(root, &["PaymentMeans"]),
+            &["PayeeFinancialAccount", "ID"],
+            &["PayeeFinancialAccount", "FinancialInstitutionBranch", "ID"],
         ),
         reference: here(&["PaymentMeans", "PaymentID"]),
         credited_invoice: here(&["BillingReference", "InvoiceDocumentReference", "ID"]),
@@ -483,24 +531,63 @@ fn ubl(root: Node, credit_note: bool) -> EInvoice {
     }
 }
 
-/// The text of a document without what separates digits, words and lines.
-fn squeezed(text: &str) -> String {
-    text.chars()
+/// Whether a text has these letters and digits in this order, whatever separates them, and not
+/// as a part of a longer number.
+fn has_number(text: &str, number: &str) -> bool {
+    let parts: Vec<String> = number
+        .chars()
         .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+        .map(|c| regex::escape(&c.to_string()))
+        .collect();
+    !parts.is_empty()
+        && alone(
+            text,
+            &format!("(?i){}", parts.join(r"[^\p{L}\p{N}]{0,3}")),
+            "",
+        )
+}
+
+/// Whether a text has the amount, in any usual way to write it.
+fn has_amount(text: &str, amount: &str) -> bool {
+    let amount = amount.trim_start_matches('-');
+    let (whole, part) = amount.split_once('.').unwrap_or((amount, "00"));
+    let whole: Vec<String> = whole.chars().map(String::from).collect();
+    let whole = whole.join(r"[.,'’\s]?");
+    alone(text, &format!(r"{whole}\s?[.,]\s?{part}"), ".,'’")
+}
+
+/// Whether the pattern is somewhere with no further digit beside it, also not after a separator.
+fn alone(text: &str, pattern: &str, separators: &str) -> bool {
+    // Long numbers can make the pattern larger than the crate allows.
+    let Ok(pattern) = regex::Regex::new(pattern) else {
+        return false;
+    };
+    let joined = |mut next: Box<dyn Iterator<Item = char> + '_>| match next.next() {
+        Some(c) if separators.contains(c) => next.next().is_some_and(|c| c.is_ascii_digit()),
+        c => c.is_some_and(|c| c.is_ascii_digit()),
+    };
+    let mut from = 0;
+    while let Some(found) = pattern.find_at(text, from) {
+        let before = Box::new(text[..found.start()].chars().rev());
+        if !joined(before) && !joined(Box::new(text[found.end()..].chars())) {
+            return true;
+        }
+        let first = text[found.start()..].chars().next();
+        from = found.start() + first.map_or(1, char::len_utf8);
+    }
+    false
 }
 
 impl EInvoice {
-    /// Whether the printed text shows the number and the total. `None` without readable text.
+    /// Whether the printed text shows the number and the total. Data without a total never does.
+    /// `None` without readable text.
     pub fn matches(&self, printed: &str) -> Option<bool> {
-        let printed = squeezed(printed);
-        if printed.is_empty() {
+        if !printed.contains(char::is_alphanumeric) {
             return None;
         }
-        let shows = |value: &str| printed.contains(&squeezed(value));
         let total = self.total.as_deref().or(self.payable.as_deref());
-        Some(shows(&self.number) && total.is_none_or(shows))
+        let total = total.is_some_and(|total| has_amount(printed, total));
+        Some(total && has_number(printed, &self.number))
     }
 
     /// The fields that an invoice has in the Inbox.
@@ -557,17 +644,33 @@ impl EInvoice {
                     .insert(field, Some(self.suggestion(value)));
             }
         }
-        if let Some(iban) = &self.iban {
-            let account: Fields<AccountField, _> = [
-                (AccountField::Payee, &self.supplier),
-                (AccountField::Iban, &Some(iban.clone())),
-                (AccountField::Bic, &self.bic),
-                (AccountField::Reference, &self.reference),
-            ]
-            .into_iter()
-            .filter_map(|(field, value)| Some((field, Some(self.suggestion(value.as_deref()?)))))
+        let payee = self.payee.as_ref().or(self.supplier.as_ref()).cloned();
+        let mut accounts: Vec<Fields<AccountField, _>> = self
+            .accounts
+            .iter()
+            .map(|account| {
+                [
+                    (AccountField::Payee, &payee),
+                    (AccountField::Iban, &Some(account.iban.clone())),
+                    (AccountField::Bic, &account.bic),
+                    (AccountField::Reference, &self.reference),
+                ]
+                .into_iter()
+                .filter_map(|(field, value)| {
+                    Some((field, Some(self.suggestion(value.as_deref()?))))
+                })
+                .collect()
+            })
             .collect();
-            found.details.accounts = Some(vec![account]);
+        if !accounts.is_empty() {
+            // Another account on the page stays, so a person can see the difference.
+            let printed = found.details.accounts.take().unwrap_or_default();
+            accounts.extend(printed.into_iter().filter(|row| {
+                let iban = row.get(&AccountField::Iban).and_then(|iban| iban.as_ref());
+                let iban = iban.and_then(|iban| crate::payment::normalize("iban", &iban.value));
+                iban.is_some_and(|iban| self.accounts.iter().all(|known| known.iban != iban))
+            }));
+            found.details.accounts = Some(accounts);
         }
         if self.kind == Kind::CreditNote {
             found.credit_note = Some(self.evidence());
@@ -647,7 +750,11 @@ pub fn is_xml_name(name: &str) -> bool {
 
 /// The PDF of each XML file, by position, when both are the same invoice. `alone` says that the
 /// files came together, so one PDF and one XML belong together whatever their names are.
-pub fn pair(pdfs: &[&str], xmls: &[(&str, &Reading)], alone: bool) -> Vec<Option<usize>> {
+fn pair(
+    pdfs: &[(&str, Option<Reading>)],
+    xmls: &[(&str, &Reading)],
+    alone: bool,
+) -> Vec<Option<usize>> {
     let stem = |name: &str| {
         let name = name.to_lowercase();
         name.rsplit_once('.')
@@ -655,21 +762,33 @@ pub fn pair(pdfs: &[&str], xmls: &[(&str, &Reading)], alone: bool) -> Vec<Option
     };
     let mut taken = vec![false; pdfs.len()];
     let mut found = vec![None; xmls.len()];
-    let by_stem = |pdf: &str, (xml, _): &(&str, &Reading)| stem(pdf) == stem(xml);
-    let by_number = |pdf: &str, (_, read): &(&str, &Reading)| {
-        let number = read.data().map(|data| squeezed(&data.number));
-        number.is_some_and(|number| number.len() >= 4 && squeezed(pdf).contains(&number))
+    let number = |read: &Reading| read.data().map(|data| data.number.clone());
+    type Pdf<'a> = (&'a str, Option<Reading>);
+    type File<'a> = (&'a str, &'a Reading);
+    let by_data = |(_, inside): &Pdf, (_, read): &File| {
+        let inside = inside.as_ref().and_then(number);
+        inside.is_some() && inside == number(read)
     };
-    let only = |pdf: &str, _: &(&str, &Reading)| {
+    let by_stem = |(pdf, _): &Pdf, (xml, _): &File| stem(pdf) == stem(xml);
+    let by_number = |(pdf, _): &Pdf, (_, read): &File| {
+        number(read).is_some_and(|number| number.len() >= 4 && has_number(pdf, &number))
+    };
+    let only = |(pdf, _): &Pdf, _: &File| {
         alone && pdfs.len() == 1 && xmls.len() == 1 && !crate::mail_check::names_other_document(pdf)
     };
-    type Rule<'a> = &'a dyn Fn(&str, &(&str, &Reading)) -> bool;
-    for rule in [&by_stem as Rule, &by_number, &only] {
+    // The data inside a PDF can show that it is another invoice.
+    let differ = |(_, inside): &Pdf, (_, read): &File| {
+        let inside = inside.as_ref().and_then(number);
+        inside.is_some_and(|inside| number(read).is_some_and(|number| number != inside))
+    };
+    type Rule<'a> = &'a dyn Fn(&Pdf, &File) -> bool;
+    for rule in [&by_data as Rule, &by_stem, &by_number, &only] {
         for (index, xml) in xmls.iter().enumerate() {
             if found[index].is_some() {
                 continue;
             }
-            let mut fits = (0..pdfs.len()).filter(|&pdf| !taken[pdf] && rule(pdfs[pdf], xml));
+            let mut fits = (0..pdfs.len())
+                .filter(|&pdf| !taken[pdf] && rule(&pdfs[pdf], xml) && !differ(&pdfs[pdf], xml));
             if let (Some(pdf), None) = (fits.next(), fits.next()) {
                 taken[pdf] = true;
                 found[index] = Some(pdf);
@@ -705,7 +824,12 @@ pub fn intake(files: Vec<(String, Vec<u8>)>, alone: bool) -> (Vec<Intake>, Vec<(
             }
         }
     }
-    let pdfs: Vec<_> = documents.iter().map(|doc| doc.name.as_str()).collect();
+    // Most uploads and emails have no XML file, and then nothing has to be compared.
+    let pdfs: Vec<_> = documents
+        .iter()
+        .filter(|_| !xmls.is_empty())
+        .map(|doc| (doc.name.as_str(), in_pdf(&doc.pdf)))
+        .collect();
     let named: Vec<_> = xmls
         .iter()
         .map(|(name, _, read)| (name.as_str(), read))

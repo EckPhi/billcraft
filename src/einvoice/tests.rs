@@ -31,8 +31,11 @@ fn both_syntaxes_give_the_same_fields() {
                 email: some("billing@example.com"),
                 recipient: some("Beispiel OG"),
                 order: some("PO-7"),
-                iban: some("AT611904300234573201"),
-                bic: (name == "cii-invoice").then(|| "BKAUATWW".into()),
+                payee: None,
+                accounts: vec![Account {
+                    iban: "AT611904300234573201".into(),
+                    bic: (name == "cii-invoice").then(|| "BKAUATWW".into()),
+                }],
                 reference: some(number),
                 credited_invoice: None,
                 items: found.items.clone(),
@@ -73,7 +76,7 @@ fn a_value_that_makes_no_sense_is_left_out() {
         .replace(">120.00<", ">12O<");
     let found = parse(xml.as_bytes()).unwrap();
     assert_eq!(
-        (found.due_date, found.iban, found.total),
+        (found.due_date, found.accounts.first(), found.total),
         (None, None, None)
     );
     assert_eq!(found.date.as_deref(), Some("2026-12-01"));
@@ -113,7 +116,13 @@ fn latin_1_and_utf_16_files_are_read() {
         )
         .collect();
     let marked = format!("\u{feff}{xml}");
-    for bytes in [&latin[..], &utf16, marked.as_bytes()] {
+    let mislabelled = xml.replace("UTF-8", "utf-16");
+    for bytes in [
+        &latin[..],
+        &utf16,
+        marked.as_bytes(),
+        mislabelled.as_bytes(),
+    ] {
         assert_eq!(
             parse(bytes).unwrap().supplier.as_deref(),
             Some("Müller GmbH")
@@ -215,4 +224,116 @@ fn uploaded_files_are_paired_only_by_name_or_number() {
         let (found, problems) = intake(files(pdf), false);
         assert_eq!((found.len(), problems.len()), (documents, 0), "{pdf}");
     }
+}
+
+#[test]
+fn small_files_cannot_keep_the_parser_busy() {
+    let root = "<Invoice xmlns='urn:oasis:names:specification:ubl:schema:xsd:Invoice-2'";
+    let names: String = (0..60_000).map(|n| format!(" xmlns:a{n}='u'")).collect();
+    let attributes: String = (0..65_000).map(|n| format!(" a{n}='u'")).collect();
+    let some: String = (0..150).map(|n| format!(" xmlns:a{n}='u'")).collect();
+    // A ">" in a value does not end the tag.
+    let hidden = format!(" x='>'{names}");
+    let started = std::time::Instant::now();
+    for xml in [
+        format!("{root}{names}>{}</Invoice>", "<b/>".repeat(10_000)),
+        format!("{root}{attributes}/>"),
+        format!("{root}{hidden}>{}</Invoice>", "<b/>".repeat(10_000)),
+        format!("{root}{some}>{}</Invoice>", "<b/>".repeat(400_000)),
+        format!("{root}>{}", "<b x='/>'>".repeat(200_000)),
+        format!("{root}><!-- <b> "),
+    ] {
+        assert!(parse(xml.as_bytes()).is_err());
+    }
+    assert!(started.elapsed().as_secs() < 20);
+    // Some programs repeat the namespaces at every element.
+    let mut xml = String::from_utf8(fixture("ubl-invoice")).unwrap();
+    let many = "<x xmlns='a' xmlns:b='c'>1 &lt; 2<![CDATA[ <<< ]]></x>".repeat(20_000);
+    xml = xml.replace("</Invoice>", &format!("{many}</Invoice>"));
+    assert!(parse(xml.as_bytes()).is_ok());
+}
+
+#[test]
+fn only_the_same_number_and_total_match() {
+    let data = |number: &str, total: &str| {
+        let xml = String::from_utf8(fixture("ubl-invoice")).unwrap();
+        let xml = xml.replace("INV-77", number).replace(">120.00<", total);
+        parse(xml.as_bytes()).unwrap()
+    };
+    for (number, total, text, same) in [
+        ("INV-77", ">120.00<", "Invoice INV-77 120,00", true),
+        ("INV-77", ">120.00<", "inv 77\n120.00EUR", true),
+        ("INV-77", ">1234.50<", "INV-77: EUR 1.234,50", true),
+        ("INV-77", ">1234.50<", "INV-77: CHF 1'234.50.", true),
+        ("INV-77", ">1234.50<", "INV-77 1 234,50 €", true),
+        ("2026/12", ">120.00<", "2026-12 / 120,00", true),
+        ("INV-77", ">20.00<", "INV-77 120,00", false),
+        ("INV-77", ">120.00<", "INV-77 1.120,00", false),
+        ("INV-77", ">120.00<", "INV-77 120,005", false),
+        ("INV-77", ">120.00<", "INV-770 120,00", false),
+        ("INV-77", ">999,00<", "INV-77 999,00", false),
+    ] {
+        let found = data(number, total).matches(text);
+        assert_eq!(found, Some(same), "{number} {total} {text}");
+    }
+    assert_eq!(data("INV-77", ">1.00<").matches(" - \n"), None);
+}
+
+#[test]
+fn an_xml_never_goes_to_the_pdf_of_another_invoice() {
+    let xml = String::from_utf8(fixture("ubl-invoice")).unwrap();
+    let xml = xml.replace("INV-77", "2026-1").into_bytes();
+    let plain = |name: &str| (name.to_owned(), b"%PDF-1.7".to_vec());
+    let files = vec![
+        plain("Rechnung_2026-10.pdf"),
+        plain("Lieferung.pdf"),
+        ("x.xml".into(), xml.clone()),
+    ];
+    let (found, _) = intake(files, true);
+    assert_eq!(found.len(), 3);
+
+    let other = fixture("cii-invoice");
+    let pdf = preview(&parse(&other).unwrap(), &other).unwrap();
+    let files = vec![("a.pdf".into(), pdf.clone()), ("a.xml".into(), xml)];
+    assert_eq!(intake(files, true).0.len(), 2);
+    let files = vec![
+        ("a.pdf".into(), pdf),
+        plain("b.pdf"),
+        ("c.xml".into(), other),
+    ];
+    let (found, _) = intake(files, false);
+    assert!(found.len() == 2 && found[0].xml.is_some());
+}
+
+#[test]
+fn the_payee_and_every_account_are_suggested() {
+    use crate::invoice_details::AccountField::{Iban, Payee};
+    let more = "<PaymentMeans><PayeeFinancialAccount><ID>DE02120300000000202051</ID>\
+        </PayeeFinancialAccount></PaymentMeans><PayeeParty><PartyName><Name>Factoring GmbH</Name>\
+        </PartyName></PayeeParty>";
+    let ubl = String::from_utf8(fixture("ubl-invoice")).unwrap();
+    let prefix = ["cac:", ""][usize::from(!ubl.contains("<cac:PaymentMeans"))];
+    let end = format!("</{prefix}PaymentMeans>");
+    let data = parse(ubl.replacen(&end, &format!("{end}{more}"), 1).as_bytes()).unwrap();
+    assert_eq!(data.payee.as_deref(), Some("Factoring GmbH"));
+
+    let printed = |iban: &str| [(Iban, Some(data.suggestion(iban)))].into_iter().collect();
+    let mut found = crate::payment::invoice::DetailedSuggestions::default();
+    found.details.accounts = Some(vec![
+        printed("AT61 1904 3002 3457 3201"),
+        printed("GB82 WEST 1234 5698 7654 32"),
+    ]);
+    data.complete(&mut found);
+    let accounts = found.details.accounts.unwrap();
+    let value = |row: usize, field| Some(accounts[row].get(&field)?.as_ref()?.value.clone());
+    assert_eq!(accounts.len(), 3);
+    assert_eq!(value(0, Payee).as_deref(), Some("Factoring GmbH"));
+    assert_eq!(value(1, Iban).as_deref(), Some("DE02120300000000202051"));
+    assert_eq!(value(2, Payee), None);
+
+    let cii = String::from_utf8(fixture("cii-invoice")).unwrap();
+    let end = "</ram:ApplicableHeaderTradeSettlement>";
+    let payee = "<ram:PayeeTradeParty><ram:Name>Factoring GmbH</ram:Name></ram:PayeeTradeParty>";
+    let data = parse(cii.replacen(end, &format!("{payee}{end}"), 1).as_bytes()).unwrap();
+    assert_eq!(data.payee.as_deref(), Some("Factoring GmbH"));
 }

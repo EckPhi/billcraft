@@ -671,7 +671,7 @@ mod intake {
     #[test]
     fn invoice_data_decides_unless_the_pdf_shows_something_else() {
         let judged = |text: &Extraction| judge(text, "", "").0;
-        assert_eq!(judged(&with_data("")), Verdict::Invoice);
+        assert_eq!(judged(&with_data("")), Verdict::Uncertain);
         assert_eq!(
             judged(&with_data("inv 77 ... 120,00 EUR")),
             Verdict::Invoice

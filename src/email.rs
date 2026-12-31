@@ -207,11 +207,8 @@ async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
                 while let Some(item) = fetches.next().await {
                     let Ok(f) = item else { continue };
                     let Some(uid) = f.uid else { continue };
-                    let structure = f
-                        .bodystructure()
-                        .map(|b| format!("{b:?}").to_lowercase())
-                        .unwrap_or_default();
-                    if structure.contains("pdf") {
+                    let structure = f.bodystructure().map(|b| format!("{b:?}"));
+                    if structure.is_some_and(|parts| can_have_invoice(&parts)) {
                         candidates.push(uid);
                     }
                 }
@@ -253,6 +250,15 @@ async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
         }
     });
     Ok((found, new))
+}
+
+/// Whether the server's description of a message names a PDF or an XML file. Office files have "xml"
+/// inside their type, but are not wanted.
+fn can_have_invoice(parts: &str) -> bool {
+    let parts = parts.to_lowercase();
+    ["pdf", "\"xml\"", ".xml"]
+        .iter()
+        .any(|name| parts.contains(name))
 }
 
 fn is_pdf_type(ct: &str) -> bool {
@@ -500,6 +506,33 @@ pub(crate) fn save_message(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn messages_with_a_pdf_or_an_xml_file_are_fetched() {
+        use async_imap::imap_proto::{parser::parse_response, AttributeValue, Response};
+        let wanted = |kind: &str, name: &str| {
+            let line = format!(
+                "* 1 FETCH (UID 1 BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"7BIT\" 5 1 NIL NIL NIL NIL)\
+                 ({kind} (\"NAME\" \"{name}\") NIL NIL \"BASE64\" 900 NIL NIL NIL NIL) \"MIXED\" NIL NIL NIL NIL))\r\n"
+            );
+            let Ok((_, Response::Fetch(_, values))) = parse_response(line.as_bytes()) else {
+                panic!("{line}");
+            };
+            let parts = values.iter().find_map(|value| match value {
+                AttributeValue::BodyStructure(parts) => Some(format!("{parts:?}")),
+                _ => None,
+            });
+            can_have_invoice(&parts.unwrap())
+        };
+        assert!(wanted("\"APPLICATION\" \"PDF\"", "a"));
+        assert!(wanted("\"APPLICATION\" \"XML\"", "xrechnung"));
+        assert!(wanted("\"APPLICATION\" \"OCTET-STREAM\"", "XRechnung.XML"));
+        assert!(!wanted(
+            "\"APPLICATION\" \"vnd.openxmlformats-officedocument.wordprocessingml.document\"",
+            "a.docx"
+        ));
+        assert!(!wanted("\"IMAGE\" \"PNG\"", "logo.png"));
+    }
 
     #[test]
     fn exact_sender_precedes_domain_and_ambiguity_stays_pending() {

@@ -513,6 +513,9 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
                 "Invoice {number} has a negative total, so it can be a credit note. Choose the type before you accept it."
             ))
         }
+        Kind::Invoice if data.matches(&text.text).is_none() => uncertain(format!(
+            "It contains the e-invoice data of invoice {number}, but the text of the PDF could not be read to compare them."
+        )),
         Kind::Invoice if data.matches(&text.text) == Some(false) => uncertain(format!(
             "The PDF does not show the number {number} and the total of its e-invoice data."
         )),
