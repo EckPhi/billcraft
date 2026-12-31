@@ -59,6 +59,8 @@ struct Mailbox {
     broken: Vec<u32>,
     /// `SELECT` fails.
     closed: bool,
+    /// `SEARCH` fails.
+    busy: bool,
 }
 
 impl Mailbox {
@@ -88,6 +90,8 @@ impl Mailbox {
                     continue;
                 }
                 out.extend(b"* 9 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n");
+            } else if command.starts_with("UID SEARCH") && self.busy {
+                state = "NO [UNAVAILABLE]";
             } else if command.starts_with("UID SEARCH") {
                 let since = chrono::NaiveDate::parse_from_str(words[3], "%d-%b-%Y").unwrap();
                 let since = since.to_string();
@@ -174,6 +178,11 @@ impl World {
 
     /// Runs the integration once. Returns the found and new invoices and the commands.
     async fn run(&self, mailbox: &Mailbox) -> ((usize, usize), Vec<String>) {
+        let (result, commands) = self.try_run(mailbox).await;
+        (result.unwrap(), commands)
+    }
+
+    async fn try_run(&self, mailbox: &Mailbox) -> (anyhow::Result<(usize, usize)>, Vec<String>) {
         let settings: EmailSettings = serde_json::from_value(json!({
             "imap_server": "mail.example", "imap_port": 993, "username": "me", "password": "x",
             "start_date": "2026-12-01"
@@ -189,7 +198,7 @@ impl World {
         };
         let result = crate::email::read_all(connect, &self.app, &integration, &settings, "run");
         let result = tokio::time::timeout(std::time::Duration::from_secs(20), result);
-        let result = result.await.unwrap().unwrap();
+        let result = result.await.unwrap();
         let mut commands = Vec::new();
         for server in servers.into_inner().unwrap() {
             commands.extend(server.await.unwrap());
@@ -496,4 +505,32 @@ async fn a_file_after_a_large_logo_is_found() {
         .iter()
         .filter(|line| line.ends_with("BODY.PEEK[])"));
     assert_eq!(full.count(), 3, "The team photo is not loaded");
+}
+
+#[tokio::test]
+async fn an_invoice_that_could_not_be_saved_is_tried_again() {
+    let world = World::new();
+    let mailbox = Mailbox::default().with(1, "2026-12-02", pdf("a.pdf", "one"));
+    let folder = world.app.store.dir.join("documents");
+    std::fs::remove_dir_all(&folder).unwrap();
+    let (result, _) = world.try_run(&mailbox).await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("could not be saved"), "{error}");
+    assert!(world.integration().processed.is_empty());
+    std::fs::create_dir(&folder).unwrap();
+    assert_eq!(world.run(&mailbox).await.0, (1, 1));
+}
+
+#[tokio::test]
+async fn a_search_that_fails_is_no_empty_mailbox() {
+    let world = World::new();
+    let mut mailbox = Mailbox::default().with(1, "2026-11-02", pdf("a.pdf", "one"));
+    let since = json!({"since": "2026-11-01"});
+    let path = "/api/integrations/mail/read-again";
+    assert_eq!(world.ask("POST", path, since).await.0, 200);
+    mailbox.busy = true;
+    let (result, _) = world.try_run(&mailbox).await;
+    assert!(result.unwrap_err().to_string().contains("INBOX"));
+    mailbox.busy = false;
+    assert_eq!(world.run(&mailbox).await.0, (1, 1));
 }
