@@ -1,5 +1,6 @@
 use super::*;
 use crate::financial::bank;
+use crate::financial::credits;
 use crate::financial::link;
 use crate::financial::live;
 use crate::financial::mapping::{self, CheckInput, ExclusionInput, MappingInput, SearchInput};
@@ -355,6 +356,15 @@ pub(super) async fn invoice_payment(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     reply(bank::payment(&web.app.store, &org.id, &id))
+}
+
+pub(super) async fn credit_links(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(credits::links(&web.app.store, &org.id, &id))
 }
 
 /// Requests of one credential within a minute. The ERP modules combine changes before they send.

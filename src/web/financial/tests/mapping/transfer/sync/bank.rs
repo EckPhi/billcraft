@@ -4,6 +4,7 @@ use crate::financial::contract::{BankStatus, Money, Provenance, Scope, Settlemen
 use chrono::{Datelike, Days, NaiveDate, Utc};
 
 mod booking;
+mod credit_links;
 mod credit_notes;
 
 const BANK: &str = "/api/erp-bank";

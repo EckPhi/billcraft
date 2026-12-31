@@ -3,8 +3,8 @@
 pub(crate) mod storage;
 
 use super::contract::{
-    Data, InvoiceContent, InvoiceDraft, InvoiceKind, InvoiceSnapshot, InvoiceState, Money,
-    RecordId, RecordKind, RecordVersion, Request, Scope, Settlement,
+    Assignment, Data, InvoiceContent, InvoiceDraft, InvoiceKind, InvoiceSnapshot, InvoiceState,
+    Money, RecordId, RecordKind, RecordVersion, Request, Scope, Settlement,
 };
 use super::mapping::Choices;
 use super::preview::{Finding, Local, Locals, Status as Eligibility};
@@ -85,6 +85,10 @@ pub(super) struct Link {
     /// The total of the posted invoice, and its open amount if the ERP reports it.
     #[serde(default)]
     pub settled: Option<Settled>,
+    /// The invoices that the posted credit note is assigned to, or the other way round. Missing if
+    /// the adapter does not report them.
+    #[serde(default)]
+    pub assignments: Option<Vec<Assignment>>,
     /// Why the last check gave no answer.
     pub problem: Option<String>,
     /// The situation that a person has dismissed.
@@ -114,6 +118,7 @@ impl Link {
             settled: None,
             problem: None,
             dismissed: None,
+            assignments: None,
         })
     }
 
@@ -131,6 +136,7 @@ impl Link {
         self.checked_at = Some(time);
         self.problem = None;
         self.settled = None;
+        self.assignments = None;
         let Some(invoice) = invoice else {
             self.state = State::Deleted;
             return;
@@ -138,6 +144,7 @@ impl Link {
         self.state = invoice.state.into();
         self.url = invoice.url;
         if self.state == State::Posted {
+            self.assignments = invoice.assignments;
             let settlement = invoice.settlement;
             let kind = invoice.content.kind;
             self.settled = invoice.content.total.clone().map(|total| Settled {
@@ -179,6 +186,7 @@ impl Link {
         self.edit = None;
         self.hold = None;
         self.settled = None;
+        self.assignments = None;
     }
 
     /// The ERP version that an overwrite replaces.
@@ -894,6 +902,7 @@ pub async fn attach(store: &Arc<Store>, org: &str, input: AttachInput) -> Result
             settled: None,
             problem: None,
             dismissed: None,
+            assignments: None,
         };
         link.observe(Some(invoice), time);
         storage::save(&tx, &scope, &link, Some(link.next_check(time)))?;
@@ -932,6 +941,7 @@ mod tests {
             },
             attachments: vec![],
             settlement: None,
+            assignments: None,
             url: None,
         }
     }
@@ -953,6 +963,7 @@ mod tests {
             settled: None,
             problem: None,
             dismissed: None,
+            assignments: None,
         }
     }
 
