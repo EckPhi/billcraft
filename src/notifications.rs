@@ -503,7 +503,7 @@ fn prepare(
         }
         (waiting.map(|(id, _)| id), due)
     };
-    let overview = attention::overview(store, org, now)?;
+    let overview = attention::outside(store, org, now)?;
     let mut db = store.db.lock().unwrap_or_else(|error| error.into_inner());
     let tx = db.transaction()?;
     forget_solved(&tx, org, &overview)?;

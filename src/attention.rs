@@ -98,6 +98,9 @@ pub(crate) struct Issue {
     /// The rest may be paid already, so nobody should be asked to pay it.
     #[serde(skip)]
     pub maybe_paid: bool,
+    /// About a test invoice that stays in BillCraft.
+    #[serde(skip)]
+    pub test: bool,
     /// The record in the ERP.
     pub url: Option<String>,
     pub decisions: Vec<Decision>,
@@ -227,6 +230,7 @@ impl Builder<'_> {
             due: None,
             doubt: None,
             maybe_paid: false,
+            test: false,
             url: None,
             decisions: Vec::new(),
             state: Action::Open,
@@ -245,6 +249,7 @@ impl Builder<'_> {
         let tags = Classification::of(Catalog::of(self.state), doc).tags;
         let issue = self.add(kind, &format!("{}{part}", doc.id), facts, detail);
         issue.document = Some(doc.id.clone());
+        issue.test = crate::test_invoices::held(doc);
         issue.vendor = doc.vendor.clone();
         issue.invoice_number = doc.number_or_file().into();
         issue.invoice_date = doc.date.clone();
@@ -676,6 +681,13 @@ pub(crate) fn overview(store: &Store, org: &str, now: DateTime<Utc>) -> Result<O
         let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
         evaluate(state, &db, store, org, now)
     })
+}
+
+/// What other services may hear about, such as the ERP or a notification service.
+pub(crate) fn outside(store: &Store, org: &str, now: DateTime<Utc>) -> Result<Overview> {
+    let mut overview = overview(store, org, now)?;
+    overview.issues.retain(|issue| !issue.test);
+    Ok(overview)
 }
 
 /// Ends the decisions about solved issues, even if nobody opens the overview. Otherwise a decision

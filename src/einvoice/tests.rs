@@ -38,6 +38,7 @@ fn both_syntaxes_give_the_same_fields() {
                 }],
                 reference: some(number),
                 credited_invoice: None,
+                period: None,
                 items: found.items.clone(),
             }
         );
@@ -383,4 +384,22 @@ fn many_files_with_long_numbers_are_paired_quickly() {
     assert_eq!(found.len(), 102);
     let (found, problems) = intake(pdfs.chain(xmls).collect(), true);
     assert_eq!((found.len(), problems.len()), (400, 50));
+}
+
+#[test]
+fn the_period_of_the_data_replaces_the_printed_one() {
+    use crate::invoice_details::Field;
+    let xml = String::from_utf8(fixture("ubl-invoice")).unwrap();
+    let with = |start: &str| {
+        let period = format!("<cac:InvoicePeriod><cbc:StartDate>{start}</cbc:StartDate><cbc:EndDate>2026-11-30</cbc:EndDate></cac:InvoicePeriod><cac:AccountingSupplierParty>");
+        let xml = xml.replacen("<cac:AccountingSupplierParty>", &period, 1);
+        parse(xml.as_bytes()).unwrap()
+    };
+    let data = with("2026-11-01");
+    let mut found = crate::payment::invoice::DetailedSuggestions::default();
+    data.complete(&mut found);
+    let read = |field| found.details.fields[&field].as_ref().unwrap().value.clone();
+    assert_eq!(read(Field::ServiceStart), "2026-11-01");
+    assert_eq!(read(Field::ServiceEnd), "2026-11-30");
+    assert_eq!(with("2026-12-01").period, None);
 }

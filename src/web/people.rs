@@ -1,0 +1,131 @@
+//! The people who may sign in, and their own accounts.
+use super::access::Caller;
+use super::*;
+use crate::people::Input;
+
+pub(super) fn refused(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+    if error.is::<rusqlite::Error>() {
+        eprintln!("Could not change who has access: {error:#}");
+        return access::storage_unavailable();
+    }
+    bad(error)
+}
+
+/// Hashing a password takes a while and must not block other requests.
+pub(super) async fn blocking<T: Send + 'static>(
+    action: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, (StatusCode, Json<Value>)> {
+    tokio::task::spawn_blocking(action)
+        .await
+        .unwrap_or_else(|error| Err(error.into()))
+        .map_err(refused)
+}
+
+pub(super) async fn list(State(web): S, headers: HeaderMap) -> ApiResult {
+    credential_admin(&web, &headers, false)?;
+    let mut people = json!(web.app.store.people().map_err(refused)?);
+    let devices = web.app.store.device_counts().map_err(refused)?;
+    for person in people.as_array_mut().into_iter().flatten() {
+        let found = devices.get(person["id"].as_str().unwrap_or_default());
+        let (passkeys, codes) = found.copied().unwrap_or_default();
+        person["passkeys"] = json!(passkeys);
+        person["codes"] = json!(codes);
+    }
+    Ok(Json(json!({
+        "people": people,
+        // Without it, the last administrator has to stay.
+        "server_password": web.password.is_some(),
+    })))
+}
+
+pub(super) async fn add(State(web): S, headers: HeaderMap, Json(input): Json<Input>) -> ApiResult {
+    credential_admin(&web, &headers, true)?;
+    let password = web.password.is_some();
+    let person = blocking(move || web.app.store.save_person(None, &input, password)).await?;
+    Ok(Json(json!(person)))
+}
+
+pub(super) async fn edit(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<Input>,
+) -> ApiResult {
+    credential_admin(&web, &headers, true)?;
+    let password = web.password.is_some();
+    let saving = web.clone();
+    let person = blocking(move || {
+        let store = &saving.app.store;
+        store.save_person(Some(&id), &input, password)
+    })
+    .await?;
+    stay_signed_in(&web, &headers, &person.id, &person.stamp);
+    Ok(Json(json!(person)))
+}
+
+pub(super) async fn remove(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    credential_admin(&web, &headers, true)?;
+    let password = web.password.is_some();
+    if !web
+        .app
+        .store
+        .remove_person(&id, password)
+        .map_err(refused)?
+    {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "This person no longer has access",
+        ));
+    }
+    ok()
+}
+
+#[derive(Deserialize)]
+pub(super) struct PasswordChange {
+    current: String,
+    new: String,
+}
+
+/// A person changes their own password. Their other devices have to sign in again.
+pub(super) async fn change_password(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+    Json(change): Json<PasswordChange>,
+) -> ApiResult {
+    let Caller::Person(person) = caller else {
+        return Err(bad(
+            "The server password can only be changed where BillCraft is set up",
+        ));
+    };
+    crate::people::check_new_password(&change.new).map_err(bad)?;
+    web.slowdown.own.start(&person.id)?;
+    let id = person.id.clone();
+    let store = web.app.store.clone();
+    let slot = web.password_checks.acquire().await.map_err(storage)?;
+    let stamp = blocking(move || store.change_password(&id, &change.current, &change.new)).await?;
+    drop(slot);
+    let Some(stamp) = stamp else {
+        tokio::time::sleep(WRONG_PASSWORD_DELAY).await;
+        return Err(err(StatusCode::FORBIDDEN, "The current password is wrong"));
+    };
+    web.slowdown.own.succeeded(&person.id);
+    stay_signed_in(&web, &headers, &person.id, &stamp);
+    ok()
+}
+
+pub(super) fn storage(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+    err(StatusCode::INTERNAL_SERVER_ERROR, error)
+}
+
+/// After a new password, the person's other sessions end by themselves. The one that made the
+/// change goes on.
+pub(super) fn stay_signed_in(web: &Web, headers: &HeaderMap, person: &str, stamp: &str) {
+    let mut sessions = web.sessions.lock().unwrap();
+    let session = session_cookie(headers).and_then(|token| sessions.get_mut(&token));
+    if let Some((id, old)) = session.and_then(|session| session.person.as_mut()) {
+        if id == person {
+            *old = stamp.into();
+        }
+    }
+}

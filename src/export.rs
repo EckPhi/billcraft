@@ -29,6 +29,8 @@ fn f(dest: &Destination, key: &str) -> String {
 pub enum Hold {
     Deleted,
     NotAccepted,
+    /// A test invoice, which stays in BillCraft.
+    Test,
     NoDate,
 }
 
@@ -37,6 +39,8 @@ pub fn hold(doc: &Document) -> Option<Hold> {
         Some(Hold::Deleted)
     } else if doc.status != DocStatus::Accepted {
         Some(Hold::NotAccepted)
+    } else if crate::test_invoices::held(doc) {
+        Some(Hold::Test)
     } else if doc.date.is_empty() {
         Some(Hold::NoDate)
     } else {

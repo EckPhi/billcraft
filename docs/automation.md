@@ -45,6 +45,9 @@ To provision a credential, set `BC_PASSWORD`, sign in to the web interface, and 
 | `collect` | Start collection for that organization, stop its current collection, or follow its sanitized collection status/history (`billcraft status`) |
 | `notify` | Tell BillCraft that something changed in the ERP (`POST /api/erp-changes`). It returns no data. See [Notifications from the ERP](financial-integrations.md#notifications-from-the-erp) |
 
+Lists for the `read` scope mark invoices of the [Test invoices](setup.md#test-invoices) integration with
+`"test": true`. The `finance` API leaves them out unless the integration allows exports.
+
 Scopes are independent: finance, upload, collect and notify do not imply read, and read does not imply finance. Credentials cannot manage settings,
 other credentials, plugins, integration secrets, live browsers, backups, or document mutations.
 Collection submission returns a run ID immediately; it does not wait for completion. `ready` is
@@ -56,7 +59,7 @@ The server stores only its hash. Move it to protected storage and run `chmod 600
 Revoke a managed credential in the same Settings section; subsequent requests fail immediately,
 including after a server restart. Portable backups exclude API credentials even when saved
 integration credentials are included; provision new API credentials after restoring a backup.
-Credential management requires a real password-authenticated session, even on an otherwise open
+Credential management requires an administrator who signed in, even on an otherwise open
 server. The administration API is `GET/POST /api/credentials` and `DELETE /api/credentials/{id}`;
 mutations require `X-BillCraft-Admin: 1`. Creation accepts `label`, `org_id`, and `scopes` JSON and
 returns a non-cacheable file attachment, while listing returns public metadata only.

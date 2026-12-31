@@ -26,6 +26,21 @@ pub fn code(secret: &str, unix_time: u64) -> Option<String> {
     Some(format!("{:06}", bin % 1_000_000))
 }
 
+/// The 30 seconds that a code belongs to, if they are now or right beside it and after the last
+/// ones. Clocks can differ a little.
+pub fn step(secret: &str, entered: &str, last: i64) -> Option<i64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs()
+        / 30;
+    let mut steps = now.saturating_sub(1)..=now + 1;
+    let step = steps.find(|step| {
+        *step as i64 > last && code(secret, step * 30).is_some_and(|code| code == entered)
+    })?;
+    Some(step as i64)
+}
+
 pub fn now_code(secret: &str) -> Option<String> {
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

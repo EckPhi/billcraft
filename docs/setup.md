@@ -61,6 +61,53 @@ dialog, so websites such as Amazon can offer their other sign-in methods.
 Several organizations: use the organization switcher at the top of the sidebar, or
 **Manage organizations**. Each one has its own invoices, vendors, integrations, tags and exports.
 
+## People and roles
+
+Everyone who signs in with `BC_PASSWORD` is an administrator. To give people their own access, sign in and
+open **Settings → People**. Each person gets a name, a password with at least 10 characters and one role:
+
+| Role | Can do |
+| --- | --- |
+| Administrator | Everything in all organizations, including all settings, people and backups |
+| Editor | See, upload, review, edit, tag, delete, export and send invoices to the ERP, edit vendors, start collecting |
+| Read only | See invoices, vendors, payment status and open issues, and download PDFs |
+
+For editors and read-only people, choose the organizations that they see, or all of them, including new ones.
+A change counts at once, also for people who are signed in. Editors can start collecting, but only
+administrators can sign in to a website or answer a question of an integration while it runs.
+People change their own password by clicking their name at the bottom of the sidebar.
+
+The server password still works beside people: leave the name empty. If you no longer want that, add an
+administrator first, then set `BC_PASSWORD` to an empty string (`BC_PASSWORD: ""` in Docker Compose) and recreate
+the container. Do not only delete the variable, because `docker-compose.yml` then uses its example password. A server
+with people always asks for a sign-in. If no administrator can sign in any more, set the server password again and restart.
+
+Backups contain no people. Set `BC_PASSWORD` before you start a server with a restored folder, because without people
+and without that password everyone can open it. Then add the people again. Everyone has to sign in again after a restart.
+The window of the desktop app needs no sign-in for its local data, unless its data folder contains people. To give programs access, use
+[automation credentials](automation.md). Their scope `read` is the read-only role for one organization.
+
+### Passkeys and codes
+
+People add these on the same page as their password. Each change asks for the password again.
+
+- **Passkeys** sign in with a fingerprint, face or PIN, without a name and password. They need an address with HTTPS
+  and a name, such as `https://billcraft.example.com`, or `http://localhost`. A passkey belongs to the address where
+  it was added, so add a new one if the address changes. The window of the desktop app may not offer passkeys.
+- **Codes** from an authenticator app are asked for after the password. Each code works once, and the clock of the
+  server has to be right. BillCraft shows ten recovery codes when codes are turned on. Each replaces one code from the
+  app if the phone is lost.
+
+The password still signs in beside a passkey, so turn on codes too if a password alone should not be enough. If someone
+lost their passkey, they sign in with their password and remove it. If they lost their phone and the recovery codes, an
+administrator chooses **Lost device** under **Settings → People**. Then the password alone signs in again.
+
+The server password has no second step. Set it to an empty string if nobody should sign in with it (see above).
+After five wrong passwords or codes for one name, BillCraft waits before it checks the next one. Someone who keeps
+guessing can hold up sign-ins with that person's password, but not with their passkey. The secrets of the authenticator
+apps are [encrypted](#encrypt-saved-credentials) like other credentials. Without the encryption key, only passkeys and
+recovery codes work. If the key is lost for good, an administrator chooses **Lost device**.
+
 ## Desktop and external instances
 
 The desktop app displays the same web interface as the server in its own window.
@@ -201,6 +248,34 @@ A plugin with other requests than before needs your approval again. An ERP plugi
 Install the plugin with the same ID. If it is not in a source anymore, add its URL or remove the
 integration, destination or connection.
 
+## Test invoices
+
+The included integration **Test invoices** makes random invoices, so you can try BillCraft without
+real ones. Add it with **+** next to **Your Integrations**, or under **Settings → Plugins →
+Collectors**, and click **Start**.
+
+- **Single invoices** come from different made-up suppliers in German or English, in four layouts and
+  with different VAT rates. Some are credit notes.
+- **A monthly series** comes from one supplier. The newest invoice can be missing, one can arrive
+  twice, and one can be much more expensive than the others.
+
+**Files** sets what kind of file the invoices are: PDFs with text, scans, PDFs with e-invoice data
+(like ZUGFeRD and Factur-X), e-invoices as XML (like XRechnung), or a mix of all. A monthly
+series has only one kind, which a mix chooses at random. Scans need the
+program `pdftoppm` (Poppler). The e-invoice files are simplified, so a strict validator may reject them.
+
+The invoices arrive in the Inbox like emails, so BillCraft has to read their values. **Values read**
+then compares what BillCraft found with what each invoice says. They can also arrive accepted and
+complete, like invoices from a website.
+
+Every supplier name says TEST, and so does every page that BillCraft draws as an invoice. The suppliers, VAT IDs and bank codes do not exist.
+Test invoices are not exported, not sent to the ERP and not part of the read API or notifications,
+unless you turn on **Allow exports and the ERP** in the integration. You can still download them, also as a ZIP file.
+If you set up a paid service for text recognition, it reads test invoices as well.
+
+The integration runs only when you start it, unless you turn on **Part of Run all** under
+**Advanced**. **Delete test invoices** in the same place removes all its invoices for good.
+
 ## Local storage, backup and restore
 
 BillCraft stores invoice records and settings in `billcraft.sqlite3` and keeps the original
@@ -296,11 +371,11 @@ integrations, which contain signed-in sessions, and the token of the MCP server 
 
 To disable the web password, set `BC_PASSWORD` to an empty string (`BC_PASSWORD: ""`
 in Docker Compose) and recreate the container. Anyone who can reach the server can then
-use the web interface.
+use the web interface, unless [people](#people-and-roles) have their own access. They still sign in.
 
 | Variable | Meaning |
 |---|---|
-| `BC_PASSWORD` / `BC_PASSWORD_FILE` | Password for the web interface. An explicitly empty `BC_PASSWORD` disables protection, even if `BC_PASSWORD_FILE` is set. When `BC_PASSWORD` is unset, the password file is used. Restart the server after changing this. |
+| `BC_PASSWORD` / `BC_PASSWORD_FILE` | Password for the web interface. An explicitly empty `BC_PASSWORD` turns this password off, even if `BC_PASSWORD_FILE` is set. When `BC_PASSWORD` is unset, the password file is used. Restart the server after changing this. |
 | `BC_SECRET_KEY_FILE` | File with the key that [encrypts saved credentials](#encrypt-saved-credentials). It must not be in the data folder. Restart the server after changing this. |
 | `BC_PORT`, `BC_HOST` | Where the web interface listens (8080, 0.0.0.0 in Docker) |
 | `BC_DATA_DIR` | Data folder (`/data` in Docker) |
