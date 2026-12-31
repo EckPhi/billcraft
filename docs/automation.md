@@ -139,8 +139,8 @@ environment proxies so the HTTP loopback exception cannot forward credentials to
 
 ## Read API for invoices and payments
 
-Other programs, such as a Grist document for utility billing or a property management system, can
-copy accepted invoices and their payments from two addresses:
+Other programs, such as reports or your own scripts, can read accepted invoices and their payments
+from two addresses:
 
 - `GET /api/v1/invoices`: the accepted invoices of the organization.
 - `GET /api/v1/payments`: the payments that the ERP assigned to supplier invoices, and refunds of
@@ -148,6 +148,10 @@ copy accepted invoices and their payments from two addresses:
 
 Both only read, and both need a credential with the scope `finance`. The credential belongs to one
 organization, and it opens nothing else. Credentials with `read` cannot open these addresses.
+
+The ERP is the source of truth for payments. BillCraft only has a copy of what the ERP reported, and
+it can be older than the ERP. A program that keeps accounts or decides about payments should
+read them from the ERP.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$(cat /secure/billcraft-token.txt)" |
@@ -256,13 +260,9 @@ apart.
 
 ### What belongs where
 
-BillCraft owns the invoices, their tags and service periods, and copies the payments from the ERP.
-It has no tenants, units, leases or rents, and it does not decide which costs a landlord can pass on.
-Keep these in the other program, next to the BillCraft IDs:
-
-- the building or unit for each tag ID,
-- whether a category can be charged to tenants, and by which key,
-- occupancy, advance payments and contract dates.
+BillCraft owns the reviewed invoices, their tags and service periods. The ERP owns the bookings and
+payments. BillCraft has no tenants, units, leases or rents, and it does not decide which costs a
+landlord can pass on. Keep such data in the other program, next to the BillCraft IDs.
 
 ## Upload scanned invoices
 
