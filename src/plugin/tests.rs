@@ -622,7 +622,11 @@ impl Fixture {
             server,
             _dir: dir,
         };
-        fixture.run.browser.navigate(&fixture.url).await?;
+        // Chrome has just started. On a busy Windows computer, its first page can take too long.
+        let browser = &fixture.run.browser;
+        if browser.navigate(&fixture.url).await.is_err() {
+            browser.navigate(&fixture.url).await?;
+        }
         Ok(fixture)
     }
 
