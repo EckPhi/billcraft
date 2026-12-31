@@ -79,6 +79,10 @@ test('email warns without a mail server, and a new address needs a test', async 
   assert.deepEqual([...context.bar.connection()], ['email', 'me@example.com'], 'a kept address of another channel');
   await button(form, 'Save').attrs.onclick();
   assert.deepEqual([calls.length, calls[0][2].recipient], [1, 'you@example.com']);
+  // An address that was entered for another channel is not saved without its test.
+  labelled(form, 'Webhook address').value = 'https://example.com/new';
+  await button(form, 'Save').attrs.onclick();
+  assert.equal(calls.pop()[2].url, '');
   // The form of another organization can still be visible during a switch.
   context.currentOrg = 'other';
   await assert.rejects(button(form, 'Save').attrs.onclick(), /nothing was saved/);

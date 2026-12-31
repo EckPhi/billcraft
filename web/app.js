@@ -4021,8 +4021,10 @@ function notificationForm(data, redraw, body) {
   const draw = () => { email.hidden = channel.value !== "email"; chat.hidden = channel.value !== "service"; hook.hidden = channel.value !== "webhook"; noServer.hidden = channel.value !== "email"; };
   channel.addEventListener("change", draw);
   draw();
+  // An address of a channel that is not chosen stays as it was, because no test covers it.
+  const address = (kind, input) => (channel.value === kind && input.value) || settings[kind === "webhook" ? "url" : kind] || "";
   const values = () => ({
-    channel: channel.value, recipient: recipient.value, url: url.value || settings.url, service: service.value || settings.service || "", hour: Number(hour.value),
+    channel: channel.value, recipient: recipient.value, url: address("webhook", url), service: address("service", service), hour: Number(hour.value),
     before_due: kinds.before.input.checked ? Number(days.value) : null, overdue: kinds.overdue.input.checked,
     monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, other: kinds.other.input.checked, details: details.input.checked,
   });
@@ -4270,7 +4272,8 @@ function ocrSetup(id, plugin) {
       try {
         const payload = request(enabled);
         if (draftOnly) payload.draft = true;
-        const secret = await enteredKey();
+        // Turning it off must always work, so it does not save a key that was not tested.
+        const secret = active && !enabled ? "" : await enteredKey();
         // Reading a file takes a moment, and requests go to the organization that is open.
         if (org !== currentOrg) return;
         if (secret) payload.key = secret;
@@ -4297,7 +4300,8 @@ function ocrSetup(id, plugin) {
       changed: () => edited() || !!(active && settings.approval_required), save: canSave && (() => active ? save(true) : save(false, true)),
       hint: active && settings.approval_required ? "The address needs your approval" : "Unsaved changes",
       ...(info.local ? {} : { test, kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), tested: connectionNow,
-        connection: () => (keyId().length || (saved || settings.key_source === "server" && chosen) && connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
+        // The new address of an updated plugin needs a test too.
+        connection: () => (keyId().length || active && settings.approval_required || (saved || settings.key_source === "server" && chosen) && connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
     });
     if (bar) wrap.headActions.replaceChildren(bar);
     const turnOn = () => {

@@ -288,3 +288,15 @@ test('another address needs a new test, also with a key from the server', async 
   assert.ok(app.context.bar.connection());
   assert.notEqual(app.context.bar.tested(), before);
 });
+
+test('turning off keeps the saved key, and an address to approve needs a test', async () => {
+  const saved = { mistral: { address: 'https://eu.example/ocr', readable: true } };
+  const app = await harness('mistral', { plugin: 'mistral', enabled: true, key_configured: true, key_source: 'saved', saved_keys: saved, address: saved.mistral.address, values: { region: 'eu' } });
+  app.control('API key').value = 'untested';
+  await app.click('Turn off');
+  assert.deepEqual([app.calls.at(-1).body.enabled, app.calls.at(-1).body.key], [false, undefined]);
+  const updated = await harness('mistral', { plugin: 'mistral', enabled: true, approval_required: true, key_configured: false, values: { region: 'eu' } });
+  await updated.click('Approve and save');
+  assert.match(updated.text(), /Test the connection first/);
+  assert.equal(updated.calls.length, 1);
+});
