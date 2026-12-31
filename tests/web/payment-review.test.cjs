@@ -5,7 +5,7 @@ const vm = require('node:vm');
 function harness(data) {
   const nodes=[], calls=[];
   const h=(tag,attrs={},...children)=>{
-    const node={tag,...attrs,children,value:attrs.value??'',append(...items){this.children.push(...items);},replaceChildren(...items){assert.ok(!items.includes(null),"A browser prints null as text");this.children=items;},setAttribute(k,v){this[k]=v;}};
+    const node={tag,...attrs,children,value:attrs.value??'',append(...items){this.children.push(...items);},replaceChildren(...items){assert.ok(!items.includes(null),"A browser prints null as text");this.children=items;},setAttribute(k,v){this[k]=v;},addEventListener(){}};
     nodes.push(node); return node;
   };
   const context=vm.createContext({h,inp:(value,attrs={})=>h('input',{value,...attrs}),field:(label,input)=>h('label',{},label,input),sel:(value)=>({value}),Map,atob,TextDecoder,currentOrg:'org',S:{},icon:()=>'',modal:()=>{},toast:()=>{},fail:()=>{},setTimeout:()=>{},
@@ -31,7 +31,30 @@ test('the Inbox shows payment values that are only printed',async()=>{
   const section=app.context.paymentPanel({id:'doc',status:'pending'}); await section.paymentReady;
   // A null among the nodes fails the check in replaceChildren, and the panel shows the error instead.
   assert.equal(section.textContent,undefined);
-  assert.ok(section.children.some(n=>n.children.includes('Your payment values')));
+  assert.ok(app.nodes.some(n=>n.children.includes('What the document says')));
+});
+test('Inbox bank details are only saved after a person confirmed them',async()=>{
+  const response=data();
+  response.analysis.instructions=[{id:'p',evidence:{page:1},printed:{payee:candidate('Seller'),iban:candidate('AT611904300234573201')},qr:{iban:candidate('AT61 1904 3002 3457 3201')},warnings:[]}];
+  const app=harness(response);
+  const section=app.context.paymentPanel({id:'doc',status:'pending'}); await section.paymentReady;
+  assert.ok(app.nodes.some(n=>n.tag==='dd'&&n.children.includes('AT61 1904 3002 3457 3201')));
+  assert.equal(await section.savePayment(),true);
+  assert.deepEqual(app.calls.map(c=>c.method),['GET']);
+  const confirm=app.nodes.find(n=>n.children.includes('Confirm account'));
+  response.review={revision:1,fields:{payee:'Seller',iban:'AT611904300234573201'}};
+  await confirm.onclick({currentTarget:confirm,target:confirm});
+  const patch=app.calls.find(c=>c.method==='PATCH');
+  assert.deepEqual({...patch.body.fields},{payee:'Seller',iban:'AT611904300234573201'});
+  assert.equal(patch.body.adoptions.iban.instruction_id,'p');
+  await new Promise(setImmediate);
+  assert.ok(app.nodes.some(n=>n.children.includes('Confirmed')));
+});
+test('different bank details in one document cannot be confirmed at once',async()=>{
+  const app=harness(data());
+  const section=app.context.paymentPanel({id:'doc',status:'pending'}); await section.paymentReady;
+  assert.ok(app.nodes.some(n=>n.children.some(c=>/different values for Amount to pay/.test(c))));
+  assert.ok(!app.nodes.some(n=>n.children.some(c=>/^Confirm/.test(c))));
 });
 test('only explicit adoption and save writes the payment endpoint',async()=>{
   const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);

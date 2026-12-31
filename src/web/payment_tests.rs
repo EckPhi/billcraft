@@ -122,6 +122,7 @@ async fn payment_routes_enforce_organization_and_bearer_boundaries() -> anyhow::
         ("POST", "payment/analyze"),
         ("PATCH", "payment-review"),
         ("GET", "payment/pages/1"),
+        ("GET", "payment/pages/1/place?quote=IBAN"),
     ] {
         let response = router
             .clone()

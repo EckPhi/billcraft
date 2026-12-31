@@ -279,6 +279,81 @@ fn embedded(text: &str) -> Vec<Page> {
     pages
 }
 
+/// Where a line of the PDF text is on its page. There is no answer if the page prints it twice.
+pub async fn place(pdf: &[u8], page: u32, quote: &str) -> Option<[f64; 4]> {
+    let dir = tempfile::tempdir().ok()?;
+    let input = dir.path().join("input.pdf");
+    tokio::fs::write(&input, pdf).await.ok()?;
+    let (input, number) = (input.to_string_lossy(), page.to_string());
+    let args = [
+        "-bbox-layout",
+        "-enc",
+        "UTF-8",
+        "-f",
+        &number,
+        "-l",
+        &number,
+        &input,
+        "-",
+    ];
+    let output = worker::tools()
+        .run_up_to("pdftotext", &args, Duration::from_secs(10), MAX_OUTPUT)
+        .await
+        .ok()?;
+    let mut pages = embedded(&String::from_utf8_lossy(&output));
+    find(&mut pages.first_mut()?.words, quote)
+}
+
+/// Compares without spaces, because a quote keeps the columns of its line apart with them.
+fn find(words: &mut [Word], quote: &str) -> Option<[f64; 4]> {
+    let compact = |text: &str| -> String { text.split_whitespace().collect() };
+    let quote = compact(quote);
+    if quote.is_empty() || words.len() > MAX_WORDS {
+        return None;
+    }
+    // Poppler can put the label and the value of a row into different blocks.
+    let middle = |word: &Word| (word.region[1] + word.region[3]) / 2.;
+    words.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+    let mut row = 0;
+    let mut bottom = f64::NEG_INFINITY;
+    for word in words.iter_mut() {
+        if middle(word) > bottom {
+            row += 1;
+            bottom = word.region[3];
+        }
+        word.line = row;
+    }
+    words.sort_by(|a, b| {
+        a.line
+            .cmp(&b.line)
+            .then(a.region[0].total_cmp(&b.region[0]))
+    });
+    let mut text = String::new();
+    let mut ends = Vec::with_capacity(words.len());
+    for word in words.iter() {
+        text += &compact(&word.text);
+        ends.push(text.len());
+    }
+    let mut found = text.match_indices(&quote);
+    let (start, _) = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    let first = ends.partition_point(|end| *end <= start);
+    let last = ends.partition_point(|end| *end < start + quote.len());
+    words[first..=last]
+        .iter()
+        .map(|word| word.region)
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+}
+
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -351,6 +426,33 @@ mod tests {
                 word("B", 2, [0.1, 0.25, 0.3, 0.3])
             ]
         );
+    }
+
+    #[test]
+    fn a_quote_is_found_across_the_columns_of_its_row() {
+        let word = |text: &str, line, left, top| Word {
+            text: text.into(),
+            line,
+            region: [left, top, left + 0.1, top + 0.02],
+        };
+        // The values are in a block of their own, slightly lower than their labels.
+        let mut words = vec![
+            word("Datum", 1, 0.1, 0.1),
+            word("Betrag", 2, 0.1, 0.2),
+            word("Summe", 3, 0.1, 0.3),
+            word("03.12.2026", 4, 0.6, 0.101),
+            word("342,00", 5, 0.6, 0.201),
+            word("342,00", 6, 0.6, 0.301),
+        ];
+        let place = find(&mut words, "Datum          03.12.2026").unwrap();
+        assert_eq!(
+            place.map(|edge| (edge * 1000.).round()),
+            [100., 100., 700., 121.]
+        );
+        assert!(find(&mut words, "Betrag 342,00").is_some());
+        assert!(find(&mut words, "342,00").is_none(), "printed twice");
+        assert!(find(&mut words, "Rechnung").is_none());
+        assert!(find(&mut words, " ").is_none());
     }
 
     #[test]
