@@ -4294,6 +4294,7 @@ function ocrSetup(id, plugin) {
       try {
         const payload = request(enabled);
         if (draftOnly) payload.draft = true;
+        else if (active) payload.in_use = true;
         const secret = await enteredKey();
         // Reading a file takes a moment, and requests go to the organization that is open.
         if (org !== currentOrg) return;

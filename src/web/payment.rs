@@ -148,6 +148,8 @@ pub(super) async fn put_settings(
     let shown = take("address").filter(|address| !address.is_null());
     // Only a draft, so it must not turn off what somebody else turned on meanwhile.
     let draft = take("draft") == Some(json!(true));
+    // Changes a provider that is on, so it must not turn on what somebody else turned off meanwhile.
+    let in_use = take("in_use") == Some(json!(true));
     let limit_present = payload.get("monthly_page_limit").is_some();
     let template_present = ["template", "mistral_template"]
         .iter()
@@ -202,6 +204,13 @@ pub(super) async fn put_settings(
                     return Err(Refused(
                         StatusCode::CONFLICT,
                         "Text recognition was turned on meanwhile. Reload the page",
+                    )
+                    .into());
+                }
+                if in_use && !(before.enabled && before.plugin == plugin) {
+                    return Err(Refused(
+                        StatusCode::CONFLICT,
+                        "This provider was turned off meanwhile. Reload the page",
                     )
                     .into());
                 }
