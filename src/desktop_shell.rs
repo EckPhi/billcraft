@@ -12,6 +12,8 @@ pub struct Profiles {
     pub default_instance: Option<String>,
     pub active: Option<String>,
     pub message: String,
+    /// A newer version of this app. The server in the window can have another version.
+    pub newer_release: Option<crate::releases::Release>,
     #[serde(skip)]
     store: Arc<Store>,
 }
@@ -30,6 +32,7 @@ impl Profiles {
             default_instance,
             active: None,
             message: String::new(),
+            newer_release: None,
             store,
         };
         if !legacy.trim().is_empty() {
