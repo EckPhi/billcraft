@@ -285,7 +285,7 @@ use the web interface.
 | `BC_PLUGIN_REPO` | Another GitHub plugin collection (`owner/repo`) |
 | `BC_VNC` | `1` (Docker default): live browser window via noVNC; `0`: picture view |
 | `BC_OCR_LANGUAGES` | Tesseract languages, `deu+eng` by default (the first one leads) |
-| `BC_TEST_APP` | `1`: the green app icon is orange with a TEST banner, also while a normal release is installed. [Test builds](#test-builds-from-main) always have it. |
+| `BC_TEST_APP` | `1`: the green icon in the web interface is orange with a TEST banner, also while a normal release is installed. [Test builds](#test-builds-from-main) always have it there. |
 | `BC_PDF_TOOLS_DIR` | Folder(s) with Poppler and Tesseract, searched before `PATH` |
 | `BC_PDF_TEXT_MAX_PAGES`, `BC_PDF_OCR_MAX_PAGES`, `BC_PDF_TEXT_TIMEOUT_SECS` | Limits per PDF (200, 20, 60) |
 

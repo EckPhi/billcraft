@@ -36,7 +36,7 @@ const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const STYLE: &str = include_str!("../web/style.css");
 const LOGO: &str = include_str!("../web/logo.svg");
-/// The app icons (256 px; full-size originals in assets/icons/original). Browsers, windows and the
+/// The app icons (256 px, "touch" 180 px; larger originals in assets/icons/original). Browsers, windows and the
 /// ICNS file show an icon as it is, so its corners are round. Only "touch" is square, because
 /// phones cut the corners of a home screen icon themselves and fill transparent ones.
 pub const ICONS: &[(&str, &[u8])] = &[
@@ -166,7 +166,6 @@ fn check_integration(
     Ok(org)
 }
 
-/// One of the app icons as PNG ("green", "grey-dark", ...); unknown names give the green one.
 /// Orange icons with a banner that replace the green ones, so that a test build is easy to tell
 /// from a normal installation.
 const TEST_ICON: &[u8] = include_bytes!("../assets/icons/green-test.png");
@@ -187,6 +186,7 @@ fn icon_bytes(name: &str, test_app: bool) -> &'static [u8] {
     }
 }
 
+/// One of the app icons as PNG ("green", "grey-dark", ...); unknown names give the green one.
 async fn icon(Path(name): Path<String>) -> Response {
     let test_app = is_test_app(
         env!("BILLCRAFT_VERSION"),
