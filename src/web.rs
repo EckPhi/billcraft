@@ -34,6 +34,7 @@ mod payment;
 mod payment_tests;
 mod people;
 mod same_invoice;
+mod scheduled_backup;
 mod supplier;
 pub(crate) mod test_invoices;
 mod vendors;
@@ -285,6 +286,11 @@ fn router_with_credentials(
         .route("/api/settings/mail-test", post(test_mail_server))
         .route("/api/backup", get(download_backup))
         .route("/api/backup/restore", post(restore_backup))
+        .route(
+            "/api/backup/schedule",
+            get(scheduled_backup::show).put(scheduled_backup::save),
+        )
+        .route("/api/backup/schedule/run", post(scheduled_backup::run))
         .route("/api/orgs", get(orgs).post(org_create))
         .route("/api/orgs/{id}", patch(org_patch).delete(org_delete))
         .route("/api/documents", get(documents))
@@ -1188,7 +1194,8 @@ async fn get_settings(State(web): S, Extension(caller): Extension<Caller>) -> im
 }
 
 /// Only these programs and pages change them.
-const MANAGED_SETTINGS: [&str; 5] = [
+const MANAGED_SETTINGS: [&str; 6] = [
+    "backup",
     "plugin_sources",
     "remote_instance_url",
     "use_local_browser",

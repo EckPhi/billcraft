@@ -55,6 +55,7 @@ mod rules;
 mod runner;
 mod same_invoice;
 mod scan;
+mod scheduled_backup;
 mod secrets;
 mod store;
 mod supplier;
@@ -137,6 +138,7 @@ fn start_workers(
         tokio::spawn(export::booking::schedule::worker(app.store.clone()));
         tokio::spawn(notifications::worker(app.store.clone()));
         tokio::spawn(attention::worker(app.store.clone()));
+        tokio::spawn(scheduled_backup::worker(app.store.clone()));
     }
 }
 

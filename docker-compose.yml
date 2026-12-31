@@ -19,6 +19,8 @@ services:
     #   - billcraft_key
     volumes:
       - billcraft-data:/data
+      # For scheduled backups, best on another disk. See docs/setup.md.
+      # - /mnt/backup-disk/billcraft:/backups
     # Chromium needs a bit of shared memory for big pages.
     shm_size: "512mb"
 

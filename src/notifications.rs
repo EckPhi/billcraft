@@ -84,6 +84,9 @@ pub struct Settings {
     /// A regular invoice of a vendor did not arrive.
     #[serde(default)]
     pub missing_invoices: bool,
+    /// The scheduled backup failed or is overdue.
+    #[serde(default)]
+    pub backup: bool,
     /// Missing tags and PDFs, failed exports, ERP records and bank data.
     #[serde(default)]
     pub other: bool,
@@ -106,6 +109,7 @@ impl Settings {
                 || self.monthly_export
                 || self.collection
                 || self.missing_invoices
+                || self.backup
                 || self.other)
     }
 
@@ -154,6 +158,7 @@ impl Settings {
                 Kind::MonthlyExport => self.monthly_export,
                 Kind::Collection => self.collection,
                 Kind::MissingInvoice => self.missing_invoices,
+                Kind::Backup => self.backup,
                 // It also tells why there are no reminders about payments.
                 Kind::BankData => self.other || self.payments(),
                 Kind::NoDueDate
@@ -193,6 +198,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::BankData => "Bank accounts without recent data",
         Kind::PluginMissing => "Plugins that are not installed",
         Kind::Collection => "Integrations that could not collect invoices",
+        Kind::Backup => "Backups that failed or are overdue",
     }
 }
 
