@@ -1,0 +1,4 @@
+Payment received
+Invoice
+Invoice number: 4711
+Total   119.00 EUR

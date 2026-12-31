@@ -1,0 +1,3 @@
+Rechnungsnummer: 4711
+Ankündigung SEPA-Lastschrift
+Gesamtbetrag   105,00 EUR

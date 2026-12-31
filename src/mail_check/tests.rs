@@ -41,6 +41,91 @@ fn sample_documents_are_judged() {
     );
 }
 
+/// Headings and the lines around them in every order. A single sample cannot show that a line
+/// which is harmless in one place misleads the check in another.
+#[test]
+fn combinations_of_headings_and_other_lines() {
+    let total = "Gesamtbetrag   119,00 EUR";
+    let invoices = [
+        "Rechnung",
+        "INVOICE",
+        "Rechnung Nr. 4711",
+        "Rechnung: 4711",
+        "Rechnung 4711 vom 01.10.2026",
+        "Rechnung Oktober 2026",
+        "Musterfirma GmbH      Rechnung",
+        "Rechnung 4711 Seite 1 von 2",
+        "Rechnungsnummer: 4711",
+        "Stromrechnung",
+        "Tax Invoice",
+        "Gutschrift",
+    ];
+    let references = [
+        "Bestellung 4711",
+        "Bestellung: 4711",
+        "Purchase Order   4500012345",
+        "Angebot Nr. 12",
+        "Lieferschein 881 vom 30.11.2026",
+        "Auftragsbestätigung: 881",
+        "Zahlungsart   Lastschrift",
+        "Zahlungsart: Rechnung",
+        "SEPA-Lastschrift",
+        "Payment received",
+        "Zahlungsbedingungen: 14 Tage",
+        "www.example.com   AGB   Impressum",
+        "Kundennummer   12",
+    ];
+    let notices = [
+        "Mahnung",
+        "2. Mahnung",
+        "Letzte Mahnung",
+        "Zahlungserinnerung",
+        "Zahlungserinnerung Nr. 5",
+        "Payment reminder",
+        "Zahlungsavis",
+        "Remittance Advice",
+        "Zahlungsbestätigung",
+        "Payment confirmation",
+        "Ankündigung SEPA-Lastschrift",
+        "Kontoauszug",
+        "Statement of Account",
+    ];
+    let listed = [
+        "Rechnung 4711   01.10.2026   119,00",
+        "Rechnung   Datum   Betrag",
+        "Rechnung Nr. 4711",
+        "Rechnung: 4711",
+        "Rechnungsnummer: 4711",
+        "Invoice number: 4711",
+        "zu Rechnung 4711",
+    ];
+    let verdict = |lines: [&str; 3]| judge(&read(&lines.join("\n")), "", "").0;
+    let mut wrong = Vec::new();
+    for invoice in invoices {
+        for reference in references {
+            for lines in [[invoice, reference, total], [reference, invoice, total]] {
+                if verdict(lines) == Verdict::NotInvoice {
+                    wrong.push(format!("missed: {lines:?}"));
+                }
+            }
+        }
+    }
+    for notice in notices {
+        for line in listed {
+            for lines in [
+                [notice, line, total],
+                [line, notice, total],
+                [line, total, notice],
+            ] {
+                if verdict(lines) == Verdict::Invoice {
+                    wrong.push(format!("accepted: {lines:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn unreadable_text_is_never_called_not_an_invoice() {
     for status in [
