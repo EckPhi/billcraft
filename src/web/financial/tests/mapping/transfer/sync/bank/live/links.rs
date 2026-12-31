@@ -435,7 +435,7 @@ async fn found_invoices_are_not_kept_or_sent_too_late() {
         .push(batch(&[], &[], std::slice::from_ref(&request)));
     wait_for(|| {
         let db = world.fixture.store.db.lock().unwrap();
-        let again = "SELECT 1 FROM erp_requests WHERE id='late' AND attempts=1 AND result IS NULL";
+        let again = "SELECT 1 FROM erp_requests WHERE id='late' AND due>0 AND result IS NULL";
         db.query_row(again, [], |_| Ok(())).ok()
     })
     .await;
@@ -456,6 +456,26 @@ async fn found_invoices_are_not_kept_or_sent_too_late() {
     world.books().feed.results.clear();
     world.books().feed.batches.push(batch(&[], &[], &[request]));
     assert_eq!(world.result("late").await.data.unwrap()["count"], 1);
+}
+
+#[tokio::test]
+async fn a_list_from_before_a_restart_is_made_again() {
+    let world = world().await;
+    let live = world.open().await;
+    world.allow_links(true).await;
+    world.invoice("doc", &[]);
+    world.find("list", json!({})).await;
+    drop(live);
+    // BillCraft stopped after the search, before it sent the result.
+    let old = json!({"request": "list", "outcome": "done", "document": null, "reason": null, "data": {"count": 99}});
+    {
+        let db = world.fixture.store.db.lock().unwrap();
+        let kept = "UPDATE erp_requests SET answered=0, result=?1 WHERE id='list'";
+        assert_eq!(db.execute(kept, [old.to_string()]).unwrap(), 1);
+    }
+    world.books().feed.results.clear();
+    let _live = world.open().await;
+    assert_eq!(world.result("list").await.data.unwrap()["count"], 1);
 }
 
 #[tokio::test]
