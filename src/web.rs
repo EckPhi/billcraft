@@ -42,7 +42,9 @@ const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const STYLE: &str = include_str!("../web/style.css");
 const LOGO: &str = include_str!("../web/logo.svg");
-/// The app icons (256 px; full-size originals in assets/icons/original).
+/// The app icons (256 px, "touch" 180 px; larger originals in assets/icons/original). Browsers, windows and the
+/// ICNS file show an icon as it is, so its corners are round. Only "touch" is square, because
+/// phones cut the corners of a home screen icon themselves and fill transparent ones.
 pub const ICONS: &[(&str, &[u8])] = &[
     ("green", include_bytes!("../assets/icons/green.png")),
     ("grey-dark", include_bytes!("../assets/icons/grey-dark.png")),
@@ -58,6 +60,7 @@ pub const ICONS: &[(&str, &[u8])] = &[
         "purple-light",
         include_bytes!("../assets/icons/purple-light.png"),
     ),
+    ("touch", include_bytes!("../assets/icons/touch.png")),
 ];
 pub const MASK: &str = "********";
 
@@ -175,14 +178,33 @@ fn check_integration(
     Ok(org)
 }
 
+/// Orange icons with a banner that replace the green ones, so that a test build is easy to tell
+/// from a normal installation.
+const TEST_ICON: &[u8] = include_bytes!("../assets/icons/green-test.png");
+const TEST_TOUCH_ICON: &[u8] = include_bytes!("../assets/icons/touch-test.png");
+
+/// Whether this is a build of main, or an installation for testing that runs a normal release.
+fn is_test_app(version: &str, setting: Option<&str>) -> bool {
+    setting == Some("1")
+        || semver::Version::parse(version).is_ok_and(|version| version.pre.starts_with("dev."))
+}
+
+fn icon_bytes(name: &str, test_app: bool) -> &'static [u8] {
+    let (name, bytes) = ICONS.iter().find(|(n, _)| *n == name).unwrap_or(&ICONS[0]);
+    match *name {
+        "green" if test_app => TEST_ICON,
+        "touch" if test_app => TEST_TOUCH_ICON,
+        _ => bytes,
+    }
+}
+
 /// One of the app icons as PNG ("green", "grey-dark", ...); unknown names give the green one.
 async fn icon(Path(name): Path<String>) -> Response {
-    let name = name.trim_end_matches(".png");
-    let bytes = ICONS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .unwrap_or(&ICONS[0])
-        .1;
+    let test_app = is_test_app(
+        env!("BILLCRAFT_VERSION"),
+        std::env::var("BC_TEST_APP").ok().as_deref(),
+    );
+    let bytes = icon_bytes(name.trim_end_matches(".png"), test_app);
     (
         [
             (header::CONTENT_TYPE, "image/png"),
@@ -7103,3 +7125,31 @@ mod devices_tests;
 
 #[cfg(test)]
 mod plugin_source_tests;
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn only_test_apps_have_the_banner() {
+        for (version, setting, expected) in [
+            ("2.15.0-dev.480", None, true),
+            ("2.15.0", Some("1"), true),
+            ("2.15.0", None, false),
+            ("2.15.0", Some("0"), false),
+            ("2.15.0-rc.1", None, false),
+        ] {
+            assert_eq!(is_test_app(version, setting), expected, "{version}");
+        }
+        assert_eq!(icon_bytes("green", true), TEST_ICON);
+        assert_eq!(icon_bytes("green", false), ICONS[0].1);
+        assert_eq!(icon_bytes("touch", true), TEST_TOUCH_ICON);
+        assert_ne!(icon_bytes("touch", false), TEST_TOUCH_ICON);
+        // An unknown name gives the default icon.
+        assert_eq!(icon_bytes("missing", true), TEST_ICON);
+        assert_eq!(
+            icon_bytes("purple-dark", true),
+            icon_bytes("purple-dark", false)
+        );
+    }
+}
