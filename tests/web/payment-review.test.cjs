@@ -108,6 +108,14 @@ test('a decision picks one of two payments to the same account',async()=>{
   const neither=await inboxPanel(slips,{reference:'R3'});
   assert.match(neither.summary(),/different values for Structured reference/); assert.doesNotMatch(neither.summary(),/Confirm account/);
 });
+test('a decided amount does not hide a second account',async()=>{
+  const slip=[instruction('p',{iban:candidate(A),amount:candidate('12.30')},{iban:candidate(B),amount:candidate('15.00')})];
+  const {summary}=await inboxPanel(slip,{amount:'15.00'});
+  assert.match(summary(),/different values for IBAN/); assert.doesNotMatch(summary(),/Confirm account/);
+  const same=[instruction('p',{iban:candidate(A),amount:candidate('12.30'),payee:candidate('Seller')},{iban:candidate(A),amount:candidate('15.00')})];
+  const own=await inboxPanel(same,{amount:'20.00',iban:A});
+  assert.match(own.summary(),/something else for Amount to pay/); assert.doesNotMatch(own.summary(),/different values|Confirm account/);
+});
 test('deciding an unclear amount unblocks Confirm, and only shown values are confirmed',async()=>{
   const slip=[instruction('p',{iban:candidate(A),amount:{...candidate('12.30','unsupported'),value:null}})];
   assert.doesNotMatch((await inboxPanel(slip)).summary(),/Confirm account/);

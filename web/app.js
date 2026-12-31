@@ -2341,6 +2341,9 @@ function paymentOffer(data, reviewed) {
   if (Object.hasOwn(reviewed, "iban")) {
     sources = sources.filter((values) => reviewed.iban && values.iban && same("iban", values.iban.candidate.value, reviewed.iban));
   }
+  // A decided amount or reference does not settle which account is right.
+  const accounts = sources.filter((found) => found.iban);
+  if (accounts.some((found) => !same("iban", found.iban.candidate.value, accounts[0].iban.candidate.value))) different.add("iban");
   // Two payments can go to the same account. What was decided tells which one this is.
   const identifying = ["amount", "reference"];
   for (const name of identifying) {
@@ -2358,12 +2361,13 @@ function paymentOffer(data, reviewed) {
   // Two sets of values are only surely for the same payment if both have the account.
   const separate = sources.length > 1 && sources.some((found) => !found.iban)
     && !sources.some((whole) => sources.every((part) => Object.entries(part).every(([name, value]) => whole[name] && same(name, whole[name].candidate.value, value.candidate.value))));
-  const names = [...different].map((name) => PAYMENT_FIELDS[name]).join(", ");
+  // Once the account is decided too, a decided value needs no more questions, but nothing else is offered.
+  const names = [...different].filter((name) => !Object.hasOwn(reviewed, name) || !Object.hasOwn(reviewed, "iban")).map((name) => PAYMENT_FIELDS[name]).join(", ");
   const reason = names ? `The document has different values for ${names}. Choose the right ones under Edit.`
     : separate ? "The document has more than one set of payment details. Choose the right ones under Edit."
       : unclear && !Object.hasOwn(reviewed, "iban") ? "Some payment details could not be read reliably. Check them under Edit." : null;
   const open = Object.fromEntries(Object.entries(values).filter(([name]) => !Object.hasOwn(reviewed, name) && (name !== "currency" || (Object.hasOwn(reviewed, "amount") ? reviewed.amount : values.amount))));
-  return { values: names || separate ? {} : open, reason, deviations };
+  return { values: different.size || separate ? {} : open, reason, deviations };
 }
 
 /** The payment details of an invoice in the Inbox: one account to confirm, with everything else behind Edit. */
