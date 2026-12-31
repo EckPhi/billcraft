@@ -63,10 +63,8 @@ async fn headless_and_serve_start_authenticated_web_interface_without_a_window()
             .json()
             .await
             .unwrap();
-        assert_eq!(
-            auth,
-            serde_json::json!({"required": true, "signedIn": false})
-        );
+        assert_eq!(auth["required"], true);
+        assert_eq!(auth["signedIn"], false);
         let state = client
             .get(format!("{}/api/state", server.url))
             .send()

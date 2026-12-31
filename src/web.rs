@@ -4295,7 +4295,9 @@ async fn run_get(
             web.app.latest_run_for_org(&org.id)
         };
         return Ok(Json(match latest {
-            Some((r, running)) => json!({"run": safe_run(&r), "running": running}),
+            Some((r, running)) => {
+                json!({"run": safe_run(&r, caller.is_some()), "running": running})
+            }
             None => json!({"run": null, "running": false}),
         }));
     }
@@ -4385,9 +4387,21 @@ fn run_of_org(run: &RunRecord, integrations: &[Integration], org: &str) -> Optio
     run.new_documents = run.items.iter().map(|item| item.new).sum();
     (run.org_id.is_empty() && !run.items.is_empty()).then_some(run)
 }
-fn safe_run(r: &RunRecord) -> Value {
-    json!({"id": r.id, "org_id": r.org_id, "started_at": r.started_at, "finished_at": r.finished_at, "mode": r.mode, "new_documents": r.new_documents,
-        "items": r.items.iter().map(|i| json!({"integration_id": i.integration_id, "name": i.name, "status": i.status, "found": i.found, "new": i.new})).collect::<Vec<_>>()})
+/// A run without its logs. People also see why something needs attention.
+fn safe_run(r: &RunRecord, reasons: bool) -> Value {
+    let mut run = json!({"id": r.id, "org_id": r.org_id, "started_at": r.started_at, "finished_at": r.finished_at, "mode": r.mode, "new_documents": r.new_documents,
+        "items": r.items.iter().map(|i| json!({"integration_id": i.integration_id, "name": i.name, "status": i.status, "found": i.found, "new": i.new})).collect::<Vec<_>>()});
+    if reasons {
+        for (shown, item) in run["items"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .zip(&r.items)
+        {
+            shown["reason"] = json!(item.reason);
+        }
+    }
+    run
 }
 async fn runs(State(web): S, headers: HeaderMap, caller: Option<Extension<Caller>>) -> ApiResult {
     if is_admin(&caller) {
@@ -4399,7 +4413,9 @@ async fn runs(State(web): S, headers: HeaderMap, caller: Option<Extension<Caller
             Some(_) => run_of_org(run, &s.integrations, &org.id),
             None => (run.org_id == org.id).then(|| run.clone()),
         });
-        json!(runs.map(|run| safe_run(&run)).collect::<Vec<_>>())
+        json!(runs
+            .map(|run| safe_run(&run, caller.is_some()))
+            .collect::<Vec<_>>())
     })))
 }
 

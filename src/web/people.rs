@@ -93,8 +93,9 @@ pub(super) async fn change_password(
     };
     let id = person.id.clone();
     let store = web.app.store.clone();
-    let _slot = web.password_checks.acquire().await.map_err(storage)?;
+    let slot = web.password_checks.acquire().await.map_err(storage)?;
     let stamp = blocking(move || store.change_password(&id, &change.current, &change.new)).await?;
+    drop(slot);
     let Some(stamp) = stamp else {
         tokio::time::sleep(WRONG_PASSWORD_DELAY).await;
         return Err(err(StatusCode::FORBIDDEN, "The current password is wrong"));

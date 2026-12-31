@@ -249,7 +249,7 @@ async fn a_scheduled_run_shows_each_organization_its_own_part() {
     let server = Server::new(Some("server"));
     server.add("Editor", "editor", &["first"]);
     let editor = server.sign_in("Editor").await;
-    let item = |org: &str, new: usize| json!({"integration_id": format!("mail-{org}"), "name": org, "status": "done", "found": 9, "new": new});
+    let item = |org: &str, new: usize| json!({"integration_id": format!("mail-{org}"), "name": org, "status": "skipped", "reason": "Needs sign-in", "log": ["secret"], "found": 9, "new": new});
     let run = json!({"id": "run", "org_id": "", "started_at": "2026-11-17T12:00:00Z", "mode": "smart", "trigger": "schedule", "new_documents": 7, "items": [item("first", 2), item("second", 5)]});
     let run: RunRecord = serde_json::from_value(run).unwrap();
     server.app.store.update(|s| s.runs = vec![run.clone()]);
@@ -263,6 +263,8 @@ async fn a_scheduled_run_shows_each_organization_its_own_part() {
         assert_eq!(run["new_documents"], 2);
         assert_eq!(run["items"].as_array().unwrap().len(), 1);
         assert_eq!(run["items"][0]["name"], "first");
+        assert_eq!(run["items"][0]["reason"], "Needs sign-in");
+        assert!(run["items"][0].get("log").is_none());
         // The page offers no stop button for a run of all organizations.
         assert_eq!(run["org_id"], "");
     }

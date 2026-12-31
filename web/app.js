@@ -1376,7 +1376,7 @@ function reviewViewer(d, picker) {
       marked = page?.boxes ? boxOfField(target, page.number, page.boxes) : null;
     }
     const unread = [...pages.values()].find((page) => page.problem)?.problem;
-    status.textContent = message ?? (mode !== "pages" ? "" : target ? `Click the value for ${target.label} on the page.`
+    status.textContent = message ?? (mode !== "pages" || !can("editor") ? "" : target ? `Click the value for ${target.label} on the page.`
       : unread ?? (matchMedia("(hover: hover)").matches ? "Click a value on the page, or drag it onto a field." : "Tap a value on the page to use it."));
     undo.hidden = !picker.undo;
     cancel.hidden = !(target && mode === "pages");
@@ -1547,8 +1547,11 @@ function reviewViewer(d, picker) {
   const loadPage = (page, picture) => {
     if (page.loading) return page.loading;
     // A scan can take a while to read, and its picture does not wait for that.
-    unread.add(page);
-    readPages();
+    // The values on the page are for filling in fields.
+    if (can("editor")) {
+      unread.add(page);
+      readPages();
+    }
     page.loading = pictures = pictures.then(async () => {
       if (leaving.signal.aborted) return;
       try {
@@ -1585,7 +1588,7 @@ function reviewViewer(d, picker) {
       }
       if (count === 20) list.append(h("p", { class: "muted small" }, "Only the first 20 pages can be shown here. Use Show PDF for more."));
       const [first, ...others] = pages.values();
-      if (mode === "pages" || again) show("pages", READING);
+      if (mode === "pages" || again) show("pages", can("editor") ? READING : undefined);
       loadPage(first, picture);
       for (const page of others) near.observe(page.area);
     } catch (error) {
@@ -3179,7 +3182,7 @@ const resetDocTag = (d, tagId) => changeDocTag(d, "POST", `tags/${tagId}/reset`)
 const resetDocGroup = (d, groupId) => changeDocTag(d, "POST", `tag-groups/${groupId}/reset`);
 const clearDocGroup = (d, groupId) => changeDocTag(d, "POST", `tag-groups/${groupId}/clear`);
 const LEAVE_EMPTY = "__empty__";
-const resetLink = (title, onclick) => h("a", { href: "#", class: "small", title, onclick: (e) => { e.preventDefault(); onclick(); } }, "Reset");
+const resetLink = (title, onclick) => only("editor", h("a", { href: "#", class: "small", title, onclick: (e) => { e.preventDefault(); onclick(); } }, "Reset"));
 // One choice per group (a group holds at most one tag) plus any number of ungrouped tags. Each
 // assignment shows whether a rule or a person made it; a person's choice can be reset to the
 // rule's, and the rule's result stays visible while a manual choice hides it.
@@ -3223,11 +3226,11 @@ function tagEditor(d) {
       const ruleName = ruleById(u?.rule_id)?.name;
       chips.push(h("span", { class: "pill", title: manual ? (automatic ? "Added manually; a rule also chose it" : "Added manually") : ruleName ? `Chosen by the rule ${ruleName}` : "Chosen by a tagging rule" },
         t.name, " ", h("span", { class: "small" }, manual ? "· manual" : "· rule"), " ",
-        manual && automatic ? [h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "↺"), " "] : null,
-        h("a", { href: "#", title: "Remove", onclick: (e) => { e.preventDefault(); removeDocTag(d, t.id); } }, "×")));
+        manual && automatic && can("editor") ? [h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "↺"), " "] : null,
+        only("editor", h("a", { href: "#", title: "Remove", onclick: (e) => { e.preventDefault(); removeDocTag(d, t.id); } }, "×"))));
     } else if (u?.excluded) {
       chips.push(h("span", { class: "pill", title: "A rule chose this tag; it was removed manually" },
-        h("s", {}, t.name), " ", h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "Undo")));
+        h("s", {}, t.name), " ", only("editor", h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "Undo"))));
     }
   }
   const addable = ungrouped.filter((t) => !effective.has(t.id));
@@ -4020,7 +4023,7 @@ function runItem(it, hasLive, running) {
     h("div", { class: "run-item" }, h("span", { class: "dot " + dot }), h("div", { style: "flex:1" }, h("b", {}, it.name), multiOrg && it.org_name ? h("span", { class: "pill", style: "margin-left:8px" }, it.org_name) : null, h("div", { class: "small muted" }, itemText(it))),
       hasLive ? h("button", { class: "btn sm" + (it.status === "sign_in" ? " primary" : ""), onclick: () => { S.ui.liveFor = it.integration_id; render(); } }, it.status === "sign_in" ? "Sign in" : "Watch") : null,
       it.status === "choosing" && it.prompt ? h("button", { class: "btn sm primary", onclick: () => choiceDialog(it, true) }, "Choose") : null,
-      it.reason === "Needs sign-in" && !running ? h("button", { class: "btn sm primary", onclick: () => startRun("force", [it.integration_id]) }, "Sign in") : null,
+      it.reason === "Needs sign-in" && !running && can("admin") ? h("button", { class: "btn sm primary", onclick: () => startRun("force", [it.integration_id]) }, "Sign in") : null,
       it.status === "failed" && !running && can("editor") ? h("button", { class: "btn sm", onclick: () => startRun("force", [it.integration_id]) }, "Try again") : null,
       it.log && h("button", { class: "btn sm ghost", onclick: () => { if (openLogs.has(it.integration_id)) openLogs.delete(it.integration_id); else openLogs.add(it.integration_id); logBox.style.display = openLogs.has(it.integration_id) ? "block" : "none"; } }, "Details")),
     logBox);
