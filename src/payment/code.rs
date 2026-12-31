@@ -142,7 +142,7 @@ fn compact(reference: String) -> String {
 }
 
 /// Compares two amounts with two decimals.
-fn above(a: &str, b: &str) -> bool {
+pub fn above(a: &str, b: &str) -> bool {
     let key = |amount: &str| {
         let digits = amount.trim_start_matches('0').to_owned();
         (digits.len(), digits)

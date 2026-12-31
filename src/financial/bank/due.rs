@@ -9,6 +9,8 @@ pub struct Due {
     pub stop: Option<&'static str>,
     /// What the ERP still has open.
     pub open: Option<Money>,
+    /// The total in the ERP, if it reports what is open.
+    pub total: Option<Money>,
     /// A part is settled already.
     pub part: bool,
     pub status: Option<Status>,
@@ -72,6 +74,7 @@ fn judge(link: Option<&link::Link>, view: Option<&PaymentView>) -> Due {
             .zip(total)
             .is_none_or(|(open, total)| open.compare(total) != Some(Ordering::Equal));
         due.open = Some(settlement.open.clone());
+        due.total = Some(settled.total.clone());
         return due;
     }
     // Without the amounts of the invoice, nobody added up its payments.

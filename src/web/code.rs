@@ -64,9 +64,15 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
     if !compared {
         notes.push("No IBAN is saved for the vendor, so BillCraft could not compare it. Check it before you pay.".into());
     }
+    let confirmed = fields.get("amount").and_then(Option::as_deref);
+    let confirmed = confirmed.and_then(|amount| normalize("amount", amount));
+    let total = due.total.and_then(|total| code::cents(&total.amount));
+    // A deposit was settled, or the saved amount itself. BillCraft cannot tell which one.
+    let below = confirmed.as_ref().zip(total.as_ref());
+    if due.part && below.is_some_and(|(confirmed, total)| code::above(total, confirmed)) {
+        notes.push("A part of the invoice is settled in the ERP, and the saved amount is less than the invoice total. Check whether the saved amount was already paid.".into());
+    }
     if let Some(open) = open.and_then(|open| code::cents(open.amount)) {
-        let confirmed = fields.get("amount").and_then(Option::as_deref);
-        let confirmed = confirmed.and_then(|amount| normalize("amount", amount));
         match confirmed {
             _ if open != transfer.amount => notes.push(format!(
                 "The ERP has {open} EUR open for this invoice. The code asks for the saved amount."

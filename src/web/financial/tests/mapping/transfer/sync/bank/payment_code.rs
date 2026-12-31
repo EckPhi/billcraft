@@ -93,6 +93,25 @@ async fn the_code_asks_only_for_what_is_open() {
 }
 
 #[tokio::test]
+async fn a_saved_part_that_may_be_paid_already_is_noted() {
+    let (world, _worker, _) = bank_world().await;
+    world.posted("deposit", "50.00", "50.00").await;
+    world.confirm_account("deposit");
+    world.recheck("deposit").await;
+    let warned = |code: Value| {
+        code["notes"]
+            .to_string()
+            .contains("saved amount was already")
+    };
+    assert!(!warned(world.asks_for("deposit", "50.00").await));
+    world.edit("deposit", |doc| {
+        let review = doc.payment_review.as_mut().unwrap();
+        review.fields.insert("amount".into(), Some("50".into()));
+    });
+    assert!(warned(world.asks_for("deposit", "50.00").await));
+}
+
+#[tokio::test]
 async fn a_corrected_total_in_the_erp_limits_the_code() {
     let (world, _worker, _) = bank_world().await;
     world.posted("fixed", "90.00", "0.00").await;
