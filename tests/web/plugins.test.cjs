@@ -21,7 +21,7 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
     S: { ui: { pluginTab: tab }, integrations: [], destinations: [], state: { organization: 'My Company' }, pluginSources: sources, plugins: [{ id: 'installed', name: 'Installed plugin', version: '1', source_category: 'official', source_file: 'shared.json', file_path: '/official/shared.json' }] },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: () => h('select'),
     field: (name, input) => h('label', {}, name, input), confirmBox() {}, rowItem: (...children) => h('div', {}, ...children),
-    avatar: () => null, newEmailIntegration() {}, managePluginSources() {}, render() {}, reload: async (...keys) => reloads.push(keys), toast: (message) => messages.push(message),
+    avatar: () => null, newEmailIntegration() {}, managePluginSources() {}, renderInPlace() {}, reload: async (...keys) => reloads.push(keys), toast: (message) => messages.push(message),
     fail: (error) => errors.push(error),
     api: async (method, path, body) => {
       if (path === '/api/payment-ocr') return responses.ocr;
@@ -589,4 +589,41 @@ test('a missing plugin is found by its package ID, not by the name of its file',
   const row = nodes(app.context.pluginsPage()).find((node) => node.attrs.class === 'rowi plugin-row' && text(node).includes('Not installed'));
   await click(nodes(row).find((node) => node.tag === 'button'));
   assert.equal(app.calls.at(-1).body.file, 'renamed.json');
+});
+
+test('every type filter also applies to the available plugins', async () => {
+  const kinds = { collector: 'invoice-collector', provider: 'supplier-data-provider', erp: 'financial-integration', ocr: 'ocr-provider', exporter: 'exporter' };
+  const plugins = Object.entries(kinds).map(([type, kind]) => ({ file: `plugins-v2/${type}.zip`, name: `Store ${type}`, kind, location: `/${type}.zip`, version: '1' }));
+  const app = harness('official', { ...catalogs, official: { plugins } });
+  await app.settle();
+  for (const type of Object.keys(kinds)) {
+    const cards = nodes(app.context.pluginsSettings(type)).filter((node) => node.attrs.class === 'rowi plugin-card');
+    assert.equal(cards.length, 1, type);
+    assert.match(text(cards[0]), new RegExp(`Store ${type}`));
+    assert.ok(nodes(cards[0]).some((node) => node.children.includes('Install')));
+  }
+});
+
+test('updating a plugin keeps the scroll position and the shown catalog', async () => {
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
+  const update = { installed: '1', version: '2', sha256: 'a' };
+  const reply = { plugins: [], updates: { shop: update } };
+  let page = { scrollTop: 640 }, action, shown;
+  const context = vm.createContext({
+    document: { querySelectorAll: () => [page] }, h: () => ({}), toast() {}, reload: async () => {},
+    modal: (title, body, actions) => { [action] = actions; },
+    api: async (method, path) => path.includes('/preview') ? { diff: '', version: '2', token: 't' } : path.includes('/catalog') ? { plugins: [], updates: {} } : {},
+  });
+  // Drawing the page replaces its scroller.
+  context.render = () => { page = { scrollTop: 0 }; shown = vm.runInContext('pluginCatalogs.get("index")', context); };
+  vm.runInContext(cut('function renderInPlace(', 'function renderWithSearchFocus(') + cut('const pluginCatalogs =', '// Installs a package, first asking') + cut('async function previewPlugin(', 'async function managePluginSources('), context);
+  context.reply = reply;
+  vm.runInContext('pluginCatalogs.set("index", reply)', context);
+  await context.previewPlugin({ id: 'shop', name: 'Shop', source_category: 'index' }, 'update', update);
+  await action.onclick();
+  assert.equal(page.scrollTop, 640);
+  // A page without its catalog would be shorter and could not stay where it was.
+  assert.ok(shown && !shown.loading);
+  assert.equal(Object.keys(shown.updates).length, 0);
 });
