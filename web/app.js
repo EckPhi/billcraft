@@ -5031,7 +5031,7 @@ function creditLinksContent(view) {
     goToInvoices({ search: item.number || "", period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
   } }, credit ? "Open invoice" : "Open credit note")
     : item.status === "pending" ? h("a", { class: "btn sm", href: `#/open/${encodeURIComponent(currentOrg)}/inbox/${encodeURIComponent(item.document)}` }, "Open in Inbox")
-    : h("span", { class: "muted" }, item.document ? "Ignored in BillCraft" : "Not in BillCraft");
+    : h("span", { class: "muted" }, item.document ? "Ignored in BillCraft" : "Not linked to a document in BillCraft");
   return [
     credit && view.named && !view.items.some((item) => item.named) ? h("div", {}, `The document names the invoice ${view.named}. ${view.matches ? `${view.matches} invoices` : "BillCraft has no invoice"} of this vendor ${view.matches ? "have this number, so none is linked." : "with this number."}`) : null,
     view.items.map((item) => h("div", { class: "row" },

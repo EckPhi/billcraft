@@ -236,3 +236,68 @@ async fn assignments_of_the_erp_are_shown_on_both_documents() {
         .links_until("credit", |view| rows(view).is_empty())
         .await;
 }
+
+#[tokio::test]
+async fn a_named_and_assigned_invoice_is_one_link_even_if_its_erp_record_is_unknown() {
+    let (world, _worker, ledger) = bank_world().await;
+    let scope = &ledger.scope;
+    // Entered in the ERP by hand, and never sent from BillCraft.
+    world.invoice("unsent", &[]);
+    world.posted("sent", "0.00", "100.00").await;
+    world.credit("credit", "0.00", "100.00").await;
+    world.names("credit", "INV-unsent");
+    world.assign("credit", &[("by-hand", "inv-unsent", "100.00")], scope);
+    world.recheck("credit").await;
+    let view = world
+        .links_until("credit", |view| view["items"][0]["assigned"].is_object())
+        .await;
+    let both = (Some("unsent"), Some("INV-unsent"), true, Some("100.00"));
+    assert_eq!(rows(&view), [both]);
+
+    // This invoice has another record in the ERP, so the assigned one is not it.
+    world.names("credit", "INV-sent");
+    world.assign("credit", &[("by-hand", "INV-sent", "100.00")], scope);
+    world.recheck("credit").await;
+    let view = world
+        .links_until("credit", |view| rows(view).len() == 2)
+        .await;
+    assert_eq!(
+        rows(&view),
+        [
+            (Some("sent"), Some("INV-sent"), true, None),
+            (None, Some("INV-sent"), false, Some("100.00")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_ignored_invoice_can_still_be_the_named_and_assigned_one() {
+    let (world, _worker, ledger) = bank_world().await;
+    let invoice = world.posted("invoice", "0.00", "100.00").await;
+    world.credit("credit", "0.00", "100.00").await;
+    world.names("credit", "INV-invoice");
+    world.assign("credit", &[(&invoice, "R1", "100.00")], &ledger.scope);
+    world.edit("invoice", |doc| {
+        doc.status = crate::model::DocStatus::Ignored
+    });
+    world.recheck("credit").await;
+    let view = world
+        .links_until("credit", |view| !rows(view).is_empty())
+        .await;
+    let both = (Some("invoice"), Some("INV-invoice"), true, Some("100.00"));
+    assert_eq!(rows(&view), [both]);
+}
+
+#[tokio::test]
+async fn assignments_of_the_other_kind_are_left_out_after_a_type_change() {
+    let (world, _worker, ledger) = bank_world().await;
+    world.credit("credit", "0.00", "100.00").await;
+    world.assign("credit", &[("record", "R1", "100.00")], &ledger.scope);
+    world.recheck("credit").await;
+    world
+        .links_until("credit", |view| !rows(view).is_empty())
+        .await;
+    world.edit("credit", |doc| doc.doc_type = "invoice".into());
+    let view = world.links("credit").await;
+    assert_eq!((&view["kind"], rows(&view)), (&json!("invoice"), vec![]));
+}

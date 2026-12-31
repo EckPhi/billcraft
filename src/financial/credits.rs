@@ -116,7 +116,9 @@ pub fn links(store: &Store, org: &str, document: &str) -> Result<Option<CreditLi
             return Ok(Some(view));
         };
         let scope = scope(org, &record);
+        // After a change of the type, the ERP record can still be of the other kind.
         let assignments = link::storage::get(db, &scope, &doc.id)?
+            .filter(|link| link.kind().is_none_or(|recorded| recorded == kind))
             .and_then(|link| link.assignments)
             .unwrap_or_default();
         for assignment in assignments {
@@ -127,22 +129,45 @@ pub fn links(store: &Store, org: &str, document: &str) -> Result<Option<CreditLi
                     other.id == id && other.org_id == org && other.deleted_at.is_none()
                 })
             });
-            let listed = known.and_then(|other| {
-                let mut items = view.items.iter_mut();
-                items.find(|item| item.document.as_ref() == Some(&other.id))
-            });
-            if let Some(item) = listed {
+            let same = |number: Option<&str>| {
+                let assigned = assignment.number.as_deref();
+                let pair = number.zip(assigned);
+                pair.is_some_and(|(one, other)| same_invoice_number(one, other))
+            };
+            let listed = match known {
+                Some(other) => {
+                    let mut items = view.items.iter();
+                    items.position(|item| item.document.as_ref() == Some(&other.id))
+                }
+                // Somebody may have entered the invoice in the ERP by hand. Its number shows that it
+                // is the named one, unless that one has another record there.
+                None => {
+                    let mut found = Vec::new();
+                    for (index, item) in view.items.iter().enumerate() {
+                        let id = item.document.as_deref().filter(|_| item.assigned.is_none());
+                        if let Some(id) = id.filter(|_| same(item.number.as_deref())) {
+                            if link::storage::get(db, &scope, id)?.is_none() {
+                                found.push(index);
+                            }
+                        }
+                    }
+                    match found.as_slice() {
+                        [only] => Some(*only),
+                        _ => None,
+                    }
+                }
+            };
+            if let Some(index) = listed {
+                let item = &mut view.items[index];
                 (item.assigned, item.url) = (Some(assignment.amount), assignment.url);
                 continue;
             }
-            // The ERP can have the named invoice without BillCraft.
-            let named = known.is_none()
-                && view.matches == 0
-                && view
-                    .named
-                    .as_deref()
-                    .zip(assignment.number.as_deref())
-                    .is_some_and(|(named, number)| same_invoice_number(named, number));
+            // The named invoice may be missing or ignored here, but not in the ERP.
+            let named = view.matches == 0
+                && view.named.as_deref().is_some_and(|named| {
+                    let own = known.map(|other| other.invoice_id.as_str());
+                    same(Some(named)) || own.is_some_and(|own| same_invoice_number(own, named))
+                });
             view.items.push(CreditLink {
                 document: known.map(|other| other.id.clone()),
                 status: known.map(|other| other.status.clone()),

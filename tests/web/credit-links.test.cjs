@@ -27,7 +27,7 @@ test('a link says whether the document names it or the ERP assigned it', () => {
   assert.match(shown({ named: 'R-1', matches: 1, items: [item({ named: true })] }), /Named in the document.*R-1/);
   assert.doesNotMatch(shown({ named: 'R-1', matches: 1, items: [item({ named: true })] }), /ERP|not linked/);
   const both = shown({ named: 'R-1', matches: 1, items: [item({ named: true, assigned: eur('40.00') }), item({ document: null, status: null, number: 'R-2', assigned: eur('60.00'), url: 'https://erp.example/2' })] });
-  assert.match(both, /Named in the document.*Assigned in the ERP.*R-1.*40\.00 EUR.*Assigned in the ERP.*R-2.*60\.00 EUR.*Not in BillCraft.*Open in ERP/);
+  assert.match(both, /Named in the document.*Assigned in the ERP.*R-1.*40\.00 EUR.*Assigned in the ERP.*R-2.*60\.00 EUR.*Not linked to a document in BillCraft.*Open in ERP/);
   assert.match(text(context.creditLinksContent(view({ kind: 'invoice', items: [item({ named: true })] }))), /Named in the credit note/);
 });
 
