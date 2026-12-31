@@ -21,7 +21,7 @@ pub(crate) fn credit_note_heading(text: &str) -> bool {
 pub(crate) fn mentions_collection(text: &str) -> bool {
     details::collection_notice(text)
 }
-pub(crate) use columns::{before_tax, number as printed_number};
+pub(crate) use columns::{before_tax, cut, number as printed_number, unsure_totals};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

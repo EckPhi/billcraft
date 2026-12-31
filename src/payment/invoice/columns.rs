@@ -5,6 +5,7 @@ use crate::invoice_details::{
     balance_label, bare_total_label, label_key, printed_decimal, subtotal_label, total_label,
 };
 use regex::Regex;
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 /// A text with wide gaps around it, and where it is in the line.
@@ -83,7 +84,7 @@ impl Pair<'_> {
         }) {
             return None;
         }
-        let amount = amount?;
+        let amount = amount.filter(|amount| !cut(amount))?;
         Some(match code {
             Some(code) => format!("{code} {amount}"),
             None => amount,
@@ -429,9 +430,23 @@ static TAIL: LazyLock<Regex> = LazyLock::new(|| {
     .expect("date of a number")
 });
 
+/// "053,23" can be the rest of "1.053,23" below a stamp.
+pub(crate) fn cut(raw: &str) -> bool {
+    static CUT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\D*0\d").expect("rest of an amount"));
+    CUT.is_match(raw)
+}
+
 fn cents(raw: &str) -> Option<f64> {
     printed_decimal(raw)?.parse::<f64>().ok().map(f64::abs)
 }
+
+static RATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d{1,2}(?:[.,]\d+)?)\s?%").expect("tax rate"));
+static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\d{1,3}(?:[.'\x20]\d{3})+,\d{2}|\d{1,3}(?:[,'\x20]\d{3})+\.\d{2}|\d+[.,]\d{2}")
+        .expect("amount")
+});
 
 /// The rate, the amount before tax and the tax of a line that is about tax. Tax that the amounts
 /// above already contain has other words, such as "inkl." or "davon".
@@ -443,12 +458,6 @@ fn tax_line(line: &str) -> Option<(Option<f64>, Option<f64>, f64)> {
             r".*[.,]\d{2}\s*(?:€|\$|£|[a-z]{3})?[\s|*_]*$"
         ))
         .expect("tax line")
-    });
-    static RATE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(\d{1,2}(?:[.,]\d+)?)\s?%").expect("tax rate"));
-    static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\d{1,3}(?:[.'\x20]\d{3})+,\d{2}|\d{1,3}(?:[,'\x20]\d{3})+\.\d{2}|\d+[.,]\d{2}")
-            .expect("amount")
     });
     if !TAX.is_match(line) {
         return None;
@@ -521,9 +530,136 @@ pub(super) fn pairs_of_quote(quote: &str) -> Vec<Pair<'_>> {
 
 /// The labels and values of each line. A value below its label is in the line of the value.
 pub(super) fn pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {
+    let mut found = all_pairs(lines);
+    for line in contradictions(lines, &found) {
+        found[line].retain(|pair| !sum_label(&pair.label));
+    }
+    found
+}
+
+fn sum_label(label: &str) -> bool {
+    total_label(label) || subtotal_label(label)
+}
+
+/// The lines of totals and sums before tax that do not add up. One of them was misread, or a stamp
+/// hides a part of it, and nobody can say which one.
+pub(crate) fn unsure_totals(lines: &[&str]) -> BTreeSet<usize> {
+    contradictions(lines, &all_pairs(lines))
+}
+
+fn contradictions(lines: &[&str], found: &[Vec<Pair>]) -> BTreeSet<usize> {
+    let sums = |label: fn(&str) -> bool| -> Vec<(usize, f64)> {
+        let pairs = found.iter().enumerate();
+        let pairs = pairs.flat_map(|(line, pairs)| pairs.iter().map(move |pair| (line, pair)));
+        pairs
+            .filter(|(_, pair)| label(&pair.label))
+            .filter_map(|(line, pair)| Some((line, cents(&pair.amount()?)?)))
+            .collect()
+    };
+    let (nets, totals) = (sums(subtotal_label), sums(total_label));
+    let mut wrong = BTreeSet::new();
+    for (at, &(line, total)) in totals.iter().enumerate() {
+        let start = at.checked_sub(1).map_or(0, |before| totals[before].0 + 1);
+        let end = totals.get(at + 1).map_or(lines.len(), |next| next.0);
+        let mut near: Vec<_> = (nets.iter().copied())
+            .filter(|(net, _)| (start..line).contains(net))
+            .collect();
+        if near.is_empty() {
+            // Some invoices print the parts of the total below it.
+            let below = line + 1..end.min(line + 6);
+            near.extend(nets.iter().copied().filter(|(net, _)| below.contains(net)));
+        }
+        if near.is_empty() {
+            continue;
+        }
+        let fits = near.iter().any(|&(net_line, net)| {
+            let between = if net_line < line {
+                net_line + 1..line
+            } else {
+                line + 1..end.min(net_line + 4)
+            };
+            let others = near.iter().filter(|(other, _)| *other != net_line);
+            let others = others.map(|&(_, value)| vec![value]);
+            let between = between.filter(|at| near.iter().all(|(net, _)| net != at));
+            adds_up(net, others.collect(), between.map(|at| lines[at]), total)
+        });
+        if !fits {
+            wrong.insert(line);
+            wrong.extend(near.iter().map(|(line, _)| line));
+        }
+    }
+    wrong
+}
+
+/// Whether the amounts can lead from the sum before tax to the total. A line can add its amount or
+/// take it away, or it only informs. Also `true` if the lines do not say enough.
+fn adds_up<'a>(
+    net: f64,
+    mut parts: Vec<Vec<f64>>,
+    lines: impl Iterator<Item = &'a str>,
+    total: f64,
+) -> bool {
+    static TAX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:ust|mwst|umsatzsteuer|mehrwertsteuer|vat|gst|(?:sales )?tax)\b")
+            .expect("tax")
+    });
+    let mut taxed = false;
+    for line in lines {
+        let tax = TAX.is_match(line);
+        let plain = RATE.replace_all(line, " % ");
+        let amounts = AMOUNT.find_iter(&plain);
+        let mut amounts: Vec<_> = amounts.filter_map(|raw| cents(raw.as_str())).collect();
+        if amounts.is_empty() {
+            let Some(rate) = RATE.captures(line) else {
+                continue;
+            };
+            let rate = rate[1].replace(',', ".").parse::<f64>();
+            let Some(rate) = rate.ok().filter(|_| tax) else {
+                // A discount without its amount.
+                return true;
+            };
+            amounts.push((net * rate).round() / 100.);
+        }
+        taxed |= tax;
+        parts.push(amounts);
+    }
+    if !taxed {
+        return true;
+    }
+    let mut sums = vec![net];
+    for part in parts {
+        if sums.len() * (2 * part.len() + 1) > 20_000 {
+            return true;
+        }
+        let changes = part.iter().flat_map(|amount| [*amount, -amount]);
+        let changes: Vec<f64> = changes.chain([0.]).collect();
+        sums = (sums.iter())
+            .flat_map(|sum| changes.iter().map(move |change| sum + change))
+            .collect();
+    }
+    // Each tax rate can be rounded.
+    sums.iter().any(|sum| (sum - total).abs() < 0.05)
+}
+
+fn all_pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {
     let rows: Vec<_> = lines.iter().map(|line| cells(line)).collect();
     let mut found: Vec<Vec<Pair>> = rows.iter().map(|row| beside(row)).collect();
     let next = |from: usize| (from..rows.len()).find(|&index| !rows[index].is_empty());
+    // Boxes can stand beside each other with their lines at different heights. If the label has a value
+    // below it as well, the one beside it can belong to the other box.
+    for (index, row) in rows.iter().enumerate() {
+        let Some(below) = next(index + 1).filter(|below| below - index <= 2) else {
+            continue;
+        };
+        found[index].retain(|pair| {
+            let label = row.iter().find(|cell| label_key(cell.text) == pair.label);
+            let dated = date_label(&pair.label).is_some() || due_label(&pair.label);
+            !label.filter(|_| dated).is_some_and(|label| {
+                let mut values = rows[below].iter().filter(|cell| label.aligned(cell));
+                values.any(|cell| fits(&pair.label, cell.text) && cell.text != pair.value)
+            })
+        });
+    }
     let mut used = None;
     // Labels above that still have no value.
     let mut open: Vec<usize> = Vec::new();

@@ -60,6 +60,7 @@ impl Metadata {
 
     pub fn fill_missing(&mut self, text: &str) {
         let lines: Vec<_> = text.lines().take(500).collect();
+        let unsure = crate::payment::invoice::unsure_totals(&lines);
         for (index, line) in lines.iter().enumerate() {
             // Several labels can stand beside each other, and a value behind a wide gap.
             let line = COLON.replace_all(line, ":");
@@ -79,7 +80,9 @@ impl Metadata {
                 // Several numbers can be a count and an amount, and nobody can say which.
                 let digit = |c: char| c.is_ascii_digit();
                 let numbers = all.iter().filter(|text| text.contains(digit)).count();
-                let amount = if numbers == 1 {
+                let clear = numbers == 1 && !unsure.contains(&index);
+                let amount = if clear && !all.iter().any(|text| crate::payment::invoice::cut(text))
+                {
                     all.join(" ")
                 } else {
                     String::new()
