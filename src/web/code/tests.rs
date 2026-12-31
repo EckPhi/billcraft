@@ -107,7 +107,8 @@ async fn notes_say_what_the_code_leaves_out() {
             review.fields.insert(name.into(), value);
         });
     };
-    assert_eq!(fixture.code().await["notes"], json!([]));
+    let notes = fixture.code().await["notes"].to_string();
+    assert!(notes.contains("could not compare") && !notes.contains("only one"));
     set("remittance", Some("Invoice 7"));
     assert!(fixture.code().await["notes"]
         .to_string()
@@ -137,9 +138,42 @@ async fn an_account_that_is_not_the_vendors_gets_no_code() {
             .update(|state| state.vendors[0].profile.iban = iban);
     };
     save(IBAN);
-    assert_eq!(fixture.code().await["problems"], json!([]));
+    let body = fixture.code().await;
+    assert_eq!(
+        (&body["problems"], &body["notes"]),
+        (&json!([]), &json!([]))
+    );
     save("");
     assert_eq!(fixture.code().await["problems"], json!([]));
+}
+
+#[tokio::test]
+async fn a_direct_debit_that_only_text_recognition_read_is_noted() {
+    let fixture = Fixture::new();
+    let notes = || async { fixture.code().await["notes"].to_string() };
+    assert!(!notes().await.contains("direct debit"));
+    let mut analysis = crate::payment::Analysis {
+        classification: "ordinary_invoice".into(),
+        pages: 1,
+        partial: false,
+        model: "test".into(),
+        instructions: vec![],
+        qr_locations: vec![],
+        invoice: Default::default(),
+        detailed_invoice: Default::default(),
+        warnings: vec![],
+    };
+    let notice = json!({"page": 1, "quote": "Der Betrag wird eingezogen", "region": null});
+    let notice = serde_json::from_value(notice).unwrap();
+    analysis.detailed_invoice.collection_notices.push(notice);
+    let doc = fixture.store.read(|state| state.documents[0].clone());
+    let setup = fixture.store.ocr_setup(&fixture.org).unwrap().unwrap();
+    let fingerprint = setup.settings.fingerprint();
+    let store = &fixture.store;
+    store
+        .save_payment_analysis(&fixture.org, &doc.pdf_sha256, &fingerprint, &analysis)
+        .unwrap();
+    assert!(notes().await.contains("direct debit"));
 }
 
 #[tokio::test]

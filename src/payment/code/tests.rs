@@ -89,14 +89,29 @@ fn only_one_of_reference_and_text_fits() {
 }
 
 #[test]
-fn an_open_amount_replaces_the_saved_one() {
-    let open = |saved, amount| {
+fn the_code_never_asks_for_more_than_is_saved_or_open() {
+    let open = |saved, amount, part| {
         let fields = fields(&[("amount", saved)]);
-        transfer(&fields, Some("EUR"), Some(amount)).map(|transfer| transfer.amount)
+        let open = Some(Open { amount, part });
+        transfer(&fields, Some("EUR"), open).map(|transfer| transfer.amount)
     };
-    assert_eq!(open(Some("100"), "40.5").unwrap(), "40.50");
-    assert_eq!(open(None, "40.500").unwrap(), "40.50");
-    assert!(open(Some("100"), "40.505").is_err());
+    assert_eq!(open(Some("100"), "40.5", true).unwrap(), "40.50");
+    assert_eq!(open(Some("100"), "90.000", false).unwrap(), "90.00");
+    assert_eq!(open(Some("1.000,00"), "999.99", false).unwrap(), "999.99");
+    assert_eq!(open(Some("50"), "70", true).unwrap(), "50.00");
+    assert_eq!(open(Some("98"), "100", false).unwrap(), "98.00");
+    // Only a part payment says that the rest is meant.
+    assert_eq!(open(None, "40.500", true).unwrap(), "40.50");
+    assert!(open(None, "100", false).unwrap_err()[0].contains("missing"));
+    assert!(open(Some("100"), "40.505", true).is_err());
+}
+
+#[test]
+fn a_printed_creditor_reference_loses_its_spaces() {
+    let transfer = made(&[("reference", Some("RF18 5390 0754 7034"))]);
+    assert_eq!(transfer.reference.as_deref(), Some("RF18539007547034"));
+    let other = made(&[("reference", Some("12 34"))]);
+    assert_eq!(other.reference.as_deref(), Some("12 34"));
 }
 
 #[test]

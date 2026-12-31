@@ -243,7 +243,9 @@ If there is no code, the page says why:
 - **Contradictions.** The amounts, payments and bookings in the ERP do not fit together, or a part is paid and the ERP does
   not report the rest.
 
-If a part of the invoice is settled, the code asks for the open amount in the ERP instead of the saved amount. If BillCraft
+The code never asks for more than the saved amount or the open amount in the ERP. If the two differ, it says so. If no
+amount is saved and a part of the invoice is settled, it asks for the open amount. If the vendor has no saved IBAN,
+BillCraft says that it could not compare the account. If BillCraft
 does not know whether the invoice is paid, for example without an ERP, the code is still offered with a warning. A code has
 room for either the structured reference or the remittance text. If both are saved, it has the reference.
 

@@ -3103,14 +3103,16 @@ function paymentCode(d) {
     ? h("span", { class: "muted" }, `No QR code to pay: ${found.problems.join(" ")}`)
     : h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: async (event) => {
       const button = event.currentTarget;
+      const request = ++latest;
+      const current = () => request === latest && org === currentOrg && element.isConnected;
       button.disabled = true;
       try {
         // A payment can have arrived since the page was opened.
         const now = await load();
-        if (org !== currentOrg || !element.isConnected) return;
+        if (!current()) return;
         show(now);
         if (!now.problems.length) modal("QR code to pay", paymentCodeContent(now));
-      } catch (error) { fail(error); } finally { button.disabled = false; }
+      } catch (error) { if (current()) fail(error); } finally { button.disabled = false; }
     } }, "Show QR code to pay"));
   const update = async (unsaved) => {
     const request = ++latest;

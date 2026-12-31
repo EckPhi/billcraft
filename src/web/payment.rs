@@ -22,7 +22,7 @@ pub(super) fn document(
         })
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown document"))
 }
-fn config(web: &Web, org: &str) -> Result<Setup, (StatusCode, Json<Value>)> {
+pub(super) fn config(web: &Web, org: &str) -> Result<Setup, (StatusCode, Json<Value>)> {
     let setup = web.app.store.ocr_setup(org).map_err(storage_failure)?;
     setup.ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown organization"))
 }

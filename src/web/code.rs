@@ -22,7 +22,10 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
             open.currency
         ));
     }
-    let open = open.map(|open| open.amount.as_str());
+    let open = open.map(|open| code::Open {
+        amount: &open.amount,
+        part: due.part,
+    });
     let transfer = match code::transfer(fields, doc.currency.as_deref(), open) {
         Ok(transfer) => transfer,
         Err(more) => {
@@ -30,6 +33,8 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
             return none(problems);
         }
     };
+    let mut notes = Vec::new();
+    let mut compared = false;
     if let Some(vendor) = &doc.vendor_id {
         let saved = store.read(|state| {
             let mut vendors = state.vendors.iter();
@@ -38,6 +43,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         });
         let saved = saved.filter(|(_, iban)| !iban.trim().is_empty());
         if let Some((name, iban)) = saved {
+            compared = true;
             if normalize("iban", &iban).as_ref() != Some(&transfer.iban) {
                 problems.push(format!(
                     "The IBAN is not the one saved for {name}. Check with the vendor which one is right."
@@ -55,20 +61,31 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         return none(problems);
     }
     let saved = |name: &str| fields.get(name).is_some_and(Option::is_some);
-    let mut notes = Vec::new();
-    if open.is_some() {
-        notes.push("The amount is what is still open in the ERP.");
+    if !compared {
+        notes.push("No IBAN is saved for the vendor, so BillCraft could not compare it. Check it before you pay.".into());
     }
-    if let Ok(crate::pdf_text::PdfText::Read(text)) = store.pdf_text(&doc) {
-        if crate::payment::invoice::mentions_collection(&text.text) {
-            notes.push("The invoice mentions direct debit or prior payment. Check whether a transfer is required.");
+    if let Some(open) = open.and_then(|open| code::cents(open.amount)) {
+        let confirmed = fields.get("amount").and_then(Option::as_deref);
+        let confirmed = confirmed.and_then(|amount| normalize("amount", amount));
+        match confirmed {
+            _ if open != transfer.amount => notes.push(format!(
+                "The ERP has {open} EUR open for this invoice. The code asks for the saved amount."
+            )),
+            Some(confirmed) if confirmed == open => {}
+            Some(confirmed) => notes.push(format!(
+                "The ERP has only {open} EUR open, so the code asks for that instead of the saved {confirmed} EUR."
+            )),
+            None => notes.push("The amount is what the ERP has open.".into()),
         }
     }
+    if collected(&web, &doc)? {
+        notes.push("The invoice mentions direct debit or prior payment. Check whether a transfer is required.".into());
+    }
     if transfer.reference.is_some() && saved("remittance") {
-        notes.push("The remittance text is left out, because a code can have only one of text and reference.");
+        notes.push("The remittance text is left out, because a code can have only one of text and reference.".into());
     }
     if transfer.reference.is_none() && transfer.remittance.is_none() {
-        notes.push("No reference is saved, so the code has none.");
+        notes.push("No reference is saved, so the code has none.".into());
     }
     let svg = transfer.svg().map_err(|error| {
         eprintln!("Could not draw a payment code: {error:#}");
@@ -86,6 +103,20 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         "doubt": due.doubt,
         "notes": notes,
     })))
+}
+
+/// Whether the text or the text recognition mentions direct debit or an earlier payment.
+fn collected(web: &Web, doc: &Document) -> Result<bool, (StatusCode, Json<Value>)> {
+    let store = &web.app.store;
+    if let Ok(crate::pdf_text::PdfText::Read(text)) = store.pdf_text(doc) {
+        if crate::payment::invoice::mentions_collection(&text.text) {
+            return Ok(true);
+        }
+    }
+    let fingerprint = payment::config(web, &doc.org_id)?.settings.fingerprint();
+    let job = store.payment_job(&doc.org_id, &doc.pdf_sha256, &fingerprint);
+    let analysis = job.map_err(storage_failure)?.and_then(|job| job.analysis);
+    Ok(analysis.is_some_and(|read| !read.detailed_invoice.collection_notices.is_empty()))
 }
 
 /// Why nobody should pay the document, whatever its payment details are.

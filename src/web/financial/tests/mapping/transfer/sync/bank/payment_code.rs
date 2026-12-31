@@ -54,7 +54,7 @@ async fn the_code_asks_only_for_what_is_open() {
     let code = world.code("part").await;
     assert_eq!(code["status"], "unpaid");
     assert_eq!(code["transfer"]["amount"], "100.00");
-    assert_eq!(code["notes"], json!([]));
+    assert!(!code["notes"].to_string().contains("open"));
 
     let first = ledger.booking("t1", 10, "-60.00");
     world.books().allocations = vec![ledger.allocation("a1", &first, &invoice, "-60.00")];
@@ -65,7 +65,9 @@ async fn the_code_asks_only_for_what_is_open() {
     let code = world.asks_for("part", "40.00").await;
     assert_eq!(code["status"], "partial");
     assert_eq!(code["transfer"]["amount"], "40.00");
-    assert!(code["notes"].to_string().contains("still open"));
+    assert!(code["notes"]
+        .to_string()
+        .contains("has only 40.00 EUR open"));
 
     // The rest is paid according to the ERP, but no booking confirms it.
     world.settle_in_erp("part", "0.00", "0.00");
@@ -88,6 +90,21 @@ async fn the_code_asks_only_for_what_is_open() {
     world.refresh().await;
     world.doubt("part", "no_longer_reported").await;
     world.no_code("part", "Check").await;
+}
+
+#[tokio::test]
+async fn a_corrected_total_in_the_erp_limits_the_code() {
+    let (world, _worker, _) = bank_world().await;
+    world.posted("fixed", "90.00", "0.00").await;
+    world.in_erp("fixed", |row| {
+        row.content.total = Some(money("90.00", "EUR"))
+    });
+    world.confirm_account("fixed");
+    world.recheck("fixed").await;
+    let code = world.asks_for("fixed", "90.00").await;
+    assert!(code["notes"]
+        .to_string()
+        .contains("instead of the saved 100.00"));
 }
 
 #[tokio::test]

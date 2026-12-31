@@ -16,6 +16,14 @@ pub struct Transfer {
     pub remittance: Option<String>,
 }
 
+/// What the ERP still has open, in euros.
+#[derive(Clone, Copy)]
+pub struct Open<'a> {
+    pub amount: &'a str,
+    /// A part of the invoice is settled already.
+    pub part: bool,
+}
+
 type Fields = BTreeMap<String, Option<String>>;
 
 const EEA: &[&str] = &[
@@ -28,11 +36,11 @@ const OTHER_SEPA: &[&str] = &[
 ];
 
 /// The transfer from the payment values that a person saved, or what speaks against it. `currency` is
-/// the one of the invoice, and `open` the amount that the ERP still has open.
+/// the one of the invoice.
 pub fn transfer(
     fields: &Fields,
     currency: Option<&str>,
-    open: Option<&str>,
+    open: Option<Open>,
 ) -> std::result::Result<Transfer, Vec<String>> {
     // Without a saved choice, the IBAN is only a suggestion from the document.
     if !fields.contains_key("iban") {
@@ -53,8 +61,20 @@ pub fn transfer(
     };
     let payee = need("payee", "payee");
     let iban = need("iban", "IBAN");
+    // Never more than a person confirmed, and never more than the ERP has open.
     let amount = match open {
-        Some(open) => cents(open).unwrap_or_default(),
+        Some(open) if open.part && saved("amount").is_none() => {
+            cents(open.amount).unwrap_or_default()
+        }
+        Some(open) => {
+            let amount = need("amount", "amount to pay");
+            match cents(open.amount) {
+                _ if amount.is_empty() => amount,
+                Some(open) if above(&amount, &open) => open,
+                Some(_) => amount,
+                None => String::new(),
+            }
+        }
         None => need("amount", "amount to pay"),
     };
     // Two saved values can differ, and the one of the payment decides.
@@ -75,11 +95,14 @@ pub fn transfer(
     if payee.chars().count() > 70 {
         problems.push("The payee is longer than 70 characters.".into());
     }
-    if (open.is_some() || !amount.is_empty()) && !qr::valid_amount(&amount, false) {
+    let entered = open.is_some_and(|open| cents(open.amount).is_none()) || !amount.is_empty();
+    if entered && !qr::valid_amount(&amount, false) {
         problems.push("The amount to pay is not valid.".into());
     }
     // The code has room for one of them. The reference is what the payee looks for.
-    let reference = value("reference").filter(|text| !text.is_empty());
+    let reference = value("reference")
+        .filter(|text| !text.is_empty())
+        .map(compact);
     let remittance = value("remittance").filter(|text| !text.is_empty() && reference.is_none());
     if remittance
         .as_ref()
@@ -105,8 +128,30 @@ pub fn transfer(
     }
 }
 
+/// A creditor reference is printed in groups of four, which are not part of it.
+fn compact(reference: String) -> String {
+    let joined: String = reference.split_whitespace().collect();
+    let creditor = joined
+        .get(..2)
+        .is_some_and(|s| s.eq_ignore_ascii_case("RF"));
+    if creditor && qr::valid_reference(&joined) {
+        joined.to_ascii_uppercase()
+    } else {
+        reference
+    }
+}
+
+/// Compares two amounts with two decimals.
+fn above(a: &str, b: &str) -> bool {
+    let key = |amount: &str| {
+        let digits = amount.trim_start_matches('0').to_owned();
+        (digits.len(), digits)
+    };
+    key(a) > key(b)
+}
+
 /// An exact amount with two decimals. The ERP can report more, but only zeros can be left out.
-fn cents(amount: &str) -> Option<String> {
+pub fn cents(amount: &str) -> Option<String> {
     let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
     let fraction = fraction.trim_end_matches('0');
     (fraction.len() <= 2).then(|| format!("{whole}.{fraction:0<2}"))

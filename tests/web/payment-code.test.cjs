@@ -85,3 +85,24 @@ test('values that are not saved get no code, also if an earlier answer comes lat
   await settled();
   assert.ok(button());
 });
+
+test('a change while the dialog loads stops it', async () => {
+  const { code, answers, dialogs, errors, button, click } = harness();
+  code.update(false);
+  answers[0].resolve(ready());
+  await settled();
+  click();
+  code.update(true);
+  answers[1].resolve(ready());
+  await settled();
+  assert.equal(dialogs.length, 0);
+  assert.equal(button(), undefined);
+  code.update(false);
+  answers[2].resolve(ready());
+  await settled();
+  click();
+  code.update(true);
+  answers[3].reject(new Error('offline'));
+  await settled();
+  assert.deepEqual(errors, []);
+});
