@@ -113,7 +113,12 @@ and do not need desktop libraries. macOS uses the system WebKit framework.
 
 ## Build versions
 
-Push a release tag such as `v1.2.3` or `v1.2.3-rc.1`. When CI passes, the macOS ARM64 disk image
+To publish a release, open [Actions → Release](https://github.com/EckPhi/billcraft/actions/workflows/release.yml),
+choose **Run workflow** and leave the version empty to release `main` with the version in `Cargo.toml`.
+Enter a version for a patch release or a prerelease. The workflow needs a passed CI run on `main`.
+It creates the tag and starts CI for it. If a job fails there, re-run the failed jobs of that CI run.
+
+You can also push a release tag such as `v1.2.3` or `v1.2.3-rc.1` yourself. When CI passes, the macOS ARM64 disk image
 and Linux x86-64 archive are available under [GitHub Releases](https://github.com/EckPhi/billcraft/releases).
 Tags such as `v1.2.3-rc.1` are published as prereleases. When installing the Linux archive,
 keep `billcraft-cosign` alongside `billcraft` so the app can verify the official plugin catalog.
