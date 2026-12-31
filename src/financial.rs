@@ -870,9 +870,12 @@ fn require(condition: bool, error: HostError) -> HostResult<()> {
     condition.then_some(()).ok_or(error)
 }
 
+/// The longest vendor detail in bytes.
+const MAX_VENDOR_VALUE: usize = 2048;
+
 /// Details without an extreme length. Everything else about them is only text.
 fn vendor_values(values: &VendorValues) -> bool {
-    values.texts().all(|text| text.len() <= 2048)
+    values.texts().all(|text| text.len() <= MAX_VENDOR_VALUE)
 }
 
 fn valid_id(id: &str) -> bool {

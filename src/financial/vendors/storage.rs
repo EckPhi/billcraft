@@ -89,6 +89,10 @@ pub struct Row {
     pub problem: Option<Problem>,
     /// Values that the ERP may have got, although BillCraft does not know the result.
     pub sent: BTreeMap<Field, String>,
+    /// When the same values may go to an ERP again that did not accept them.
+    pub retry_at: i64,
+    /// The revision that the ERP called outdated. If it still has it, that is not the reason.
+    pub outdated: Option<String>,
 }
 
 impl Row {
@@ -103,6 +107,18 @@ impl Row {
             let step = super::plan::step(*field, self.base.get(field), &own, erp);
             (*field, step, own, erp)
         })
+    }
+
+    /// Whether the ERP would refuse the same values again: nothing about them changed there, and the
+    /// time for another attempt has not come.
+    pub fn still_refused(&self, now: &Remote, time: i64) -> bool {
+        let same = |field| {
+            let before = self.remote.as_ref().and_then(|old| old.values.get(field));
+            before == now.values.get(field)
+        };
+        matches!(self.problem, Some(Problem::NotAllowed | Problem::Refused))
+            && time < self.retry_at
+            && self.sent.keys().all(same)
     }
 
     pub fn agree(&mut self, field: Field, billcraft: String, erp: String) {

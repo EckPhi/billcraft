@@ -256,6 +256,19 @@ pub fn save_mapping(
     target: Option<&Target>,
 ) -> rusqlite::Result<()> {
     let key = subject.key();
+    if matches!(subject, Subject::Vendor) {
+        // Another link starts its sync again.
+        db.execute(
+            "DELETE FROM erp_vendor_sync WHERE connection = ?1 AND company = ?2 AND vendor = ?3
+             AND (?4 IS NULL OR record <> ?4)",
+            params![
+                connection.id,
+                connection.company,
+                local,
+                target.map(|target| &target.id)
+            ],
+        )?;
+    }
     match target {
         Some(target) => db.execute(
             "INSERT OR REPLACE INTO erp_mappings

@@ -180,6 +180,10 @@ struct Books {
     vendors: BTreeMap<String, String>,
     /// The details of vendors by the ID that they had first.
     suppliers: BTreeMap<String, contract::VendorSnapshot>,
+    /// Vendors whose read fails.
+    unreadable: Vec<String>,
+    /// Vendor updates count, but the website stays as it was.
+    fixed_website: bool,
     targets: BTreeMap<String, String>,
     /// Records that the ERP itself links to a BillCraft tag.
     linked: BTreeMap<String, Vec<String>>,
@@ -565,7 +569,11 @@ impl Books {
                     vat_id: values.vat_id.clone().or(kept.vat_id),
                     tax_id: values.tax_id.clone().or(kept.tax_id),
                     email: values.email.clone().or(kept.email),
-                    website: values.website.clone().or(kept.website),
+                    website: values
+                        .website
+                        .clone()
+                        .filter(|_| !self.fixed_website)
+                        .or(kept.website),
                     iban: kept.iban,
                     bic: kept.bic,
                 };
@@ -717,6 +725,14 @@ impl World {
                         .map(|plan| plan.status)
                         .or(books.status)
                         .unwrap_or(200);
+                    let status = match &call.request {
+                        contract::Request::ReadVendors { vendors }
+                            if vendors.iter().any(|v| books.unreadable.contains(&v.id)) =>
+                        {
+                            500
+                        }
+                        _ => status,
+                    };
                     if let contract::Request::ReadUpload { request, .. } = &call.request {
                         let file = books.feed.files.get(request).cloned();
                         let status = if file.is_some() { status } else { 409 };

@@ -800,3 +800,152 @@ async fn an_older_adapter_cannot_sync_vendors() {
         .await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
 }
+
+/// Waits until the vendor has this problem.
+async fn problem(world: &World, id: &str, problem: &str) {
+    for _ in 0..300 {
+        if world.synced(id, "waiting").await["problem"] == problem {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    panic!("{id} never was {problem}");
+}
+
+#[tokio::test]
+async fn an_erp_that_keeps_its_value_is_not_asked_again_and_again() {
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    world.books().fixed_website = true;
+    world.saves(&id, json!({"website": "one.example"})).await;
+    problem(&world, &id, "refused").await;
+    // The ERP reports the update as a change.
+    for _ in 0..3 {
+        world.tells("V1");
+        world.settles().await;
+    }
+    assert_eq!(world.writes(), 1);
+    world.books().fixed_website = false;
+    world.saves(&id, json!({"website": "two.example"})).await;
+    world.synced(&id, "synced").await;
+
+    // The revision is current, so the ERP has another reason.
+    for _ in 0..3 {
+        world.books().plans.push(ResponsePlan {
+            refusal: None,
+            operation: Operation::UpdateVendor,
+            status: 409,
+            commit: false,
+            retry_after: None,
+            gate: None,
+        });
+    }
+    let writes = world.writes();
+    world.saves(&id, json!({"website": "three.example"})).await;
+    problem(&world, &id, "refused").await;
+    world.tells("V1");
+    world.settles().await;
+    assert_eq!(world.writes(), writes + 2);
+}
+
+#[tokio::test]
+async fn vendors_that_the_erp_cannot_read_do_not_hold_up_the_others() {
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    for number in 0..5 {
+        let record = format!("B{number}");
+        let bad = Vendor::new(&world.fixture.org, &record);
+        let mut body = world.fixture.revision().await;
+        body["subject"] = json!("vendor");
+        body["id"] = json!(bad.id);
+        body["target"] = json!(record);
+        world.fixture.store.update(|state| state.vendors.push(bad));
+        {
+            let mut books = world.books();
+            books.vendors.insert(record.clone(), record.clone());
+            books.unreadable.push(record);
+        }
+        let (code, reply) = world.fixture.call("PUT", "/api/erp-mappings", body).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+    }
+    world.saves(&id, json!({"website": "one.example"})).await;
+    world.synced(&id, "synced").await;
+    assert_eq!(world.supplier("V1").website, text("one.example"));
+}
+
+#[tokio::test]
+async fn a_link_that_a_person_removes_stops_the_sync_at_once() {
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    let target = |target: Value| {
+        let (world, id) = (&world, id.clone());
+        async move {
+            let mut body = world.fixture.revision().await;
+            body["subject"] = json!("vendor");
+            body["id"] = json!(id);
+            body["target"] = target;
+            world.fixture.call("PUT", "/api/erp-mappings", body).await
+        }
+    };
+    world.edits_quietly("V1", |vendor| vendor.values.website = text("wrong.example"));
+    let (code, _) = target(Value::Null).await;
+    assert_eq!(code, StatusCode::OK);
+    let (code, _) = target(json!("V1")).await;
+    assert_eq!(code, StatusCode::OK);
+    world.synced(&id, "start").await;
+    world.settles().await;
+    assert_eq!(world.own(&id).profile.website, "");
+}
+
+#[tokio::test]
+async fn a_name_that_another_vendor_has_needs_a_person() {
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    let twin = Vendor::new(&world.fixture.org, "Bolt");
+    world.fixture.store.update(|state| state.vendors.push(twin));
+    world.edits("V1", |vendor| vendor.values.name = text("BOLT"));
+    let row = world.synced(&id, "decide").await;
+    assert_eq!(detail(&row, "name")["name_taken"], true);
+    assert_eq!(
+        world.decides(&row, "name", "erp").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(world.own(&id).name, "Acme");
+    assert_eq!(
+        world.decides(&row, "name", "billcraft").await,
+        StatusCode::OK
+    );
+    world.synced(&id, "synced").await;
+    assert_eq!(world.supplier("V1").name, text("Acme"));
+}
+
+#[tokio::test]
+async fn a_very_long_value_waits_alone() {
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    let long =
+        json!({"tax_id": "", "website": "x".repeat(3000), "contact_email": "new@acme.example"});
+    world.saves(&id, long).await;
+    wait_for(|| (world.supplier("V1").email == text("new@acme.example")).then_some(())).await;
+    let row = world.synced(&id, "waiting").await;
+    assert_eq!(detail(&row, "website")["by_hand"], true);
+}
+
+#[tokio::test]
+async fn an_open_form_does_not_undo_what_the_erp_changed() {
+    let (world, _live) = synced_world().await;
+    let path = format!("/api/vendors/{}", world.vendor);
+    for (field, seen, code) in [
+        ("name", json!("Acme"), StatusCode::OK),
+        ("name", json!("Old"), StatusCode::CONFLICT),
+        ("other_names", json!([]), StatusCode::OK),
+        ("domains", json!(["old.example"]), StatusCode::CONFLICT),
+    ] {
+        let expected = json!({"expected": {field: seen}});
+        assert_eq!(
+            world.fixture.call("PATCH", &path, expected).await.0,
+            code,
+            "{field}"
+        );
+    }
+}

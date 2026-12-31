@@ -98,15 +98,16 @@ async fn pass(
         Ok(scope(org, &record))
     })?;
     let mut failed = 0;
+    let mut stopped = None;
     loop {
-        let due = with_org(store, org, |_, db| {
+        let mut due = with_org(store, org, |_, db| {
             let time = now();
             storage::claim(db, &scope, time, time + AGAIN, CHUNK)
         })?;
         if due.is_empty() {
             break;
         }
-        let result = read(session, store, revision, &scope, &due, &mut failed).await;
+        let result = read(session, store, revision, &scope, &mut due, &mut failed).await;
         if let Err(error) = result {
             // The rest is still due.
             with_org(store, org, |_, db| {
@@ -115,11 +116,17 @@ async fn pass(
                 }
                 Ok(())
             })?;
-            return Err(error);
+            if !concerns_one(&error) {
+                return Err(error);
+            }
+            stopped = Some(error);
+            break;
         }
     }
+    // Vendors that the ERP cannot read do not hold up the others.
     take(store, org, revision)?;
-    send(session, store, revision, &scope).await
+    send(session, store, revision, &scope).await?;
+    stopped.map_or(Ok(()), Err)
 }
 
 /// The mappings of vendors that exist, by vendor.
@@ -205,18 +212,21 @@ async fn ask(
     }
 }
 
+/// Removes the vendors from `due` that are done, or have a later time for another attempt.
 async fn read(
     session: &Session<'_>,
     store: &Arc<Store>,
     revision: &str,
     scope: &Scope,
-    due: &[(String, String)],
+    due: &mut Vec<(String, String)>,
     failed: &mut usize,
 ) -> Result<(), Error> {
     let error = match ask(session, scope, due).await {
         Ok(found) => {
             *failed = 0;
-            return absorb(store, revision, scope, due, found);
+            absorb(store, revision, scope, due, found)?;
+            due.clear();
+            return Ok(());
         }
         Err(error) => error,
     };
@@ -224,7 +234,8 @@ async fn read(
         return Err(error);
     }
     // One vendor must not hold up the others.
-    for one in due.chunks(1) {
+    while let Some(one) = due.first().cloned() {
+        let one = std::slice::from_ref(&one);
         match ask(session, scope, one).await {
             Ok(found) => {
                 *failed = 0;
@@ -239,6 +250,7 @@ async fn read(
             }
             Err(error) => return Err(error),
         }
+        due.remove(0);
     }
     Ok(())
 }
@@ -252,9 +264,13 @@ fn trouble(
     wait: i64,
 ) -> Result<(), Error> {
     if let Some(mut row) = storage::get(db, scope, vendor, record)? {
-        row.problem = Some(problem);
+        // A failure says nothing about whether the vendor is back.
+        if row.problem != Some(Problem::Missing) {
+            row.problem = Some(problem);
+        }
+        row.retry_at = now() + wait;
         storage::save(db, scope, vendor, record, &row)?;
-        storage::read_at(db, scope, vendor, now() + wait)?;
+        storage::read_at(db, scope, vendor, row.retry_at)?;
     }
     Ok(())
 }
@@ -285,7 +301,9 @@ fn absorb(
                     storage::save(&tx, scope, vendor, record, &row)?;
                 }
                 Some(snapshot) => {
-                    row.problem = None;
+                    if !row.still_refused(&Remote::of(snapshot, now()), now()) {
+                        row.problem = None;
+                    }
                     keep(
                         &tx,
                         scope,
@@ -324,17 +342,33 @@ pub(super) fn keep(
             detail: None,
             group: None,
         };
+        // First, because another link would start the sync again.
+        storage::save(db, scope, vendor, id, row)?;
         connections::save_mapping(db, connection, Subject::Vendor, vendor, Some(&target))?;
+        return Ok(());
     }
     storage::save(db, scope, vendor, id, row)
 }
 
+/// Whether another vendor has this name. New invoices would then find neither of the two.
+pub(super) fn name_taken(state: &State, org: &str, vendor: &str, name: &str) -> bool {
+    let name = name.to_lowercase();
+    let mut vendors = state.vendors.iter();
+    vendors
+        .any(|other| other.org_id == org && other.id != vendor && other.name.to_lowercase() == name)
+}
+
 /// The followed vendors whose changes may be exchanged.
-fn ready(db: &Connection, scope: &Scope) -> Result<Vec<Saved>, Error> {
-    let mut rows = storage::all(db, scope)?;
-    let shared = shared(rows.iter().map(|saved| &saved.record));
+fn ready(state: &State, db: &Connection, org: &str, record: &Record) -> Result<Vec<Saved>, Error> {
+    let mut rows = storage::all(db, &scope(org, record))?;
+    // A person can have changed a link since the last look.
+    let links = links(state, db, org, record)?;
+    let shared = shared(links.values().map(|target| &target.id));
     rows.retain(|saved| {
-        saved.row.started
+        links
+            .get(&saved.vendor)
+            .is_some_and(|target| target.id == saved.record)
+            && saved.row.started
             && saved.row.problem != Some(Problem::Missing)
             && saved
                 .row
@@ -357,16 +391,19 @@ struct Taken {
 /// Takes over what changed in the ERP, except for bank details, and remembers what is the same now.
 fn take(store: &Store, org: &str, revision: &str) -> Result<(), Error> {
     let wanted = with_org(store, org, |state, db| {
-        let scope = scope(org, &seen(db, org, revision)?);
+        let connection = seen(db, org, revision)?;
+        let scope = scope(org, &connection);
         let mut wanted = false;
-        for mut saved in ready(db, &scope)? {
+        for mut saved in ready(state, db, org, &connection)? {
             let Some(vendor) = vendor_of(state, org, &saved.vendor) else {
                 continue;
             };
             let steps: Vec<_> = saved.row.steps(vendor).map(owned).collect();
             let before = saved.row.clone();
             for (field, step, own, erp) in steps {
-                wanted |= step == Step::FromErp && field != Field::Bank;
+                wanted |= step == Step::FromErp
+                    && field != Field::Bank
+                    && !(field == Field::Name && name_taken(state, org, &saved.vendor, &erp));
                 if step == Step::Same {
                     // The answer to this change got lost.
                     if let Some(sent) = saved.row.sent.get(&field).filter(|sent| **sent == own) {
@@ -395,9 +432,13 @@ fn take(store: &Store, org: &str, revision: &str) -> Result<(), Error> {
         return Ok(());
     }
     let change = |state: &mut State, db: &Connection| -> Result<_, Error> {
-        let scope = scope(org, &seen(db, org, revision)?);
+        let connection = seen(db, org, revision)?;
+        let scope = scope(org, &connection);
         let (mut rows, mut taken) = (Vec::new(), Vec::new());
-        for mut saved in ready(db, &scope)? {
+        for mut saved in ready(state, db, org, &connection)? {
+            let known = saved.row.remote.as_ref();
+            let known = known.and_then(|remote| remote.values.get(&Field::Name));
+            let other = known.is_some_and(|name| name_taken(state, org, &saved.vendor, name));
             let mut found = state.vendors.iter_mut();
             let Some(vendor) =
                 found.find(|vendor| vendor.org_id == org && vendor.id == saved.vendor)
@@ -407,7 +448,11 @@ fn take(store: &Store, org: &str, revision: &str) -> Result<(), Error> {
             let steps: Vec<_> = saved.row.steps(vendor).map(owned).collect();
             let mut names = false;
             for (field, step, before, after) in steps {
-                if step != Step::FromErp || field == Field::Bank || !field.take(&after, vendor) {
+                if step != Step::FromErp
+                    || field == Field::Bank
+                    || field == Field::Name && other
+                    || !field.take(&after, vendor)
+                {
                     continue;
                 }
                 names |= field == Field::Name;
@@ -498,7 +543,7 @@ async fn send(
         steps.map(|(field, _, own, _)| (field, own)).collect()
     };
     let waiting = with_org(store, org, |state, db| {
-        let mut rows = ready(db, scope)?;
+        let mut rows = ready(state, db, org, &seen(db, org, revision)?)?;
         rows.retain(|saved| {
             let values = outgoing(state, saved);
             // The same values would fail again. The next read clears the problem.
@@ -510,8 +555,7 @@ async fn send(
     for Saved { vendor, record, .. } in waiting {
         // Other vendors took their time, so look again.
         let prepared = with_org(store, org, |state, db| {
-            seen(db, org, revision)?;
-            let mut rows = ready(db, scope)?;
+            let mut rows = ready(state, db, org, &seen(db, org, revision)?)?;
             rows.retain(|saved| saved.vendor == vendor && saved.record == record);
             let Some(mut saved) = rows.pop() else {
                 return Ok(None);
@@ -531,6 +575,7 @@ async fn send(
         let Some((expected, values)) = prepared else {
             continue;
         };
+        let sent_to = expected.revision.clone();
         let mut update = VendorValues::default();
         for (field, value) in &values {
             field.send(value, &mut update);
@@ -552,8 +597,23 @@ async fn send(
                 )?;
                 continue;
             }
-            // Somebody changed it in the ERP, so the next read decides.
-            Err(Error::Erp(_, Some(409))) => (Problem::Failed, 0),
+            // Somebody changed it in the ERP, so the next read decides. If that finds the same
+            // revision, the ERP has another reason, such as a name that must be unique.
+            Err(Error::Erp(_, Some(409))) => {
+                let again = with_org(store, org, |_, db| {
+                    let Some(mut row) = storage::get(db, scope, &vendor, &record)? else {
+                        return Ok(false);
+                    };
+                    let before = row.outdated.replace(sent_to.clone());
+                    storage::save(db, scope, &vendor, &record, &row)?;
+                    Ok(before.as_ref() == Some(&sent_to))
+                })?;
+                if again {
+                    (Problem::Refused, AGAIN)
+                } else {
+                    (Problem::Failed, 0)
+                }
+            }
             Err(Error::Erp(_, Some(403))) => (Problem::NotAllowed, AGAIN),
             Ok(_) | Err(Error::Erp(_, Some(400 | 404 | 405 | 417 | 422))) => {
                 (Problem::Refused, AGAIN)
@@ -612,6 +672,7 @@ fn arrived(
             row.agree(*field, sent.clone(), saved);
         }
         row.problem = ignored.then_some(Problem::Refused);
+        row.retry_at = now() + AGAIN;
         keep(&tx, scope, &connection, link, &mut row, snapshot)?;
         Ok(tx.commit()?)
     })

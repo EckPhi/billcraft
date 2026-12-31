@@ -4972,9 +4972,11 @@ function erpVendorValue(field, value) {
 function erpVendorDetail(detail) {
   const { field: name, step } = detail;
   const [here, there] = [detail.billcraft, detail.erp].map((value) => erpVendorValue(name, value));
-  const text = {
+  const by_hand = { bank: "A person in the ERP has to confirm it there.",
+    postal_address: "BillCraft cannot tell its parts apart, so enter it in the ERP or write it here as street, postal code and town." };
+  const text = detail.name_taken ? `BillCraft has ${here}, and the ERP has ${there}. Another vendor here already has that name. Merge the two, or rename one of them.` : {
     to_erp: () => detail.by_hand
-      ? `${there} → ${here}. ${name === "bank" ? "A person in the ERP has to confirm it there." : "BillCraft cannot tell its parts apart, so enter it in the ERP or write it here as street, postal code and town."}`
+      ? `${there} → ${here}. ${by_hand[name] || "It is too long for the ERP."}`
       : `${there} → ${here} in the ERP`,
     from_erp: () => name === "bank" ? `${here} → ${there}, after a confirmation` : `${here} → ${there} in BillCraft`,
     conflict: () => `BillCraft has ${here}, and the ERP has ${there}`,
@@ -5017,7 +5019,7 @@ function erpVendors() {
       ? `Replace ${here} with ${there} in BillCraft? Check a new account with the supplier first, not with a number from the invoice or email.`
       : `Keep ${here}? A person in the ERP then has to confirm that it replaces ${there} there.`, side === "erp" ? "Replace bank details" : "Keep BillCraft's", () => decide(row, detail, side));
   };
-  const open = (detail) => detail.step === "conflict" || detail.step === "from_erp" && detail.field === "bank";
+  const open = (detail) => detail.step === "conflict" || detail.name_taken || detail.step === "from_erp" && detail.field === "bank";
   const title = (row) => h("div", {}, h("b", {}, row.name), " ", row.url && row.condition !== "missing" ? h("a", { href: row.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
     h("span", { class: "muted small" }, ` · ${[row.label !== row.name && row.label, row.record !== row.label && row.record].filter(Boolean).join(" · ") || "ERP vendor"}`));
   const edited = (row) => row.changed_at ? h("div", { class: "d" }, `Last changed in the ERP ${fmtTime(row.changed_at * 1000)}${row.changed_by ? ` by ${row.changed_by}` : ""}`) : null;
@@ -5029,7 +5031,7 @@ function erpVendors() {
     row.details.filter(open).map((detail) => h("div", { class: "small", style: "margin-top:6px" },
       h("ul", { style: "margin:4px 0;padding-left:18px" }, erpVendorDetail(detail)),
       h("div", { class: "row" },
-        button("Use the ERP's", () => choose(row, detail, "erp"), `Use the ERP's ${ERP_VENDOR_FIELDS[detail.field]} for ${row.name}`),
+        detail.name_taken ? h("a", { class: "btn sm", href: "#/vendors" }, "Open vendors") : button("Use the ERP's", () => choose(row, detail, "erp"), `Use the ERP's ${ERP_VENDOR_FIELDS[detail.field]} for ${row.name}`),
         button("Keep BillCraft's", () => choose(row, detail, "billcraft"), `Keep BillCraft's ${ERP_VENDOR_FIELDS[detail.field]} for ${row.name}`)))),
     edited(row)]);
   const show = (sync) => {
@@ -7413,6 +7415,14 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   }));
   const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
+  const entered = () => {
+    const payload = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
+    payload.sender_addresses = addresses();
+    payload.other_names = payload.other_names.split("\n").map((value) => value.trim()).filter(Boolean);
+    payload.domains = payload.domains.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
+    return payload;
+  };
+  const opened = entered();
   const register = registerDetails(inputs, vendor?.register_source);
   const body = [
     detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice before creating the vendor.") : null,
@@ -7443,16 +7453,26 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
         inputs[unresolved].focus();
         throw new Error(`Check the ${REGISTER_FIELDS[unresolved]}. It was filled in for the company that you selected before.`);
       }
-      const payload = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
-      payload.sender_addresses = addresses();
-      payload.other_names = payload.other_names.split("\n").map((value) => value.trim()).filter(Boolean);
-      payload.domains = payload.domains.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
+      const payload = entered();
+      if (vendor) {
+        // The rest can have changed since the form was opened, for example in the ERP.
+        const changed = Object.keys(opened).filter((key) => JSON.stringify(payload[key]) !== JSON.stringify(opened[key]));
+        const bank = ["iban", "bic"];
+        const sent = changed.some((key) => bank.includes(key)) ? [...new Set([...changed, ...bank])] : changed;
+        for (const key of Object.keys(opened)) if (!sent.includes(key)) delete payload[key];
+        payload.expected = Object.fromEntries(sent.map((key) => [key, vendor[key] || (Array.isArray(opened[key]) ? [] : "")]));
+      }
       if (vendor) payload.remove_register_source = Boolean(vendor.register_source) && !register.source();
       else if (register.source()) payload.register_source = register.source();
       if (assign) {
         await assign({ action: "create", vendor: payload });
       } else {
-        await api(vendor ? "PATCH" : "POST", vendor ? `/api/vendors/${vendor.id}` : "/api/vendors", payload);
+        try { await api(vendor ? "PATCH" : "POST", vendor ? `/api/vendors/${vendor.id}` : "/api/vendors", payload); }
+        catch (error) {
+          // Opening the form again then shows the current details.
+          if (vendor) await reload("vendors").catch(() => {});
+          throw error;
+        }
         toast(vendor ? "Vendor updated" : "Vendor added");
         await reload("docs", "vendors");
         render();

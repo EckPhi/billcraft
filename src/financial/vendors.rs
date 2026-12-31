@@ -69,6 +69,8 @@ struct Detail {
     erp: String,
     /// Only a person in the ERP can enter it there.
     by_hand: bool,
+    /// Another vendor in BillCraft has the name that the ERP uses now.
+    name_taken: bool,
 }
 
 /// A linked vendor.
@@ -96,7 +98,13 @@ fn version(vendor: &Vendor, remote: Option<&str>) -> String {
 }
 
 impl Linked {
-    fn of(vendor: &Vendor, target: &Target, row: Option<&Row>, shared: bool) -> Self {
+    fn of(
+        state: &State,
+        vendor: &Vendor,
+        target: &Target,
+        row: Option<&Row>,
+        shared: bool,
+    ) -> Self {
         let empty = Row::default();
         let row = row.unwrap_or(&empty);
         let steps = row
@@ -105,6 +113,9 @@ impl Linked {
         let details: Vec<_> = steps
             .map(|(field, step, billcraft, erp)| Detail {
                 by_hand: step == Step::ToErp && !field.can_send(&billcraft),
+                name_taken: step != Step::ToErp
+                    && field == Field::Name
+                    && sync::name_taken(state, &vendor.org_id, &vendor.id, erp),
                 field,
                 step,
                 billcraft,
@@ -113,6 +124,7 @@ impl Linked {
             .collect();
         let decide = |detail: &Detail| {
             detail.step == Step::Conflict
+                || detail.name_taken
                 || detail.step == Step::FromErp && detail.field == Field::Bank
         };
         let remote = row.remote.as_ref();
@@ -153,7 +165,7 @@ impl Linked {
             Condition::Decide => "The vendor has other details in the ERP",
             Condition::Waiting if unsent => "The ERP did not accept a change of the vendor",
             Condition::Waiting if self.details.iter().any(by_hand) => {
-                "Somebody has to enter the new address in the ERP"
+                "Somebody has to enter a detail in the ERP"
             }
             _ => return None,
         })
@@ -179,7 +191,7 @@ fn linked(
             let vendor = sync::vendor_of(state, org, id)?;
             let row = rows.remove(&(id.clone(), target.id.clone()));
             let shared = shared.contains(&target.id);
-            Some(Linked::of(vendor, target, row.as_ref(), shared))
+            Some(Linked::of(state, vendor, target, row.as_ref(), shared))
         })
         .collect();
     found.sort_by_cached_key(|linked| (linked.name.to_lowercase(), linked.vendor.clone()));
@@ -409,10 +421,17 @@ fn accept(store: &Store, org: &str, revision: &str, decision: &Decision) -> Resu
     let field = decision.field;
     let change = |state: &mut State, db: &Connection| {
         let (_, scope) = active(db, org, revision)?;
+        let name_taken =
+            field == Field::Name && sync::name_taken(state, org, &decision.vendor, &decision.erp);
         let mut vendors = state.vendors.iter_mut();
         let found = vendors.find(|vendor| vendor.org_id == org && vendor.id == decision.vendor);
         let mut saved = compared(found.as_deref(), db, &scope, decision)?;
         let vendor = found.ok_or(Error::NotFound("Unknown vendor"))?;
+        if name_taken {
+            return Err(Error::Invalid(
+                "Another vendor has this name. Merge the two, or rename one of them.",
+            ));
+        }
         if !field.take(&decision.erp, vendor) {
             return Err(Error::Invalid(
                 "BillCraft cannot save this value. Correct it in the ERP.",
@@ -459,7 +478,7 @@ pub fn decide(store: &Store, org: &str, input: &DecideInput) -> Result<Overview,
     overview(store, org)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Reason {
     VatId,
@@ -496,25 +515,46 @@ pub struct Loose {
     linked: Vec<String>,
 }
 
-fn reason(billcraft: &[(Field, String)], erp: &[(Field, String)]) -> Option<Reason> {
-    let equal = |field: Field| {
-        let value = |details: &[(Field, String)]| {
-            let found = details.iter().find(|(name, _)| *name == field)?;
+/// What a vendor can have in common with one on the other side. The VAT ID says more than the IBAN.
+fn keys(vendor: &Unlinked) -> impl Iterator<Item = (Reason, String)> + '_ {
+    vendor.details.iter().filter_map(|(field, value)| {
+        let (reason, key) = match field {
+            Field::VatId => (Reason::VatId, plan::letters(value)),
             // The same account can have a BIC on only one side, and a BIC alone is no account.
-            let text = match field {
-                Field::Bank => found.1.split(' ').next()?.to_owned(),
-                _ => found.1.clone(),
-            };
-            (!text.trim().is_empty()).then_some(text)
+            Field::Bank => (Reason::Iban, plan::split(value).0.to_owned()),
+            _ => return None,
         };
-        value(billcraft)
-            .zip(value(erp))
-            .is_some_and(|(a, b)| field.same(&a, &b))
-    };
-    if equal(Field::VatId) {
-        Some(Reason::VatId)
-    } else {
-        equal(Field::Bank).then_some(Reason::Iban)
+        (!key.is_empty()).then_some((reason, key))
+    })
+}
+
+/// Adds the suggestions to both lists.
+fn suggest(billcraft: &mut [Unlinked], erp: &mut [Unlinked]) {
+    let mut known = HashMap::<_, Vec<usize>>::new();
+    for (at, vendor) in erp.iter().enumerate() {
+        for key in keys(vendor) {
+            known.entry(key).or_default().push(at);
+        }
+    }
+    for own in billcraft {
+        let mut found = std::collections::BTreeMap::new();
+        for key in keys(own) {
+            for at in known.get(&key).into_iter().flatten() {
+                let reason = found.entry(*at).or_insert(key.0);
+                if key.0 == Reason::VatId {
+                    *reason = Reason::VatId;
+                }
+            }
+        }
+        for (at, reason) in found {
+            let to = |vendor: &Unlinked| Match {
+                id: vendor.id.clone(),
+                name: vendor.name.clone(),
+                reason,
+            };
+            own.matches.push(to(&erp[at]));
+            erp[at].matches.push(to(own));
+        }
     }
 }
 
@@ -541,7 +581,7 @@ async fn compare(
     let mut known = std::collections::HashSet::new();
     // An ERP can repeat a record on the next page if its data changes meanwhile.
     all.retain(|vendor| vendor.active && known.insert(vendor.version.record.id.clone()));
-    with_org(store, org, |state, db| {
+    let mut found = with_org(store, org, |state, db| {
         let (record, _) = active(db, org, revision)?;
         let links = sync::links(state, db, org, &record)?;
         let taken: std::collections::HashSet<_> =
@@ -550,7 +590,7 @@ async fn compare(
             let details = details.into_iter();
             details.filter(|(_, value)| !value.is_empty()).collect()
         };
-        let mut erp: Vec<_> = all
+        let erp: Vec<_> = all
             .iter()
             .filter(|vendor| !taken.contains(vendor.version.record.id.as_str()))
             .map(|vendor| {
@@ -571,7 +611,7 @@ async fn compare(
             })
             .collect();
         let vendors = state.vendors.iter().filter(|vendor| vendor.org_id == org);
-        let mut billcraft: Vec<_> = vendors
+        let billcraft: Vec<_> = vendors
             .filter(|vendor| !links.contains_key(&vendor.id))
             .map(|vendor| Unlinked {
                 id: vendor.id.clone(),
@@ -587,22 +627,6 @@ async fn compare(
                 matches: vec![],
             })
             .collect();
-        for own in &mut billcraft {
-            for other in &mut erp {
-                if let Some(reason) = reason(&own.details, &other.details) {
-                    let found = |vendor: &Unlinked| Match {
-                        id: vendor.id.clone(),
-                        name: vendor.name.clone(),
-                        reason,
-                    };
-                    own.matches.push(found(other));
-                    other.matches.push(found(own));
-                }
-            }
-        }
-        for list in [&mut billcraft, &mut erp] {
-            list.sort_by_cached_key(|found| (found.matches.is_empty(), found.name.to_lowercase()));
-        }
         let mut linked: Vec<_> = taken.into_iter().map(str::to_owned).collect();
         linked.sort_unstable();
         Ok(Loose {
@@ -611,7 +635,12 @@ async fn compare(
             more: cursor.is_some(),
             linked,
         })
-    })
+    })?;
+    suggest(&mut found.billcraft, &mut found.erp);
+    for list in [&mut found.billcraft, &mut found.erp] {
+        list.sort_by_cached_key(|found| (found.matches.is_empty(), found.name.to_lowercase()));
+    }
+    Ok(found)
 }
 
 pub async fn unlinked(store: &Arc<Store>, org: &str, revision: &str) -> Result<Loose, Error> {
@@ -694,9 +723,7 @@ async fn create_from(
         if links.values().any(|link| link.id == target.id) {
             return Ok((Created::Linked, record));
         }
-        let name = vendor.name.to_lowercase();
-        let mut others = state.vendors.iter().filter(|other| other.org_id == org);
-        if others.any(|other| other.name.to_lowercase() == name) {
+        if sync::name_taken(state, org, &vendor.id, &vendor.name) {
             return Ok((Created::SameName, record));
         }
         state.vendors.push(vendor.clone());

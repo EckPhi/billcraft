@@ -26,7 +26,7 @@ pub(super) fn line(text: &str) -> String {
     words.join(" ")
 }
 
-fn letters(text: &str) -> String {
+pub(super) fn letters(text: &str) -> String {
     let letters = text.chars().filter(|c| c.is_alphanumeric());
     letters.flat_map(char::to_uppercase).collect()
 }
@@ -41,7 +41,7 @@ fn bank(iban: &str, bic: &str) -> String {
     }
 }
 
-fn split(bank: &str) -> (&str, &str) {
+pub(super) fn split(bank: &str) -> (&str, &str) {
     bank.split_once(' ').unwrap_or((bank, ""))
 }
 
@@ -120,6 +120,7 @@ impl Field {
     /// Whether the value can go to the ERP, and it is not a person who has to enter it there.
     pub fn can_send(self, value: &str) -> bool {
         match self {
+            _ if value.len() > crate::financial::MAX_VENDOR_VALUE => false,
             Self::Bank => false,
             Self::PostalAddress => value.trim().is_empty() || address::parts(value).is_some(),
             _ => true,

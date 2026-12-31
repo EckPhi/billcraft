@@ -182,7 +182,7 @@ pub(super) struct VendorEdit {
     acceptance: Option<Acceptance>,
     /// The details that the person saw as saved. If one of them changed since, nothing is saved.
     #[serde(default)]
-    expected: std::collections::BTreeMap<String, String>,
+    expected: std::collections::BTreeMap<String, Value>,
     #[serde(default)]
     remove_register_source: bool,
 }
@@ -223,12 +223,17 @@ pub(super) async fn edit(
                 .position(|v| v.id == id && v.org_id == org.id)
                 .ok_or_else(|| err(StatusCode::NOT_FOUND, "Vendor not found"))?;
             let mut vendor = state.vendors[index].clone();
-            let saved = json!(vendor.profile);
-            if input
-                .expected
-                .iter()
-                .any(|(field, value)| saved[field] != json!(value))
-            {
+            let saved = json!(vendor);
+            // A list is missing if it is empty.
+            let empty = |value: &Value| {
+                value.is_null()
+                    || *value == json!("")
+                    || value.as_array().is_some_and(Vec::is_empty)
+            };
+            let mut expected = input.expected.iter();
+            if expected.any(|(field, value)| {
+                saved[field] != *value && !(empty(&saved[field]) && empty(value))
+            }) {
                 return Err(err(
                     StatusCode::CONFLICT,
                     "The vendor changed in the meantime. Reload it and try again.",

@@ -97,8 +97,14 @@ pub(super) fn text(address: &PostalAddress) -> String {
     parts.join(", ")
 }
 
-/// The parts of an address, or `None` if it is not certain what they are.
+/// The parts of an address, or `None` if it is not certain what they are. It has no region then,
+/// because that could also be something else.
 pub(super) fn parts(text: &str) -> Option<PostalAddress> {
+    split(text).filter(|address| address.region.is_empty())
+}
+
+/// Text after the town counts as the region.
+fn split(text: &str) -> Option<PostalAddress> {
     // A postal code with four or five digits, and the letters of the country before it.
     static TOWN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:([A-Za-z]{1,3})[-–])?(\d{4,5})\s+(\D+)$").expect("valid pattern")
@@ -110,7 +116,12 @@ pub(super) fn parts(text: &str) -> Option<PostalAddress> {
         land = Some(found);
         lines.pop();
     }
-    let town = lines.pop()?;
+    let mut town = lines.pop()?;
+    let mut region = String::new();
+    if !TOWN.is_match(&town) && lines.last().is_some_and(|line| TOWN.is_match(line)) {
+        region = town;
+        town = lines.pop()?;
+    }
     let town = TOWN.captures(&town)?;
     let part = |at| town.get(at).map_or("", |found| found.as_str());
     if !part(1).is_empty() {
@@ -134,35 +145,39 @@ pub(super) fn parts(text: &str) -> Option<PostalAddress> {
         street2: lines.next().unwrap_or_default(),
         postal_code: part(2).into(),
         city: part(3).into(),
-        region: String::new(),
+        region,
         country: land.unwrap_or_default().into(),
     })
 }
 
-/// Whether both texts are the same address. A country that only one of them names is no difference.
+/// Whether both texts are the same address. A country or region that only one of them names is no
+/// difference.
 pub(super) fn same(a: &str, b: &str) -> bool {
     let words = |text: &str| {
         let text = text.to_lowercase();
         let text = text.replace("straße", "str").replace("strasse", "str");
         let words = text.split(|c: char| !c.is_alphanumeric());
-        let mut words: Vec<_> = words
-            .filter(|word| !word.is_empty())
-            .map(str::to_owned)
-            .collect();
-        words.sort_unstable();
-        words
+        let words = words.filter(|word| !word.is_empty());
+        words.map(str::to_owned).collect::<Vec<_>>()
     };
-    let (Some(a), Some(b)) = (parts(a), parts(b)) else {
-        return words(a) == words(b);
+    let (Some(a), Some(b)) = (split(a), split(b)) else {
+        let (mut a, mut b) = (words(a), words(b));
+        a.sort_unstable();
+        b.sort_unstable();
+        return a == b;
+    };
+    let optional = |a: &str, b: &str| {
+        let (a, b) = (words(a), words(b));
+        a == b || a.is_empty() || b.is_empty()
     };
     let place = |address: &PostalAddress| {
         words(&text(&PostalAddress {
             country: String::new(),
+            region: String::new(),
             ..address.clone()
         }))
     };
-    place(&a) == place(&b)
-        && (a.country == b.country || a.country.is_empty() || b.country.is_empty())
+    place(&a) == place(&b) && optional(&a.region, &b.region) && optional(&a.country, &b.country)
 }
 
 #[cfg(test)]
@@ -213,6 +228,10 @@ mod tests {
             "Hauptstraße 1, 4020 Linz, AT"
         ));
         assert!(same("Linz, Austria", "Austria Linz"));
+        let region = "Hauptstraße 1, 4020 Linz, Upper Austria, AT";
+        assert!(same("Hauptstraße 1, 4020 Linz", region));
+        assert!(!same("Hauptstraße 1, 4020 Linz, Tirol, AT", region));
+        assert!(!same("Weg 12/3, 4020 Linz", "Weg 3/12, 4020 Linz"));
         assert!(!same(
             "Hauptstraße 1, 4020 Linz",
             "Hauptstraße 2, 4020 Linz"
