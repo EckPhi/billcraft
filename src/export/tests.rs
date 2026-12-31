@@ -2024,6 +2024,39 @@ mod failures {
     }
 
     #[tokio::test]
+    async fn additional_requests_leave_time_for_the_document() -> Result<()> {
+        let mut service = Service::start([]).await?;
+        service.temporary = &["tag"];
+        let endpoints = lookup_endpoints(&service.origin);
+        let find = json!({"op":"http","endpoint":"find"});
+        let tag = json!({"op":"http","endpoint":"tag","json":{}});
+        let send = json!({"op":"http","endpoint":"send","multipart":{
+            "field":"document","filename":"a.pdf"}});
+        let done = r#"{"reference":"task"}"#;
+
+        // The first lookup is never answered. The next requests fail at once, but not the document.
+        host::TEST_ADDITIONAL_TIME.set(Some(Duration::from_millis(300)));
+        service.answer([None, Some((200, "{}"))]);
+        let requests = [find.clone(), find, tag.clone(), send];
+        let module = guest_with(&requests, done);
+        service
+            .run(endpoints.clone(), module, Operation::One)
+            .await?;
+        assert_eq!(service.requests(), 2);
+        host::TEST_ADDITIONAL_TIME.set(None);
+
+        // A new tag, or one without an answer, is never a possible delivery.
+        for reply in [CREATED, Some((500, "no"))] {
+            service.answer([reply]);
+            let module = guest_with(std::slice::from_ref(&tag), r#"{"error":"no"}"#);
+            let run = service.run(endpoints.clone(), module, Operation::One);
+            let failure = Failure::from_error(run.await.err().unwrap());
+            assert_eq!((failure.code, failure.reference), (None, None));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn requests_without_a_record_do_not_hide_why_the_delivery_failed() -> Result<()> {
         let mut service = Service::start([CREATED]).await?;
         service.temporary = &["create"];

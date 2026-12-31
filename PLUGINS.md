@@ -944,7 +944,7 @@ is its length. Calls are bounded, and the same operation or HTTP endpoint can be
 invocation, unless the endpoint sets `maxCalls`. The sandbox exposes no WASI imports.
 
 An invocation may use 32 MiB of linear memory, 2 MiB of input, and 25 million fuel plus 1,000
-per input byte. A delivery has 90 seconds, and an email gets more time for large attachments.
+per byte of input and of host replies. A delivery has 90 seconds, and an email gets more time for large attachments.
 Once a server answers with a 2xx status, a reply that breaks off still counts as delivered.
 
 | Capability | Host requests |
@@ -971,7 +971,9 @@ HTTP endpoints name an exact `url` or a destination `urlField`. They can append 
 `suffix` or, for a multipart follow-up, insert a prior response's `id` path segment using
 `responseIdFrom`. GET with `body: "none"` is for probes. With `"lookup": true`, a delivery can use it too,
 and the request can have a `query` object with text values, which BillCraft adds to the address. `maxCalls` (1 to 32)
-allows several requests to a lookup or a `json` endpoint in one delivery. Both settings need BillCraft 2.14.0. POST accepts `json`, `json_pdf`
+allows several requests to a lookup or a `json` endpoint in one delivery. All requests to endpoints with one of these
+settings share 30 seconds, or 5 in a connection test. Later ones get an `error`, so that there is time for the document. If such
+an endpoint is also in `temporaryEndpoints`, its requests never lead to a partial delivery. Both settings need BillCraft 2.14.0. POST accepts `json`, `json_pdf`
 (injects `pdfBase64`), `json_pdf_batch` (injects it into each object in the ordered
 `documents` array), or `multipart` (takes a `field`, `filename` and optional text
 `fields` and attaches the original PDF; since BillCraft 2.14.0, a list of texts repeats a field). The host supplies declared headers, including

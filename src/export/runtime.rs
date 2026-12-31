@@ -12,7 +12,8 @@ use wasmtime::{
 };
 
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
-/// Fuel for a call, plus a share per input byte so a batch can grow with its documents.
+/// Fuel for a call, plus a share for each byte of the input and of host replies, so a batch can grow
+/// with its documents.
 const BASE_FUEL: u64 = 25_000_000;
 const FUEL_PER_BYTE: u64 = 1_000;
 /// Time for the guest to report a delivery that finished just before the deadline.
@@ -198,6 +199,9 @@ fn guest_call(
         "Exporter host response exceeds guest buffer"
     );
     memory.write(&mut caller, out as usize, &bytes)?;
+    // The exporter reads the reply, so a long one must not use up what the delivery needs.
+    let fuel = caller.get_fuel()?;
+    caller.set_fuel(fuel.saturating_add(FUEL_PER_BYTE * bytes.len() as u64))?;
     Ok(bytes.len() as i32)
 }
 

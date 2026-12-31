@@ -15,6 +15,28 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const MAX_RESPONSE: usize = 256 * 1024;
+/// Time for all additional requests of a delivery, so that enough is left for the document.
+const ADDITIONAL_TIME: Duration = Duration::from_secs(30);
+/// The same for a connection test, which has 10 seconds.
+const ADDITIONAL_TEST_TIME: Duration = Duration::from_secs(5);
+#[cfg(test)]
+thread_local! {
+    /// Shortens the time for additional requests of deliveries started from this test's thread.
+    pub static TEST_ADDITIONAL_TIME: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn additional_time(operation: Operation) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = TEST_ADDITIONAL_TIME.get() {
+        return limit;
+    }
+    match operation {
+        Operation::Test => ADDITIONAL_TEST_TIME,
+        _ => ADDITIONAL_TIME,
+    }
+}
+
 /// Values in a multipart request or a query.
 const MAX_VALUES: usize = 64;
 
@@ -99,6 +121,8 @@ pub struct Invocation {
     record_uncertain: bool,
     redactions: Vec<String>,
     pub deadline: Instant,
+    /// What is left for additional requests.
+    additional_time: Duration,
 }
 
 impl Invocation {
@@ -190,6 +214,7 @@ impl Invocation {
             record_uncertain: false,
             redactions,
             deadline: Instant::now(),
+            additional_time: additional_time(operation),
         }
     }
 
@@ -242,10 +267,11 @@ impl Invocation {
     }
 
     /// Tell the exporter why a host call failed. It can return the code as its own.
-    fn failed(&mut self, error: anyhow::Error, temporary: bool) -> Value {
+    /// `counts` is false for additional requests that never leave a record, such as a new tag.
+    fn failed(&mut self, error: anyhow::Error, temporary: bool, counts: bool) -> Value {
         let mut failure = Failure::from_error(error);
         let unanswered = failure.code == Some(FailureCode::PartialDelivery);
-        self.uncertain |= unanswered;
+        self.uncertain |= unanswered && counts;
         self.record_uncertain |= unanswered && !temporary;
         // The reason for a later failure does not undo an earlier delivery. Requests that never
         // leave a record are none.
@@ -351,7 +377,7 @@ impl Invocation {
                     json!({"reference": self.redact(&reference.chars().take(1000).collect::<String>())}),
                 )
             }
-            Err(error) => Ok(self.failed(error, false)),
+            Err(error) => Ok(self.failed(error, false, true)),
         }
     }
 
@@ -415,9 +441,20 @@ impl Invocation {
         query: &BTreeMap<String, String>,
     ) -> Result<Value> {
         let temporary = self.temporary_endpoints.contains(name);
+        let additional = endpoint.additional();
+        let counts = !(temporary && additional);
+        let started = Instant::now();
+        let mut deadline = self.deadline;
+        if additional {
+            if self.additional_time.is_zero() {
+                let error = "Additional requests took too long";
+                return Ok(json!({"error": error, "code": FailureCode::ServiceUnavailable}));
+            }
+            deadline = deadline.min(started + self.additional_time);
+        }
         let result = self.runtime.block_on(async {
             tokio::time::timeout_at(
-                self.deadline.into(),
+                deadline.into(),
                 self.request(endpoint, json, multipart, query),
             )
             .await
@@ -430,16 +467,19 @@ impl Invocation {
                 })
             })
         });
+        if additional {
+            self.additional_time = self.additional_time.saturating_sub(started.elapsed());
+        }
         let (status, text) = match result {
             Ok(response) => response,
-            Err(error) => return Ok(self.failed(error, temporary)),
+            Err(error) => return Ok(self.failed(error, temporary, counts)),
         };
         // A service can fail after it saved the document, and a gateway can lose its answer.
         let uncertain = matches!(status, 500 | 502 | 504 | 524) && endpoint.method == Method::Post;
-        self.uncertain |= uncertain;
+        self.uncertain |= uncertain && counts;
         self.record_uncertain |= uncertain && !temporary;
         if (200..300).contains(&status) && endpoint.method == Method::Post {
-            self.accepted = true;
+            self.accepted |= counts;
             self.delivered |= !temporary;
             if let Ok(value) = serde_json::from_str::<Value>(&text) {
                 if let Some(id) = value["id"].as_str().filter(|id| valid_segment(id)) {

@@ -127,6 +127,13 @@ pub struct Endpoint {
     pub max_calls: Option<u8>,
 }
 
+impl Endpoint {
+    /// Whether requests only add to a delivery, such as those for tags. They share a time limit.
+    pub fn additional(&self) -> bool {
+        self.lookup || self.max_calls.is_some()
+    }
+}
+
 /// The most requests to one endpoint in a delivery.
 const MAX_ENDPOINT_CALLS: u8 = 32;
 
