@@ -1487,7 +1487,8 @@ function docPane(d, extra, review, sourceLabel) {
       folds.other.summary([texts.other, f.note.value.trim()].filter(Boolean).join(", "), check(open([], "other")));
       folds.recipient.element.hidden = recipient.hidden;
     };
-    const mailNote = mailCheckNote(d);
+    // The notice about the vendor says more about another IBAN than the note in the list.
+    const mailNote = notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : null;
     const more = h("button", { type: "button", class: "btn", "aria-haspopup": "true", onclick: () => {
       const item = (label, onclick, attrs = {}) => h("button", { type: "button", class: "mi", onclick: () => { close(); return onclick(); }, ...attrs }, label);
       const close = popup(more, [

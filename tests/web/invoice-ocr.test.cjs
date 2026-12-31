@@ -67,6 +67,19 @@ test('the vendor notice follows the form and keeps edits outside the Inbox', asy
   assert.equal(draws, 0);
 });
 
+test('another IBAN is mentioned once in an open Inbox invoice', () => {
+  const { ctx, receive } = harness();
+  const text = (node) => typeof node === 'object' && node ? (node.children ?? []).flat(Infinity).map(text).join('') : String(node ?? '');
+  const iban = 'AT611904300234573201';
+  ctx.S.vendors = [{ id: 'v1', name: 'Muster GmbH', iban: 'DE89370400440532013000' }];
+  const mail = { from_name: 'M', from_address: 'm@example.com' };
+  const open = (check) => ctx.docPane({ id: 'mail', status: 'pending', provider: 'email', date: '', vendor_id: 'v1', metadata: {}, email: { ...mail, check } }, undefined, {});
+  const pane = open({ verdict: 'invoice', ibans: [iban] });
+  receive({ found_ibans: [{ iban, page: 1 }] });
+  assert.equal(text(pane).match(/another IBAN/gi).length, 1);
+  assert.match(text(open({ verdict: 'uncertain', reason: 'No text.' })), /Not sure if it is an invoice/);
+});
+
 test('saving untouched account rows keeps the warnings about the IBAN', () => {
   const { ctx, nodes, receive } = harness();
   const text = (node) => typeof node === 'object' && node ? node.children.flat(Infinity).map(text).join('') : String(node ?? '');
