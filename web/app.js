@@ -2036,7 +2036,7 @@ function docPane(d, extra, review, sourceLabel) {
           h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, h("p", {}, mailNote), extra?.confirm) : null, asked ? typeCheck : null, typeQuestion, paymentNotices, vendorUpdate.element),
           picker.element, detailEditor.parts.main, payment,
           h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
-          erpPaymentLine(d.id), erpLinkLine(d.id), erpTransferLine(d.id),
+          creditLinksLine(d.id), erpPaymentLine(d.id), erpLinkLine(d.id), erpTransferLine(d.id),
           exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null),
         h("div", { class: "review-bar" }, saveError, h("div", { class: "row" }, more, h("span", { class: "spacer" }), extra?.before,
           h("button", { class: "btn", onclick: () => save() }, "Save"), extra?.accept))));
@@ -2068,6 +2068,7 @@ function docPane(d, extra, review, sourceLabel) {
       detailEditor.form,
       field("Note", h("div", {}, f.note, selectedSlots.note)),
       field("Tags", tagEditor(d)),
+      creditLinksLine(d.id),
       erpPaymentLine(d.id),
       erpLinkLine(d.id),
       erpTransferLine(d.id),
@@ -5197,6 +5198,39 @@ function erpPaymentLine(id) {
     if (!view || org !== currentOrg || !panel.isConnected) return;
     panel.hidden = false;
     panel.replaceChildren(field(view.kind === "credit_note" ? "Refund according to the bank" : "Payment according to the bank", h("div", {}, erpPaymentContent(view))));
+  });
+  return panel;
+}
+
+// The invoices of a credit note, or the credit notes of an invoice. The document names one, and the ERP assigns them.
+function creditLinksContent(view) {
+  const credit = view.kind === "credit_note";
+  const open = (item) => item.status === "accepted" ? h("button", { class: "btn sm", onclick: () => {
+    S.ui.selected = item.document; S.ui.scope = null;
+    goToInvoices({ search: item.number || "", period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
+  } }, credit ? "Open invoice" : "Open credit note")
+    : item.status === "pending" ? h("a", { class: "btn sm", href: `#/open/${encodeURIComponent(currentOrg)}/inbox/${encodeURIComponent(item.document)}` }, "Open in Inbox")
+    : h("span", { class: "muted" }, item.document ? "Ignored in BillCraft" : "Not linked to a document in BillCraft");
+  return [
+    credit && view.named && !view.items.some((item) => item.named) ? h("div", {}, `The document names the invoice ${view.named}. ${view.matches ? `${view.matches} invoices` : "BillCraft has no invoice"} of this vendor ${view.matches ? "have this number, so none is linked." : "with this number."}`) : null,
+    view.items.map((item) => h("div", { class: "row" },
+      item.named ? h("span", { class: "badge" }, credit ? "Named in the document" : "Named in the credit note") : null,
+      item.assigned ? h("span", { class: "badge green" }, "Assigned in the ERP") : null,
+      h("b", {}, item.number || "No number"),
+      item.assigned ? h("span", {}, erpMoney(item.assigned)) : null,
+      open(item),
+      item.url ? h("a", { href: item.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null)),
+  ];
+}
+
+function creditLinksLine(id) {
+  const org = currentOrg;
+  const panel = h("div", { class: "small", hidden: true, role: "status" });
+  queueMicrotask(async () => {
+    const view = await api("GET", `/api/credit-links/${encodeURIComponent(id)}`).catch(() => null);
+    if (!view || !(view.named || view.items.length) || org !== currentOrg || !panel.isConnected) return;
+    panel.hidden = false;
+    panel.replaceChildren(field(view.kind === "credit_note" ? "Credited invoices" : "Credit notes", h("div", {}, creditLinksContent(view))));
   });
   return panel;
 }

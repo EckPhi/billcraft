@@ -1213,6 +1213,15 @@ fn step(operation: Operation, response: Result<String, ProviderError>) -> Step {
     }
 }
 
+fn assignment(id: &str) -> Assignment {
+    Assignment {
+        record: record(RecordKind::Invoice, id),
+        number: Some("C-1".into()),
+        amount: money("2.00", "EUR", 2),
+        url: Some(format!("{ORIGIN}/app/invoice#{id}")),
+    }
+}
+
 fn snapshot() -> InvoiceSnapshot {
     InvoiceSnapshot {
         version: RecordVersion {
@@ -1232,6 +1241,7 @@ fn snapshot() -> InvoiceSnapshot {
             open: money("4.00", "EUR", 2),
             credited: money("0.00", "EUR", 2),
         }),
+        assignments: Some(vec![assignment("other-invoice")]),
         url: Some(format!("{ORIGIN}/app/invoice#erp-invoice")),
     }
 }
@@ -1422,6 +1432,20 @@ async fn invoice_reads_reject_other_records_and_foreign_links() {
     let mut negative = snapshot();
     negative.settlement.as_mut().unwrap().credited.amount = "-1.00".into();
     let mut invalid = vec![other, foreign, wrong_kind, mixed, negative];
+    let assigned: [fn(&mut Vec<Assignment>); 7] = [
+        |rows| rows[0].record.scope.company = "other-company".into(),
+        |rows| rows[0].record.kind = RecordKind::Vendor,
+        |rows| rows[0].record.id = "erp-invoice".into(),
+        |rows| rows.push(assignment("other-invoice")),
+        |rows| rows[0].amount.amount = "-2.00".into(),
+        |rows| rows[0].amount.currency = "USD".into(),
+        |rows| rows[0].url = Some("https://another.example.test/".into()),
+    ];
+    for change in assigned {
+        let mut found = snapshot();
+        change(found.assignments.as_mut().unwrap());
+        invalid.push(found);
+    }
     for url in [
         "https://another.example.test/app/invoice",
         "https://erp.example.test:8443/app/invoice",

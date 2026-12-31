@@ -373,6 +373,7 @@ fn router_with_credentials(
         )
         .route("/api/erp-bank/entries", get(financial::bank_entries))
         .route("/api/erp-payments/{id}", get(financial::invoice_payment))
+        .route("/api/credit-links/{id}", get(financial::credit_links))
         .route(
             "/api/erp-changes",
             post(financial::changes).layer(DefaultBodyLimit::max(1 << 20)),
