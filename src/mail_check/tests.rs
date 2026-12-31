@@ -737,6 +737,42 @@ mod intake {
     }
 
     #[tokio::test]
+    async fn a_letter_about_an_unpaid_invoice_is_not_accepted() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        let no_total = "Muster GmbH\n\nRechnung 4711\n\nBitte zahlen Sie 119 Euro.\n";
+        assert_eq!(mail.arrives("a.pdf", no_total).verdict, Verdict::Uncertain);
+        assert!(mail.confirm("a.pdf").await);
+        let unpaid = "Muster GmbH\n\nRechnung 4711\n\nTrotz unserer Zahlungserinnerung ist \
+                      der Betrag offen. Dies ist die 2. Mahnung.\n";
+        assert_eq!(mail.arrives("b.pdf", unpaid).verdict, Verdict::Uncertain);
+        // The file name alone is not enough for Auto Accept.
+        mail.arrives(
+            "Kundeninfo_1.pdf",
+            "Muster GmbH\n\nGuten Tag, hier ist der Beleg.\n",
+        );
+        assert!(mail.confirm("Kundeninfo_1.pdf").await);
+        let letter = "Muster GmbH\n\nGuten Tag, unsere Preise steigen.\n";
+        assert_eq!(
+            mail.arrives("Kundeninfo_2.pdf", letter).verdict,
+            Verdict::Uncertain
+        );
+        assert_eq!(mail.exports(), 0);
+        assert_eq!(mail.arrives("c.pdf", no_total).verdict, Verdict::Invoice);
+        assert_eq!(mail.exports(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_heading_with_the_month_is_the_same_every_month() {
+        let mail = Mail::new(Acceptance::ManualReview);
+        let october = "Muster GmbH\n\nRechnung Oktober 2026\n\nBitte zahlen Sie 119 Euro.\n";
+        mail.arrives("a.pdf", october);
+        assert!(mail.confirm("a.pdf").await);
+        let november = october.replace("Oktober", "November");
+        let next = mail.arrives("b.pdf", &november);
+        assert!(next.remembered.is_some(), "{next:?}");
+    }
+
+    #[tokio::test]
     async fn the_file_name_without_its_numbers_can_match() {
         let mail = Mail::new(Acceptance::ManualReview);
         mail.arrives("Vertragsinfo_2026-11.pdf", TERMS);
@@ -776,9 +812,21 @@ mod intake {
             "/api/vendors/acme/mail-decisions/{}",
             decisions[0]["id"].as_str().unwrap()
         );
+        assert_eq!(
+            mail.arrives("AB_0.pdf", CONFIRMED).verdict,
+            Verdict::Invoice
+        );
         for expected in [StatusCode::OK, StatusCode::NOT_FOUND] {
             assert_eq!(mail.ask("DELETE", &uri, Value::Null).await.0, expected);
         }
+        // What it changed in the Inbox is checked again. What the person said stays.
+        settle_now(&mail.app);
+        let check = mail.check("AB_0.pdf");
+        assert_eq!(
+            (check.verdict, check.remembered),
+            (Verdict::Uncertain, None)
+        );
+        assert_eq!(mail.check("AB_1.pdf").verdict, Verdict::Invoice);
         assert_eq!(
             mail.arrives("AB_3.pdf", CONFIRMED).verdict,
             Verdict::Uncertain

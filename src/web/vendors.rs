@@ -391,13 +391,28 @@ pub(super) async fn forget_decision(
     Path((id, decision)): Path<(String, String)>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    let known = web.app.store.update(|state| {
+    let known = web.app.store.update_documents(|state| {
         let mut vendors = state.vendors.iter_mut();
         let vendor = vendors.find(|vendor| vendor.id == id && vendor.org_id == org.id)?;
         let before = vendor.mail_decisions.len();
         vendor.mail_decisions.retain(|known| known.id != decision);
-        (vendor.mail_decisions.len() < before).then_some(())
+        if vendor.mail_decisions.len() == before {
+            return None;
+        }
+        // The Inbox is checked again without it.
+        for doc in &mut state.documents {
+            if doc.status == DocStatus::Pending && doc.vendor_id.as_deref() == Some(&id) {
+                let check = doc.email.as_mut().and_then(|email| email.check.as_mut());
+                if let Some(check) = check.filter(|check| check.remembered.is_some()) {
+                    (check.verdict, check.remembered) = (Verdict::Waiting, None);
+                }
+            }
+        }
+        Some(())
     });
-    known.ok_or_else(|| err(StatusCode::NOT_FOUND, "Decision not found"))?;
+    known
+        .map_err(storage_failure)?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Decision not found"))?;
+    web.app.store.rules_wanted.notify_one();
     ok()
 }

@@ -3640,7 +3640,7 @@ function inboxPage() {
     const vendor = S.vendors.find((v) => v.id === d.vendor_id);
     toast([notAnInvoice(d) ? "Moved to the invoices to review." : "Saved as an invoice.",
       remembered && vendor ? `BillCraft remembers this for ${vendor.name}.` : null].filter(Boolean).join(" "));
-    await reload("docs", "state");
+    await reload("docs", "state", "vendors");
     render();
   };
   split.append(left); body.append(split);
@@ -7036,6 +7036,7 @@ function mailDecisions(vendor) {
         try { await api("DELETE", `/api/vendors/${vendor.id}/mail-decisions/${decision.id}`); } catch (error) { return fail(error); }
         vendor.mail_decisions = vendor.mail_decisions.filter((known) => known !== decision);
         draw(vendor.mail_decisions);
+        await reload("docs").catch(fail);
       } }, "Remove"))),
   ] : []));
   draw(vendor.mail_decisions);

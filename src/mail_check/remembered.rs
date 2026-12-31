@@ -27,17 +27,31 @@ pub struct Traits {
     /// The file name without its numbers. Empty for names such as "Scan 12.pdf".
     pub file: String,
     /// Everything else that the check found. `None` if a person always has to look at such a
-    /// document: not all of its text was read, or it can be about a payment.
+    /// document: it has no heading, not all of its text was read, or it can be about a payment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signs: Option<Vec<String>>,
 }
 
-/// Lower case letters, with one space for everything else.
+static MONTH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)^(?:jan(?:uary|uar)?|jänner|feb(?:ruary|ruar|er)?|märz?|mar(?:ch)?|apr(?:il)?|mai|may
+            |june?|juni|july?|juli|aug(?:ust)?|sept?(?:ember)?|okt(?:ober)?|oct(?:ober)?
+            |nov(?:ember)?|dez(?:ember)?|dec(?:ember)?)$",
+    )
+    .expect("month")
+});
+/// An unpaid invoice, anywhere in the text. "Mahngebühren" are also in the terms of an invoice.
+static UNPAID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bmahnung|zahlungserinnerung|zahlungsaufforderung|überfällig|\breminder|\boverdue|\bpast\s+due|\bdunning")
+        .expect("unpaid invoice")
+});
+
+/// Lower case letters without the names of months, with one space for everything else.
 fn words(text: &str) -> String {
     let words = text.split(|c: char| !c.is_alphabetic());
     let words: Vec<String> = words
-        .filter(|word| !word.is_empty())
         .map(str::to_lowercase)
+        .filter(|word| !word.is_empty() && !MONTH.is_match(word))
         .collect();
     words.join(" ")
 }
@@ -91,6 +105,7 @@ impl Traits {
         let payment = facts.pro_forma
             || facts.notice.is_some()
             || facts.paid.is_some()
+            || text.is_some_and(|text| UNPAID.is_match(&text.text))
             || kinds.iter().any(|kind| {
                 matches!(
                     kind,
@@ -103,7 +118,9 @@ impl Traits {
                 && text.e_invoice.is_none()
                 && !text.text.trim().is_empty()
         });
-        let signs = (complete && !payment).then(|| {
+        let headed = heading.is_some_and(|(_, title)| !words(title).is_empty());
+        let text = text.filter(|_| complete && headed && !payment);
+        let signs = text.map(|text| {
             let mut signs: Vec<String> = kinds.iter().map(|kind| kind.name().into()).collect();
             for (found, sign) in [
                 (facts.number.is_some(), "a number"),
@@ -115,6 +132,8 @@ impl Traits {
                     signs.push(sign.into());
                 }
             }
+            // Why the check was not sure.
+            signs.push(words(&judge(text, file_name, subject).1));
             signs.sort();
             signs.dedup();
             signs
@@ -165,8 +184,7 @@ pub(super) fn apply(
             decisions.find(|known| {
                 kind.signs.is_some()
                     && known.kind.signs == kind.signs
-                    && known.kind.heading == kind.heading
-                    && (!kind.heading.is_empty() || same(&known.kind.file, &kind.file))
+                    && same(&known.kind.heading, &kind.heading)
             })?,
             Verdict::Invoice,
         ),
