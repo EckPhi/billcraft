@@ -97,6 +97,10 @@ harness = false
 [profile.release]
 opt-level = 3
 
+# Without optimization, its C++ code uses the debug runtime of Windows, which Rust cannot link.
+[profile.dev.package.zxing-cpp]
+opt-level = 3
+
 [build-dependencies]
 semver = "1"
 # Puts the icon and the version into the Windows app.

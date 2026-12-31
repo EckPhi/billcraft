@@ -86,7 +86,7 @@ jobs:
             "https://github.com/oschwartz10612/poppler-windows/releases/download/v${POPPLER_VERSION}-0/Release-${POPPLER_VERSION}-0.zip" \
             --output "$archive"
           printf '%s  %s\n' "$POPPLER_SHA256" "$archive" | sha256sum --check
-          unzip -q "$archive" -d "$(cygpath "$RUNNER_TEMP")"
+          7z x -y -bso0 "-o$RUNNER_TEMP" "$(cygpath -w "$archive")"
           tools="$RUNNER_TEMP\\poppler-${POPPLER_VERSION}\\Library\\bin"
           "$tools/pdftotext.exe" -v
           echo "$tools" >> "$GITHUB_PATH"
