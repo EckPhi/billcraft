@@ -95,6 +95,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.os }}
+          cache-on-failure: true
 
       - name: Run tests
         # Use the stable Cargo package version for fixtures with a stable minimum.
@@ -105,11 +106,12 @@ jobs:
         run: cargo test --release --config 'profile.release.package.billcraft.opt-level=0'
 
       - name: Test headless CLI and API
+        if: ${{ !cancelled() }}
         run: cargo test --no-default-features
 
       - name: Test plugin browser execution on Windows
         # The "browser" job does this on Linux.
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
           export CHROME_PATH="$PROGRAMFILES/Google/Chrome/Application/chrome.exe"
           test -f "$CHROME_PATH"
@@ -122,12 +124,14 @@ jobs:
           cargo test --no-default-features --features package-test --test package_test_endpoints
 
       - name: Build release
+        if: ${{ !cancelled() }}
         # Build after the tests so the packaging steps get the tagged binary.
         env:
           BILLCRAFT_RELEASE_TAG: ${{ needs.version.outputs.release-tag }}
         run: cargo build --release
 
       - name: Verify binary exists
+        if: ${{ !cancelled() }}
         run: |
           binary=target/release/billcraft
           if [ "$RUNNER_OS" = Windows ]; then binary+=.exe; fi
@@ -135,6 +139,7 @@ jobs:
           file "$binary"
 
       - name: Install the release verifier
+        if: ${{ !cancelled() }}
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.1.6'
@@ -157,14 +162,14 @@ jobs:
           retention-days: 7
 
       - name: Package Windows app
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           $cosign = (Get-Command cosign).Source
           ./scripts/package-windows.ps1 target/release/billcraft.exe dist/BillCraft-Windows-x86_64.exe $cosign
 
       - name: Test the Windows installer
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: ./scripts/test-windows-installer.ps1 dist/BillCraft-Windows-x86_64.exe dist/window.png
 
@@ -178,7 +183,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Windows app
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         uses: actions/upload-artifact@v7
         with:
           path: dist/BillCraft-Windows-x86_64.exe
