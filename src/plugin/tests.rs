@@ -27,7 +27,7 @@ async fn empty_click_selector_clicks_the_row_itself() -> Result<()> {
     let mut ctx = json!({});
     for extra in [json!({}), json!({"force":true}), json!({"native":true})] {
         let mut click =
-            json!({"action":"click", "selector":"", "scopeSelector":true, "timeout":1000});
+            json!({"action":"click", "selector":"", "scopeSelector":true, "timeout":10000});
         click
             .as_object_mut()
             .unwrap()

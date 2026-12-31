@@ -17,6 +17,9 @@ pub enum TypeCheck {
         /// An automatic export was asked for in the meantime.
         #[serde(default)]
         export: bool,
+        /// The negative total from a website. The document has it without the minus.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        collected: Option<f64>,
     },
     /// Not every page could be read, and the rest shows no signs. This does not hold the document
     /// back, or nothing could be exported without the tools that read a PDF.
@@ -96,15 +99,28 @@ pub fn undecided(doc: &Document) -> bool {
     matches!(&doc.type_check, Some(check) if !matches!(check, TypeCheck::Answered { .. }))
 }
 
-/// Uploads, scans and emails are saved as invoices without knowing it.
+/// Uploads, scans and emails are saved as invoices without knowing it. A plugin can call every
+/// document of a website an invoice. A type other than that was set on purpose.
 fn assumed(doc: &Document) -> bool {
-    doc.doc_type == "invoice" && matches!(doc.provider.as_str(), "local" | "scan" | "email")
+    doc.doc_type == "invoice"
+}
+
+fn waiting(collected: Option<f64>) -> TypeCheck {
+    TypeCheck::Waiting {
+        export: false,
+        collected,
+    }
+}
+
+/// A website calls the document an invoice, but shows a negative total.
+pub fn contradiction(total: f64) -> TypeCheck {
+    waiting(Some(total))
 }
 
 /// Holds a new document back until `settle_now` has seen its text.
 pub fn at_intake(doc: &mut Document) {
     if assumed(doc) && doc.type_check.is_none() {
-        doc.type_check = Some(TypeCheck::Waiting { export: false });
+        doc.type_check = Some(waiting(None));
     }
 }
 
@@ -234,7 +250,14 @@ fn check(doc: &Document, text: &PdfText) -> Option<Option<TypeCheck>> {
     if matches!(&doc.type_check, Some(TypeCheck::Unread { text, .. }) if *text == fingerprint) {
         return None;
     }
-    let signs = signs(read, doc.amount);
+    let total = match doc.type_check {
+        Some(TypeCheck::Waiting {
+            collected: Some(total),
+            ..
+        }) => Some(total),
+        _ => doc.amount,
+    };
+    let signs = signs(read, total);
     Some(if !signs.is_empty() {
         Some(TypeCheck::Asked {
             signs,
@@ -363,7 +386,7 @@ fn save(
 fn export(doc: &mut Document) -> Option<&mut bool> {
     match &mut doc.type_check {
         Some(
-            TypeCheck::Waiting { export }
+            TypeCheck::Waiting { export, .. }
             | TypeCheck::Unread { export, .. }
             | TypeCheck::Asked { export, .. }
             | TypeCheck::Answered { export },
@@ -380,7 +403,7 @@ pub fn export_waits(store: &crate::store::Store, id: &str) {
             && matches!(
                 doc.type_check,
                 Some(
-                    TypeCheck::Waiting { export: false }
+                    TypeCheck::Waiting { export: false, .. }
                         | TypeCheck::Unread { export: false, .. }
                         | TypeCheck::Asked { export: false, .. }
                         | TypeCheck::Answered { export: false }

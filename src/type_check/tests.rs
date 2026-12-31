@@ -153,9 +153,19 @@ impl World {
 
     /// A new accepted document, as its provider would save it.
     fn add(&self, id: &str, provider: &str) {
+        self.add_as(id, provider, "invoice", None);
+    }
+
+    /// What a plugin says about a new document.
+    fn collect(&self, set: &str, total: f64) {
+        let (doc_type, check) = crate::plugin::type_of(set, Some(total));
+        self.add_as("doc", "portal", &doc_type, check);
+    }
+
+    fn add_as(&self, id: &str, provider: &str, doc_type: &str, check: Option<TypeCheck>) {
         let doc: Document = serde_json::from_value(json!({
-            "id": id, "org_id": self.org, "type": "invoice", "date": "2026-12-01",
-            "vendor": "Acme", "invoice_id": id, "amount": 5.0, "currency": "EUR",
+            "id": id, "org_id": self.org, "type": doc_type, "date": "2026-12-01",
+            "vendor": "Acme", "invoice_id": id, "amount": 5.0, "type_check": check, "currency": "EUR",
             "provider": provider, "status": "accepted", "pdf_file": "",
             "created_at": "2026-12-01T00:00:00Z"
         }))
@@ -387,7 +397,7 @@ async fn an_unread_pdf_is_sent_and_checked_when_its_text_arrives() {
 }
 
 #[tokio::test]
-async fn older_and_collected_documents_are_only_checked_on_request() {
+async fn older_documents_are_only_checked_on_request() {
     let world = World::new();
     for (id, provider) in [("old", "local"), ("fine", "local"), ("site", "plugin")] {
         world.add(id, provider);
@@ -402,8 +412,8 @@ async fn older_and_collected_documents_are_only_checked_on_request() {
     }
     let check = "/api/documents/check-types";
     let (_, done) = world.ask("POST", check, json!({})).await;
-    assert_eq!(done, json!({"checked": 2, "questions": 1, "unread": 0}));
-    assert_eq!(world.questions().await, ["old"]);
+    assert_eq!(done, json!({"checked": 3, "questions": 2, "unread": 0}));
+    assert_eq!(world.questions().await, ["old", "site"]);
 
     // The answer does not send a document that was never waiting.
     let answer = json!({"type": "refund"});
@@ -558,5 +568,66 @@ async fn a_corrected_answer_still_sends_the_document() {
         world.store.update_documents(clear).unwrap();
         crate::web::requeue_unblocked(&world.app);
         world.status("doc", "completed").await;
+    }
+}
+
+#[tokio::test]
+async fn a_collected_document_asks_only_if_it_contradicts_the_plugin() {
+    // The type from the plugin, the total, a heading, and the type and total after the answer
+    // "Invoice". Without an answer, there is no question.
+    for (set, total, text, saved, asks) in [
+        ("auto", 5.0, INVOICE, "invoice", false),
+        ("auto", 5.0, CREDIT, "invoice", true),
+        ("auto", -5.0, INVOICE, "refund", false),
+        ("auto", -5.0, CREDIT, "refund", false),
+        ("invoice", 5.0, INVOICE, "invoice", false),
+        ("invoice", 5.0, CREDIT, "invoice", true),
+        ("invoice", -5.0, INVOICE, "invoice", true),
+        ("invoice", -5.0, CREDIT, "invoice", true),
+        ("refund", 5.0, INVOICE, "refund", false),
+        ("refund", 5.0, CREDIT, "refund", false),
+        ("refund", -5.0, INVOICE, "refund", false),
+        ("refund", -5.0, CREDIT, "refund", false),
+    ] {
+        let case = format!("{set} {total} {text}");
+        let world = World::new();
+        world.collect(set, total);
+        assert_eq!(world.doc("doc").doc_type, saved, "{case}");
+        world.app.auto_export("doc".into());
+        world.save("doc", &read(text));
+        if asks {
+            assert_eq!(open(&world.doc("doc")), Some(Open::Question), "{case}");
+            assert_eq!(world.files(), 0);
+            let answer = json!({"type": "invoice"});
+            world.ask("POST", "/api/documents/doc/type", answer).await;
+        }
+        world.sent("folder").await;
+        assert_eq!(world.doc("doc").amount, Some(5.0), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_negative_total_from_a_website_is_only_kept_for_the_question() {
+    for early in [true, false] {
+        for answer in ["invoice", "refund"] {
+            let world = World::new();
+            world.collect("invoice", -5.0);
+            assert_eq!(world.doc("doc").amount, Some(5.0));
+            let mut unread = read("");
+            unread.status = TextStatus::Unavailable;
+            if !early {
+                world.save("doc", &unread);
+                let Some(TypeCheck::Asked { signs, .. }) = world.doc("doc").type_check else {
+                    panic!("no question");
+                };
+                assert_eq!((signs[0].text.as_str(), signs[0].page), ("-5", None));
+            }
+            let body = json!({"type": answer});
+            world.ask("POST", "/api/documents/doc/type", body).await;
+            world.save("doc", &unread);
+            let doc = world.doc("doc");
+            assert_eq!((doc.amount, open(&doc)), (Some(5.0), None));
+            assert_eq!(doc.doc_type, answer);
+        }
     }
 }

@@ -350,7 +350,14 @@ pub fn parse_amount(raw: &str) -> Option<(f64, Option<String>)> {
             }
         }
     }
-    let negative = s.contains('-') || (s.starts_with('(') && s.ends_with(')'));
+    // "12,-" has a dash instead of the cents. Accountants write a negative amount in brackets,
+    // with at most a currency code or symbol in front.
+    let cents = Regex::new(r"\d[.,]\s*[-\u{2013}\u{2014}\u{2212}]+").unwrap();
+    let brackets =
+        Regex::new(r"^(?:[A-Z]{2,3})?[^\p{L}\d(]*\([^\d()]*\d[\d.,' ’]*[^\d()]*\)").unwrap();
+    let negative = cents.replace_all(&s, "").contains(['-', '\u{2212}'])
+        || s.starts_with('\u{2013}')
+        || brackets.is_match(&s);
     let num_re = Regex::new(r"\d[\d.,' ’]*").unwrap();
     let m = num_re.find(&s)?;
     let mut n: String = m
@@ -603,6 +610,35 @@ mod tests {
             Some((1234.56, Some("EUR".into())))
         );
         assert_eq!(parse_amount("$12"), Some((12.0, Some("USD".into()))));
+    }
+    #[test]
+    fn negative_amounts() {
+        for (text, amount) in [
+            ("-€5.00", -5.0),
+            ("5,00- EUR", -5.0),
+            ("EUR -5,00", -5.0),
+            ("\u{2212}5,00 €", -5.0),
+            ("5,00\u{2212}", -5.0),
+            ("\u{2013} 5,00 €", -5.0),
+            ("kr. -125,00", -125.0),
+            ("Fr. -5.00", -5.0),
+            ("(5.00) EUR", -5.0),
+            ("EUR (5.00)", -5.0),
+            ("($5.00)", -5.0),
+            // A dash instead of the cents is no minus.
+            ("€ 12,-", 12.0),
+            ("12,\u{2013} €", 12.0),
+            ("12.-- CHF", 12.0),
+            ("-12,- €", -12.0),
+            ("5.00 (2 items)", 5.0),
+            ("Paid ($20.00)", 20.0),
+            ("Pro (€20.00)", 20.0),
+            ("Abo (20,00 €)", 20.0),
+            ("US$ (5.00)", -5.0),
+            ("5.00 (incl. VAT)", 5.0),
+        ] {
+            assert_eq!(parse_amount(text).map(|a| a.0), Some(amount), "{text}");
+        }
     }
     #[test]
     fn dates() {

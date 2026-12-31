@@ -7,6 +7,7 @@ use crate::cdp::{
 use crate::model::*;
 use crate::runner::App;
 use crate::template::{parse_amount, parse_date, render, render_value, value_to_text};
+use crate::type_check::TypeCheck;
 use anyhow::{anyhow, bail, Result};
 use base64::Engine;
 use chrono::Utc;
@@ -1715,17 +1716,8 @@ impl PluginRun {
         }
         // Currency falls back to "USD" when none is known.
         let currency = currency.or_else(|| Some(DEFAULT_CURRENCY.to_string()));
-        let mut doc_type = d
-            .get("type")
-            .map(value_to_text)
-            .unwrap_or_else(|| "auto".into());
-        if !DOC_TYPES.contains(&doc_type.as_str()) {
-            doc_type = if amount.map(|a| a < 0.0).unwrap_or(false) {
-                "refund".into()
-            } else {
-                "invoice".into()
-            };
-        }
+        let doc_type = d.get("type").map(value_to_text).unwrap_or_default();
+        let (doc_type, type_check) = type_of(&doc_type, amount);
         let metadata = d
             .get("metadata")
             .and_then(|m| m.as_object())
@@ -1737,6 +1729,7 @@ impl PluginRun {
             amount,
             currency,
             doc_type,
+            type_check,
             metadata,
         }))
     }
@@ -1792,7 +1785,7 @@ impl PluginRun {
             exports: Default::default(),
             run_id: Some(self.run_id.clone()),
             tags: Default::default(),
-            type_check: None,
+            type_check: info.type_check,
         };
         if let Some(saved) = self.app.store.add_document(doc, &pdf) {
             self.new += 1;
@@ -1958,12 +1951,26 @@ setTimeout(() => {{ if (b) b.click(); else {{ const f = (p || o || u).form; f &&
         .unwrap_or_default())
 }
 
+/// The type to save for what a plugin says, and whether that contradicts the total. Without a known
+/// type, the sign of the total decides.
+pub fn type_of(doc_type: &str, total: Option<f64>) -> (String, Option<TypeCheck>) {
+    let negative = total.filter(|total| *total < 0.0);
+    let doc_type = match doc_type {
+        known if DOC_TYPES.contains(&known) => known,
+        _ if negative.is_some() => "refund",
+        _ => "invoice",
+    };
+    let check = negative.filter(|_| doc_type == "invoice");
+    (doc_type.into(), check.map(crate::type_check::contradiction))
+}
+
 struct DocInfo {
     id: String,
     date: String,
     amount: Option<f64>,
     currency: Option<String>,
     doc_type: String,
+    type_check: Option<TypeCheck>,
     metadata: Map<String, Value>,
 }
 
