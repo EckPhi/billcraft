@@ -984,15 +984,8 @@ async fn put_settings(State(web): S, Json(mut input): Json<Map<String, Value>>) 
 /// Signs in to the mail server with the entered settings, before they are saved.
 async fn test_mail_server(State(web): S, Json(input): Json<Value>) -> ApiResult {
     let changes = mail_changes(Some(input))?;
-    let saved = web.app.store.read(|s| s.settings.smtp.clone());
-    let mut smtp = saved.clone();
-    let entered = changes.apply(&mut smtp).map_err(bad)?;
-    let server = |smtp: &SmtpSettings| (smtp.host.clone(), smtp.port, smtp.security.clone());
-    let sent = !smtp.username.is_empty() && !smtp.password.is_empty();
-    // Another server must not get the saved password.
-    if sent && !entered && server(&smtp) != server(&saved) {
-        return Err(bad("Enter the password again to test another mail server"));
-    }
+    let mut smtp = web.app.store.read(|s| s.settings.smtp.clone());
+    changes.apply(&mut smtp).map_err(bad)?;
     crate::export::host::test_mail_server(&smtp)
         .await
         .map_err(bad)?;
@@ -2770,7 +2763,8 @@ fn apply_integration(i: &mut Integration, v: &Value) -> Result<(), String> {
     }
     if let Some(e) = v.get("email").filter(|e| e.is_object()) {
         let mut e = e.clone();
-        if e["password"] == json!(MASK) {
+        let kept = e["password"] == json!(MASK);
+        if kept {
             e["password"] = json!(i
                 .email
                 .as_ref()
@@ -2784,6 +2778,10 @@ fn apply_integration(i: &mut Integration, v: &Value) -> Result<(), String> {
         }
         if s.imap_port == 0 {
             s.imap_port = if s.tls { 993 } else { 143 };
+        }
+        let old = i.email.as_ref();
+        if kept && old.is_some_and(|old| !old.password.is_empty() && !same_mailbox(old, &s)) {
+            return Err("The mail server changed, so enter its password again".into());
         }
         i.email = Some(s);
     }
@@ -2971,6 +2969,11 @@ async fn integration_choose(
     ok()
 }
 
+/// Another server must not get the saved password.
+fn same_mailbox(old: &EmailSettings, new: &EmailSettings) -> bool {
+    (&old.imap_server, old.imap_port, old.tls) == (&new.imap_server, new.imap_port, new.tls)
+}
+
 /// Signs in with the entered settings, before they are saved. A saved password stays hidden, so the
 /// request then names its integration.
 async fn email_test(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> ApiResult {
@@ -2983,12 +2986,8 @@ async fn email_test(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> 
             let found = integrations.find(|i| i.org_id == org.id && Some(&i.id) == id.as_ref());
             found.and_then(|i| i.email.clone())
         });
-        // Another server must not get the saved password.
-        let same = |old: &EmailSettings| {
-            (&old.imap_server, old.imap_port, old.tls) == (&s.imap_server, s.imap_port, s.tls)
-        };
         s.password = saved
-            .filter(|old| same(old) && !old.password.is_empty())
+            .filter(|old| same_mailbox(old, &s) && !old.password.is_empty())
             .map(|old| old.password)
             .ok_or_else(|| bad("Enter the password again to test the connection"))?;
     }
@@ -3343,6 +3342,7 @@ async fn configure_destination(
     fields: &Value,
 ) -> anyhow::Result<()> {
     use crate::export::package::Access;
+    let before = dest.fields.clone();
     if let Some(fields) = fields.as_object() {
         for (key, value) in fields {
             let field = manifest.fields.iter().find(|field| field.key == *key);
@@ -3358,6 +3358,16 @@ async fn configure_destination(
             if value != &json!(MASK) {
                 dest.fields.insert(key.clone(), value.clone());
             }
+        }
+    }
+    if sends_elsewhere(&manifest.host_capability, &before, &dest.fields) {
+        for field in manifest.fields.iter().filter(|field| field.kind.secret()) {
+            let value = before.get(&field.key).filter(|value| !is_empty(value));
+            anyhow::ensure!(
+                value.is_none() || !kept(fields, &field.key),
+                "The address changed, so enter {} again or clear it",
+                field.label
+            );
         }
     }
     for field in &manifest.fields {
@@ -3491,15 +3501,45 @@ fn check_destination_update(
     Ok(())
 }
 
+/// Whether the request leaves a saved setting as it is.
+fn kept(request: &Value, key: &str) -> bool {
+    request.get(key).is_none_or(|value| value == MASK)
+}
+
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Object(entries) => entries.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether the exporter now sends to another server than with the earlier settings.
+fn sends_elsewhere(
+    access: &crate::export::package::Access,
+    before: &BTreeMap<String, Value>,
+    after: &BTreeMap<String, Value>,
+) -> bool {
+    let crate::export::package::Access::Http { endpoints } = access else {
+        return false;
+    };
+    let origin = |fields: &BTreeMap<String, Value>, key: &str| {
+        let url = fields.get(key).and_then(Value::as_str)?;
+        Some(reqwest::Url::parse(url.trim()).ok()?.origin())
+    };
+    let mut fields = endpoints.values().filter_map(|e| e.url_field.as_deref());
+    fields.any(|key| origin(before, key) != origin(after, key))
+}
+
 /// Saved settings that cannot be read and that the request does not replace.
 fn unreadable_fields(
     store: &crate::store::Store,
     dest: &Destination,
     request: &Value,
 ) -> Vec<String> {
-    let kept = |key: &&String| request.get(*key).is_none_or(|value| value == MASK);
     store.read(|state| {
-        let keys = dest.fields.keys().filter(kept);
+        let keys = dest.fields.keys().filter(|key| kept(request, key));
         keys.filter(|key| is_unreadable_field(state, dest, key))
             .cloned()
             .collect()
@@ -4557,6 +4597,15 @@ mod tag_tests {
         let other = other["id"].as_str().unwrap();
         let (status, _) = call(&router, "POST", path, other, body(id.clone(), MASK)).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        // The saved token is for the saved server, also when saving.
+        let mut moved = body(id.clone(), MASK);
+        moved["fields"]["url"] = json!("http://127.0.0.1:9");
+        let saved = format!("/api/destinations/{}", id.as_str().unwrap());
+        for (method, path) in [("POST", path), ("PATCH", &saved)] {
+            let (status, reply) = call(&router, method, path, &org, moved.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(reply.to_string().contains("address changed"), "{reply}");
+        }
         let mut outdated = body(id, MASK);
         outdated["exporter_version"] = json!("0.0.1");
         let (status, _) = call(&router, "POST", path, &org, outdated).await;
@@ -4589,6 +4638,7 @@ mod tag_tests {
 
         // The saved password is for the saved server only.
         store.update(|state| {
+            state.settings.smtp.host = "smtp.example.com".into();
             state.settings.smtp.username = "me".into();
             state.settings.smtp.password = "marker-secret".into();
         });
@@ -4596,7 +4646,6 @@ mod tag_tests {
             (json!({"host": "127.0.0.1"}), "again"),
             (json!({"port": 9}), "again"),
             (json!({"security": "none"}), "again"),
-            (json!({}), "Set up the outgoing mail server"),
         ] {
             let (_, reply) = call(&router, "POST", path, "", server).await;
             assert!(reply.to_string().contains(answer), "{reply}");

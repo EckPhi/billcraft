@@ -80,3 +80,15 @@ test('drawing a form again replaces the listeners of the earlier one', () => {
   app.content.fire('input');
   assert.deepEqual([earlier, latest], [0, 1]);
 });
+
+test('a result without changes stays when the page is drawn again, but never an entered secret', async () => {
+  const { context } = harness();
+  const kept = {};
+  let secret = null;
+  const gate = () => context.testGate(() => secret, async () => 'Connected.', kept);
+  await gate().test();
+  assert.equal(gate().note(), 'Connected.');
+  secret = 'marker';
+  await gate().test();
+  assert.equal(kept.result, null);
+});

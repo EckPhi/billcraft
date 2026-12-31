@@ -45,7 +45,7 @@ test('saving keeps a secret address unless a person enters another one', async (
   const { paused, ...expected } = settings();
   assert.deepEqual(calls, [['PUT', '/api/notifications', expected]]);
   labelled(form, 'Webhook address').value = 'https://example.com/new';
-  assert.equal(context.bar.connection(), 'https://example.com/new');
+  assert.deepEqual([...context.bar.connection()], ['webhook', 'https://example.com/new']);
   await button(form, 'Send a test').attrs.onclick();
   assert.deepEqual(calls[1], ['POST', '/api/notifications/test', { ...expected, url: 'https://example.com/new' }]);
   assert.equal(labelled(form, 'Webhook address').value, 'https://example.com/new', 'a test keeps the input');
@@ -73,7 +73,10 @@ test('email warns without a mail server, and a new address needs a test', async 
   assert.match(text(form), /mail server warning/);
   assert.equal(context.bar.connection(), null);
   labelled(form, 'Email address').value = 'you@example.com';
-  assert.equal(context.bar.connection(), 'you@example.com');
+  assert.deepEqual([...context.bar.connection()], ['email', 'you@example.com']);
+  const switched = context.notificationForm({ settings: settings({ recipient: 'me@example.com' }), history: [], ...rest }, async () => {});
+  labelled(switched, 'Channel').value = 'email';
+  assert.deepEqual([...context.bar.connection()], ['email', 'me@example.com'], 'a kept address of another channel');
   await button(form, 'Save').attrs.onclick();
   assert.deepEqual([calls.length, calls[0][2].recipient], [1, 'you@example.com']);
   // The form of another organization can still be visible during a switch.

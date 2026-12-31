@@ -214,8 +214,9 @@ function isEmpty(object) { return !Object.keys(object).length; }
 
 // `connection` returns the entered settings that need a test before they are saved, or null. After
 // a failed test a person can still save them, because the other side may only be offline.
-function testGate(connection, run) {
-  let tested = null;
+// `kept` holds the result of a test without changes while a page is drawn again.
+function testGate(connection, run, kept = {}) {
+  let tested = kept.result || null;
   const read = () => {
     try { return JSON.stringify(connection() ?? null); } catch (error) { return `invalid: ${error.message}`; }
   };
@@ -230,14 +231,15 @@ function testGate(connection, run) {
       const key = read();
       try { tested = { key, text: (await run()) || "The test passed." }; }
       catch (error) { tested = { key, text: error.message || String(error), error: true }; }
+      kept.result = key === "null" ? tested : null;
     },
   };
 }
 
 // The Save button of a form in the title bar. Saving is possible as soon as something changed and,
 // for a changed connection, was tested. The page puts `testRow` below the fields that the test uses.
-function saveBar(content, { changed, save, connection, test, testLabel = "Test connection", testable = () => true, hint = "Unsaved changes" }) {
-  const gate = testGate(connection || (() => null), test);
+function saveBar(content, { changed, save, connection, test, testLabel = "Test connection", testable = () => true, hint = "Unsaved changes", kept }) {
+  const gate = testGate(connection || (() => null), test, kept);
   const bar = h("div", { class: "save-bar" });
   let busy = "", problem = "";
   const note = h("span", { class: "save-note", role: "status" }), testNote = h("span", { class: "save-note", role: "status" });
@@ -436,7 +438,9 @@ function usesFullDocumentList() {
   const [page, section] = parts();
   return ["inbox", "vendors", "deleted"].includes(page) || (page === "settings" && ["vendors", "export"].includes(section));
 }
+const mailboxTests = new Map(); // integration ID -> the result of its last test on the open page
 window.addEventListener("hashchange", async () => {
+  mailboxTests.clear();
   try {
     if (usesFullDocumentList()) await reload("docs");
     applyHash();
@@ -3085,9 +3089,13 @@ function erpSetup(packageId, plugin) {
         draw(overview, "Test finished", unsaved());
         return "Test finished";
       }
-      const tried = await api("POST", "/api/erp-connection/try", { package: packageId, package_revision: adapter.package_revision,
-        origin: origin.value, company: company.value, credential: credential.value.trim() || null });
-      result.replaceChildren(...erpTestResult(tried).filter(Boolean));
+      const values = () => ({ origin: origin.value, company: company.value, credential: credential.value.trim() || null });
+      const sent = values();
+      const tried = await api("POST", "/api/erp-connection/try", { package: packageId, package_revision: adapter.package_revision, ...sent });
+      // The result does not describe values that were entered meanwhile or later.
+      const current = JSON.stringify(sent) === JSON.stringify(values());
+      result.replaceChildren(...(current ? erpTestResult(tried).filter(Boolean) : []));
+      origin.oninput = company.oninput = credential.oninput = () => result.replaceChildren();
       if (tried.outcome !== "connected") throw new Error(ERP_OUTCOMES[tried.outcome]);
       if (tried.health && tried.health.state !== "ready") throw new Error("The credential works, but the ERP reports a problem.");
       return ERP_OUTCOMES.connected;
@@ -4019,8 +4027,12 @@ function notificationForm(data, redraw, body) {
     save, test, testLabel: "Send a test", changed: () => settings.paused || edited(),
     hint: settings.paused ? "Save to turn notifications on again" : "Unsaved changes",
     connection: () => {
-      if (channel.value === "email") return recipient.value.trim() !== settings.recipient ? recipient.value.trim() || null : null;
-      return channel.value === "service" ? service.value || null : url.value || null;
+      // A saved address was not in use while another channel was chosen.
+      const switched = channel.value !== settings.channel;
+      const [entered, saved] = { email: [recipient.value.trim() !== settings.recipient && recipient.value.trim(), recipient.value.trim()],
+        service: [service.value, settings.service], webhook: [url.value, settings.url] }[channel.value];
+      const address = entered || switched && saved;
+      return address ? [channel.value, address] : null;
     },
   });
   body.headActions.replaceChildren(bar);
@@ -4467,7 +4479,12 @@ function serverSettings() {
   const mail = mailServerForm(s.smtp);
   const values = () => ({ mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() });
   const saved = values();
-  const changes = () => changesOf(saved, values());
+  const changes = () => {
+    const found = changesOf(saved, values());
+    // A new password is for the server that this page shows, even if another page changed it.
+    if (found.smtp && "password" in found.smtp) { const { host, port, security, username } = mail.values(); Object.assign(found.smtp, { host, port, security, username }); }
+    return found;
+  };
   const save = async () => { await api("PUT", "/api/settings", changes()); toast("Settings saved"); await reload("settings", "state"); render(); };
   const mailTest = h("div");
   const content = h("div", { class: "content", style: "max-width:820px" },
@@ -6294,7 +6311,8 @@ function integrationPage(id) {
   const lr = i.last_run || {};
   const tabs = i.kind === "email" ? [["autofill", "key", "Mailbox"], ["advanced", "doc", "Advanced"]] : [["autofill", "key", "Autofill"], ["config", "gear", "Configuration"], ["advanced", "doc", "Advanced"]];
   const [els, collect, mailbox] = integrationForm(i, tab === "config" ? "config" : "autofill");
-  const save = async () => { await api("PATCH", `/api/integrations/${i.id}`, collect()); toast("Saved"); await reload("integrations"); render(); };
+  const save = async () => { await api("PATCH", `/api/integrations/${i.id}`, collect()); mailboxTests.delete(i.id); toast("Saved"); await reload("integrations"); render(); };
+  if (!mailboxTests.has(i.id)) mailboxTests.set(i.id, {});
   let tabBody;
   if (tab === "advanced") {
     const inRun = h("input", { type: "checkbox", role: "switch", checked: i.in_run_all, "aria-label": "Part of Run all", onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { in_run_all: e.target.checked }); toast("Saved"); await reload("integrations"); } });
@@ -6311,7 +6329,7 @@ function integrationPage(id) {
   } else {
     tabBody = h("div", { class: "card", style: "background:var(--muted)" }, els);
   }
-  const bar = tab === "advanced" ? null : saveBar(tabBody, { save, changed: tracked(collect), ...mailbox });
+  const bar = tab === "advanced" ? null : saveBar(tabBody, { save, changed: tracked(collect), kept: mailboxTests.get(i.id), ...mailbox });
   if (bar?.testRow) tabBody.append(bar.testRow);
   // A run uses the saved settings.
   const whenSaved = (action) => () => bar?.changed() ? toast("Save your changes first.", true) : action();
@@ -6378,8 +6396,8 @@ async function poll() {
     const typing = document.activeElement && ["INPUT", "TEXTAREA", "SELECT", "IFRAME"].includes(document.activeElement.tagName);
     const sig = JSON.stringify([S.state.running, (S.run?.run?.items || []).map((i) => i.status), S.run?.live || []]);
     const vncOpen = !!$(".vnc-frame") && sig === window.__lastSig;
-    // Drawing the page again would drop the result of a test, so that only happens for news.
-    const testing = !!$(".test-row.testing") || !!$(".test-row.tested") && sig === window.__lastSig;
+    // Drawing the page again would drop a test. The page of an integration keeps a finished one.
+    const testing = !!$(".test-row.testing") || a !== "integration" && !!$(".test-row.tested");
     window.__lastSig = sig;
     const busy = testing || !!$(".modal-back") || !!$(".menu") || vncOpen || !!$(".save-bar.unsaved");
     if (!typing && !busy && !(a === "settings" && section === "backup") && (a === "collect" || a === "integration" || changed)) {

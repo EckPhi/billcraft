@@ -354,6 +354,8 @@ impl MailServer {
         if !host.is_empty() && host != smtp.host {
             host::check_mail_host(host)?;
         }
+        let server = |smtp: &SmtpSettings| (smtp.host.clone(), smtp.port, smtp.security.clone());
+        let before = server(smtp);
         smtp.port = self.port.unwrap_or(smtp.port);
         let password = self.password.filter(|value| value != crate::web::MASK);
         let replaced = password.is_some();
@@ -368,6 +370,12 @@ impl MailServer {
                 *value = new;
             }
         }
+        // Another server must not get the saved password.
+        let kept = !replaced && !smtp.password.is_empty() && !smtp.host.is_empty();
+        ensure!(
+            !kept || server(smtp) == before,
+            "The mail server changed, so enter its password again or clear it"
+        );
         Ok(replaced)
     }
 }

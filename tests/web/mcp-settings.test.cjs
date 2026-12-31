@@ -56,3 +56,10 @@ test('MCP client URL follows the public web origin and reverse proxy prefix', ()
   assert.equal(config.mcpServers['billcraft-plugins'].url, 'https://bills.example/apps/billcraft/mcp');
   assert.equal(config.mcpServers['billcraft-plugins'].headers.Authorization, 'Bearer private');
 });
+
+test('a new mail password is sent together with the server that the page shows', async () => {
+  const app = harness({ smtp: { host: 'smtp.example.com', port: 465, username: 'me', password: '********', from: 'me@example.com', security: 'tls' } });
+  app.nodes.find(n => n['aria-label'] === 'Password').value = 'marker';
+  await app.save();
+  assert.deepEqual(app.calls[0].body.smtp, { host: 'smtp.example.com', port: 465, username: 'me', password: 'marker', security: 'tls' });
+});

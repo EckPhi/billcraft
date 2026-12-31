@@ -576,7 +576,8 @@ async fn a_page_saves_only_the_settings_that_changed() -> anyhow::Result<()> {
         json!({"schedule": {"every_hours": 5}}),
         json!({"schedule": {"enabled": true}}),
         json!({"theme": "dark"}),
-        json!({"smtp": {"port": 587, "password": MASK}}),
+        json!({"smtp": {"port": 587, "password": "marker-secret"}}),
+        json!({"smtp": {"port": 587, "password": MASK, "from": "me@example.com"}}),
         // Only plugin sources and the desktop app change these.
         json!({"plugin_sources": [], "remote_instance_url": "https://other.example"}),
     ] {
@@ -597,6 +598,9 @@ async fn a_page_saves_only_the_settings_that_changed() -> anyhow::Result<()> {
         json!({"mcp_enabled": "yes"}),
         json!({"theme": "light", "schedule": {"every_hours": "often"}}),
         json!({"theme": "light", "smtp": {"host": "smtp.example.com:587"}}),
+        // The saved password is for another server.
+        json!({"theme": "light", "smtp": {"host": "other.example.com", "password": MASK}}),
+        json!({"theme": "light", "smtp": {"security": "none"}}),
     ] {
         let (status, _) = save(changes).await;
         assert!(status.is_client_error());
