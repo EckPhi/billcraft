@@ -906,7 +906,7 @@ included webhook sends the same `vendorSource`, and the included email lists the
 Send them if the destination has tags. They are additional information, so do not fail a delivery because
 of them. If the destination does not accept some of them, return a `note` next to the `reference`, for example
 `{"reference":"…","note":"Sent without the tag Office"}`. BillCraft shows it with the invoice's export. A
-`note` needs BillCraft 2.14.0, and results for each document of a batch cannot have one.
+`note` needs BillCraft 2.15.0, and results for each document of a batch cannot have one.
 
 #### Failure codes
 
@@ -973,10 +973,10 @@ HTTP endpoints name an exact `url` or a destination `urlField`. They can append 
 and the request can have a `query` object with text values, which BillCraft adds to the address. `maxCalls` (1 to 32)
 allows several requests to a lookup or a `json` endpoint in one delivery. All requests to endpoints with one of these
 settings share 30 seconds, or 5 in a connection test. Later ones get an `error`, so that there is time for the document. If such
-an endpoint is also in `temporaryEndpoints`, its requests never lead to a partial delivery. Both settings need BillCraft 2.14.0. POST accepts `json`, `json_pdf`
+an endpoint is also in `temporaryEndpoints`, its requests never lead to a partial delivery. Both settings need BillCraft 2.15.0. POST accepts `json`, `json_pdf`
 (injects `pdfBase64`), `json_pdf_batch` (injects it into each object in the ordered
 `documents` array), or `multipart` (takes a `field`, `filename` and optional text
-`fields` and attaches the original PDF; since BillCraft 2.14.0, a list of texts repeats a field). The host supplies declared headers, including
+`fields` and attaches the original PDF; since BillCraft 2.15.0, a list of texts repeats a field). The host supplies declared headers, including
 `headersField` and `credentialField`. Users may set `Host` in their own headers. BillCraft
 rejects `Content-Length`, `Transfer-Encoding`, and `Upgrade`. Redirects are disabled. Configured HTTP and HTTPS
 targets may be on private networks, including a locally hosted Paperless instance.

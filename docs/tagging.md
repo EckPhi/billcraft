@@ -135,7 +135,7 @@ never overwrite a different PDF at the same path: a filename collision adds the 
 
 ### Tags at the destination
 
-Some destinations have tags of their own and get the tags that an invoice shows:
+Some destinations have tags of their own. Since BillCraft 2.15.0, they get the tags that an invoice shows:
 
 | Destination | Tags |
 | --- | --- |
