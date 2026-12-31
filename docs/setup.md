@@ -128,7 +128,9 @@ and do not need desktop libraries. macOS uses the system WebKit framework.
 
 To publish a release, open [Actions → Release](https://github.com/EckPhi/billcraft/actions/workflows/release.yml),
 choose **Run workflow** and leave the version empty to release `main` with the version in `Cargo.toml`.
-Enter a version for a patch release or a prerelease. The workflow needs a passed CI run on `main`.
+Enter a version for a patch release or a prerelease. The workflow needs a passed CI run on `main`
+and waits up to an hour if CI is still running. Changes merged during the wait are not part of the release.
+To include them, cancel the waiting run and start a new one.
 It creates the tag and starts CI for it. If a job fails there, re-run the failed jobs of that CI run.
 
 You can also push a release tag such as `v1.2.3` or `v1.2.3-rc.1` yourself. When CI passes, the macOS ARM64 disk image
@@ -149,6 +151,9 @@ version, followed by the number of the CI run. It has the same downloads as a re
 image has the same version as its tag. A test build is always lower than the release it leads to.
 BillCraft never offers test builds as a new version, and they do not limit which version you can
 release. Plugins that need the next version can be installed in them.
+
+CI keeps the ten newest test builds on GitHub and deletes older ones with their tags. Their Docker
+images stay available.
 
 A newer build can upgrade the data folder, and an older version cannot open it afterwards. Use test
 builds with their own data folder.
