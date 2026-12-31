@@ -840,6 +840,10 @@ fn pair(
     };
     let mut taken = vec![false; pdfs.len()];
     let mut found = vec![None; xmls.len()];
+    static DATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(^|[^0-9])20[0-9]{2}(?:-[0-9]{2}-|[0-9]{2})[0-9]{2}([^0-9]|$)")
+            .expect("date in a file name")
+    });
     let number = |read: &Reading| read.data().map(|data| data.number.clone());
     type Pdf<'a> = (&'a str, Option<Reading>);
     type File<'a> = (&'a str, &'a Reading);
@@ -848,8 +852,17 @@ fn pair(
         inside.is_some() && inside == number(read)
     };
     let by_stem = |(pdf, _): &Pdf, (xml, _): &File| stem(pdf) == stem(xml);
-    let by_number = |(pdf, _): &Pdf, (_, read): &File| {
-        number(read).is_some_and(|number| number.len() >= 4 && has_number(&letters(pdf), &number))
+    let by_number = |(name, _): &Pdf, (_, read): &File| {
+        // Nobody sends more, and comparing every name would take long.
+        let few = pdfs.len() <= 100;
+        let Some(number) = number(read).filter(|number| few && number.len() >= 4) else {
+            return false;
+        };
+        // The longest file names that systems allow. An email can claim any length.
+        let name: String = name.chars().take(255).collect();
+        // "2026-12-05-RE-1001.pdf" names invoice RE-1001.
+        let undated = DATE.replace_all(&name, "$1 $2");
+        has_number(&letters(&name), &number) || has_number(&letters(&undated), &number)
     };
     let only = |(pdf, _): &Pdf, _: &File| {
         alone && pdfs.len() == 1 && xmls.len() == 1 && !crate::mail_check::names_other_document(pdf)

@@ -803,6 +803,7 @@ async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
     s["browserFound"] = json!(crate::cdp::find_chrome().is_some());
     s["pdfTools"] = json!(crate::pdf_text::Tools::from_env().complete());
     s["version"] = json!(env!("BILLCRAFT_VERSION"));
+    s["newerRelease"] = json!(app.store.newer_release.get(&app.store));
     s["passwordProtected"] = json!(web.password.is_some());
     s["vnc"] = json!(app.vnc.get().is_some());
     s["docTypes"] = json!(DOC_TYPES);
