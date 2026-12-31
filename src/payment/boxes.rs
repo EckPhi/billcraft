@@ -13,8 +13,6 @@ use std::sync::LazyLock;
 #[derive(Debug, Serialize)]
 pub struct Boxes {
     pub page: u32,
-    /// How many pages can be shown.
-    pub pages: u32,
     /// Tesseract read some of the text, so it can contain mistakes.
     pub ocr: bool,
     /// Why the page has no boxes, if it is a scan that could not be read.
@@ -28,18 +26,17 @@ pub struct ValueBox {
     /// Left, top, right and bottom as shares of the page.
     pub region: [f64; 4],
     /// The value as BillCraft saves it, for each kind of field that it fits: "date", "amount",
-    /// "iban", "bic" or "email". Every text fits a text field.
+    /// "iban", "bic", "email", "phone" or "website". Every text fits a text field.
     pub values: BTreeMap<&'static str, String>,
 }
 
 /// More than anyone can pick from.
 const MAX_BOXES: usize = 1000;
 
-pub async fn read(pdf: &[u8], page: u32, pages: u32) -> Result<Boxes> {
+pub async fn read(pdf: &[u8], page: u32) -> Result<Boxes> {
     let read = local::page_words(&worker::tools(), pdf, page).await?;
     Ok(Boxes {
         page,
-        pages,
         ocr: read.ocr,
         problem: read.problem,
         boxes: group(&read.words),
@@ -95,6 +92,20 @@ fn columns(line: &[Word]) -> Vec<&[Word]> {
     .collect()
 }
 
+/// Words with no more than a normal space between them. The cells of a table can be only a little
+/// further apart, and a quantity is not the start of the price next to it.
+fn close_together(words: &[Word]) -> bool {
+    let letters: usize = words.iter().map(|word| word.text.chars().count()).sum();
+    let width: f64 = words
+        .iter()
+        .map(|word| word.region[2] - word.region[0])
+        .sum();
+    let space = 0.8 * width / letters.max(1) as f64;
+    words
+        .windows(2)
+        .all(|pair| pair[1].region[0] - pair[0].region[2] <= space)
+}
+
 /// A value with a form that is easy to recognize, and how many words it has.
 fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
     static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
@@ -141,7 +152,7 @@ fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
                 return found(count, text, [("date", date)].into());
             }
         }
-        if AMOUNT.is_match(&text) {
+        if AMOUNT.is_match(&text) && close_together(&words[at..at + count]) {
             if let Some(mut amount) = printed_decimal(&text) {
                 // Printed with two decimals, so shown with them.
                 let decimals = amount.split_once('.').map_or(0, |(_, part)| part.len());
@@ -157,7 +168,7 @@ fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
     let after = |labels: &[&str]| {
         let before = at.checked_sub(1).map(|index| &words[index].text);
         before.is_some_and(|word| {
-            let word = word.trim_end_matches(':').to_lowercase();
+            let word = word.trim_end_matches([':', '.']).to_lowercase();
             word.split('/').any(|part| labels.contains(&part))
         })
     };
@@ -171,11 +182,101 @@ fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
             return found(1, text, [("email", email)].into());
         }
     }
+    let website = |text: &str| {
+        let site = super::invoice::normalize("vendor_website", text)?;
+        text.contains('.').then_some(site)
+    };
+    let lower = text.to_lowercase();
+    if ["www.", "http://", "https://"]
+        .iter()
+        .any(|start| lower.starts_with(start))
+        || after(&["web", "website", "internet", "homepage"])
+    {
+        if let Some(site) = website(&text) {
+            return found(1, text, [("website", site)].into());
+        }
+    }
+    // The groups of a phone number, a tax number or a payment reference belong together.
+    let group = |word: &Word, more: &str| {
+        let text = word.text.trim_end_matches([',', ';']);
+        text.contains(|c: char| c.is_ascii_digit())
+            && (text.chars()).all(|c| c.is_ascii_digit() || more.contains(c))
+    };
+    let groups = |more: &str| {
+        let rest = words[at..].iter();
+        let mut count = rest.take_while(|word| group(word, more)).count();
+        // A comma ends a value.
+        let comma = |word: &Word| word.text.ends_with([',', ';']);
+        if let Some(end) = words[at..at + count].iter().position(comma) {
+            count = end + 1;
+        }
+        count
+    };
+    let phone_label = after(&[
+        "tel",
+        "telefon",
+        "telephone",
+        "phone",
+        "mobil",
+        "mobile",
+        "fax",
+        "telefax",
+    ]);
+    if phone_label || text.starts_with('+') || text.starts_with("(+") {
+        let dash = |word: &Word| matches!(word.text.as_str(), "-" | "–" | "/");
+        let count = (words[at..].iter())
+            .take_while(|word| group(word, "+()./-") || dash(word))
+            .count();
+        for count in (1..=count).rev() {
+            let text: Vec<_> = (words[at..at + count].iter())
+                .map(|word| word.text.as_str())
+                .collect();
+            let text = text.join(" ").trim_end_matches([',', ';', '.']).to_owned();
+            if let Some(phone) = phone(&text) {
+                return found(count, text, [("phone", phone)].into());
+            }
+        }
+    }
+    let named = at.checked_sub(1).is_some_and(|index| {
+        let name = words[index].text.trim_end_matches(['.', ':']);
+        NUMBER_NAME.is_match(name)
+    });
+    let count = groups("./-");
+    if count > 1
+        && (named || at + count == words.len())
+        && close_together(&words[at..at + count])
+        && (1..count).all(|index| {
+            let word = words[at + index].text.trim_end_matches([',', ';']);
+            !DATE.is_match(word) && !AMOUNT.is_match(word)
+        })
+    {
+        let text = joined(count)?;
+        if text.bytes().filter(u8::is_ascii_digit).count() >= 5 {
+            let values = phone(&text).map(|phone| ("phone", phone)).into_iter();
+            return found(count, text, values.collect());
+        }
+    }
     let digits = text.bytes().filter(u8::is_ascii_digit).count();
-    // Postal codes stay in their address.
-    let code =
-        digits >= 3 && text.chars().count() >= 5 && (digits < text.len() || at + 1 == words.len());
-    (code && !text.contains(',')).then(|| found(1, text, BTreeMap::new()))?
+    // Postal codes stay in their address, as in "Springfield, IL 62704".
+    let last = at + 1 == words.len();
+    let state = at.checked_sub(1).is_some_and(|index| {
+        let word = &words[index].text;
+        word.ends_with(',') || (word.len() == 2 && word.bytes().all(|b| b.is_ascii_uppercase()))
+    });
+    let postal = digits == 5 && state && !named;
+    let code = digits >= 3
+        && text.chars().count() >= 5
+        && (digits < text.len() || named || (last && !postal));
+    let values = phone(&text).map(|phone| ("phone", phone)).into_iter();
+    (code && !text.contains(',')).then(|| found(1, text, values.collect()))?
+}
+
+/// The names of numbers, such as "Rechnungsnummer" or "Kd.Nr".
+static NUMBER_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(?:nummer|number|\bnr|\bno)$").expect("valid pattern"));
+
+fn phone(text: &str) -> Option<String> {
+    super::invoice::normalize("vendor_phone", &text.replace('–', "-"))
 }
 
 /// The other text of a line, unless it only names the value next to it.
@@ -183,7 +284,7 @@ fn text_box(words: &[Word]) -> Option<ValueBox> {
     static LABEL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)(?:nummer|\bnr\.?|datum|betrag|summe|number|\bno\.?|date|total|amount|\bbis|\bam|\bdue)(?: (?:eur|chf|usd|€))?$",
-            r"|^(?:iban|bic|swift|uid|ust|vat|tel|fax|e-?mail|web|eur|chf|usd|€)\b"
+            r"|^(?:iban|bic|swift|uid|ust|vat|tel\w*|phone|mobile?|fax|e-?mail|web|eur|chf|usd|€)\b"
         ))
         .expect("valid pattern")
     });
@@ -302,10 +403,55 @@ mod tests {
         );
         assert_eq!(
             plain("Müller & Co | UID: ATU12345675 · Tel. +43 732 555 010"),
-            ["Müller & Co", "ATU12345675", "Tel. +43 732 555 010"]
+            ["Müller & Co", "ATU12345675", "+43 732 555 010"]
+        );
+        // Groups of digits are one number.
+        assert_eq!(
+            plain("Referenz 21 00000 00003 13947 14300 09017"),
+            ["Referenz", "21 00000 00003 13947 14300 09017"]
+        );
+        assert_eq!(plain("Steuernummer: 09 123/4567"), ["09 123/4567"]);
+        assert_eq!(plain("Steuernummer 09 123/4567"), ["09 123/4567"]);
+        assert_eq!(
+            plain("Kundennummer 20418 Rechnungsnummer 2026001187"),
+            ["20418", "2026001187"]
+        );
+        assert_eq!(plain("Springfield, IL 62704"), ["Springfield, IL 62704"]);
+        assert_eq!(
+            plain("Wien 12, Ring 5 1010 Wien"),
+            ["Wien 12, Ring 5 1010 Wien"]
         );
         // An amount of another column is not the end of a number.
         assert_eq!(plain("2 | 180,00 | 360,00"), ["180,00", "360,00"]);
+    }
+
+    #[test]
+    fn phone_numbers_and_websites_are_without_their_label() {
+        let phone = |line, value| one(line, "phone", value, value);
+        phone("Tel. +43 1 5123456", "+43 1 5123456");
+        phone("Telefon: 0732 / 555 010", "0732 / 555 010");
+        phone("Phone (555) 010-2030", "(555) 010-2030");
+        one(
+            "www.alpenstrom.example",
+            "website",
+            "www.alpenstrom.example",
+            &crate::payment::invoice::normalize("vendor_website", "www.alpenstrom.example")
+                .unwrap(),
+        );
+    }
+
+    #[test]
+    fn a_quantity_is_not_the_start_of_the_price_next_to_it() {
+        let word = |text: &str, left: f64| Word {
+            text: text.into(),
+            line: 1,
+            region: [left, 0.1, left + 0.01 * text.len() as f64, 0.12],
+        };
+        // A little more than a letter apart.
+        let found = group(&[word("10", 0.1), word("180,00", 0.133)]);
+        assert_eq!(found.last().unwrap().text, "180,00");
+        let found = group(&[word("10", 0.1), word("180,00", 0.125)]);
+        assert_eq!(found[0].values["amount"], "10180.00");
     }
 
     #[test]
@@ -331,7 +477,7 @@ mod tests {
         }
         let pdf = include_bytes!("../../tests/fixtures/payment-slips/attached.pdf");
         let pages = crate::payment::qr::page_count(pdf).await?;
-        let read = read(pdf, pages, pages).await?;
+        let read = read(pdf, pages).await?;
         let has = |kind, value: &str| {
             let mut values = read.boxes.iter().filter_map(|found| found.values.get(kind));
             values.any(|found| found == value)

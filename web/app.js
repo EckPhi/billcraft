@@ -1114,24 +1114,28 @@ function reviewFold(d, title, ...content) {
   return { element, summary: (value, check) => { text.replaceChildren(check ? h("span", { class: "fold-check" }, check) : value || "Empty"); } };
 }
 
-const PICK_KINDS = { date: "a date", amount: "an amount", iban: "an IBAN", bic: "a BIC", email: "an email address" };
-const pickFits = (target, box) => target.kind === "text" || Boolean(box.values[target.kind]);
+const PICK_KINDS = { date: "a date", amount: "an amount", iban: "an IBAN", bic: "a BIC", email: "an email address",
+  phone: "a phone number", website: "a website" };
+// A name in capitals can look like a BIC, and most numbers can be a phone number.
+const SURE_KINDS = ["date", "amount", "iban", "email", "website"];
+const pickFits = (target, box) => target.kind === "text" || Boolean(box.values[target.kind] && !(target.positive && box.values[target.kind].startsWith("-")));
 const pickValue = (target, box) => box.values[target.kind] ?? box.text;
 
 /** The box that a field has its value from. The same value can be printed several times. */
 function boxOfField(target, page, boxes) {
   const value = target.value().trim();
   const evidence = target.evidence();
-  if (!value || evidence?.page !== page) return null;
+  // What a person typed or saved has no place. It can still be on the page.
+  if (!value || (evidence && evidence.page !== page)) return null;
   const compact = (text) => text.replace(/\s/g, "").toLowerCase();
   const equal = boxes.filter((box) => pickFits(target, box) && (target.kind === "amount"
     ? decimalKey(pickValue(target, box)) === decimalKey(value) : compact(pickValue(target, box)) === compact(value)));
-  const [left, top, right, bottom] = evidence.region || [0, 0, 0, 0];
+  const [left, top, right, bottom] = evidence?.region || [0, 0, 0, 0];
   const inside = ({ region }) => {
     const [x, y] = [(region[0] + region[2]) / 2, (region[1] + region[3]) / 2];
     return left <= x && x <= right && top <= y && y <= bottom;
   };
-  return (evidence.region && equal.find(inside)) || equal.find((box) => evidence.quote?.includes(box.text)) || equal[0] || null;
+  return (evidence?.region && equal.find(inside)) || equal.find((box) => evidence?.quote?.includes(box.text)) || equal[0] || null;
 }
 
 /** The fields that a value of the document can go to, and the last pick to undo. */
@@ -1140,14 +1144,15 @@ function valuePicker() {
   let undoes = null;
   const picker = {
     targets, active: null, undo: null, view: null,
-    /** A target has a label, a kind, its input, evidence(), mark(evidence) and snapshot(), which returns how to go back. */
+    /** A target has a label, a kind, its input, evidence(), mark(evidence), snapshot() and restore(snapshot). */
     add(name, target) {
       const known = targets.get(name);
       if (known?.input !== target.input) {
         target.input.addEventListener("focus", () => picker.activate(name));
+        // A field that already has the focus can take another value.
+        target.input.addEventListener("click", () => picker.activate(name));
         // Undo would lose what was typed after the pick.
         target.input.addEventListener("input", () => { if (undoes === name) picker.saved(); });
-        if (undoes === name) picker.saved();
         target.input.addEventListener("blur", (event) => { if (!picker.view?.contains(event.relatedTarget)) picker.activate(null); });
       }
       targets.set(name, { ...target, value: target.value ?? (() => String(target.input.value ?? "")) });
@@ -1163,8 +1168,8 @@ function valuePicker() {
       const target = targets.get(name);
       if (!target?.input.isConnected) return;
       if (target.input.disabled) return picker.view.draw("BillCraft is still saving. Try again in a moment.");
-      if (!pickFits(target, box)) return picker.view.draw(`“${box.text}” is not ${PICK_KINDS[target.kind]}, so ${target.label} did not change.`);
-      const back = target.snapshot();
+      if (!pickFits(target, box)) return picker.view.draw(`“${box.text}” is not ${target.positive && box.values.amount ? "an amount to transfer" : PICK_KINDS[target.kind]}, so ${target.label} did not change.`);
+      const before = target.snapshot();
       undoes = null;
       const value = pickValue(target, box);
       target.input.value = value;
@@ -1173,7 +1178,12 @@ function valuePicker() {
       target.mark({ page, quote: box.text, region: box.region });
       picker.active = null;
       undoes = name;
-      picker.undo = () => { picker.undo = undoes = null; back(); picker.view.draw(`${target.label} is back to what it was.`); };
+      picker.undo = () => { 
+        picker.undo = undoes = null;
+        // The payment details can be drawn again in the meantime.
+        targets.get(name).restore(before);
+        picker.view.draw(`${target.label} is back to what it was.`);
+      };
       picker.view.draw(`${target.label} is now ${value}.${name.startsWith("pay_") ? " Check the payment details, then save." : ""}`, box);
     },
     // What was saved can't be undone here.
@@ -1185,9 +1195,9 @@ function valuePicker() {
 }
 
 /** Fetches the pages one after another, because the server draws only a few at a time. */
-async function fetchPage(path, org, live) {
+async function fetchPage(path, org, live, signal) {
   for (let attempt = 0; ; attempt += 1) {
-    const response = await fetch(instancePath(path), { credentials: "same-origin", headers: { "X-Org": org } });
+    const response = await fetch(instancePath(path), { credentials: "same-origin", headers: { "X-Org": org }, signal });
     if (response.ok || !live()) return response;
     if (response.status !== 429 || attempt === 5) throw Object.assign(new Error("Page unavailable"), { status: response.status });
     await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
@@ -1214,6 +1224,10 @@ function reviewViewer(d, picker) {
   let message = null;
   let marked = null;
   let started = false;
+  // The text of a new PDF is read after it arrives.
+  let waiting = false;
+  const leaving = new AbortController();
+  const fetchHere = (path) => fetchPage(path, org, live, leaving.signal);
 
   const show = (next, why) => {
     mode = next;
@@ -1264,9 +1278,9 @@ function reviewViewer(d, picker) {
     // The most likely fields first: codes are numbers, other text is a name or an address.
     const code = /\d{3}/.test(box.text) && !/\s/.test(box.text);
     const codes = ["invoice_id", "pay_reference", "po_number", "vendor_vat_id", "vendor_tax_id", "credited_invoice"];
-    const typed = Object.keys(box.values).length > 0;
+    const typed = SURE_KINDS.some((kind) => box.values[kind]);
     const options = picker.open().filter(([, target]) => (typed ? target.kind !== "text" : true) && pickFits(target, box));
-    const rank = ([name, target]) => (!typed && codes.includes(name) !== code ? 2 : 0) + (target.value().trim() ? 1 : 0);
+    const rank = ([name, target]) => (!typed && target.kind === "text" && codes.includes(name) !== code ? 2 : 0) + (target.value().trim() ? 1 : 0);
     options.sort((a, b) => rank(a) - rank(b));
     if (!options.length) return draw("No field on this invoice takes this value.");
     const close = popup(button, [h("div", { class: "mh" }, "Use this value as"), options.map(([name, target]) =>
@@ -1334,16 +1348,17 @@ function reviewViewer(d, picker) {
       clear();
       document.body.classList.remove("picking");
       for (const [type, listener] of listeners) window.removeEventListener(type, listener, true);
-      // The click after the drop comes first.
-      setTimeout(() => { dragged = false; }, 0);
     };
     const drop = () => {
       const dropped = ghost && live();
       stop();
+      // The click after the drop comes first.
+      setTimeout(() => { dragged = false; }, 0);
       if (!dropped) return;
       if (over) picker.use(over, box, page);
       else draw();
     };
+    // The mouse button can still be down, and the next press starts anew.
     const abort = () => { const shown = ghost; stop(); if (shown) draw(); };
     const listeners = [["pointermove", move], ["pointerup", drop], ["pointercancel", abort], ["blur", abort],
       ["keydown", (event) => { if (event.key === "Escape" && ghost) { event.preventDefault(); event.stopPropagation(); abort(); } }]];
@@ -1359,8 +1374,9 @@ function reviewViewer(d, picker) {
         // The field keeps the focus while a person chooses its value.
         onmousedown: (event) => event.preventDefault(),
         onpointerdown: (event) => drag(event, box, page.number),
-        onclick: () => {
-          if (dragged) return;
+        onclick: (event) => {
+          // The Enter key also clicks, without a mouse.
+          if (dragged && event.detail) return;
           if (picker.active) picker.use(picker.active, box, page.number);
           else menu(button, box, page.number);
         } });
@@ -1379,22 +1395,20 @@ function reviewViewer(d, picker) {
     });
     page.area.append(...buttons);
   };
-  let queue = Promise.resolve();
-  const loadPage = (page, found) => {
-    page.loading ??= queue = queue.then(async () => {
-      if (!live()) return;
-      const path = `/api/documents/${d.id}/payment/pages/${page.number}`;
+  const path = (number) => `/api/documents/${d.id}/payment/pages/${number}`;
+  const loadPage = (page, picture) => {
+    page.loading ??= (async () => {
       try {
-        const url = URL.createObjectURL(await (await fetchPage(path, org, live)).blob());
+        const url = URL.createObjectURL(await (picture ?? await fetchHere(path(page.number))).blob());
         page.image.onload = page.image.onerror = () => URL.revokeObjectURL(url);
         page.image.src = url;
         page.area.classList.remove("loading");
       } catch { page.note.textContent = "This page can't be shown here. Use Show PDF."; }
-      try {
-        addBoxes(page, found ?? await (await fetchPage(`${path}/boxes`, org, live)).json());
-      } catch { page.note.textContent ||= "The values of this page could not be read. Type them into the fields."; }
-      draw(message ?? undefined);
-    });
+    })();
+    // A scan can take a while to read, and its picture does not wait for that.
+    page.reading ??= fetchHere(`${path(page.number)}/boxes`).then((response) => response.json()).then((found) => addBoxes(page, found))
+      .catch(() => { page.note.textContent ||= "The values of this page could not be read. Type them into the fields."; })
+      .then(() => { if (live()) draw(message ?? undefined); });
     return page.loading;
   };
   const near = new IntersectionObserver((entries) => {
@@ -1404,27 +1418,31 @@ function reviewViewer(d, picker) {
       loadPage([...pages.values()].find((page) => page.area === target));
     }
   }, { root: scroll, rootMargin: "400px" });
-  /** Without readable pages, the PDF is shown as before. */
+  /** Without pages, the PDF is shown as before. */
   const load = async () => {
     if (pages.size) return show("pages");
     if (started) return;
     started = true;
-    const loading = "Loading the values of the document…";
-    show("pages", loading);
+    const again = mode === "pdf";
+    if (!again) show("pages", "Loading the document…");
     try {
-      const found = await (await fetchPage(`/api/documents/${d.id}/payment/pages/1/boxes`, org, live)).json();
-      for (let number = 1; number <= found.pages; number += 1) {
+      const picture = await fetchHere(path(1));
+      const count = Number(picture.headers.get("X-Document-Pages")) || 1;
+      for (let number = 1; number <= count; number += 1) {
         const page = { number, image: h("img", { alt: `Page ${number}` }), note: h("p", { class: "muted small" }) };
         page.area = h("div", { class: "viewer-page loading" }, page.image);
         pages.set(number, page);
         list.append(page.area, page.note);
       }
-      if (found.pages === 20) list.append(h("p", { class: "muted small" }, "Only the first 20 pages can be shown here. Use Show PDF for more."));
+      if (count === 20) list.append(h("p", { class: "muted small" }, "Only the first 20 pages can be shown here. Use Show PDF for more."));
       const [first, ...others] = pages.values();
-      await loadPage(first, found);
-      if (mode === "pages" && message === loading) draw();
+      const reading = "Reading the values of the page…";
+      if (mode === "pages" || again) show("pages", reading);
+      loadPage(first, picture);
+      first.reading.then(() => { if (message === reading) draw(); });
       for (const page of others) near.observe(page.area);
     } catch (error) {
+      waiting = error.status === 404;
       if (live()) show("pdf", error.status === 404 ? "Values can be picked once the text of the PDF is read." : "The values of this PDF could not be read.");
     } finally { started = false; }
   };
@@ -1432,7 +1450,8 @@ function reviewViewer(d, picker) {
     id: d.id, org, element, draw, paint, load,
     contains: (node) => Boolean(node) && element.contains(node),
     // The text of a new PDF can arrive while its invoice is open.
-    retry() { if (mode === "pdf" && !pages.size) load(); },
+    retry() { if (waiting && !pages.size) load(); },
+    leave() { leaving.abort(); },
     // A small screen shows the document above the form, and a dialog covers it.
     ready: () => element.isConnected && innerWidth > 900 && !document.querySelector("dialog[open]"),
     async show(evidence) {
@@ -1454,7 +1473,7 @@ function reviewViewer(d, picker) {
       await page.loading;
       let { region } = evidence;
       if (!region && evidence.quote) {
-        region = await fetchPage(`/api/documents/${d.id}/payment/pages/${page.number}/place?quote=${encodeURIComponent(evidence.quote)}`, org, live)
+        region = await fetchHere(`${path(page.number)}/place?quote=${encodeURIComponent(evidence.quote)}`)
           .then((response) => response.json()).then((found) => found.region, () => null);
       }
       if (!region || !live()) return;
@@ -1485,6 +1504,8 @@ function creditNoteQuestion(d, heading, negative, org, answer) {
 }
 
 function docPane(d, extra, review, sourceLabel) {
+  // The server stops reading a scan that nobody looks at.
+  openViewer?.leave?.();
   if (!d) {
     return h("section", { class: "pane" }, h("div", { class: "pane-empty" }, h("div", {}, icon("pointer", "big"), h("div", { style: "margin:10px 0 14px" }, "Choose an invoice to preview"),
       h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), "Add Integration"))));
@@ -1551,7 +1572,7 @@ function docPane(d, extra, review, sourceLabel) {
     if (review && labels[name] && !["vendor", "currency"].includes(name)) {
       picks.add(name, {
         label: vendorLabels[name] ? `Vendor ${vendorLabels[name].replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase())}` : labels[name],
-        kind: { date: "date", amount: "amount", vendor_email: "email" }[name] || "text", input,
+        kind: { date: "date", amount: "amount", vendor_email: "email", vendor_phone: "phone", vendor_website: "website" }[name] || "text", input,
         evidence: () => placeOfSource(knownSource(name, Object.hasOwn(selectedSources, name) ? selectedSources[name] : savedSources[name], suggested[name], input.value)),
         mark(evidence) {
           selectedSources[name] = { kind: "manual", evidence };
@@ -1560,18 +1581,18 @@ function docPane(d, extra, review, sourceLabel) {
           picks.changed();
         },
         snapshot() {
-          const before = { value: input.value, edited: edited.has(name), chosen: Object.hasOwn(selectedSources, name), source: selectedSources[name] };
-          return () => {
-            input.value = before.value;
-            if (!before.edited) edited.delete(name);
-            if (before.chosen) selectedSources[name] = before.source;
-            else delete selectedSources[name];
-            paintSource(name);
-            paintHint(name);
-            retainDraft();
-            if (name === "amount") askForType();
-            summarize();
-          };
+          return { value: input.value, edited: edited.has(name), chosen: Object.hasOwn(selectedSources, name), source: selectedSources[name] };
+        },
+        restore(before) {
+          input.value = before.value;
+          if (!before.edited) edited.delete(name);
+          if (before.chosen) selectedSources[name] = before.source;
+          else delete selectedSources[name];
+          paintSource(name);
+          paintHint(name);
+          retainDraft();
+          if (name === "amount") askForType();
+          summarize();
         },
       });
     }
@@ -1936,15 +1957,15 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       },
       snapshot() {
         const names = Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name];
-        const before = { value: input.value, changed: names.filter((key) => changedFields.has(key)), chosen: Object.hasOwn(selected, path), source: selected[path] };
-        return () => {
-          input.value = before.value;
-          for (const key of names) if (!before.changed.includes(key)) changedFields.delete(key);
-          if (before.chosen) selected[path] = before.source;
-          else delete selected[path];
-          paint();
-          rememberDraft();
-        };
+        return { value: input.value, names, changed: names.filter((key) => changedFields.has(key)), chosen: Object.hasOwn(selected, path), source: selected[path] };
+      },
+      restore(before) {
+        input.value = before.value;
+        for (const key of before.names) if (!before.changed.includes(key)) changedFields.delete(key);
+        if (before.chosen) selected[path] = before.source;
+        else delete selected[path];
+        paint();
+        rememberDraft();
       },
     });
     scalarControls[scalarPaths[name]] = field(label, h("div", { "data-field": name }, input, indicator, suggestions));
@@ -2693,7 +2714,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         if (fieldName === "currency") continue;
         inboxReview.picks.add(`pay_${fieldName}`, {
           label: { payee: "Payee", reference: "Payment reference", remittance: "Payment text" }[fieldName] || PAYMENT_FIELDS[fieldName],
-          kind: { amount: "amount", iban: "iban", bic: "bic" }[fieldName] || "text", input,
+          kind: { amount: "amount", iban: "iban", bic: "bic" }[fieldName] || "text", positive: true, input,
           // An account that is offered but not confirmed yet is not in the input.
           value: () => input.value || summary?.offered(fieldName)?.candidate.value || "",
           evidence: () => placeOfSource(currentSource(fieldName)) ?? summary?.offered(fieldName)?.candidate.evidence ?? null,
@@ -2704,16 +2725,16 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
           },
           snapshot() {
             const parts = ["fields", "changes", "adoptions", "adoptedSources", "changedAt"];
-            const before = parts.map((part) => [part, Object.hasOwn(draft[part], fieldName), draft[part][fieldName]]);
-            return () => {
-              for (const [part, had, value] of before) {
-                if (had) draft[part][fieldName] = value;
-                else delete draft[part][fieldName];
-              }
-              input.value = draft.fields[fieldName] ?? "";
-              paintSource(fieldName);
-              summary.draw();
-            };
+            return parts.map((part) => [part, Object.hasOwn(draft[part], fieldName), draft[part][fieldName]]);
+          },
+          restore(before) {
+            for (const [part, had, value] of before) {
+              if (had) draft[part][fieldName] = value;
+              else delete draft[part][fieldName];
+            }
+            input.value = draft.fields[fieldName] ?? "";
+            paintSource(fieldName);
+            summary.draw();
           },
         });
       }

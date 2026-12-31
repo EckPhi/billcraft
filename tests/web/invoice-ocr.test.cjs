@@ -775,6 +775,9 @@ test('a value picked from the page counts as typed, keeps its place and can be u
   input.input();
   assert.equal(picker.undo, null);
 
+  picker.use('vendor_phone', box('Bahnhofstraße 12'), 1);
+  assert.equal(value('vendor_phone'), '');
+
   picker.use('amount', box('1.542,00', { amount: '1542.00' }), 1);
   await ctx.acceptInboxInvoice(doc, review);
   const saved = requests.find(({ method }) => method === 'PATCH')?.body;
@@ -792,6 +795,8 @@ test('the box of a field is the one at its place, not another with the same valu
   const find = (...args) => ctx.boxOfField(target(...args), 1, [first, second]);
   assert.equal(find('100', { page: 1, region: [0.7, 0.49, 1, 0.53] }), second);
   assert.equal(find('100', { page: 1 }), first);
+  // A typed value has no place, but can be on the page.
+  assert.equal(find('100', null), first);
   assert.equal(find('100', { page: 2 }), null);
   assert.equal(find('101', { page: 1 }), null);
   assert.equal(find('', { page: 1 }), null);

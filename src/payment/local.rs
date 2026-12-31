@@ -189,8 +189,8 @@ pub(super) struct PageWords {
     pub problem: Option<String>,
 }
 
-/// The words of one page for a person who picks values from it. A person checks each value, so unlike `read`, this keeps the text of a page that is partly
-/// an image.
+/// The words of one page for a person who picks values from it. A person checks each value, so
+/// unlike `read`, this keeps the text of a page that is partly an image.
 pub(super) async fn page_words(tools: &Tools, pdf: &[u8], page: u32) -> Result<PageWords> {
     let started = Instant::now();
     let left = || PAGE_TIME.saturating_sub(started.elapsed());
@@ -224,7 +224,8 @@ pub(super) async fn page_words(tools: &Tools, pdf: &[u8], page: u32) -> Result<P
         .run_up_to("pdftotext", &args, left(), MAX_OUTPUT)
         .await
         .map_err(|error| anyhow!(failed(error, "Poppler")))?;
-    let read = embedded(&String::from_utf8_lossy(&text)).pop();
+    let turned = turned(tools, &input, page, left()).await;
+    let read = one_page(&String::from_utf8_lossy(&text), turned);
     let Some(Page {
         mut words, area, ..
     }) = read
@@ -397,12 +398,43 @@ pub async fn place(pdf: &[u8], page: u32, quote: &str) -> Option<[f64; 4]> {
         &input,
         "-",
     ];
-    let output = worker::tools()
-        .run_up_to("pdftotext", &args, Duration::from_secs(10), MAX_OUTPUT)
+    let tools = worker::tools();
+    let time = Duration::from_secs(10);
+    let output = tools
+        .run_up_to("pdftotext", &args, time, MAX_OUTPUT)
         .await
         .ok()?;
-    let mut pages = embedded(&String::from_utf8_lossy(&output));
-    find(&mut pages.first_mut()?.words, quote)
+    let turned = turned(&tools, &input, page, time).await;
+    let mut page = one_page(&String::from_utf8_lossy(&output), turned)?;
+    find(&mut page.words, quote)
+}
+
+/// Whether the page is shown turned by a quarter. Poppler then gives the places of the words on the
+/// turned page, but its size before that.
+async fn turned(tools: &Tools, input: &str, page: u32, time: Duration) -> bool {
+    let number = page.to_string();
+    let args = ["-f", &number, "-l", &number, input];
+    let Ok(info) = tools.run_up_to("pdfinfo", &args, time, MAX_OUTPUT).await else {
+        return false;
+    };
+    let info = String::from_utf8_lossy(&info);
+    let turn = info.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        (name.starts_with("Page ") && name.ends_with(" rot")).then(|| value.trim())
+    });
+    matches!(turn, Some("90" | "270"))
+}
+
+/// The output of Poppler for a single page.
+fn one_page(text: &str, turned: bool) -> Option<Page> {
+    static SIZE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"<page width="([\d.]+)" height="([\d.]+)""#).expect("valid pattern")
+    });
+    if turned {
+        let text = SIZE.replace(text, r#"<page width="$2" height="$1""#);
+        return embedded(&text).pop();
+    }
+    embedded(text).pop()
 }
 
 /// Compares without spaces, because a quote keeps the columns of its line apart with them.
@@ -659,6 +691,32 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn words_of_a_turned_page_are_where_they_are_shown() -> Result<()> {
+        if worker::tools().find("pdftotext").is_none() || worker::tools().find("pdfinfo").is_none()
+        {
+            eprintln!("skipped: Poppler is not installed");
+            return Ok(());
+        }
+        // Upright on the turned page: 500 of 842 from the left and 100 of 595 from the top.
+        let content = "BT /F1 12 Tf 0 1 -1 0 100 500 Tm (Rechnung 2026) Tj ET";
+        let pdf = format!(
+            "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+             2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+             3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Rotate 90/Contents 4 0 R\
+             /Resources<</Font<</F1 5 0 R>>>>>>endobj\n\
+             4 0 obj<</Length {}>>stream\n{content}\nendstream endobj\n\
+             5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n\
+             trailer<</Root 1 0 R>>\n%%EOF",
+            content.len()
+        );
+        let read = page_words(&worker::tools(), pdf.as_bytes(), 1).await?;
+        let [left, _, _, bottom] = read.words[0].region;
+        assert!((left - 500. / 842.).abs() < 0.01, "{left}");
+        assert!((bottom - 100. / 595.).abs() < 0.01, "{bottom}");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_scan_gives_words_to_pick_or_says_what_is_missing() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;

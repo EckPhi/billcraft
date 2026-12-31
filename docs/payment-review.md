@@ -58,7 +58,7 @@ There are three ways to fill a field from the page:
 - Click the field, then click its value on the page. Values that fit the field are highlighted.
 - Click a value on the page and choose the field for it.
 - Drag a value onto a field. The fields that take it are marked, and a closed section opens when you hold the
-  value over it. This needs a mouse or a pen.
+  value over it. This needs a mouse.
 
 BillCraft converts the value for the field, such as `17. Dezember 2026` to a date. It refuses a value of the wrong
 kind, such as a name for a due date. **Undo** takes back the last value. A picked value counts as entered by you, so
