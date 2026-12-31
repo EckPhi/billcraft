@@ -94,8 +94,7 @@ pub enum SignIn {
     Accepted(Person),
     WrongPassword,
     /// The password is right, but this person also uses codes.
-    NeedsCode,
-    WrongCode,
+    NeedsCode(Person),
 }
 
 /// Names that differ only in case or spaces around them are the same.
@@ -210,9 +209,9 @@ impl Store {
         load(&db, "id", id)
     }
 
-    /// Checks a name and password, and the code of people who use codes. It takes as long for an unknown name, so that
+    /// Checks a name and password. It takes as long for an unknown name, so that
     /// nobody can find out who has access.
-    pub fn sign_in(&self, name: &str, password: &str, code: Option<&str>) -> Result<SignIn> {
+    pub fn sign_in(&self, name: &str, password: &str) -> Result<SignIn> {
         static NOBODY: OnceLock<String> = OnceLock::new();
         if password.len() > MAX_PASSWORD {
             return Ok(SignIn::WrongPassword);
@@ -236,21 +235,16 @@ impl Store {
         if !matches(password, &saved) {
             return Ok(SignIn::WrongPassword);
         }
-        let needs_code = {
-            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
-            devices::needs_code(&db, &id)?
-        };
-        if needs_code {
-            let Some(code) = code else {
-                return Ok(SignIn::NeedsCode);
-            };
-            if !self.accept_code(&id, code)? {
-                return Ok(SignIn::WrongCode);
-            }
-        }
         // Not if the password changed, or codes were turned on, during the check.
         let person = self.person(&id)?.filter(|person| person.stamp == stamp);
-        Ok(person.map_or(SignIn::WrongPassword, SignIn::Accepted))
+        let Some(person) = person else {
+            return Ok(SignIn::WrongPassword);
+        };
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(match devices::needs_code(&db, &id)? {
+            true => SignIn::NeedsCode(person),
+            false => SignIn::Accepted(person),
+        })
     }
 
     /// Adds a person, or changes the one with this ID.

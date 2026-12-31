@@ -328,20 +328,84 @@ async fn an_administrator_helps_after_a_lost_device() {
     assert_eq!(own.status, StatusCode::BAD_REQUEST);
 }
 
-#[test]
-fn wrong_attempts_slow_down_the_next_ones() {
-    use access::Attempts;
-    let attempts = Attempts::default();
-    let (password, code) = (Attempts::password("Anna"), Attempts::code("Anna"));
-    for _ in 0..4 {
-        attempts.failed(Attempts::password(" ANNA "));
+#[tokio::test]
+async fn a_passkey_that_was_started_before_a_new_password_is_refused() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Anna", "editor", &["first"]);
+    let cookie = server.sign_in("Anna").await;
+    let start = "/api/account/passkeys/start";
+    let body = json!({"password": PASSWORD});
+    let started = server.post_from(HOME, &cookie, start, body).await.body;
+    // This browser stays signed in, but the change could also come from an administrator while a
+    // request of somebody else is on its way.
+    let change = json!({"current": PASSWORD, "new": "even longer than before"});
+    let changed = server.send(&cookie, "PUT", "/api/account/password", None, change);
+    assert_eq!(changed.await.status, StatusCode::OK);
+    let (_, answer) = Device::create(&started["options"], HOME);
+    let body = json!({"id": started["id"], "name": "Laptop", "answer": answer});
+    let added = server.post(&cookie, "/api/account/passkeys", body).await;
+    assert_eq!(added.status, StatusCode::BAD_REQUEST);
+    assert!(server.devices(&id).passkeys.is_empty());
+}
+
+#[tokio::test]
+async fn guessing_codes_slows_down_and_a_missing_key_is_named() {
+    let server = Server::new(Some("server"));
+    server.add("Anna", "editor", &["first"]);
+    let cookie = server.sign_in("Anna").await;
+    let (_, _, recovery) = server.use_codes(&cookie).await;
+    // Another key than the one that encrypted the secret.
+    let sql = "UPDATE person_codes SET key_id = 'missing'";
+    let change = |sql| server.app.store.db.lock().unwrap().execute(sql, []);
+    change(sql).unwrap();
+    let missing = server.sign_in_with_code(PASSWORD, Some("123456")).await;
+    let text = missing.body["error"].as_str().unwrap().to_owned();
+    assert!(text.contains("recovery code"), "{text}");
+    change("UPDATE person_codes SET key_id = NULL").unwrap();
+    // Many at once do not get through together.
+    let guess = || server.sign_in_with_code(PASSWORD, Some("wrong guess"));
+    let answers = tokio::join!(
+        guess(),
+        guess(),
+        guess(),
+        guess(),
+        guess(),
+        guess(),
+        guess()
+    );
+    let answers: [Answer; 7] = answers.into();
+    let slowed = answers
+        .iter()
+        .filter(|answer| answer.status == StatusCode::TOO_MANY_REQUESTS);
+    assert!(slowed.count() >= 1);
+    for answer in &answers {
+        assert_eq!(answer.cookie, None);
     }
-    assert!(attempts.allow(&password).is_ok());
-    attempts.failed(password.clone());
-    let (status, _) = attempts.allow(&password).unwrap_err();
+    let right = server.sign_in_with_code(PASSWORD, Some(&recovery[0])).await;
+    assert_ne!(right.status, StatusCode::OK);
+}
+
+#[test]
+fn attempts_count_before_their_check() {
+    let slowdown = access::Slowdown::default();
+    let attempts = &slowdown.passwords;
+    for _ in 0..5 {
+        assert!(attempts.start("anna").is_ok());
+    }
+    let (status, _) = attempts.start("anna").unwrap_err();
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(attempts.allow(&code).is_ok());
-    assert!(attempts.allow(&Attempts::password("Ben")).is_ok());
-    attempts.clear(&password);
-    assert!(attempts.allow(&password).is_ok());
+    // Made-up names do not make BillCraft forget the one that somebody guesses.
+    for number in 0..10_050 {
+        assert!(attempts.start(&number.to_string()).is_ok());
+    }
+    assert!(attempts.start("anna").is_err());
+    assert!(slowdown.codes.start("anna").is_ok());
+    attempts.succeeded("anna");
+    assert!(attempts.start("anna").is_ok());
+    // Long names count like others.
+    let long = "x".repeat(500);
+    for _ in 0..5 {
+        assert!(attempts.start(&long).is_ok());
+    }
+    assert!(attempts.start(&long).is_err());
 }

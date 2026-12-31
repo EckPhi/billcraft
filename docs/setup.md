@@ -103,8 +103,10 @@ lost their passkey, they sign in with their password and remove it. If they lost
 administrator chooses **Lost device** under **Settings → People**. Then the password alone signs in again.
 
 The server password has no second step. Set it to an empty string if nobody should sign in with it (see above).
-After five wrong passwords or codes for one name, BillCraft waits before it checks the next one. The secrets of the
-authenticator apps are [encrypted](#encrypt-saved-credentials) like other credentials.
+After five wrong passwords or codes for one name, BillCraft waits before it checks the next one. Someone who keeps
+guessing can hold up sign-ins with that person's password, but not with their passkey. The secrets of the authenticator
+apps are [encrypted](#encrypt-saved-credentials) like other credentials. Without the encryption key, only passkeys and
+recovery codes work. If the key is lost for good, an administrator chooses **Lost device**.
 
 ## Desktop and external instances
 

@@ -12,75 +12,87 @@ pub(super) struct Session {
     pub since: Instant,
 }
 
-/// Failed attempts to sign in, which slow down the next ones for the same name.
-#[derive(Default)]
-pub(super) struct Attempts(Mutex<HashMap<(Secret, String), (u32, Instant)>>);
+/// Slows down guessing.
+pub(super) struct Slowdown {
+    /// Of passwords, for each name. A stranger can trigger this one, so it is short. Someone who
+    /// keeps guessing can still hold up the password of a person, but not their passkey.
+    pub passwords: Attempts,
+    /// Of codes, for each person. Only someone who knows the password gets this far.
+    pub codes: Attempts,
+    /// Of the password of someone who is signed in.
+    pub own: Attempts,
+}
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub(super) enum Secret {
-    Password,
-    Code,
+impl Default for Slowdown {
+    fn default() -> Self {
+        Self {
+            passwords: Attempts::new(15),
+            codes: Attempts::new(15 * 60),
+            own: Attempts::new(60),
+        }
+    }
+}
+
+/// The attempts that failed or still run, for each name.
+pub(super) struct Attempts {
+    /// The longest wait in seconds.
+    longest: u64,
+    open: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
 impl Attempts {
     const FREE: u32 = 5;
     const MAX_NAMES: usize = 10_000;
-    /// After that time, earlier attempts are forgotten.
+    /// Seconds after which earlier attempts are forgotten.
     const MEMORY: u64 = 60 * 60;
 
-    pub fn password(name: &str) -> (Secret, String) {
-        (Secret::Password, crate::people::sign_in_name(name))
-    }
-
-    pub fn code(name: &str) -> (Secret, String) {
-        (Secret::Code, crate::people::sign_in_name(name))
-    }
-
-    /// Seconds until the next attempt. Only someone who knows the password gets to the code, so
-    /// that a stranger cannot keep a person out for long.
-    fn wait(secret: Secret, failed: u32) -> u64 {
-        let longest = match secret {
-            Secret::Password => 15,
-            Secret::Code => 15 * 60,
-        };
-        match failed.checked_sub(Self::FREE) {
-            Some(more) => 2u64.saturating_pow(more + 1).min(longest),
-            None => 0,
+    fn new(longest: u64) -> Self {
+        Self {
+            longest,
+            open: Default::default(),
         }
     }
 
-    pub fn allow(&self, key: &(Secret, String)) -> Result<(), (StatusCode, Json<Value>)> {
-        let attempts = self.0.lock().unwrap();
-        let Some((failed, last)) = attempts.get(key) else {
-            return Ok(());
+    /// Nobody has a longer name.
+    fn key(name: &str) -> String {
+        name.chars().take(200).collect()
+    }
+
+    /// Counts an attempt before its check, so that many at once do not get through together.
+    /// `succeeded` takes it back.
+    pub fn start(&self, name: &str) -> Result<(), (StatusCode, Json<Value>)> {
+        let mut open = self.open.lock().unwrap();
+        let name = Self::key(name);
+        let earlier = open.get(&name).copied();
+        let earlier = earlier.filter(|(_, last)| last.elapsed().as_secs() < Self::MEMORY);
+        let (count, last) = earlier.unwrap_or((0, Instant::now()));
+        let wait = match count.checked_sub(Self::FREE) {
+            Some(more) => 2u64.saturating_pow(more + 1).min(self.longest),
+            None => 0,
         };
-        let left = Self::wait(key.0, *failed).saturating_sub(last.elapsed().as_secs());
-        match left {
-            0 => Ok(()),
-            left => Err(err(
+        let left = wait.saturating_sub(last.elapsed().as_secs());
+        if left > 0 {
+            return Err(err(
                 StatusCode::TOO_MANY_REQUESTS,
                 format!("Too many wrong attempts. Try again in {left} seconds"),
-            )),
+            ));
         }
-    }
-
-    pub fn failed(&self, mut key: (Secret, String)) {
-        // Nobody has such a long name.
-        key.1 = key.1.chars().take(100).collect();
-        let mut attempts = self.0.lock().unwrap();
-        attempts.retain(|_, (_, last)| last.elapsed().as_secs() < Self::MEMORY);
-        if attempts.len() >= Self::MAX_NAMES && !attempts.contains_key(&key) {
-            let oldest = attempts.iter().min_by_key(|(_, (_, last))| *last);
-            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
-                attempts.remove(&oldest);
+        if !open.contains_key(&name) && open.len() >= Self::MAX_NAMES {
+            open.retain(|_, (_, last)| last.elapsed().as_secs() < Self::MEMORY);
+            // Made-up names have few attempts, so they go before the one that somebody guesses.
+            if open.len() >= Self::MAX_NAMES {
+                let least = open.iter().min_by_key(|(_, entry)| **entry);
+                if let Some(least) = least.map(|(name, _)| name.clone()) {
+                    open.remove(&least);
+                }
             }
         }
-        let entry = attempts.entry(key).or_insert((0, Instant::now()));
-        *entry = (entry.0.saturating_add(1), Instant::now());
+        open.insert(name, (count.saturating_add(1), Instant::now()));
+        Ok(())
     }
 
-    pub fn clear(&self, key: &(Secret, String)) {
-        self.0.lock().unwrap().remove(key);
+    pub fn succeeded(&self, name: &str) {
+        self.open.lock().unwrap().remove(&Self::key(name));
     }
 }
 

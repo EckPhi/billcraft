@@ -10,7 +10,8 @@ use passkey_auth::{
 
 /// How long someone can take to confirm on their device.
 const CEREMONY_SECONDS: u64 = 300;
-const MAX_CEREMONIES: usize = 1000;
+/// Anyone can start a sign-in, so there is room for many.
+const MAX_CEREMONIES: usize = 20_000;
 
 /// A request to a device that still waits for its answer.
 pub(super) struct Ceremony {
@@ -24,13 +25,17 @@ pub(super) struct Ceremony {
 enum Kind {
     SignIn(AuthenticationState),
     Add {
-        person: String,
+        person: Person,
         state: RegistrationState,
     },
 }
 
 fn begin(web: &Web, origin: String, kind: Kind) -> String {
-    let mut open = web.ceremonies.lock().unwrap();
+    // Strangers cannot push out what signed-in people started.
+    let mut open = match kind {
+        Kind::SignIn(_) => web.sign_in_ceremonies.lock().unwrap(),
+        Kind::Add { .. } => web.add_ceremonies.lock().unwrap(),
+    };
     open.retain(|_, old| old.since.elapsed().as_secs() < CEREMONY_SECONDS);
     if open.len() >= MAX_CEREMONIES {
         let oldest = open.iter().min_by_key(|(_, old)| old.since);
@@ -52,8 +57,8 @@ fn begin(web: &Web, origin: String, kind: Kind) -> String {
 }
 
 /// Each request to a device counts for one answer.
-fn finish(web: &Web, id: &str) -> Option<Ceremony> {
-    let found = web.ceremonies.lock().unwrap().remove(id);
+fn finish(ceremonies: &Mutex<HashMap<String, Ceremony>>, id: &str) -> Option<Ceremony> {
+    let found = ceremonies.lock().unwrap().remove(id);
     found.filter(|found| found.since.elapsed().as_secs() < CEREMONY_SECONDS)
 }
 
@@ -111,7 +116,7 @@ fn passkey_person(web: &Web, body: &SignInAnswer) -> anyhow::Result<Option<Perso
         origin,
         kind: Kind::SignIn(state),
         ..
-    }) = finish(web, &body.id)
+    }) = finish(&web.sign_in_ceremonies, &body.id)
     else {
         return Ok(None);
     };
@@ -154,17 +159,15 @@ async fn confirm(
     person: &Person,
     password: String,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    let key = access::Attempts::password(&person.name);
-    web.attempts.allow(&key)?;
+    web.slowdown.own.start(&person.id)?;
     let slot = web.password_checks.acquire().await.map_err(storage)?;
     let (store, id) = (web.app.store.clone(), person.id.clone());
     let right = blocking(move || store.is_password(&id, &password)).await?;
     drop(slot);
     if right {
-        web.attempts.clear(&key);
+        web.slowdown.own.succeeded(&person.id);
         return Ok(());
     }
-    web.attempts.failed(key);
     tokio::time::sleep(WRONG_PASSWORD_DELAY).await;
     Err(err(StatusCode::FORBIDDEN, "The password is wrong"))
 }
@@ -198,10 +201,7 @@ pub(super) async fn add_start(
     // Without it, a security key would not know the person at the sign-in.
     options["authenticatorSelection"]["residentKey"] = json!("required");
     options["authenticatorSelection"]["requireResidentKey"] = json!(true);
-    let kind = Kind::Add {
-        person: person.id,
-        state,
-    };
+    let kind = Kind::Add { person, state };
     let id = begin(&web, origin, kind);
     Ok(Json(json!({"id": id, "options": options})))
 }
@@ -219,12 +219,13 @@ pub(super) async fn add(
     Json(body): Json<AddAnswer>,
 ) -> ApiResult {
     let caller = own(caller)?;
-    let open = finish(&web, &body.id);
+    let open = finish(&web.add_ceremonies, &body.id);
     let Some(Ceremony {
         origin,
         kind: Kind::Add { person, state },
         ..
-    }) = open.filter(|open| matches!(&open.kind, Kind::Add { person, .. } if *person == caller.id))
+    }) = open
+        .filter(|open| matches!(&open.kind, Kind::Add { person, .. } if person.id == caller.id))
     else {
         return Err(bad("That took too long. Try again"));
     };
@@ -237,7 +238,7 @@ pub(super) async fn add(
     store
         .add_passkey(&person, &body.name, &origin, &credential)
         .map_err(refused)?;
-    Ok(Json(json!(store.devices(&person).map_err(refused)?)))
+    Ok(Json(json!(store.devices(&person.id).map_err(refused)?)))
 }
 
 pub(super) async fn remove(

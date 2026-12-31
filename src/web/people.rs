@@ -98,19 +98,17 @@ pub(super) async fn change_password(
             "The server password can only be changed where BillCraft is set up",
         ));
     };
-    let key = access::Attempts::password(&person.name);
-    web.attempts.allow(&key)?;
+    web.slowdown.own.start(&person.id)?;
     let id = person.id.clone();
     let store = web.app.store.clone();
     let slot = web.password_checks.acquire().await.map_err(storage)?;
     let stamp = blocking(move || store.change_password(&id, &change.current, &change.new)).await?;
     drop(slot);
     let Some(stamp) = stamp else {
-        web.attempts.failed(key);
         tokio::time::sleep(WRONG_PASSWORD_DELAY).await;
         return Err(err(StatusCode::FORBIDDEN, "The current password is wrong"));
     };
-    web.attempts.clear(&key);
+    web.slowdown.own.succeeded(&person.id);
     stay_signed_in(&web, &headers, &person.id, &stamp);
     ok()
 }

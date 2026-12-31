@@ -2,7 +2,7 @@
 use crate::api_auth::Credential;
 use crate::model::*;
 use crate::notifications::MailServer;
-use crate::people::{Person, Role, SignIn};
+use crate::people::{devices::Code, Person, Role, SignIn};
 use crate::plugin_store::package;
 use crate::runner::App;
 use crate::store::IntakeError;
@@ -66,9 +66,10 @@ pub struct Web {
     sessions: Mutex<HashMap<String, access::Session>>,
     /// Checking a password takes much memory, so only a few run at once.
     password_checks: tokio::sync::Semaphore,
-    attempts: access::Attempts,
-    /// Requests to devices for a passkey.
-    ceremonies: Mutex<HashMap<String, devices::Ceremony>>,
+    slowdown: access::Slowdown,
+    /// Requests to devices to sign in with a passkey, and to add one.
+    sign_in_ceremonies: Mutex<HashMap<String, devices::Ceremony>>,
+    add_ceremonies: Mutex<HashMap<String, devices::Ceremony>>,
     password: Option<String>,
     upload_token: Option<String>,
     /// When each credential sent its notifications of the last minute.
@@ -227,8 +228,9 @@ fn router_with_credentials(
         app,
         sessions: Default::default(),
         password_checks: tokio::sync::Semaphore::new(2),
-        attempts: Default::default(),
-        ceremonies: Default::default(),
+        slowdown: Default::default(),
+        sign_in_ceremonies: Default::default(),
+        add_ceremonies: Default::default(),
         password,
         upload_token,
         notified: Default::default(),
@@ -885,44 +887,46 @@ fn signed_in(web: &Web, person: Option<(String, String)>) -> Response {
 }
 
 async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Response> {
-    let password = access::Attempts::password(&b.name);
-    let code = access::Attempts::code(&b.name);
-    let allowed = web.attempts.allow(&password);
-    let allowed = allowed.and_then(|()| match b.code {
-        Some(_) => web.attempts.allow(&code),
-        None => Ok(()),
-    });
-    allowed.map_err(IntoResponse::into_response)?;
-    let unavailable = || access::storage_unavailable().into_response();
+    let failed = |error: anyhow::Error| {
+        eprintln!("Could not check a sign-in: {error:#}");
+        access::storage_unavailable().into_response()
+    };
+    let name = crate::people::sign_in_name(&b.name);
+    let slowdown = &web.slowdown;
+    let started = slowdown.passwords.start(&name);
+    started.map_err(IntoResponse::into_response)?;
     let slot = web.password_checks.acquire().await;
-    let slot = slot.map_err(|_| unavailable())?;
+    let slot = slot.map_err(|error| failed(error.into()))?;
     let store = web.app.store.clone();
-    let checked =
-        tokio::task::spawn_blocking(move || store.sign_in(&b.name, &b.password, b.code.as_deref()));
+    let checked = tokio::task::spawn_blocking(move || store.sign_in(&b.name, &b.password));
     let checked = checked.await.unwrap_or_else(|error| Err(error.into()));
     drop(slot);
-    match checked {
-        Ok(SignIn::Accepted(person)) => {
-            web.attempts.clear(&password);
-            web.attempts.clear(&code);
+    let person = match checked.map_err(failed)? {
+        SignIn::WrongPassword => return Err(wrong_password("Wrong name or password").await),
+        SignIn::Accepted(person) => {
+            slowdown.passwords.succeeded(&name);
+            return Ok(person);
+        }
+        SignIn::NeedsCode(person) => person,
+    };
+    slowdown.passwords.succeeded(&name);
+    let Some(code) = b.code else {
+        let asked =
+            json!({"error": "Enter the code from your authenticator app", "needsCode": true});
+        return Err((StatusCode::UNAUTHORIZED, Json(asked)).into_response());
+    };
+    let started = slowdown.codes.start(&person.id);
+    started.map_err(IntoResponse::into_response)?;
+    match web.app.store.use_code(&person, &code).map_err(failed)? {
+        Code::Right => {
+            slowdown.codes.succeeded(&person.id);
             Ok(person)
         }
-        Ok(SignIn::NeedsCode) => Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "Enter the code from your authenticator app", "needsCode": true})),
-        )
-            .into_response()),
-        Ok(SignIn::WrongCode) => {
-            web.attempts.failed(code);
-            Err(wrong_password("Wrong code. Each code works only once").await)
-        }
-        Ok(SignIn::WrongPassword) => {
-            web.attempts.failed(password);
-            Err(wrong_password("Wrong name or password").await)
-        }
-        Err(error) => {
-            eprintln!("Could not check a password: {error:#}");
-            Err(unavailable())
+        Code::Wrong => Err(wrong_password("Wrong code. Each code works only once").await),
+        Code::Unreadable => {
+            slowdown.codes.succeeded(&person.id);
+            let message = "BillCraft cannot check codes from the app now, because its encryption key is missing. Use a recovery code";
+            Err(err(StatusCode::UNAUTHORIZED, message).into_response())
         }
     }
 }

@@ -6171,8 +6171,9 @@ async function codesDialog(saved) {
     h("details", {}, h("summary", {}, "Enter the key by hand"), h("p", { class: "mono", style: "overflow-wrap:anywhere" }, secret.match(/.{1,4}/g).join(" "))),
     field("Code from the app", code), field("Your password", password)], [{ label: "Turn on", class: "primary", onclick: async () => {
     const reply = await api("POST", "/api/account/codes", { password: password.value, secret, code: code.value });
-    await saved();
+    // First, because nothing shows them again.
     showRecoveryCodes(reply.recovery_codes);
+    saved().catch(fail);
   } }]);
 }
 
@@ -6181,7 +6182,7 @@ function signInWays() {
   const passkeys = h("div", { class: "rows" }), codes = h("div", { class: "rows" });
   const load = async () => {
     const found = await api("GET", "/api/account/devices");
-    const post = async (path, password) => { const reply = await api("POST", path, { password }); await load(); return reply; };
+    const post = async (path, password) => { const reply = await api("POST", path, { password }); load().catch(fail); return reply; };
     passkeys.replaceChildren(...found.passkeys.map((key) => rowItem(key.name, `${new URL(key.origin).host} · Added ${fmtTime(key.created_at)} · ${key.used_at ? `Last used ${fmtTime(key.used_at)}` : "Never used"}`,
       h("button", { class: "btn sm danger", "aria-label": `Remove ${key.name}`, onclick: () => confirmWithPassword("Remove passkey", `“${key.name}” no longer signs you in. Your other devices have to sign in again.`, "Remove",
         (password) => post(`/api/account/passkeys/${encodeURIComponent(key.id)}/remove`, password)) }, "Remove"))),
@@ -8449,20 +8450,22 @@ function showLogin() {
   const pw = h("input", { type: "password", placeholder: "Password", "aria-label": "Password", autocomplete: "current-password", style: "width:100%;margin:12px 0" });
   // Someone else can sign in here than before.
   const signedIn = () => { S.state = null; start(); };
-  let code = null;
+  let code = null, sending = false;
   const go = async () => {
+    if (sending || code && !code.value.trim()) return;
+    sending = true;
     try {
       const r = await fetch(instancePath("/api/login"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name?.value || "", password: pw.value, code: code?.value }) });
       if (r.ok) return signedIn();
       const reply = await r.json();
-      if (!reply.needsCode) throw new Error(reply.error || "Login Failed");
+      if (!reply.needsCode || code) throw new Error(reply.error || "Login Failed");
       code = h("input", { type: "text", "aria-label": "Code", placeholder: "Code", autocomplete: "one-time-code", maxlength: 40, style: "width:100%;margin:12px 0" });
       code.addEventListener("keydown", enter);
       for (const part of [name, pw, passkey]) if (part) part.hidden = true;
       hint.textContent = "Enter the code from your authenticator app, or one of your recovery codes.";
       pw.after(code);
       code.focus();
-    } catch (e) { fail(e); }
+    } catch (e) { fail(e); } finally { sending = false; }
   };
   const passkey = account.passkeys && passkeysWork() ? h("button", { class: "btn", style: "width:100%;justify-content:center;margin-top:8px", onclick: async () => {
     passkey.disabled = true;

@@ -50,6 +50,14 @@ pub struct Passkey {
     pub used_at: Option<String>,
 }
 
+/// The outcome of the second step.
+pub enum Code {
+    Right,
+    Wrong,
+    /// The encryption key of the secret is missing. Recovery codes still work.
+    Unreadable,
+}
+
 /// A passkey with what it takes to check it.
 pub struct SavedPasskey {
     pub person: String,
@@ -173,9 +181,10 @@ impl Store {
         Ok(saved.is_some_and(|saved| matches(password, &saved)))
     }
 
+    /// Not if the person's sign-ins ended since they started this.
     pub fn add_passkey(
         &self,
-        person: &str,
+        person: &Person,
         name: &str,
         origin: &str,
         credential: &PasskeyCredential,
@@ -188,19 +197,20 @@ impl Store {
         let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let tx = db.transaction()?;
         let sql = "SELECT count(*) FROM person_passkeys WHERE person = ?1";
-        let count: i64 = tx.query_row(sql, [person], |row| row.get(0))?;
+        let count: i64 = tx.query_row(sql, [&person.id], |row| row.get(0))?;
         ensure!(count < MAX_PASSKEYS, "Remove a passkey first");
         let added = tx.execute(
             "INSERT OR IGNORE INTO person_passkeys
                 (id, person, name, origin, credential, created_at)
-             SELECT ?1, id, ?3, ?4, ?5, ?6 FROM people WHERE id = ?2",
+             SELECT ?1, id, ?3, ?4, ?5, ?6 FROM people WHERE id = ?2 AND stamp = ?7",
             params![
                 credential.id.to_b64url(),
-                person,
+                person.id,
                 name,
                 origin,
                 json!(credential).to_string(),
-                Utc::now().to_rfc3339()
+                Utc::now().to_rfc3339(),
+                person.stamp
             ],
         )?;
         ensure!(added == 1, "This passkey cannot be added");
@@ -331,14 +341,26 @@ impl Store {
         Ok(stamp)
     }
 
-    /// Uses up a code of the authenticator app or a recovery code.
-    pub(super) fn accept_code(&self, person: &str, code: &str) -> Result<bool> {
+    /// Uses up a code of the authenticator app or a recovery code, for a person whose password
+    /// was right.
+    pub fn use_code(&self, person: &Person, code: &str) -> Result<Code> {
+        let used = self.accept_code(&person.id, code)?;
+        // Not if the password changed during the check.
+        let now = self.person(&person.id)?;
+        Ok(match used {
+            Code::Right if now.is_none_or(|now| now.stamp != person.stamp) => Code::Wrong,
+            used => used,
+        })
+    }
+
+    fn accept_code(&self, person: &str, code: &str) -> Result<Code> {
         let vault = self.read(|state| state.secrets.vault.clone());
         let code = plain(code);
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         if code.len() != 6 {
             let sql = "DELETE FROM person_recovery_codes WHERE person = ?1 AND code = ?2";
-            return Ok(db.execute(sql, [person, &digest(person, &code)])? == 1);
+            let used = db.execute(sql, [person, &digest(person, &code)])? == 1;
+            return Ok(if used { Code::Right } else { Code::Wrong });
         }
         let sql = "SELECT secret, key_id, last_step FROM person_codes WHERE person = ?1";
         let columns = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
@@ -346,14 +368,13 @@ impl Store {
             db.query_row(sql, [person], columns).optional()?;
         let (secret, key, last) = saved.context("Codes were turned off. Sign in again")?;
         let Some(secret) = vault.open(&person_place(person), &secret, key.as_deref()) else {
-            // A recovery code still works.
-            eprintln!("Cannot check the code of a person, because its encryption key is missing.");
-            return Ok(false);
+            return Ok(Code::Unreadable);
         };
         let Some(step) = crate::totp::step(&secret, &code, last) else {
-            return Ok(false);
+            return Ok(Code::Wrong);
         };
         let sql = "UPDATE person_codes SET last_step = ?2 WHERE person = ?1 AND last_step < ?2";
-        Ok(db.execute(sql, params![person, step])? == 1)
+        let used = db.execute(sql, params![person, step])? == 1;
+        Ok(if used { Code::Right } else { Code::Wrong })
     }
 }
