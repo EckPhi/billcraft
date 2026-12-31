@@ -274,7 +274,7 @@ fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
     // Postal codes stay in their address, as in "Springfield, IL 62704" and "Ring 5, A-4020 Linz".
     // "RE-20418" is an invoice number.
     static COUNTRY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:A|B|CH|CZ|D|DE|DK|F|FL|H|I|L|LI|LU|SK|SI|SLO)-\d{4,5}$")
+        Regex::new(r"^(?:A|AT|B|BE|CH|CZ|D|DE|DK|E|EE|ES|F|FI|FL|FR|H|HR|HU|I|IT|L|LI|LT|LU|LV|N|NL|NO|P|PL|PT|S|SE|SI|SK|SLO)-\d{4,5}$")
             .expect("valid pattern")
     });
     static ZIP: LazyLock<Regex> =
@@ -295,8 +295,9 @@ fn value_at(words: &[Word], at: usize) -> Option<(usize, ValueBox)> {
 }
 
 /// The names of numbers, such as "Rechnungsnummer" or "Kd.Nr".
-static NUMBER_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:nummer|number|\bnr|\bno)$").expect("valid pattern"));
+static NUMBER_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:nummer|number|\bnr|\bno|^rechnung|^invoice|^#)$").expect("valid pattern")
+});
 
 fn phone(text: &str) -> Option<String> {
     super::invoice::normalize("vendor_phone", &text.replace('–', "-"))
@@ -449,6 +450,9 @@ mod tests {
             ("Invoice: INV-1042 Date: 17.12.2026", "INV-1042"),
             ("Rechnung 2026001187 vom 17.12.2026", "2026001187"),
             ("Rechnung: 2026001187 Datum: 17.12.2026", "2026001187"),
+            ("Rechnung 1187", "1187"),
+            ("Invoice # 1042", "1042"),
+            ("Rechnung 20418 vom 17.12.2026", "20418"),
             ("Rechnung: 1187 Datum: 17.12.2026", "1187"),
         ] {
             assert!(plain(line).iter().any(|text| text == number), "{line}");
@@ -458,6 +462,7 @@ mod tests {
             "Springfield, IL 62704-1234",
             "Ring 5, A-4020 Linz",
             "D-80331 München",
+            "FR-75008 Paris",
         ] {
             assert_eq!(plain(address), [address]);
         }
