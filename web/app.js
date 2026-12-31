@@ -957,6 +957,8 @@ async function refreshSearch() {
   const query = invoiceQuery();
   if (request.key !== currentOrg + "\n" + JSON.stringify(query)) return;
   const data = await api("POST", "/api/invoices", query);
+  const [page] = parts();
+  if (page && page !== "invoices") return;
   const busy = S.ui.selected || document.activeElement?.tagName === "SELECT" || $(".modal-back") || $(".menu");
   if (invoiceResults !== request || busy || JSON.stringify(data) === JSON.stringify(request.data)) return;
   request.data = data;

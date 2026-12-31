@@ -110,20 +110,19 @@ fn pattern(search: &str) -> Option<Regex> {
     let mut pattern = String::from("(?i)");
     // Words with digits that follow each other can be one number, such as "AT00 1234 567".
     let has_digit = |word: &&str| word.contains(|c: char| c.is_ascii_digit());
-    for (n, group) in words
-        .chunk_by(|a, b| has_digit(a) && has_digit(b))
-        .enumerate()
-    {
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let mut last = None;
+    for group in words.chunk_by(|a, b| has_digit(a) && has_digit(b)) {
         let digits = group.iter().flat_map(|word| word.chars());
         let spaced = digits.filter(char::is_ascii_digit).count() >= MIN_SPACED_DIGITS;
-        if n > 0 {
-            pattern.push_str(r"\s+");
-        }
-        for (n, word) in group.iter().enumerate() {
-            if n > 0 {
-                pattern.push_str(r"\s*");
+        for word in group {
+            if last.is_some() {
+                // "ATU 12345678" and "119,00 €" are also written without the space.
+                let number = digit(last) || digit(word.chars().next());
+                pattern.push_str(if number { r"\s*" } else { r"\s+" });
             }
             push_word(&mut pattern, word, spaced);
+            last = word.chars().next_back();
         }
     }
     Regex::new(&pattern).ok()
@@ -298,6 +297,11 @@ mod tests {
         assert!(finds("1234,56", "1 234,56 EUR"));
         assert!(finds("GB29NWBK601613", "GB29 NWBK 6016 13"));
         assert!(finds("straße 5 1010 wien", "Straße 5\n1010 Wien"));
+        // A space before or after a number is optional.
+        assert!(finds("ATU 12345678", "UID: ATU12345678"));
+        assert!(finds("119,00 €", "119,00€"));
+        assert!(finds("€ 119,00", "€119,00"));
+        assert!(finds("GB29 NWBK 6016 13", "GB29NWBK601613"));
         // Letters keep their spaces.
         assert!(finds("green power", "Green\n   Power"));
         assert!(!finds("green power", "Greenpower"));
