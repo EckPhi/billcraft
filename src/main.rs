@@ -53,6 +53,7 @@ mod tags;
 mod template;
 #[cfg(feature = "package-test")]
 mod test_endpoints;
+mod test_invoices;
 mod totp;
 mod type_check;
 mod vnc;

@@ -225,6 +225,29 @@ A plugin with other requests than before needs your approval again. An ERP plugi
 Install the plugin with the same ID. If it is not in a source anymore, add its URL or remove the
 integration, destination or connection.
 
+## Test invoices
+
+The included integration **Test invoices** makes random invoices, so you can try BillCraft without
+real ones. Add it with **+** next to **Your Integrations**, or under **Settings → Plugins →
+Collectors**, and click **Start**.
+
+- **Single invoices** come from different made-up suppliers in German or English, in four layouts and
+  with different VAT rates. Some are credit notes.
+- **A monthly series** comes from one supplier. The newest invoice can be missing, one can arrive
+  twice, and one can be much more expensive than the others.
+
+The invoices arrive in the Inbox like emails, so BillCraft has to read their values. **Values read**
+then compares what BillCraft found with what each invoice says. They can also arrive accepted and
+complete, like invoices from a website.
+
+Every page and every supplier name says TEST. The suppliers, VAT IDs and bank codes do not exist.
+Test invoices are not exported, not sent to the ERP and not part of the read API or notifications,
+unless you turn on **Allow exports and the ERP** in the integration. You can still download them, also as a ZIP file.
+If you set up a paid service for text recognition, it reads test invoices as well.
+
+The integration runs only when you start it, unless you turn on **Part of Run all** under
+**Advanced**. **Delete test invoices** in the same place removes all its invoices for good.
+
 ## Local storage, backup and restore
 
 BillCraft stores invoice records and settings in `billcraft.sqlite3` and keeps the original

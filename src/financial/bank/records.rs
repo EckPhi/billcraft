@@ -136,7 +136,10 @@ fn organization<'a>(state: &'a State, org: &str) -> Result<&'a Organization, Err
 }
 
 fn listed(doc: &Document, org: &str) -> bool {
-    doc.org_id == org && doc.deleted_at.is_none() && doc.status == DocStatus::Accepted
+    doc.org_id == org
+        && doc.deleted_at.is_none()
+        && doc.status == DocStatus::Accepted
+        && !crate::test_invoices::held(doc)
 }
 
 /// The connection and its bank accounts. Both are empty without a connection.

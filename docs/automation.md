@@ -45,6 +45,9 @@ To provision a credential, set `BC_PASSWORD`, sign in to the web interface, and 
 | `collect` | Start collection for that organization, stop its current collection, or follow its sanitized collection status/history (`billcraft status`) |
 | `notify` | Tell BillCraft that something changed in the ERP (`POST /api/erp-changes`). It returns no data. See [Notifications from the ERP](financial-integrations.md#notifications-from-the-erp) |
 
+Lists for the `read` scope mark invoices of the [Test invoices](setup.md#test-invoices) integration with
+`"test": true`. The `finance` API leaves them out unless the integration allows exports.
+
 Scopes are independent: finance, upload, collect and notify do not imply read, and read does not imply finance. Credentials cannot manage settings,
 other credentials, plugins, integration secrets, live browsers, backups, or document mutations.
 Collection submission returns a run ID immediately; it does not wait for completion. `ready` is

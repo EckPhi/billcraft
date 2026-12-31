@@ -34,6 +34,7 @@ mod payment;
 mod payment_tests;
 mod people;
 mod supplier;
+mod test_invoices;
 mod vendors;
 
 use access::Caller;
@@ -495,6 +496,10 @@ fn router_with_credentials(
             post(integration_test_sign_in),
         )
         .route("/api/integrations/{id}/read-again", post(read_mails_again))
+        .route(
+            "/api/integrations/{id}/test-invoices",
+            get(test_invoices::results).delete(test_invoices::delete),
+        )
         .route("/api/missed-mails", get(missed_mails))
         .route("/api/missed-mails/{id}/dismiss", post(missed_mail_dismiss))
         .route(
@@ -1541,7 +1546,7 @@ fn safe_document(doc: &Document) -> Value {
         "amount": doc.amount, "currency": doc.currency, "note": doc.note,
         "service_period": period, "item_service_periods": items, "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
         "deleted_at": doc.deleted_at, "exported_at": doc.exported_at, "run_id": doc.run_id,
-        "tags": doc.tags})
+        "tags": doc.tags, "test": doc.provider == crate::test_invoices::KIND && crate::test_invoices::expected(doc).is_some()})
 }
 
 #[derive(Deserialize)]
@@ -1766,6 +1771,13 @@ fn export_selection(
         let mut docs = vec![];
         let mut contexts = std::collections::HashMap::new();
         for d in s.documents.iter().filter(|d| ids.contains(&d.id)) {
+            if !b.for_zip && d.deleted_at.is_none() && crate::test_invoices::held(d) {
+                blocked.push(json!({
+                    "id": d.id, "vendor": d.vendor, "invoice_id": d.invoice_id, "date": d.date,
+                    "groups": [], "group_ids": [], "reason": crate::test_invoices::HELD,
+                }));
+                continue;
+            }
             let targets: Vec<_> = dests.iter().filter(|dest| !b.for_zip && crate::export::applies(d, dest, true)).collect();
             let repeats: Vec<_> = targets.iter()
                 .filter_map(|dest| d.exports.get(&dest.id).filter(|e| e.is_partial()).map(|e| (dest, e))).collect();
@@ -3218,6 +3230,9 @@ fn apply_integration(i: &mut Integration, v: &Value, unreadable: bool) -> Result
         }
         i.email = Some(s);
     }
+    if i.kind == crate::test_invoices::KIND {
+        crate::test_invoices::Settings::read(&i.config).map_err(|error| error.to_string())?;
+    }
     Ok(())
 }
 
@@ -3237,7 +3252,10 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
     let mut i = Integration {
         id: new_id(),
         org_id: org.id.clone(),
-        name: plugin_name.unwrap_or_else(|| "Email".into()),
+        name: plugin_name.unwrap_or_else(|| {
+            let test = kind == crate::test_invoices::KIND;
+            if test { "Test invoices" } else { "Email" }.into()
+        }),
         kind: kind.clone(),
         plugin_id,
         config: Default::default(),
@@ -3255,7 +3273,8 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
         } else {
             None
         },
-        in_run_all: true,
+        // Test invoices are only made when a person wants some.
+        in_run_all: kind != crate::test_invoices::KIND,
         fresh_session: false,
         last_run: Default::default(),
         processed: vec![],
@@ -3298,7 +3317,14 @@ async fn integration_patch(
         forget_replaced(s, &org, &id, &v);
         Ok(Json(mask_integration(s, &s.integrations[index])))
     });
-    saved.map_err(bad)
+    let saved = saved.map_err(bad)?;
+    if saved["kind"] == crate::test_invoices::KIND {
+        web.app
+            .store
+            .update_documents(|s| crate::test_invoices::apply_permission(s, &id))
+            .map_err(storage_failure)?;
+    }
+    Ok(saved)
 }
 
 async fn integration_delete(
@@ -3307,10 +3333,14 @@ async fn integration_delete(
     Path(id): Path<String>,
 ) -> ApiResult {
     check_integration(&web, &headers, &id)?;
-    web.app.store.update(|s| {
-        s.integrations.retain(|i| i.id != id);
-        s.missed_mails.retain(|mail| mail.integration_id != id);
-    });
+    web.app
+        .store
+        .update_documents(|s| {
+            s.integrations.retain(|i| i.id != id);
+            s.missed_mails.retain(|mail| mail.integration_id != id);
+            crate::test_invoices::apply_permission(s, &id);
+        })
+        .map_err(storage_failure)?;
     let _ = std::fs::remove_dir_all(web.app.store.profile_dir(&id));
     ok()
 }

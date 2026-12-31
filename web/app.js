@@ -42,6 +42,7 @@ const ICONS = {
   users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
   server: '<rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+  flask: '<path d="M9 3h6M10 3v6l-5.5 9.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7.5 15h9"/>',
   mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 6-10 7L2 6"/>',
   doc: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h4"/>',
   play: '<path d="m6 3 14 9-14 9z"/>',
@@ -369,7 +370,7 @@ function ago(s) {
   const hrs = Math.round(m / 60); if (hrs < 48) return `${hrs} h ago`;
   return `${Math.round(hrs / 24)} days ago`;
 }
-const providerLabel = (d) => d.provider === "email" ? "Email Invoice" : d.provider === "local" ? "Imported Document" : d.provider === "scan" ? "Scanned invoice" : (S.plugins.find((p) => p.id === d.provider)?.name || d.provider);
+const providerLabel = (d) => d.provider === "test" ? "Test invoice" : d.provider === "email" ? "Email Invoice" : d.provider === "local" ? "Imported Document" : d.provider === "scan" ? "Scanned invoice" : (S.plugins.find((p) => p.id === d.provider)?.name || d.provider);
 const AV_COLORS = ["#f97316", "#0ea5e9", "#8b5cf6", "#ef4444", "#14b8a6", "#eab308", "#ec4899", "#22c55e"];
 const missingFavicons = new Set();
 function avatar(name, cls, website) {
@@ -391,6 +392,7 @@ function avatar(name, cls, website) {
   return badge;
 }
 function integrationAvatar(integration, cls) {
+  if (["email", "test"].includes(integration.kind)) return h("span", { class: "mini-avatar", style: cls ? "width:30px;height:30px" : null }, icon(integration.kind === "test" ? "flask" : "mail"));
   const plugin = S.plugins.find((p) => p.id === integration.plugin_id);
   return avatar(integration.name, cls, plugin?.homepage);
 }
@@ -808,7 +810,7 @@ function invoiceSourceFilters() {
   };
   return h("div", { class: "source-filters" },
     S.integrations.map((i) => row("integration", i,
-      i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i),
+      integrationAvatar(i),
       can("admin") ? h("a", { class: "icon-btn source-settings", href: "#/integration/" + i.id, title: `Settings for ${i.name}`, "aria-label": `Settings for ${i.name}` }, integrationDot(i), icon("gear")) : integrationDot(i))),
     S.settings?.show_vendor_filters !== false && S.vendors.length ? h("div", { class: "side-head" }, "Vendors") : null,
     S.settings?.show_vendor_filters !== false ? S.vendors.map((v) => row("vendor", v, null, null)) : null,
@@ -863,6 +865,9 @@ function addIntegrationMenu(anchor) {
     const rows = [h("div", { class: "mh" }, "Popular")];
     if ("email".includes(q)) {
       rows.push(h("div", { class: "mi", onclick: () => { close(); newEmailIntegration(); } }, h("span", { class: "mini-avatar" }, icon("mail")), "Email"));
+    }
+    if ("test invoices".includes(q)) {
+      rows.push(h("div", { class: "mi", onclick: () => { close(); newTestIntegration(); } }, h("span", { class: "mini-avatar" }, icon("flask")), "Test invoices"));
     }
     list.replaceChildren(
       ...rows,
@@ -1035,7 +1040,7 @@ function invoicesView() {
     const tagMark = missingTagsBadge(d);
     body.append(h("div", { class: "inv-row" + (u.selected === d.id ? " on" : ""), onclick: (e) => { if (e.target.type === "checkbox") return; u.selected = d.id; render(); } },
       h("input", { type: "checkbox", checked: u.checked.has(d.id), "aria-label": `Select ${d.vendor || "Unknown Vendor"} invoice ${d.invoice_id || d.metadata?.file_name || d.id}`, onchange: (e) => { e.target.checked ? u.checked.add(d.id) : u.checked.delete(d.id); render(); } }),
-      h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", expMark, tagMark), h("div", { class: "sub" }, d.invoice_id || d.metadata?.file_name || "Unknown ID", tagNames(d))),
+      h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", expMark, tagMark, d.provider === "test" ? h("span", { class: "badge", title: "This invoice comes from the Test invoices integration" }, "Test") : null), h("div", { class: "sub" }, d.invoice_id || d.metadata?.file_name || "Unknown ID", tagNames(d))),
       h("div", { class: "r" }, h("div", { class: "amt" }, money(d)), h("div", { class: "sub" }, fmtDate(d.date)))));
   }
   const sourceNames = [
@@ -4167,7 +4172,7 @@ function settingsShell(page, arg, extra) {
       h("div", { class: "side-head" }, "ERP"),
       link("erp-mappings", "tag", "Mappings"), link("erp-sync", "upload", "Sync"), link("erp-vendors", "users", "Vendors"), link("erp-bank", "building", "Bank Data"),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), only("admin", h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")))),
-      S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, i.kind === "email" ? h("span", { class: "mini-avatar" }, icon("mail")) : integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
+      S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
       destinationNav()),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
   const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": erpMappings, "erp-sync": erpSync, "erp-vendors": erpVendors, "erp-bank": erpBank, people: peopleSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
@@ -4617,6 +4622,7 @@ function erpFinding(found) {
     return `Tag ${found.tag}${found.group ? ` in ${found.group}` : ""}: ${erpResolution(found.resolution)}${matches}.${effect}`;
   };
   return ({
+    test_invoice: () => "This is a test invoice. The integration that made it does not allow exports or the ERP.",
     excluded_by_tag: () => `Excluded by the tag ${found.tag}.`,
     deleted: () => "The invoice is in Recently Deleted.",
     not_accepted: () => "Accept the invoice in the Inbox first.",
@@ -6665,6 +6671,12 @@ function pluginsSettings(type = "", focus = "") {
         h("div", { class: "t" }, h("b", {}, "Email"), h("div", { class: "d" }, "Invoice collector for an IMAP inbox · Included with BillCraft")),
         h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), pluginButton("Add integration", newEmailIntegration))));
     }
+    if ((!type || type === "collector") && matches("Test invoices", "random sample generator")) {
+      const [label, kind] = count(S.integrations.filter((i) => i.kind === "test").length, "integration", "integrations", "No integration");
+      rows.push(h("div", { class: "rowi plugin-row" }, h("span", { class: "avatar" }, icon("flask")),
+        h("div", { class: "t" }, h("b", {}, "Test invoices"), h("div", { class: "d" }, "Makes random invoices to try BillCraft with · Included with BillCraft")),
+        h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), pluginButton("Add integration", newTestIntegration))));
+    }
     installed.replaceChildren(h("h2", {}, "Installed"), rows.length ? h("div", { class: "plugin-list" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
   };
   const stores = sel(tab, [["all", "All sources"], ...S.pluginSources.map((s) => [s.id, s.name])], { "aria-label": "Plugin source", onchange: (e) => {
@@ -8255,12 +8267,89 @@ function newEmailIntegration() {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
   integrationDialog({ kind: "email", name: "Email", in_run_all: true, email: { imap_server: "", imap_port: 993, tls: true, username: "", password: "", mailboxes: ["INBOX"], start_date: "", recipients: [] }, credentials: {}, config: {} });
 }
+function newTestIntegration() {
+  document.querySelectorAll(".menu").forEach((m) => m.remove());
+  integrationDialog({ kind: "test", name: "Test invoices", in_run_all: false, credentials: {}, config: {} });
+}
 function newPluginIntegration(p) {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
   integrationDialog({ kind: "plugin", plugin_id: p.id, name: p.name, in_run_all: true, credentials: {}, config: {} });
 }
+function testInvoicesForm(config) {
+  const c = { language: "mixed", arrival: "inbox", content: "single", count: 5, credit_notes: true, months: 12, missing: false, twice: false, expensive: false, allow_export: false, ...config };
+  const number = (value, max, min) => h("input", { type: "number", value, min, max });
+  const f = {
+    content: sel(c.content, [["single", "Single invoices from different suppliers"], ["series", "A monthly series from one supplier"]]),
+    language: sel(c.language, [["mixed", "German and English"], ["de", "German"], ["en", "English"]]),
+    arrival: sel(c.arrival, [["inbox", "In the Inbox, like emails"], ["accepted", "Accepted and complete, like from a website"]]),
+    count: number(c.count, 50, 1), months: number(c.months, 36, 3),
+    credit_notes: checkbox("Include credit notes", c.credit_notes, null, true),
+    missing: checkbox("Leave out the newest invoice", c.missing, "The next invoice is at least two weeks late.", true),
+    twice: checkbox("Send one invoice twice", c.twice, "The copy is a different file and arrives the other way: in the Inbox if the others are accepted, and accepted if they are in the Inbox.", true),
+    expensive: checkbox("Make the newest invoice expensive", c.expensive, "It costs about two and a half times as much as the others.", true),
+    allow_export: checkbox("Allow exports and the ERP", c.allow_export, "Off (recommended): the invoices stay in BillCraft. On: they are sent to your destinations and the ERP like real ones.", true),
+  };
+  const single = h("div", {}, field("Invoices per run", f.count, "1 to 50."), f.credit_notes);
+  const series = h("div", {}, field("Months", f.months, "3 to 36. Each run makes a new series."), f.missing, f.twice, f.expensive);
+  const show = () => { single.hidden = f.content.value !== "single"; series.hidden = !single.hidden; };
+  f.content.addEventListener("change", show);
+  show();
+  const collect = () => ({ config: Object.fromEntries(Object.entries(f).map(([key, el]) => [key, el.input ? el.input.checked : el.type === "number" ? Number(el.value) : el.value])) });
+  return [[
+    h("p", { class: "muted small", style: "margin-top:0" }, "Random invoices from made-up suppliers, marked with TEST. If text recognition uses a paid service, it also reads them."),
+    field("Make", f.content), single, series,
+    h("div", { class: "grid2" }, field("Language", f.language), field("They arrive", f.arrival)), f.allow_export,
+  ], collect];
+}
+const TEST_FIELDS = { type: "Type", vendor: "Vendor", invoice_id: "Invoice number", date: "Date", amount: "Total", currency: "Currency", subtotal: "Subtotal", due_date: "Due date", service_start: "First day of service", service_end: "Last day of service", credited_invoice: "Credited invoice", iban: "IBAN" };
+/** What BillCraft read in the test invoices, compared with what they say. */
+const testComparisons = new Map();
+function testInvoiceResults(i) {
+  const panel = h("div", {});
+  let shown = null;
+  const draw = (found) => {
+    // An unchanged list is left alone, so that a selection in it stays.
+    if (shown === JSON.stringify(found)) return;
+    shown = JSON.stringify(found);
+    panel.replaceChildren(...testResultsContent(found).filter(Boolean));
+  };
+  const load = async () => {
+    try {
+      const found = await api("GET", `/api/integrations/${i.id}/test-invoices`);
+      testComparisons.set(i.id, { found, at: Date.now() });
+      draw(found);
+    } catch (e) { panel.replaceChildren(h("div", { class: "notice" }, e.message)); }
+  };
+  // The page is drawn again every few seconds. The last result stays, so that it does not jump.
+  const known = testComparisons.get(i.id);
+  if (known) draw(known.found);
+  else panel.append(h("div", { class: "muted" }, "Loading…"));
+  // The text of new invoices is read some seconds after the run.
+  const changing = S.state?.running || known?.found.invoices.some((row) => row.state === "waiting");
+  if (!known || changing || Date.now() - known.at > 30000) load();
+  return panel;
+}
+function testResultsContent({ invoices, total }) {
+  if (!invoices.length) return [h("div", { class: "muted" }, "No test invoices yet. Click Start to make some.")];
+  const right = (rows) => rows.filter((field) => field.correct).length;
+  const all = invoices.flatMap((row) => row.fields);
+  const text = (name, value) => name === "type" ? { invoice: "Invoice", credit_note: "Credit note" }[value] || value : value;
+  return [
+    h("p", { style: "margin-top:0" }, all.length ? h("b", {}, `${right(all)} of ${all.length} values read correctly`) : "BillCraft has not read the invoices yet.",
+      total > invoices.length ? h("span", { class: "muted" }, ` in the newest ${invoices.length} of ${total} invoices`) : null),
+    h("div", { class: "rows" }, invoices.map((row) => {
+      const wrong = row.fields.filter((field) => !field.correct);
+      const state = { waiting: "Waiting for the text", no_tool: "The PDF tools are missing" }[row.state] || `${right(row.fields)} of ${row.fields.length}`;
+      return h("div", { class: "rowi" },
+        h("div", { class: "t" }, h("div", {}, h("a", { href: `/api/documents/${row.id}/pdf`, target: "_blank" }, row.number), ` ${row.vendor} `, h("span", { class: "muted small" }, `Layout “${row.layout}”`)),
+          wrong.map((field) => h("div", { class: "d" }, `${TEST_FIELDS[field.field] || field.field}: ${field.read ? `read ${text(field.field, field.read)}` : "not found"}, printed ${text(field.field, field.expected)}`))),
+        h("span", { class: `badge ${row.state !== "read" ? "" : wrong.length ? "amber" : "green"}` }, state));
+    })),
+  ];
+}
 // Form parts for an integration; returns [elements, collect(), the test of a mailbox].
 function integrationForm(i, section) {
+  if (i.kind === "test") return testInvoicesForm(i.config);
   const plugin = S.plugins.find((p) => p.id === i.plugin_id);
   const def = plugin?.definition || {};
   if (i.kind === "email") {
@@ -8377,7 +8466,7 @@ function integrationDialog(i) {
   const name = inp(i.name);
   const [els, collect, mailbox] = integrationForm(i, "all");
   const gate = mailbox && testGate(mailbox.connection, mailbox.test);
-  const body = () => ({ kind: i.kind, plugin_id: i.plugin_id, name: name.value, in_run_all: true, ...collect() });
+  const body = () => ({ kind: i.kind, plugin_id: i.plugin_id, name: name.value, in_run_all: i.in_run_all, ...collect() });
   modal(`Add ${i.name}`, [field("Name", name), els], [
     ...(gate ? [{ label: "Test connection", keep: true, onclick: () => gate.test() }] : []),
     { label: "Save and run", gate, onclick: async () => { const r = await api("POST", "/api/integrations", body()); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; startRun("force", [r.id]); } },
@@ -8388,12 +8477,13 @@ function integrationDialog(i) {
 function integrationPage(id) {
   const i = S.integrations.find((x) => x.id === id);
   if (!i) return h("div", { class: "content" }, h("div", { class: "card empty" }, "Plugin Instance Not Loaded"));
-  const tab = S.ui.integTab;
+  const tab = S.ui.integTab === (i.kind === "test" ? "config" : "results") ? "autofill" : S.ui.integTab;
   const plugin = S.plugins.find((p) => p.id === i.plugin_id);
   const runItemNow = S.run?.run?.items?.find((x) => x.integration_id === i.id);
   const runningThis = S.run?.running && runItemNow && ["queued", "checking", "sign_in", "options", "choosing", "collecting"].includes(runItemNow.status);
   const lr = i.last_run || {};
-  const tabs = i.kind === "email" ? [["autofill", "key", "Mailbox"], ["advanced", "doc", "Advanced"]] : [["autofill", "key", "Autofill"], ["config", "gear", "Configuration"], ["advanced", "doc", "Advanced"]];
+  const test = i.kind === "test";
+  const tabs = test ? [["autofill", "gear", "Settings"], ["results", "doc", "Values read"], ["advanced", "gear", "Advanced"]] : i.kind === "email" ? [["autofill", "key", "Mailbox"], ["advanced", "doc", "Advanced"]] : [["autofill", "key", "Autofill"], ["config", "gear", "Configuration"], ["advanced", "doc", "Advanced"]];
   const [els, collect, mailbox] = integrationForm(i, tab === "config" ? "config" : "autofill");
   const save = async () => { await api("PATCH", `/api/integrations/${i.id}`, collect()); toast("Saved"); await reload("integrations"); render(); };
   let tabBody;
@@ -8407,12 +8497,15 @@ function integrationPage(id) {
         rowItem("Show invoices", "Only this integration's invoices in the invoice list.", h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, "Open ↗")),
         i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : null,
         i.kind === "email" ? rowItem("Read emails again", "The next run also reads emails that BillCraft has already seen. Use it to find invoices that were skipped.", h("button", { class: "btn sm", onclick: () => readMailsAgain(i) }, "Read again")) : null,
-        rowItem("Remove integration", "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
+        test ? rowItem("Delete test invoices", "All invoices that this integration made, and vendors that have no others.", h("button", { class: "btn sm danger", disabled: runningThis, onclick: () => confirmBox("Delete test invoices", "Delete all invoices of this integration for good? They do not go to Recently Deleted. Copies that were already exported or sent to the ERP stay there.", "Delete", async () => { const { deleted } = await api("DELETE", `/api/integrations/${i.id}/test-invoices`); testComparisons.delete(i.id); toast(`${deleted} test ${deleted === 1 ? "invoice" : "invoices"} deleted`); await reload("docs", "vendors", "state", "orgs"); render(); }) }, "Delete")) : null,
+        rowItem("Remove integration", test ? "Its invoices stay, but can no longer be exported. Delete them first if you do not need them." : "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
       plugin ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), "Plugin steps"), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, "Edit plugin")) : null);
+  } else if (tab === "results") {
+    tabBody = testInvoiceResults(i);
   } else {
     tabBody = h("div", { class: "card", style: "background:var(--muted)" }, els);
   }
-  const bar = tab === "advanced" ? null : saveBar(tabBody, { save, changed: tracked(collect), kept: keptTest(i.id, i.email), ...mailbox });
+  const bar = ["advanced", "results"].includes(tab) ? null : saveBar(tabBody, { save, changed: tracked(collect), kept: keptTest(i.id, i.email), ...mailbox });
   if (bar?.testRow) tabBody.append(bar.testRow);
   // A run uses the saved settings.
   const whenSaved = (action) => () => bar?.changed() ? toast("Save your changes first.", true) : action();
@@ -8424,7 +8517,7 @@ function integrationPage(id) {
   return Object.assign(h("div", { class: "content", style: "max-width:900px" },
     missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, "The settings stay, but nothing is collected until you install it.")) : null,
     h("div", { class: "card", style: "padding:0;overflow:hidden" },
-      h("div", { class: "row", style: "padding:18px 20px 6px" }, i.kind === "email" ? h("span", { class: "mini-avatar", style: "width:30px;height:30px" }, icon("mail")) : integrationAvatar(i, "avatar"),
+      h("div", { class: "row", style: "padding:18px 20px 6px" }, integrationAvatar(i, "avatar"),
         h("b", { style: "font-size:17px;cursor:pointer", title: "Rename", onclick: () => { const n = inp(i.name); modal("Rename", [field("Name", n)], [{ label: "Save", class: "primary", onclick: async () => { await api("PATCH", `/api/integrations/${i.id}`, { name: n.value }); await reload("integrations"); render(); } }]); } }, i.name, " ", icon("pencil")),
         plugin?.homepage ? h("a", { class: "muted small", href: plugin.homepage, target: "_blank" }, plugin.homepage.replace(/^https?:\/\//, "")) : null),
       h("div", { class: "tabs", style: "padding:0 16px;margin-bottom:0" }, tabs.map(([k, ic, l]) => h("button", { class: tab === k ? "active" : "", onclick: () => { S.ui.integTab = k; render(); } }, l))),
@@ -8433,7 +8526,7 @@ function integrationPage(id) {
         h("span", { class: "dot " + (runningThis ? "green pulse" : lr.status === "failed" ? "red" : ["needs_sign_in", "needs_choice"].includes(lr.status) ? "amber" : "") }), h("span", {}, statusText), h("span", { class: "spacer" }),
         runningThis ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop Run")
           : h("div", { class: "row" },
-            h("button", { class: "btn", disabled: S.state.running || !!missing, title: "Open the site and sign in, without collecting", onclick: whenSaved(() => testSignIn(i.id)) }, icon("key"), "Test sign-in"),
+            test ? null : h("button", { class: "btn", disabled: S.state.running || !!missing, title: "Open the site and sign in, without collecting", onclick: whenSaved(() => testSignIn(i.id)) }, icon("key"), "Test sign-in"),
             h("button", { class: "btn primary", disabled: S.state.running || !!missing, onclick: whenSaved(() => startRun("force", [i.id])) }, icon("play"), "Start")))),
     runningThis && runItemNow.status === "choosing" && runItemNow.prompt ? h("div", { class: "card row", style: "margin-top:12px" }, h("span", {}, itemText(runItemNow)), h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => choiceDialog(runItemNow, true) }, "Choose")) : null,
     live ? liveView(i.id, runItemNow) : null,

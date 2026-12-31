@@ -139,6 +139,8 @@ pub(super) enum Reason {
     ExcludedByTag {
         tag: String,
     },
+    /// It stays in BillCraft until its integration allows more.
+    TestInvoice,
     Deleted,
     NotAccepted,
     UnsupportedType {
@@ -317,12 +319,19 @@ fn judge(state: &State, doc: &Document, credit_notes: bool, text: &dyn Fn() -> P
         judged.findings = excluded;
         return judged;
     }
+    if crate::test_invoices::held(doc) {
+        judged.findings = vec![Finding {
+            level: Status::Excluded,
+            reason: Reason::TestInvoice,
+        }];
+        return judged;
+    }
     let findings = &mut judged.findings;
     match hold(doc) {
         Some(Hold::Deleted) => findings.push(block(Reason::Deleted)),
         Some(Hold::NotAccepted) => findings.push(block(Reason::NotAccepted)),
-        // The date is checked below.
-        Some(Hold::NoDate) | None => {}
+        // The date is checked below, and test invoices are handled above.
+        Some(Hold::Test | Hold::NoDate) | None => {}
     }
     let Some(kind) = InvoiceKind::of(&doc.doc_type) else {
         findings.push(block(Reason::UnsupportedType {
