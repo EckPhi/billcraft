@@ -99,6 +99,12 @@ fn open_external(url: &str) {
     }
 }
 
+/// Whether a page is one that BillCraft gave to the web view as text. Windows loads it from a data
+/// address. The browser engine itself stops websites from opening such an address.
+fn is_built_in(url: &str) -> bool {
+    url == "about:blank" || (cfg!(windows) && url.starts_with("data:text/html"))
+}
+
 fn within_instance(base: &str, url: &str) -> bool {
     if let Some(inner) = url.strip_prefix("blob:") {
         return reqwest::Url::parse(base)
@@ -217,11 +223,18 @@ pub fn run(
     let proxy = event_loop.create_proxy();
     let image = image::load_from_memory(include_bytes!("../assets/icons/green.png"))?.into_rgba8();
     let (width, height) = image.dimensions();
-    let window = WindowBuilder::new()
+    let icon = Icon::from_rgba(image.into_raw(), width, height)?;
+    let window = WindowBuilder::new();
+    #[cfg(windows)]
+    let window = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        window.with_taskbar_icon(Some(icon.clone()))
+    };
+    let window = window
         .with_title("BillCraft")
         .with_inner_size(LogicalSize::new(1280.0, 860.0))
         .with_min_inner_size(LogicalSize::new(760.0, 520.0))
-        .with_window_icon(Some(Icon::from_rgba(image.into_raw(), width, height)?))
+        .with_window_icon(Some(icon))
         .build(&event_loop)?;
     #[cfg(target_os = "macos")]
     let _menu = app_menu()?;
@@ -236,7 +249,7 @@ pub fn run(
     let mut context = WebContext::new(Some(context_dir));
     let content_builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_navigation_handler(move |url| {
-            if url == "about:blank" || within_instance(&navigation_base.borrow(), &url) {
+            if is_built_in(&url) || within_instance(&navigation_base.borrow(), &url) {
                 true
             } else {
                 open_external(&url);
@@ -277,7 +290,7 @@ pub fn run(
     let shell_proxy = proxy.clone();
     let toolbar_builder = WebViewBuilder::new()
         .with_html(include_str!("../web/desktop.html"))
-        .with_navigation_handler(|url| url == "about:blank")
+        .with_navigation_handler(|url| is_built_in(&url))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
             let _ = shell_proxy.send_event(DesktopEvent::Command(request.body().clone()));

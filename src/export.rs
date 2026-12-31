@@ -188,14 +188,17 @@ fn write_folder_file(
 ) -> Result<std::path::PathBuf> {
     let parent = path.parent().context("Export path has no parent folder")?;
     std::fs::create_dir_all(parent)?;
-    let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
-    {
+    let mut pending = {
         use std::os::unix::fs::PermissionsExt;
         // Keep ordinary file creation permissions, subject to the process umask.
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
-    }
-    let mut pending = builder.tempfile_in(parent)?;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o666))
+            .tempfile_in(parent)?
+    };
+    // Windows takes them from the folder.
+    #[cfg(not(unix))]
+    let mut pending = tempfile::NamedTempFile::new_in(parent)?;
     pending.write_all(pdf)?;
     pending.as_file().sync_all()?;
     let stem = path

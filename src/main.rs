@@ -3,6 +3,12 @@
 //! * `billcraft` on a computer: opens the desktop window; the web interface runs alongside.
 //! * `billcraft serve` (or in Docker): only the server with the web interface.
 //! * `billcraft --headless`: server and workers, without a desktop window.
+// Without this, Windows opens a console window with the app. Tests need the console.
+#![cfg_attr(
+    all(windows, feature = "desktop", not(test)),
+    windows_subsystem = "windows"
+)]
+
 mod api_auth;
 mod api_client;
 mod archive;
@@ -56,6 +62,8 @@ mod totp;
 mod type_check;
 mod vnc;
 mod web;
+#[cfg(all(feature = "desktop", windows))]
+mod windows;
 
 #[cfg(all(feature = "package-test", feature = "desktop"))]
 compile_error!("package-test is only for headless test builds. Add --no-default-features");
@@ -128,6 +136,14 @@ fn start_workers(
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(feature = "desktop", windows))]
+    if !windows::use_terminal() {
+        return run().inspect_err(windows::show_error);
+    }
+    run()
+}
+
+fn run() -> anyhow::Result<()> {
     if cli_commands::run_cli()? {
         return Ok(());
     }

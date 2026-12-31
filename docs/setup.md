@@ -110,6 +110,29 @@ is released, only for the one after it. Docker images with a version tag, such a
 To stop looking, turn off **Settings → Server → Check for new versions**. In the desktop app, choose
 **Local** first, because each server has its own setting.
 
+### Windows
+
+`BillCraft-Windows-x86_64.exe` installs BillCraft for the signed-in user, without administrator rights, on
+64-bit Windows 10 (1809 or later) and Windows 11. The installer has no paid signature, so Windows can show
+**Windows protected your PC**. Choose **More info → Run anyway**.
+
+To update, run the installer of the new version. It offers to close BillCraft first. Invoices and settings are in
+`%APPDATA%\BillCraft`. Updating and uninstalling keep that folder.
+
+- The window needs Microsoft Edge WebView2, which is part of Windows 11 and of most Windows 10 installations.
+  The installer offers the download page if it is missing.
+- Website integrations use Chrome, or Microsoft Edge if Chrome is not installed.
+- To read text in PDFs and scans, install
+  [Poppler and Tesseract](tagging.md#pdf-text-for-tagging-rules).
+
+The commands in this guide also work in a terminal, with
+`%LOCALAPPDATA%\Programs\BillCraft\billcraft.exe`. A terminal does not wait for BillCraft, because it is an app
+with a window. In PowerShell, add `| Out-Host` to wait for a command. `--credential-file` works only on
+macOS and Linux; use an environment variable for the API token.
+
+Source builds need the Visual Studio C++ build tools and CMake. `scripts/package-windows.ps1` builds the
+installer with [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+
 ### Linux desktop dependencies
 
 Source builds require CMake and a C++ compiler for the bundled ZXing QR decoder.
@@ -133,8 +156,8 @@ and waits up to an hour if CI is still running. Changes merged during the wait a
 To include them, cancel the waiting run and start a new one.
 It creates the tag and starts CI for it. If a job fails there, re-run the failed jobs of that CI run.
 
-You can also push a release tag such as `v1.2.3` or `v1.2.3-rc.1` yourself. When CI passes, the macOS ARM64 disk image
-and Linux x86-64 archive are available under [GitHub Releases](https://github.com/EckPhi/billcraft/releases).
+You can also push a release tag such as `v1.2.3` or `v1.2.3-rc.1` yourself. When CI passes, the macOS ARM64 disk image,
+the Windows installer and the Linux x86-64 archive are available under [GitHub Releases](https://github.com/EckPhi/billcraft/releases).
 Tags such as `v1.2.3-rc.1` are published as prereleases. When installing the Linux archive,
 keep `billcraft-cosign` alongside `billcraft` so the app can verify the official plugin catalog.
 The version appears in `billcraft --version` and the web interface. Local builds use the version in
@@ -235,7 +258,7 @@ this server** shows whether they are encrypted.
 
 **On your computer**, the BillCraft window creates a key in the system keychain on its first start
 and uses it from then on. After an update, macOS can ask whether BillCraft may use the key. Choose
-**Always Allow**. If the system has no keychain, use a key file as on a server.
+**Always Allow**. On Windows, the key is in the Credential Manager. If the system has no keychain, use a key file as on a server.
 
 **On a server**, create a key next to `docker-compose.yml`, outside the data folder:
 

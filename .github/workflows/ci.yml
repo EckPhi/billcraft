@@ -47,12 +47,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-24.04, macos-26]
+        os: [ubuntu-24.04, macos-26, windows-2025]
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: macos-26
             target: aarch64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v6
 
@@ -86,6 +91,14 @@ jobs:
       - name: Test headless CLI and API
         run: cargo test --no-default-features
 
+      - name: Test plugin browser execution on Windows
+        # The "browser" job does this on Linux.
+        if: runner.os == 'Windows'
+        run: |
+          export CHROME_PATH="$PROGRAMFILES/Google/Chrome/Application/chrome.exe"
+          test -f "$CHROME_PATH"
+          cargo test --no-default-features -- --ignored --test-threads=1 --skip financial::tests::external_adapter_conformance
+
       - name: Test the build for package tests
         if: runner.os == 'Linux'
         run: |
@@ -100,8 +113,10 @@ jobs:
 
       - name: Verify binary exists
         run: |
-          ls -lh target/release/billcraft
-          file target/release/billcraft
+          binary=target/release/billcraft
+          if [ "$RUNNER_OS" = Windows ]; then binary+=.exe; fi
+          ls -lh "$binary"
+          file "$binary"
 
       - name: Install the release verifier
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -121,6 +136,36 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           path: dist/BillCraft-macOS-arm64.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Package Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $cosign = (Get-Command cosign).Source
+          ./scripts/package-windows.ps1 target/release/billcraft.exe dist/BillCraft-Windows-x86_64.exe $cosign
+
+      - name: Test the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1 dist/BillCraft-Windows-x86_64.exe dist/window.png
+
+      - name: Upload the picture of the Windows app
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-window
+          path: dist/window.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload Windows app
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/BillCraft-Windows-x86_64.exe
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -366,6 +411,12 @@ jobs:
           name: BillCraft-macOS-arm64.dmg
           path: release-assets
 
+      - name: Download Windows app
+        uses: actions/download-artifact@v8
+        with:
+          name: BillCraft-Windows-x86_64.exe
+          path: release-assets
+
       - name: Download Linux binary
         uses: actions/download-artifact@v8
         with:
@@ -381,7 +432,7 @@ jobs:
         run: |
           chmod +x linux-build/billcraft linux-build/billcraft-cosign
           tar -czf release-assets/BillCraft-Linux-x86_64.tar.gz -C linux-build billcraft billcraft-cosign Cosign-LICENSE.txt Noto-Sans-LICENSE.txt
-          assets=(release-assets/BillCraft-macOS-arm64.dmg release-assets/BillCraft-Linux-x86_64.tar.gz)
+          assets=(release-assets/BillCraft-macOS-arm64.dmg release-assets/BillCraft-Windows-x86_64.exe release-assets/BillCraft-Linux-x86_64.tar.gz)
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done

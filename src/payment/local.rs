@@ -717,6 +717,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_scan_gives_words_to_pick_or_says_what_is_missing() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;

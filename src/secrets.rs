@@ -939,10 +939,14 @@ pub fn status(state: &crate::model::State, db: &Connection) -> Result<Value> {
     }))
 }
 
-/// Keeps passwords, keys and tokens of BillCraft out of the programs that it starts.
+/// Keeps passwords, keys and tokens of BillCraft out of the programs that it starts. On Windows, it
+/// also keeps them from opening a console window.
 pub trait WithoutSecrets {
     fn without_secrets(&mut self) -> &mut Self;
 }
+
+#[cfg(windows)]
+pub const NO_CONSOLE_WINDOW: u32 = 0x0800_0000;
 
 fn own_variables() -> impl Iterator<Item = std::ffi::OsString> {
     std::env::vars_os().map(|(name, _)| name).filter(|name| {
@@ -956,6 +960,8 @@ impl WithoutSecrets for tokio::process::Command {
         for name in own_variables() {
             self.env_remove(name);
         }
+        #[cfg(windows)]
+        self.creation_flags(NO_CONSOLE_WINDOW);
         self
     }
 }
@@ -963,9 +969,13 @@ impl WithoutSecrets for tokio::process::Command {
 #[cfg(feature = "desktop")]
 impl WithoutSecrets for std::process::Command {
     fn without_secrets(&mut self) -> &mut Self {
+        #[cfg(windows)]
+        use std::os::windows::process::CommandExt;
         for name in own_variables() {
             self.env_remove(name);
         }
+        #[cfg(windows)]
+        self.creation_flags(NO_CONSOLE_WINDOW);
         self
     }
 }
