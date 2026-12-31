@@ -4,6 +4,7 @@ use crate::financial::contract::{BankStatus, Money, Provenance, Scope, Settlemen
 use chrono::{Datelike, Days, NaiveDate, Utc};
 
 mod booking;
+mod credit_notes;
 
 const BANK: &str = "/api/erp-bank";
 const ACCOUNT: &str = "bank-a";
@@ -188,6 +189,7 @@ impl Ledger {
         invoice.account = None;
         Allocation {
             version: self.version(RecordKind::Allocation, id),
+            kind: InvoiceKind::Invoice,
             invoice,
             transaction: booking.version.record.clone(),
             booking_date: booking.booking_date,
@@ -720,12 +722,10 @@ mod notify;
 async fn a_credit_note_is_never_an_unpaid_invoice() {
     let (world, _worker, _) = bank_world().await;
     world.posted("invoice", "60.00", "40.00").await;
-    world.posted("credit", "0.00", "0.00").await;
-    world.edit("credit", |doc| doc.doc_type = "refund".into());
-    world.in_erp("credit", |row| row.content.kind = InvoiceKind::CreditNote);
+    world.credit("credit", "100.00", "0.00").await;
     world.recheck("credit").await;
     world.recheck("invoice").await;
-    world.doubt("credit", "credit_note").await;
+    world.paid("credit", "open").await;
     // The invoice shows what the accountant assigned to it.
     let invoice = world.paid("invoice", "unpaid").await;
     assert_eq!(invoice["credited"]["amount"], "40.00");
@@ -739,4 +739,16 @@ async fn a_credit_note_is_never_an_unpaid_invoice() {
     // Only the changed type needs a decision.
     let payment = |issue: &Value| issue["document"] == "credit" && issue["kind"] != "erp_sync";
     assert!(!issues.any(payment));
+
+    // BillCraft calls it an invoice, but nobody owes this money.
+    world.edit("credit", |doc| doc.doc_type = "invoice".into());
+    let issues = world
+        .fixture
+        .call("GET", "/api/attention", Value::Null)
+        .await
+        .1;
+    let mut issues = issues["issues"].as_array().unwrap().iter();
+    let issue = issues.find(|issue| issue["id"] == "payment_unknown:credit");
+    let text = "The ERP has this invoice as a credit note";
+    assert_eq!(issue.unwrap()["detail"], text, "{issue:?}");
 }

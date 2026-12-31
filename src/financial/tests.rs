@@ -422,6 +422,7 @@ fn allocation(id: &str, invoice: &str, transaction: &str) -> Allocation {
             record: record(RecordKind::Allocation, id),
             revision: "opaque-v2".into(),
         },
+        kind: InvoiceKind::Invoice,
         invoice: record(RecordKind::Invoice, invoice),
         transaction: record(RecordKind::BankTransaction, transaction),
         booking_date: date(15),
@@ -434,6 +435,17 @@ fn allocation(id: &str, invoice: &str, transaction: &str) -> Allocation {
             observed_at: Utc::now(),
         },
     }
+}
+
+#[test]
+fn only_an_allocation_of_a_credit_note_names_its_kind() {
+    let mut item = allocation("a", "record", "t");
+    let mut json = serde_json::to_value(&item).unwrap();
+    assert!(json.get("kind").is_none());
+    json["kind"] = "credit_note".into();
+    item.kind = InvoiceKind::CreditNote;
+    assert_eq!(serde_json::to_value(&item).unwrap(), json);
+    assert_eq!(serde_json::from_value::<Allocation>(json).unwrap(), item);
 }
 
 fn draft(store: &Store) -> Request {

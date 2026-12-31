@@ -192,7 +192,7 @@ test('a booking month shows every exclusion and exports exactly the preview', as
   const render = (value) => context.bookingReport(value, null, (...args) => calls.push(args)).filter(Boolean).flatMap(flat);
   const nodes = render(report);
   const text = nodes.filter((x) => typeof x === 'string').join(' ');
-  for (const part of ['Giro: Not recent.', '70.00 EUR', '100.00 EUR', '2026-11', 'Not confirmed', 'Missing tag: House', 'Reversed', 'Tag Private', '2026-12/Old/a.pdf', 'not named in the package', '2 more paid']) assert.ok(text.includes(part), part);
+  for (const part of ['Giro: Not recent.', '70.00 EUR', '100.00 EUR', '2026-11', 'Not confirmed', 'Missing tag: House', 'Reversed', 'Tag Private', '2026-12/Old/a.pdf', 'not named in the package', '2 more paid invoices or refunded credit notes']) assert.ok(text.includes(part), part);
   const press = (all, label) => all.find((x) => x?.tag === 'button' && x.children.includes(label)).attrs.onclick();
   press(nodes, 'Export correction to folder');
   press(nodes, 'Repeat revision 1 as ZIP');

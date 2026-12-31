@@ -263,7 +263,7 @@ impl Builder<'_> {
             .collect();
         let mut counts = Counts::default();
         for doc in docs {
-            // Nobody pays a credit note. It lowers the open amount of an invoice instead.
+            // Nobody pays a credit note. Its own page shows whether the supplier refunded it.
             if doc.doc_type == "refund" {
                 continue;
             }
@@ -297,6 +297,13 @@ impl Builder<'_> {
                     (
                         Kind::PaymentUnknown,
                         "It is not clear whether this invoice is paid".into(),
+                    )
+                }
+                Status::Open | Status::PartlyRefunded | Status::Refunded | Status::Assigned => {
+                    counts.unknown += 1;
+                    (
+                        Kind::PaymentUnknown,
+                        "The ERP has this invoice as a credit note".into(),
                     )
                 }
                 Status::Unpaid | Status::Partial => {

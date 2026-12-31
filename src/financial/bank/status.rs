@@ -5,7 +5,7 @@ use super::storage::{self, Account, Confirmation, Filter, Known, Read};
 use crate::financial::contract::{
     Allocation, BankStatus, BankTransaction, DateRange, InvoiceKind, Money, Scope,
 };
-use crate::financial::link::{Link, State};
+use crate::financial::link::{Link, Settled, State};
 use chrono::NaiveDate;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -247,12 +247,14 @@ impl Payment {
     }
 }
 
-/// Every reported payment of an ERP invoice. Only those with a confirmed standing prove a booking
-/// date, so exports must ignore all others.
+/// Every reported payment of an ERP record, or refund of a credit note. Only those with a confirmed
+/// standing prove a booking date, so exports must ignore all others. `kind` is what the ERP says
+/// that the record is, if that is known.
 pub(super) fn payments(
     db: &Connection,
     scope: &Scope,
     invoice: &str,
+    kind: Option<InvoiceKind>,
 ) -> rusqlite::Result<Vec<Payment>> {
     let mut payments = Vec::new();
     for allocation in storage::facts::<Allocation>(db, scope, Filter::Invoice(invoice))? {
@@ -262,8 +264,14 @@ pub(super) fn payments(
             storage::facts::<BankTransaction>(db, scope, Filter::Record(account, &record.id))?
                 .pop();
         let siblings = storage::facts(db, scope, Filter::Transaction(account, &record.id))?;
+        let mut standing = standing(&allocation, booking.as_ref(), &siblings);
+        // The ERP cannot mean this record with both answers.
+        if standing == Standing::Confirmed && kind.is_some_and(|kind| kind != allocation.item.kind)
+        {
+            standing = Standing::Mismatched;
+        }
         payments.push(Payment {
-            standing: standing(&allocation, booking.as_ref(), &siblings),
+            standing,
             booking: booking.map(|booking| booking.item),
             allocation: allocation.item,
         });
@@ -280,7 +288,29 @@ pub(crate) enum Status {
     Overpaid,
     /// Credit notes or write-offs cover everything, so nothing is left to pay.
     Credited,
+    /// The supplier still has to refund a credit note, or to settle it with an invoice.
+    Open,
+    PartlyRefunded,
+    /// Refunds cover everything that is not assigned to invoices.
+    Refunded,
+    /// All of a credit note is assigned to invoices, so no money comes in.
+    Assigned,
     Unknown,
+}
+
+impl Status {
+    /// What a status of an invoice means for a credit note. More refunded than credited is a
+    /// contradiction.
+    fn for_credit_note(self) -> Result<Self, Doubt> {
+        match self {
+            Self::Unpaid => Ok(Self::Open),
+            Self::Partial => Ok(Self::PartlyRefunded),
+            Self::Paid => Ok(Self::Refunded),
+            Self::Credited => Ok(Self::Assigned),
+            Self::Overpaid => Err(Doubt::Mismatch),
+            other => Ok(other),
+        }
+    }
 }
 
 /// Why the status is unknown.
@@ -289,7 +319,8 @@ pub(crate) enum Status {
 pub(crate) enum Doubt {
     NotLinked,
     NotPosted,
-    /// A credit note is not paid. The ERP reports it with the invoice that it credits.
+    /// The ERP does not report what is open of a credit note. Older adapters also leave out its
+    /// refunds, so this says nothing about them.
     CreditNote,
     /// The first import is not complete.
     NotImported,
@@ -305,11 +336,12 @@ pub(crate) enum Doubt {
     Coverage,
 }
 
-/// What is known about the payment of an invoice.
+/// What is known about the payment of an invoice, or the refund of a credit note.
 #[derive(Default)]
 pub(super) struct Verdict {
     pub doubt: Option<Doubt>,
     pub status: Option<Status>,
+    /// Refunded, for a credit note.
     pub paid: Option<Money>,
     pub remaining: Option<Money>,
     /// Paid according to the ERP, but not confirmed by a booking.
@@ -362,9 +394,25 @@ fn judge(
         return Err(Doubt::NotPosted);
     }
     let settled = link.settled.as_ref().ok_or(Doubt::NoAmounts)?;
-    if settled.kind == InvoiceKind::CreditNote {
-        return Err(Doubt::CreditNote);
+    match settled.kind {
+        InvoiceKind::Invoice => compare(settled, payments, feeds, now, today, verdict),
+        InvoiceKind::CreditNote => {
+            compare(settled, payments, feeds, now, today, verdict)?.for_credit_note()
+        }
     }
+}
+
+/// Compares the total with the bookings and the open amount in the ERP. A credit note follows the
+/// same rules as an invoice, with the money in the other direction.
+fn compare(
+    settled: &Settled,
+    payments: &[Payment],
+    feeds: &[Feed],
+    now: i64,
+    today: NaiveDate,
+    verdict: &mut Verdict,
+) -> Result<Status, Doubt> {
+    let credit_note = settled.kind == InvoiceKind::CreditNote;
     let total = &settled.total;
     let exact = |money| Exact::of(money).ok_or(Doubt::Mismatch);
     let mut paid = Exact::ZERO;
@@ -377,6 +425,11 @@ fn judge(
             Standing::Mismatched => return Err(Doubt::Mismatch),
         }
         let amount = payment.amount(&total.currency).ok_or(Doubt::Currency)?;
+        let amount = if credit_note {
+            amount.negated()
+        } else {
+            amount
+        };
         paid = paid.plus(amount).ok_or(Doubt::Mismatch)?;
         confirmed += 1;
     }
@@ -395,6 +448,11 @@ fn judge(
         // The rest can be a discount, a credit or still open. Without any payment, the ERP could
         // know one that no booking confirms, so this must not become "unpaid".
         if paid.sign() != Ordering::Greater {
+            if credit_note {
+                // The adapter may not report refunds at all, so not even zero is known.
+                verdict.paid = None;
+                return Err(Doubt::CreditNote);
+            }
             return Err(Doubt::NoAmounts);
         }
         current()?;
