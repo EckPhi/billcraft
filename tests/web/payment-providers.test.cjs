@@ -107,7 +107,7 @@ test('a changed address is explained and needs an approval', async () => {
     saved_keys: { mistral: { address: 'https://old.example/ocr', readable: true } } });
   assert.match(app.text(), /Needs approval/);
   assert.match(app.text(), /is for https:\/\/old\.example\/ocr/);
-  assert.ok(app.button('Approve and save'));
+  assert.ok(app.button('Approve and save untested'));
   await app.click('Remove API key');
   assert.deepEqual(app.calls.at(-1), { method: 'DELETE', url: '/api/payment-ocr/key/mistral', body: undefined });
 });
