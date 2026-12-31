@@ -71,6 +71,23 @@ test('vendor actions confirm when the view hides PDFs of the vendor', async () =
   assert.match(app.notices.at(-1), /accepted automatically from now on.*1 PDF stays in the Inbox/);
 });
 
+test('an invoice with another IBAN says so until the vendor has it', async () => {
+  const bill = mail('bill', 'invoice');
+  bill.email.check.ibans = ['DE89370400440532013000'];
+  const app = withMail([bill]);
+  assert.doesNotMatch(app.rows()[0], /IBAN/, 'the vendor has none saved');
+  app.S.vendors[0].iban = 'AT611904300234573201';
+  app.ctx.render();
+  assert.match(app.rows()[0], /another IBAN than the one saved for Hosting Co/);
+  app.ctx.api = async () => ({ ok: true, accepted: 0, waiting: 0, other_iban: 1 });
+  app.openMenu();
+  await app.click('Enable Auto Accept');
+  assert.match(app.notices.at(-1), /1 invoice stays in the Inbox, because its IBAN is not the saved one/);
+  app.S.vendors[0].iban = 'DE89370400440532013000';
+  app.ctx.render();
+  assert.doesNotMatch(app.rows()[0], /IBAN/);
+});
+
 test('a finished check is drawn once the page is free again', async () => {
   const fs = require('node:fs');
   const vm = require('node:vm');

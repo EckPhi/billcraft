@@ -66,6 +66,7 @@ function harness() {
   });
   vm.runInContext(source.slice(source.indexOf('function sel('), source.indexOf('\n', source.indexOf('function sel('))), ctx);
   vm.runInContext(source.slice(source.indexOf('function pageHead('), source.indexOf('// ---------- collect ----------')), ctx);
+  vm.runInContext(source.slice(source.indexOf('const plainIban ='), source.indexOf('// What the invoice says about the seller')), ctx);
   ctx.render();
   const control = () => {
     const select = nodes(page).find((n) => n.tag === 'select');

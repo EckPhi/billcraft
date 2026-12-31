@@ -36,6 +36,69 @@ function harness() {
   return { ctx, inputs, nodes, requests, receive: (data) => receiveSuggestions(data, 'org') };
 }
 
+test('the vendor notice follows the form and keeps edits outside the Inbox', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const text = (node) => typeof node === 'object' && node ? node.children.flat(Infinity).map(text).join('') : String(node ?? '');
+  const notice = () => nodes.filter((node) => node.attrs?.class === 'notice vendor-update').at(-1);
+  let draws = 0;
+  ctx.render = () => { draws += 1; };
+  ctx.S.vendors = [{ id: 'v1', name: 'Muster GmbH', iban: 'DE89370400440532013000' }];
+  const invoice = { id: 'invoice', status: 'pending', provider: 'scan', date: '', vendor: 'Muster GmbH', vendor_id: 'v1', metadata: {} };
+  const suggestion = (value) => ({ value, evidence: { page: 1 } });
+  const evidence = {
+    invoice_suggestions: { vendor_vat_id: suggestion('ATU12345678') },
+    found_ibans: [{ iban: 'AT611904300234573201', page: 1 }, { iban: 'DE89370400440532013000', page: null }],
+  };
+  ctx.docPane(invoice, undefined, {});
+  receive(evidence);
+  assert.match(text(notice()), /another IBAN/, 'the saved IBAN is only in the e-invoice data');
+  const vat = nodes.filter((node) => node.tag === 'input' && node.value === 'ATU12345678').at(-1);
+  vat.value = 'ATU1234567';
+  vat.input();
+  assert.match(text(notice()), /ATU1234567(?!8)/);
+  nodes.findLast((node) => node.attrs['aria-label'] === 'Use printed value ATU12345678 for VAT ID').attrs.onclick();
+  assert.match(text(notice()), /ATU12345678/);
+
+  ctx.docPane({ ...invoice, status: 'accepted' });
+  receive(evidence);
+  await nodes.findLast((node) => node.tag === 'button' && text(node) === 'Update vendor').onclick();
+  assert.equal(requests.at(-1).url, '/api/vendors/v1');
+  assert.equal(requests.at(-1).body.vat_id, 'ATU12345678');
+  assert.equal(draws, 0);
+});
+
+test('saving untouched account rows keeps the warnings about the IBAN', () => {
+  const { ctx, nodes, receive } = harness();
+  const text = (node) => typeof node === 'object' && node ? node.children.flat(Infinity).map(text).join('') : String(node ?? '');
+  const AT = 'AT611904300234573201';
+  const DE = 'DE89370400440532013000';
+  const shown = (vendor, data) => {
+    nodes.length = 0;
+    ctx.S.vendors = [{ id: 'v1', name: 'Muster GmbH', ...vendor }];
+    ctx.docPane({ id: 'invoice', status: 'pending', provider: 'scan', date: '', vendor_id: 'v1', metadata: {} }, undefined, {});
+    receive(data);
+    const notice = nodes.filter((node) => node.attrs?.class === 'notice vendor-update').at(-1);
+    const box = nodes.filter((node) => /(Add|Replace) IBAN/.test(node.attrs?.['aria-label'])).at(-1);
+    return { text: text(notice), ticked: box?.attrs.checked };
+  };
+  const evidence = (iban, page) => ({
+    found_ibans: [{ iban: AT, page: 1 }, { iban: DE, page: null }].filter((found) => found.iban === iban || page),
+    invoice_detail_suggestions: { details: { accounts: [{ iban: { value: iban, evidence: { page: 1 } } }] } },
+  });
+  for (const invoice_details of [undefined, { accounts: [{ iban: AT, reference: '1' }] }]) {
+    const own = shown({}, { ...evidence(AT), collection: true, invoice_details });
+    assert.equal(own.ticked, false);
+    assert.match(own.text, /not your own/);
+  }
+  for (const invoice_details of [undefined, { accounts: [{ iban: DE }] }]) {
+    assert.match(shown({ iban: DE }, { ...evidence(DE, true), invoice_details }).text, /another IBAN/);
+    const analysis = { instructions: [{ invoice_text: true, printed: { iban: { state: 'value', value: AT, evidence: { page: 1 } } } }] };
+    assert.match(shown({ iban: DE }, { ...evidence(DE, true), invoice_details, analysis }).text, /another IBAN/);
+  }
+  const typed = shown({}, { ...evidence(AT), collection: true, invoice_details: { accounts: [{ iban: DE }] } });
+  assert.equal(typed.ticked, true);
+});
+
 test('OCR prefills a pending invoice without replacing saved or manually cleared fields', async () => {
   const { ctx, inputs, nodes, requests, receive } = harness();
   const review = {};

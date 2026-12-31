@@ -576,4 +576,7 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .vendor-option:hover, .vendor-option:focus-visible { background: var(--accent); }
 .vendor-lookup { margin-bottom: 12px; }
 .register-source { display: grid; gap: 4px; justify-items: start; overflow-wrap: anywhere; }
+.vendor-update p { margin: 0 0 8px; }
+.vendor-difference { display: grid; grid-template-columns: auto 64px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin: 6px 0; overflow-wrap: anywhere; }
+.vendor-difference select { max-width: 100%; }
 .vendor-lookup-result { justify-content: space-between; margin: 8px 0; white-space: pre-line; }
