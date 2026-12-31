@@ -9,6 +9,7 @@ use krilla::page::PageSettings;
 use krilla::paint::Stroke;
 use krilla::text::{Font, TextDirection};
 use krilla::Document;
+use std::collections::BTreeSet;
 use ttf_parser::Face;
 
 const FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
@@ -66,6 +67,13 @@ const TOTALS: &[Column] = &[
     left("Currency", 70.0),
     right("Invoices", 70.0),
     right("Paid this month", 130.0),
+];
+const SOURCES: &[Column] = &[
+    left("Supplier", 170.0),
+    left("Source", 330.0),
+    left("Reference", 130.0),
+    left("Looked up", 60.0),
+    left("Name", 80.0),
 ];
 const OBSOLETE: &[Column] = &[left("Status", 80.0), left("File", 690.0)];
 
@@ -171,6 +179,36 @@ fn blocks(run: &Run, org: &str) -> Vec<Block> {
             vec![file.status(content).into(), path]
         });
         blocks.push(Block::Table(OBSOLETE, rows.collect()));
+    }
+    let items = content.items.iter().map(|i| (&i.vendor, &i.document));
+    let excluded = content.excluded.iter().map(|e| (&e.vendor, &e.document));
+    let current = items
+        .chain(excluded)
+        .filter_map(|(vendor, document)| Some((vendor, content.source(document)?)));
+    // The path of an obsolete file has the name as well.
+    let obsolete = run.obsolete.iter().filter(|file| !file.withheld);
+    let obsolete = obsolete.filter_map(|file| Some((&file.vendor, file.source.as_ref()?)));
+    let sources: BTreeSet<_> = current
+        .chain(obsolete)
+        .map(|(vendor, source)| {
+            let changed = if source.name_changed { "Changed" } else { "" };
+            vec![
+                vendor.clone(),
+                source.source.clone(),
+                source.reference(),
+                source.date(),
+                changed.into(),
+            ]
+        })
+        .collect();
+    if !sources.is_empty() {
+        blocks.push(Block::Heading("Sources of supplier names".into()));
+        blocks.push(Block::Text(
+            "These names come from a company register. \"Changed\" means that the name was edited \
+             after the lookup."
+                .into(),
+        ));
+        blocks.push(Block::Table(SOURCES, sources.into_iter().collect()));
     }
     blocks
 }

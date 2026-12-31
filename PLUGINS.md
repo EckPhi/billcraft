@@ -673,8 +673,9 @@ address joined into one line. The note shows if the user changes the name or add
 when the user removes it or replaces the values completely, so that no word is the same as in the
 originals or similar. A house number alone does not count.
 
-Exports do not contain the note. They contain the vendor's name, which can come from a register, but
-never its saved address. Any address in the invoice details comes from the invoice.
+Exports contain the vendor's name, but never its saved address. Any address in the invoice details
+comes from the invoice. If the name comes from a register, exporters receive the note as
+[`vendorSource`](#source-of-the-vendor-name), and monthly packages have it in the manifest and the report.
 
 Each search and each selection is one request that counts towards the limits and the monthly cap.
 API clients use `POST /api/company-search` with the same body as a supplier lookup.
@@ -866,6 +867,7 @@ The core module exports `memory`, `alloc(size: i32) -> i32`, and
 the high 32 bits and the byte count in the low 32 bits. Input and output are UTF-8 JSON.
 The input object holds `settings` and an ordered `documents` array with document ID, invoice ID,
 type, vendor, date, amount, currency, tax amount, BillCraft filename, and effective classification.
+A document can also have a [`vendorSource`](#source-of-the-vendor-name).
 BillCraft attaches the matching original PDFs during host calls.
 
 | Operation | Input | Result |
@@ -879,6 +881,24 @@ Return `{"reference":"…"}` or `{"error":"…"}`. For per-document batch result
 `{"documents":[{"id":"…","reference":"…"},{"id":"…","error":"…"}]}` with every ID present
 exactly once. BillCraft owns selection, scheduling, and retries. The guest should report partial
 delivery accurately so a retry can target failed documents.
+
+#### Source of the vendor name
+
+The terms of a company register can require that its data is only passed on with a credit. If the
+`vendor` of a document comes from a register, the document has a `vendorSource` next to it:
+
+```json
+{"source": "…", "jurisdiction": "AT", "namespace": "…", "id": "…",
+ "retrievedAt": "2026-12-30T09:15:00Z", "nameChanged": false}
+```
+
+`source` is the credit, `namespace` and `id` are the reference in the register, `retrievedAt` is the
+time of the lookup, and `nameChanged` says whether the name was edited in BillCraft since then. The
+field is missing for all other names, and in BillCraft versions before 2.14.0.
+
+Pass it on if the destination has a place for it, such as a note or description, and say there if the
+name was changed. Do not add it to the vendor name, because destinations match vendors by name. The
+included webhook sends the same `vendorSource`, and the included email lists the sources below the invoices.
 
 #### Failure codes
 

@@ -15,6 +15,42 @@ fn destination(kind: &str, org: &str, fields: Value) -> Value {
     })
 }
 
+/// Links the documents to a vendor whose name comes from a register.
+fn credit_vendor(state: &mut State, org: &str, original: &str) {
+    let mut vendor = Vendor::new(org, "Acme Ltd");
+    vendor.register_source = serde_json::from_value(json!({
+        "source": "Data: Register", "jurisdiction": "AT", "namespace": "firmenbuch", "id": "123a",
+        "retrieved_at": "2026-12-01T00:00:00Z", "name": original,
+    }))
+    .unwrap();
+    for doc in &mut state.documents {
+        doc.vendor_id = Some(vendor.id.clone());
+    }
+    state.vendors.push(vendor);
+}
+
+#[test]
+fn only_a_name_from_the_register_has_a_source() {
+    let mut state = State::default();
+    state.documents.push(document("org", "a"));
+    let of = |state: &State| VendorSource::of(state, &state.documents[0]);
+    assert_eq!(of(&state), None);
+    credit_vendor(&mut state, "org", "Acme Ltd");
+    assert!(!of(&state).unwrap().name_changed);
+    state.documents[0].vendor = "ACME LTD".into();
+    assert!(of(&state).unwrap().name_changed);
+    // The invoice kept another name.
+    state.documents[0].vendor = "Acme Shop".into();
+    assert_eq!(of(&state), None);
+    state.documents[0].vendor = "Acme Ltd".into();
+    state.vendors[0].org_id = "other".into();
+    assert_eq!(of(&state), None);
+    state.vendors[0].org_id = "org".into();
+    // Only the address still comes from the register.
+    state.vendors[0].register_source.as_mut().unwrap().name = None;
+    assert_eq!(of(&state), None);
+}
+
 fn document(org: &str, id: &str) -> Document {
     serde_json::from_value(json!({
         "id": id, "org_id": org, "type": "invoice", "date": "2026-12-02", "vendor": "Acme Ltd",
@@ -779,6 +815,8 @@ async fn network_exporters_keep_legacy_request_shapes_and_host_injects_credentia
         ] {
             package::add_test_destination(state, destination(kind, &org, fields));
         }
+        // The published packages ignore the source.
+        credit_vendor(state, &org, "Acme Limited");
     });
 
     let paperless = store.read(|s| s.destinations[0].clone());
@@ -861,6 +899,12 @@ async fn network_exporters_keep_legacy_request_shapes_and_host_injects_credentia
     assert_eq!(webhook["documentId"], "invoice-42");
     assert_eq!(webhook["pdfBase64"], STANDARD.encode(PDF));
     assert!(!webhook.to_string().contains("private"));
+    assert_eq!(webhook["vendor"], "Acme Ltd");
+    assert_eq!(
+        webhook["vendorSource"],
+        json!({"source": "Data: Register", "jurisdiction": "AT", "namespace": "firmenbuch",
+            "id": "123a", "retrievedAt": "2026-12-01T00:00:00Z", "nameChanged": true})
+    );
     server.abort();
     Ok(())
 }
@@ -941,6 +985,7 @@ async fn email_batches_attach_one_zip_and_record_both_documents() -> Result<()> 
     }
     store.update(|s| {
         s.settings.smtp = sink_settings(port);
+        credit_vendor(s, &org, "Acme Ltd");
         package::add_test_destination(
             s,
             destination(
@@ -958,6 +1003,11 @@ async fn email_batches_attach_one_zip_and_record_both_documents() -> Result<()> 
         .parse(&message)
         .context("Invalid test email")?;
     assert_eq!(parsed.subject(), Some("BillCraft export (2 documents)"));
+    let body = parsed.body_text(0).context("No text")?.replace('\r', "");
+    let credit = "Source of these names: Data: Register\n- Acme Ltd (firmenbuch 123a, 2026-12-01)";
+    // Once, although both invoices have the vendor.
+    assert_eq!(body.matches(credit).count(), 1, "{body}");
+    assert_eq!(body.matches("firmenbuch").count(), 1, "{body}");
     assert_eq!(parsed.attachment_count(), 1);
     let attachment = parsed.attachment(0).context("No mail attachment")?;
     use mail_parser::MimeHeaders;
