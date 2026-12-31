@@ -60,6 +60,9 @@ pub struct Extraction {
     pub ocr_pages: u32,
     /// One-based page numbers whose stored text was supplied by OCR.
     pub ocr_text_pages: Vec<u32>,
+    /// The invoice data in the PDF, or in the XML file that came with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub e_invoice: Option<crate::einvoice::Reading>,
     /// Pages whose text is missing: image-only pages without OCR, or pages past a limit.
     pub unread_pages: u32,
     /// A tool was missing; extraction is tried again once the tools are installed.
@@ -329,6 +332,7 @@ fn unreadable(missing_tool: bool, error: String) -> Extraction {
         pages: 0,
         ocr_pages: 0,
         ocr_text_pages: Vec::new(),
+        e_invoice: None,
         unread_pages: 0,
         missing_tool,
         error: Some(error),
@@ -384,6 +388,7 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
         pages,
         ocr_pages: 0,
         ocr_text_pages: Vec::new(),
+        e_invoice: None,
         unread_pages: pages - read_pages,
         missing_tool: false,
         error: (pages > read_pages)
@@ -510,7 +515,18 @@ pub async fn run_worker(store: Arc<Store>, tools: Tools, limits: Limits) {
         }
         for job in jobs {
             let read = match read_pdf(&store, &job.pdf_file).await {
-                Some(pdf) => extract(&pdf, &tools, &limits).await,
+                Some(pdf) => {
+                    let mut read = extract(&pdf, &tools, &limits).await;
+                    // Works without the tools too.
+                    let xml = tokio::fs::read(store.xml_path(&job.pdf_file)).await.ok();
+                    read.e_invoice = tokio::task::spawn_blocking(move || {
+                        crate::einvoice::of_document(&pdf, xml.as_deref())
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    read
+                }
                 None => unreadable(false, "The PDF file is missing".into()),
             };
             if let Err(error) = store.save_text(&job.org_id, &job.pdf_sha256, &read) {
@@ -539,6 +555,7 @@ mod tests {
             pages: 1,
             ocr_pages: 0,
             ocr_text_pages: Vec::new(),
+            e_invoice: None,
             unread_pages: 0,
             missing_tool: false,
             error: None,

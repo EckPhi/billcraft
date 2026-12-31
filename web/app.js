@@ -88,6 +88,7 @@ function toast(msg, isError) {
 const uploadSummary = (r) => `${r.added} ${r.added === 1 ? "document" : "documents"} added` + (r.skipped ? `, ${r.skipped} skipped` : "")
   + (r.duplicates || []).slice(0, 3).map((d) => `. ${d.file} is already saved as ${d.name || d.id}${d.deleted ? ", in the trash" : ""}`).join("")
   + (r.failed?.length ? `. Could not save ${r.failed.join(", ")}. Upload again.` : "")
+  + (r.unreadable || []).map((f) => `. Could not read the e-invoice ${f.file}: ${f.error}`).join("")
   + (r.incomplete ? ". The upload broke off, so check that no file is missing." : "");
 const fail = (e) => toast(e.message || String(e), true);
 
@@ -872,11 +873,11 @@ function invoicesView() {
     } catch (error) { fail(error); }
   };
 
-  const fileInput = h("input", { type: "file", accept: "application/pdf,.pdf", multiple: true, style: "display:none", onchange: async () => {
+  const fileInput = h("input", { type: "file", accept: "application/pdf,.pdf,text/xml,application/xml,.xml", multiple: true, style: "display:none", onchange: async () => {
     if (!fileInput.files.length) return;
     const fd = new FormData();
     for (const f of fileInput.files) fd.append("file", f, f.name);
-    try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r), Boolean(r.failed?.length || r.incomplete)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
+    try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r), Boolean(r.failed?.length || r.unreadable?.length || r.incomplete)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
   } });
 
   const search = inp(u.search, { placeholder: "Search invoices", "aria-label": "Search invoices", oninput: (e) => {
@@ -1030,8 +1031,9 @@ function pdfTextLabel(t) {
 
 function fieldSource(d, selected, label, org, title = "Invoice source") {
   if (!selected) return ""; // replaceChildren(null) would print "null"
-  const name = { manual: "Manual", ocr: "OCR", qr: "QR" }[selected.kind];
-  const evidence = selected.evidence || (selected.page ? { page: selected.page } : null);
+  const name = { manual: "Manual", ocr: "OCR", qr: "QR", e_invoice: "E-invoice" }[selected.kind];
+  // Invoice data is in a file and not at a place on a page.
+  const evidence = selected.kind === "e_invoice" ? null : selected.evidence || (selected.page ? { page: selected.page } : null);
   return h("span", { class: "invoice-source field-source", "aria-label": `Source for ${label}` },
     name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
     evidence ? h("button", { type: "button", class: "btn sm",
@@ -1040,12 +1042,25 @@ function fieldSource(d, selected, label, org, title = "Invoice source") {
 }
 
 function invoiceCandidateSource(candidate) {
-  return { kind: candidate.ocr ? "ocr" : "pdf_text", evidence: candidate.evidence };
+  return { kind: candidate.e_invoice ? "e_invoice" : candidate.ocr ? "ocr" : "pdf_text", evidence: candidate.evidence };
+}
+
+const candidateOrigin = (candidate) => candidate.e_invoice ? "e-invoice" : candidate.ocr ? "OCR" : "printed";
+
+/** The place on the page. Invoice data has none. */
+const candidatePlace = (candidate) => candidate.e_invoice ? {} : { evidence: candidate.evidence };
+
+/** What to know about the invoice data of a document before its values are used. */
+function eInvoiceNote(read) {
+  if (!read) return null;
+  if (read.error) return h("p", { class: "notice" }, `The e-invoice data of this document can't be read: ${read.error}`);
+  if (read.matches === false) return h("p", { class: "notice" }, "The e-invoice data has a number or a total that the PDF does not show. Check which one is right.");
+  return h("p", { class: "muted small" }, `This document has e-invoice data (${read.format}). Its values are suggested first.`);
 }
 
 function invoiceSourcePatch(source) {
   if (source?.kind === "manual") return { kind: "manual" };
-  if (source?.kind === "ocr" || source?.kind === "pdf_text") {
+  if (["ocr", "pdf_text", "e_invoice"].includes(source?.kind)) {
     return { kind: source.kind, page: source.evidence?.page ?? source.page };
   }
   return null;
@@ -1194,8 +1209,8 @@ function docPane(d, extra, review, sourceLabel) {
         selectedSources[name] = invoiceCandidateSource(suggestion);
         paintSource(name);
         retainDraft();
-      } }, `Use ${suggestion.ocr ? "OCR " : "printed "}value · ${suggestion.value}`);
-      sources[name].append(use, fieldSource(d, { evidence: suggestion.evidence }, label, org));
+      } }, `Use ${candidateOrigin(suggestion)} value · ${suggestion.value}`);
+      sources[name].append(use, fieldSource(d, candidatePlace(suggestion), label, org));
     }
     askForType();
   };
@@ -1568,8 +1583,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
             changed = true;
             button.disabled = true;
             rememberDraft();
-          } }, `Add ${entries.every(([key]) => row[key].ocr) ? "OCR" : "printed"} row · ${values.join(" · ")}`);
-          suggestions.append(h("div", { class: "invoice-source" }, button, fieldSource(d, { evidence: first.evidence }, firstLabel, sourceOrg)));
+          } }, `Add ${row[entries[0][0]].e_invoice ? "e-invoice" : entries.every(([key]) => row[key].ocr) ? "OCR" : "printed"} row · ${values.join(" · ")}`);
+          suggestions.append(h("div", { class: "invoice-source" }, button, fieldSource(d, candidatePlace(first), firstLabel, sourceOrg)));
         });
       },
       hasChanges: () => changed || (!saved && rows.size > 0),
@@ -1702,8 +1717,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
               scalarSources[key].paint();
             }
             rememberDraft();
-          } }, `Use ${candidate.ocr ? "OCR" : "printed"} value · ${candidate.value}`),
-          fieldSource(d, { evidence: candidate.evidence }, label, org));
+          } }, `Use ${candidateOrigin(candidate)} value · ${candidate.value}`),
+          fieldSource(d, candidatePlace(candidate), label, org));
         }
       }
       if (review && data.invoice_detail_suggestions?.several_periods) {
@@ -1890,6 +1905,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     const statuses = { disabled: "Hosted OCR is off. BillCraft can still read printed details and QR codes locally.", unavailable: "Hosted OCR credentials are missing. BillCraft can still read printed details and QR codes locally.", plugin_missing: "The plugin for hosted OCR is not installed. The analysis waits until you install it under Settings → Plugins.", setup_needed: "The provider for hosted OCR needs your attention. The analysis waits until its settings and key are complete under Settings → Plugins.", not_analyzed: "This document has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
     if (statuses[data.status]) nodes.push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
     if (data.error) nodes.push(h("p", { class: "notice" }, data.error));
+    if (data.e_invoice) nodes.push(eInvoiceNote(data.e_invoice));
     for (const evidence of data.invoice_detail_suggestions?.collection_notices || []) {
       nodes.push(h("div", { class: "notice" },
         h("p", {}, "The invoice mentions direct debit or prior payment. Check whether a transfer is required."),
@@ -2537,7 +2553,7 @@ function inboxPage() {
   const uploaded = pending.find((d) => d.id === inboxView.uploadedId);
   const showUploaded = uploaded && !visible.includes(uploaded);
   const main = h("main", { class: "main inbox" + (reviewing ? " inbox-review-open" : "") });
-  const scanInput = h("input", { type: "file", accept: "application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg", hidden: true, onchange: async () => {
+  const scanInput = h("input", { type: "file", accept: "application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg,text/xml,application/xml,.xml", hidden: true, onchange: async () => {
     const file = scanInput.files[0];
     if (!file) return;
     const org = currentOrg;

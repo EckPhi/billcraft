@@ -207,11 +207,8 @@ async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
                 while let Some(item) = fetches.next().await {
                     let Ok(f) = item else { continue };
                     let Some(uid) = f.uid else { continue };
-                    let structure = f
-                        .bodystructure()
-                        .map(|b| format!("{b:?}").to_lowercase())
-                        .unwrap_or_default();
-                    if structure.contains("pdf") {
+                    let structure = f.bodystructure().map(|b| format!("{b:?}"));
+                    if structure.is_some_and(|parts| can_have_invoice(&parts)) {
                         candidates.push(uid);
                     }
                 }
@@ -253,6 +250,15 @@ async fn scan<S: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
         }
     });
     Ok((found, new))
+}
+
+/// Whether the server's description of a message names a PDF or an XML file. Office files have "xml"
+/// inside their type, but are not wanted.
+fn can_have_invoice(parts: &str) -> bool {
+    let parts = parts.to_lowercase();
+    ["pdf", "\"xml\"", ".xml"]
+        .iter()
+        .any(|name| parts.contains(name))
 }
 
 fn is_pdf_type(ct: &str) -> bool {
@@ -352,7 +358,23 @@ fn skipped(name: &str, prior: &Document) -> String {
     line
 }
 
-/// Turn every PDF attachment of a message into a document. Returns (found, new).
+/// The bytes of an attachment as they were sent. The parser turns text into UTF-8, which would no
+/// longer fit the encoding that an XML file names.
+fn sent_bytes<'a>(raw: &'a [u8], part: &'a mail_parser::MessagePart) -> std::borrow::Cow<'a, [u8]> {
+    use mail_parser::{decoders, Encoding, PartType};
+    let body = raw.get(part.offset_body as usize..part.offset_end as usize);
+    let decoded = match (&part.body, body) {
+        (PartType::Text(_) | PartType::Html(_), Some(body)) => match part.encoding {
+            Encoding::None => Some(body.to_vec()),
+            Encoding::QuotedPrintable => decoders::quoted_printable::quoted_printable_decode(body),
+            Encoding::Base64 => decoders::base64::base64_decode(body),
+        },
+        _ => None,
+    };
+    decoded.map_or_else(|| part.contents().into(), Into::into)
+}
+
+/// Turn every PDF and e-invoice attachment of a message into a document. Returns (found, new).
 pub(crate) fn save_message(
     app: &Arc<App>,
     integration: &Integration,
@@ -390,21 +412,36 @@ pub(crate) fn save_message(
     if !skip_before.is_empty() && date < skip_before {
         return (0, 0);
     }
-    let (mut found, mut new) = (0, 0);
+    let mut files = Vec::new();
     for part in msg.attachments() {
         let ct = part
             .content_type()
             .map(|c| format!("{}/{}", c.ctype(), c.subtype().unwrap_or("")).to_lowercase())
             .unwrap_or_default();
         let name = part.attachment_name().unwrap_or("").to_string();
-        if !is_pdf_type(&ct) && !name.to_lowercase().ends_with(".pdf") {
-            continue;
+        if is_pdf_type(&ct) || name.to_lowercase().ends_with(".pdf") {
+            if part.contents().starts_with(b"%PDF") {
+                files.push((name, part.contents().to_vec()));
+            }
+        } else if matches!(ct.as_str(), "application/xml" | "text/xml")
+            || crate::einvoice::is_xml_name(&name)
+        {
+            let name = Some(name).filter(|name| !name.is_empty());
+            files.push((
+                name.unwrap_or_else(|| "e-invoice.xml".into()),
+                sent_bytes(raw, part).into_owned(),
+            ));
         }
-        let bytes = part.contents();
-        if !bytes.starts_with(b"%PDF") {
-            continue;
-        }
-        found += 1;
+    }
+    let (documents, problems) = crate::einvoice::intake(files, true);
+    for (name, error) in problems {
+        app.item_log(
+            &integration.id,
+            format!("Could not read the e-invoice {name} from {from_address} ({subject}): {error}"),
+        );
+    }
+    let (found, mut new) = (documents.len(), 0);
+    for crate::einvoice::Intake { name, pdf, xml } in documents {
         let doc = Document {
             id: new_id(),
             org_id: integration.org_id.clone(),
@@ -440,7 +477,7 @@ pub(crate) fn save_message(
             run_id: Some(run_id.to_string()),
             tags: Default::default(),
         };
-        let line = match app.store.store_document(doc, bytes) {
+        let line = match app.store.store_with_xml(doc, &pdf, xml.as_deref()) {
             Ok(saved) => {
                 new += 1;
                 let sender = if saved.vendor.is_empty() {
@@ -448,7 +485,7 @@ pub(crate) fn save_message(
                 } else {
                     &saved.vendor
                 };
-                format!("New PDF from {sender} ({subject})")
+                format!("New document from {sender} ({subject})")
             }
             Err(IntakeError::Duplicate { id, .. }) => app.store.read(|state| {
                 let prior = state.documents.iter().find(|doc| doc.id == id);
@@ -469,6 +506,33 @@ pub(crate) fn save_message(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn messages_with_a_pdf_or_an_xml_file_are_fetched() {
+        use async_imap::imap_proto::{parser::parse_response, AttributeValue, Response};
+        let wanted = |kind: &str, name: &str| {
+            let line = format!(
+                "* 1 FETCH (UID 1 BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"7BIT\" 5 1 NIL NIL NIL NIL)\
+                 ({kind} (\"NAME\" \"{name}\") NIL NIL \"BASE64\" 900 NIL NIL NIL NIL) \"MIXED\" NIL NIL NIL NIL))\r\n"
+            );
+            let Ok((_, Response::Fetch(_, values))) = parse_response(line.as_bytes()) else {
+                panic!("{line}");
+            };
+            let parts = values.iter().find_map(|value| match value {
+                AttributeValue::BodyStructure(parts) => Some(format!("{parts:?}")),
+                _ => None,
+            });
+            can_have_invoice(&parts.unwrap())
+        };
+        assert!(wanted("\"APPLICATION\" \"PDF\"", "a"));
+        assert!(wanted("\"APPLICATION\" \"XML\"", "xrechnung"));
+        assert!(wanted("\"APPLICATION\" \"OCTET-STREAM\"", "XRechnung.XML"));
+        assert!(!wanted(
+            "\"APPLICATION\" \"vnd.openxmlformats-officedocument.wordprocessingml.document\"",
+            "a.docx"
+        ));
+        assert!(!wanted("\"IMAGE\" \"PNG\"", "logo.png"));
+    }
 
     #[test]
     fn exact_sender_precedes_domain_and_ambiguity_stays_pending() {

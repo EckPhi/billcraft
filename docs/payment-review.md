@@ -22,7 +22,30 @@ that. Nothing leaves your computer for this check. Each PDF gets one of three re
   as a scan without text recognition, always ends up here.
 
 Auto Accept therefore starts a moment after an email arrives, once the text is read. Nothing is deleted. A credit
-note counts as an invoice here.
+note counts as an invoice here, unless its e-invoice data says that it is a credit note.
+
+## E-invoices
+
+Some invoices carry their data in a form that a program can read. BillCraft reads ZUGFeRD and Factur-X, where the
+data is inside the PDF, and XRechnung and Peppol files, which are XML files in the UN/CEFACT CII or the UBL format.
+Nothing leaves your computer for this.
+
+- **PDF with data inside.** Read when BillCraft reads the text of a PDF. PDFs that were read before this version are
+  not read again.
+- **Older emails.** Emails with only an XML file were skipped before this version. To get them, open the integration
+  and choose **Advanced → Read all emails again**.
+- **XML and PDF in one email.** They become one document when they have the same file name, when the PDF's name
+  contains the invoice number, or when they are the only two such files. BillCraft keeps the XML file beside the PDF,
+  and backups include it. Exports send only the PDF. For uploads, only the file name and the invoice number count.
+- **XML without a PDF.** BillCraft makes a readable PDF page from it and attaches the original XML file to that PDF.
+  Large files are limited to 10 MiB.
+
+The number, date, supplier, VAT number, total, due date and accounts from the data are suggested before values that were
+read from the page, and their source is shown as **E-invoice**. You still review them as before.
+
+For PDFs from emails, valid data makes the document an invoice. It is **Not sure**, and never accepted automatically,
+when the data says that it is a credit note or a pro forma invoice, when the total is negative, when the data can't be
+read, or when the text of the PDF does not show the same number and total. The run log names an XML file that could not be read.
 
 ## Invoice fields and payment details
 

@@ -1226,6 +1226,7 @@ async fn an_undecided_rule_that_could_exclude_the_invoice_blocks_it() {
             pages: 1,
             ocr_pages: 0,
             ocr_text_pages: vec![],
+            e_invoice: None,
             unread_pages: 1,
             missing_tool: true,
             error: None,
