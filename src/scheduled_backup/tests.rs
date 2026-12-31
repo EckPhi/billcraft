@@ -366,6 +366,22 @@ fn a_person_can_start_a_backup() {
 }
 
 #[test]
+fn a_deleted_backup_can_be_written_again_in_the_same_minute() {
+    let world = World::new();
+    let change = json!({"every": "off", "keep": 1});
+    world.save(change, "2026-12-01T12:00:00Z").unwrap();
+    let write = || {
+        by_hand(&world.store)
+            .unwrap()
+            .write(at("2026-12-01T14:00:00Z"))
+    };
+    let first = write().unwrap();
+    std::fs::remove_file(world.folder().join(&first.name)).unwrap();
+    assert_eq!(write().unwrap().name, first.name);
+    assert_eq!(world.files(), [first.name]);
+}
+
+#[test]
 fn settings_are_checked() {
     let world = World::new();
     let file = world.folder().join("file");

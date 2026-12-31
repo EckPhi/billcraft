@@ -123,14 +123,15 @@ pub(crate) struct Input {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Saved {
     at: DateTime<Utc>,
-    folder: String,
+    /// Without links, so that another way to write the same folder does not matter.
+    folder: PathBuf,
     pub(crate) name: String,
     size: u64,
 }
 
 impl Saved {
     fn path(&self) -> PathBuf {
-        Path::new(&self.folder).join(&self.name)
+        self.folder.join(&self.name)
     }
 }
 
@@ -341,12 +342,14 @@ fn write_file(store: &Store, now: DateTime<Utc>) -> Result<Saved> {
     let saved = Saved {
         at: now,
         size: std::fs::metadata(&path)?.len(),
-        folder: schedule.folder.clone(),
+        folder: full(folder),
         name,
     };
     record.partial.retain(|path| *path != partial);
     record.failed = None;
     record.last = Some(saved.clone());
+    // Somebody may have deleted a file with the same name.
+    record.files.retain(|file| file.path() != saved.path());
     record.files.push(saved.clone());
     if let Err(error) = store_record(store, &record) {
         // Nobody would ever remove a file that is not in the list.
@@ -393,12 +396,12 @@ fn remove_old(store: &Store) -> Result<()> {
         let backup = &state.settings.backup;
         (backup.folder.clone(), usize::from(backup.keep.max(1)))
     });
-    let current = full(Path::new(&folder));
+    let folder = full(Path::new(&folder));
     let mut record = load(store)?;
     let (mut kept, mut files) = (0, Vec::new());
     // From the newest to the oldest.
     for file in record.files.into_iter().rev() {
-        if file.folder != folder && full(Path::new(&file.folder)) != current {
+        if file.folder != folder {
             files.push(file);
             continue;
         }
