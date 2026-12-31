@@ -218,7 +218,34 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .inbox-review-open .vendor-block { border-width: 0 0 1px; border-radius: 0; margin: 0; }
 .inbox-review { grid-area: 1 / 2 / -1 / 3; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
 .pane.review-pane { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(360px, 430px); overflow: hidden; }
-.review-viewer { min-width: 0; min-height: 0; display: grid; background: var(--accent); }
+.review-viewer { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--accent); }
+.viewer-tools { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 14px; background: var(--bg); border-bottom: 1px solid var(--border); }
+.viewer-tools [hidden], .viewer-scroll[hidden] { display: none; }
+.viewer-status { flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; max-height: 3em; overflow: auto; }
+.viewer-scroll { min-height: 0; overflow: auto; padding: 14px; }
+.viewer-pages { display: grid; gap: 14px; max-width: 1000px; margin: 0 auto; }
+.viewer-pages p { margin: 0; }
+.viewer-pages p:empty { display: none; }
+.viewer-page { position: relative; background: #fff; box-shadow: 0 1px 4px rgba(28, 25, 23, .18); }
+.viewer-page.loading { aspect-ratio: 210 / 297; }
+.viewer-page.loading img { visibility: hidden; }
+.viewer-page img { display: block; width: 100%; height: auto; }
+/* The page is always white, so these colors are the same in the dark theme. */
+.value-box { position: absolute; box-sizing: content-box; margin: -2px 0 0 -3px; padding: 1px 2px; border: 1px dashed #a8a29e88; border-radius: 3px; background: none; cursor: grab; }
+.viewer-page:hover .value-box, .choosing .value-box { border-color: #78716c; }
+/* Text without a date, an amount or an account shows its box when the mouse is on the page. */
+@media (hover: hover) { .review-viewer:not(.choosing) .viewer-page:not(:hover) .value-box.plain:not(.marked) { border-color: transparent; } }
+.value-box.used, .viewer-page:hover .value-box.used { border: 1px solid #278751; background: #34a86e1f; }
+.value-box.fits, .viewer-page:hover .value-box.fits { border: 1px solid #b45309; background: #f59e0b2e; }
+.value-box.marked, .viewer-page:hover .value-box.marked { border: 1px solid #b45309; background: #f59e0b59; }
+.viewer-page .value-box:hover, .value-box:focus-visible { border: 1px solid #1c1917; outline: 2px solid #34a86e; outline-offset: 1px; }
+.viewer-page .payment-region { border: 0; outline: 2px solid #d39418; outline-offset: 5px; }
+.pick-ghost { position: fixed; z-index: 60; pointer-events: none; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--primary); color: var(--primary-fg); border-radius: 6px; padding: 5px 10px; font-size: 13px; box-shadow: 0 6px 18px rgba(0, 0, 0, .3); }
+body.picking, body.picking * { cursor: grabbing !important; user-select: none; }
+.pick-fits { outline: 2px dashed var(--green); outline-offset: 3px; border-radius: 4px; }
+.pick-no { opacity: .4; }
+.pick-over.pick-fits { outline-style: solid; background: var(--green-soft); }
+.menu .pick-now { flex: 1; text-align: right; color: var(--muted-fg); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
 .pane .review-viewer iframe { height: 100%; min-height: 0; }
 .pane .review-viewer iframe[hidden], .viewer-source[hidden] { display: none; }
 .viewer-source { min-height: 0; overflow: auto; padding: 0 14px 14px; }

@@ -11,7 +11,12 @@ function harness() {
   const h = (tag, attrs = {}, ...children) => {
     const node = {
       tag, attrs, children, value: attrs.value ?? '',
-      addEventListener(event, listener) { this[event] = listener; },
+      isConnected: true, closest() { return null; },
+      addEventListener(event, listener) {
+        const before = this[event];
+        this[event] = (...args) => { before?.(...args); return listener(...args); };
+      },
+      dispatchEvent(event) { this[event.type]?.(event); this.attrs[`on${event.type}`]?.(event); },
       append(...items) { assert.ok(!items.includes(null), "A browser prints null as text"); this.children.push(...items); },
       replaceChildren(...children) { assert.ok(!children.includes(null), "A browser prints null as text"); this.children = children; },
     };
@@ -19,8 +24,9 @@ function harness() {
     nodes.push(node);
     return node;
   };
+  const status = [];
   const ctx = vm.createContext({
-    h, inp: (value, attrs) => h('input', { ...attrs, value }),
+    Event, h, inp: (value, attrs) => h('input', { ...attrs, value }),
     sel: (value) => ({ value }), field: (_, input) => input,
     TYPE_LABELS: {}, paymentDrafts: new Map(), currentOrg: "org", S: { vendors: [], destinations: [], ui: { inboxInvoiceDrafts: new Map() } },
     invoiceAvatar() {}, icon() {}, money() {}, providerLabel() {}, fmtTime() {},
@@ -33,7 +39,13 @@ function harness() {
   vm.runInContext(source.slice(source.indexOf('function fieldSource('), source.indexOf('function exportDialog(')), ctx);
   vm.runInContext(source.slice(source.indexOf('const INVOICE_VENDOR_FIELDS'), source.indexOf('function vendorForm(')), ctx);
   vm.runInContext(source.slice(source.indexOf('async function acceptInboxInvoice('), source.indexOf('function inboxPage(')), ctx);
-  return { ctx, inputs, nodes, requests, receive: (data) => receiveSuggestions(data, 'org') };
+  // The viewer needs a browser. Its picker, which fills the fields, does not.
+  ctx.reviewViewer = (_, picker) => {
+    ctx.picker = picker;
+    picker.view = { element: h('section'), draw: (text) => status.push(text), paint() {}, retry() {}, leave() {}, contains: () => false };
+    return picker.view;
+  };
+  return { ctx, inputs, nodes, requests, status, receive: (data) => receiveSuggestions(data, 'org') };
 }
 
 test('the vendor notice follows the form and keeps edits outside the Inbox', async () => {
@@ -843,4 +855,64 @@ test('the Inbox asks only one of the two questions about a credit note', () => {
   assert.deepEqual(shown(undefined), [0, 1]);
   assert.deepEqual(shown({ state: 'asked', signs: [{ kind: 'heading', page: 1, text: 'Gutschrift' }] }), [1, 0]);
   assert.deepEqual(shown({ state: 'answered' }), [0, 0]);
+});
+
+const box = (text, values = {}) => ({ text, values, region: [0.1, 0.1, 0.2, 0.2] });
+
+test('a value picked from the page counts as typed, keeps its place and can be undone', async () => {
+  const { ctx, requests, status } = harness();
+  const doc = { id: 'pick', provider: 'scan', type: 'invoice', status: 'pending', vendor: '', invoice_id: '', date: '2026-12-01', amount: null };
+  const review = {};
+  ctx.docPane(doc, null, review);
+  const { picker } = ctx;
+  const value = (name) => picker.targets.get(name).value();
+
+  picker.use('date', box('Alpenstrom GmbH'), 1);
+  assert.equal(value('date'), '2026-12-01');
+  assert.match(status.at(-1), /is not a date, so .* did not change/);
+  assert.equal(picker.undo, null);
+
+  picker.use('date', box('17. Dezember 2026', { date: '2026-12-17' }), 2);
+  assert.equal(value('date'), '2026-12-17');
+  assert.equal(picker.targets.get('date').evidence().page, 2);
+  picker.undo();
+  assert.equal(value('date'), '2026-12-01');
+  assert.equal(picker.undo, null);
+
+  picker.use('due_date', box('31.12.2026', { date: '2026-12-31' }), 1);
+  picker.undo();
+  assert.equal(value('due_date'), '');
+
+  // Undo must not lose what was typed after the pick.
+  picker.use('invoice_id', box('RE-7'), 1);
+  const { input } = picker.targets.get('invoice_id');
+  input.value = 'RE-77';
+  input.input();
+  assert.equal(picker.undo, null);
+
+  picker.use('vendor_phone', box('Bahnhofstraße 12'), 1);
+  assert.equal(value('vendor_phone'), '');
+
+  picker.use('amount', box('1.542,00', { amount: '1542.00' }), 1);
+  await ctx.acceptInboxInvoice(doc, review);
+  const saved = requests.find(({ method }) => method === 'PATCH')?.body;
+  assert.equal(saved?.invoice_details.fields.total, '1542.00');
+  assert.equal(saved?.invoice_id, 'RE-77');
+  assert.equal(saved?.date, '2026-12-01');
+  assert.equal(saved?.invoice_field_sources.amount.kind, 'manual');
+});
+
+test('the box of a field is the one at its place, not another with the same value', () => {
+  const { ctx } = harness();
+  const target = (value, evidence) => ({ kind: 'amount', value: () => value, evidence: () => evidence });
+  const first = { ...box('100,00', { amount: '100.00' }), region: [0.8, 0.1, 0.9, 0.12] };
+  const second = { ...box('100,00', { amount: '100.00' }), region: [0.8, 0.5, 0.9, 0.52] };
+  const find = (...args) => ctx.boxOfField(target(...args), 1, [first, second]);
+  assert.equal(find('100', { page: 1, region: [0.7, 0.49, 1, 0.53] }), second);
+  assert.equal(find('100', { page: 1 }), first);
+  // A typed value has no place, but can be on the page.
+  assert.equal(find('100', null), first);
+  assert.equal(find('100', { page: 2 }), null);
+  assert.equal(find('101', { page: 1 }), null);
+  assert.equal(find('', { page: 1 }), null);
 });

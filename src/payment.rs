@@ -1,4 +1,5 @@
 //! Evidence-backed payment suggestions. Machine analysis never edits invoice or review values.
+pub mod boxes;
 pub mod google;
 pub mod invoice;
 pub mod key;

@@ -277,6 +277,10 @@ fn router_with_credentials(
             get(payment::source),
         )
         .route(
+            "/api/documents/{id}/payment/pages/{page}/boxes",
+            get(payment::boxes),
+        )
+        .route(
             "/api/documents/{id}/payment/pages/{page}/place",
             get(payment::place),
         )
@@ -540,8 +544,11 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
         (&Method::POST, ["", "api", "documents", "zip" | "export-validation"]) => &["read"],
         (&Method::POST, ["", "api", "invoices"]) => &["read"],
         (&Method::GET, ["", "api", "documents", _, "pdf" | "text" | "payment"]) => &["read"],
-        (&Method::GET, ["", "api", "documents", _, "payment", "pages", _])
-        | (&Method::GET, ["", "api", "documents", _, "payment", "pages", _, "place"]) => &["read"],
+        (
+            &Method::GET,
+            ["", "api", "documents", _, "payment", "pages", _]
+            | ["", "api", "documents", _, "payment", "pages", _, "boxes" | "place"],
+        ) => &["read"],
         (&Method::POST, ["", "api", "documents", "upload"]) => &["upload"],
         (&Method::POST, ["", "api", "erp-changes"]) => &["notify"],
         (&Method::POST, ["", "api", "run"]) => &["collect"],

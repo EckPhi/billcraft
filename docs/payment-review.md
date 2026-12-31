@@ -74,9 +74,24 @@ read, or when the text of the PDF does not show the same number and total. The r
 
 ## The Inbox review
 
-The Inbox shows the document next to the form. A **Page** link beside a field shows that page with the
-value marked on it, if its place is known, and **Show PDF** goes back to the file. On a small screen, the
-document is above the form and the page opens in a dialog.
+The Inbox shows the document next to the form, with a box around each value that BillCraft finds on the page.
+A green box is a value that a field already uses. A **Page** link beside a field shows the place of its value,
+and **Show PDF** shows the original file. On a small screen, the document is above the form.
+
+There are three ways to fill a field from the page:
+
+- Click the field, then click its value on the page. Values that fit the field are highlighted.
+- Click a value on the page and choose the field for it.
+- Drag a value onto a field. The fields that take it are marked, and a closed section opens when you hold the
+  value over it. This needs a mouse.
+
+BillCraft converts the value for the field, such as `17. Dezember 2026` to a date. It refuses a value of the wrong
+kind, such as a name for a due date. **Undo** takes back the last value. A picked value counts as entered by you, so
+a later suggestion does not replace it, and picked payment details must be saved like typed ones. Line items and
+printed payment accounts can't be filled this way.
+
+This needs Poppler, and Tesseract for a scan. Without them, or while the text of a new PDF is not read yet, the
+Inbox shows the original file. Only the first 20 pages can be used.
 
 - Questions that need an answer, such as "Is this a credit note?", are at the top. So is the notice about vendor
   details that differ from the invoice.

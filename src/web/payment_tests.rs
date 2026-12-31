@@ -122,6 +122,7 @@ async fn payment_routes_enforce_organization_and_bearer_boundaries() -> anyhow::
         ("POST", "payment/analyze"),
         ("PATCH", "payment-review"),
         ("GET", "payment/pages/1"),
+        ("GET", "payment/pages/1/boxes"),
         ("GET", "payment/pages/1/place?quote=IBAN"),
     ] {
         let response = router
@@ -471,6 +472,19 @@ async fn inbox_image_upload_supports_local_qr_review_without_ocr() -> anyhow::Re
         .oneshot(req("GET", &format!("{payment}/pages/1"), &org, json!({})))
         .await?;
     assert_eq!(preview.status(), StatusCode::OK);
+    for (page, status) in [(1, StatusCode::OK), (99, StatusCode::NOT_FOUND)] {
+        let path = format!("{payment}/pages/{page}/boxes");
+        let response = router
+            .clone()
+            .oneshot(req("GET", &path, &org, json!({})))
+            .await?;
+        assert_eq!(response.status(), status);
+        if status == StatusCode::OK {
+            let read = body(response).await;
+            assert_eq!(read["page"], 1);
+            assert!(read["boxes"].is_array(), "{read}");
+        }
+    }
     let response = router
         .oneshot(req(
             "PATCH",
@@ -1192,7 +1206,7 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
         .await?;
     wait_for(
         &browser,
-        "document.querySelector('.payment-source img')?.naturalWidth > 0",
+        "document.querySelector('.viewer-page img')?.naturalWidth > 0 && document.querySelector('.viewer-status').textContent.startsWith('Page 1')",
     )
     .await?;
     browser.press_key("Escape").await?;
@@ -2256,5 +2270,138 @@ async fn a_key_is_only_tested_at_the_shown_address_and_within_the_limit() -> any
     store.update(|state| state.organizations[0].payment_ocr.monthly_page_limit = Some(1));
     assert!(store.count_ocr_test(&org, None).is_err());
     assert!(store.count_ocr_test(&org, Some(5)).is_err());
+    Ok(())
+}
+
+#[ignore = "requires Chromium and Poppler; run explicitly in browser CI"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inbox_values_are_picked_from_the_page_by_click_and_drag() -> anyhow::Result<()> {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(dir.path())?);
+    let org = store.org("").id;
+    let doc = store
+        .add_document(
+            serde_json::from_value(json!({
+                "id": "pick-inbox", "org_id": org, "type": "invoice", "date": "",
+                "provider": "scan", "pdf_file": "", "status": "pending", "created_at": "2026-12-01T00:00:00Z",
+            }))?,
+            include_bytes!("../../tests/fixtures/payment-slips/conflict.pdf"),
+        )
+        .ok_or_else(|| anyhow::anyhow!("Could not store the Inbox invoice fixture"))?;
+    // The pages can be shown once the text of the PDF is read.
+    let analysis = serde_json::from_value(json!({
+        "classification": "ordinary_invoice", "pages": 2, "partial": false,
+        "model": crate::payment::MODEL, "instructions": [], "warnings": [],
+    }))?;
+    let fingerprint = store.org(&org).payment_ocr.fingerprint();
+    store.save_payment_analysis(&org, &doc.pdf_sha256, &fingerprint, &analysis)?;
+
+    let (app, _rx) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/#/inbox", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let browser =
+        crate::cdp::Browser::launch(&dir.path().join("browser"), true, None, None).await?;
+    let wait = async |expression: &str| -> anyhow::Result<()> {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if browser.eval(expression).await? == true {
+                    return Ok::<(), anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("Timed out waiting for: {expression}"))?
+    };
+    // The middle of an element, for a real mouse.
+    let middle = async |element: &str| -> anyhow::Result<(f64, f64)> {
+        let place = browser
+            .eval(&format!("(() => {{ const r = {element}.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()"))
+            .await?;
+        Ok((place[0].as_f64().unwrap(), place[1].as_f64().unwrap()))
+    };
+    let click = async |element: &str| -> anyhow::Result<()> {
+        let (x, y) = middle(element).await?;
+        browser.mouse_click(x, y).await
+    };
+    let mouse = async |kind: &str, x: f64, y: f64| -> anyhow::Result<()> {
+        browser
+            .call(
+                "Input.dispatchMouseEvent",
+                json!({"type": kind, "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1}),
+            )
+            .await?;
+        Ok(())
+    };
+    browser.navigate(&url).await?;
+    wait("!!document.querySelector('.inbox-open')").await?;
+    browser
+        .eval(
+            r#"(() => {
+        window.box = text => [...document.querySelectorAll('.value-box')].find(box => box.getAttribute('aria-label').startsWith(text));
+        window.input = name => document.querySelector(`.review-form [data-field="${name}"] input`);
+        window.status = () => document.querySelector('.viewer-status').textContent;
+        document.querySelector('.inbox-open').click();
+    })()"#,
+        )
+        .await?;
+    wait("!!window.box('TEST-001') && !!window.box('999,00')").await?;
+
+    // Click the field, then the value.
+    click("input('amount')").await?;
+    wait("document.querySelector('.viewer-status').textContent === 'Click the value for Invoice total on the page.'").await?;
+    click("box('999,00')").await?;
+    wait("Number(input('amount').value) === 999 && box('999,00').classList.contains('used')")
+        .await?;
+
+    // Drag a value onto a field.
+    let (x, y) = middle("box('TEST-001')").await?;
+    let (to_x, to_y) = middle("input('invoice_id')").await?;
+    mouse("mouseMoved", x, y).await?;
+    mouse("mousePressed", x, y).await?;
+    mouse("mouseMoved", x + 20., y + 20.).await?;
+    mouse("mouseMoved", to_x, to_y).await?;
+    wait("!!input('invoice_id').closest('.pick-over.pick-fits') && !!input('date').closest('.pick-no')").await?;
+    mouse("mouseReleased", to_x, to_y).await?;
+    wait("input('invoice_id').value === 'TEST-001' && !document.querySelector('.pick-ghost, .pick-fits, .menu')").await?;
+
+    // A value of the wrong kind changes nothing.
+    click("input('date')").await?;
+    click("box('TEST-001')").await?;
+    wait("input('date').value === '' && document.querySelector('.viewer-status').textContent.includes('is not a date')").await?;
+
+    // Choose the field for a value, and take it back.
+    browser.eval("document.activeElement.blur()").await?;
+    browser
+        .eval("document.querySelectorAll('.viewer-page')[1].scrollIntoView()")
+        .await?;
+    wait("!!box('AT61')").await?;
+    browser
+        .eval("box('AT61').scrollIntoView({ block: 'center' })")
+        .await?;
+    click("box('AT61')").await?;
+    wait("!!document.querySelector('.menu .mi')").await?;
+    browser.eval("[...document.querySelectorAll('.menu .mi')].find(item => item.textContent.startsWith('IBAN')).click()").await?;
+    wait("input('pay_iban').value === 'AT611904300234573201'").await?;
+    browser.eval("[...document.querySelectorAll('.viewer-tools button')].find(button => button.textContent === 'Undo').click()").await?;
+    wait("input('pay_iban').value === ''").await?;
+
+    // The picked values are saved as entered by a person.
+    browser.eval("[...document.querySelectorAll('.review-form button')].find(button => button.textContent === 'Save').click()").await?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let doc = store.read(|s| s.documents[0].clone());
+            if doc.invoice_id == "TEST-001" && doc.amount == Some(999.) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
     Ok(())
 }
