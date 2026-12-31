@@ -26,7 +26,7 @@ pub(super) const LINK: &str = "link_invoice";
 /// Each invoice needs its own search in the ERP, and changes wait in the meantime.
 const PAGE: usize = if cfg!(test) { 3 } else { 50 };
 /// The limit of the preview.
-const CHUNK: usize = 20;
+const CHUNK: usize = if cfg!(test) { 2 } else { 20 };
 const MAX_RECORDS: usize = 500;
 /// Raised with every change that an ERP module could misunderstand.
 const VERSION: u32 = 1;
@@ -68,7 +68,8 @@ impl Described {
     fn of(local: &Local<'_>, choices: &Choices) -> Option<Self> {
         let doc = local.doc;
         let kind = InvoiceKind::of(&doc.doc_type)?;
-        if local.may_be_excluded() {
+        // Without support for credit notes, the adapter cannot find any, and nobody judged its tags.
+        if local.may_be_excluded() || local.credit_notes_unsupported() {
             return None;
         }
         let mut total = overview::total(doc);
@@ -206,7 +207,10 @@ pub(super) async fn find(
         let ids: Vec<_> = chunk.iter().map(|found| found.id.clone()).collect();
         let result = examine(ids.clone()).await;
         match result {
-            Ok(found) => rows.extend(found.into_iter().map(|row| (row.id.clone(), row))),
+            Ok(found) => {
+                failures = 0;
+                rows.extend(found.into_iter().map(|row| (row.id.clone(), row)));
+            }
             Err(error) if concerns_one(&error) => {
                 // One invoice must not spoil its neighbours. Without a row, it was not checked.
                 for id in ids {
@@ -224,12 +228,20 @@ pub(super) async fn find(
             Err(error) => return Err(error),
         }
     }
-    with_org(store, org, |_, db| {
-        seen(db, org, revision)?;
+    with_org(store, org, |state, db| {
+        // The searches took a while. An invoice can be deleted, linked or excluded by now.
+        let now = candidates(state, db, scope, revision)?;
+        let now: HashSet<_> = now
+            .iter()
+            .map(|found| (&found.id, &found.version))
+            .collect();
         let address = overview::address(db, scope)?;
         let links = overview::Links::of(address.as_deref(), org);
         let mut entries = Vec::new();
-        for found in &page {
+        for found in page
+            .iter()
+            .filter(|found| now.contains(&(&found.id, &found.version)))
+        {
             let row = rows.get(&found.id);
             let mut matches = Vec::new();
             for (basis, record) in row.into_iter().flat_map(|row| row.matches()) {
