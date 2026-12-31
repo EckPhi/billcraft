@@ -36,6 +36,37 @@ function harness() {
   return { ctx, inputs, nodes, requests, receive: (data) => receiveSuggestions(data, 'org') };
 }
 
+test('the vendor notice follows the form and keeps edits outside the Inbox', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const text = (node) => typeof node === 'object' && node ? node.children.flat(Infinity).map(text).join('') : String(node ?? '');
+  const notice = () => nodes.filter((node) => node.attrs?.class === 'notice vendor-update').at(-1);
+  let draws = 0;
+  ctx.render = () => { draws += 1; };
+  ctx.S.vendors = [{ id: 'v1', name: 'Muster GmbH', iban: 'DE89370400440532013000' }];
+  const invoice = { id: 'invoice', status: 'pending', provider: 'scan', date: '', vendor: 'Muster GmbH', vendor_id: 'v1', metadata: {} };
+  const suggestion = (value) => ({ value, evidence: { page: 1 } });
+  const evidence = {
+    invoice_suggestions: { vendor_vat_id: suggestion('ATU12345678') },
+    found_ibans: [{ iban: 'AT611904300234573201', page: 1 }, { iban: 'DE89370400440532013000', page: null }],
+  };
+  ctx.docPane(invoice, undefined, {});
+  receive(evidence);
+  assert.match(text(notice()), /another IBAN/, 'the saved IBAN is only in the e-invoice data');
+  const vat = nodes.filter((node) => node.tag === 'input' && node.value === 'ATU12345678').at(-1);
+  vat.value = 'ATU1234567';
+  vat.input();
+  assert.match(text(notice()), /ATU1234567(?!8)/);
+  nodes.findLast((node) => text(node) === 'Use printed value · ATU12345678').attrs.onclick();
+  assert.match(text(notice()), /ATU12345678/);
+
+  ctx.docPane({ ...invoice, status: 'accepted' });
+  receive(evidence);
+  await nodes.findLast((node) => node.tag === 'button' && text(node) === 'Update vendor').onclick();
+  assert.equal(requests.at(-1).url, '/api/vendors/v1');
+  assert.equal(requests.at(-1).body.vat_id, 'ATU12345678');
+  assert.equal(draws, 0);
+});
+
 test('OCR prefills a pending invoice without replacing saved or manually cleared fields', async () => {
   const { ctx, inputs, requests, receive } = harness();
   const review = {};

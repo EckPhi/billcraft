@@ -326,7 +326,7 @@ pub(crate) fn assign_vendor(state: &State, doc: &mut Document) {
             };
             if vendor.acceptance == Acceptance::AutoAccepted {
                 // Accepted once the PDF text shows that it is an invoice, and its IBAN is compared.
-                crate::mail_check::auto_accept(doc, false);
+                crate::mail_check::auto_accept(doc, crate::iban_check::Comparison::Unknown);
             }
         }
         Err(()) => {

@@ -1,4 +1,6 @@
 use super::*;
+use crate::iban_check::Comparison;
+use crate::mail_check::Verdict;
 use crate::model::RegisterSource;
 
 /// A vendor as the API returns it. `register_source.changed` names the details that were edited
@@ -186,6 +188,25 @@ pub(super) async fn edit(
     Json(input): Json<VendorEdit>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    // Read before the change, because reading texts would hold up everyone else.
+    let ibans: std::collections::HashMap<String, Option<Vec<String>>> =
+        if input.acceptance == Some(Acceptance::AutoAccepted) {
+            let pending: Vec<_> = web.app.store.read(|state| {
+                let docs = state.documents.iter().filter(|doc| {
+                    doc.org_id == org.id
+                        && doc.vendor_id.as_deref() == Some(id.as_str())
+                        && doc.status == DocStatus::Pending
+                });
+                docs.cloned().collect()
+            });
+            let read = |doc: Document| {
+                let ibans = crate::iban_check::of_document(&web.app.store, &doc);
+                (doc.id, ibans)
+            };
+            pending.into_iter().map(read).collect()
+        } else {
+            Default::default()
+        };
     let (accepted, waiting, other_iban) = web
         .app
         .store
@@ -226,14 +247,17 @@ pub(super) async fn edit(
                     if doc.status == DocStatus::Pending {
                         match input.acceptance {
                             Some(Acceptance::AutoAccepted) => {
-                                let differs = crate::iban_check::document_differs(
-                                    &web.app.store,
-                                    doc,
-                                    &vendor.profile.iban,
-                                );
-                                if crate::mail_check::auto_accept(doc, differs) {
+                                let found = ibans.get(&doc.id).and_then(Option::as_deref);
+                                let iban = crate::iban_check::compare(&vendor.profile.iban, found);
+                                let check = doc.email.as_ref().and_then(|e| e.check.as_ref());
+                                let invoice = doc.email.is_none()
+                                    || check.is_some_and(|c| c.verdict == Verdict::Invoice);
+                                if crate::mail_check::auto_accept(doc, iban) {
                                     accepted.push(doc.id.clone());
-                                } else if doc.deleted_at.is_none() && differs {
+                                } else if doc.deleted_at.is_none()
+                                    && invoice
+                                    && iban == Comparison::Differs
+                                {
                                     other_iban += 1;
                                 } else if doc.deleted_at.is_none() {
                                     waiting += 1;

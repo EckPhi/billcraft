@@ -1106,6 +1106,7 @@ function docPane(d, extra, review, sourceLabel) {
         retainDraft();
       }
       if (name === "type" || name === "amount") askForType();
+      if (Object.hasOwn(vendorLabels, name)) showVendorUpdate();
     };
     if (name === "type") input.onchange = onEdit;
     else input.addEventListener("input", onEdit);
@@ -1143,16 +1144,18 @@ function docPane(d, extra, review, sourceLabel) {
   const vendorGrid = h("div", { class: "grid2" }, ...issuer.map((key) => controls[key]));
   const vendorDetails = h("details", {}, h("summary", {}, "Vendor details"), vendorGrid);
   let currentLayout;
-  const detailEditor = invoiceDetailEditor(d, controls, Boolean(review), retained?.details, retained?.detailSources, () => { if (review) retainDraft(); });
+  const detailEditor = invoiceDetailEditor(d, controls, Boolean(review), retained?.details, retained?.detailSources, () => { if (review) retainDraft(); showVendorUpdate(); });
   let showedVendorSuggestions = false;
   let savedAmount = String(d.amount ?? "");
   let saving = false;
   let paymentEvidence;
   let suggestedVendor;
-  const vendorUpdate = vendorUpdateNotice(d, async () => {
+  const vendorUpdate = vendorUpdateNotice(d, async (send) => {
+    if (saving) throw new Error("Wait for the invoice to finish saving.");
+    // After a conflict, the notice has to show the vendor as it is now.
+    try { await send(); } finally { await reload("vendors"); showVendorUpdate(); }
     // Drawing the page again would lose edits outside the Inbox, which keeps them as a draft.
-    await reload("vendors");
-    if (!review) return showVendorUpdate();
+    if (!review || saving || pane.isConnected === false) return;
     retainDraft();
     render();
   });
@@ -1161,17 +1164,24 @@ function docPane(d, extra, review, sourceLabel) {
     const suggestions = paymentEvidence.invoice_suggestions || {};
     const values = Object.fromEntries(Object.entries(INVOICE_VENDOR_FIELDS).map(([key, name]) =>
       [key, f[name].value || (edited.has(name) || reviewed.has(name) ? "" : suggestions[name]?.value)]));
-    const labeled = invoiceBankAccounts(paymentEvidence).map((account) => ({ ...account, labeled: !paymentEvidence.collection }));
-    // Accounts that a person saved with the invoice win over what was found in the text.
-    const found = Array.isArray(paymentEvidence.invoice_details?.accounts) ? [] : paymentEvidence.found_ibans || [];
-    const others = found.map(({ iban, page }) => ({ iban, evidence: page ? { page, quote: iban } : null }));
+    // Accounts that a person edited or saved with the invoice win over what was found in the text.
+    const edits = detailEditor.patch(false).accounts;
+    const reviewedAccounts = edits || Array.isArray(paymentEvidence.invoice_details?.accounts);
+    const found = reviewedAccounts ? [] : paymentEvidence.found_ibans || [];
+    const saved = S.vendors.find((vendor) => vendor.id === d.vendor_id)?.iban;
+    // People pay what the page shows, so the saved IBAN in the e-invoice data alone hides nothing.
+    const onPage = found.filter(({ page }) => page).map(({ iban }) => iban);
+    const onlyInData = (iban) => otherIban({ iban: saved }, onPage) && plainIban(iban) === plainIban(saved);
+    const labeled = (edits ? edits.filter((account) => account.iban) : invoiceBankAccounts(paymentEvidence))
+      .filter((account) => reviewedAccounts || !onlyInData(account.iban))
+      .map((account) => ({ ...account, labeled: Boolean(reviewedAccounts) || !paymentEvidence.collection }));
+    const others = found.filter(({ iban }) => !onlyInData(iban)).map(({ iban, page }) => ({ iban, evidence: page ? { page, quote: iban } : null }));
     const evidence = Object.fromEntries(Object.entries(INVOICE_VENDOR_FIELDS).map(([key, name]) => {
       const suggestion = suggestions[name];
       return [key, suggestion?.value === values[key] && !suggestion?.e_invoice ? suggestion?.evidence : null];
     }));
     vendorUpdate.show(values, [...labeled, ...others], sourceOrg, evidence);
   };
-  for (const name of Object.values(INVOICE_VENDOR_FIELDS)) f[name].addEventListener("change", showVendorUpdate);
   askForType();
   const receiveInvoiceSuggestions = (data, org) => {
     paymentEvidence = data;
@@ -1232,6 +1242,7 @@ function docPane(d, extra, review, sourceLabel) {
         selectedSources[name] = invoiceCandidateSource(suggestion);
         paintSource(name);
         retainDraft();
+        showVendorUpdate();
       } }, `Use ${candidateOrigin(suggestion)} value · ${suggestion.value}`);
       sources[name].append(use, fieldSource(d, candidatePlace(suggestion), label, org));
     }
@@ -5250,9 +5261,13 @@ function vendorDifferences(vendor, values, accounts, evidence = {}) {
 }
 
 // The notice in an invoice that offers to update its vendor. Without a click, the vendor stays as it is.
-function vendorUpdateNotice(doc, updated) {
-  const element = h("div", { role: "status" });
-  const ticked = new Map();
+function vendorUpdateNotice(doc, update) {
+  const element = h("div");
+  // A tick only counts for the values that the person saw.
+  const ticks = new Map();
+  const seen = (row) => JSON.stringify([row.saved, row.value, row.choices?.map(({ iban, bic, labeled }) => [iban, bic, labeled])]);
+  const ticked = { get: (row) => ticks.get(row.key)?.seen === seen(row) ? ticks.get(row.key).on : undefined,
+    set: (row, on) => ticks.set(row.key, { seen: seen(row), on }) };
   let chosenIban = "";
   let shown;
   const show = (values, accounts, org, evidence) => {
@@ -5264,19 +5279,17 @@ function vendorUpdateNotice(doc, updated) {
     shown = next;
     if (!rows.length) return element.replaceChildren();
     const bank = rows.find((row) => row.key === "iban");
-    if (bank && !bank.choices.some((choice) => choice.iban === chosenIban)) {
-      chosenIban = bank.choices.length === 1 ? bank.choices[0].iban : "";
-      ticked.delete("iban");
-    }
+    if (bank && ticked.get(bank) === undefined) chosenIban = bank.choices.length === 1 ? bank.choices[0].iban : "";
+    const ownIban = bank && !bank.choices.some((choice) => choice.labeled) ? "Check that the IBAN on the invoice is the vendor's and not your own." : null;
     const button = h("button", { type: "button", class: "btn sm primary" }, "Update vendor");
-    const refresh = () => { button.disabled = !rows.some((row) => ticked.get(row.key)); };
+    const refresh = () => { button.disabled = !rows.some((row) => ticked.get(row)); };
     const line = (row) => {
       // A person has to choose what replaces a saved value, and which of several accounts to save.
       // An account without a label can belong to the customer, for example for a direct debit.
-      if (!ticked.has(row.key)) ticked.set(row.key, !row.saved && (row.key !== "iban" || row.choices.length === 1 && row.choices[0].labeled));
-      const box = h("input", { type: "checkbox", checked: ticked.get(row.key), disabled: row.key === "iban" && !chosenIban,
+      if (ticked.get(row) === undefined) ticked.set(row, !row.saved && (row.key !== "iban" || row.choices.length === 1 && row.choices[0].labeled));
+      const box = h("input", { type: "checkbox", checked: ticked.get(row), disabled: row.key === "iban" && !chosenIban,
         "aria-label": `${row.saved ? "Replace" : "Add"} ${row.label}`,
-        onchange: () => { ticked.set(row.key, box.checked); refresh(); } });
+        onchange: () => { ticked.set(row, box.checked); refresh(); } });
       let value = row.value;
       const pageButton = () => {
         const place = row.key === "iban" ? row.choices.find((item) => item.iban === chosenIban)?.evidence : row.evidence;
@@ -5291,7 +5304,7 @@ function vendorUpdateNotice(doc, updated) {
             chosenIban = event.target.value;
             box.disabled = !chosenIban;
             box.checked = Boolean(chosenIban);
-            ticked.set("iban", box.checked);
+            ticked.set(row, box.checked);
             page.replaceChildren(...pageButton());
             refresh();
           } });
@@ -5300,7 +5313,7 @@ function vendorUpdateNotice(doc, updated) {
         h("div", {}, h("span", { class: "muted" }, row.saved ? (row.key === "iban" ? printIban(row.saved) : row.saved) : "empty", " → "), value), page);
     };
     const save = async () => {
-      const chosen = rows.filter((row) => ticked.get(row.key));
+      const chosen = rows.filter((row) => ticked.get(row));
       const payload = Object.fromEntries(chosen.map((row) => [row.key, row.key === "iban" ? chosenIban : row.value]));
       const expected = Object.fromEntries(chosen.map((row) => [row.key, vendor[row.key] || ""]));
       if (payload.iban) {
@@ -5309,16 +5322,16 @@ function vendorUpdateNotice(doc, updated) {
         expected.bic = vendor.bic || "";
       }
       if (currentOrg !== org) throw new Error("The organization changed. Open the invoice again.");
-      await api("PATCH", `/api/vendors/${vendor.id}`, { ...payload, expected });
+      await update(() => api("PATCH", `/api/vendors/${vendor.id}`, { ...payload, expected }));
       toast(`${vendor.name} updated`);
-      await updated();
     };
     button.onclick = async () => {
-      if (ticked.get("iban") && bank?.saved) {
+      if (bank?.saved && ticked.get(bank)) {
         return confirmBox("Replace the saved IBAN?", [
           h("span", { style: "display:block" }, `Saved for ${vendor.name}: ${printIban(bank.saved)}`),
           h("span", { style: "display:block" }, `On this invoice: ${printIban(chosenIban)}`),
           h("span", { style: "display:block;margin-top:10px" }, "Criminals send invoices with their own IBAN. Ask the vendor first, with a phone number or address that you already know and not one from this invoice."),
+          ownIban ? h("span", { style: "display:block;margin-top:10px" }, ownIban) : null,
         ], "Replace IBAN", save);
       }
       button.disabled = true;
@@ -5329,7 +5342,7 @@ function vendorUpdateNotice(doc, updated) {
       vendor.vat_id && rows.some((row) => row.key === "vat_id") ? h("p", {}, `The VAT ID is different. Check that ${vendor.name} is the right vendor.`) : null,
       h("p", {}, `Details on this invoice that are missing or different for ${vendor.name}:`),
       rows.map(line),
-      bank && !bank.saved && !bank.choices.some((choice) => choice.labeled) ? h("p", { class: "small muted" }, "Check that the IBAN is the vendor's and not your own.") : null,
+      ownIban ? h("p", { class: "small" }, ownIban) : null,
       h("div", { class: "row" }, button)));
     refresh();
   };

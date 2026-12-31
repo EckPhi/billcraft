@@ -26,32 +26,38 @@ pub fn found(text: &Extraction) -> Vec<(String, Option<u32>)> {
     found
 }
 
+/// Ignores case and accepts the ways to separate the groups: spaces, one line break, dots and hyphens.
 fn printed(text: &str) -> Vec<String> {
     const LONGEST: usize = 34;
     let chars: Vec<char> = text.chars().collect();
     let mut found = Vec::new();
     let mut at = 0;
-    while at + 4 <= chars.len() {
-        let starts = chars[at..at + 2].iter().all(char::is_ascii_uppercase)
-            && (at == 0 || !chars[at - 1].is_alphanumeric());
-        if !starts {
+    while at < chars.len() {
+        if !chars[at].is_ascii_alphabetic() || at > 0 && chars[at - 1].is_alphanumeric() {
             at += 1;
             continue;
         }
         let mut iban = String::new();
+        let mut line_breaks = 0;
         let mut end = None;
         for (index, &c) in chars.iter().enumerate().skip(at) {
-            if c.is_whitespace() {
-                // One space or line break can separate the groups, but not two.
-                if chars[index - 1].is_whitespace() {
+            if c.is_whitespace() || matches!(c, '-' | '.') {
+                line_breaks += usize::from(c == '\n');
+                if line_breaks > 1 {
                     break;
                 }
                 continue;
             }
-            if !(c.is_ascii_uppercase() || c.is_ascii_digit()) || iban.len() == LONGEST {
+            // Two letters for the country and two check digits come first.
+            let fits = match iban.len() {
+                0 | 1 => c.is_ascii_alphabetic(),
+                2 | 3 => c.is_ascii_digit(),
+                length => c.is_ascii_alphanumeric() && length < LONGEST,
+            };
+            if !fits {
                 break;
             }
-            iban.push(c);
+            iban.push(c.to_ascii_uppercase());
             // Each country has one length, and the checksum has to fit. So other text after the IBAN
             // is not taken for a part of it.
             if iban.len() >= 15 && crate::payment::normalize("iban", &iban).is_some() {
@@ -70,29 +76,46 @@ fn printed(text: &str) -> Vec<String> {
     found
 }
 
-/// Whether the invoice shows IBANs and none of them is the saved one.
-pub fn differs(saved: &str, found: &[String]) -> bool {
-    !saved.is_empty() && !found.is_empty() && !found.iter().any(|iban| iban == saved)
+/// The IBANs that count for Auto Accept. What a page shows is what people pay, so e-invoice data only
+/// counts if no page shows an IBAN.
+pub fn decisive(text: &Extraction) -> Vec<String> {
+    let found = found(text);
+    let on_page = found.iter().any(|(_, page)| page.is_some());
+    let found = found
+        .into_iter()
+        .filter(|(_, page)| page.is_some() == on_page);
+    found.map(|(iban, _)| iban).collect()
 }
 
-/// The same for a document whose email check may not know the IBANs, for example from an upload.
-pub fn document_differs(store: &crate::store::Store, doc: &Document, saved: &str) -> bool {
-    if saved.is_empty() {
-        return false;
-    }
-    let check = doc.email.as_ref().and_then(|email| email.check.as_ref());
-    if let Some(ibans) = check.and_then(|check| check.ibans.as_ref()) {
-        return differs(saved, ibans);
-    }
-    match store.pdf_text(doc) {
-        Ok(PdfText::Read(text)) => {
-            let ibans: Vec<String> = found(&text).into_iter().map(|(iban, _)| iban).collect();
-            differs(saved, &ibans)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Comparison {
+    /// Nothing speaks against the saved IBAN, or none is saved.
+    Fine,
+    /// The invoice shows IBANs, and none of them is the saved one.
+    Differs,
+    /// The text is not read yet.
+    Unknown,
+}
+
+pub fn compare(saved: &str, found: Option<&[String]>) -> Comparison {
+    match found {
+        _ if saved.is_empty() => Comparison::Fine,
+        None => Comparison::Unknown,
+        Some(found) if found.is_empty() || found.iter().any(|iban| iban == saved) => {
+            Comparison::Fine
         }
-        Ok(PdfText::Pending) => false,
+        Some(_) => Comparison::Differs,
+    }
+}
+
+/// The IBANs in the text as it is read now. An earlier reading can have missed some.
+pub fn of_document(store: &crate::store::Store, doc: &Document) -> Option<Vec<String>> {
+    match store.pdf_text(doc) {
+        Ok(PdfText::Read(text)) => Some(decisive(&text)),
+        Ok(PdfText::Pending) => None,
         Err(error) => {
             eprintln!("Could not read PDF text to compare the IBAN: {error:#}");
-            false
+            None
         }
     }
 }
@@ -103,7 +126,7 @@ mod tests {
 
     #[test]
     fn ibans_are_found_without_the_text_around_them() {
-        let cases: [(&str, &[&str]); 8] = [
+        let cases: [(&str, &[&str]); 13] = [
             (
                 "IBAN: AT61 1904 3002 3457 3201 BIC: GIBAATWWXXX",
                 &["AT611904300234573201"],
@@ -124,6 +147,20 @@ mod tests {
                 "RECHNUNG AT UID AT61 1904 3002 3457 3201",
                 &["AT611904300234573201"],
             ),
+            ("de89 3704 0044 0532 0130 00", &["DE89370400440532013000"]),
+            (
+                "I B A N  D E 8 9 3 7 0 4 0 0 4 4 0 5 3 2 0 1 3 0 0 0",
+                &["DE89370400440532013000"],
+            ),
+            (
+                "IBAN  DE89  3704  0044  0532  0130  00  BIC",
+                &["DE89370400440532013000"],
+            ),
+            ("DE89-3704-0044-0532-0130-00", &["DE89370400440532013000"]),
+            (
+                "DE89 3704 0044 \n  0532 0130 00",
+                &["DE89370400440532013000"],
+            ),
             ("AT61 1904 3002 3457 3202", &[]),
             ("AT61 XXXX XXXX XXXX 3201", &[]),
             ("ATU12345678", &[]),
@@ -136,9 +173,10 @@ mod tests {
     #[test]
     fn only_another_iban_differs() {
         let found = ["A".to_owned(), "B".to_owned()];
-        assert!(!differs("B", &found));
-        assert!(differs("C", &found));
-        assert!(!differs("", &found));
-        assert!(!differs("C", &[]));
+        assert_eq!(compare("B", Some(&found)), Comparison::Fine);
+        assert_eq!(compare("C", Some(&found)), Comparison::Differs);
+        assert_eq!(compare("C", Some(&[])), Comparison::Fine);
+        assert_eq!(compare("C", None), Comparison::Unknown);
+        assert_eq!(compare("", None), Comparison::Fine);
     }
 }

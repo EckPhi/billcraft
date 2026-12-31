@@ -22,8 +22,8 @@ that. Nothing leaves your computer for this check. Each PDF gets one of three re
   as a scan without text recognition, always ends up here.
 
 An invoice that shows only other IBANs than the one saved for its vendor also stays under **To review**, even with
-Auto Accept. BillCraft compares the IBANs in the text and in e-invoice data. It does not see an IBAN that is only in
-a QR code.
+Auto Accept. BillCraft compares the IBANs in the text. IBANs in e-invoice data count only if no page shows one. It does
+not see an IBAN that is only in a QR code or on a page that could not be read.
 
 Auto Accept therefore starts a moment after an email arrives, once the text is read. Nothing is deleted. A credit
 note counts as an invoice here, unless its e-invoice data says that it is a credit note.

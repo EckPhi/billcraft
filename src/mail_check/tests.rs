@@ -501,6 +501,42 @@ mod intake {
         assert_eq!(mail.exports(), 1);
     }
 
+    #[tokio::test]
+    async fn auto_accept_waits_for_the_text_to_compare_the_iban() {
+        let mut mail = Mail::new(Acceptance::ManualReview);
+        let vendor = "/api/vendors/acme";
+        let iban = json!({"iban": "AT611904300234573201"});
+        mail.ask("PATCH", vendor, iban).await;
+        mail.receive(&["later.pdf", "scan.pdf", "terms.pdf", "same.pdf"]);
+        let other = format!("{INVOICE}\nIBAN: DE89 3704 0044 0532 0130 00\n");
+        // The first reading of the scan finds nothing.
+        let unread = Extraction {
+            status: TextStatus::Unavailable,
+            ..read("")
+        };
+        mail.save("scan.pdf", unread);
+        mail.save(
+            "terms.pdf",
+            read(&format!("{TERMS}\nDE89370400440532013000")),
+        );
+        for name in ["later.pdf", "scan.pdf", "same.pdf"] {
+            let uri = format!("/api/documents/{}/is-invoice", mail.doc(name).id);
+            mail.ask("POST", &uri, json!({})).await;
+        }
+        mail.save("scan.pdf", read(&other));
+        let auto = json!({"acceptance": "auto_accepted"});
+        let (_, body) = mail.ask("PATCH", vendor, auto).await;
+        assert_eq!(body["accepted"], 0);
+        assert_eq!(body["other_iban"], 1, "only the scan, not the terms");
+        assert_eq!(body["waiting"], 3);
+        mail.save("later.pdf", read(&other));
+        mail.save("same.pdf", read(INVOICE));
+        assert_eq!(mail.doc("later.pdf").status, DocStatus::Pending);
+        assert!(mail.check("later.pdf").by_person);
+        assert_eq!(mail.doc("same.pdf").status, DocStatus::Accepted);
+        assert_eq!(mail.exports(), 1);
+    }
+
     #[test]
     fn auto_accept_takes_both_invoices_of_one_email() {
         let mut mail = Mail::new(Acceptance::AutoAccepted);

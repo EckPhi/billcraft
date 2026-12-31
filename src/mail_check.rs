@@ -1,6 +1,7 @@
 //! Whether a PDF from an email is an invoice. An email can also bring terms and conditions, an
 //! order confirmation or a reminder. The printed text decides; the file name and the subject only
 //! add to it. Without readable text the answer is always "uncertain".
+use crate::iban_check::{compare, Comparison};
 use crate::model::{Acceptance, DocStatus, Document, State};
 use crate::pdf_text::{Extraction, PdfText, TextStatus};
 use regex::Regex;
@@ -759,16 +760,16 @@ pub fn stop_auto_accept(doc: &mut Document) {
 /// The vendor's Auto Accept reaches a document in the Inbox. Returns whether it is accepted now.
 /// An email attachment has to be an invoice; one that is not checked yet waits for its text.
 /// With another IBAN than the vendor's, a person has to look at it.
-pub fn auto_accept(doc: &mut Document, other_iban: bool) -> bool {
+pub fn auto_accept(doc: &mut Document, iban: Comparison) -> bool {
     if let Some(email) = &mut doc.email {
         let check = email.check.get_or_insert_default();
-        if check.verdict != Verdict::Invoice {
+        if check.verdict != Verdict::Invoice || iban == Comparison::Unknown {
             check.auto_accept = true;
             return false;
         }
         check.auto_accept = false;
     }
-    if other_iban {
+    if iban != Comparison::Fine {
         return false;
     }
     doc.status = DocStatus::Accepted;
@@ -780,7 +781,10 @@ fn unsettled(doc: &Document) -> bool {
     doc.status == DocStatus::Pending
         && doc.email.as_ref().is_some_and(|email| {
             email.check.as_ref().is_none_or(|check| {
-                !check.by_person && (check.verdict == Verdict::Waiting || check.text.is_some())
+                // Auto Accept waits for the text to compare the IBAN.
+                check.verdict == Verdict::Invoice && check.auto_accept
+                    || !check.by_person
+                        && (check.verdict == Verdict::Waiting || check.text.is_some())
             })
         })
 }
@@ -827,8 +831,7 @@ pub fn settle_now(app: &crate::runner::App) {
                 Err(()) => continue,
             }
         }
-        let ibans = crate::iban_check::found(text);
-        let ibans = ibans.into_iter().map(|(iban, _)| iban).collect();
+        let ibans = crate::iban_check::decisive(text);
         checks.insert(doc.id, (verdict, reason, fingerprint, ibans));
     }
     if checks.is_empty() {
@@ -902,16 +905,17 @@ fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
             continue;
         };
         let check = email.check.get_or_insert_default();
-        (check.verdict, check.reason, check.text) = (verdict, reason, text);
+        if !check.by_person {
+            (check.verdict, check.reason, check.text) = (verdict, reason, text);
+        }
         let vendor = state.vendors.iter().find(|vendor| {
             doc.vendor_id.as_ref() == Some(&vendor.id)
                 && vendor.acceptance == Acceptance::AutoAccepted
         });
         let wanted = check.auto_accept && doc.deleted_at.is_none();
-        let other_iban =
-            vendor.is_some_and(|vendor| crate::iban_check::differs(&vendor.profile.iban, &ibans));
+        let iban = vendor.map(|vendor| compare(&vendor.profile.iban, Some(&ibans)));
         check.ibans = Some(ibans);
-        if wanted && vendor.is_some() && auto_accept(doc, other_iban) {
+        if wanted && iban.is_some_and(|iban| auto_accept(doc, iban)) {
             accepted.push(doc.id.clone());
         }
     }

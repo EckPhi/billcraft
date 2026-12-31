@@ -26,7 +26,7 @@ function harness(vendor) {
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('const plainText ='), source.indexOf('function vendorBankAccountOptions(')), ctx);
-  const notice = ctx.vendorUpdateNotice({ id: 'doc', vendor_id: 'v1' }, async () => { updates += 1; });
+  const notice = ctx.vendorUpdateNotice({ id: 'doc', vendor_id: 'v1' }, async (send) => { await send(); updates += 1; });
   const nodes = (node = notice.element) => typeof node === 'object' ? [node, ...node.children.flatMap(nodes)] : [];
   const text = (node = notice.element) => typeof node === 'object' ? node.children.map(text).join('') : String(node);
   return {
@@ -71,7 +71,7 @@ test('another IBAN needs a second confirmation with both IBANs', async () => {
   await app.button().onclick();
   assert.equal(app.requests.length, 0);
   const [confirmation] = app.confirmations;
-  assert.match(confirmation.body.map(app.text).join(' '), /AT61 1904 3002 3457 3201.*DE89 3704 0044 0532 0130 00.*Ask the vendor first/);
+  assert.match(confirmation.body.filter(Boolean).map(app.text).join(' '), /AT61 1904 3002 3457 3201.*DE89 3704 0044 0532 0130 00.*Ask the vendor first/);
   await confirmation.confirm();
   assert.deepEqual(app.requests[0].body, { iban: DE, bic: '', expected: { iban: AT, bic: 'BKAUATWW' } });
 });
@@ -95,6 +95,23 @@ test('an IBAN that can be the customer\'s own is not ticked', () => {
   app.show({}, [{ iban: AT, labeled: false }]);
   assert.equal(app.box('Add IBAN').checked, false);
   assert.match(app.text(), /not your own/);
+});
+
+test('a tick only counts for the values that were on screen', () => {
+  const app = harness({ contact_email: 'office@muster.at' });
+  app.show({ contact_email: 'a@muster.at' }, [account(AT)]);
+  app.tick('Replace Email');
+  assert.equal(app.box('Add IBAN').checked, true);
+  app.show({ contact_email: 'b@muster.at' }, [account(AT), account(DE)]);
+  assert.equal(app.box('Replace Email').checked, false);
+  assert.equal(app.box('Add IBAN').checked, false);
+  assert.equal(app.button().disabled, true);
+  app.show({ contact_email: 'b@muster.at' }, [account(AT, { labeled: false })]);
+  assert.equal(app.box('Add IBAN').checked, false);
+  app.show({ contact_email: 'b@muster.at' }, [account(AT)]);
+  app.S.vendors = [{ ...app.S.vendors[0], iban: DE }];
+  app.show({ contact_email: 'b@muster.at' }, [account(AT)]);
+  assert.equal(app.box('Replace IBAN').checked, false);
 });
 
 test('nothing is shown without a vendor or a difference, and it disappears after the update', () => {
