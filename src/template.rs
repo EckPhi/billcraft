@@ -350,9 +350,10 @@ pub fn parse_amount(raw: &str) -> Option<(f64, Option<String>)> {
             }
         }
     }
-    // "12,-" has a dash instead of the cents. Accountants write a negative amount in brackets.
+    // "12,-" has a dash instead of the cents. Accountants write a negative amount in brackets,
+    // with at most the currency in front.
     let cents = Regex::new(r"\d[.,]\s*[-\u{2013}\u{2014}\u{2212}]+").unwrap();
-    let brackets = Regex::new(r"^[^\d(]*\([^\d()]*\d[\d.,' ’]*[^\d()]*\)").unwrap();
+    let brackets = Regex::new(r"^\p{L}{0,3}[^\p{L}\d(]*\([^\d()]*\d[\d.,' ’]*[^\d()]*\)").unwrap();
     let negative = cents.replace_all(&s, "").contains(['-', '\u{2212}'])
         || s.starts_with('\u{2013}')
         || brackets.is_match(&s);
@@ -629,6 +630,8 @@ mod tests {
             ("12.-- CHF", 12.0),
             ("-12,- €", -12.0),
             ("5.00 (2 items)", 5.0),
+            ("Paid ($20.00)", 20.0),
+            ("US$ (5.00)", -5.0),
             ("5.00 (incl. VAT)", 5.0),
         ] {
             assert_eq!(parse_amount(text).map(|a| a.0), Some(amount), "{text}");
