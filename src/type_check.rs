@@ -32,7 +32,12 @@ pub enum TypeCheck {
         export: bool,
     },
     /// A person decided.
-    Answered,
+    Answered {
+        /// The automatic export that waited has not reached any destination. The next change of the
+        /// type starts it again.
+        #[serde(default)]
+        export: bool,
+    },
 }
 
 /// What looks like a credit note.
@@ -346,7 +351,11 @@ fn save(
 
 fn export(doc: &mut Document) -> Option<&mut bool> {
     match &mut doc.type_check {
-        Some(TypeCheck::Waiting { export } | TypeCheck::Asked { export, .. }) => Some(export),
+        Some(
+            TypeCheck::Waiting { export }
+            | TypeCheck::Asked { export, .. }
+            | TypeCheck::Answered { export },
+        ) => Some(export),
         _ => None,
     }
 }
@@ -378,13 +387,18 @@ pub fn export_waits(store: &crate::store::Store, id: &str) {
 
 /// A person chose the type. Returns whether an automatic export waited for the answer.
 pub fn answer(doc: &mut Document, doc_type: &str, destinations: &[Destination]) -> bool {
-    let waited = export(doc).is_some_and(|export| *export);
+    let sent = doc.exports.values().any(|sent| sent.status == "completed");
+    let waited = export(doc).is_some_and(|export| *export) && !sent;
     doc.doc_type = doc_type.into();
-    doc.type_check = Some(TypeCheck::Answered);
-    // Nothing waits any more where the destination does not take this type.
+    doc.type_check = Some(TypeCheck::Answered { export: waited });
+    // The question is over. An export that waits for something else, such as a tag, stays, also
+    // where the destination does not take this type, because the type can change again.
     doc.exports.retain(|id, export| {
+        let question = [Open::Waiting, Open::Question]
+            .iter()
+            .any(|open| export.error.as_deref() == Some(open.reason()));
         let mut known = destinations.iter();
-        export.status != crate::runner::BLOCKED
+        !(waited && question && export.status == crate::runner::BLOCKED)
             || known
                 .find(|dest| dest.id == *id)
                 .is_none_or(|dest| crate::export::takes(dest, doc_type))

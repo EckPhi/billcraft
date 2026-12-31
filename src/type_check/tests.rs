@@ -306,7 +306,7 @@ async fn a_self_billed_invoice_stays_one_and_is_not_asked_about_again() {
         .await;
     let doc = world.doc("doc");
     assert_eq!(doc.doc_type, "invoice");
-    assert_eq!(doc.type_check, Some(TypeCheck::Answered));
+    assert_eq!(doc.type_check, Some(TypeCheck::Answered { export: false }));
 }
 
 #[tokio::test]
@@ -318,7 +318,10 @@ async fn an_edited_type_is_an_answer() {
     world.ask("PATCH", "/api/documents/doc", edit).await;
     let back = json!({"type": "invoice"});
     world.ask("PATCH", "/api/documents/doc", back).await;
-    assert_eq!(world.doc("doc").type_check, Some(TypeCheck::Answered));
+    assert_eq!(
+        world.doc("doc").type_check,
+        Some(TypeCheck::Answered { export: false })
+    );
 }
 
 #[tokio::test]
@@ -435,4 +438,36 @@ async fn the_answer_decides_which_destination_gets_the_document() {
     }
     let exports = world.doc("doc").exports;
     assert!(exports.contains_key("credit") && !exports.contains_key("folder"));
+}
+
+#[tokio::test]
+async fn a_corrected_answer_still_sends_the_document() {
+    // The question and a missing tag, each with a destination that only takes invoices.
+    for provider in ["local", "plugin"] {
+        let world = World::new();
+        let only = |state: &mut State| {
+            state.destinations[0].document_types = vec!["invoice".into()];
+            if provider == "plugin" {
+                let error = crate::model::Requirement::Error;
+                crate::tags::create_group(state, &world.org, "Project", error).unwrap();
+            }
+        };
+        world.store.update(only);
+        world.add("doc", provider);
+        world.app.auto_export("doc".into());
+        world.status("doc", BLOCKED).await;
+        world.save("doc", &read(CREDIT));
+        for wrong in ["refund", "other"] {
+            let answer = json!({"type": wrong});
+            world.ask("POST", "/api/documents/doc/type", answer).await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert_eq!(world.files(), 0);
+        }
+        let edit = json!({"type": "invoice"});
+        world.ask("PATCH", "/api/documents/doc", edit).await;
+        let clear = |state: &mut State| state.tag_groups.clear();
+        world.store.update_documents(clear).unwrap();
+        crate::web::requeue_unblocked(&world.app);
+        world.status("doc", "completed").await;
+    }
 }
