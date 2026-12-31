@@ -608,10 +608,7 @@ mod tests {
     fn dates() {
         assert_eq!(parse_date("01.03.2024").as_deref(), Some("2024-03-01"));
         assert_eq!(parse_date("Mar 5, 2024").as_deref(), Some("2024-03-05"));
-        assert_eq!(
-            parse_date("3. Oktober 2026").as_deref(),
-            Some("2026-10-03")
-        );
+        assert_eq!(parse_date("3. Oktober 2026").as_deref(), Some("2026-10-03"));
         assert_eq!(
             parse_date("2024-03-05T10:00:00Z").as_deref(),
             Some("2024-03-05")
