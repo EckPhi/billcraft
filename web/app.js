@@ -4958,6 +4958,7 @@ const ERP_PAYMENT_DOUBT = {
 const ERP_REFUND_DOUBT = {
   not_linked: "The credit note has no ERP record.",
   not_posted: "The credit note is not posted in the ERP.",
+  no_amounts: "The ERP did not report the total of the credit note.",
   no_longer_reported: "The ERP stopped reporting a refund without saying why. Check the match in the ERP.",
   mismatch: "The amounts of the credit note, its refunds and their bookings contradict each other. Check them in the ERP.",
   currency: "A refund has another currency, and the ERP did not report its amount in the currency of the credit note.",

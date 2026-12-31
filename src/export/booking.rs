@@ -582,6 +582,9 @@ impl Selector<'_> {
                 "The destination does not take this document type".into(),
             )));
         }
+        // The words for invoices stay, because a change would lead to corrections.
+        let credit_note = invoice.kind == InvoiceKind::CreditNote;
+        let word = |payment: &'static str, refund| if credit_note { refund } else { payment };
         let mut payments = Vec::new();
         let mut notes = Vec::new();
         let mut unpriced = false;
@@ -604,7 +607,8 @@ impl Selector<'_> {
                 Standing::Reversed | Standing::Retracted => {}
                 Standing::Missing | Standing::Unverified | Standing::Mismatched => {
                     notes.push(format!(
-                        "The payment of {} {} on {} is not confirmed and was left out",
+                        "The {} of {} {} on {} is not confirmed and was left out",
+                        word("payment", "refund"),
                         payment.bank_amount.amount,
                         payment.bank_amount.currency,
                         payment.booking_date
@@ -616,14 +620,22 @@ impl Selector<'_> {
         if unpriced {
             return block(
                 "currency",
-                "A payment has no amount in the currency of the invoice".into(),
+                word(
+                    "A payment has no amount in the currency of the invoice",
+                    "A refund has no amount in the currency of the credit note",
+                )
+                .into(),
             );
         }
         if payments.is_empty() {
             return if notes.is_empty() {
                 Ok(Choice::Skip(refused(
                     "reversed",
-                    "The payment was reversed or withdrawn".into(),
+                    word(
+                        "The payment was reversed or withdrawn",
+                        "The refund was reversed or withdrawn",
+                    )
+                    .into(),
                 )))
             } else {
                 block("unconfirmed", notes.join(". "))
@@ -645,7 +657,11 @@ impl Selector<'_> {
         if invoice.void {
             return block(
                 "erp_record",
-                "The ERP invoice was cancelled or deleted".into(),
+                word(
+                    "The ERP invoice was cancelled or deleted",
+                    "The ERP credit note was cancelled or deleted",
+                )
+                .into(),
             );
         }
         let mut needed = crate::template::pattern_group_ids(&self.pattern);

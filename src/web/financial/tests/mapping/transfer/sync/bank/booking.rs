@@ -393,7 +393,9 @@ async fn a_refunded_credit_note_is_part_of_its_booking_month() {
     world.refresh().await;
     let view = office.preview(&dest, day(1, 1)).await;
     assert_eq!(view["items"].as_array().unwrap().len(), 1, "{view}");
-    assert_eq!(view["skipped"][0]["kind"], "credit_note");
+    let skipped = &view["skipped"][0];
+    assert_eq!(skipped["kind"], "credit_note");
+    assert_eq!(skipped["reason"], "The refund was reversed or withdrawn");
 }
 
 #[tokio::test]
