@@ -41,7 +41,7 @@ impl World {
         self.books().drafts.insert(id.into(), invoice);
     }
 
-    async fn request(&self, id: &str, kind: &str, input: Value) -> RequestResult {
+    pub(super) async fn request(&self, id: &str, kind: &str, input: Value) -> RequestResult {
         let request = ErpRequest {
             id: id.into(),
             kind: kind.into(),

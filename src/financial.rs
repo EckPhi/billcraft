@@ -17,6 +17,7 @@ pub mod sync;
 pub mod transfer;
 pub mod transport;
 mod unlinked;
+pub mod vendors;
 pub(crate) mod wasm;
 
 use self::contract::*;
@@ -77,6 +78,7 @@ struct AdapterRelease {
 pub const MAX_ORIGINAL: u64 = 25 * 1024 * 1024;
 const MAX_MATCHES: usize = 50;
 const MAX_CHANGES: usize = 500;
+const MAX_VENDORS: usize = 50;
 
 pub struct Connection {
     settings: ConnectionSettings,
@@ -420,9 +422,35 @@ impl Connection {
             Request::SendOverview { reader, .. } => {
                 require(valid_id(reader), HostError::InvalidRequest)?;
             }
+            Request::ReadVendors { vendors } => require(
+                vendors.len() <= MAX_VENDORS
+                    && unique(vendors.iter().map(|vendor| &vendor.id))
+                    && vendors
+                        .iter()
+                        .all(|vendor| self.record(vendor, RecordKind::Vendor, None)),
+                HostError::OutOfScope,
+            )?,
+            Request::UpdateVendor { expected, values } => {
+                require(
+                    self.version(expected, RecordKind::Vendor, None),
+                    HostError::OutOfScope,
+                )?;
+                // Only a person in the ERP can change these there.
+                require(
+                    values.iban.is_none() && values.bic.is_none() && vendor_values(values),
+                    HostError::InvalidRequest,
+                )?;
+            }
             _ => {}
         }
         Ok(())
+    }
+
+    fn vendor(&self, vendor: &VendorSnapshot) -> bool {
+        self.version(&vendor.version, RecordKind::Vendor, None)
+            && self.link(&vendor.url)
+            && vendor.changed_by.as_deref().is_none_or(valid_id)
+            && vendor_values(&vendor.values)
     }
 
     fn owns(&self, state: &State, document: &str) -> bool {
@@ -724,6 +752,24 @@ impl Connection {
             }
             (Request::AnswerRequests { .. }, Data::AnswerRequests(()))
             | (Request::SendOverview { .. }, Data::SendOverview(())) => true,
+            (Request::ReadVendors { vendors }, Data::ReadVendors(found)) => {
+                found.len() == vendors.len()
+                    && unique(found.iter().map(|lookup| &lookup.requested.id))
+                    && found.iter().all(|lookup| {
+                        vendors.contains(&lookup.requested)
+                            && lookup
+                                .vendor
+                                .as_ref()
+                                .is_none_or(|vendor| self.vendor(vendor))
+                    })
+            }
+            (Request::ListVendors, Data::ListVendors(page)) => {
+                next = self.cursor(request, &page.next_cursor)?;
+                page.items.iter().all(|vendor| self.vendor(vendor))
+                    && unique(page.items.iter().map(|vendor| &vendor.version.record.id))
+            }
+            // The record can have another ID, because some ERPs identify a vendor by its name.
+            (Request::UpdateVendor { .. }, Data::UpdateVendor(vendor)) => self.vendor(vendor),
             _ => false,
         };
         require(valid, HostError::InvalidResponse)?;
@@ -734,6 +780,7 @@ impl Connection {
         valid_id(&batch.position)
             && batch.bank_periods.len() <= MAX_CHANGES
             && batch.invoices.len() <= MAX_CHANGES
+            && batch.vendors.len() <= MAX_CHANGES
             && batch.requests.len() <= MAX_CHANGES
             // An account that BillCraft does not follow is no error, and is ignored later.
             && batch
@@ -744,6 +791,10 @@ impl Connection {
                 .invoices
                 .iter()
                 .all(|invoice| self.record(invoice, RecordKind::Invoice, None))
+            && batch
+                .vendors
+                .iter()
+                .all(|vendor| self.record(vendor, RecordKind::Vendor, None))
             && batch
                 .requests
                 .iter()
@@ -817,6 +868,11 @@ fn unique<'a>(mut ids: impl Iterator<Item = &'a String>) -> bool {
 
 fn require(condition: bool, error: HostError) -> HostResult<()> {
     condition.then_some(()).ok_or(error)
+}
+
+/// Details without an extreme length. Everything else about them is only text.
+fn vendor_values(values: &VendorValues) -> bool {
+    values.texts().all(|text| text.len() <= 2048)
 }
 
 fn valid_id(id: &str) -> bool {

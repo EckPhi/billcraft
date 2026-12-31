@@ -155,6 +155,97 @@ impl TaxLine {
     }
 }
 
+/// An address in parts, as ERPs save it. A part that is not known is empty.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostalAddress {
+    pub street: String,
+    #[serde(default)]
+    pub street2: String,
+    pub postal_code: String,
+    pub city: String,
+    #[serde(default)]
+    pub region: String,
+    /// ISO 3166-1 alpha-2. If it is empty in an update, the ERP keeps the country or uses its default.
+    pub country: String,
+}
+
+/// The vendor details that both sides have. Empty text means that there is no value.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct VendorValues {
+    /// In a snapshot, `None` means that the ERP has no place for the detail. In an update, it means
+    /// that the detail stays as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<PostalAddress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vat_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tax_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+    /// Never part of an update, because a person has to confirm bank details in the ERP.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iban: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bic: Option<String>,
+}
+
+impl VendorValues {
+    pub(super) fn texts(&self) -> impl Iterator<Item = &String> {
+        let address = self.address.iter().flat_map(|address| {
+            [
+                &address.street,
+                &address.street2,
+                &address.postal_code,
+                &address.city,
+                &address.region,
+                &address.country,
+            ]
+        });
+        let others = [
+            &self.name,
+            &self.vat_id,
+            &self.tax_id,
+            &self.email,
+            &self.website,
+            &self.iban,
+            &self.bic,
+        ];
+        others.into_iter().flatten().chain(address)
+    }
+}
+
+/// A vendor as the ERP has it now.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorSnapshot {
+    /// The revision changes with every value below.
+    pub version: RecordVersion,
+    /// `false` if the ERP keeps the vendor, but nobody should use it any more.
+    pub active: bool,
+    pub values: VendorValues,
+    /// The last edit in the ERP, if it is known.
+    pub changed_at: Option<DateTime<Utc>>,
+    pub changed_by: Option<String>,
+    /// Opens the record in the ERP. Must be on the connection's own origin.
+    pub url: Option<String>,
+}
+
+/// The answer about one requested vendor.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorLookup {
+    pub requested: RecordId,
+    /// `None` if the ERP deleted it. The record has another ID if the ERP renamed the requested one or
+    /// merged it into another vendor.
+    pub vendor: Option<VendorSnapshot>,
+}
+
 /// Where the supplier wants to be paid. Evidence for the ERP, never a payment instruction.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -359,6 +450,10 @@ pub enum Operation {
     AnswerRequests,
     /// Tells the ERP what is open in BillCraft. See [`super::overview`].
     SendOverview,
+    /// The details of vendors that BillCraft keeps in sync. See [`super::vendors`].
+    ReadVendors,
+    ListVendors,
+    UpdateVendor,
 }
 
 impl Operation {
@@ -448,6 +543,17 @@ pub enum Request {
         /// `None` if an administrator has not turned it on. The ERP then forgets the previous one.
         overview: Option<OpenWork>,
     },
+    ReadVendors {
+        vendors: Vec<RecordId>,
+    },
+    /// All vendors that the company can use, for people who link them.
+    ListVendors,
+    /// Changes the given details, unless the vendor has another revision by now. A repeated request
+    /// is therefore refused, and never overwrites anything.
+    UpdateVendor {
+        expected: RecordVersion,
+        values: Box<VendorValues>,
+    },
 }
 
 /// What is open in BillCraft. People in the ERP see it, so it names every field that they get.
@@ -533,6 +639,10 @@ pub struct ChangeBatch {
     pub reset: bool,
     pub bank_periods: Vec<BankQuery>,
     pub invoices: Vec<RecordId>,
+    /// Changed, renamed or deleted vendors. The ERP only sends them if `accepts` contains
+    /// `find_vendors`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vendors: Vec<RecordId>,
     pub requests: Vec<ErpRequest>,
 }
 
@@ -593,6 +703,9 @@ impl Request {
             Self::ReadUpload { .. } => Operation::ReadUpload,
             Self::AnswerRequests { .. } => Operation::AnswerRequests,
             Self::SendOverview { .. } => Operation::SendOverview,
+            Self::ReadVendors { .. } => Operation::ReadVendors,
+            Self::ListVendors => Operation::ListVendors,
+            Self::UpdateVendor { .. } => Operation::UpdateVendor,
         }
     }
 
@@ -629,6 +742,7 @@ impl Request {
             Self::BookedTransactions(_)
                 | Self::ConfirmedAllocations(_)
                 | Self::SearchRecords { .. }
+                | Self::ListVendors
         )
     }
 }
@@ -768,6 +882,11 @@ pub enum Data {
     ReadUpload(String),
     AnswerRequests(()),
     SendOverview(()),
+    /// Exactly one answer for each requested vendor.
+    ReadVendors(Vec<VendorLookup>),
+    ListVendors(Page<VendorSnapshot>),
+    /// The vendor after the change, as the ERP saved it.
+    UpdateVendor(Box<VendorSnapshot>),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

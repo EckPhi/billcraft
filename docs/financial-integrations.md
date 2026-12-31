@@ -8,7 +8,7 @@ The [financial integration package format](../PLUGINS.md#financial-integration-p
 
 Installing a package creates no connection. The caller opens the host with an explicitly enabled organization, installed package ID, connection ID, provider company ID, and permitted bank account IDs. A connection represents one ERP site or database. Give a new connection ID to a different ERP instance. Resolve credentials and grants for that organization and connection in the host. Store and restore them separately from the distributable package. A disabled connection never resolves credentials or calls the ERP. An installed package's version and manifest, including its Wasm digest and endpoints, pin the open connection. Open a new connection after a package update.
 
-Use dedicated ERP credentials scoped to the company and allowed accounts. Grant read access to ERP financial records and give any write credential access only to a draft upsert endpoint. Reads and writes go through HTTPS endpoints with verified certificates. The administrator configures the ERP's origin, and the [package manifest](#endpoints) declares the paths. Endpoint grants bind each name to an operation, exact URL, method and credential. Any guest-supplied query keys must be explicitly permitted. Redirects are disabled. The host forwards no guest-supplied URL, header, or authorization value. A generic writable RPC endpoint is unsuitable as a draft grant. A deployment that cannot enforce draft-only access, idempotency, and update preconditions must leave upsert unsupported. The host exposes no payment or posting operation.
+Use dedicated ERP credentials scoped to the company and allowed accounts. Grant read access to ERP financial records and give any write credential access only to a draft upsert endpoint. The right to change vendors is needed only while the [vendor sync](#vendor-sync) is on, and never includes their bank details. Reads and writes go through HTTPS endpoints with verified certificates. The administrator configures the ERP's origin, and the [package manifest](#endpoints) declares the paths. Endpoint grants bind each name to an operation, exact URL, method and credential. Any guest-supplied query keys must be explicitly permitted. Redirects are disabled. The host forwards no guest-supplied URL, header, or authorization value. A generic writable RPC endpoint is unsuitable as a draft grant. A deployment that cannot enforce draft-only access, idempotency, and update preconditions must leave upsert unsupported. The host exposes no payment or posting operation.
 
 The host sends the credential only in the HTTP `Authorization` header, and guests never see it. ERPNext accepts API tokens in that header. The [Odoo 18.0 external API](https://www.odoo.com/documentation/18.0/developer/reference/external_api.html) instead expects the credential in the arguments of each RPC call, so this host cannot use it. An Odoo 18.0 deployment needs a custom module that serves every granted endpoint, including reads, through routes with [`auth='bearer'`](https://www.odoo.com/documentation/18.0/developer/reference/backend/http.html).
 
@@ -25,7 +25,7 @@ The manifest's required `endpoints` array lists every request that the adapter c
 ]
 ```
 
-Names are unique. A path is absolute and in its final form, without a host, query, fragment or `..` segments. `upsert_invoice`, `upsert_credit_note` and `attach_original` use POST, and `lookup_invoice_write` uses GET. `read_changes`, `answer_requests` and `send_overview` use POST, and `read_upload` uses GET, see [Live connection](#live-connection). Other operations use either method, but a POST must be read-only at the ERP. `queryFields` lists the query keys that the adapter may set. An endpoint serves only the operation it declares, so repeat a path under another name to share it. The manifest never contains an origin, credential or company.
+Names are unique. A path is absolute and in its final form, without a host, query, fragment or `..` segments. `upsert_invoice`, `upsert_credit_note` and `attach_original` use POST, and `lookup_invoice_write` uses GET. `read_changes`, `answer_requests` and `send_overview` use POST, `update_vendor` uses POST, see [Vendors](#vendors), and `read_upload` uses GET, see [Live connection](#live-connection). Other operations use either method, but a POST must be read-only at the ERP. `queryFields` lists the query keys that the adapter may set. An endpoint serves only the operation it declares, so repeat a path under another name to share it. The manifest never contains an origin, credential or company.
 
 ### Authorization
 
@@ -49,6 +49,7 @@ Each organization can connect one ERP. Open the ERP plugin from **Settings → P
 - If a tag's group is deleted, its mapping needs a new confirmation.
 - Mappings belong to one connection and company. Another company starts without mappings, and the previous ones return with the previous company. Another ERP address or adapter deletes them. Reinstalling the same adapter keeps them.
 - Merging two vendors moves the mapping. If they belong to different ERP records, a person chooses one. Invoices that were already sent stay linked to their ERP invoice.
+- A mapping is also the link for the [vendor sync](#vendor-sync). If the ERP renames or merges a vendor and names the new record, the mapping follows.
 - **Exclude** keeps every invoice with that tag out of the ERP. It is saved with the tag, so backups contain it. A tag that excludes invoices cannot be deleted.
 
 **ERP preview** in the invoice list shows what a sync would do with the selected invoices. It creates nothing in the ERP.
@@ -170,6 +171,7 @@ Scheduled reads continue at the same intervals. They are cheap, and they find wh
 | --- | --- |
 | Upload | Fetches a PDF that was uploaded in the ERP and adds it to the Inbox, like an [upload with an automation credential](automation.md). A person still reviews it |
 | Link | Lists accepted invoices without an ERP record, and links one of them to an ERP record that a person chose |
+| Vendors | Lists vendors that need a person, and starts their sync, decides a conflict, links or creates one. See [Vendor sync](#vendor-sync) |
 
 BillCraft answers requests of an unknown kind as unsupported. It remembers finished requests for 90 days, so a request that arrives twice is carried out once.
 
@@ -195,6 +197,31 @@ The plugin's page shows whether the connection works and when a change or reques
 - Only one BillCraft can use the live connection of a company. A second one, such as a copy of the same data, shows that it is in use and continues with scheduled reads.
 - While the live connection works, the ERP does not also send notifications for the same changes.
 - An open request holds up no transfers, bank reads or shutdown.
+
+### Vendor sync
+
+BillCraft can keep the details of linked vendors the same on both sides. An administrator turns this on with **Sync vendors with the ERP** on the ERP plugin's page. It is off by default, and off again for another company or ERP. It needs an adapter with the [vendor operations](#vendors) and a [live connection](#live-connection) that works. Without an ERP, vendors work as before.
+
+| Details | Rule |
+| --- | --- |
+| Name, address, VAT ID, tax ID, contact email, website | Go both ways |
+| IBAN and BIC, as one detail | Go both ways, but only after a person on the receiving side confirmed the new account |
+| Sender addresses, domains, acceptance, other names | Stay in BillCraft. The sync never changes how invoices are accepted |
+
+**Settings → ERP Vendors** shows every linked vendor and what is different.
+
+- Nothing changes until a person has seen the differences of a vendor and starts its sync. This also applies to vendors that are linked later, and after the sync was off.
+- BillCraft remembers what each side had when they were last the same. If only one side changed a detail, the other side follows. If both changed it, a person chooses. The two sides may write the same value differently, such as an address with or without its country.
+- At the first comparison there is no common value. An empty detail is filled, and two different values need a choice.
+- BillCraft sends only saved vendors, not values that it read on an invoice.
+- The ERP refuses a change if the vendor was edited there since the last read. BillCraft then reads it again and compares.
+- BillCraft stores an address as text. It sends one only if street, postal code and town are clear. Otherwise a person enters it in the ERP.
+- After a new name from the ERP, the previous one stays under **Other names**, so new invoices with it still find the vendor.
+- If the ERP deletes or disables a vendor, the page shows the link as broken and BillCraft deletes nothing. If several vendors are linked to one ERP vendor, none of them is synced until they are merged or linked differently.
+- **Compare with the ERP** lists vendors without a link on both sides, and suggests those with the same VAT ID or IBAN. BillCraft never links or merges vendors by itself, and never suggests by name.
+- The page lists the last 100 changes with the side that changed first, the time, and the person if the ERP names one.
+
+People who may change vendors in the ERP can do most of this on the BillCraft page there. They see all vendors of the organization with bank details, but not how invoices are accepted. An account that they enter or confirm there still waits for a person in BillCraft, and the other way round. **Open Issues** lists conflicts, broken links and changes that the ERP refused.
 
 ### Notifications from the ERP
 
@@ -229,7 +256,7 @@ BillCraft reads only the months and records that were named. Repeated notificati
 
 ### Backups
 
-Backups that include invoices also include the ERP address, adapter, company, mappings, record links, unfinished transfers, selected bank accounts and confirmed periods, even without settings. Mappings and links of companies that the connection used before are included, because they apply again if it returns to that company. They never contain the credential, the bookings, which BillCraft reads again, or the position and permissions of the [live connection](#live-connection). After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue.
+Backups that include invoices also include the ERP address, adapter, company, mappings, record links, unfinished transfers, selected bank accounts and confirmed periods, even without settings. Mappings and links of companies that the connection used before are included, because they apply again if it returns to that company. They never contain the credential, the bookings, which BillCraft reads again, the state and history of the [vendor sync](#vendor-sync), or the position and permissions of the [live connection](#live-connection). After a restore the connection is disabled and unattended sync is off. Enter the credential and enable the connection to continue. The vendor sync is off too, and then starts with a new comparison.
 
 BillCraft then checks every linked record. A draft that changed after the backup counts as edited, so you decide which version to keep. Unfinished transfers first look up their original key. Unattended ones then wait for a person while unattended sync is off. Invoices that were sent after the backup have no link, but the ERP preview finds them by their document ID, and you can link them again. Do not let the original and the restored installation use the same ERP at the same time.
 
@@ -268,14 +295,15 @@ These three operations are optional and belong together. An adapter without them
 ```json
 {"position": "k3v9:118", "reset": false,
  "bank_periods": [{"account": "bank-a", "dates": {"from": "2026-11-01", "through": "2026-11-30"}}],
- "invoices": [<record ID>],
+ "invoices": [<record ID>], "vendors": [<record ID>],
  "requests": [{"id": "8f1c", "kind": "upload", "input": {"file_name": "invoice.pdf", "sha256": "<hex digest>"}}]}
 ```
 
 - The next call with the returned position confirms the batch. Until then, the ERP must return it again. Keep a request until it has a result, and send it again after a `reset`.
 - Assign positions in the order in which changes become visible, not in which they were made. Otherwise a transaction that commits late can be skipped.
 - `reset` means that the ERP cannot tell what happened since `position`. BillCraft then reads everything again.
-- Return at most 500 periods, invoices and requests each. The rest follows with the next call.
+- Return at most 500 periods, invoices, vendors and requests each. The rest follows with the next call.
+- `vendors` is optional. Send it only if `accepts` contains `find_vendors`, because earlier BillCraft versions reject it. Name a vendor when its details, address, bank account or state change, also with its previous ID after a rename or a merge.
 - The ERP refuses a second reader of the same company with HTTP 409.
 
 `read_upload` returns the file of a request. The endpoint sends the raw PDF, up to 20 MiB. The host keeps it, and gives the adapter only `{"sha256": "<hex digest>", "size": 1234}`. The adapter returns the digest, and the host accepts only the one in the request.
@@ -291,6 +319,11 @@ New kinds of requests need no new operation. So an adapter passes `input` and ea
 | `upload` | `file_name`, `sha256` | The new or known document |
 | `find_unlinked` | `skip`, the number of newest invoices to leave out, and `records`, up to 500 IDs of ERP invoices without a BillCraft document | `data`, see below |
 | `link_invoice` | `document` and `version` from `find_unlinked`, `record` and `revision` of the ERP invoice as the person saw it, and `person`, the name to save | `done`, or `known` if exactly this link exists |
+| `find_vendors` | `skip_waiting` and `skip_billcraft`, the number of entries to leave out of each list | `data`, see [Vendors](#vendors) |
+| `start_vendors` | `vendors`, each with `vendor` and `version` from `waiting` | `done` |
+| `keep_erp_value` | `vendor`, `field`, and the compared values `billcraft` and `erp` | `done`. The value of the ERP then goes to BillCraft |
+| `link_vendor` | `vendor` and `version` from the `billcraft` list, and `record`, the ID of the ERP vendor | `done`, or `known` if exactly this link exists |
+| `create_vendor` | `record` and `version`, the ID and revision of the ERP vendor | `done`, or `known` if the ERP vendor is linked |
 
 ```json
 {"version": 1, "made_at": "2026-12-31T10:00:00Z", "count": 63, "skip": 0, "linked": ["ACC-7"], "entries": [
@@ -306,6 +339,47 @@ New kinds of requests need no new operation. So an adapter passes `input` and ea
 - `obstacle` explains why the search is not complete: `vendor` if the vendor has no usable ERP record, `blocked` if the invoice lacks other data or a tag from a required group, and `not_checked` if the ERP could not search.
 - The top-level `linked` holds those of the requested `records` that belong to a BillCraft invoice, because a link is not visible in the ERP.
 - `link_invoice` is refused with one of these reasons: `invoice_changed`, `record_changed`, `invoice_linked`, `record_linked`, `record_gone`, `cancelled`, `other_kind`, `not_accepted`, `transfer_open`, `rejected` or `unavailable`.
+
+### Vendors
+
+`read_vendors`, `list_vendors` and `update_vendor` are optional. The vendor sync needs all three and `read_changes`.
+
+```json
+{"version": {"record": <record ID>, "revision": "7"}, "active": true,
+ "values": {"name": "Example Energy", "vat_id": "ATU12345678", "tax_id": "", "email": "office@example.com", "website": "",
+  "address": {"street": "Hauptstraße 1", "street2": "", "postal_code": "4020", "city": "Linz", "region": "", "country": "AT"},
+  "iban": "AT611904300234573201", "bic": ""},
+ "changed_at": "2026-12-31T10:00:00Z", "changed_by": "Ada", "url": "https://erp.example.com/vendor/17"}
+```
+
+- `read_vendors` takes up to 50 record IDs, and returns `requested` and `vendor` for each. `vendor` is null only if the ERP says that the record does not exist. If the ERP renamed or merged the vendor, return the record that replaced it.
+- `list_vendors` returns the vendors of the company in pages.
+- An empty value means that the ERP has none. Leave a detail out if the ERP has no place for it. Return the primary address and the primary bank account.
+- `revision` must change with every value, so it also covers an address or a bank account that is a separate record.
+- `active` is false if the ERP keeps the vendor, but nobody should use it any more.
+- `update_vendor` gets `expected` and the `values` to change, and returns the vendor as it is afterwards. The other details stay. It never contains `iban` or `bic`, and the ERP should refuse them. An empty country means that the ERP keeps its own.
+- The ERP refuses an update with HTTP 409 if `expected` is not the current revision, 403 if the account may not change vendors, and 417 or 422 if a value is not valid. The host does not repeat an update by itself. BillCraft reads the vendor again if the answer is lost.
+
+The `data` of `find_vendors`:
+
+```json
+{"version": 1, "made_at": "2026-12-31T10:00:00Z", "url": "https://billcraft.example.com/#/open/<organization>/vendors",
+ "waiting_count": 1, "waiting": [{"vendor": "<vendor>", "name": "Example Energy", "record": "17", "label": "Example Energy",
+   "condition": "decide", "problem": null, "version": "<opaque>", "url": null, "changed_at": 1798711200, "changed_by": "Ada", "read_at": 1798711260,
+   "details": [{"field": "vat_id", "step": "conflict", "billcraft": "ATU12345678", "erp": "ATU87654321", "by_hand": false}]}],
+ "billcraft_count": 1, "billcraft": [{"id": "<vendor>", "name": "Example Water", "version": "<opaque>", "url": null,
+   "details": [["name", "Example Water"], ["bank", "AT611904300234573201"]],
+   "matches": [{"id": "18", "name": "Example Water Ltd", "reason": "iban"}]}],
+ "suggested": [{"id": "18", "matches": [{"id": "<vendor>", "name": "Example Water", "reason": "iban"}]}], "linked": ["17"]}
+```
+
+- `waiting` holds linked vendors that are not the same yet. `condition` is `shared`, `missing`, `inactive`, `start`, `decide` or `waiting`.
+- `field` is `name`, `postal_address`, `vat_id`, `tax_id`, `contact_email`, `website` or `bank`, which is the IBAN, a space and the BIC. `step` is `to_erp`, `from_erp` or `conflict`. `by_hand` means that a person in the ERP has to enter the value there. The ERP then saves it itself, and BillCraft sees that both sides are the same. To take BillCraft's value in a conflict, do the same.
+- `problem` is null, `missing`, `not_allowed`, `refused` or `failed`.
+- `billcraft` holds BillCraft vendors without a link, and `suggested` the ERP vendors that match one of them. `reason` is `vat_id` or `iban`. `linked` holds the IDs of up to 5,000 linked ERP vendors.
+- The lists hold 50 entries at a time. They show bank details, so the ERP must show them only to people who may change vendors.
+- A request is refused with one of these reasons: `changed`, `missing`, `vendor_linked`, `record_linked`, `same_name` or `rejected`.
+- `create_vendor` leaves out the bank details, which then wait for a confirmation in BillCraft.
 
 ### Open work
 
@@ -324,7 +398,7 @@ New kinds of requests need no new operation. So an adapter passes `input` and ea
 - `version` rises only with a change that an ERP module could misunderstand. The ERP must ignore sections and fields that it does not know, and show an unknown `kind` in a general way.
 - `count` is complete. `entries` holds the first 50.
 - `id` stays the same while the entry is open, and is unique in its section.
-- `kind` is `review` in the Inbox, `erp_sync` for ERP records, and one of these for issues: `overdue`, `partly_paid`, `no_due_date`, `overpaid`, `payment_unknown`, `type_question`, `missing_tag`, `missing_pdf`, `export_failed`, `monthly_export`, `bank_data`, `collection` or `plugin_missing`.
+- `kind` is `review` in the Inbox, `erp_sync` for ERP records, and one of these for issues: `vendor_sync`, `overdue`, `partly_paid`, `no_due_date`, `overpaid`, `payment_unknown`, `type_question`, `missing_tag`, `missing_pdf`, `export_failed`, `monthly_export`, `bank_data`, `collection` or `plugin_missing`.
 - `title` is the vendor, or else the name of the export destination, integration or plugin. `invoice_number` is the file name if there is no number yet. `month` belongs to a monthly export. `amount` is the total in the Inbox, and the open or overpaid amount of an issue. Everything except `id`, `kind`, `count` and `entries` can be null.
 - `url` starts with http or https and contains no credential. It is null without an address. For `bank_data` it opens the list.
 

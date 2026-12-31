@@ -10,6 +10,7 @@ use crate::financial::service::{
     self, CredentialInput, EnabledInput, Error, RevisionInput, SettingsInput, TrialInput,
 };
 use crate::financial::sync;
+use crate::financial::vendors;
 
 fn reply<T: serde::Serialize>(result: Result<T, Error>) -> ApiResult {
     result
@@ -287,6 +288,47 @@ pub(super) async fn close_backfill(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     reply(sync::close_backfill(&web.app.store, &org.id, input))
+}
+
+pub(super) async fn vendor_sync(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(vendors::overview(&web.app.store, &org.id))
+}
+
+pub(super) async fn start_vendor_sync(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<vendors::StartInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(vendors::start(&web.app.store, &org.id, &input))
+}
+
+pub(super) async fn decide_vendor(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<vendors::DecideInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(vendors::decide(&web.app.store, &org.id, &input))
+}
+
+pub(super) async fn unlinked_vendors(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<RevisionInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(vendors::unlinked(&web.app.store, &org.id, &input.revision).await)
+}
+
+pub(super) async fn create_vendor(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<vendors::NewInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(vendors::create(&web.app.store, &org.id, &input).await)
 }
 
 pub(super) async fn bank_overview(State(web): S, headers: HeaderMap) -> ApiResult {

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 mod transfer;
 
-const OPERATIONS: [&str; 17] = [
+const OPERATIONS: [&str; 20] = [
     "capabilities",
     "search_records",
     "resolve_vendor",
@@ -30,6 +30,9 @@ const OPERATIONS: [&str; 17] = [
     "read_upload",
     "answer_requests",
     "send_overview",
+    "read_vendors",
+    "list_vendors",
+    "update_vendor",
 ];
 
 /// An adapter that sends each request to the endpoint named like its operation, and returns the
@@ -63,7 +66,7 @@ fn relay(operations: &[&str]) -> (Value, Vec<u8>) {
               local.get $at i32.const 1 i32.add local.tee $at
               i32.load i32.const 0x7b3a2274 i32.ne br_if $find)
             local.get $at i32.const 17 i32.add local.set $at
-            ;; `read_upload`, `attach_original` and `lookup_invoice_write` have no body.
+            ;; `read_upload`, `attach_original`, `lookup_invoice_write` and `list_vendors` have no body.
             local.get $at i32.load8_u offset=5 i32.const 117 i32.eq local.tee $file
             local.get $at i32.load16_u i32.const 0x7461 i32.eq i32.or
             local.get $at i32.load8_u i32.const 108 i32.eq i32.or local.set $query
@@ -118,14 +121,17 @@ fn relay(operations: &[&str]) -> (Value, Vec<u8>) {
     )
     .unwrap();
     let endpoints = operations.iter().map(|operation| {
-        let method = if matches!(*operation, "lookup_invoice_write" | "read_upload") {
+        let method = if matches!(
+            *operation,
+            "lookup_invoice_write" | "read_upload" | "list_vendors"
+        ) {
             "GET"
         } else {
             "POST"
         };
         let query = if matches!(
             *operation,
-            "lookup_invoice_write" | "attach_original" | "read_upload"
+            "lookup_invoice_write" | "attach_original" | "read_upload" | "list_vendors"
         ) {
             vec!["input"]
         } else {
@@ -172,6 +178,8 @@ struct ResponsePlan {
 struct Books {
     /// Labels by record ID.
     vendors: BTreeMap<String, String>,
+    /// The details of vendors by the ID that they had first.
+    suppliers: BTreeMap<String, contract::VendorSnapshot>,
     targets: BTreeMap<String, String>,
     /// Records that the ERP itself links to a BillCraft tag.
     linked: BTreeMap<String, Vec<String>>,
@@ -262,6 +270,7 @@ fn batch(
         reset: false,
         bank_periods: periods.to_vec(),
         invoices: invoices.to_vec(),
+        vendors: vec![],
         requests: requests.to_vec(),
     }
 }
@@ -524,6 +533,44 @@ impl Books {
             contract::Request::SendOverview { overview, .. } => {
                 self.feed.overviews.push(overview.clone());
                 Data::SendOverview(())
+            }
+            contract::Request::ReadVendors { vendors } => {
+                let find = |requested: &RecordId| {
+                    let current =
+                        |vendor: &&contract::VendorSnapshot| vendor.version.record == *requested;
+                    // The ERP knows the previous ID of a vendor that it renamed.
+                    let found = self.suppliers.get(&requested.id);
+                    found
+                        .or_else(|| self.suppliers.values().find(current))
+                        .cloned()
+                };
+                let lookup = |requested: &RecordId| contract::VendorLookup {
+                    requested: requested.clone(),
+                    vendor: find(requested),
+                };
+                Data::ReadVendors(vendors.iter().map(lookup).collect())
+            }
+            contract::Request::ListVendors => {
+                Data::ListVendors(page_of_two(self.suppliers.values(), call))
+            }
+            contract::Request::UpdateVendor { expected, values } => {
+                let mut vendors = self.suppliers.values_mut();
+                let Some(vendor) = vendors.find(|vendor| vendor.version == *expected) else {
+                    return Reply::Error(contract::ProviderError::Conflict);
+                };
+                let kept = std::mem::take(&mut vendor.values);
+                vendor.values = contract::VendorValues {
+                    name: values.name.clone().or(kept.name),
+                    address: values.address.clone().or(kept.address),
+                    vat_id: values.vat_id.clone().or(kept.vat_id),
+                    tax_id: values.tax_id.clone().or(kept.tax_id),
+                    email: values.email.clone().or(kept.email),
+                    website: values.website.clone().or(kept.website),
+                    iban: kept.iban,
+                    bic: kept.bic,
+                };
+                vendor.version.revision = crate::model::new_id();
+                Data::UpdateVendor(Box::new(vendor.clone()))
             }
             contract::Request::Health => panic!("unexpected health check"),
             contract::Request::Coverage(query) => {
