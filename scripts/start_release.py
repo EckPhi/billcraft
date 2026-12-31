@@ -107,6 +107,7 @@ def is_version_bump(commit):
 def check_main(github, sha, tags):
     """Refuse a commit that did not pass CI on main, or that adds nothing to the last release."""
     tested = sha
+    seen = {sha}
     while (run := github.ci_run(head_sha=tested, branch="main", event="push")) is None:
         commit = github.commit(tested)
         if not is_version_bump(commit):
@@ -114,6 +115,7 @@ def check_main(github, sha, tags):
                 "CI has not run for the latest commit on main yet. Try again when it has passed."
             )
         tested = commit["parents"][0]["sha"]
+        seen.add(tested)
     if run["status"] != "completed":
         raise ReleaseError(
             f"CI is still running on main. Try again when it has passed: {run['html_url']}"
@@ -123,7 +125,7 @@ def check_main(github, sha, tags):
     stable = [tag for tag in tags if (key := order(tag[1:])) and key[1]]
     if stable:
         latest = max(stable, key=lambda tag: order(tag[1:]))
-        if github.commit(latest)["sha"] == tested and github.is_published(latest):
+        if github.commit(latest)["sha"] in seen and github.is_published(latest):
             raise ReleaseError(f"Nothing new to release: main has no changes since {latest}.")
 
 
@@ -145,13 +147,21 @@ def start(github, version, sha, sleep=time.sleep):
                 "If it failed, re-run its failed jobs, or fix main and enter a higher version."
             )
         if github.commit(tag)["sha"] != sha:
-            raise ReleaseError(f"{tag} already exists for an older commit. Enter a higher version.")
+            raise ReleaseError(
+                f"{tag} already exists for another commit, but CI was not started for it. "
+                "Re-run the Release run that created it, or enter a higher version."
+            )
         # An earlier attempt created the tag but could not start CI.
     else:
         newer = [other for other in tags if (key := order(other[1:])) and key > order(version)]
         if newer:
             latest = max(newer, key=lambda other: order(other[1:]))
             raise ReleaseError(f"{tag} is lower than {latest}. Enter a higher version.")
+        # A re-run keeps the commit of the first attempt.
+        if github.commit("heads/main")["sha"] != sha:
+            raise ReleaseError(
+                "main has changed since this run was started. Start a new one with Run workflow."
+            )
         check_main(github, sha, tags)
         github.create_tag(tag, sha)
     # GitHub starts no workflow for a tag created with the workflow's token, so start CI directly.
@@ -162,7 +172,7 @@ def start(github, version, sha, sleep=time.sleep):
         except ReleaseError as error:
             if attempt == 3:
                 raise ReleaseError(
-                    f"{tag} was created, but CI did not start. Run this again. {error}"
+                    f"{tag} was created, but CI did not start. Re-run this job. {error}"
                 ) from error
             sleep(attempt * 5)
 
@@ -183,6 +193,7 @@ def main(arguments):
             f"has passed, it appears under [Releases]({url}/releases)."
         )
         code = 0
+        print(message)
     except ReleaseError as error:
         message, code = str(error), 1
         print("::error::" + message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))

@@ -30,6 +30,7 @@ class FakeGitHub:
         self.tag_commits = {"v2.9.0": "older", "v2.12.0": "old"}
         self.published = {"v2.9.0", "v2.12.0"}
         self.commits = {"old": commit("old", "older"), "new": commit("new", "old")}
+        self.main = None
         self.main_runs = {"old": PASSED, "new": PASSED}
         self.tag_runs = {}
         self.failing_starts = 0
@@ -40,6 +41,7 @@ class FakeGitHub:
         return list(self.tag_commits)
 
     def commit(self, ref):
+        ref = self.main if ref == "heads/main" else ref
         sha = self.tag_commits.get(ref, ref)
         return self.commits.get(sha) or commit(sha, "root")
 
@@ -63,7 +65,8 @@ class StartReleaseTest(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub()
 
-    def start(self, version="2.13.0", sha="new"):
+    def start(self, version="2.13.0", sha="new", main=None):
+        self.github.main = main or sha
         return start_release.start(self.github, version, sha, sleep=lambda _: None)
 
     def refuse(self, message, *args):
@@ -116,6 +119,20 @@ class StartReleaseTest(unittest.TestCase):
         self.start("2.13.0", "bump")
         self.assertEqual(self.github.created, [("v2.13.0", "bump")])
 
+    def test_nothing_new_after_a_release_of_a_version_bump(self):
+        self.github.commits["bump"] = bump("bump", "new")
+        self.github.commits["bump2"] = bump("bump2", "bump")
+        self.github.tag_commits["v2.13.0"] = "bump"
+        self.github.published.add("v2.13.0")
+        self.refuse("no changes since v2.13.0", "2.14.0", "bump2")
+
+    def test_a_rerun_does_not_release_an_outdated_commit(self):
+        self.refuse("main has changed", "2.13.0", "new", "newer")
+        # It can still finish an attempt that only created the tag.
+        self.github.tag_commits["v2.13.0"] = "new"
+        self.start(main="newer")
+        self.assertEqual(self.github.started, ["v2.13.0"])
+
     def test_final_version_can_follow_a_prerelease_of_the_same_commit(self):
         self.github.tag_commits["v2.13.0-rc.1"] = "new"
         self.github.published.add("v2.13.0-rc.1")
@@ -132,14 +149,14 @@ class StartReleaseTest(unittest.TestCase):
         self.start()
         self.assertEqual((self.github.created, self.github.started), ([], ["v2.13.0"]))
         self.github.started.clear()
-        self.refuse("older commit", "2.13.0", "later")
+        self.refuse("another commit", "2.13.0", "later")
 
     def test_retries_starting_ci(self):
         self.github.failing_starts = 2
         self.start()
         self.assertEqual(self.github.started, ["v2.13.0"])
         self.github.failing_starts = 3
-        with self.assertRaisesRegex(ReleaseError, "Run this again"):
+        with self.assertRaisesRegex(ReleaseError, "Re-run this job"):
             self.start()
 
     def test_order_follows_semantic_versions(self):
