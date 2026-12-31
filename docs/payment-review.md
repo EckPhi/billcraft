@@ -224,6 +224,29 @@ Machine analysis is a rebuildable cache and is not included in portable backups;
 you can explicitly analyze the original PDF again. Your saved values remain available even if
 new analysis or provider configuration no longer matches their source evidence.
 
+## QR code to pay
+
+Once the payment details are confirmed and saved, **Show QR code to pay** under the payment details opens an EPC QR code
+for a SEPA credit transfer, with the same values as text next to it. Scan it with your banking app and compare the values
+there before you approve the payment. BillCraft draws the code itself, sends the payment data to no other service and never
+starts a payment.
+
+If there is no code, the page says why:
+
+- **Missing or unsuitable details.** The code needs a confirmed IBAN, a payee, an amount to pay and euros. The invoice total
+  never replaces a missing amount to pay. An account outside the European Economic Area also needs the BIC, and one
+  outside SEPA gets no code.
+- **Another IBAN.** The IBAN differs from the one saved for the vendor, or the vendor has other bank details in the ERP and
+  nobody has decided which ones are right.
+- **Nothing to pay.** The invoice is paid, cancelled or without an open amount in the ERP. Credit notes and ignored documents
+  have no code either, and neither has an invoice while a question about its type is open.
+- **Contradictions.** The amounts, payments and bookings in the ERP do not fit together, or a part is paid and the ERP does
+  not report the rest.
+
+If a part of the invoice is settled, the code asks for the open amount in the ERP instead of the saved amount. If BillCraft
+does not know whether the invoice is paid, for example without an ERP, the code is still offered with a warning. A code has
+room for either the structured reference or the remittance text. If both are saved, it has the reference.
+
 ## Customize the Mistral invoice template
 
 Install Mistral OCR and open its settings under **Settings → Plugins → Text recognition**, then open

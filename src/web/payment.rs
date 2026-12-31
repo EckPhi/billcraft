@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-fn document(
+pub(super) fn document(
     web: &Web,
     headers: &HeaderMap,
     id: &str,

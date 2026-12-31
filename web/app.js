@@ -2788,6 +2788,8 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     const inputs = {};
     // Shows the payment details of the Inbox as they are now.
     let summary = null;
+    const code = paymentCode(d);
+    const changed = () => { summary?.draw(); code.update(Object.keys(draft.changes).length > 0); };
     const indicators = {};
     const alternatives = {};
     const currentAdoption = (fieldName) => {
@@ -2828,7 +2830,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         delete draft.adoptions[fieldName];
         delete draft.adoptedSources[fieldName];
         paintSource(fieldName);
-        summary?.draw();
+        changed();
       } });
       inputs[fieldName] = input;
       indicators[fieldName] = h("div", { class: "invoice-source" });
@@ -2847,7 +2849,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       draft.changedAt[fieldName] = ++draft.version;
       inputs[fieldName].value = candidate.value;
       paintSource(fieldName);
-      summary?.draw();
+      changed();
     };
     const evidenceCell = (fieldName, candidate, source, instruction) => {
       const state = candidate?.state || "absent";
@@ -2932,7 +2934,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         saveStatus.textContent = `${error.message}. Your draft is preserved. If another save changed the review, reopen it to compare before saving again.`;
         fail(error);
       } finally { draft.busy = false; save.disabled = false; Object.values(inputs).forEach((input) => { input.disabled = false; }); }
-      summary?.draw();
+      changed();
       return saved;
     };
     const save = h("button", { class: "btn sm primary", onclick: savePayment }, "Save payment details");
@@ -2963,16 +2965,17 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
             }
             input.value = draft.fields[fieldName] ?? "";
             paintSource(fieldName);
-            summary.draw();
+            changed();
           },
         });
       }
-      summary = payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, adopt, savePayment, slots: inboxReview === true ? {} : inboxReview });
+      summary = payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, code: code.element, adopt, savePayment, slots: inboxReview === true ? {} : inboxReview });
       nodes.splice(0, nodes.length, ...summary.nodes);
     } else {
-      nodes.push(...values, h("details", { class: "payment-evidence", open: Boolean(evidenceOpen) }, h("summary", {}, "Payment evidence"), ...evidenceNodes));
+      nodes.push(...values, code.element, h("details", { class: "payment-evidence", open: Boolean(evidenceOpen) }, h("summary", {}, "Payment evidence"), ...evidenceNodes));
     }
     section.replaceChildren(...nodes);
+    changed();
   }).catch((error) => { section.textContent = `Payment details unavailable: ${error.message}`; });
   return section;
 }
@@ -3040,7 +3043,7 @@ function paymentOffer(data, reviewed) {
 }
 
 /** The payment details of an invoice in the Inbox: one account to confirm, with everything else behind Edit. */
-function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, adopt, savePayment, slots }) {
+function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, code, adopt, savePayment, slots }) {
   const view = h("div", { class: "pay-summary" });
   const draw = () => {
     const unsaved = Object.keys(draft.changes).length > 0;
@@ -3083,11 +3086,53 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
   const warnings = (data.analysis?.warnings || []).length;
   slots.summary?.(data.e_invoice && !data.e_invoice.error ? "E-invoice data" : data.analysis || !data.invoice_text_pending ? "PDF text" : "Waiting for the PDF text",
     warnings ? `${warnings} ${warnings === 1 ? "warning" : "warnings"}` : null);
-  return { draw, offered, nodes: [view, ...(slots.notices ? [] : noticeNodes),
+  return { draw, offered, nodes: [view, code, ...(slots.notices ? [] : noticeNodes),
     reviewPart(`${currentOrg}:${d.id}:pay`, { class: "pay-edit" }, h("summary", {}, "Edit"),
       h("div", { class: "grid2" }, userRows), saveStatus,
       evidenceNodes.length ? [h("h4", {}, "What the document says"), ...evidenceNodes] : null,
       ...(slots.reading ? [] : readingNodes), slots.accounts)] };
+}
+
+/** The QR code to pay an invoice with a banking app, or why there is none. It only has saved values. */
+function paymentCode(d) {
+  const org = currentOrg;
+  const element = h("div", { class: "pay-code small", role: "status" });
+  let latest = 0;
+  const load = () => api("GET", `/api/documents/${encodeURIComponent(d.id)}/payment-code`);
+  const show = (found) => element.replaceChildren(found.problems.length
+    ? h("span", { class: "muted" }, `No QR code to pay: ${found.problems.join(" ")}`)
+    : h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        // A payment can have arrived since the page was opened.
+        const now = await load();
+        if (org !== currentOrg || !element.isConnected) return;
+        show(now);
+        if (!now.problems.length) modal("QR code to pay", paymentCodeContent(now));
+      } catch (error) { fail(error); } finally { button.disabled = false; }
+    } }, "Show QR code to pay"));
+  const update = async (unsaved) => {
+    const request = ++latest;
+    if (unsaved) {
+      element.replaceChildren(h("span", { class: "muted" }, "Save the payment details to get a QR code to pay."));
+      return;
+    }
+    const found = await load().catch((error) => ({ problems: [error.message] }));
+    if (request === latest && org === currentOrg) show(found);
+  };
+  return { element, update };
+}
+
+function paymentCodeContent({ image, transfer, status, doubt, notes }) {
+  const rows = [["Payee", transfer.payee], ["IBAN", transfer.iban.replace(/(.{4})(?=.)/g, "$1 ")], ["BIC", transfer.bic],
+    ["Amount", `${transfer.amount} EUR`], ["Reference", transfer.reference], ["Text", transfer.remittance]].filter(([, value]) => value);
+  const known = { unpaid: "The bank data shows no payment yet.", partial: "A part of the invoice is already paid." }[status];
+  return [h("p", {}, "Scan the code with your banking app and compare the values there before you approve the payment. BillCraft never pays by itself."),
+    known ? h("p", {}, known) : h("p", { class: "notice small" }, `BillCraft does not know whether this invoice is already paid. ${ERP_PAYMENT_DOUBT[doubt] || "Check it before you pay."}`),
+    notes.map((note) => h("p", { class: "notice small" }, note)),
+    h("div", { class: "pay-code-view" }, h("img", { src: image, alt: "QR code for the payment with the values next to it" }),
+      h("dl", { class: "pay-rows" }, rows.map(([label, value]) => [h("dt", {}, label), h("dd", {}, value)])))];
 }
 
 function paymentQrText(payloadBase64) {

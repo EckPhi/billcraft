@@ -135,6 +135,7 @@ const READER: &[(&str, &[&str])] = &[
             "/api/documents/{}/pdf",
             "/api/documents/{}/text",
             "/api/documents/{}/payment",
+            "/api/documents/{}/payment-code",
             "/api/documents/{}/payment/pages/{}",
             "/api/documents/{}/payment/pages/{}/boxes",
             "/api/documents/{}/payment/pages/{}/place",

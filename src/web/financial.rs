@@ -17,24 +17,26 @@ use crate::financial::sync;
 use crate::financial::vendors;
 
 fn reply<T: serde::Serialize>(result: Result<T, Error>) -> ApiResult {
-    result
-        .map(|value| Json(json!(value)))
-        .map_err(|error| match error {
-            Error::Missing => err(StatusCode::NOT_FOUND, "Unknown organization"),
-            Error::NotFound(reason) => err(StatusCode::NOT_FOUND, reason),
-            Error::Changed(reason) => err(StatusCode::CONFLICT, reason),
-            Error::Invalid(reason) => bad(reason),
-            // The outcome lets the page name the cause in the same words as a connection test.
-            Error::Erp(outcome, http_status) => erp_failure(outcome, http_status),
-            Error::RateLimited(_) => erp_failure(service::Outcome::RateLimited, Some(429)),
-            Error::Storage(error) => {
-                eprintln!("ERP connection storage failed: {error:#}");
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "ERP connection storage unavailable",
-                )
-            }
-        })
+    result.map(|value| Json(json!(value))).map_err(refused)
+}
+
+pub(super) fn refused(error: Error) -> (StatusCode, Json<Value>) {
+    match error {
+        Error::Missing => err(StatusCode::NOT_FOUND, "Unknown organization"),
+        Error::NotFound(reason) => err(StatusCode::NOT_FOUND, reason),
+        Error::Changed(reason) => err(StatusCode::CONFLICT, reason),
+        Error::Invalid(reason) => bad(reason),
+        // The outcome lets the page name the cause in the same words as a connection test.
+        Error::Erp(outcome, http_status) => erp_failure(outcome, http_status),
+        Error::RateLimited(_) => erp_failure(service::Outcome::RateLimited, Some(429)),
+        Error::Storage(error) => {
+            eprintln!("ERP connection storage failed: {error:#}");
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ERP connection storage unavailable",
+            )
+        }
+    }
 }
 
 /// Which ERP a page is about. Without one, it is the main ERP.
