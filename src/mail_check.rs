@@ -57,7 +57,7 @@ impl Other {
             Self::DeliveryNote => "a delivery note",
             Self::Reminder => "a payment reminder",
             Self::Statement => "an account statement",
-            Self::PaymentAdvice => "a payment advice",
+            Self::PaymentAdvice => "a notice about a payment",
             Self::ProForma => "a pro forma invoice",
         }
     }
@@ -67,6 +67,7 @@ impl Other {
 const TAIL: &str = r"(?:\s*\([^()]{1,30}\))?
     (?:[\s-]*(?:nr\.?|nummer|no\.?|number|\#))?\s*:?
     (?:\s*[a-z]{0,6}[\s-]?[a-z0-9/_.-]*[0-9][a-z0-9/_.-]*)?
+    (?:\s+(?:jan|feb|mär|mar|apr|mai|may|jun|jul|aug|sep|o[ck]t|nov|de[cz])[a-zä]*\.?\s+[0-9]{4})?
     (?:\s+(?:vom|dated|of|from|date)\s+[0-9a-z].{0,20})?
     (?:\s+(?:für|for|zu|zur|to)\s+.{1,60})?
     (?:[\s,|-]+(?:seite|page|blatt)\s*[0-9]{1,3}(?:\s*(?:von|of|/)\s*[0-9]{1,3})?)?$";
@@ -122,7 +123,7 @@ static OTHERS: LazyLock<Vec<(Other, Regex)>> = LazyLock::new(|| {
         ),
         (
             Other::PaymentAdvice,
-            r"zahlungs-?avis|überweisungs-?avis|avis|remittance(?:\s+advice)?|payment\s+advice",
+            r"zahlungs-?avis|überweisungs-?avis|avis|zahlungsbestätigung|remittance(?:\s+advice)?|payment\s+(?:advice|confirmation|received)|(?:ankündigung\s+(?:der\s+|einer\s+)?)?(?:sepa-?\s?)?lastschrift(?:ankündigung|einzug)?|(?:direct\s+debit\s+)?pre-?notification",
         ),
         (
             Other::ProForma,
@@ -168,7 +169,11 @@ static ADDRESSED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:invoice|bill|receipt)\s+(?:to|of|from|for)\b(?:\s*[^0-9\s]|\s*$)")
         .expect("invoice address label")
 });
-/// A number that a label announces: "Invoice number: 12", "Purchase order: 45".
+/// "Invoice number: 12" announces a number, unlike the heading "Invoice: 12".
+static NUMBER_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:nummer|number)\b.*[0-9]|\b(?:nr|no|id)\b\.?\s*:").expect("number label")
+});
+/// The number of a related document: "Purchase order: 45".
 static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:nummer|number)\b.*[0-9]|:\s*[a-z0-9/_.-]*[0-9]").expect("reference")
 });
@@ -186,10 +191,17 @@ static PRO_FORMA: LazyLock<Regex> =
 /// A line that starts like another document, but is no clean heading.
 static OTHER_START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(?:(?:[1-4]\.|letzte|final)\s+)?(?:mahnung|zahlungserinnerung|zahlungsaufforderung|zahlungsavis|remittance|payment\s+(?:reminder|advice)|reminder|auftragsbestätigung|bestellbestätigung|order\s+confirmation|bestellübersicht|order\s+summary|angebot|kostenvoranschlag|quot(?:e|ation)|kontoauszug|(?:account\s+)?statement)\b[^:]*$",
+        r"(?ix)^(?:
+            (?:(?:[1-4]\.|letzte|final)\s+)?(?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder)\b.*
+            |(?:zahlungsavis|zahlungsbestätigung|remittance|payment\s+(?:advice|confirmation)
+              |auftragsbestätigung|bestellbestätigung|order\s+confirmation|bestellübersicht|order\s+summary
+              |angebot|kostenvoranschlag|quot(?:e|ation)|kontoauszug|(?:account\s+)?statement)\b[^:]*)$",
     )
     .expect("start of another document")
 });
+/// Suppliers do not send orders, so this only says what an invoice or a letter is about.
+static ORDER_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:bestellung|purchase\s+order)\b").expect("order line"));
 static PAYMENT_METHOD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:zahlung|zahlart|bezahl|payment|paid by|:$)").expect("payment method")
 });
@@ -227,7 +239,7 @@ fn heading(cell: &str) -> Option<Heading> {
             .is_some_and(|label| label.end() == cell.len());
         !label
             && !ADDRESSED.is_match(cell)
-            && !REFERENCE.is_match(cell)
+            && !NUMBER_ONLY.is_match(cell)
             && (BILLED.is_match(cell)
                 || !compound.ends_with("ab")
                     && !["be", "ver", "an", "um", "hoch"].contains(&compound.as_str()))
@@ -474,6 +486,10 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
             _ if facts.pro_forma => {
                 uncertain("It calls itself an invoice and also a pro forma invoice.".into())
             }
+            // "Invoice: 4711" can also be the subject of a letter.
+            _ if title.contains(':') && facts.total.is_none() => {
+                uncertain(format!("It is headed {title}, but prints no total."))
+            }
             _ if unread && place.0 > 0 => uncertain(format!(
                 "Page {} is headed {title}, but not every page could be read.",
                 place.0 + 1
@@ -504,9 +520,10 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
         };
     }
     // Words below the invoice number or the total are a label, such as "Offene Posten   0,00".
-    let title = facts.other.as_ref().filter(|(place, ..)| {
+    let title = facts.other.as_ref().filter(|(place, kind, _)| {
         let above = |fact: Option<Place>| fact.is_some_and(|fact| fact < *place);
-        !above(facts.number) && !above(facts.total)
+        let number = above(facts.number) && *kind != Other::Reminder;
+        !number && !above(facts.total)
     });
     if let Some(((page, _), kind, title)) = title {
         let is = format!(
@@ -531,6 +548,11 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
             ))
         } else if file == Some(Heading::Invoice) {
             uncertain(format!("{is}, but the file name says invoice."))
+        } else if ORDER_LINE.is_match(title) {
+            uncertain(format!(
+                "It names an order ({}), but not what it is.",
+                quoted(title)
+            ))
         } else if expected {
             (Verdict::NotInvoice, format!("{is}."))
         } else {

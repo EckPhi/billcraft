@@ -828,7 +828,7 @@ function invoicePage() {
   const query = invoiceQuery();
   const key = currentOrg + "\n" + JSON.stringify(query);
   if (invoiceResults?.key === key) return invoiceResults;
-  const request = { key };
+  const request = { key, accepted: S.state?.counts?.invoices };
   invoiceResults = request;
   api("POST", "/api/invoices", query).then((data) => { request.data = data; }).catch((error) => {
     request.error = error.message;
@@ -6486,14 +6486,13 @@ async function poll() {
   if (loginVisible) return;
   try {
     const wasRunning = S.state?.running;
-    const accepted = S.state?.counts?.invoices;
     await reload("state", "run");
     const [a, section] = parts();
     let changed = wasRunning !== S.state.running;
     if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); toast("Collecting finished"); }
     else if (S.state.running) await reload("docs", "integrations");
     else if (a === "inbox") await refreshMailChecks();
-    else if ((!a || a === "invoices") && !S.ui.selected && accepted !== S.state.counts?.invoices) {
+    else if ((!a || a === "invoices") && !S.ui.selected && invoiceResults?.accepted !== S.state.counts?.invoices) {
       // Auto Accept takes an invoice from an email some seconds after the run.
       await reload("docs");
       changed = true;

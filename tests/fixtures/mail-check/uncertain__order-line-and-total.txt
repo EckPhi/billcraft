@@ -1,0 +1,2 @@
+Purchase Order   4500012345
+Total   119.00 EUR
