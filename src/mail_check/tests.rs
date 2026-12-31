@@ -253,7 +253,13 @@ fn the_file_name_and_the_subject_only_add_to_the_text() {
     assert_eq!(verdict(terms, "scan.pdf", "Unsere AGB"), Verdict::Uncertain);
     // The text wins over the names.
     let invoice = "Rechnung\nRechnungsnummer: 12\nGesamtbetrag 5,00 EUR\n";
-    assert_eq!(verdict(invoice, "AGB.pdf", "Mahnung"), Verdict::Invoice);
+    assert_eq!(
+        verdict(invoice, "AGB.pdf", "Unser Angebot"),
+        Verdict::Invoice
+    );
+    // An invoice that comes with a reminder is usually a copy.
+    assert_eq!(verdict(invoice, "scan.pdf", "Mahnung"), Verdict::Uncertain);
+    assert_eq!(verdict(invoice, "Mahnung_12.pdf", ""), Verdict::Uncertain);
     let unnumbered = "Rechnung\nGesamtbetrag 5,00 EUR\n";
     assert_eq!(
         verdict(unnumbered, "Auftragsbestaetigung.pdf", ""),

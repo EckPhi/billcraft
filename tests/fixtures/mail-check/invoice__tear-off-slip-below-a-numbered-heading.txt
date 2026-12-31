@@ -1,0 +1,4 @@
+Invoice INV-77
+Invoice number: INV-77
+Total due   120.00 GBP
+PAYMENT ADVICE

@@ -1,0 +1,3 @@
+Payment received
+Invoice INV-77
+Total   105.00 EUR
