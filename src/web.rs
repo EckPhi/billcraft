@@ -128,6 +128,41 @@ fn org_lookup(
     })
 }
 
+/// The organization of the request, if every listed invoice belongs to it. An invoice that no
+/// longer exists is no error, because another window may have deleted it.
+fn org_of_documents(
+    web: &Web,
+    headers: &HeaderMap,
+    ids: &[String],
+) -> Result<Organization, (StatusCode, Json<Value>)> {
+    let org = org_for_write(web, headers)?;
+    let foreign = web.app.store.read(|s| {
+        let mut others = s.documents.iter().filter(|d| d.org_id != org.id);
+        others.any(|d| ids.contains(&d.id))
+    });
+    if foreign {
+        return Err(err(StatusCode::NOT_FOUND, "Unknown invoice"));
+    }
+    Ok(org)
+}
+
+/// Fails unless the integration belongs to the organization of the request.
+fn check_integration(
+    web: &Web,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<Organization, (StatusCode, Json<Value>)> {
+    let org = org_for_write(web, headers)?;
+    let known = web.app.store.read(|s| {
+        let mut integrations = s.integrations.iter();
+        integrations.any(|i| i.id == id && i.org_id == org.id)
+    });
+    if !known {
+        return Err(err(StatusCode::NOT_FOUND, "Integration not found"));
+    }
+    Ok(org)
+}
+
 /// One of the app icons as PNG ("green", "grey-dark", ...); unknown names give the green one.
 async fn icon(Path(name): Path<String>) -> Response {
     let name = name.trim_end_matches(".png");
@@ -1343,7 +1378,8 @@ struct Ids {
     ids: Vec<String>,
 }
 
-async fn docs_delete(State(web): S, Json(b): Json<Ids>) -> ApiResult {
+async fn docs_delete(State(web): S, headers: HeaderMap, Json(b): Json<Ids>) -> ApiResult {
+    org_of_documents(&web, &headers, &b.ids)?;
     web.app
         .store
         .update_documents(|s| {
@@ -1355,7 +1391,8 @@ async fn docs_delete(State(web): S, Json(b): Json<Ids>) -> ApiResult {
     ok()
 }
 
-async fn docs_restore(State(web): S, Json(b): Json<Ids>) -> ApiResult {
+async fn docs_restore(State(web): S, headers: HeaderMap, Json(b): Json<Ids>) -> ApiResult {
+    org_of_documents(&web, &headers, &b.ids)?;
     web.app
         .store
         .update_documents(|s| {
@@ -1368,7 +1405,8 @@ async fn docs_restore(State(web): S, Json(b): Json<Ids>) -> ApiResult {
     ok()
 }
 
-async fn docs_purge(State(web): S, Json(b): Json<Ids>) -> ApiResult {
+async fn docs_purge(State(web): S, headers: HeaderMap, Json(b): Json<Ids>) -> ApiResult {
+    org_of_documents(&web, &headers, &b.ids)?;
     let files: Vec<String> = web
         .app
         .store
@@ -1396,7 +1434,8 @@ struct StatusBody {
 }
 
 /// Accept or ignore Inbox documents.
-async fn docs_status(State(web): S, Json(b): Json<StatusBody>) -> ApiResult {
+async fn docs_status(State(web): S, headers: HeaderMap, Json(b): Json<StatusBody>) -> ApiResult {
+    org_of_documents(&web, &headers, &b.ids)?;
     web.app
         .store
         .update_documents(|s| {
@@ -2139,9 +2178,11 @@ async fn tag_group_create(
 
 async fn tag_group_patch(
     State(web): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(b): Json<GroupBody>,
 ) -> ApiResult {
+    check_tag_group(&web, &headers, &id)?;
     web.app
         .store
         .update(|s| crate::tags::update_group(s, &id, b.name.as_deref(), b.requirement))
@@ -2152,8 +2193,31 @@ async fn tag_group_patch(
         })
 }
 
+fn check_tag_group(
+    web: &Web,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let org = org_for_write(web, headers)?;
+    let known = web.app.store.read(|s| {
+        let mut groups = s.tag_groups.iter();
+        groups.any(|g| g.id == id && g.org_id == org.id)
+    });
+    known.then_some(()).ok_or_else(|| bad("Not found"))
+}
+
+fn check_tag(web: &Web, headers: &HeaderMap, id: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    let org = org_for_write(web, headers)?;
+    let known = web.app.store.read(|s| {
+        let mut tags = s.tags.iter();
+        tags.any(|t| t.id == id && t.org_id == org.id)
+    });
+    known.then_some(()).ok_or_else(|| bad("Not found"))
+}
+
 /// Remove a group; its tags become ungrouped.
-async fn tag_group_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+async fn tag_group_delete(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    check_tag_group(&web, &headers, &id)?;
     web.app
         .store
         .update_documents(|s| crate::tags::delete_group(s, &id))
@@ -2176,7 +2240,13 @@ async fn tag_create(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> 
 
 /// Rename a tag: `{"name": …}`. A tag's group is chosen when it is created and can't change,
 /// so that invoices keep the overrides people made in that group.
-async fn tag_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
+async fn tag_patch(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(v): Json<Value>,
+) -> ApiResult {
+    check_tag(&web, &headers, &id)?;
     if v.get("group_id").is_some() {
         return Err(bad(
             "A tag's group can't be changed. Create a tag in the other group instead.",
@@ -2195,7 +2265,8 @@ async fn tag_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) 
 
 /// Remove a tag and take it off every invoice and rule. `disabled_rules` names the rules left
 /// without tags, which are disabled.
-async fn tag_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+async fn tag_delete(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    check_tag(&web, &headers, &id)?;
     let disabled = web
         .app
         .store
@@ -2998,9 +3069,11 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
 
 async fn integration_patch(
     State(web): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(v): Json<Value>,
 ) -> ApiResult {
+    check_integration(&web, &headers, &id)?;
     let saved = web.app.store.try_update(|s| {
         let index = s.integrations.iter().position(|i| i.id == id);
         let index = index.ok_or_else(|| anyhow::anyhow!("Not found"))?;
@@ -3015,7 +3088,12 @@ async fn integration_patch(
     saved.map_err(bad)
 }
 
-async fn integration_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
+async fn integration_delete(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    check_integration(&web, &headers, &id)?;
     web.app.store.update(|s| {
         s.integrations.retain(|i| i.id != id);
         s.missed_mails.retain(|mail| mail.integration_id != id);
@@ -3024,7 +3102,12 @@ async fn integration_delete(State(web): S, Path(id): Path<String>) -> ApiResult 
     ok()
 }
 
-async fn integration_forget(State(web): S, Path(id): Path<String>) -> ApiResult {
+async fn integration_forget(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    check_integration(&web, &headers, &id)?;
     if web.app.live.lock().unwrap().contains_key(&id) {
         return Err(bad("Wait until this integration has finished running"));
     }
@@ -3047,9 +3130,11 @@ struct ReadAgain {
 /// The next run reads emails again that BillCraft has already seen.
 async fn read_mails_again(
     State(web): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<ReadAgain>,
 ) -> ApiResult {
+    check_integration(&web, &headers, &id)?;
     if web.app.live.lock().unwrap().contains_key(&id) {
         return Err(bad("Wait until this integration has finished running"));
     }
@@ -3116,38 +3201,46 @@ async fn missed_mail_dismiss(
 
 async fn integration_run(
     State(web): S,
+    headers: HeaderMap,
     credential: Option<Extension<Credential>>,
     Path(id): Path<String>,
 ) -> ApiResult {
-    if credential.as_ref().is_some_and(|c| {
-        !web.app.store.read(|s| {
-            s.integrations
-                .iter()
-                .any(|i| i.id == id && i.org_id == c.org_id)
-        })
-    }) {
-        return Err(err(StatusCode::NOT_FOUND, "Integration not found"));
-    }
-    let org = credential.as_ref().map(|c| c.org_id.clone());
+    let org = check_integration(&web, &headers, &id)?;
     let run = web
         .app
-        .start_run("force", "manual", Some(vec![id]), credential.is_none(), org)
+        .start_run(
+            "force",
+            "manual",
+            Some(vec![id]),
+            credential.is_none(),
+            Some(org.id),
+        )
         .map_err(run_error)?;
     Ok(Json(json!({"run": run})))
 }
 
 /// "Test sign-in": open the site, sign in (with the saved sign-in or by hand in the live view) and
 /// stop there, without collecting.
-async fn integration_test_sign_in(State(web): S, Path(id): Path<String>) -> ApiResult {
+async fn integration_test_sign_in(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let org = check_integration(&web, &headers, &id)?;
     let run = web
         .app
-        .start_run("sign-in", "manual", Some(vec![id]), true, None)
+        .start_run("sign-in", "manual", Some(vec![id]), true, Some(org.id))
         .map_err(run_error)?;
     Ok(Json(json!({"run": run})))
 }
 
 /// "Load choices": sign in and run the plugin's "getConfigOptions" steps, without collecting.
-async fn integration_load_options(State(web): S, Path(id): Path<String>) -> ApiResult {
+async fn integration_load_options(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let org = check_integration(&web, &headers, &id)?;
     let problem = web.app.store.read(|s| {
         let Some(i) = s.integrations.iter().find(|i| i.id == id) else {
             return Some(err(StatusCode::NOT_FOUND, "Integration not found"));
@@ -3169,7 +3262,7 @@ async fn integration_load_options(State(web): S, Path(id): Path<String>) -> ApiR
     }
     let run = web
         .app
-        .start_run("options", "manual", Some(vec![id]), true, None)
+        .start_run("options", "manual", Some(vec![id]), true, Some(org.id))
         .map_err(run_error)?;
     Ok(Json(json!({"run": run})))
 }
