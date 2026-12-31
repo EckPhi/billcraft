@@ -231,8 +231,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .viewer-page.loading img { visibility: hidden; }
 .viewer-page img { display: block; width: 100%; height: auto; }
 /* The page is always white, so these colors are the same in the dark theme. */
-.value-box { position: absolute; box-sizing: content-box; margin: -3px 0 0 -4px; padding: 2px 3px; border: 1px dashed #a8a29e88; border-radius: 3px; background: none; cursor: grab; }
+.value-box { position: absolute; box-sizing: content-box; margin: -2px 0 0 -3px; padding: 1px 2px; border: 1px dashed #a8a29e88; border-radius: 3px; background: none; cursor: grab; }
 .viewer-page:hover .value-box, .choosing .value-box { border-color: #78716c; }
+/* Text without a date, an amount or an account shows its box when the mouse is on the page. */
+@media (hover: hover) { .review-viewer:not(.choosing) .viewer-page:not(:hover) .value-box.plain:not(.marked) { border-color: transparent; } }
 .value-box.used, .viewer-page:hover .value-box.used { border: 1px solid #278751; background: #34a86e1f; }
 .value-box.fits, .viewer-page:hover .value-box.fits { border: 1px solid #b45309; background: #f59e0b2e; }
 .value-box.marked, .viewer-page:hover .value-box.marked { border: 1px solid #b45309; background: #f59e0b59; }

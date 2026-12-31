@@ -1137,6 +1137,7 @@ function boxOfField(target, page, boxes) {
 /** The fields that a value of the document can go to, and the last pick to undo. */
 function valuePicker() {
   const targets = new Map();
+  let undoes = null;
   const picker = {
     targets, active: null, undo: null, view: null,
     /** A target has a label, a kind, its input, evidence(), mark(evidence) and snapshot(), which returns how to go back. */
@@ -1144,6 +1145,9 @@ function valuePicker() {
       const known = targets.get(name);
       if (known?.input !== target.input) {
         target.input.addEventListener("focus", () => picker.activate(name));
+        // Undo would lose what was typed after the pick.
+        target.input.addEventListener("input", () => { if (undoes === name) picker.saved(); });
+        if (undoes === name) picker.saved();
         target.input.addEventListener("blur", (event) => { if (!picker.view?.contains(event.relatedTarget)) picker.activate(null); });
       }
       targets.set(name, { ...target, value: target.value ?? (() => String(target.input.value ?? "")) });
@@ -1161,17 +1165,19 @@ function valuePicker() {
       if (target.input.disabled) return picker.view.draw("BillCraft is still saving. Try again in a moment.");
       if (!pickFits(target, box)) return picker.view.draw(`“${box.text}” is not ${PICK_KINDS[target.kind]}, so ${target.label} did not change.`);
       const back = target.snapshot();
+      undoes = null;
       const value = pickValue(target, box);
       target.input.value = value;
       // The same as typing it, so that a later suggestion never replaces it.
       target.input.dispatchEvent(new Event("input", { bubbles: true }));
       target.mark({ page, quote: box.text, region: box.region });
       picker.active = null;
-      picker.undo = () => { picker.undo = null; back(); picker.view.draw(`${target.label} is back to what it was.`); };
+      undoes = name;
+      picker.undo = () => { picker.undo = undoes = null; back(); picker.view.draw(`${target.label} is back to what it was.`); };
       picker.view.draw(`${target.label} is now ${value}.${name.startsWith("pay_") ? " Check the payment details, then save." : ""}`, box);
     },
     // What was saved can't be undone here.
-    saved() { picker.undo = null; picker.view?.draw(); },
+    saved() { picker.undo = undoes = null; picker.view?.draw(); },
     changed() { picker.view?.paint(); },
     ready() { picker.view?.retry(); },
   };
@@ -1229,7 +1235,7 @@ function reviewViewer(d, picker) {
     }
     const unread = [...pages.values()].find((page) => page.problem)?.problem;
     status.textContent = message ?? (mode !== "pages" ? "" : target ? `Click the value for ${target.label} on the page.`
-      : unread ?? "Click a value on the page, or drag it onto a field.");
+      : unread ?? (matchMedia("(hover: hover)").matches ? "Click a value on the page, or drag it onto a field." : "Tap a value on the page to use it."));
     undo.hidden = !picker.undo;
     cancel.hidden = !(target && mode === "pages");
     paint();
@@ -1248,7 +1254,7 @@ function reviewViewer(d, picker) {
       for (const [box, button] of page.buttons) {
         const labels = used.get(box);
         const fits = target && target.kind !== "text" && pickFits(target, box);
-        button.className = `value-box${labels ? " used" : ""}${fits ? " fits" : ""}${box === marked ? " marked" : ""}`;
+        button.className = `value-box${labels ? " used" : Object.keys(box.values).length ? "" : " plain"}${fits ? " fits" : ""}${box === marked ? " marked" : ""}`;
         button.title = labels ? `Used for ${labels.join(", ")}` : "Not used yet";
         button.setAttribute("aria-label", `${box.text}, ${labels ? `used for ${labels.join(", ")}` : "not used yet"}`);
       }
@@ -1403,7 +1409,8 @@ function reviewViewer(d, picker) {
     if (pages.size) return show("pages");
     if (started) return;
     started = true;
-    show("pages", "Loading the values of the document…");
+    const loading = "Loading the values of the document…";
+    show("pages", loading);
     try {
       const found = await (await fetchPage(`/api/documents/${d.id}/payment/pages/1/boxes`, org, live)).json();
       for (let number = 1; number <= found.pages; number += 1) {
@@ -1414,8 +1421,8 @@ function reviewViewer(d, picker) {
       }
       if (found.pages === 20) list.append(h("p", { class: "muted small" }, "Only the first 20 pages can be shown here. Use Show PDF for more."));
       const [first, ...others] = pages.values();
-      if (mode === "pages") draw();
       await loadPage(first, found);
+      if (mode === "pages" && message === loading) draw();
       for (const page of others) near.observe(page.area);
     } catch (error) {
       if (live()) show("pdf", error.status === 404 ? "Values can be picked once the text of the PDF is read." : "The values of this PDF could not be read.");

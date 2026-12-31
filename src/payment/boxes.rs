@@ -189,6 +189,7 @@ fn text_box(words: &[Word]) -> Option<ValueBox> {
     });
     let text = words.iter().map(|word| word.text.as_str());
     let text = text.collect::<Vec<_>>().join(" ");
+    let text = text.trim_end_matches([',', ';', ':']).to_owned();
     let digits = text.contains(|c: char| c.is_ascii_digit());
     let letters = text.chars().filter(|c| c.is_alphanumeric()).count();
     // The number of a row is no value either.
