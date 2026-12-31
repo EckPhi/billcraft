@@ -21,6 +21,10 @@ that. Nothing leaves your computer for this check. Each PDF gets one of three re
 - **Not sure.** It waits under **To review**, also for a vendor with Auto Accept. A PDF without readable text, such
   as a scan without text recognition, always ends up here.
 
+An invoice that shows only other IBANs than the one saved for its vendor also stays under **To review**, even with
+Auto Accept. BillCraft compares the IBANs in the text. IBANs in e-invoice data count only if no page shows one. It does
+not see an IBAN that is only in a QR code or on a page that could not be read.
+
 Auto Accept therefore starts a moment after an email arrives, once the text is read. Nothing is deleted. A credit
 note counts as an invoice here, unless its e-invoice data says that it is a credit note.
 
@@ -56,6 +60,12 @@ and local PDF text use recognizable invoice labels. Existing values and fields y
 clear take precedence. The Vendor details section can also suggest the issuer's address, VAT ID,
 tax ID, email, phone and website. Save stores these on the invoice. The organization’s vendor
 directory and email matching rules are managed separately.
+
+If the invoice has details that its vendor does not have, or has in another way, a notice lists them. It
+compares the email, website, address, tax ID, VAT ID and IBAN. Tick the ones to take over and choose **Update
+vendor**. Missing details are already ticked. The vendor's name never changes. To keep the vendor as it is, accept
+the invoice without updating. Before another IBAN replaces the saved one, BillCraft asks again: check with the vendor
+first, because criminals send invoices with their own IBAN.
 
 The same form in Inbox and Invoices also covers due date, payment terms, purchase
 order and project, bill-to details, line items, subtotal, outstanding balance and a
