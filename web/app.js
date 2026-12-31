@@ -739,6 +739,7 @@ function mainSidebar() {
     h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), "Recently Deleted", a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
     S.state?.credentialStorage?.unreadable.length || S.state?.credentialStorage?.status === "locked"
       ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, S.state.credentialStorage.unreadable.length ? "Some saved credentials cannot be read" : "Credentials cannot be saved") : null,
+    h("div", { class: "side-release" }, newerReleaseNotice(S.state?.newerRelease)),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
       S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: async () => { await api("POST", "/api/logout"); location.reload(); } }, "Sign out") : null));
 }
@@ -4576,8 +4577,9 @@ function serverSettings() {
   const schedOn = h("input", { type: "checkbox", role: "switch", checked: s.schedule.enabled, "aria-label": "Collect automatically" });
   const every = h("input", { type: "number", min: 1, max: 168, value: s.schedule.every_hours });
   const mode = sel(s.schedule.mode, [["smart", "Run all (skip ones that collected today)"], ["ready", "Only ready ones (never wait for a sign-in)"], ["force", "Every integration"]]);
+  const updatesOn = h("input", { type: "checkbox", role: "switch", checked: s.check_for_updates !== false, "aria-label": "Check for new versions" });
   const mail = mailServerForm(s.smtp);
-  const values = () => ({ mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() });
+  const values = () => ({ check_for_updates: updatesOn.checked, mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() });
   const saved = values();
   const changes = () => {
     const found = changesOf(saved, values());
@@ -4610,7 +4612,8 @@ function serverSettings() {
       rowItem("PDF text for tagging rules", pdfTextSummary(), h("span", { class: "badge " + (S.state.pdfTools ? "green" : "amber") }, S.state.pdfTools ? "Ready" : "Missing")),
       rowItem("Web interface password", S.state.passwordProtected ? "Protected with BC_PASSWORD" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
       credentialStorageRow(S.state.credentialStorage),
-      rowItem("Version", null, h("span", { class: "muted" }, S.state.version))), apiCredentialsSettings());
+      versionRow(S.state.version, S.state.newerRelease),
+      rowItem("Check for new versions", "Looks on GitHub once a day and tells you about a new stable version. BillCraft never installs it by itself.", updatesOn)), apiCredentialsSettings());
   content.headActions = saveBar(content, {
     save, changed: () => !isEmpty(changes()), testLabel: "Test mail server", kept: keptTest("mail", s.smtp), tested: () => mail.values().host, testable: () => !!mail.values().host,
     connection: () => (mail.values().host ? changes().smtp : null),
@@ -4618,6 +4621,28 @@ function serverSettings() {
   });
   mailTest.append(content.headActions.testRow);
   return content;
+}
+// The desktop app shows this in its own bar, for its own version.
+function newerReleaseNotice(release) {
+  return release && !release.desktop
+    ? h("button", { class: "btn sm", style: "margin:0 10px 8px;width:calc(100% - 20px)", onclick: () => newerReleaseDialog(release) }, `Version ${release.version} available`) : null;
+}
+// Replaces only the notice, so nothing that a person is editing is drawn again.
+function showNewerRelease() {
+  const place = $(".side-release"), notice = newerReleaseNotice(S.state?.newerRelease);
+  if (place && place.textContent !== (notice?.textContent || "")) place.replaceChildren(...(notice ? [notice] : []));
+}
+function newerReleaseDialog(release) {
+  const link = (href, label, className) => h("a", { class: `btn ${className}`, href, target: "_blank", rel: "noopener noreferrer" }, label);
+  modal(`BillCraft ${release.version} is available`, [
+    h("p", { style: "white-space:pre-wrap;max-height:50vh;overflow:auto" }, release.notes || "This release has no notes."),
+    h("p", { class: "muted small" }, release.desktop ? "Close BillCraft before you replace it with the new version." : "If BillCraft runs in Docker, update it the same way you installed it."),
+    h("div", { class: "row" }, release.download ? link(release.download, "Download", "primary") : null, link(release.page, "Open on GitHub", "")),
+  ], []);
+}
+function versionRow(version, release) {
+  return rowItem("Version", release ? `Version ${release.version} is available.` : null,
+    h("span", { class: "row" }, h("span", { class: "muted" }, version), release ? h("button", { class: "btn sm", onclick: () => newerReleaseDialog(release) }, "What’s new") : null));
 }
 function credentialStorageRow(storage) {
   if (!storage) return null;
@@ -6512,6 +6537,7 @@ async function poll() {
       changed = true;
     }
     if ($(".side-destinations")) await refreshDestinations();
+    showNewerRelease();
     if (loginVisible) return;
     const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt);
     // A question that is over (answered elsewhere, run stopped) closes its dialog.
