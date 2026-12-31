@@ -443,6 +443,27 @@ impl App {
                         new: 0,
                     },
                 }
+            } else if integration.kind == crate::test_invoices::KIND {
+                if sign_in_only {
+                    crate::plugin::Outcome {
+                        status: "signed_in".into(),
+                        message: "Test invoices need no sign-in".into(),
+                        found: 0,
+                        new: 0,
+                    }
+                } else {
+                    let app = self.clone();
+                    let (integration, run_id) = (integration.clone(), run_id.clone());
+                    let made = tokio::task::spawn_blocking(move || {
+                        crate::test_invoices::run(&app, &integration, &run_id)
+                    });
+                    made.await.unwrap_or_else(|error| crate::plugin::Outcome {
+                        status: "failed".into(),
+                        message: format!("Could not make test invoices: {error}"),
+                        found: 0,
+                        new: 0,
+                    })
+                }
             } else if integration.kind == "email" {
                 crate::email::run(self.clone(), integration.clone(), run_id.clone()).await
             } else {

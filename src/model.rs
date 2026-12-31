@@ -121,7 +121,7 @@ pub struct Document {
     pub currency: Option<String>,
     #[serde(default)]
     pub note: String,
-    /// Where it came from: a plugin id, "email" "local", or "scan".
+    /// Where it came from: a plugin id, "email", "local", "scan" or "test".
     pub provider: String,
     #[serde(default)]
     pub integration_id: Option<String>,
@@ -568,7 +568,7 @@ pub struct Integration {
     #[serde(default)]
     pub org_id: String,
     pub name: String,
-    /// "plugin" or "email"
+    /// "plugin", "email" or "test"
     pub kind: String,
     #[serde(default)]
     pub plugin_id: String,

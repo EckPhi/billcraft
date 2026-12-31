@@ -21,7 +21,7 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
     S: { ui: { pluginTab: tab }, integrations: [], destinations: [], state: { organization: 'My Company' }, pluginSources: sources, plugins: [{ id: 'installed', name: 'Installed plugin', version: '1', source_category: 'official', source_file: 'shared.json', file_path: '/official/shared.json' }] },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: () => h('select'),
     field: (name, input) => h('label', {}, name, input), confirmBox() {}, rowItem: (...children) => h('div', {}, ...children),
-    avatar: () => null, newEmailIntegration() {}, managePluginSources() {}, renderInPlace() {}, reload: async (...keys) => reloads.push(keys), toast: (message) => messages.push(message),
+    avatar: () => null, newEmailIntegration() {}, newTestIntegration() {}, managePluginSources() {}, renderInPlace() {}, reload: async (...keys) => reloads.push(keys), toast: (message) => messages.push(message),
     fail: (error) => errors.push(error),
     api: async (method, path, body) => {
       if (path === '/api/payment-ocr') return responses.ocr;

@@ -662,6 +662,12 @@ impl Selector<'_> {
                     .into(),
                 )
             }
+            Some(super::Hold::Test) => {
+                return Ok(Choice::Skip(refused(
+                    "test_invoice",
+                    crate::test_invoices::HELD.into(),
+                )))
+            }
             // The booking date replaces the invoice date here.
             Some(super::Hold::NoDate) | None => {}
         }

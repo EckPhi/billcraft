@@ -621,6 +621,7 @@ async fn compare(
         let vendors = state.vendors.iter().filter(|vendor| vendor.org_id == org);
         let billcraft: Vec<_> = vendors
             .filter(|vendor| !links.contains_key(&vendor.id))
+            .filter(|vendor| !crate::test_invoices::only_for_tests(state, vendor))
             .map(|vendor| Unlinked {
                 id: vendor.id.clone(),
                 name: vendor.name.clone(),
