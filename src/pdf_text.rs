@@ -2,6 +2,8 @@
 //! pages that only hold an image. Extraction runs in the background and is stored per
 //! organization and PDF checksum, so an unchanged PDF is read once. A failed or unavailable
 //! extraction is recorded as such and never blocks collecting the invoice.
+mod lines;
+
 use crate::secrets::WithoutSecrets;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
@@ -11,7 +13,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 
 /// Bump when extraction changes enough that stored text should be read again.
-pub const EXTRACTOR_VERSION: i64 = 1;
+pub const EXTRACTOR_VERSION: i64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -440,6 +442,7 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
     } else {
         tools.ocr_languages(left()).await
     };
+    let mut found = Vec::new();
     for (n, &index) in scanned.iter().enumerate() {
         if n >= limits.max_ocr_pages as usize {
             read.unread_pages += 1;
@@ -449,17 +452,13 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
         }
         let ocr = match &languages {
             Some(languages) => {
-                ocr_page(tools, &input, dir.path(), index + 1, languages, left(), &[]).await
+                Scanned::read(tools, &input, dir.path(), index + 1, languages, left()).await
             }
             None => Err(RunError::Missing),
         };
         match ocr {
-            Ok(text) => {
-                // Keep any footer the page had when OCR finds nothing.
-                if !text.trim().is_empty() {
-                    texts[index] = text;
-                    read.ocr_text_pages.push(index as u32 + 1);
-                }
+            Ok(page) => {
+                found.push((index, page));
                 read.ocr_pages += 1;
             }
             Err(RunError::Missing) => {
@@ -477,7 +476,78 @@ pub async fn extract(pdf: &[u8], tools: &Tools, limits: &Limits) -> Extraction {
             }
         }
     }
+    // All pages are read once before any page is read a second time.
+    for (index, page) in found {
+        let languages = languages.as_deref().unwrap_or_default();
+        let text = page.text(tools, languages, left()).await;
+        // Keep any footer the page had when OCR finds nothing.
+        if !text.trim().is_empty() {
+            texts[index] = text;
+            read.ocr_text_pages.push(index as u32 + 1);
+        }
+    }
     finish(texts, pages, read, limits)
+}
+
+/// The text of a page that is an image, with its lines and columns.
+pub(crate) async fn scanned_page(
+    tools: &Tools,
+    input: &str,
+    dir: &Path,
+    page: usize,
+    languages: &str,
+    time: Duration,
+) -> Result<String, RunError> {
+    let started = Instant::now();
+    let page = Scanned::read(tools, input, dir, page, languages, time).await?;
+    let left = time.saturating_sub(started.elapsed());
+    Ok(page.text(tools, languages, left).await)
+}
+
+/// A page that was read once, by its blocks.
+struct Scanned {
+    image: tempfile::TempPath,
+    blocks: String,
+    time: Duration,
+}
+
+impl Scanned {
+    async fn read(
+        tools: &Tools,
+        input: &str,
+        dir: &Path,
+        page: usize,
+        languages: &str,
+        time: Duration,
+    ) -> Result<Self, RunError> {
+        let started = Instant::now();
+        let image = page_image(tools, input, dir, page, time).await?;
+        let reading = Instant::now();
+        let left = time.saturating_sub(started.elapsed());
+        let blocks = ocr(tools, &image, languages, left, &["tsv"]).await?;
+        Ok(Self {
+            image,
+            blocks,
+            time: reading.elapsed(),
+        })
+    }
+
+    /// Reads the page again as a whole, if the time allows it, and joins both.
+    async fn text(self, tools: &Tools, languages: &str, left: Duration) -> String {
+        // Reading photos as text takes very long.
+        let time = left.min(4 * self.time.max(Duration::from_secs(1)));
+        let whole = if time.is_zero() {
+            String::new()
+        } else {
+            let output = ["--psm", "6", "tsv"];
+            let whole = ocr(tools, &self.image, languages, time, &output).await;
+            whole.unwrap_or_default()
+        };
+        let blocks = self.blocks;
+        // A page full of small words takes a while.
+        let text = tokio::task::spawn_blocking(move || lines::arrange(&blocks, &whole));
+        text.await.unwrap_or_default()
+    }
 }
 
 /// Extra arguments for Tesseract can choose another output than plain text.
@@ -490,6 +560,20 @@ pub(crate) async fn ocr_page(
     time: Duration,
     output: &[&str],
 ) -> Result<String, RunError> {
+    let started = Instant::now();
+    let image = page_image(tools, input, dir, page, time).await?;
+    let time = time.saturating_sub(started.elapsed());
+    ocr(tools, &image, languages, time, output).await
+}
+
+/// Draws the page. The file is deleted with the result.
+async fn page_image(
+    tools: &Tools,
+    input: &str,
+    dir: &Path,
+    page: usize,
+    time: Duration,
+) -> Result<tempfile::TempPath, RunError> {
     if time.is_zero() {
         return Err(RunError::Failed("The time limit was reached".into()));
     }
@@ -511,21 +595,24 @@ pub(crate) async fn ocr_page(
         &prefix_arg,
     ];
     tools.run("pdftoppm", &args, time).await?;
-    let image = prefix.with_extension("png");
-    let image_arg = image.to_string_lossy();
-    let started = Instant::now();
-    let args = [&[&image_arg, "stdout", "-l", languages], output].concat();
+    let image = tempfile::TempPath::try_from_path(prefix.with_extension("png"));
+    image.map_err(|error| RunError::Failed(format!("pdftoppm: {error}")))
+}
+
+async fn ocr(
+    tools: &Tools,
+    image: &Path,
+    languages: &str,
+    time: Duration,
+    output: &[&str],
+) -> Result<String, RunError> {
+    let image = image.to_string_lossy();
+    let args = [&[&image, "stdout", "-l", languages], output].concat();
     let text = tools
-        .run_up_to(
-            "tesseract",
-            &args,
-            time.saturating_sub(started.elapsed()),
-            MAX_OCR_OUTPUT,
-        )
-        .await;
-    let _ = tokio::fs::remove_file(&image).await;
+        .run_up_to("tesseract", &args, time, MAX_OCR_OUTPUT)
+        .await?;
     // The extractor joins physical pages with form feeds after reading them.
-    Ok(String::from_utf8_lossy(&text?).replace('\u{c}', "\n"))
+    Ok(String::from_utf8_lossy(&text).replace('\u{c}', "\n"))
 }
 
 /// Read the text of new invoices, and of older ones that have none yet, newest first.
@@ -804,6 +891,27 @@ mod tests {
             .unwrap();
         assert_eq!(store.pdf_text(&a).unwrap(), PdfText::Pending);
         assert_eq!(store.missing_texts(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_scans_are_read_again_after_the_text_of_scans_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let printed = add(&store, "a", "org", b"%PDF-1.7 a");
+        let scan = add(&store, "b", "org", b"%PDF-1.7 b");
+        for (doc, ocr_pages) in [(&printed, 0), (&scan, 1)] {
+            let text = Extraction {
+                ocr_pages,
+                ..extraction(TextStatus::Extracted, "x")
+            };
+            store.save_text("org", &doc.pdf_sha256, &text).unwrap();
+        }
+        let sql = "UPDATE document_text SET version = 1";
+        store.db.lock().unwrap().execute(sql, []).unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_ne!(store.pdf_text(&printed).unwrap(), PdfText::Pending);
+        assert_eq!(store.pdf_text(&scan).unwrap(), PdfText::Pending);
     }
 
     #[test]
