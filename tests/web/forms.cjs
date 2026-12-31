@@ -14,6 +14,7 @@ module.exports = (context) => {
     saveBar: (content, options) => {
       context.bar = options;
       const gate = context.testGate(options.connection || (() => null), options.test);
+      options.onState?.(gate.state());
       const testRow = options.test ? context.h('button', { onclick: gate.test }, options.testLabel || 'Test connection') : null;
       return Object.assign(context.h('div', {}, options.save ? context.h('button', { onclick: options.save }, 'Save') : null), { gate, testRow });
     },

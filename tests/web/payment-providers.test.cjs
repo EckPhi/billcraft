@@ -76,9 +76,6 @@ test('turning on Mistral approves the shown address and sends the key once', asy
   app.control('Processing location').onchange();
   assert.match(app.text(), /POST https:\/\/global\.example\/ocr/);
   app.control('API key').value = ' secret ';
-  await app.click('Turn on');
-  assert.match(app.text(), /Test the connection first/);
-  assert.equal(app.calls.length, 1);
   await app.click('Test connection');
   assert.equal(app.calls[1].url, '/api/payment-ocr/test');
   assert.deepEqual([app.calls[1].body.key, app.calls[1].body.address], ['secret', 'https://global.example/ocr']);
@@ -289,7 +286,7 @@ test('another address needs a new test, also with a key from the server', async 
   assert.notEqual(app.context.bar.tested(), before);
 });
 
-test('turning off keeps the saved key, and an address to approve needs a test', async () => {
+test('turning off keeps the saved key, and an address to approve is marked as untested', async () => {
   const saved = { mistral: { address: 'https://eu.example/ocr', readable: true } };
   const app = await harness('mistral', { plugin: 'mistral', enabled: true, key_configured: true, key_source: 'saved', saved_keys: saved, address: saved.mistral.address, values: { region: 'eu' } });
   app.control('API key').value = 'untested';
@@ -297,7 +294,5 @@ test('turning off keeps the saved key, and an address to approve needs a test', 
   await app.click('Turn off');
   assert.deepEqual(app.calls.at(-1).body, { enabled: false, plugin: 'mistral' });
   const updated = await harness('mistral', { plugin: 'mistral', enabled: true, approval_required: true, key_configured: false, values: { region: 'eu' } });
-  await updated.click('Approve and save');
-  assert.match(updated.text(), /Test the connection first/);
-  assert.equal(updated.calls.length, 1);
+  assert.ok(updated.button('Approve and save untested'));
 });

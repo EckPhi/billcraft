@@ -252,7 +252,7 @@ function testGate(connection, run, kept = {}, values = () => null) {
 
 // The Save button of a form in the title bar. Saving is possible as soon as something changed. A
 // changed connection that did not pass a test is saved with another, plain button. The page puts `testRow` below the fields that the test uses.
-function saveBar(content, { changed, save, connection, test, testLabel = "Test connection", testable = () => true, hint = "Unsaved changes", kept, tested }) {
+function saveBar(content, { changed, save, connection, test, testLabel = "Test connection", testable = () => true, hint = "Unsaved changes", kept, tested, onState }) {
   const gate = testGate(connection || (() => null), test, kept, tested);
   const bar = h("div", { class: "save-bar" });
   let busy = "", problem = "";
@@ -281,6 +281,7 @@ function saveBar(content, { changed, save, connection, test, testLabel = "Test c
       saveButton.textContent = unsaved && state !== "ready" ? "Save untested" : "Save";
       saveButton.disabled = !!busy || !unsaved;
     }
+    onState?.(state);
     if (testButton) testButton.disabled = !!busy || !testable();
     if (testButton) testButton.className = `btn${unsaved && state === "untested" ? " primary" : ""}`;
     note.className = `save-note${problem ? " problem" : ""}`;
@@ -4298,7 +4299,9 @@ function ocrSetup(id, plugin) {
     const edited = tracked(() => [request(false), keyId()]);
     // Saving without turning it on would replace a provider that is on.
     const canSave = active || !settings.enabled && !info.local;
+    const turnOnLabel = active ? "Approve and save" : "Turn on", turnOn = button(turnOnLabel, () => save(true), "primary");
     const bar = info.local && !active ? null : saveBar(wrap, {
+      onState: (state) => { turnOn.textContent = state === "ready" ? turnOnLabel : `${turnOnLabel} untested`; turnOn.className = `btn${state === "ready" ? " primary" : ""}`; },
       changed: () => edited() || !!(active && settings.approval_required), save: canSave && (() => active ? save(true) : save(false, true)),
       hint: active && settings.approval_required ? "The address needs your approval" : "Unsaved changes",
       ...(info.local ? {} : { test, kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), tested: connectionNow,
@@ -4306,12 +4309,12 @@ function ocrSetup(id, plugin) {
         connection: () => (keyId().length || active && settings.approval_required || connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
     });
     if (bar) wrap.headActions.replaceChildren(bar);
-    const turnOn = () => {
-      if (bar?.gate.state() === "untested") { status.textContent = "Test the connection first."; return; }
-      return save(true);
-    };
     // It must always work, so it does not depend on other settings and changes none.
-    const turnOff = () => send("PUT", path, { enabled: false, plugin: id }, () => "Text recognition is off");
+    const turnOff = async () => {
+      // Saving at the same time could turn it on again.
+      wrap.headActions.inert = true;
+      try { await send("PUT", path, { enabled: false, plugin: id }, () => "Text recognition is off"); } finally { wrap.headActions.inert = false; }
+    };
     const removeKey = () => {
       testResults.delete(id);
       return send("DELETE", `${path}/key/${encodeURIComponent(id)}`, undefined, () => `The ${keyName} was removed`);
@@ -4340,10 +4343,10 @@ function ocrSetup(id, plugin) {
     setupSection(info.local ? "localRequests" : "requests", requests, info.about ? h("p", { class: "muted" }, info.about) : null),
     info.local && !(active && fields.length) ? null : setupSection("options", info.local ? null : field("Monthly page limit", limit, `Counts all providers of this organization, and repeated attempts again. 0 stops new requests. ${usage}`),
       info.recognizesFields ? invoiceTemplateEditor(draft, settings.template_fields, info.name, (template) => ({ plugin: id, values: Object.fromEntries(Object.keys(inputs).map((name) => [name, entered(name)])), template })) : null,
-      active && settings.approval_required ? h("div", { class: "row" }, button("Approve and save", turnOn, "primary")) : null),
+      active && settings.approval_required ? h("div", { class: "row" }, turnOn) : null),
     active ? null : setupSection(info.local ? "localEnable" : "enable",
       h("p", {}, info.local ? "BillCraft then reads each new PDF with this plugin." : "BillCraft then sends each new PDF to this provider.", " For earlier invoices, start the analysis in their preview.", other ? ` This replaces ${other}.` : ""),
-      h("div", { class: "row" }, button("Turn on", turnOn, "primary"))),
+      h("div", { class: "row" }, turnOn)),
     plugin && !plugin.included ? setupSection("remove", h("p", { class: "muted" }, "This also deletes the saved keys for it. The settings and the results stay."),
       h("div", { class: "row" }, button("Delete plugin", () => deletePlugin(plugin), "danger"))) : null));
     showAddress();
