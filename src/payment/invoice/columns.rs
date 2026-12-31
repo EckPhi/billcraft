@@ -444,8 +444,11 @@ fn cents(raw: &str) -> Option<f64> {
 static RATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d{1,2}(?:[.,]\d+)?)\s?%").expect("tax rate"));
 static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\d{1,3}(?:[.'\x20]\d{3})+,\d{2}|\d{1,3}(?:[,'\x20]\d{3})+\.\d{2}|\d+[.,]\d{2}")
-        .expect("amount")
+    Regex::new(concat!(
+        r"\d{1,3}(?:[.'’\x20\u{a0}\u{202f}]\d{3})+,\d{2}",
+        r"|\d{1,3}(?:[,'’\x20\u{a0}\u{202f}]\d{3})+\.\d{2}|\d+[.,]\d{2}"
+    ))
+    .expect("amount")
 });
 
 /// The rate, the amount before tax and the tax of a line that is about tax. Tax that the amounts
@@ -557,7 +560,12 @@ fn contradictions(lines: &[&str], found: &[Vec<Pair>]) -> BTreeSet<usize> {
             .collect()
     };
     let (nets, totals) = (sums(subtotal_label), sums(total_label));
+    if nets.is_empty() && totals.is_empty() {
+        return BTreeSet::new();
+    }
+    let tax = only_tax(lines);
     let mut wrong = BTreeSet::new();
+    let mut compared = BTreeSet::new();
     for (at, &(line, total)) in totals.iter().enumerate() {
         let start = at.checked_sub(1).map_or(0, |before| totals[before].0 + 1);
         let end = totals.get(at + 1).map_or(lines.len(), |next| next.0);
@@ -570,8 +578,12 @@ fn contradictions(lines: &[&str], found: &[Vec<Pair>]) -> BTreeSet<usize> {
             near.extend(nets.iter().copied().filter(|(net, _)| below.contains(net)));
         }
         if near.is_empty() {
+            if tax.is_some_and(|tax| tax_differs(lines, line, total, false, tax)) {
+                wrong.insert(line);
+            }
             continue;
         }
+        compared.extend(near.iter().map(|(line, _)| *line));
         let fits = near.iter().any(|&(net_line, net)| {
             let between = if net_line < line {
                 net_line + 1..line
@@ -579,7 +591,7 @@ fn contradictions(lines: &[&str], found: &[Vec<Pair>]) -> BTreeSet<usize> {
                 line + 1..end.min(net_line + 4)
             };
             let others = near.iter().filter(|(other, _)| *other != net_line);
-            let others = others.map(|&(_, value)| vec![value]);
+            let others = others.map(|&(_, value)| value);
             let between = between.filter(|at| near.iter().all(|(net, _)| net != at));
             adds_up(net, others.collect(), between.map(|at| lines[at]), total)
         });
@@ -588,57 +600,158 @@ fn contradictions(lines: &[&str], found: &[Vec<Pair>]) -> BTreeSet<usize> {
             wrong.extend(near.iter().map(|(line, _)| line));
         }
     }
+    let alone = nets.iter().filter(|(line, _)| !compared.contains(line));
+    wrong.extend(
+        alone
+            .filter(|&&(line, net)| tax.is_some_and(|tax| tax_differs(lines, line, net, true, tax)))
+            .map(|(line, _)| line),
+    );
     wrong
+}
+
+/// What a line between a sum before tax and the total says.
+enum Part {
+    /// One of these amounts.
+    Amounts(Vec<f64>),
+    /// Tax without its amount.
+    Rate(f64),
+}
+
+static TAX_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:ust|mwst|umsatzsteuer|mehrwertsteuer|vat|gst|(?:sales )?tax)\b")
+        .expect("tax")
+});
+
+/// `None` if the line does not say enough.
+fn parts(line: &str) -> Option<Vec<Part>> {
+    static NUMBER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\d+(?:[.,'’\x20\u{a0}\u{202f}]\d+)*").expect("number"));
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        // "20 % von 100,00: 20,00" is one part, "USt: 20,00  Versand: 5,00" has two.
+        Regex::new(r"%|\p{L}{3,}").expect("word")
+    });
+    let plain = RATE.replace_all(line, " % ");
+    let mut found = Vec::new();
+    let mut end = 0;
+    for amount in AMOUNT.find_iter(&plain) {
+        let between = &plain[end..amount.start()];
+        let words = WORD.find_iter(between).map(|word| word.as_str());
+        let words = words.filter(|word| !matches!(*word, "EUR" | "USD" | "GBP" | "CHF"));
+        let new = words.into_iter().any(|word| !matches!(word, "von" | "auf"));
+        end = amount.end();
+        let amount = cents(amount.as_str())?;
+        match found.last_mut() {
+            Some(Part::Amounts(amounts)) if !new => amounts.push(amount),
+            _ => found.push(Part::Amounts(vec![amount])),
+        }
+    }
+    if !found.is_empty() {
+        return Some(found);
+    }
+    let mut numbers = NUMBER.find_iter(&plain);
+    if let Some(number) = numbers.next() {
+        // "$5" or "5,-"
+        let amount = cents(number.as_str()).filter(|_| numbers.next().is_none())?;
+        return Some(vec![Part::Amounts(vec![amount])]);
+    }
+    let Some(rate) = rate(line) else {
+        return Some(found);
+    };
+    // A discount without its amount says too little.
+    TAX_WORD.is_match(line).then(|| vec![Part::Rate(rate)])
+}
+
+fn rate(line: &str) -> Option<f64> {
+    RATE.captures(line)?[1].replace(',', ".").parse().ok()
 }
 
 /// Whether the amounts can lead from the sum before tax to the total. A line can add its amount or
 /// take it away, or it only informs. Also `true` if the lines do not say enough.
 fn adds_up<'a>(
     net: f64,
-    mut parts: Vec<Vec<f64>>,
+    others: Vec<f64>,
     lines: impl Iterator<Item = &'a str>,
     total: f64,
 ) -> bool {
-    static TAX: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:ust|mwst|umsatzsteuer|mehrwertsteuer|vat|gst|(?:sales )?tax)\b")
-            .expect("tax")
-    });
     let mut taxed = false;
+    let mut all: Vec<_> = others
+        .into_iter()
+        .map(|sum| Part::Amounts(vec![sum]))
+        .collect();
     for line in lines {
-        let tax = TAX.is_match(line);
-        let plain = RATE.replace_all(line, " % ");
-        let amounts = AMOUNT.find_iter(&plain);
-        let mut amounts: Vec<_> = amounts.filter_map(|raw| cents(raw.as_str())).collect();
-        if amounts.is_empty() {
-            let Some(rate) = RATE.captures(line) else {
-                continue;
-            };
-            let rate = rate[1].replace(',', ".").parse::<f64>();
-            let Some(rate) = rate.ok().filter(|_| tax) else {
-                // A discount without its amount.
-                return true;
-            };
-            amounts.push((net * rate).round() / 100.);
-        }
-        taxed |= tax;
-        parts.push(amounts);
+        let Some(parts) = parts(line) else {
+            return true;
+        };
+        taxed |= !parts.is_empty() && TAX_WORD.is_match(line);
+        all.extend(parts);
     }
-    if !taxed {
+    let rates = all.iter().filter(|part| matches!(part, Part::Rate(_)));
+    // The bases of several rates are not known.
+    if !taxed || rates.count() > 1 {
         return true;
     }
     let mut sums = vec![net];
-    for part in parts {
-        if sums.len() * (2 * part.len() + 1) > 20_000 {
+    for part in all {
+        let changes = match &part {
+            Part::Amounts(amounts) => 2 * amounts.len() + 1,
+            Part::Rate(_) => 2,
+        };
+        if sums.len() * changes > 20_000 {
             return true;
         }
-        let changes = part.iter().flat_map(|amount| [*amount, -amount]);
-        let changes: Vec<f64> = changes.chain([0.]).collect();
-        sums = (sums.iter())
-            .flat_map(|sum| changes.iter().map(move |change| sum + change))
-            .collect();
+        let before = sums.clone();
+        match part {
+            Part::Amounts(amounts) => {
+                for amount in amounts {
+                    sums.extend(before.iter().flat_map(|sum| [sum + amount, sum - amount]));
+                }
+            }
+            Part::Rate(rate) => sums.extend(before.iter().map(|sum| sum * (1. + rate / 100.))),
+        }
     }
     // Each tax rate can be rounded.
-    sums.iter().any(|sum| (sum - total).abs() < 0.05)
+    sums.iter().any(|sum| (sum.abs() - total).abs() < 0.05)
+}
+
+/// The line, rate and amount of the tax, if the page prints it only once.
+fn only_tax(lines: &[&str]) -> Option<(usize, f64, f64)> {
+    let taxes = lines.iter().enumerate().filter_map(|(at, line)| {
+        let rate = rate(line).filter(|_| TAX_WORD.is_match(line))?;
+        Some((at, rate, parts(line)))
+    });
+    let mut taxes = taxes.take(2);
+    let (Some((at, rate, parts)), None) = (taxes.next(), taxes.next()) else {
+        return None;
+    };
+    match &parts?[..] {
+        [Part::Amounts(amounts)] if rate > 0. => match amounts[..] {
+            [tax] => Some((at, rate, tax)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether the only tax, right beside a sum, does not fit to it. This is for pages that print only one
+/// sum, or where the other one cannot be read.
+fn tax_differs(
+    lines: &[&str],
+    at: usize,
+    sum: f64,
+    net: bool,
+    (line, rate, tax): (usize, f64, f64),
+) -> bool {
+    let (first, last) = (line.min(at), line.max(at));
+    let beside = first < last
+        && lines[first + 1..last]
+            .iter()
+            .all(|line| line.trim().is_empty());
+    if !beside || net && line < at {
+        return false;
+    }
+    let fits = |expected: f64| (expected - tax).abs() < 0.05;
+    let added = fits(sum * rate / 100.);
+    !(added || !net && fits(sum * rate / (100. + rate)))
 }
 
 fn all_pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {
@@ -651,6 +764,11 @@ fn all_pairs<'a>(lines: &[&'a str]) -> Vec<Vec<Pair<'a>>> {
         let Some(below) = next(index + 1).filter(|below| below - index <= 2) else {
             continue;
         };
+        // The first row of a list can have a date as well.
+        let box_row = |cell: &Cell| date(cell.text).is_some() || is_label(cell.text);
+        if !rows[below].iter().all(box_row) {
+            continue;
+        }
         found[index].retain(|pair| {
             let label = row.iter().find(|cell| label_key(cell.text) == pair.label);
             let dated = date_label(&pair.label).is_some() || due_label(&pair.label);
