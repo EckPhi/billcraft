@@ -1953,7 +1953,7 @@ function docPane(d, extra, review, sourceLabel) {
       picks.changed();
     };
     // The notice about the vendor says more about another IBAN than the note in the list.
-    const mailNote = notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : null;
+    const mailNote = notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : d.email?.check?.remembered;
     const more = h("button", { type: "button", class: "btn", "aria-haspopup": "true", onclick: () => {
       const item = (label, onclick, attrs = {}) => h("button", { type: "button", class: "mi", onclick: () => { close(); return onclick(); }, ...attrs }, label);
       const close = popup(more, [
@@ -1971,7 +1971,7 @@ function docPane(d, extra, review, sourceLabel) {
             h("div", { class: "muted small" }, `${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`)),
           amount, extra?.close),
         h("div", { class: "review-scroll" },
-          h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, mailNote) : null, asked ? typeCheck : null, typeQuestion, paymentNotices, vendorUpdate.element),
+          h("div", { class: "review-questions" }, mailNote ? h("div", { class: "notice" }, h("p", {}, mailNote), extra?.confirm) : null, asked ? typeCheck : null, typeQuestion, paymentNotices, vendorUpdate.element),
           picker.element, detailEditor.parts.main, payment,
           h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
           erpPaymentLine(d.id), erpLinkLine(d.id), erpTransferLine(d.id),
@@ -3467,11 +3467,13 @@ const notAnInvoice = (d) => d.email?.check?.verdict === "not_invoice";
 /** Why BillCraft is not sure about a PDF from an email. Nothing for invoices and other sources. */
 function mailCheckNote(d) {
   const check = d.email?.check;
-  if (check?.verdict === "waiting") return h("span", { class: "small muted" }, "Checking if it is an invoice…");
-  if (check?.verdict === "uncertain") return h("span", { class: "small" }, "Not sure if it is an invoice. ", check.reason);
+  // Only the Inbox is checked.
+  if (check?.verdict === "waiting") return d.status === "pending" ? h("span", { class: "small muted" }, "Checking if it is an invoice…") : null;
+  if (check?.verdict === "uncertain") return h("span", { class: "small" }, "Not sure if it is an invoice. ", check.reason, check.remembered ? ` ${check.remembered}` : null);
   if (notAnInvoice(d)) return h("span", { class: "small" }, check.reason);
   const vendor = S.vendors.find((v) => v.id === d.vendor_id);
-  return otherIban(vendor, check?.ibans) ? h("span", { class: "small" }, `Shows another IBAN than the one saved for ${vendor.name}.`) : null;
+  const iban = otherIban(vendor, check?.ibans) ? `Shows another IBAN than the one saved for ${vendor.name}.` : null;
+  return iban || check?.remembered ? h("span", { class: "small" }, [check?.remembered, iban].filter(Boolean).join(" ")) : null;
 }
 
 function readMailsAgain(integration) {
@@ -3635,9 +3637,11 @@ function inboxPage() {
   };
   const isInvoice = async (d) => {
     if (selected === d && selectedReview.retainDraft?.() === false) return;
-    await api("POST", `/api/documents/${d.id}/is-invoice`);
-    toast("Moved to the invoices to review");
-    await reload("docs", "state");
+    const { remembered } = await api("POST", `/api/documents/${d.id}/is-invoice`) || {};
+    const vendor = S.vendors.find((v) => v.id === d.vendor_id);
+    toast([notAnInvoice(d) ? "Moved to the invoices to review." : "Saved as an invoice.",
+      remembered && vendor ? `BillCraft remembers this for ${vendor.name}.` : null].filter(Boolean).join(" "));
+    await reload("docs", "state", "vendors");
     render();
   };
   split.append(left); body.append(split);
@@ -3703,6 +3707,7 @@ function inboxPage() {
       close,
       before: [h("button", { class: "btn", onclick: () => ignore(selected) }, "Ignore"),
         inboxView.others ? h("button", { class: "btn", onclick: () => isInvoice(selected) }, "It is an invoice") : null],
+      confirm: selected.email?.check?.verdict === "uncertain" ? h("button", { class: "btn sm", onclick: () => isInvoice(selected) }, "It is an invoice") : null,
       accept: h("button", { class: "btn primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, "Accept"),
     }, selectedReview, sources.get(selected.id).label);
     pane.setAttribute("aria-label", "Invoice review");
@@ -7019,6 +7024,26 @@ function supplierObservation(field) {
       `Retrieved ${fmtTime(field.retrieved_at)}${field.effective_from ? ` · Effective from ${field.effective_from}` : ""}${field.effective_to ? ` through ${field.effective_to}` : ""}`));
 }
 
+/** What a person said about PDFs of this vendor. BillCraft uses it for the next ones. */
+function mailDecisions(vendor) {
+  const box = h("div");
+  const draw = (decisions) => box.replaceChildren(...(decisions?.length ? [
+    h("h4", {}, "Remembered decisions"),
+    h("p", { class: "small muted" }, "You said that these PDFs are invoices. BillCraft treats similar ones from this vendor the same way."),
+    ...decisions.map((decision) => h("div", { class: "row mail-decision" },
+      h("div", {}, h("div", {}, decision.document),
+        h("div", { class: "small muted" }, [decision.heading && `Heading “${decision.heading}”`, decision.file && `File name “${decision.file}”`, fmtDate(decision.created_at)].filter(Boolean).join(" · "))),
+      h("button", { type: "button", class: "btn sm", "aria-label": `Remove the decision about ${decision.document}`, onclick: async () => {
+        try { await api("DELETE", `/api/vendors/${vendor.id}/mail-decisions/${decision.id}`); } catch (error) { return fail(error); }
+        vendor.mail_decisions = vendor.mail_decisions.filter((known) => known !== decision);
+        draw(vendor.mail_decisions);
+        await reload("docs").catch(fail);
+      } }, "Remove"))),
+  ] : []));
+  draw(vendor.mail_decisions);
+  return box;
+}
+
 function vendorForm({ vendor, detected, sender, assign } = {}) {
   const sourceOrg = currentOrg;
   const data = vendor || detected?.fields || {};
@@ -7054,6 +7079,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
       inputs.sender_addresses.value = [...new Set([...addresses(), sender])].join("\n");
     } }, `Use sender address · ${sender}`) : null,
     inputField("domains", "Use one domain per line. Shared domain matches go to Inbox review."),
+    vendor ? mailDecisions(vendor) : null,
   ];
   modal(vendor ? "Edit vendor" : "Add vendor", body, [{
     label: assign ? "Create and assign" : "Save vendor", class: "primary", onclick: async () => {

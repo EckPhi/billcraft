@@ -126,3 +126,31 @@ test('emails without an invoice file say why and can be dismissed', async () => 
   world.ctx.render();
   assert.match(text(world.page()), /Emails without an invoice file.*Inbox is empty/);
 });
+
+test('the Inbox names an earlier decision that was used', () => {
+  const remembered = 'You said that “a.pdf” is an invoice. This one has the same heading.';
+  const app = withMail([mail('one', 'invoice'), mail('two', 'uncertain', 'It is headed “Mahnung”.')]);
+  app.S.docs[0].email.check.remembered = remembered;
+  app.S.docs[1].email.check.remembered = remembered;
+  app.ctx.render();
+  assert.match(app.rows()[0], /“a.pdf” is an invoice/);
+  assert.match(app.rows()[1], /Mahnung.*“a.pdf” is an invoice/);
+});
+
+test('a PDF that BillCraft is not sure about can be confirmed in its review', async () => {
+  const app = withMail([mail('letter', 'uncertain', 'It prints a total.')]);
+  app.openFirst();
+  app.ctx.api = async (method, path) => { app.requests.push({ method, path }); return { remembered: true }; };
+  const reloaded = [];
+  app.ctx.reload = async (...keys) => { reloaded.push(...keys); };
+  await app.confirm().attrs.onclick();
+  assert.ok(reloaded.includes('vendors'), 'the vendor dialog shows the decision');
+  assert.equal(app.requests.at(-1).path, '/api/documents/letter/is-invoice');
+  assert.match(app.notices.at(-1), /Saved as an invoice. BillCraft remembers this for/);
+});
+
+test('an accepted document does not say that it is being checked', () => {
+  const app = harness();
+  assert.match(text(app.ctx.mailCheckNote(mail('new', 'waiting'))), /Checking/);
+  assert.equal(app.ctx.mailCheckNote(mail('old', 'waiting', '', { status: 'accepted' })), null);
+});

@@ -25,6 +25,19 @@ An invoice that shows only other IBANs than the one saved for its vendor also st
 Auto Accept. BillCraft compares the IBANs in the text. IBANs in e-invoice data count only if no page shows one. It does
 not see an IBAN that is only in a QR code or on a page that could not be read.
 
+BillCraft remembers **It is an invoice** for the vendor of the document. The button is also next to the note on a PDF that
+BillCraft is **not sure** about. The next PDF of that vendor with the same heading, or the same file name without its
+numbers, is treated like this:
+
+- **Probably not an invoice** becomes **Not sure**, so it waits under **To review**. Auto Accept still leaves it to you.
+- **Not sure** becomes **Invoice**, also for Auto Accept, if the heading, the reason for the doubt and everything else
+  that BillCraft found are the same. The file name alone is not enough. A PDF without a heading, an invoice number or a
+  total stays **Not sure**. So does one with pages that can't be read, and one that can be a reminder, a statement or
+  another notice about a payment.
+
+The Inbox shows which decision was used. To see or remove the decisions, open the vendor under **Vendors**. They count
+only for this vendor and stay on your computer.
+
 Auto Accept therefore starts a moment after an email arrives, once the text is read. Nothing is deleted. A credit
 note counts as an invoice here, unless its e-invoice data says that it is a credit note.
 
