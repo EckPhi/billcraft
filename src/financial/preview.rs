@@ -47,6 +47,9 @@ pub(super) struct Row {
     pub findings: Vec<Finding>,
     /// The invoice already has an ERP record in BillCraft.
     linked: bool,
+    /// The ERP answered for this invoice.
+    #[serde(skip)]
+    pub searched: bool,
     #[serde(skip)]
     pub candidate: Option<Candidate>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -692,6 +695,7 @@ async fn evaluate(
             status,
             findings,
             linked: has_record,
+            searched: judged.status() < Status::Blocked,
             candidate: candidate.filter(|_| status < Status::Blocked),
             transfer_token: None,
             transfer_issue,
