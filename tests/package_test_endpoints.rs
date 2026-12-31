@@ -109,7 +109,15 @@ impl Session {
         let url = format!("{}/api/documents/upload", self.server.url);
         let (_, added) = self.send(self.http.post(url).multipart(form)).await;
         assert_eq!(added["added"], 1, "{added}");
-        self.documents().await[0]["id"].as_str().unwrap().to_owned()
+        // An export has to wait until the PDF text is checked for signs of a credit note.
+        for _ in 0..200 {
+            let document = self.documents().await[0].clone();
+            if document["type_check"]["state"] != "waiting" {
+                return document["id"].as_str().unwrap().to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("The text of the document was not read");
     }
 
     async fn documents(&self) -> Value {
