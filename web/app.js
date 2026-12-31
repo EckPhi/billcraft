@@ -7470,7 +7470,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
         try { await api(vendor ? "PATCH" : "POST", vendor ? `/api/vendors/${vendor.id}` : "/api/vendors", payload); }
         catch (error) {
           // Opening the form again then shows the current details.
-          if (vendor) await reload("vendors").catch(() => {});
+          if (vendor) await reload("vendors").then(renderInPlace, () => {});
           throw error;
         }
         toast(vendor ? "Vendor updated" : "Vendor added");

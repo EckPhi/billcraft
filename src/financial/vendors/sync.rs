@@ -436,16 +436,20 @@ fn take(store: &Store, org: &str, revision: &str) -> Result<(), Error> {
         let scope = scope(org, &connection);
         let (mut rows, mut taken) = (Vec::new(), Vec::new());
         for mut saved in ready(state, db, org, &connection)? {
-            let known = saved.row.remote.as_ref();
-            let known = known.and_then(|remote| remote.values.get(&Field::Name));
-            let other = known.is_some_and(|name| name_taken(state, org, &saved.vendor, name));
+            let Some(vendor) = vendor_of(state, org, &saved.vendor) else {
+                continue;
+            };
+            let steps: Vec<_> = saved.row.steps(vendor).map(owned).collect();
+            let other = steps.iter().any(|(field, step, _, name)| {
+                (*field, *step) == (Field::Name, Step::FromErp)
+                    && name_taken(state, org, &saved.vendor, name)
+            });
             let mut found = state.vendors.iter_mut();
             let Some(vendor) =
                 found.find(|vendor| vendor.org_id == org && vendor.id == saved.vendor)
             else {
                 continue;
             };
-            let steps: Vec<_> = saved.row.steps(vendor).map(owned).collect();
             let mut names = false;
             for (field, step, before, after) in steps {
                 if step != Step::FromErp
@@ -674,6 +678,9 @@ fn arrived(
         row.problem = ignored.then_some(Problem::Refused);
         row.retry_at = now() + AGAIN;
         keep(&tx, scope, &connection, link, &mut row, snapshot)?;
+        if ignored {
+            storage::read_at(&tx, scope, link.0, row.retry_at)?;
+        }
         Ok(tx.commit()?)
     })
 }
