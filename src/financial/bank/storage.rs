@@ -205,16 +205,16 @@ pub(in crate::financial) fn remove_account(
     Ok(())
 }
 
-/// Forgets the bank data of every connection of the organization except `keep`.
+/// Forgets the bank data of a connection.
 pub(in crate::financial) fn forget(
     db: &Connection,
     org: &str,
-    keep: Option<&str>,
+    connection: &str,
 ) -> rusqlite::Result<()> {
     for table in TABLES {
         db.execute(
-            &format!("DELETE FROM {table} WHERE org=?1 AND (?2 IS NULL OR connection<>?2)"),
-            params![org, keep],
+            &format!("DELETE FROM {table} WHERE org=?1 AND connection=?2"),
+            params![org, connection],
         )?;
     }
     Ok(())

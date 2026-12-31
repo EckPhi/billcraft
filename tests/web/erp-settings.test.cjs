@@ -27,7 +27,7 @@ async function harness(overview, responses = {}, open = (context) => context.erp
       calls.push({ method, path, body: body && JSON.parse(JSON.stringify(body)) });
       const response = responses[path] ?? overview;
       if (response instanceof Error) throw response;
-      return response;
+      return Array.isArray(response) ? response : { parked: [], ...response };
     },
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
@@ -102,17 +102,41 @@ test('a refused key keeps the input and reports that the settings were saved', a
   assert.equal(page.input('API key and secret').value, 'wrong');
 });
 
-test('a connection of another plugin is replaced only after a confirmation', async () => {
-  const page = await harness({ connection: { ...connection, package: 'other-erp', status: 'enabled' }, adapters: [adapter] });
-  assert.match(page.text(), /connected through other-erp/);
-  assert.match(page.text(), /Not set up/);
-  assert.equal(page.input('ERP address').value, '');
-  assert.equal(page.button('Remove connection'), undefined);
-  await page.click('Save');
+test('another plugin keeps its connection until a person switches', async () => {
+  const other = { ...connection, id: 'c2', revision: 'r2', package: 'other-erp', status: 'enabled' };
+  const adapters = [adapter, { ...adapter, id: 'other-erp', name: 'Other ERP' }];
+  const fresh = await harness({ connection: other, adapters });
+  assert.match(fresh.text(), /Other ERP is on in this organization/);
+  assert.match(fresh.text(), /Not set up/);
+  assert.equal(fresh.input('ERP address').value, '');
+  assert.equal(fresh.button('Remove connection'), undefined);
+  fresh.input('ERP address').value = 'https://erp.example.com';
+  await fresh.click('Save');
+  assert.equal(fresh.confirmations.length, 0);
+  assert.equal(fresh.calls.at(-1).body.revision, null);
+
+  const switched = { connection, parked: [{ ...other, status: 'disabled' }], adapters };
+  const page = await harness({ connection: other, parked: [connection], adapters }, { '/api/erp-connection/enabled': switched });
+  assert.equal(page.input('Company').value, 'Example');
+  assert.equal(page.button('Turn off'), undefined);
+  assert.equal(page.nodes().some((node) => node.attrs?.href === '#/settings/erp-mappings'), false, 'those pages show the other ERP');
+  await page.click('Turn on');
   assert.equal(page.calls.length, 1);
   await page.confirmations[0]();
-  assert.equal(page.calls.at(-1).body.revision, 'r1');
-  assert.equal(page.calls.at(-1).body.package, 'erp');
+  assert.deepEqual(page.calls.at(-1), { method: 'PUT', path: '/api/erp-connection/enabled',
+    body: { enabled: true, revision: 'r1', package_revision: 'package-1', turns_off: 'c2' } });
+  assert.match(page.text(), /ERP is on, and Other ERP is off/);
+  assert.match(page.text(), /Other ERP is also set up in this organization, but off/);
+});
+
+test('a switch is confirmed while the other connection collects invoices', async () => {
+  const other = { ...connection, id: 'c2', package: 'other-erp', unattended: true };
+  const page = await harness({ connection: other, parked: [{ ...connection, unattended: true }], adapters: [adapter] });
+  assert.match(page.text(), /This applies again once this ERP is on/);
+  await page.click('Turn on');
+  assert.equal(page.calls.length, 1);
+  await page.confirmations[0]();
+  assert.equal(page.calls.at(-1).body.turns_off, 'c2');
 });
 
 test('an enabled connection folds the request list and an unapproved one shows all of it', async () => {
@@ -138,7 +162,7 @@ test('enabling approves the listed endpoints of the reviewed package', async () 
   assert.match(page.text(), /Create and update drafts POST https:\/\/erp\.example\.com\/api\/draft/);
   await page.click('Turn on');
   assert.deepEqual(page.calls.at(-1), { method: 'PUT', path: '/api/erp-connection/enabled',
-    body: { enabled: true, revision: 'r1', package_revision: 'package-1' } });
+    body: { enabled: true, revision: 'r1', package_revision: 'package-1', turns_off: null } });
 });
 
 test('unsaved settings and credentials block the next step', async () => {
@@ -287,4 +311,71 @@ test('an administrator turns the vendor sync on', async () => {
   assert.deepEqual(page.calls.at(-1), { method: 'PUT', path, body: { revision: 'r1', vendors: true } });
   assert.match(page.text(), /The vendor sync is on/);
   assert.equal((await harness(at(null))).input(label), undefined, 'an older adapter cannot do it');
+});
+
+test('the companies come from the ERP and fill in the ID', async () => {
+  const listing = { ...adapter, endpoints: [...adapter.endpoints, { name: 'companies', operation: 'list_companies', method: 'GET', path: '/api/companies' }] };
+  assert.equal((await harness({ connection: null, adapters: [adapter] })).button('Load companies'), undefined);
+  const responses = { '/api/erp-connection/companies': [{ id: '3', label: 'Third' }] };
+  const page = await harness({ connection: null, adapters: [listing] }, responses);
+  page.input('ERP address').value = 'https://erp.example.com';
+  page.input('API key and secret').value = 'key:secret';
+  await page.click('Load companies');
+  assert.deepEqual(page.calls.at(-1), { method: 'POST', path: '/api/erp-connection/companies',
+    body: { package: 'erp', package_revision: 'package-1', origin: 'https://erp.example.com', credential: 'key:secret' } });
+  assert.equal(page.input('Company').value, '3');
+  assert.match(page.text(), /Third \(3\)/);
+
+  responses['/api/erp-connection/companies'] = [{ id: '1', label: 'First' }, { id: '3', label: 'Third' }];
+  const picker = async () => { await page.click('Load companies'); return page.input('Companies in the ERP'); };
+  page.input('Company').value = '';
+  const two = await picker();
+  assert.equal(page.input('Company').value, '');
+  two.value = '1';
+  two.onchange();
+  assert.equal(page.input('Company').value, '1');
+  page.input('Company').value = 'First';
+  page.input('Company').oninput();
+  assert.equal(two.value, '');
+  assert.equal((await picker()).value, '');
+  assert.match(page.text(), /“First” is not one of these companies/);
+  // Another key can belong to an account with other companies.
+  page.input('API key and secret').value = 'other:secret';
+  page.input('API key and secret').oninput();
+  assert.equal(page.input('Companies in the ERP'), undefined);
+  responses['/api/erp-connection/companies'] = Object.assign(new Error('Failed'), { data: { outcome: 'credential_rejected', http_status: 401 } });
+  await page.click('Load companies');
+  assert.match(page.text(), /rejected the credential\. \(HTTP 401\)/);
+  // A late answer says nothing about a key that was entered meanwhile.
+  const late = page.click('Load companies');
+  page.input('API key and secret').value = 'right:secret';
+  await late;
+  assert.match(page.text(), /address or key changed/);
+  assert.doesNotMatch(page.text(), /HTTP 401/);
+});
+
+test('a refused company is named with what the ERP expects', async () => {
+  const last_test = { tested_at: 'now', outcome: 'company_refused', http_status: 403, operations: [], health: null };
+  const odoo = { ...adapter, id: 'odoo-community', name: 'Odoo' };
+  const saved = { ...connection, package: 'odoo-community', status: 'enabled', last_test };
+  const page = await harness({ connection: saved, adapters: [odoo] }, {}, (context) => context.erpSetup('odoo-community', { id: 'plugin-1', name: 'Odoo' }));
+  assert.match(page.text(), /cannot use this company.*You entered “Example”\. Odoo expects the number of the company/);
+  assert.match(page.text(), /Organization: My Company/);
+  const older = await harness({ connection: { ...connection, status: 'enabled', last_test: { ...last_test, outcome: 'credential_rejected' } }, adapters: [adapter] });
+  assert.match(older.text(), /Either the account cannot use this company, or it lacks a right/);
+});
+
+test('after saving, the page names turning on as the open step', async () => {
+  const page = await harness({ connection, adapters: [adapter] });
+  page.input('Company').value = 'Other';
+  await page.click('Save');
+  assert.match(page.text(), /Saved, but the connection is still off\. Select Turn on/);
+  const saving = async (saved) => {
+    const page = await harness({ connection: { ...connection, ...saved }, adapters: [adapter] });
+    page.input('Company').value = 'Other';
+    await page.click('Save');
+    return page.text();
+  };
+  assert.match(await saving({ credential_saved: false }), /Saved\. Enter the API key and secret next/);
+  assert.match(await saving({ status: 'approval_required' }), /Select Approve and turn on/);
 });

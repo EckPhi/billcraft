@@ -1,5 +1,7 @@
 //! The ERP connection of an organization: settings, approval, credential and connection test.
-use super::contract::{Data, HealthState, Operation, ProviderError, Reply, Request, Scope};
+use super::contract::{
+    Company, Data, HealthState, Operation, ProviderError, Reply, Request, Scope,
+};
 use super::storage::{self, Record};
 use super::transport::{self, EndpointGrant, Failure, Observations, Observed, Scheme};
 use super::{Connection, ConnectionSettings, Cursor, HostError};
@@ -39,7 +41,7 @@ pub(super) const SETTINGS_CHANGED: Error =
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsInput {
-    /// The connection revision that the person saw, or `null` if there was no connection.
+    /// The revision that the person saw of this plugin's connection, or `null` if it had none.
     #[serde(deserialize_with = "Option::deserialize")]
     pub revision: Option<String>,
     pub package: String,
@@ -63,6 +65,9 @@ pub struct EnabledInput {
     pub revision: String,
     /// Enabling approves the endpoints of this package revision.
     pub package_revision: Option<String>,
+    /// The current connection, if it is on or collects invoices for the unattended sync, and the person
+    /// agreed to turn it off for this one.
+    pub turns_off: Option<String>,
 }
 
 /// Names the connection that the person saw, so an outdated page cannot act on another one.
@@ -74,7 +79,10 @@ pub struct RevisionInput {
 
 #[derive(Serialize)]
 pub struct Overview {
+    /// The only connection that can be on.
     connection: Option<View>,
+    /// The saved connections of other ERP plugins. They are off.
+    parked: Vec<View>,
     adapters: Vec<Adapter>,
 }
 
@@ -122,6 +130,10 @@ pub enum Outcome {
     /// The adapter answered without a successful request, so nothing proves the credential.
     NotVerified,
     CredentialRejected,
+    /// The ERP knows the account, but it cannot use this company.
+    CompanyRefused,
+    /// HTTP 403 without a reason: a missing right, or an older ERP module that refuses the company.
+    NotAllowed,
     Unreachable,
     TimedOut,
     RateLimited,
@@ -158,6 +170,11 @@ pub(super) fn adapter<'a>(state: &'a State, id: &str) -> Option<&'a PluginEntry>
             && entry.definition["id"] == id
             && package::validate(&entry.definition, true).is_ok()
     })
+}
+
+/// The name of an ERP plugin, or its ID if it is not installed.
+pub fn plugin_name(state: &State, package: &str) -> String {
+    adapter(state, package).map_or_else(|| package.to_owned(), |entry| entry.name.clone())
 }
 
 /// Identifies one installation. Reinstalling the same package also needs a new approval.
@@ -199,44 +216,44 @@ fn overview_in(
             })
         })
         .collect::<Result<_, Error>>()?;
-    let connection = storage::connection(db, org)?
-        .map(|record| {
-            let current = adapter(state, &record.package).map(package_revision);
-            let status = match (&current, &record.approval) {
-                (None, _) => Status::AdapterMissing,
-                (_, None) => Status::Disabled,
-                (Some(current), Some(approved)) if current == approved => Status::Enabled,
-                _ => Status::ApprovalRequired,
-            };
-            let live = adapter(state, &record.package)
-                .filter(|entry| super::live::supported(&entry.definition))
-                .map(|entry| {
-                    let enabled = status == Status::Enabled;
-                    super::live::view(board, db, org, &record, &entry.definition, enabled)
-                })
-                .transpose()?;
-            Ok::<_, Error>(View {
-                status,
-                live,
-                unattended: record.unattended,
-                can_sync_unattended: super::transfer::context(state, db, org, &record.revision)
-                    .is_ok_and(|context| context.can_update),
-                credential_saved: storage::has_credential(db, &state.secrets.vault, &record.id)?,
-                last_test: record
-                    .last_test
-                    .as_deref()
-                    .and_then(|text| serde_json::from_str::<TestResult>(text).ok())
-                    .filter(|test| Some(&test.package_revision) == current.as_ref()),
-                id: record.id,
-                revision: record.revision,
-                package: record.package,
-                origin: record.origin,
-                company: record.company,
+    let view = |record: Record| {
+        let current = adapter(state, &record.package).map(package_revision);
+        let status = match (&current, &record.approval) {
+            (None, _) => Status::AdapterMissing,
+            (_, None) => Status::Disabled,
+            (Some(current), Some(approved)) if current == approved => Status::Enabled,
+            _ => Status::ApprovalRequired,
+        };
+        let live = adapter(state, &record.package)
+            .filter(|entry| super::live::supported(&entry.definition))
+            .map(|entry| {
+                let enabled = status == Status::Enabled;
+                super::live::view(board, db, org, &record, &entry.definition, enabled)
             })
+            .transpose()?;
+        Ok::<_, Error>(View {
+            status,
+            live,
+            unattended: record.unattended,
+            can_sync_unattended: super::transfer::context(state, db, org, &record.revision)
+                .is_ok_and(|context| context.can_update),
+            credential_saved: storage::has_credential(db, &state.secrets.vault, &record.id)?,
+            last_test: record
+                .last_test
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<TestResult>(text).ok())
+                .filter(|test| Some(&test.package_revision) == current.as_ref()),
+            id: record.id,
+            revision: record.revision,
+            package: record.package,
+            origin: record.origin,
+            company: record.company,
         })
-        .transpose()?;
+    };
+    let parked = storage::parked(db, org)?;
     Ok(Overview {
-        connection,
+        connection: storage::connection(db, org)?.map(view).transpose()?,
+        parked: parked.into_iter().map(view).collect::<Result<_, _>>()?,
         adapters,
     })
 }
@@ -256,11 +273,27 @@ pub(super) fn with_org<T>(
     })
 }
 
-/// The organization's connection, if it is still the one that the person saw.
+/// The current connection, if it is still the one that the person saw.
 pub(super) fn seen(db: &rusqlite::Connection, org: &str, revision: &str) -> Result<Record, Error> {
     storage::connection(db, org)?
         .filter(|record| record.revision == revision)
         .ok_or(SETTINGS_CHANGED)
+}
+
+/// Like [`seen`], but for the setup, which also covers the connections of other ERP plugins.
+fn seen_any(db: &rusqlite::Connection, org: &str, revision: &str) -> Result<Record, Error> {
+    let mut all = storage::connections(db, org)?.into_iter();
+    all.find(|record| record.revision == revision)
+        .ok_or(SETTINGS_CHANGED)
+}
+
+fn of_package(
+    db: &rusqlite::Connection,
+    org: &str,
+    package: &str,
+) -> Result<Option<Record>, Error> {
+    let mut all = storage::connections(db, org)?.into_iter();
+    Ok(all.find(|record| record.package == package))
 }
 
 pub fn overview(store: &Store, org: &str) -> Result<Overview, Error> {
@@ -269,7 +302,7 @@ pub fn overview(store: &Store, org: &str) -> Result<Overview, Error> {
     })
 }
 
-/// Whether the organization has set up a connection, enabled or not.
+/// Whether the organization has a current connection, enabled or not.
 pub fn connected(store: &Store, org: &str) -> bool {
     with_org(store, org, |_, db| {
         Ok(storage::connection(db, org)?.is_some())
@@ -296,14 +329,14 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
     let origin = entered_origin(&input.origin)?.to_string();
     let company = entered_company(&input.company)?;
     with_org(store, org, |state, db| {
-        let current = storage::connection(db, org)?;
+        let current = of_package(db, org, &input.package)?;
         if current.as_ref().map(|record| &record.revision) != input.revision.as_ref() {
             return Err(SETTINGS_CHANGED);
         }
-        // Another address or adapter can be another ERP, where existing record IDs and the
-        // credential must not be used.
-        let same_erp =
-            current.filter(|record| record.origin == origin && record.package == input.package);
+        let before = current.as_ref().map(|record| record.id.clone());
+        // Another address can be another ERP, where existing record IDs and the credential must not
+        // be used.
+        let same_erp = current.filter(|record| record.origin == origin);
         if !same_erp
             .as_ref()
             .is_some_and(|record| record.company == company)
@@ -311,8 +344,6 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
             if adapter(state, &input.package).is_none() {
                 return Err(Error::Invalid("Install the ERP adapter first"));
             }
-            super::transfer::storage::guard_removal(db, org, None)
-                .map_err(connection_change_error)?;
             let record = Record {
                 id: same_erp.map_or_else(new_id, |record| record.id),
                 package: input.package,
@@ -323,17 +354,31 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
                 last_test: None,
                 unattended: false,
             };
-            super::link::storage::clear_work(db, org)?;
-            super::live::revoke(db, org)?;
-            storage::save(db, org, &record)?;
+            let tx = db.transaction()?;
+            if let Some(before) = before {
+                leave(&tx, org, &before)?;
+                super::live::revoke(&tx, &before)?;
+            }
+            storage::save(&tx, org, &record)?;
+            tx.commit()?;
         }
         overview_in(&store.erp_live, state, db, org)
     })
 }
 
+/// Ends the work for the ERP company that the connection leaves. Waiting invoices and transfers belong
+/// to the current connection, so there is nothing to do for another one.
+fn leave(tx: &rusqlite::Connection, org: &str, connection: &str) -> Result<(), Error> {
+    if storage::is_current(tx, org, connection)? {
+        super::transfer::storage::guard_removal(tx, org, None).map_err(connection_change_error)?;
+        super::link::storage::clear_work(tx, org)?;
+    }
+    Ok(())
+}
+
 pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Result<Overview, Error> {
     with_org(store, org, |state, db| {
-        let mut record = seen(db, org, &input.revision)?;
+        let mut record = seen_any(db, org, &input.revision)?;
         let secret = input.credential.as_deref().map(str::trim);
         if let Some(secret) = secret {
             let entry = adapter(state, &record.package)
@@ -346,15 +391,16 @@ pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Resul
         }
         record.revision = new_id();
         record.last_test = None;
-        storage::save_credential(db, org, &record, &state.secrets.vault, secret)
+        storage::save_credential(db, &record, &state.secrets.vault, secret)
             .map_err(Error::Storage)?;
         overview_in(&store.erp_live, state, db, org)
     })
 }
 
 pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Overview, Error> {
-    with_org(store, org, |state, db| {
-        let mut record = seen(db, org, &input.revision)?;
+    let overview = with_org(store, org, |state, db| {
+        let mut record = seen_any(db, org, &input.revision)?;
+        let other = storage::connection(db, org)?.filter(|current| current.id != record.id);
         record.approval = if input.enabled {
             let current = adapter(state, &record.package)
                 .map(package_revision)
@@ -367,14 +413,37 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
             if !storage::has_credential(db, &state.secrets.vault, &record.id)? {
                 return Err(Error::Invalid("Save the credential first"));
             }
+            // Even while it is off, unattended sync collects invoices, which the switch forgets.
+            // Without a usable plugin, the page does not show a connection as on.
+            let used = other.as_ref().filter(|other| {
+                other.unattended
+                    || other.approval.is_some() && adapter(state, &other.package).is_some()
+            });
+            if used.is_some_and(|used| input.turns_off.as_ref() != Some(&used.id)) {
+                return Err(Error::Changed(
+                    "This organization uses another ERP connection. Reload the page and try again.",
+                ));
+            }
             Some(current)
         } else {
             None
         };
         record.revision = new_id();
-        storage::save(db, org, &record)?;
+        let tx = db.transaction()?;
+        match other {
+            Some(other) if input.enabled => {
+                leave(&tx, org, &other.id)?;
+                super::live::pause(&tx, &other.id)?;
+                storage::switch(&tx, org, &record)?;
+            }
+            _ => storage::save(&tx, org, &record)?,
+        }
+        tx.commit()?;
         overview_in(&store.erp_live, state, db, org)
-    })
+    })?;
+    // Changes from the time while it was off are waiting.
+    store.erp_wanted.notify_one();
+    Ok(overview)
 }
 
 #[derive(Deserialize)]
@@ -388,21 +457,18 @@ pub struct UnattendedInput {
 pub fn set_unattended(store: &Store, org: &str, input: UnattendedInput) -> Result<Overview, Error> {
     let overview = with_org(store, org, |state, db| {
         let tx = db.transaction()?;
-        seen(&tx, org, &input.revision)?;
+        let record = seen_any(&tx, org, &input.revision)?;
         if input.unattended {
             if !super::transfer::context(state, &tx, org, &input.revision)?.can_update {
                 return Err(Error::Invalid(
                     "The ERP adapter cannot update drafts and read them back",
                 ));
             }
-        } else {
+        } else if storage::is_current(&tx, org, &record.id)? {
             super::link::storage::clear_queue(&tx, org)?;
             super::transfer::stop_unattended(&tx, org)?;
         }
-        tx.execute(
-            "UPDATE erp_connections SET unattended=?2 WHERE org_id=?1",
-            rusqlite::params![org, input.unattended],
-        )?;
+        storage::set_unattended(&tx, &record.id, input.unattended)?;
         let overview = overview_in(&store.erp_live, state, &tx, org)?;
         tx.commit()?;
         Ok(overview)
@@ -413,11 +479,17 @@ pub fn set_unattended(store: &Store, org: &str, input: UnattendedInput) -> Resul
 
 pub fn remove(store: &Store, org: &str, input: RevisionInput) -> Result<Overview, Error> {
     with_org(store, org, |state, db| {
-        seen(db, org, &input.revision)?;
+        let record = seen_any(db, org, &input.revision)?;
         let tx = db.transaction()?;
-        super::transfer::storage::guard_removal(&tx, org, None).map_err(connection_change_error)?;
-        super::link::storage::clear_work(&tx, org)?;
-        storage::remove(&tx, org)?;
+        leave(&tx, org, &record.id)?;
+        storage::remove_connection(&tx, org, &record.id)?;
+        // With only one left, it is clear which ERP the mappings, links and bank data belong to.
+        if let (None, [left]) = (
+            storage::connection(&tx, org)?,
+            storage::parked(&tx, org)?.as_slice(),
+        ) {
+            storage::switch(&tx, org, left)?;
+        }
         tx.commit()?;
         overview_in(&store.erp_live, state, db, org)
     })
@@ -545,24 +617,37 @@ pub struct TrialInput {
 const ADAPTER_CHANGED: Error =
     Error::Changed("The ERP adapter changed. Reload the page and review its endpoints again.");
 
-/// Tests settings that are not saved yet. Pressing the button allows only the two harmless
-/// questions of a test, and only this time. It saves nothing.
-pub async fn try_out(store: &Arc<Store>, org: &str, input: TrialInput) -> Result<Value, Error> {
-    let origin = entered_origin(&input.origin)?;
-    let company = entered_company(&input.company)?;
+/// Settings that are not saved yet, for the harmless questions of the setup.
+struct Trial {
+    settings: ConnectionSettings,
+    secret: String,
+    authorize: transport::Authorize,
+    /// An update of the adapter must not get the credential, because nobody reviewed its endpoints.
+    reviewed: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// Uses the entered credential, or the saved one of the same ERP. Pressing the button allows only
+/// these questions, and only this time.
+fn trial(
+    store: &Arc<Store>,
+    org: &str,
+    package: String,
+    package_revision: String,
+    (origin, company): (Url, String),
+    credential: Option<&str>,
+) -> Result<Trial, Error> {
     let (settings, secret, header) = with_org(store, org, |state, db| {
-        let entry = adapter(state, &input.package)
-            .ok_or(Error::Invalid("Install the ERP adapter first"))?;
-        if package_revision(entry) != input.package_revision {
+        let entry =
+            adapter(state, &package).ok_or(Error::Invalid("Install the ERP adapter first"))?;
+        if self::package_revision(entry) != package_revision {
             return Err(ADAPTER_CHANGED);
         }
-        let entered = input.credential.as_deref().map(str::trim);
+        let entered = credential.map(str::trim);
         let secret = match entered.filter(|secret| !secret.is_empty()) {
             Some(secret) => secret.to_owned(),
             None => {
-                let same_erp = storage::connection(db, org)?.filter(|record| {
-                    record.origin == origin.as_str() && record.package == input.package
-                });
+                let same_erp = of_package(db, org, &package)?
+                    .filter(|record| record.origin == origin.as_str());
                 let saved = same_erp
                     .map(|record| storage::credential(db, &state.secrets.vault, &record.id))
                     .transpose()?;
@@ -587,26 +672,99 @@ pub async fn try_out(store: &Arc<Store>, org: &str, input: TrialInput) -> Result
         };
         Ok((settings, secret, header))
     })?;
-    let observations = Observations::default();
-    // An update of the adapter must not get the credential, because nobody reviewed its endpoints.
     let reviewed = {
-        let (store, package) = (store.clone(), input.package);
-        let revision = input.package_revision.clone();
+        let store = store.clone();
         move || {
             store.read(|state| {
-                adapter(state, &package).is_some_and(|entry| package_revision(entry) == revision)
+                adapter(state, &package)
+                    .is_some_and(|entry| self::package_revision(entry) == package_revision)
             })
         }
     };
     let allowed = reviewed.clone();
-    let authorize = Box::new(move || allowed().then(|| header.clone()));
-    let probe = probe(store, authorize, settings, &observations).await;
-    if !reviewed() {
+    Ok(Trial {
+        settings,
+        secret,
+        authorize: Box::new(move || allowed().then(|| header.clone())),
+        reviewed: Box::new(reviewed),
+    })
+}
+
+/// Tests settings that are not saved yet. It saves nothing.
+pub async fn try_out(store: &Arc<Store>, org: &str, input: TrialInput) -> Result<Value, Error> {
+    let place = (
+        entered_origin(&input.origin)?,
+        entered_company(&input.company)?,
+    );
+    let revision = input.package_revision.clone();
+    let credential = input.credential.as_deref();
+    let trial = trial(store, org, input.package, revision, place, credential)?;
+    let observations = Observations::default();
+    let probe = probe(store, trial.authorize, trial.settings, &observations).await;
+    if !(trial.reviewed)() {
         return Err(ADAPTER_CHANGED);
     }
     let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
-    let result = test_result(probe, observed, input.package_revision, &secret);
+    let result = test_result(probe, observed, input.package_revision, &trial.secret);
     serde_json::to_value(result).map_err(|error| Error::Storage(error.into()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompaniesInput {
+    pub package: String,
+    pub package_revision: String,
+    pub origin: String,
+    /// Without one, the saved credential of the same ERP is used.
+    pub credential: Option<String>,
+}
+
+/// The companies that the account can use, so that nobody has to know their IDs. It saves nothing.
+pub async fn companies(
+    store: &Arc<Store>,
+    org: &str,
+    input: CompaniesInput,
+) -> Result<Vec<Company>, Error> {
+    // The question needs no company, but every scope has one.
+    let place = (entered_origin(&input.origin)?, "-".to_owned());
+    let revision = input.package_revision;
+    let credential = input.credential.as_deref();
+    let trial = trial(store, org, input.package, revision, place, credential)?;
+    let observations = Observations::default();
+    let failed = |error| {
+        let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
+        let (outcome, status) = outcome(Some(error), observed);
+        Error::Erp(outcome, status)
+    };
+    let connection = open(
+        store,
+        trial.authorize,
+        trial.settings,
+        &observations,
+        None,
+        None,
+    )
+    .await
+    .map_err(|error| failed(ProbeError::Host(error)))?;
+    let answer = connection.invoke(store, Request::ListCompanies, None).await;
+    if !(trial.reviewed)() {
+        return Err(ADAPTER_CHANGED);
+    }
+    let found = match answer {
+        Ok((Reply::Ok(Data::ListCompanies(found)), _)) => found,
+        Ok((Reply::Error(error), _)) => return Err(failed(ProbeError::Provider(error))),
+        Ok(_) => return Err(failed(ProbeError::Host(HostError::InvalidResponse))),
+        Err(error) => return Err(failed(ProbeError::Host(error))),
+    };
+    let text = serde_json::to_string(&found).map_err(|error| Error::Storage(error.into()))?;
+    if reveals_in_text(&text, &trial.secret) {
+        return Err(Error::Erp(Outcome::AdapterError, None));
+    }
+    let observed = *observations.lock().unwrap_or_else(|e| e.into_inner());
+    if !observed.succeeded || observed.last_failure.is_some() {
+        return Err(Error::Erp(Outcome::UnexpectedResponse, None));
+    }
+    Ok(found)
 }
 
 fn test_result(
@@ -932,7 +1090,9 @@ fn outcome(error: Option<ProbeError>, observed: Observed) -> (Outcome, Option<u1
         return match failure {
             Failure::Status(status) => {
                 let outcome = match status {
-                    401 | 403 => Outcome::CredentialRejected,
+                    401 => Outcome::CredentialRejected,
+                    403 if observed.company_refused => Outcome::CompanyRefused,
+                    403 => Outcome::NotAllowed,
                     404 | 405 => Outcome::EndpointMissing,
                     429 => Outcome::RateLimited,
                     408 | 500.. => Outcome::ErpError,

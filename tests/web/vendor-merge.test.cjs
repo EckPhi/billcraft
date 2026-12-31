@@ -13,7 +13,7 @@ const REVIEW = {
     { field: 'bank', keep: ['', ''], duplicate: ['AT611904300234573201', ''], fuller: 'duplicate' },
     { field: 'acceptance', keep: ['auto_accepted'], duplicate: ['manual_review'], fuller: null },
   ],
-  erp: [{ company: 'One', keep: { id: 'V1', label: 'Acme' }, duplicate: { id: 'V2', label: 'Acme' } }],
+  erp: [{ key: 'c/One', erp: 'Odoo', company: 'One', keep: { id: 'V1', label: 'Acme' }, duplicate: { id: 'V2', label: 'Acme' } }],
   invoices: 2, pending: 1, rules: ['Hosting'], disabled_rules: [],
 };
 
@@ -57,7 +57,7 @@ test('a merge shows what differs and sends the choices', async () => {
   radios[7].attrs.onchange();
   await action.onclick();
   assert.deepEqual(JSON.parse(JSON.stringify(requests.at(-1))), ['POST', '/api/vendors/a/merge/b', {
-    version: 'v', choices: { name: 'duplicate', bank: 'duplicate', acceptance: 'duplicate' }, erp: { One: 'duplicate' } }]);
+    version: 'v', choices: { name: 'duplicate', bank: 'duplicate', acceptance: 'duplicate' }, erp: { 'c/One': 'duplicate' } }]);
 });
 
 test('another name finds the merged vendor, but a name of its own counts more', () => {

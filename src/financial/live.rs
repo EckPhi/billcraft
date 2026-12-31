@@ -71,24 +71,37 @@ pub(super) const fn seconds(count: u64) -> Duration {
 }
 
 /// Withdraws what people in the ERP may ask for and see. The permission belongs to one company.
-pub(super) fn revoke(db: &Connection, org: &str) -> rusqlite::Result<()> {
+pub(super) fn revoke(db: &Connection, connection: &str) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE erp_live SET uploads=0, links=0, vendors=0, overview=0, address=NULL WHERE connection IN
-         (SELECT id FROM erp_connections WHERE org_id=?1)",
-        [org],
+        "UPDATE erp_live SET uploads=0, links=0, vendors=0, overview=0, address=NULL
+         WHERE connection=?1",
+        [connection],
     )?;
-    vendors::storage::stop(db, org)?;
-    forget_found(db, org)
+    pause(db, connection)
+}
+
+/// Prepares the connection for a time in which BillCraft does not follow its ERP. The permissions stay,
+/// but a person starts the sync of each vendor again, because both sides can change meanwhile.
+pub(super) fn pause(db: &Connection, connection: &str) -> rusqlite::Result<()> {
+    vendors::storage::stop(db, connection)?;
+    forget_found(db, connection)
 }
 
 /// Drops lists of invoices that are still on their way. They are made again if that is allowed.
-pub(super) fn forget_found(db: &Connection, org: &str) -> rusqlite::Result<()> {
+fn forget_found(db: &Connection, connection: &str) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE erp_requests SET result=NULL, attempts=0, due=0
-         WHERE kind IN (?2, ?3) AND (result IS NOT NULL OR answered=0) AND connection IN
-         (SELECT id FROM erp_connections WHERE org_id=?1)",
-        [org, unlinked::FIND, vendors::erp::FIND],
+         WHERE kind IN (?2, ?3) AND (result IS NOT NULL OR answered=0) AND connection=?1",
+        [connection, unlinked::FIND, vendors::erp::FIND],
     )?;
+    Ok(())
+}
+
+/// As [`forget_found`], after an invoice of the organization was deleted.
+pub(super) fn forget_found_in(db: &Connection, org: &str) -> rusqlite::Result<()> {
+    for record in storage::connections(db, org)? {
+        forget_found(db, &record.id)?;
+    }
     Ok(())
 }
 
@@ -304,8 +317,8 @@ fn saved(db: &Connection, scope: &Scope) -> rusqlite::Result<Saved> {
     Ok(found.unwrap_or_default())
 }
 
-/// Deletes what belongs to the organization's connections, except for the one to keep.
-pub(super) fn forget(db: &Connection, org: &str, keep: Option<&str>) -> rusqlite::Result<()> {
+/// Deletes what belongs to the connection.
+pub(super) fn forget(db: &Connection, connection: &str) -> rusqlite::Result<()> {
     for table in [
         "erp_live",
         "erp_requests",
@@ -313,11 +326,8 @@ pub(super) fn forget(db: &Connection, org: &str, keep: Option<&str>) -> rusqlite
         "erp_vendor_log",
     ] {
         db.execute(
-            &format!(
-                "DELETE FROM {table} WHERE connection IN
-                 (SELECT id FROM erp_connections WHERE org_id=?1 AND (?2 IS NULL OR id<>?2))"
-            ),
-            params![org, keep],
+            &format!("DELETE FROM {table} WHERE connection=?1"),
+            [connection],
         )?;
     }
     Ok(())
@@ -352,10 +362,10 @@ pub fn allow(store: &Store, org: &str, input: &RequestsInput) -> Result<service:
             params![record.id, record.company, input.uploads, input.links, input.vendors],
         )?;
         if input.vendors == Some(false) {
-            vendors::storage::stop(&tx, org)?;
+            vendors::storage::stop(&tx, &record.id)?;
         }
         if input.links == Some(false) || input.vendors == Some(false) {
-            forget_found(&tx, org)?;
+            forget_found(&tx, &record.id)?;
         }
         tx.commit()?;
         Ok(())

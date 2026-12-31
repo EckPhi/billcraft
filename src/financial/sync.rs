@@ -574,7 +574,7 @@ fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Ov
     let mut transfers = Vec::new();
     let mut active = 0;
     for job in &latest {
-        let view = job.view(db, transfer::available(state, db, job)?)?;
+        let view = job.view(state, db, transfer::available(state, db, job)?)?;
         active += usize::from(view.working());
         // A stopped transfer matters only until the invoice has an ERP record.
         let obsolete = job.stopped() && storage::get(db, &desk.scope, job.document())?.is_some();

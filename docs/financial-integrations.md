@@ -33,13 +33,24 @@ The optional `authorization` field in the manifest names the scheme in the `Auth
 
 ### Connection settings
 
-Each organization can connect one ERP. Open the ERP plugin from **Settings → Plugins** and enter the ERP address, company and credential. The page lists the requests that the adapter can make. Turning the connection on approves them for this installation of the package. After an update or a new installation, the connection is unusable until someone approves it again.
+An organization can set up several ERP plugins, and one of them can be on. Open the ERP plugin from **Settings → Plugins** and enter the ERP address, credential and company. If the adapter supports it, **Load companies** lists the companies that the account can use, and fills in the one you choose. The page lists the requests that the adapter can make. Turning the connection on approves them for this installation of the package. After an update or a new installation, the connection is unusable until someone approves it again.
 
-- Another ERP address or adapter counts as a new ERP. The connection gets a new ID, is disabled, and loses its credential and mappings. Changing only the company keeps the ID and credential, but disables the connection.
+- Each ERP plugin keeps its own connection. Setting up a second one changes nothing for the first. Turning one on turns the other off, after a confirmation. The one that is off keeps its credential, mappings, linked invoices, bank data and options, so you can switch back. See [Switch between ERPs](#switch-between-erps).
+- Another ERP address counts as a new ERP. The connection gets a new ID, is disabled, and loses its credential and mappings. Changing only the company keeps the ID and credential, but disables the connection.
 - BillCraft never returns the credential. It is stored in the instance database, which only the account running BillCraft can read, and [encrypted](setup.md#encrypt-saved-credentials) if BillCraft has a key. Browsers can only replace or remove it, and API tokens cannot use the connection.
 - Before each attempt, BillCraft checks that the connection is still enabled and unchanged, and only then reads the credential. Disabling a connection therefore also stops retries.
 - Uninstalling the adapter disables the connection and deletes its credential. The address, company and connection ID remain in case the adapter is installed again. Deleting the organization or the connection removes everything.
 - Portable backups with invoices contain the address, adapter, company and mappings, but never the credential. See [Backups](#backups).
+
+### Switch between ERPs
+
+Open the page of the ERP plugin that you want to use and select **Turn on**. The confirmation names the ERP that this turns off.
+
+- Mappings, ERP Sync, ERP Vendors, ERP Bank Data and the status in the invoice details always show the ERP that was turned on last. Nothing is sent to another one or read from it.
+- An invoice that was sent to one ERP has no ERP record in the other one, so you can send it there, too. After you switch back, BillCraft still knows the record, and does not send the invoice again. Until you send it to the new ERP, its details show the last transfer to the previous one, with its name.
+- A transfer that is not finished holds up the switch, so that BillCraft always learns its result. Wait for it, or cancel or resolve it in the invoice details.
+- Invoices that wait for the unattended sync leave the queue. Those, and invoices that you accept while an ERP is off, are not sent there by themselves after you switch back. Use the [review of existing invoices](#existing-invoices).
+- After you switch back, start the [vendor sync](#vendor-sync) of each vendor again, because its details can have changed meanwhile.
 
 ### Mappings and preview
 
@@ -47,7 +58,7 @@ Each organization can connect one ERP. Open the ERP plugin from **Settings → P
 
 - BillCraft never chooses a record itself. If the ERP links one record to a tag, the page suggests it. If several match, it lists them. Until someone chooses, the tag counts as not mapped.
 - If a tag's group is deleted, its mapping needs a new confirmation.
-- Mappings belong to one connection and company. Another company starts without mappings, and the previous ones return with the previous company. Another ERP address or adapter deletes them. Reinstalling the same adapter keeps them.
+- Mappings belong to one connection and company. Another company starts without mappings, and the previous ones return with the previous company. Another ERP address deletes them. Another ERP plugin has its own. Reinstalling the same adapter keeps them.
 - Merging two vendors moves the mapping. If they belong to different ERP records, a person chooses one. Invoices that were already sent stay linked to their ERP invoice.
 - A mapping is also the link for the [vendor sync](#vendor-sync). If the ERP renames or merges a vendor and names the new record, the mapping follows.
 - **Exclude** keeps every invoice with that tag out of the ERP. It is saved with the tag, so backups contain it. A tag that excludes invoices cannot be deleted.
@@ -64,7 +75,11 @@ Each organization can connect one ERP. Open the ERP plugin from **Settings → P
 
 An invoice that is excluded or blocked by its own data causes no request to the ERP. For the others, BillCraft sends only the IDs of vendors, tags, groups, mapped records and the document, and the invoice number. If the ERP fails, the preview stops instead of showing a status. It never considers whether an invoice is paid.
 
-**Test connection** asks for `capabilities` and `health`. It uses the settings and the credential as you entered them, before you save, and until a new credential passes this test, the button in the title bar says **Save untested**. The result names rejected credentials (401, 403), an unreachable ERP, a timeout, rate limiting (429), ERP errors (5xx) and missing endpoints (404) separately, based on what BillCraft received rather than what the adapter reports. If no request to the ERP succeeded, the test says that the credential is not verified. Adapters should therefore make an authenticated request for `health`. Operations that the adapter does not support are listed, and do not fail the test.
+**Test connection** asks for `capabilities` and `health`. It uses the settings and the credential as you entered them, before you save, and until a new credential passes this test, the button in the title bar says **Save untested**. The result names a rejected credential (401), a company that the account cannot use, a missing right (403), an unreachable ERP, a timeout, rate limiting (429), ERP errors (5xx) and missing endpoints (404) separately, based on what BillCraft received rather than what the adapter reports. If no request to the ERP succeeded, the test says that the credential is not verified. Adapters should therefore make an authenticated request for `health`. Operations that the adapter does not support are listed, and do not fail the test.
+
+Both a missing right and an unusable company give HTTP 403. The ERP tells them apart with `"code": "company"` in the JSON body of its reply to `health`. BillCraft reads only this fixed code and never shows other text from the body. Without it, the result names both as possible reasons.
+
+`list_companies` is optional and serves only the setup page. It returns up to 500 companies as `[{"id": "3", "label": "Example Ltd"}]`, and `id` is what the connection saves. No company is known yet, so the adapter must ignore `company` in the scope. BillCraft asks only when a person selects **Load companies**, and saves nothing. The adapter must make a successful request to the ERP for it.
 
 The ERP needs a certificate from a public certificate authority. BillCraft does not trust self-signed certificates or a private authority, even if the operating system does.
 
@@ -111,7 +126,7 @@ These rules decide who may change what:
 
 ### Unattended sync
 
-**Send accepted invoices automatically** on the setup page of the ERP plugin turns on unattended sync for an enabled connection. It needs an adapter that can create drafts, update them and read them back. It is off by default and after a change of the ERP or company.
+**Send accepted invoices automatically** on the setup page of the ERP plugin turns on unattended sync for an enabled connection. It needs an adapter that can create drafts, update them and read them back. It is off by default, and off again after a change of the ERP address or company.
 
 - BillCraft sends invoices that are accepted from then on. As with automatic exports, they wait until tagging rules have read the PDF text. Older invoices need the backfill.
 - It updates drafts that nobody edited in the ERP. This includes drafts that were sent before.
@@ -159,7 +174,7 @@ If one booking pays an invoice minus a credit note, the credit note is assigned 
 
 **Bookings.** The page lists the bookings of a month, including incoming ones, and what the ERP matched them with. The list is only for reading and helps to explain a payment status. Match bookings in the ERP. Bookings without an invoice, such as bank fees or a missing receipt, are also handled there, so BillCraft does not ask for a decision about them.
 
-Removing an account deletes its bookings and confirmations from BillCraft. Another ERP address or adapter deletes all of them. Another company starts without accounts, and the previous ones return with the previous company.
+Removing an account deletes its bookings and confirmations from BillCraft. Another ERP address deletes all of them. Another ERP plugin has its own. Another company starts without accounts, and the previous ones return with the previous company.
 
 ### Live connection
 
@@ -519,7 +534,7 @@ A successful empty page and unsupported operations are distinct:
 
 ### Compatibility
 
-The bank details of a transaction, `settlement` and the record kind `bank_account` were added to contract version 1 after BillCraft 2.10.0. They are optional, so earlier adapters still work. Earlier BillCraft versions reject replies that contain them, so an adapter that sends them must set `minBillCraftVersion` to the first release that supports them. The same applies to `read_changes`, `read_upload`, `answer_requests` and `send_overview`, to `upsert_credit_note`, to the fields `kind` and `credited_invoice`, and to the `kind` of an allocation. An adapter that reports the last one, a `settlement` for a credit note, or `assignments`, needs BillCraft 2.14.0. An adapter without them receives no credit notes and only sees requests that it already knows.
+The bank details of a transaction, `settlement` and the record kind `bank_account` were added to contract version 1 after BillCraft 2.10.0. They are optional, so earlier adapters still work. Earlier BillCraft versions reject replies that contain them, so an adapter that sends them must set `minBillCraftVersion` to the first release that supports them. The same applies to `read_changes`, `read_upload`, `answer_requests` and `send_overview`, to `upsert_credit_note`, to the fields `kind` and `credited_invoice`, and to the `kind` of an allocation. An adapter that reports the last one, a `settlement` for a credit note, or `assignments`, needs BillCraft 2.14.0. One that declares `list_companies` needs 2.15.0. An adapter without them receives no credit notes and only sees requests that it already knows.
 
 ## Adapter conformance
 

@@ -471,6 +471,8 @@ pub enum Operation {
     ReadVendors,
     ListVendors,
     UpdateVendor,
+    /// For the setup, before a company is known.
+    ListCompanies,
 }
 
 impl Operation {
@@ -571,6 +573,8 @@ pub enum Request {
         expected: RecordVersion,
         values: Box<VendorValues>,
     },
+    /// The companies that the account can use. The company in the scope means nothing here.
+    ListCompanies,
 }
 
 /// What is open in BillCraft. People in the ERP see it, so it names every field that they get.
@@ -723,6 +727,7 @@ impl Request {
             Self::ReadVendors { .. } => Operation::ReadVendors,
             Self::ListVendors => Operation::ListVendors,
             Self::UpdateVendor { .. } => Operation::UpdateVendor,
+            Self::ListCompanies => Operation::ListCompanies,
         }
     }
 
@@ -904,6 +909,15 @@ pub enum Data {
     ListVendors(Page<VendorSnapshot>),
     /// The vendor after the change, as the ERP saved it.
     UpdateVendor(Box<VendorSnapshot>),
+    ListCompanies(Vec<Company>),
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Company {
+    /// What the connection saves.
+    pub id: String,
+    pub label: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
