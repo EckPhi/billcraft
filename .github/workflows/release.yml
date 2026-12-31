@@ -1,6 +1,7 @@
 name: Release
 
-# The release button: Actions → Release → Run workflow. It tags main and starts CI for the tag.
+# The release button: Actions → Release → Run workflow. It waits until CI has passed on main,
+# tags main and starts CI for the tag.
 # CI builds, tests and publishes the release, then sets the next version on main.
 on:
   workflow_dispatch:
@@ -22,7 +23,8 @@ jobs:
   start:
     name: Tag main and start the release
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # The script waits up to an hour for CI on main.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:

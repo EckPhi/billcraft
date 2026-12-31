@@ -7,7 +7,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import start_release  # noqa: E402
 from start_release import ReleaseError, order  # noqa: E402
 
-PASSED = {"status": "completed", "conclusion": "success", "html_url": "https://ci"}
+PASSED = {"id": 1, "status": "completed", "conclusion": "success", "html_url": "https://ci"}
+RUNNING = {**PASSED, "status": "in_progress", "conclusion": None}
 
 
 def commit(sha, parent, login="EckPhi", files=("src/main.rs",)):
@@ -33,6 +34,7 @@ class FakeGitHub:
         self.main = None
         self.main_runs = {"old": PASSED, "new": PASSED}
         self.tag_runs = {}
+        self.later_runs = []
         self.failing_starts = 0
         self.created = []
         self.started = []
@@ -51,6 +53,13 @@ class FakeGitHub:
     def ci_run(self, branch, head_sha=None, event=None):
         return self.main_runs.get(head_sha) if branch == "main" else self.tag_runs.get(branch)
 
+    def run(self, run_id):
+        """The next state of a running CI run. The last one stays."""
+        state = self.later_runs.pop(0) if len(self.later_runs) > 1 else self.later_runs[0]
+        if isinstance(state, Exception):
+            raise state
+        return state
+
     def create_tag(self, tag, sha):
         self.created.append((tag, sha))
 
@@ -64,10 +73,11 @@ class FakeGitHub:
 class StartReleaseTest(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub()
+        self.waits = []
 
     def start(self, version="2.13.0", sha="new", main=None):
         self.github.main = main or sha
-        return start_release.start(self.github, version, sha, sleep=lambda _: None)
+        return start_release.start(self.github, version, sha, sleep=self.waits.append)
 
     def refuse(self, message, *args):
         with self.assertRaisesRegex(ReleaseError, message):
@@ -101,14 +111,49 @@ class StartReleaseTest(unittest.TestCase):
         self.refuse("already released", "2.12.0")
 
     def test_main_must_have_passed_ci(self):
-        self.github.main_runs["new"] = {**PASSED, "status": "in_progress", "conclusion": None}
-        self.refuse("still running")
         self.github.main_runs["new"] = {**PASSED, "conclusion": "failure"}
         self.refuse("did not pass")
         del self.github.main_runs["new"]
         self.refuse("has not run")
         self.github.commits["new"] = commit("new", "old", None)
         self.refuse("has not run")
+
+    def test_waits_for_running_ci(self):
+        self.github.main_runs["new"] = RUNNING
+        self.github.later_runs = [RUNNING, ReleaseError("not now"), RUNNING, PASSED]
+        self.start()
+        self.assertEqual(self.github.created, [("v2.13.0", "new")])
+        self.assertEqual(len(self.waits), 4)
+
+    def test_waiting_ends_when_ci_fails(self):
+        self.github.main_runs["new"] = RUNNING
+        self.github.later_runs = [RUNNING, {**PASSED, "conclusion": "failure"}]
+        self.refuse("did not pass")
+
+    def test_waiting_has_a_limit(self):
+        self.github.main_runs["new"] = RUNNING
+        self.github.later_runs = [RUNNING]
+        self.refuse("within an hour")
+        self.assertEqual(sum(self.waits), 3600)
+
+    def test_waiting_ends_when_github_stays_unreachable(self):
+        self.github.main_runs["new"] = RUNNING
+        self.github.later_runs = [ReleaseError("no answer")]
+        self.refuse("no answer")
+        self.assertEqual(len(self.waits), 5)
+
+    def test_waits_for_ci_to_start_after_a_merge(self):
+        states = [None, None, PASSED]
+        self.github.ci_run = lambda **_: states.pop(0)
+        self.start()
+        self.assertEqual(len(self.waits), 2)
+
+    def test_waits_for_the_change_below_a_version_bump(self):
+        self.github.commits["bump"] = bump("bump", "new")
+        self.github.main_runs["new"] = RUNNING
+        self.github.later_runs = [PASSED]
+        self.start("2.13.0", "bump")
+        self.assertEqual(self.github.created, [("v2.13.0", "bump")])
 
     def test_nothing_new_after_a_release(self):
         self.github.commits["bump"] = bump("bump", "old")
