@@ -392,7 +392,7 @@ pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Resul
 }
 
 pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Overview, Error> {
-    with_org(store, org, |state, db| {
+    let overview = with_org(store, org, |state, db| {
         let mut record = seen_any(db, org, &input.revision)?;
         let other = storage::connection(db, org)?.filter(|current| current.id != record.id);
         record.approval = if input.enabled {
@@ -434,7 +434,10 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
         }
         tx.commit()?;
         overview_in(&store.erp_live, state, db, org)
-    })
+    })?;
+    // Changes from the time while it was off are waiting.
+    store.erp_wanted.notify_one();
+    Ok(overview)
 }
 
 #[derive(Deserialize)]
