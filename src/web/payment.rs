@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-fn document(
+pub(super) fn document(
     web: &Web,
     headers: &HeaderMap,
     id: &str,
@@ -22,7 +22,7 @@ fn document(
         })
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown document"))
 }
-fn config(web: &Web, org: &str) -> Result<Setup, (StatusCode, Json<Value>)> {
+pub(super) fn config(web: &Web, org: &str) -> Result<Setup, (StatusCode, Json<Value>)> {
     let setup = web.app.store.ocr_setup(org).map_err(storage_failure)?;
     setup.ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown organization"))
 }

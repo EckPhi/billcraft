@@ -368,6 +368,11 @@ async fn bank_details_wait_for_a_person_on_the_receiving_side() {
         (&json!(OTHER_IBAN), &json!("from_erp"))
     );
     assert_eq!(world.own(&id).profile.iban, IBAN);
+    world.invoice("waits", &[]);
+    world.confirm_account("waits");
+    world
+        .no_code("waits", "other bank details in the ERP")
+        .await;
     assert_eq!(world.decides(&row, "bank", "erp").await, StatusCode::OK);
     world.synced(&id, "synced").await;
     let own = world.own(&id);
@@ -378,8 +383,11 @@ async fn bank_details_wait_for_a_person_on_the_receiving_side() {
         "sync never changes it"
     );
 
+    world.no_code("waits", "saved for").await;
+
     // The other way round, only a person in the ERP can do it.
     world.saves(&id, json!({"iban": IBAN})).await;
+    assert!(world.code("waits").await["image"].is_string());
     let row = world.synced(&id, "waiting").await;
     assert_eq!(detail(&row, "bank")["by_hand"], true);
     world.settles().await;

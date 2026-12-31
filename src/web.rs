@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 mod access;
 mod attention;
 mod booking;
+mod code;
 mod devices;
 mod financial;
 #[cfg(test)]
@@ -358,6 +359,7 @@ fn router_with_credentials(
             post(payment::template_schema),
         )
         .route("/api/documents/{id}/payment", get(payment::get))
+        .route("/api/documents/{id}/payment-code", get(code::get))
         .route(
             "/api/documents/{id}/payment/analyze",
             post(payment::analyze),

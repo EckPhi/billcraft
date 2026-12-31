@@ -225,6 +225,24 @@ pub(crate) fn attention(
     Ok(found.collect())
 }
 
+/// Whether the vendor has other bank details in the ERP, and a person still has to choose.
+pub fn bank_waits(store: &Store, org: &str, vendor: &str) -> Result<bool, Error> {
+    with_org(store, org, |state, db| {
+        let Some(record) = connections::connection(db, org)? else {
+            return Ok(false);
+        };
+        if !live::vendors_on(db, &scope(org, &record))? {
+            return Ok(false);
+        }
+        let linked = linked(state, db, org, &record)?;
+        let mut details = linked
+            .iter()
+            .filter(|linked| linked.vendor == vendor)
+            .flat_map(|linked| &linked.details);
+        Ok(details.any(|detail| detail.field == Field::Bank && detail.step != Step::ToErp))
+    })
+}
+
 #[derive(Serialize)]
 pub struct Overview {
     /// `null` without a connection.

@@ -6,6 +6,7 @@ use chrono::{Datelike, Days, NaiveDate, Utc};
 mod booking;
 mod credit_links;
 mod credit_notes;
+mod payment_code;
 
 const BANK: &str = "/api/erp-bank";
 const ACCOUNT: &str = "bank-a";

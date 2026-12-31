@@ -62,8 +62,11 @@ impl PaymentDetails<'_> {
     }
 }
 
+/// The most bytes that an EPC QR code can have.
+pub(super) const MAX_EPC: usize = 331;
+
 fn epc_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>> {
-    ensure!(bytes.len() <= 331, "Oversize EPC QR");
+    ensure!(bytes.len() <= MAX_EPC, "Oversize EPC QR");
     let charset = header_lines(bytes).nth(2).unwrap_or_default();
     if charset == b"2" {
         return Ok(bytes
@@ -128,14 +131,10 @@ fn parse_epc_text(text: &str) -> Result<PaymentDetails<'_>> {
         "Invalid EPC remittance"
     );
     ensure!(
-        at(9).chars().count() <= 35
-            && at(10).chars().count() <= 140
-            && at(11).chars().count() <= 70,
+        at(10).chars().count() <= 140 && at(11).chars().count() <= 70,
         "EPC field too long"
     );
-    if at(9).get(..2).is_some_and(|s| s.eq_ignore_ascii_case("RF")) {
-        ensure!(valid_rf(at(9)), "Invalid EPC RF reference");
-    }
+    ensure!(valid_reference(at(9)), "Invalid EPC reference");
     ensure!(
         !lines.iter().any(|line| line.chars().any(char::is_control)),
         "Invalid EPC characters"
@@ -149,6 +148,16 @@ fn parse_epc_text(text: &str) -> Result<PaymentDetails<'_>> {
         reference: Some(at(9)),
         remittance: Some(at(10)),
     })
+}
+
+/// Banks in Austria also use the structured reference without `RF`.
+pub(super) fn valid_reference(value: &str) -> bool {
+    let creditor = value.get(..2).is_some_and(|s| s.eq_ignore_ascii_case("RF"));
+    value.chars().count() <= 35 && (!creditor || valid_rf(value))
+}
+
+pub(super) fn check_epc(text: &str) -> Result<()> {
+    parse_epc_text(text).map(|_| ())
 }
 
 #[cfg(test)]
@@ -190,7 +199,7 @@ fn valid_rf(value: &str) -> bool {
         == 1
 }
 
-fn valid_amount(amount: &str, swiss: bool) -> bool {
+pub(super) fn valid_amount(amount: &str, swiss: bool) -> bool {
     let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
     (1..=9).contains(&whole.len())
         && whole.bytes().all(|b| b.is_ascii_digit())
