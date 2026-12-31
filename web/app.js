@@ -3094,7 +3094,7 @@ function erpSetup(packageId, plugin) {
     const result = h("div", { class: "setup-test" });
     const changed = () => connection ? edited() || !!credential.value.trim() : [origin, company, credential].some((input) => input.value.trim());
     // A result does not describe values that were entered later.
-    const lastTried = keptTest("erp", connection);
+    const lastTried = keptTest("erp", [connection, adapter?.package_revision]);
     const showLast = () => {
       const last = !changed() && (lastTried.details || connection?.last_test);
       result.replaceChildren(...(last ? erpTestResult(last).filter(Boolean) : []));
@@ -3112,8 +3112,10 @@ function erpSetup(packageId, plugin) {
       const values = () => ({ origin: origin.value, company: company.value, credential: credential.value.trim() || null });
       const sent = values();
       const tried = await api("POST", "/api/erp-connection/try", { package: packageId, package_revision: adapter.package_revision, ...sent });
-      if (!changed()) lastTried.details = tried;
-      if (JSON.stringify(sent) === JSON.stringify(values())) result.replaceChildren(...erpTestResult(tried).filter(Boolean));
+      if (JSON.stringify(sent) === JSON.stringify(values())) {
+        if (!changed()) lastTried.details = tried;
+        result.replaceChildren(...erpTestResult(tried).filter(Boolean));
+      }
       if (tried.outcome !== "connected") throw new Error(ERP_OUTCOMES[tried.outcome]);
       if (tried.health && tried.health.state !== "ready") throw new Error("The credential works, but the ERP reports a problem.");
       return ERP_OUTCOMES.connected;
@@ -4272,6 +4274,7 @@ function ocrSetup(id, plugin) {
         // Reading a file takes a moment, and requests go to the organization that is open.
         if (org !== currentOrg) return;
         if (secret) payload.key = secret;
+        testResults.delete(id);
         await send("PUT", path, payload, (updated) => !enabled ? (active ? "Text recognition is off" : "Saved") : !updated.key_configured ? `Saved, but the ${keyName} is missing. BillCraft sends nothing until you enter it.`
           : active ? "Saved" : info.local ? `${info.name} is on.` : `${info.name} is on. BillCraft sends new PDFs to it.`);
       } catch (error) { status.textContent = error.message; }
