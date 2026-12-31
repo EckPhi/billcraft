@@ -1,0 +1,334 @@
+//! People who sign in with their own name and password, and what they may do.
+//! Backups leave them out, like API credentials.
+use crate::store::Store;
+use anyhow::{ensure, Context, Result};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::{Argon2, PasswordHasher, PasswordVerifier};
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+
+pub const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS people (
+        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, sign_in_name TEXT UNIQUE NOT NULL,
+        role TEXT NOT NULL, all_organizations INTEGER NOT NULL, password TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS person_organizations (
+        person TEXT NOT NULL REFERENCES people(id), org TEXT NOT NULL,
+        PRIMARY KEY (person, org)
+    );";
+
+const MIN_PASSWORD: usize = 10;
+const MAX_PASSWORD: usize = 1000;
+
+/// Each role may do everything that the one before it may do.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Reader,
+    Editor,
+    Admin,
+}
+
+impl Role {
+    fn name(self) -> &'static str {
+        match self {
+            Role::Reader => "reader",
+            Role::Editor => "editor",
+            Role::Admin => "admin",
+        }
+    }
+
+    fn of(name: &str) -> rusqlite::Result<Self> {
+        match name {
+            "reader" => Ok(Role::Reader),
+            "editor" => Ok(Role::Editor),
+            "admin" => Ok(Role::Admin),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub role: Role,
+    /// Also organizations that are created later. Always true for administrators.
+    pub all_organizations: bool,
+    pub organizations: Vec<String>,
+    pub created_at: String,
+}
+
+impl Person {
+    pub fn sees(&self, org: &str) -> bool {
+        self.role == Role::Admin
+            || self.all_organizations
+            || self.organizations.iter().any(|id| id == org)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    pub name: String,
+    pub role: Role,
+    #[serde(default)]
+    pub all_organizations: bool,
+    #[serde(default)]
+    pub organizations: Vec<String>,
+    /// Needed for a new person. Otherwise the password stays.
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+/// Names that differ only in case or spaces around them are the same.
+fn sign_in_name(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+fn hash(password: &str) -> Result<String> {
+    ensure!(
+        password.chars().count() >= MIN_PASSWORD && password.len() <= MAX_PASSWORD,
+        "The password needs at least {MIN_PASSWORD} characters"
+    );
+    let hash = Argon2::default().hash_password(password.as_bytes());
+    Ok(hash
+        .map_err(|error| anyhow::anyhow!("Could not protect the password: {error}"))?
+        .to_string())
+}
+
+fn matches(password: &str, hash: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|hash| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &hash)
+            .is_ok()
+    })
+}
+
+fn load(db: &Connection, column: &str, value: &str) -> Result<Option<Person>> {
+    let sql = format!(
+        "SELECT id, name, role, all_organizations, created_at FROM people WHERE {column} = ?1"
+    );
+    let person = db.query_row(&sql, [value], row).optional()?;
+    person
+        .map(|person| with_organizations(db, person))
+        .transpose()
+}
+
+fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Person> {
+    Ok(Person {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        role: Role::of(&row.get::<_, String>(2)?)?,
+        all_organizations: row.get(3)?,
+        organizations: vec![],
+        created_at: row.get(4)?,
+    })
+}
+
+fn with_organizations(db: &Connection, mut person: Person) -> Result<Person> {
+    let mut found =
+        db.prepare_cached("SELECT org FROM person_organizations WHERE person = ?1 ORDER BY org")?;
+    let found = found.query_map([&person.id], |row| row.get(0))?;
+    person.organizations = found.collect::<rusqlite::Result<_>>()?;
+    Ok(person)
+}
+
+fn save_organizations(db: &Connection, person: &str, input: &Input) -> Result<()> {
+    db.execute(
+        "DELETE FROM person_organizations WHERE person = ?1",
+        [person],
+    )?;
+    if input.role == Role::Admin || input.all_organizations {
+        return Ok(());
+    }
+    for org in &input.organizations {
+        db.execute(
+            "INSERT OR IGNORE INTO person_organizations (person, org) VALUES (?1, ?2)",
+            [person, org],
+        )?;
+    }
+    Ok(())
+}
+
+/// Without a server password, only an administrator can manage BillCraft.
+fn keep_an_administrator(db: &Connection, server_password: bool) -> Result<()> {
+    let admins: i64 = db.query_row(
+        "SELECT count(*) FROM people WHERE role = 'admin'",
+        [],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        server_password || admins > 0,
+        "BillCraft needs an administrator, because the server has no password of its own"
+    );
+    Ok(())
+}
+
+impl Store {
+    pub fn has_people(&self) -> Result<bool> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(db.query_row("SELECT EXISTS (SELECT 1 FROM people)", [], |row| row.get(0))?)
+    }
+
+    pub fn people(&self) -> Result<Vec<Person>> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let mut found = db.prepare(
+            "SELECT id, name, role, all_organizations, created_at FROM people ORDER BY sign_in_name",
+        )?;
+        let found = found.query_map([], row)?;
+        found
+            .map(|person| with_organizations(&db, person?))
+            .collect()
+    }
+
+    pub fn person(&self, id: &str) -> Result<Option<Person>> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        load(&db, "id", id)
+    }
+
+    /// The person with this name and password. It takes as long for an unknown name, so that
+    /// nobody can find out who has access.
+    pub fn sign_in(&self, name: &str, password: &str) -> Result<Option<Person>> {
+        static NOBODY: OnceLock<String> = OnceLock::new();
+        if password.len() > MAX_PASSWORD {
+            return Ok(None);
+        }
+        let found = {
+            let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+            let sql = "SELECT id, password FROM people WHERE sign_in_name = ?1";
+            let columns = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+            let name = sign_in_name(name);
+            db.query_row(sql, [name], columns).optional()?
+        };
+        let (id, saved): (String, String) = match found {
+            Some(found) => found,
+            None => {
+                let nobody =
+                    NOBODY.get_or_init(|| hash("a password of nobody").unwrap_or_default());
+                matches(password, nobody);
+                return Ok(None);
+            }
+        };
+        if !matches(password, &saved) {
+            return Ok(None);
+        }
+        self.person(&id)
+    }
+
+    /// Adds a person, or changes the one with this ID.
+    pub fn save_person(
+        &self,
+        id: Option<&str>,
+        input: &Input,
+        server_password: bool,
+    ) -> Result<Person> {
+        let name = input.name.trim();
+        ensure!(
+            !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control),
+            "Enter a name (up to 100 characters)"
+        );
+        // Hashing takes a while, so it happens before the database is locked.
+        let password = input.password.as_deref().map(hash).transpose()?;
+        // Hold the state, so that no organization disappears. State comes before database.
+        self.read(|state| {
+            let known = |id: &String| state.organizations.iter().any(|org| org.id == *id);
+            ensure!(
+                input.organizations.iter().all(known),
+                "Unknown organization"
+            );
+            let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+            let tx = db.transaction()?;
+            let taken: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM people WHERE sign_in_name = ?1",
+                    [sign_in_name(name)],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            ensure!(
+                taken.is_none() || taken.as_deref() == id,
+                "Someone with this name already has access"
+            );
+            let all = input.role == Role::Admin || input.all_organizations;
+            let id = match id {
+                Some(id) => {
+                    let changed = tx.execute(
+                        "UPDATE people SET name = ?2, sign_in_name = ?3, role = ?4,
+                            all_organizations = ?5, password = coalesce(?6, password)
+                         WHERE id = ?1",
+                        params![
+                            id,
+                            name,
+                            sign_in_name(name),
+                            input.role.name(),
+                            all,
+                            password
+                        ],
+                    )?;
+                    ensure!(changed == 1, "This person no longer has access");
+                    id.to_owned()
+                }
+                None => {
+                    let password = password.context("Enter a password")?;
+                    let id = uuid::Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO people
+                            (id, name, sign_in_name, role, all_organizations, password, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![
+                            id,
+                            name,
+                            sign_in_name(name),
+                            input.role.name(),
+                            all,
+                            password,
+                            Utc::now().to_rfc3339()
+                        ],
+                    )?;
+                    id
+                }
+            };
+            save_organizations(&tx, &id, input)?;
+            keep_an_administrator(&tx, server_password)?;
+            let person = load(&tx, "id", &id)?.context("This person no longer has access")?;
+            tx.commit()?;
+            Ok(person)
+        })
+    }
+
+    pub fn remove_person(&self, id: &str, server_password: bool) -> Result<bool> {
+        let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM person_organizations WHERE person = ?1", [id])?;
+        let removed = tx.execute("DELETE FROM people WHERE id = ?1", [id])? > 0;
+        if removed {
+            keep_an_administrator(&tx, server_password)?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Changes the person's own password. False if the current one is wrong.
+    pub fn change_password(&self, id: &str, current: &str, new: &str) -> Result<bool> {
+        let read = |db: &Connection| -> Result<Option<String>> {
+            let sql = "SELECT password FROM people WHERE id = ?1";
+            Ok(db.query_row(sql, [id], |row| row.get(0)).optional()?)
+        };
+        let saved = read(&self.db.lock().unwrap_or_else(|p| p.into_inner()))?;
+        let Some(saved) = saved.filter(|saved| matches(current, saved)) else {
+            return Ok(false);
+        };
+        let new = hash(new)?;
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        // Another change in the meantime wins.
+        let changed = db.execute(
+            "UPDATE people SET password = ?2 WHERE id = ?1 AND password = ?3",
+            [id, &new, &saved],
+        )?;
+        Ok(changed == 1)
+    }
+}
