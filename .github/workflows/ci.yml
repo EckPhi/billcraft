@@ -173,6 +173,10 @@ jobs:
         shell: pwsh
         run: ./scripts/test-windows-installer.ps1 dist/BillCraft-Windows-x86_64.exe dist/window.png
 
+      - name: Temporary picture in the log
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: echo "PICTURE $(base64 -w0 dist/window.png)"
+
       - name: Upload the picture of the Windows app
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@v7
