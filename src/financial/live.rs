@@ -92,12 +92,18 @@ pub(super) fn forget_found(db: &Connection, org: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Drops finished lists that the ERP did not get. Until it is back, somebody can delete or exclude an invoice.
+/// Drops finished lists that the ERP did not get. Until it is back, somebody can delete or exclude an invoice, or change a vendor.
 fn search_again(db: &Connection, scope: &Scope, due: i64) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE erp_requests SET result=NULL, attempts=0, due=?4
-         WHERE connection=?1 AND company=?2 AND kind=?3 AND answered=0 AND result LIKE '%\"data\":{%'",
-        params![scope.connection, scope.company, unlinked::FIND, due],
+         WHERE connection=?1 AND company=?2 AND kind IN (?3, ?5) AND answered=0 AND result LIKE '%\"data\":{%'",
+        params![
+            scope.connection,
+            scope.company,
+            unlinked::FIND,
+            due,
+            vendors::erp::FIND
+        ],
     )?;
     Ok(())
 }

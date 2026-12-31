@@ -950,3 +950,21 @@ async fn an_open_form_does_not_undo_what_the_erp_changed() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_list_from_before_a_restart_is_made_again() {
+    let (world, live) = synced_world().await;
+    world.request("list", "find_vendors", json!({})).await;
+    drop(live);
+    // BillCraft stopped before it sent the list, and the bank account has changed since.
+    let old = json!({"request": "list", "outcome": "done", "document": null, "reason": null, "data": {"waiting_count": 99}});
+    {
+        let db = world.fixture.store.db.lock().unwrap();
+        let kept = "UPDATE erp_requests SET answered=0, result=?1 WHERE id='list'";
+        assert_eq!(db.execute(kept, [old.to_string()]).unwrap(), 1);
+    }
+    world.books().feed.results.clear();
+    let _live = world.open().await;
+    let list = world.result("list").await.data.unwrap();
+    assert_ne!(list["waiting_count"], 99);
+}
