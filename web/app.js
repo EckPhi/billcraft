@@ -2326,7 +2326,7 @@ function paymentOffer(data, reviewed) {
       for (const [name, candidate] of Object.entries(instruction[source] || {})) {
         if (!Object.hasOwn(PAYMENT_FIELDS, name)) continue;
         if (candidate?.state === "value" && candidate.value) values[name] = { candidate, instruction, source };
-        else if (["invalid", "unreadable", "unsupported"].includes(candidate?.state) && ["iban", "bic", "reference", "amount"].includes(name)) unclear = true;
+        else if (["invalid", "unreadable", "unsupported"].includes(candidate?.state) && ["iban", "bic", "reference", "amount"].includes(name) && !Object.hasOwn(reviewed, name)) unclear = true;
       }
       if (Object.keys(values).length) sources.push(values);
     }
@@ -2341,11 +2341,18 @@ function paymentOffer(data, reviewed) {
   if (Object.hasOwn(reviewed, "iban")) {
     sources = sources.filter((values) => reviewed.iban && values.iban && same("iban", values.iban.candidate.value, reviewed.iban));
   }
+  // Two payments can go to the same account. What was decided tells which one this is.
+  const identifying = ["amount", "reference"];
+  for (const name of identifying) {
+    if (!reviewed[name]) continue;
+    const agrees = (found) => found[name] && same(name, found[name].candidate.value, reviewed[name]);
+    if (sources.some(agrees)) sources = sources.filter((found) => !found[name] || agrees(found));
+  }
   const values = {};
   for (const found of sources) {
     for (const [name, value] of Object.entries(found)) {
       if (!values[name]) values[name] = value;
-      else if (!Object.hasOwn(reviewed, name) && !same(name, values[name].candidate.value, value.candidate.value)) different.add(name);
+      else if ((!Object.hasOwn(reviewed, name) || identifying.includes(name)) && !same(name, values[name].candidate.value, value.candidate.value)) different.add(name);
     }
   }
   // Two sets of values are only surely for the same payment if both have the account.
@@ -2355,7 +2362,7 @@ function paymentOffer(data, reviewed) {
   const reason = names ? `The document has different values for ${names}. Choose the right ones under Edit.`
     : separate ? "The document has more than one set of payment details. Choose the right ones under Edit."
       : unclear && !Object.hasOwn(reviewed, "iban") ? "Some payment details could not be read reliably. Check them under Edit." : null;
-  const open = Object.fromEntries(Object.entries(values).filter(([name]) => !Object.hasOwn(reviewed, name) && (name !== "currency" || values.amount)));
+  const open = Object.fromEntries(Object.entries(values).filter(([name]) => !Object.hasOwn(reviewed, name) && (name !== "currency" || (Object.hasOwn(reviewed, "amount") ? reviewed.amount : values.amount))));
   return { values: names || separate ? {} : open, reason, deviations };
 }
 
@@ -2380,7 +2387,7 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
       // A failed save keeps the draft and says why.
       await savePayment();
     } }, "Confirm account") : null;
-    const state = confirm ?? (unsaved ? h("span", { class: "small muted" }, offered.length && value("iban") && !Object.hasOwn(draft.fields, "iban") ? "Save, then confirm the account" : "Not saved yet")
+    const state = confirm ?? (unsaved ? h("span", { class: "small muted" }, !reason && offered.length && value("iban") && !Object.hasOwn(draft.fields, "iban") ? "Save, then confirm the account" : "Not saved yet")
       : draft.fields.iban ? h("span", { class: "small pay-confirmed" }, "Confirmed") : null);
     const place = Object.values(values).find((offer) => offer.candidate.evidence)?.candidate.evidence;
     view.replaceChildren(...[

@@ -101,6 +101,24 @@ test('a decided difference is settled, and an unclear printed account blocks Con
   const comma=await inboxPanel([instruction('p',{iban:candidate(A),amount:candidate('1234.56')})],{iban:A,amount:'1.234,56'});
   assert.doesNotMatch(comma.summary(),/something else/);
 });
+test('a decision picks one of two payments to the same account',async()=>{
+  const slips=[instruction('p',{iban:candidate(A),reference:candidate('R1')}),instruction('q',{iban:candidate(A),reference:candidate('R2'),amount:candidate('50.00')})];
+  const first=await inboxPanel(slips,{reference:'R1'});
+  assert.match(first.summary(),/Confirm account/); assert.doesNotMatch(first.summary(),/50\.00|R2/);
+  const neither=await inboxPanel(slips,{reference:'R3'});
+  assert.match(neither.summary(),/different values for Structured reference/); assert.doesNotMatch(neither.summary(),/Confirm account/);
+});
+test('deciding an unclear amount unblocks Confirm, and only shown values are confirmed',async()=>{
+  const slip=[instruction('p',{iban:candidate(A),amount:{...candidate('12.30','unsupported'),value:null}})];
+  assert.doesNotMatch((await inboxPanel(slip)).summary(),/Confirm account/);
+  assert.match((await inboxPanel(slip,{amount:'50.00'})).summary(),/Confirm account/);
+  const {app,section}=await inboxPanel([instruction('p',{iban:candidate(A),amount:candidate('12.30'),currency:candidate('EUR')})],{amount:''});
+  const button=app.nodes.findLast(n=>n.children.includes('Confirm account'));
+  await button.onclick({currentTarget:button});
+  assert.equal(app.calls.at(-1).body.fields.iban,A);
+  assert.ok(!('currency' in app.calls.at(-1).body.fields));
+  assert.ok(section);
+});
 test('an account that Save does not store is not shown as pending',async()=>{
   const {app,summary}=await inboxPanel([instruction('p',{iban:candidate(A)})]);
   const amount=app.nodes.find(n=>n['aria-label']==='Your Amount to pay');
