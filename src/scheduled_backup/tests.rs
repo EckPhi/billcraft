@@ -216,6 +216,8 @@ fn a_failed_backup_keeps_the_others_and_is_told_until_one_succeeds() {
     let issues = world.issues("2026-12-03T01:01:00Z");
     assert_eq!(issues.len(), 1);
     assert!(issues[0].detail.contains("failed"), "{}", issues[0].detail);
+    // The invoice can be of another organization.
+    assert!(!issues[0].detail.contains("a.pdf"));
 
     std::fs::write(&pdf, "%PDF-a").unwrap();
     world.tick("2026-12-03T01:14:00Z");
@@ -256,11 +258,78 @@ fn an_interrupted_backup_is_cleaned_up() {
     std::fs::write(&partial, "half").unwrap();
     std::fs::write(&other, "of another installation").unwrap();
     let mut record = load(&world.store).unwrap();
-    record.partial = Some(partial.clone());
+    let unplugged = world
+        .scratch
+        .path()
+        .join("unplugged/.billcraft-backup-x.partial");
+    record.partial = vec![partial.clone(), unplugged.clone()];
     store_record(&world.store, &record).unwrap();
-    world.tick("2026-12-02T01:00:00Z");
+    // Also if the schedule is off by now.
+    world
+        .save(json!({"every": "off"}), "2026-12-01T12:00:00Z")
+        .unwrap();
+    clean_up(&world.store);
     assert!(!partial.exists());
     assert!(other.exists());
+    assert_eq!(load(&world.store).unwrap().partial, [unplugged]);
+}
+
+#[test]
+fn a_clock_that_was_wrong_does_not_stop_the_backups() {
+    let world = World::new();
+    world
+        .save(json!({"hour": 3}), "2030-01-01T12:00:00Z")
+        .unwrap();
+    world.tick("2030-01-02T03:00:00Z");
+    assert_eq!(world.files().len(), 1);
+    world.tick("2026-12-05T03:00:00Z");
+    world.tick("2026-12-05T03:01:00Z");
+    assert_eq!(world.files().len(), 2);
+    // A small correction does not cause a second backup.
+    world.tick("2026-12-06T02:00:01Z");
+    world.tick("2026-12-06T01:59:59Z");
+    world.tick("2026-12-06T02:00:02Z");
+    assert_eq!(world.files().len(), 2, "two are kept");
+    let last = world.view("2026-12-06T02:01:00Z")["last"]["at"].clone();
+    assert_eq!(at(last.as_str().unwrap()), at("2026-12-06T02:00:01Z"));
+
+    std::fs::remove_dir_all(world.folder()).unwrap();
+    world.tick("2030-01-02T03:00:00Z");
+    std::fs::create_dir(world.folder()).unwrap();
+    world.tick("2026-12-07T02:00:00Z");
+    assert_eq!(
+        world.files().len(),
+        1,
+        "the next attempt does not wait until 2030"
+    );
+}
+
+#[test]
+fn files_on_a_disk_that_comes_back_are_removed_later() {
+    let world = World::new();
+    world.tick("2026-12-02T01:00:00Z");
+    world.tick("2026-12-03T01:00:00Z");
+    // Only the empty mount point is left.
+    let away = world.scratch.path().join("away");
+    std::fs::rename(world.folder(), &away).unwrap();
+    std::fs::create_dir(world.folder()).unwrap();
+    world.tick("2026-12-04T01:00:00Z");
+    std::fs::remove_dir_all(world.folder()).unwrap();
+    std::fs::rename(&away, world.folder()).unwrap();
+    world.tick("2026-12-05T01:00:00Z");
+    assert_eq!(world.files(), [name("2026-12-03"), name("2026-12-05")]);
+}
+
+#[test]
+fn the_same_folder_can_be_written_in_another_way() {
+    let world = World::new();
+    world.tick("2026-12-02T01:00:00Z");
+    let same = world.folder().join("../backups/");
+    world
+        .save(json!({"folder": same, "keep": 1}), "2026-12-02T12:00:00Z")
+        .unwrap();
+    world.tick("2026-12-03T01:00:00Z");
+    assert_eq!(world.files(), [name("2026-12-03")]);
 }
 
 #[test]

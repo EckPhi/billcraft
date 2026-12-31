@@ -720,8 +720,13 @@ fn evaluate(
     build.collection(&plugins);
     build.plugins(&plugins);
     let backup = crate::scheduled_backup::problem(state, db, &store.backups, now);
-    if let Some((state, detail)) = backup.map_err(|_| read_failed("the backups"))? {
-        build.add(Kind::Backup, "", json!([state, stable(&detail)]), detail);
+    if let Some((detail, reason)) = backup.map_err(|_| read_failed("the backups"))? {
+        build.add(
+            Kind::Backup,
+            "",
+            json!([detail, stable(&reason)]),
+            detail.into(),
+        );
     }
     let mut issues = build.issues;
     decide_all(db, &org.id, &mut issues, &uncertain, now)?;

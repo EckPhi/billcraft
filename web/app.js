@@ -5975,7 +5975,7 @@ function backupSchedule(data, redraw, content) {
   const edited = tracked(values);
   content.headActions.replaceChildren(saveBar(content, {
     changed: () => settings.paused || edited(), hint: settings.paused ? "Save to turn the backups on again" : "Unsaved changes",
-    save: async () => { clearTimeout(timer); await api("PUT", "/api/backup/schedule", values()); toast("Saved"); await redraw(); },
+    save: async () => { await api("PUT", "/api/backup/schedule", values()); clearTimeout(timer); toast("Saved"); await redraw(); },
   }));
   return [
     h("p", { class: "muted" }, "BillCraft writes the ZIP for the whole installation to a folder by itself. It has the documents and settings of every organization, and you can restore it like a downloaded one."),

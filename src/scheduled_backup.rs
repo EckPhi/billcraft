@@ -23,6 +23,12 @@ pub(crate) const SCHEMA: &str = "
 
 /// A backup that did not come this long after its time is overdue.
 const OVERDUE_HOURS: i64 = 3;
+/// The longest pause after a failure.
+const LONGEST_PAUSE: Duration = Duration::hours(4);
+/// The most backups that stay in a folder.
+const MOST: u16 = 1000;
+/// How many files BillCraft keeps in mind, including those on a disk that is not connected.
+const REMEMBERED: usize = 2 * MOST as usize;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -143,8 +149,8 @@ struct Record {
     failed: Option<Failed>,
     /// The files that may be removed later, from the oldest to the newest.
     files: Vec<Saved>,
-    /// The unfinished file of a backup that runs or was interrupted.
-    partial: Option<PathBuf>,
+    /// The unfinished files of a backup that runs or was interrupted.
+    partial: Vec<PathBuf>,
 }
 
 fn read_record(db: &Connection) -> Result<Record> {
@@ -206,8 +212,8 @@ impl Running {
         let store = &self.0;
         let attempts = load(store).ok().and_then(|record| record.failed);
         let attempts = attempts.map_or(0, |failed| failed.attempts) + 1;
-        // From 15 minutes to 4 hours.
         let pause = Duration::minutes(15) * (1 << (attempts - 1).min(4));
+        let pause = pause.min(LONGEST_PAUSE);
         *locked(&store.backups.not_before) = Some(now + pause);
         let result = write_file(store, now);
         match &result {
@@ -284,16 +290,44 @@ fn new_file(folder: &Path) -> Result<tempfile::NamedTempFile> {
         .context("BillCraft cannot write to the backup folder")
 }
 
+/// Removes files that BillCraft did not finish because it stopped. It keeps those in mind whose
+/// folder is not connected.
+fn remove_partial(record: &mut Record) {
+    record
+        .partial
+        .retain(|path| match std::fs::remove_file(path) {
+            Ok(()) => false,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                !path.parent().is_some_and(Path::is_dir)
+            }
+            Err(_) => true,
+        });
+}
+
+fn clean_up(store: &Arc<Store>) {
+    let Some(_running) = Running::start(store) else {
+        return;
+    };
+    let cleaned = load(store).and_then(|mut record| {
+        if record.partial.is_empty() {
+            return Ok(());
+        }
+        remove_partial(&mut record);
+        store_record(store, &record)
+    });
+    if let Err(error) = cleaned {
+        eprintln!("Could not remove an unfinished backup: {error:#}");
+    }
+}
+
 fn write_file(store: &Store, now: DateTime<Utc>) -> Result<Saved> {
     let schedule = store.read(|state| state.settings.backup.clone());
     let mut record = load(store)?;
-    if let Some(partial) = record.partial.take() {
-        // BillCraft stopped while it wrote this file.
-        let _ = std::fs::remove_file(partial);
-    }
+    remove_partial(&mut record);
     let folder = check_folder(&schedule.folder)?;
     let mut file = new_file(folder)?;
-    record.partial = Some(file.path().into());
+    let partial = file.path().to_path_buf();
+    record.partial.push(partial.clone());
     store_record(store, &record)?;
     let contents = Contents {
         documents: true,
@@ -310,7 +344,7 @@ fn write_file(store: &Store, now: DateTime<Utc>) -> Result<Saved> {
         folder: schedule.folder.clone(),
         name,
     };
-    record.partial = None;
+    record.partial.retain(|path| *path != partial);
     record.failed = None;
     record.last = Some(saved.clone());
     record.files.push(saved.clone());
@@ -359,29 +393,35 @@ fn remove_old(store: &Store) -> Result<()> {
         let backup = &state.settings.backup;
         (backup.folder.clone(), usize::from(backup.keep.max(1)))
     });
+    let current = full(Path::new(&folder));
     let mut record = load(store)?;
-    record.files.retain(|file| {
-        file.folder != folder
-            || match file.path().symlink_metadata() {
-                Ok(found) => found.is_file() && found.len() == file.size,
-                Err(error) => error.kind() != ErrorKind::NotFound,
-            }
-    });
-    let here = record.files.iter().filter(|file| file.folder == folder);
-    let mut extra = here.count().saturating_sub(keep);
-    record.files.retain(|file| {
-        if extra == 0 || file.folder != folder {
-            return true;
+    let (mut kept, mut files) = (0, Vec::new());
+    // From the newest to the oldest.
+    for file in record.files.into_iter().rev() {
+        if file.folder != folder && full(Path::new(&file.folder)) != current {
+            files.push(file);
+            continue;
         }
-        extra -= 1;
-        match std::fs::remove_file(file.path()) {
-            Ok(()) => false,
-            Err(error) => {
-                eprintln!("Could not remove the old backup {}: {error}", file.name);
-                true
+        match file.path().symlink_metadata() {
+            // Somebody else wrote this one.
+            Ok(found) if !found.is_file() || found.len() != file.size => {}
+            Ok(_) if kept < keep => {
+                kept += 1;
+                files.push(file);
             }
+            Ok(_) => {
+                if let Err(error) = std::fs::remove_file(file.path()) {
+                    eprintln!("Could not remove the old backup {}: {error}", file.name);
+                    files.push(file);
+                }
+            }
+            // Its disk may come back.
+            Err(_) => files.push(file),
         }
-    });
+    }
+    files.truncate(REMEMBERED);
+    files.reverse();
+    record.files = files;
     store_record(store, &record)
 }
 
@@ -412,8 +452,11 @@ fn due(schedule: &Schedule, record: &Record, now: DateTime<Utc>) -> bool {
         return false;
     };
     let last = record.last.as_ref().map(|last| last.at);
-    // The clock may have been wrong before.
-    let done = last.max(schedule.since).map(|done| done.min(now));
+    // If the clock was wrong before, these can be in the future.
+    let known = [last, schedule.since].into_iter().flatten();
+    let done = known
+        .filter(|done| *done <= now + Duration::minutes(10))
+        .max();
     done.is_none_or(|done| time > done)
 }
 
@@ -433,7 +476,7 @@ fn tick(store: &Arc<Store>, now: DateTime<Utc>) {
     }
     locked(&store.backups.due_since).get_or_insert(now);
     let wait = *locked(&store.backups.not_before);
-    if wait.is_some_and(|wait| now < wait) {
+    if wait.is_some_and(|wait| now < wait && wait - now <= LONGEST_PAUSE) {
         return;
     }
     if let Some(running) = Running::start(store) {
@@ -443,6 +486,8 @@ fn tick(store: &Arc<Store>, now: DateTime<Utc>) {
 }
 
 pub(crate) async fn worker(store: Arc<Store>) {
+    let shared = store.clone();
+    std::thread::spawn(move || clean_up(&shared));
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         let store = store.clone();
@@ -471,7 +516,7 @@ pub(crate) fn save(store: &Store, input: Input, now: DateTime<Utc>) -> Result<()
     ensure!(input.hour < 24, "Choose an hour from 0 to 23");
     ensure!(input.weekday < 7, "Choose a day of the week");
     ensure!(
-        (1..=1000).contains(&input.keep),
+        (1..=MOST).contains(&input.keep),
         "Keep between 1 and 1000 backups"
     );
     let timezone = input.timezone.trim();
@@ -517,8 +562,12 @@ pub(crate) fn save(store: &Store, input: Input, now: DateTime<Utc>) -> Result<()
     Ok(())
 }
 
+/// The path without links, or as it is if the folder is missing.
+fn full(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.into())
+}
+
 fn inside(data: &Path, folder: &str) -> bool {
-    let full = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
     !folder.is_empty() && full(Path::new(folder)).starts_with(full(data))
 }
 
@@ -537,7 +586,8 @@ pub(crate) fn view(store: &Store, now: DateTime<Utc>) -> Result<Value> {
     }))
 }
 
-/// Why somebody has to look at the backups: the kind of problem and a text about it.
+/// Why somebody has to look at the backups: a text for everybody, and the reason, which only
+/// administrators may see. It can name an invoice of another organization.
 pub(crate) fn problem(
     state: &State,
     db: &Connection,
@@ -550,12 +600,12 @@ pub(crate) fn problem(
         return Ok(None);
     }
     if let Some(failed) = record.failed {
-        let detail = format!("The scheduled backup failed. {}", failed.error);
-        return Ok(Some(("failed", detail)));
+        let text = "The scheduled backup failed. An administrator finds the reason under Settings → Backup & Restore";
+        return Ok(Some((text, failed.error)));
     }
     let since = *locked(&work.due_since);
     let overdue = since.is_some_and(|since| now - since >= Duration::hours(OVERDUE_HOURS));
-    Ok(overdue.then(|| ("overdue", "The scheduled backup is overdue".into())))
+    Ok(overdue.then(|| ("The scheduled backup is overdue", String::new())))
 }
 
 #[cfg(test)]

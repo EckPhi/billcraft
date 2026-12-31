@@ -296,7 +296,8 @@ Under **Settings → Backup & Restore → Scheduled backups**, BillCraft can wri
 day or every week. It contains the documents and settings of all organizations.
 
 - **Folder.** Enter the full path of a folder that exists. BillCraft does not create it, because a missing folder can
-  mean that its disk is not connected. Choose a folder on another disk: the page warns if it is inside the data folder,
+  mean that its disk is not connected. For a disk that is not always connected, choose a subfolder on it, because an
+  empty mount point can stay when the disk is gone. Choose a folder on another disk: the page warns if it is inside the data folder,
   because losing that disk loses both.
 - **Backups to keep.** After a new backup is complete, BillCraft removes its own oldest ones from the folder. It never
   removes other files, and none that somebody changed. If you choose another folder, the backups in the old one stay.
@@ -304,7 +305,7 @@ day or every week. It contains the documents and settings of all organizations.
 - **Credentials** are left out unless you turn them on. The ZIP is not encrypted, so everyone who can read it can use them.
 - **Back up now** writes a backup with the saved settings at once. It counts as one of the backups to keep.
 - **If something goes wrong,** the existing backups stay as they are. BillCraft tries again after 15 minutes, later
-  after up to 4 hours. Until a backup succeeds, the failure is shown on the page and under **Open Issues**, also if a
+  after up to 4 hours. Until a backup succeeds, the failure is shown on the page with its reason, and under **Open Issues**, also if a
   backup is 3 hours overdue. To get a message, turn on **Backups** under **Settings → Notifications**.
 - You can use BillCraft during a backup, and it does not interrupt collecting. An unfinished file starts with a dot
   and ends with `.partial`.
