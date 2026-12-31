@@ -1086,7 +1086,10 @@ pub(super) fn amounts(doc: &Document) -> (Option<Money>, Option<Money>, Vec<TaxL
     };
     // The caller has the currency, which can be missing.
     let currency = "XXX";
-    let kind = InvoiceKind::of(&doc.doc_type).unwrap_or_default();
+    let kind = match doc.doc_type.as_str() {
+        "refund" | "outgoing_credit_note" => InvoiceKind::CreditNote,
+        _ => InvoiceKind::Invoice,
+    };
     if let Ok((total, subtotal, taxes)) = draft_amounts(doc, kind, &amount, currency) {
         return (Some(total), subtotal, taxes);
     }

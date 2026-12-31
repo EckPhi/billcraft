@@ -193,6 +193,9 @@ async fn invoices_and_payments_are_read_without_bank_details() {
     let token = office.token(&world.fixture.org, "finance");
     for wrong in [
         "limit=0",
+        "tags=",
+        "type=invoice,",
+        "payment_status=",
         "limit=501",
         "overdu=true",
         "tags=other",
@@ -207,6 +210,14 @@ async fn invoices_and_payments_are_read_without_bank_details() {
         assert_eq!(code, StatusCode::BAD_REQUEST, "{wrong}: {reply}");
         assert!(reply["error"].is_string());
     }
+
+    for wrong in ["standing=", "standing=late", "invoic=b-part"] {
+        let path = format!("{PAYMENTS}?{wrong}");
+        let (code, _) = office.request(&token, None, &path).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{wrong}");
+    }
+    let none = office.read(&format!("{PAYMENTS}?invoice=d-local")).await;
+    assert_eq!(none["items"], json!([]));
 
     // The pages contain everything once, and their revisions do not depend on the check.
     let mut cursor = String::new();
@@ -244,6 +255,20 @@ async fn invoices_and_payments_are_read_without_bank_details() {
 #[tokio::test]
 async fn credit_notes_have_one_sign_and_no_connection_means_unknown() {
     let world = World::new().await;
+    for (id, amount) in [("out", -5.0), ("unclear", 50.0)] {
+        world.invoice(id, &[]);
+        world.edit(id, |doc| doc.amount = Some(amount));
+    }
+    world.edit("out", |doc| doc.doc_type = "outgoing_credit_note".into());
+    world.edit("unclear", |doc| {
+        doc.vendor.clear();
+        doc.type_check = Some(crate::type_check::TypeCheck::Waiting {
+            export: false,
+            collected: Some(-50.0),
+        });
+        let line = [(TaxField::TaxAmount, Some("ten".into()))];
+        doc.invoice_details.tax_breakdown = Some(vec![line.into()]);
+    });
     world.invoice("note", &[]);
     world.edit("note", |doc| {
         doc.doc_type = "refund".into();
@@ -267,7 +292,18 @@ async fn credit_notes_have_one_sign_and_no_connection_means_unknown() {
             reply["bank_data"],
             json!({"connected": false, "observed_at": null})
         );
-        let row = &reply["items"][0];
+        let unclear = find(&reply, "unclear");
+        assert_eq!(unclear["type_confirmed"], false);
+        for unknown in [&unclear["tax_lines"], &unclear["vendor"]["name"]] {
+            assert_eq!(unknown, &Value::Null);
+        }
+        let out = find(&reply, "out");
+        assert_eq!(
+            (&out["total"]["amount"], &out["tax_lines"]),
+            (&json!("5"), &json!([]))
+        );
+        let row = find(&reply, "note");
+        assert_eq!(row["type_confirmed"], true);
         assert_eq!(row["total"], json!({"amount": "12.5", "currency": null}));
         assert_eq!(row["payment"]["reason"], "no_bank_data");
         assert_eq!(row["payment"]["overdue"], false);

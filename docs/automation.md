@@ -182,18 +182,20 @@ rows that a complete copy, without filters, does not contain.
 | --- | --- |
 | `id`, `revision` | See above |
 | `type` | `invoice`, `refund` (a credit note), `receipt`, `outgoing_invoice`, `outgoing_credit_note` or `other` |
+| `type_confirmed` | `false` while BillCraft still has to find out whether it is an invoice or a credit note |
 | `number`, `invoice_date`, `due_date` | As reviewed in BillCraft |
 | `vendor` | `id` and `name` |
 | `tags` | The tags that apply, after rules and manual changes, each with `id`, `name` and `group` (`id` and `name`, or `null`). Buildings, cost centers and categories are tags in their groups |
 | `service_period` | `{"from", "through"}` for the whole invoice |
 | `item_service_periods` | The different periods of its line items |
 | `total`, `net`, `tax` | The amounts of the document. `tax` is the sum of `tax_lines` |
-| `tax_lines` | `rate`, `net` and `tax` for each tax rate |
+| `tax_lines` | `rate`, `net` and `tax` for each tax rate. Empty if the invoice has none, and `null` if they are unclear |
 | `erp` | `record`, `state` (`draft`, `posted`, `cancelled` or `deleted`) and `url` of the linked ERP record, or `null` |
 | `payment` | What the ERP and the bank bookings say, see below |
 
-The amounts of a credit note are positive, whatever sign the supplier printed. So subtract those of
-type `refund` when you add up costs.
+The amounts of a credit note are positive, whatever sign is printed on it. So subtract those of type
+`refund` when you add up costs, and `outgoing_credit_note` when you add up income. Leave out items
+with `"type_confirmed": false`, because nobody knows yet whether to add or to subtract them.
 
 | Field of `payment` | Meaning |
 | --- | --- |
@@ -209,8 +211,8 @@ type `refund` when you add up costs.
 An unpaid invoice can have been paid after `covered_through`. A due date or a QR code never counts as
 a payment.
 
-Every filter narrows the list. An unknown filter or value is refused with status 400, so a typing
-mistake never returns too much. Lists are separated by commas.
+Every filter narrows the list. An unknown filter, or an unknown or empty value, is refused with
+status 400, so a mistake never returns too much. Lists are separated by commas.
 
 | Filter | Finds invoices |
 | --- | --- |

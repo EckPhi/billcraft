@@ -89,6 +89,17 @@ impl Collector {
     }
 }
 
+/// A list with commas. An empty part is an error, because a program that lost a value would otherwise
+/// get everything.
+fn list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let text = String::deserialize(d)?;
+    let parts: Vec<_> = text.split(',').map(|part| part.trim().to_owned()).collect();
+    if parts.iter().any(String::is_empty) {
+        return Err(serde::de::Error::custom("a filter has an empty value"));
+    }
+    Ok(parts)
+}
+
 /// The days that a filter allows, or `None` without a filter.
 fn days(from: Option<NaiveDate>, through: Option<NaiveDate>) -> Result<Option<DateRange>, Error> {
     if from.is_none() && through.is_none() {
@@ -145,10 +156,10 @@ fn amount(money: Option<&Money>) -> Value {
 pub struct InvoiceQuery {
     limit: Option<usize>,
     cursor: String,
-    #[serde(rename = "type", deserialize_with = "crate::database::list")]
+    #[serde(rename = "type", deserialize_with = "list")]
     types: Vec<String>,
     vendor: Option<String>,
-    #[serde(deserialize_with = "crate::database::list")]
+    #[serde(deserialize_with = "list")]
     tags: Vec<String>,
     tag_mode: TagMode,
     /// Invoices with any tag of this group.
@@ -161,7 +172,7 @@ pub struct InvoiceQuery {
     /// Invoices with a confirmed payment that was booked on these days.
     booked_from: Option<NaiveDate>,
     booked_through: Option<NaiveDate>,
-    #[serde(deserialize_with = "crate::database::list")]
+    #[serde(deserialize_with = "list")]
     payment_status: Vec<String>,
     overdue: Option<bool>,
 }
@@ -386,6 +397,9 @@ fn invoice(catalog: &Catalog<'_>, doc: &Document, found: Found) -> Value {
                 "tax": own(line.amount.as_ref())})
         })
         .collect();
+    // Without a clear reading, "no taxes" would be a guess.
+    let printed = doc.invoice_details.tax_breakdown.iter().flatten().count();
+    let lines = (printed == lines.len()).then_some(lines);
     let tags: Vec<_> = catalog
         .effective(&doc.org_id, &doc.tags)
         .into_iter()
@@ -401,10 +415,11 @@ fn invoice(catalog: &Catalog<'_>, doc: &Document, found: Found) -> Value {
     json!({
         "id": doc.id,
         "type": doc.doc_type,
+        "type_confirmed": crate::type_check::open(doc).is_none(),
         "number": Some(&doc.invoice_id).filter(|number| !number.is_empty()),
         "invoice_date": doc.date.parse::<NaiveDate>().ok(),
         "due_date": due(doc),
-        "vendor": {"id": doc.vendor_id, "name": doc.vendor},
+        "vendor": {"id": doc.vendor_id, "name": Some(&doc.vendor).filter(|name| !name.is_empty())},
         "tags": tags,
         "service_period": details.service_period().ok().flatten().map(dates),
         "item_service_periods": items,
@@ -426,7 +441,7 @@ pub struct PaymentQuery {
     invoice: Option<String>,
     booked_from: Option<NaiveDate>,
     booked_through: Option<NaiveDate>,
-    #[serde(deserialize_with = "crate::database::list")]
+    #[serde(deserialize_with = "list")]
     standing: Vec<String>,
 }
 
@@ -448,28 +463,44 @@ pub fn payments(store: &Store, org: &str, query: PaymentQuery) -> Result<Page, E
         let Some(scope) = scope.filter(|_| !feeds.is_empty()) else {
             return Ok(page.page(&feeds));
         };
-        let links: HashMap<_, _> = link::storage::all(db, &scope, false)?
-            .into_iter()
-            .map(|link| (link.record.clone(), link))
-            .collect();
         let documents: HashMap<_, _> = state
             .documents
             .iter()
             .filter(|doc| listed(doc, org))
             .map(|doc| (doc.id.as_str(), doc))
             .collect();
+        // Programs can ask for one invoice after another, so this must not read all of them.
+        let chosen = match &query.invoice {
+            Some(id) => {
+                let known = documents.contains_key(id.as_str());
+                let link = link::storage::get(db, &scope, id)?.filter(|_| known);
+                let Some(link) = link else {
+                    return Ok(page.page(&feeds));
+                };
+                Some(link)
+            }
+            None => None,
+        };
+        let links = match &chosen {
+            Some(link) => vec![link.clone()],
+            None => link::storage::all(db, &scope, false)?,
+        };
+        let links: HashMap<_, _> = links
+            .into_iter()
+            .map(|link| (link.record.clone(), link))
+            .collect();
         let of = |record: &str| {
             let link = links.get(record);
             let doc = link.and_then(|link| documents.get(link.document.as_str()));
             (link, doc.copied())
         };
-        let mut found: Vec<_> = storage::facts::<Allocation>(db, &scope, Filter::All)?
+        let filter = match &chosen {
+            Some(link) => Filter::Invoice(&link.record),
+            None => Filter::All,
+        };
+        let mut found: Vec<_> = storage::facts::<Allocation>(db, &scope, filter)?
             .into_iter()
             .filter(|known| booked.is_none_or(|days| days.contains(known.item.booking_date)))
-            .filter(|known| {
-                query.invoice.is_none()
-                    || query.invoice.as_ref() == of(&known.item.invoice.id).1.map(|doc| &doc.id)
-            })
             .map(|known| {
                 let record = &known.item.version.record;
                 let account = record.account.as_deref().unwrap_or_default();

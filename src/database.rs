@@ -399,7 +399,7 @@ impl From<List> for Vec<String> {
     }
 }
 
-pub(crate) fn list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+fn list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     Ok(<List as serde::Deserialize>::deserialize(d)?.into())
 }
 
