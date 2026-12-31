@@ -87,6 +87,27 @@ and without that password everyone can open it. Then add the people again. Every
 The window of the desktop app needs no sign-in for its local data, unless its data folder contains people. To give programs access, use
 [automation credentials](automation.md). Their scope `read` is the read-only role for one organization.
 
+### Passkeys and codes
+
+People add these on the same page as their password. Each change asks for the password again.
+
+- **Passkeys** sign in with a fingerprint, face or PIN, without a name and password. They need an address with HTTPS
+  and a name, such as `https://billcraft.example.com`, or `http://localhost`. A passkey belongs to the address where
+  it was added, so add a new one if the address changes. The window of the desktop app may not offer passkeys.
+- **Codes** from an authenticator app are asked for after the password. Each code works once, and the clock of the
+  server has to be right. BillCraft shows ten recovery codes when codes are turned on. Each replaces one code from the
+  app if the phone is lost.
+
+The password still signs in beside a passkey, so turn on codes too if a password alone should not be enough. If someone
+lost their passkey, they sign in with their password and remove it. If they lost their phone and the recovery codes, an
+administrator chooses **Lost device** under **Settings → People**. Then the password alone signs in again.
+
+The server password has no second step. Set it to an empty string if nobody should sign in with it (see above).
+After five wrong passwords or codes for one name, BillCraft waits before it checks the next one. Someone who keeps
+guessing can hold up sign-ins with that person's password, but not with their passkey. The secrets of the authenticator
+apps are [encrypted](#encrypt-saved-credentials) like other credentials. Without the encryption key, only passkeys and
+recovery codes work. If the key is lost for good, an administrator chooses **Lost device**.
+
 ## Desktop and external instances
 
 The desktop app displays the same web interface as the server in its own window.

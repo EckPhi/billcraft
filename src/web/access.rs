@@ -12,6 +12,90 @@ pub(super) struct Session {
     pub since: Instant,
 }
 
+/// Slows down guessing.
+pub(super) struct Slowdown {
+    /// Of passwords, for each name. A stranger can trigger this one, so it is short. Someone who
+    /// keeps guessing can still hold up the password of a person, but not their passkey.
+    pub passwords: Attempts,
+    /// Of codes, for each person. Only someone who knows the password gets this far.
+    pub codes: Attempts,
+    /// Of the password of someone who is signed in.
+    pub own: Attempts,
+}
+
+impl Default for Slowdown {
+    fn default() -> Self {
+        Self {
+            passwords: Attempts::new(15),
+            codes: Attempts::new(15 * 60),
+            own: Attempts::new(60),
+        }
+    }
+}
+
+/// The attempts that failed or still run, for each name.
+pub(super) struct Attempts {
+    /// The longest wait in seconds.
+    longest: u64,
+    open: Mutex<HashMap<String, (u32, Instant)>>,
+}
+
+impl Attempts {
+    const FREE: u32 = 5;
+    const MAX_NAMES: usize = 10_000;
+    /// Seconds after which earlier attempts are forgotten.
+    const MEMORY: u64 = 60 * 60;
+
+    fn new(longest: u64) -> Self {
+        Self {
+            longest,
+            open: Default::default(),
+        }
+    }
+
+    /// Nobody has a longer name.
+    fn key(name: &str) -> String {
+        name.chars().take(200).collect()
+    }
+
+    /// Counts an attempt before its check, so that many at once do not get through together.
+    /// `succeeded` takes it back.
+    pub fn start(&self, name: &str) -> Result<(), (StatusCode, Json<Value>)> {
+        let mut open = self.open.lock().unwrap();
+        let name = Self::key(name);
+        let earlier = open.get(&name).copied();
+        let earlier = earlier.filter(|(_, last)| last.elapsed().as_secs() < Self::MEMORY);
+        let (count, last) = earlier.unwrap_or((0, Instant::now()));
+        let wait = match count.checked_sub(Self::FREE) {
+            Some(more) => 2u64.saturating_pow(more + 1).min(self.longest),
+            None => 0,
+        };
+        let left = wait.saturating_sub(last.elapsed().as_secs());
+        if left > 0 {
+            return Err(err(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("Too many wrong attempts. Try again in {left} seconds"),
+            ));
+        }
+        if !open.contains_key(&name) && open.len() >= Self::MAX_NAMES {
+            open.retain(|_, (_, last)| last.elapsed().as_secs() < Self::MEMORY);
+            // Made-up names have few attempts, so they go before the one that somebody guesses.
+            if open.len() >= Self::MAX_NAMES {
+                let least = open.iter().min_by_key(|(_, entry)| **entry);
+                if let Some(least) = least.map(|(name, _)| name.clone()) {
+                    open.remove(&least);
+                }
+            }
+        }
+        open.insert(name, (count.saturating_add(1), Instant::now()));
+        Ok(())
+    }
+
+    pub fn succeeded(&self, name: &str) {
+        self.open.lock().unwrap().remove(&Self::key(name));
+    }
+}
+
 /// The sender of a request that is not automation.
 #[derive(Clone, Debug)]
 pub(super) enum Caller {
@@ -71,6 +155,7 @@ const READER: &[(&str, &[&str])] = &[
             "/api/erp-payments/{}",
             "/api/credit-links/{}",
             "/api/supplier-providers",
+            "/api/account/devices",
         ],
     ),
     (
@@ -79,6 +164,13 @@ const READER: &[(&str, &[&str])] = &[
             "/api/invoices",
             "/api/documents/zip",
             "/api/documents/export-validation",
+            "/api/account/passkeys/start",
+            "/api/account/passkeys",
+            "/api/account/passkeys/{}/remove",
+            "/api/account/codes/start",
+            "/api/account/codes",
+            "/api/account/codes/remove",
+            "/api/account/recovery-codes",
         ],
     ),
     ("PUT", &["/api/account/password"]),

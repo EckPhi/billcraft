@@ -9,6 +9,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
+pub mod devices;
+
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS people (
         id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, sign_in_name TEXT UNIQUE NOT NULL,
@@ -87,8 +89,16 @@ pub struct Input {
     pub password: Option<String>,
 }
 
+/// The outcome of a sign-in with name and password.
+pub enum SignIn {
+    Accepted(Person),
+    WrongPassword,
+    /// The password is right, but this person also uses codes.
+    NeedsCode(Person),
+}
+
 /// Names that differ only in case or spaces around them are the same.
-fn sign_in_name(name: &str) -> String {
+pub fn sign_in_name(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
@@ -96,11 +106,21 @@ fn new_stamp() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-fn hash(password: &str) -> Result<String> {
+/// Whether someone could have this password.
+pub fn possible_password(password: &str) -> bool {
+    password.len() <= MAX_PASSWORD
+}
+
+pub fn check_new_password(password: &str) -> Result<()> {
     ensure!(
-        password.chars().count() >= MIN_PASSWORD && password.len() <= MAX_PASSWORD,
+        password.chars().count() >= MIN_PASSWORD && possible_password(password),
         "The password needs at least {MIN_PASSWORD} characters"
     );
+    Ok(())
+}
+
+fn hash(password: &str) -> Result<String> {
+    check_new_password(password)?;
     let hash = Argon2::default().hash_password(password.as_bytes());
     Ok(hash
         .map_err(|error| anyhow::anyhow!("Could not protect the password: {error}"))?
@@ -199,12 +219,12 @@ impl Store {
         load(&db, "id", id)
     }
 
-    /// The person with this name and password. It takes as long for an unknown name, so that
+    /// Checks a name and password. It takes as long for an unknown name, so that
     /// nobody can find out who has access.
-    pub fn sign_in(&self, name: &str, password: &str) -> Result<Option<Person>> {
+    pub fn sign_in(&self, name: &str, password: &str) -> Result<SignIn> {
         static NOBODY: OnceLock<String> = OnceLock::new();
-        if password.len() > MAX_PASSWORD {
-            return Ok(None);
+        if !possible_password(password) {
+            return Ok(SignIn::WrongPassword);
         }
         let found = {
             let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
@@ -219,14 +239,22 @@ impl Store {
                 let nobody =
                     NOBODY.get_or_init(|| hash("a password of nobody").unwrap_or_default());
                 matches(password, nobody);
-                return Ok(None);
+                return Ok(SignIn::WrongPassword);
             }
         };
         if !matches(password, &saved) {
-            return Ok(None);
+            return Ok(SignIn::WrongPassword);
         }
-        // Not if the password changed during the check.
-        Ok(self.person(&id)?.filter(|person| person.stamp == stamp))
+        // Not if the password changed, or codes were turned on, during the check.
+        let person = self.person(&id)?.filter(|person| person.stamp == stamp);
+        let Some(person) = person else {
+            return Ok(SignIn::WrongPassword);
+        };
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(match devices::needs_code(&db, &id)? {
+            true => SignIn::NeedsCode(person),
+            false => SignIn::Accepted(person),
+        })
     }
 
     /// Adds a person, or changes the one with this ID.
@@ -318,6 +346,7 @@ impl Store {
         let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let tx = db.transaction()?;
         tx.execute("DELETE FROM person_organizations WHERE person = ?1", [id])?;
+        devices::remove_all(&tx, id)?;
         let removed = tx.execute("DELETE FROM people WHERE id = ?1", [id])? > 0;
         if removed {
             keep_an_administrator(&tx, server_password)?;

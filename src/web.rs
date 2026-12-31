@@ -2,7 +2,7 @@
 use crate::api_auth::Credential;
 use crate::model::*;
 use crate::notifications::MailServer;
-use crate::people::Role;
+use crate::people::{devices::Code, Person, Role, SignIn};
 use crate::plugin_store::package;
 use crate::runner::App;
 use crate::store::IntakeError;
@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 mod access;
 mod attention;
 mod booking;
+mod devices;
 mod financial;
 #[cfg(test)]
 mod mcp_tests;
@@ -68,6 +69,10 @@ pub struct Web {
     sessions: Mutex<HashMap<String, access::Session>>,
     /// Checking a password takes much memory, so only a few run at once.
     password_checks: tokio::sync::Semaphore,
+    slowdown: access::Slowdown,
+    /// Requests to devices to sign in with a passkey, and to add one.
+    sign_in_ceremonies: Mutex<HashMap<String, devices::Ceremony>>,
+    add_ceremonies: Mutex<HashMap<String, devices::Ceremony>>,
     password: Option<String>,
     upload_token: Option<String>,
     /// When each credential sent its notifications of the last minute.
@@ -245,6 +250,9 @@ fn router_with_credentials(
         app,
         sessions: Default::default(),
         password_checks: tokio::sync::Semaphore::new(2),
+        slowdown: Default::default(),
+        sign_in_ceremonies: Default::default(),
+        add_ceremonies: Default::default(),
         password,
         upload_token,
         notified: Default::default(),
@@ -260,7 +268,16 @@ fn router_with_credentials(
             "/api/people/{id}",
             patch(people::edit).delete(people::remove),
         )
+        .route("/api/people/{id}/devices", delete(devices::reset))
         .route("/api/account/password", put(people::change_password))
+        .route("/api/account/devices", get(devices::list))
+        .route("/api/account/passkeys/start", post(devices::add_start))
+        .route("/api/account/passkeys", post(devices::add))
+        .route("/api/account/passkeys/{id}/remove", post(devices::remove))
+        .route("/api/account/codes/start", post(devices::codes_start))
+        .route("/api/account/codes", post(devices::use_codes))
+        .route("/api/account/codes/remove", post(devices::stop_codes))
+        .route("/api/account/recovery-codes", post(devices::recovery_codes))
         .route("/api/state", get(state))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/settings/mail-test", post(test_mail_server))
@@ -576,6 +593,8 @@ fn router_with_credentials(
         .route("/icon/{name}", get(icon))
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/login", post(login))
+        .route("/api/login/passkey/start", post(devices::sign_in_start))
+        .route("/api/login/passkey", post(devices::sign_in))
         .route("/api/logout", post(logout))
         .route("/api/auth", get(auth_status))
         .merge(crate::mcp::router(web.app.clone()))
@@ -846,6 +865,7 @@ async fn auth_status(State(web): S, headers: HeaderMap) -> ApiResult {
         "role": caller.map(|caller| caller.role()),
         "people": people,
         "serverPassword": web.password.is_some(),
+        "passkeys": web.app.store.has_passkeys().map_err(|_| access::storage_unavailable())?,
     })))
 }
 
@@ -855,6 +875,9 @@ struct LoginBody {
     #[serde(default)]
     name: String,
     password: String,
+    /// Of the authenticator app, or a recovery code.
+    #[serde(default)]
+    code: Option<String>,
 }
 
 const WRONG_PASSWORD_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
@@ -869,22 +892,16 @@ async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
             _ => return wrong_password("Wrong password").await,
         }
     } else {
-        let Ok(_slot) = web.password_checks.acquire().await else {
-            return access::storage_unavailable().into_response();
-        };
-        let store = web.app.store.clone();
-        let checked =
-            tokio::task::spawn_blocking(move || store.sign_in(&b.name, &b.password)).await;
-        drop(_slot);
-        match checked.unwrap_or_else(|error| Err(error.into())) {
-            Ok(Some(person)) => Some((person.id, person.stamp)),
-            Ok(None) => return wrong_password("Wrong name or password").await,
-            Err(error) => {
-                eprintln!("Could not check a password: {error:#}");
-                return access::storage_unavailable().into_response();
-            }
+        match person_with_password(&web, b).await {
+            Ok(person) => Some((person.id, person.stamp)),
+            Err(refused) => return refused,
         }
     };
+    signed_in(&web, person)
+}
+
+/// Starts a session for a person, or for the server password.
+fn signed_in(web: &Web, person: Option<(String, String)>) -> Response {
     let token = format!("{}{}", new_id(), new_id());
     let since = Instant::now();
     let mut sessions = web.sessions.lock().unwrap();
@@ -893,6 +910,55 @@ async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
     let age = access::SESSION_SECONDS;
     let cookie = format!("ir_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}");
     ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response()
+}
+
+async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Response> {
+    let failed = |error: anyhow::Error| {
+        eprintln!("Could not check a sign-in: {error:#}");
+        access::storage_unavailable().into_response()
+    };
+    // It would not cost a check, and so fill the list of names cheaply.
+    if !crate::people::possible_password(&b.password) {
+        return Err(wrong_password("Wrong name or password").await);
+    }
+    let name = crate::people::sign_in_name(&b.name);
+    let slowdown = &web.slowdown;
+    let started = slowdown.passwords.start(&name);
+    started.map_err(IntoResponse::into_response)?;
+    let slot = web.password_checks.acquire().await;
+    let slot = slot.map_err(|error| failed(error.into()))?;
+    let store = web.app.store.clone();
+    let checked = tokio::task::spawn_blocking(move || store.sign_in(&b.name, &b.password));
+    let checked = checked.await.unwrap_or_else(|error| Err(error.into()));
+    drop(slot);
+    let person = match checked.map_err(failed)? {
+        SignIn::WrongPassword => return Err(wrong_password("Wrong name or password").await),
+        SignIn::Accepted(person) => {
+            slowdown.passwords.succeeded(&name);
+            return Ok(person);
+        }
+        SignIn::NeedsCode(person) => person,
+    };
+    slowdown.passwords.succeeded(&name);
+    let Some(code) = b.code else {
+        let asked =
+            json!({"error": "Enter the code from your authenticator app", "needsCode": true});
+        return Err((StatusCode::UNAUTHORIZED, Json(asked)).into_response());
+    };
+    let started = slowdown.codes.start(&person.id);
+    started.map_err(IntoResponse::into_response)?;
+    match web.app.store.use_code(&person, &code).map_err(failed)? {
+        Code::Right => {
+            slowdown.codes.succeeded(&person.id);
+            Ok(person)
+        }
+        Code::Wrong => Err(wrong_password("Wrong code. Each code works only once").await),
+        Code::Unreadable => {
+            slowdown.codes.succeeded(&person.id);
+            let message = "BillCraft cannot check codes from the app now, because its encryption key is missing. Use a recovery code";
+            Err(err(StatusCode::UNAUTHORIZED, message).into_response())
+        }
+    }
 }
 
 async fn wrong_password(message: &str) -> Response {
@@ -7054,6 +7120,8 @@ mod tag_tests {
 mod access_tests;
 #[cfg(test)]
 mod auth_tests;
+#[cfg(test)]
+mod devices_tests;
 
 #[cfg(test)]
 mod plugin_source_tests;

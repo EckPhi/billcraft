@@ -2,21 +2,21 @@ use super::*;
 use axum::http::Request;
 use tower::ServiceExt;
 
-struct Server {
+pub(super) struct Server {
     router: Router,
-    app: Arc<App>,
+    pub app: Arc<App>,
     _directory: tempfile::TempDir,
 }
 
-struct Answer {
-    status: StatusCode,
-    body: Value,
-    cookie: Option<String>,
+pub(super) struct Answer {
+    pub status: StatusCode,
+    pub body: Value,
+    pub cookie: Option<String>,
 }
 
 impl Server {
     /// Two organizations, "first" and "second", with one invoice and one integration each.
-    fn new(password: Option<&str>) -> Self {
+    pub fn new(password: Option<&str>) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(crate::store::Store::open(directory.path()).unwrap());
         store.update(|s| {
@@ -48,7 +48,7 @@ impl Server {
         }
     }
 
-    fn add(&self, name: &str, role: &str, orgs: &[&str]) -> String {
+    pub fn add(&self, name: &str, role: &str, orgs: &[&str]) -> String {
         let input =
             json!({"name": name, "role": role, "organizations": orgs, "password": "long enough"});
         let input = serde_json::from_value(input).unwrap();
@@ -56,8 +56,21 @@ impl Server {
         person.id
     }
 
-    async fn send(
+    pub async fn send(
         &self,
+        cookie: &str,
+        method: &str,
+        path: &str,
+        org: Option<&str>,
+        body: Value,
+    ) -> Answer {
+        self.send_from(None, cookie, method, path, org, body).await
+    }
+
+    /// As a browser at this address.
+    pub async fn send_from(
+        &self,
+        origin: Option<&str>,
         cookie: &str,
         method: &str,
         path: &str,
@@ -72,6 +85,9 @@ impl Server {
             .header("X-BillCraft-Admin", "1");
         if let Some(org) = org {
             request = request.header("X-Org", org);
+        }
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
         }
         let request = request.body(Body::from(body.to_string())).unwrap();
         let response = self.router.clone().oneshot(request).await.unwrap();
@@ -93,7 +109,7 @@ impl Server {
         self.send("", "POST", "/api/login", None, body).await
     }
 
-    async fn sign_in(&self, name: &str) -> String {
+    pub async fn sign_in(&self, name: &str) -> String {
         let password = if name.is_empty() {
             "server"
         } else {
@@ -104,7 +120,7 @@ impl Server {
         answer.cookie.unwrap()
     }
 
-    async fn get(&self, cookie: &str, path: &str) -> Answer {
+    pub async fn get(&self, cookie: &str, path: &str) -> Answer {
         self.send(cookie, "GET", path, None, Value::Null).await
     }
 }
@@ -115,7 +131,7 @@ async fn people_sign_in_with_their_name_beside_the_server_password() {
     let auth = server.get("", "/api/auth").await.body;
     assert_eq!(
         auth,
-        json!({"required": true, "signedIn": false, "role": null, "people": false, "serverPassword": true})
+        json!({"required": true, "signedIn": false, "role": null, "people": false, "serverPassword": true, "passkeys": false})
     );
     // Clients that know no names, such as an older page, still sign in.
     let old = json!({"password": "server"});
@@ -323,6 +339,9 @@ async fn the_browser_window_closes_when_an_administrator_loses_access() {
         app: server.app.clone(),
         sessions: Mutex::new(HashMap::from([("token".into(), session)])),
         password_checks: tokio::sync::Semaphore::new(1),
+        slowdown: Default::default(),
+        sign_in_ceremonies: Default::default(),
+        add_ceremonies: Default::default(),
         password: Some("server".into()),
         upload_token: None,
         notified: Default::default(),
@@ -365,6 +384,12 @@ async fn changes_to_a_person_count_at_once() {
     let wrong = json!({"current": "wrong", "new": "even longer than before"});
     let wrong = server.send(&cookie, "PUT", own, None, wrong).await;
     assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    // A new password that is too short is not an attempt to guess the current one.
+    for _ in 0..6 {
+        let short = json!({"current": "long enough", "new": "short"});
+        let short = server.send(&cookie, "PUT", own, None, short).await;
+        assert_eq!(short.status, StatusCode::BAD_REQUEST);
+    }
     let second_device = server.sign_in("Person").await;
     let new = json!({"current": "long enough", "new": "even longer than before"});
     let new = server.send(&cookie, "PUT", own, None, new).await;
