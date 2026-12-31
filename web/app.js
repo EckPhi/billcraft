@@ -1069,14 +1069,16 @@ function typeCheckNote(d, beforeAnswer) {
   if (check?.state !== "asked") return null;
   const why = { heading: (sign) => `The document says “${sign.text}”.`, negative_total: (sign) => `The total is negative: “${sign.text}”.`, e_invoice: () => "The e-invoice data says that it is a credit note." };
   const answer = async (type) => {
+    let done;
     try {
-      // Answering loads the document again.
-      beforeAnswer(type);
+      // Answering loads the document again. Until then, the form must not save the old type.
+      done = beforeAnswer(type);
       await api("POST", `/api/documents/${d.id}/type`, { type });
       toast(type === "refund" ? "Saved as a credit note" : "It stays an invoice");
       await reload("docs", "state");
       render();
     } catch (error) { fail(error); }
+    finally { done?.(); }
   };
   return h("div", { class: "notice", role: "group", "aria-label": "Invoice or credit note?" },
     h("b", {}, "Invoice or credit note?"),
@@ -1441,6 +1443,11 @@ function docPane(d, extra, review, sourceLabel) {
     toast("BillCraft is still saving. Try again in a moment.", true);
     return false;
   };
+  const holdForAnswer = () => {
+    if (saving) throw new Error("Wait for the invoice to finish saving.");
+    saving = true;
+    return () => { saving = false; };
+  };
   const save = async (accepting = false) => {
     if (saving) return stillSaving();
     if (review && !accepting && payment?.savePayment && !(await payment.savePayment())) return false;
@@ -1490,8 +1497,10 @@ function docPane(d, extra, review, sourceLabel) {
       d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : "");
     const readingNodes = h("div", {});
     const typeCheck = typeCheckNote(d, (type) => {
+      const done = holdForAnswer();
       if (edited.has("type")) f.type.value = type;
       retainDraft();
+      return done;
     });
     const asked = d.type_check?.state === "asked";
     reading.element.children[1].append(added, pdfTextLine(d) ?? "", asked ? "" : typeCheck ?? "", readingNodes);
@@ -1559,6 +1568,7 @@ function docPane(d, extra, review, sourceLabel) {
       pdfTextLine(d),
       typeCheckNote(d, () => {
         if (changedFields().length || detailEditor.hasChanges()) throw new Error("Save your changes first, then answer the question.");
+        return holdForAnswer();
       }),
       paymentPanel(d, receiveInvoiceSuggestions, undefined, false, false),
       detailEditor.accounts,

@@ -24,7 +24,7 @@ const button = (note, label) => walk(note).find((node) => node.tag === 'button' 
 
 test('the question shows the words and the page, and saves the answer', async () => {
   const { context, calls, pages } = harness();
-  const note = context.typeCheckNote(asked([{ kind: 'heading', page: 1, text: 'Gutschrift Nr. 12' }, { kind: 'negative_total', page: null, text: '-5.00' }, { kind: 'e_invoice', page: null, text: '' }]), () => calls.push('kept'));
+  const note = context.typeCheckNote(asked([{ kind: 'heading', page: 1, text: 'Gutschrift Nr. 12' }, { kind: 'negative_total', page: null, text: '-5.00' }, { kind: 'e_invoice', page: null, text: '' }]), () => { calls.push('kept'); });
   assert.match(text(note), /Invoice or credit note\?.*The document says “Gutschrift Nr. 12”.*negative: “-5.00”.*e-invoice data says/);
   button(note, 'Page 1').attrs.onclick();
   assert.equal(pages[0].quote, 'Gutschrift Nr. 12');
@@ -43,6 +43,18 @@ test('unsaved entries stop the answer', async () => {
   const note = context.typeCheckNote(asked([]), () => { throw new Error('Save first'); });
   await button(note, 'Invoice').attrs.onclick();
   assert.deepEqual([problems.length, calls.length], [1, 0]);
+});
+
+test('the form is held until the answer is saved and drawn', async () => {
+  const { context, calls } = harness();
+  const note = context.typeCheckNote(asked([]), () => { calls.push('held'); return () => calls.push('released'); });
+  await button(note, 'Credit note').attrs.onclick();
+  assert.deepEqual(calls.map((call) => Array.isArray(call) ? call[0] : call), ['held', 'POST', 'Saved as a credit note', 'render', 'released']);
+  context.api = async () => { throw new Error('offline'); };
+  context.fail = () => calls.push('failed');
+  calls.length = 0;
+  await button(note, 'Credit note').attrs.onclick();
+  assert.deepEqual(calls, ['held', 'failed', 'released']);
 });
 
 test('only an open question asks, and a missing check is named', () => {

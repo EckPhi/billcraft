@@ -806,6 +806,32 @@ test('an account is matched by its IBAN, not by its bank', async () => {
   assert.deepEqual(saved.map((row) => [row.iban, row.reference]), [['AT1', 'x'], ['AT2', 'b'], ['AT3', 'd']]);
 });
 
+test('nothing is saved from the form while an answer about the type is saved', async () => {
+  for (const review of [{}, undefined]) {
+    const { ctx, nodes, requests } = harness();
+    const said = [];
+    ctx.toast = (message) => said.push(message);
+    ctx.fail = (error) => said.push(error.message);
+    const waiting = [];
+    ctx.api = (method, url, body) => new Promise((done) => { requests.push({ method, url, body }); waiting.push(done); });
+    ctx.docPane({ id: 'doc', type: 'invoice', status: review ? 'pending' : 'accepted', provider: 'local', date: '', metadata: {}, type_check: { state: 'asked', signs: [] } }, undefined, review);
+    const press = (label) => nodes.filter((node) => node.tag === 'button' && node.children.includes(label)).at(-1).attrs.onclick();
+    const answer = press('Credit note');
+    await press('Save');
+    assert.deepEqual(requests.map((request) => request.method), ['POST']);
+    waiting.shift()();
+    await answer;
+    // The other way round, the answer waits for the save.
+    const save = press('Save');
+    await new Promise(setImmediate);
+    await press('Credit note');
+    assert.deepEqual(requests.map((request) => request.method), ['POST', 'PATCH']);
+    waiting.shift()();
+    await save;
+    assert.match(said.join(' '), /still saving.*finish saving/);
+  }
+});
+
 test('the Inbox asks only one of the two questions about a credit note', () => {
   const { ctx } = harness();
   const text = (node) => typeof node === 'object' && node ? (node.children ?? []).flat(Infinity).map(text).join('') : String(node ?? '');

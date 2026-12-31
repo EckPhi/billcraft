@@ -325,6 +325,28 @@ async fn a_self_billed_invoice_stays_one_and_is_not_asked_about_again() {
 }
 
 #[tokio::test]
+async fn a_confirmed_type_is_an_answer() {
+    // The page can still show the state before the text was read.
+    for text in [Some(read(CREDIT)), None] {
+        let world = World::new();
+        world.add("doc", "local");
+        world.app.auto_export("doc".into());
+        world.status("doc", BLOCKED).await;
+        if let Some(text) = &text {
+            world.save("doc", text);
+        }
+        let open = open(&world.doc("doc"));
+        // The form always sends its type. That alone does not confirm it.
+        let edit = json!({"type": "invoice", "invoice_ocr_reviewed": ["amount"]});
+        world.ask("PATCH", "/api/documents/doc", edit).await;
+        assert_eq!(super::open(&world.doc("doc")), open);
+        let edit = json!({"type": "invoice", "invoice_ocr_reviewed": ["type"]});
+        world.ask("PATCH", "/api/documents/doc", edit).await;
+        world.sent("folder").await;
+    }
+}
+
+#[tokio::test]
 async fn an_edited_type_is_an_answer() {
     let world = World::new();
     world.add("doc", "local");

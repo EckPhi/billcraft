@@ -1884,7 +1884,8 @@ async fn doc_patch(
                 &v["invoice_vendor_details"],
             );
             if let Some(x) = v.get("type").and_then(|x| x.as_str()) {
-                if DOC_TYPES.contains(&x) && d.doc_type != x {
+                let confirmed = reviewed("type") && crate::type_check::undecided(d);
+                if DOC_TYPES.contains(&x) && (d.doc_type != x || confirmed) {
                     answered = Some(crate::type_check::answer(d, x, &s.destinations));
                 }
             }

@@ -91,6 +91,11 @@ pub fn open(doc: &Document) -> Option<Open> {
     }
 }
 
+/// A person can still confirm the type, because the check found signs or is not complete.
+pub fn undecided(doc: &Document) -> bool {
+    matches!(&doc.type_check, Some(check) if !matches!(check, TypeCheck::Answered { .. }))
+}
+
 /// Uploads, scans and emails are saved as invoices without knowing it.
 fn assumed(doc: &Document) -> bool {
     doc.doc_type == "invoice" && matches!(doc.provider.as_str(), "local" | "scan" | "email")
