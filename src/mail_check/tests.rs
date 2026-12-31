@@ -461,7 +461,9 @@ mod intake {
             Some(crate::type_check::Open::Question)
         );
         assert_eq!(doc.status, DocStatus::Accepted);
-        mail.exports();
+        // What the export worker does with the job of Auto Accept.
+        assert_eq!(mail.exports(), 1);
+        crate::type_check::export_waits(&mail.app.store, &doc.id);
         let path = format!("/api/documents/{}/type", doc.id);
         let (status, _) = mail.ask("POST", &path, json!({"type": "refund"})).await;
         assert_eq!(status, StatusCode::OK);

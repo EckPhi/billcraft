@@ -896,10 +896,13 @@ async fn incomplete_and_unsupported_documents_are_blocked_without_asking_the_erp
     let changes: [(&str, Change); 15] = [
         ("type_question", |doc| {
             let signs = Vec::new();
-            doc.type_check = Some(crate::type_check::TypeCheck::Asked { signs, new: true });
+            doc.type_check = Some(crate::type_check::TypeCheck::Asked {
+                signs,
+                export: true,
+            });
         }),
         ("type_not_checked", |doc| {
-            doc.type_check = Some(crate::type_check::TypeCheck::Waiting);
+            doc.type_check = Some(crate::type_check::TypeCheck::Waiting { export: false });
         }),
         ("not_accepted", |doc| doc.status = DocStatus::Pending),
         ("deleted", |doc| doc.deleted_at = Some(chrono::Utc::now())),

@@ -29,11 +29,20 @@ test('the question shows the words and the page, and saves the answer', async ()
   button(note, 'Page 1').attrs.onclick();
   assert.equal(pages[0].quote, 'Gutschrift Nr. 12');
   await button(note, 'Credit note').attrs.onclick();
-  assert.equal(calls[0].slice(0, 2).join(' '), 'POST /api/documents/d/type');
-  assert.equal(calls[0][2].type, 'refund');
-  assert.equal(calls[1], 'kept');
+  assert.equal(calls[0], 'kept');
+  assert.equal(calls[1].slice(0, 2).join(' '), 'POST /api/documents/d/type');
+  assert.equal(calls[1][2].type, 'refund');
   await button(note, 'Invoice').attrs.onclick();
   assert.ok(calls.some((call) => call[2]?.type === 'invoice'));
+});
+
+test('unsaved entries stop the answer', async () => {
+  const { context, calls } = harness();
+  const problems = [];
+  context.fail = (error) => problems.push(error.message);
+  const note = context.typeCheckNote(asked([]), () => { throw new Error('Save first'); });
+  await button(note, 'Invoice').attrs.onclick();
+  assert.deepEqual([problems.length, calls.length], [1, 0]);
 });
 
 test('only an open question asks, and a missing check is named', () => {

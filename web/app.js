@@ -1068,8 +1068,9 @@ function typeCheckNote(d, beforeAnswer) {
   const why = { heading: (sign) => `The document says “${sign.text}”.`, negative_total: (sign) => `The total is negative: “${sign.text}”.`, e_invoice: () => "The e-invoice data says that it is a credit note." };
   const answer = async (type) => {
     try {
+      // Answering loads the document again.
+      beforeAnswer(type);
       await api("POST", `/api/documents/${d.id}/type`, { type });
-      beforeAnswer();
       toast(type === "refund" ? "Saved as a credit note" : "It stays an invoice");
       await reload("docs", "state");
       render();
@@ -1340,7 +1341,12 @@ function docPane(d, extra, review, sourceLabel) {
     h("div", { class: "meta" },
       h("div", { class: "muted small", style: "margin-bottom:10px" }, `Added via ${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
       pdfTextLine(d),
-      typeCheckNote(d, () => { if (review) retainDraft(); }),
+      typeCheckNote(d, (type) => {
+        if (!review && (changedFields().length || detailEditor.hasChanges())) throw new Error("Save your changes first, then answer the question.");
+        if (!review) return;
+        if (edited.has("type")) f.type.value = type;
+        retainDraft();
+      }),
       paymentPanel(d, receiveInvoiceSuggestions, undefined, false, Boolean(review)),
       detailEditor.accounts,
       review ? picker.element : h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),

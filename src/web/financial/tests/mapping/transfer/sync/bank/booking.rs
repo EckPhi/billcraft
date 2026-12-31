@@ -413,7 +413,7 @@ async fn exclusions_are_explicit_and_a_broken_package_writes_nothing() {
     let signs = Vec::new();
     ask(Some(crate::type_check::TypeCheck::Asked {
         signs,
-        new: true,
+        export: true,
     }));
     let view = office.preview(&dest, day(1, 1)).await;
     let blocked = view["blocked"].as_array().unwrap();

@@ -597,7 +597,12 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
     while let Some(job) = rx.recv().await {
         let resumed = matches!(&job, ExportJob::Auto { dest_id, .. } if dest_id.is_some());
         let (doc_ids, dest_filter, manual, partial, send_partial) = match job {
-            ExportJob::Auto { doc_id, dest_id } => (vec![doc_id], dest_id, false, vec![], false),
+            ExportJob::Auto { doc_id, dest_id } => {
+                if dest_id.is_none() {
+                    crate::type_check::export_waits(&app.store, &doc_id);
+                }
+                (vec![doc_id], dest_id, false, vec![], false)
+            }
             ExportJob::Manual {
                 doc_ids,
                 dest_id,

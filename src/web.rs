@@ -1414,23 +1414,24 @@ async fn doc_type(
     if !DOC_TYPES.contains(&body.doc_type.as_str()) {
         return Err(bad("Unknown document type"));
     }
-    let new = web
+    let waited = web
         .app
         .store
         .update_documents(|s| {
             let mut docs = s.documents.iter_mut();
             let doc = docs.find(|d| d.id == id && d.org_id == org.id && d.deleted_at.is_none())?;
-            Some(crate::type_check::answer(doc, &body.doc_type))
+            let dests = &s.destinations;
+            Some(crate::type_check::answer(doc, &body.doc_type, dests))
         })
         .map_err(storage_failure)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "Not found"))?;
-    continue_export(&web.app, id, new);
+    continue_export(&web.app, id, waited);
     ok()
 }
 
 /// Sends a document on after a person chose its type.
-fn continue_export(app: &App, id: String, new: bool) {
-    if new {
+fn continue_export(app: &App, id: String, waited: bool) {
+    if waited {
         app.auto_export(id);
     } else {
         requeue_document(app, &id);
@@ -1879,7 +1880,7 @@ async fn doc_patch(
             );
             if let Some(x) = v.get("type").and_then(|x| x.as_str()) {
                 if DOC_TYPES.contains(&x) && d.doc_type != x {
-                    answered = Some(crate::type_check::answer(d, x));
+                    answered = Some(crate::type_check::answer(d, x, &s.destinations));
                 }
             }
             if let Some(x) = v.get("date").and_then(|x| x.as_str()) {
@@ -1940,8 +1941,8 @@ async fn doc_patch(
             Ok(())
         })
         .map_err(storage_failure)??;
-    if let Some(new) = answered {
-        continue_export(&web.app, id, new);
+    if let Some(waited) = answered {
+        continue_export(&web.app, id, waited);
     }
     if vendor.is_some() {
         requeue_unblocked(&web.app);

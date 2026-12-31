@@ -7,11 +7,12 @@ use std::sync::LazyLock;
 static HEADING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^[\s\#*_]*
-          (?:rechnungsgutschrift|gutschrift|rechnungskorrektur|korrekturrechnung|rechnungsstorno
-            |stornorechnung|credit\s+(?:note|memo))
+          (?:rechnungs-?gutschrift|gutschrift|rechnungs-?korrektur|korrektur-?rechnung
+            |rechnungs-?storno|storno-?rechnung|(?:tax\s+)?credit\s+(?:note|memo))
           (?:s?[\s-]*(?:nr\.?|nummer|no\.?|number)|\s*\#)?\s*:?
-          (?:\s*[a-z0-9/_-]*[0-9][a-z0-9/_-]*)?
-          (?:\s+(?:vom|dated|of|from)\s+[0-9][0-9./-]*)?
+          (?:\s*(?-i:[A-Z]{1,4}\s)?[a-z0-9/_-]*[0-9][a-z0-9/_-]*)?
+          (?:\s+(?:vom|dated|of|from)\s+(?:[0-9][0-9./-]*
+            |[0-9]{1,2}\.?\s+[a-zäöü]{3,9}\.?\s+[0-9]{4}|[a-z]{3,9}\.?\s+[0-9]{1,2},?\s+[0-9]{4}))?
           (?:\s+(?:zu|zur|für|for|to|on)\s+.*)?
           [\s*_]*$",
     )
@@ -56,7 +57,11 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) fn heading(line: &str) -> bool {
+    // "Gutschrift / Credit Note 12" says it twice.
     HEADING.is_match(line)
+        || line
+            .split_once('/')
+            .is_some_and(|(first, second)| HEADING.is_match(first) && HEADING.is_match(second))
 }
 
 pub(super) fn credited_invoice(line: &str) -> Option<String> {
@@ -90,6 +95,13 @@ mod tests {
             "Credit note",
             "Credit Note No. CN-7",
             "Credit memo #12",
+            "Gutschrift / Credit Note",
+            "Gutschrift/Credit Note Nr. 12",
+            "Gutschrift Nr. GS 12",
+            "Gutschrift Nr. 12 vom 1. Dezember 2026",
+            "Credit note 12 dated December 1, 2026",
+            "Storno-Rechnung Nr. 12",
+            "Tax Credit Note",
         ] {
             assert!(heading(line), "{line}");
         }
@@ -100,6 +112,8 @@ mod tests {
             "Die Gutschrift erfolgt auf Ihr Konto",
             "Your credit note balance is 10",
             "Gutschriften und Abzüge",
+            "Rechnung / Gutschrift",
+            "Gutschrift aus 2025",
         ] {
             assert!(!heading(line), "{line}");
         }

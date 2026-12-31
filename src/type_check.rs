@@ -1,17 +1,23 @@
 //! Asks whether an uploaded, scanned or mailed document is an invoice or a credit note. A heading or
 //! a negative total only leads to the question, because a "Gutschrift" can also be an invoice that
 //! the customer writes for the supplier. The type is never changed without a person.
-use crate::model::{DocStatus, Document, State};
+use crate::model::{Destination, DocStatus, Document, State};
 use crate::pdf_text::{Extraction, PdfText, TextStatus};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 /// Older documents, and those without any sign of a credit note, have none.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum TypeCheck {
     /// The PDF text is not read yet.
-    Waiting,
+    Waiting {
+        /// An automatic export was asked for in the meantime.
+        #[serde(default)]
+        export: bool,
+    },
     /// Not every page could be read, and the rest shows no signs. This does not hold the document
     /// back, or nothing could be exported without the tools that read a PDF.
     Unread {
@@ -21,9 +27,9 @@ pub enum TypeCheck {
     /// A person has to decide.
     Asked {
         signs: Vec<Sign>,
-        /// Nothing was sent anywhere before the question.
+        /// An automatic export waits for the answer.
         #[serde(default)]
-        new: bool,
+        export: bool,
     },
     /// A person decided.
     Answered,
@@ -71,7 +77,7 @@ pub fn open(doc: &Document) -> Option<Open> {
         return None;
     }
     match doc.type_check {
-        Some(TypeCheck::Waiting) => Some(Open::Waiting),
+        Some(TypeCheck::Waiting { .. }) => Some(Open::Waiting),
         Some(TypeCheck::Asked { .. }) => Some(Open::Question),
         _ => None,
     }
@@ -85,7 +91,7 @@ fn assumed(doc: &Document) -> bool {
 /// Holds a new document back until `settle_now` has seen its text.
 pub fn at_intake(doc: &mut Document) {
     if assumed(doc) && doc.type_check.is_none() {
-        doc.type_check = Some(TypeCheck::Waiting);
+        doc.type_check = Some(TypeCheck::Waiting { export: false });
     }
 }
 
@@ -104,7 +110,10 @@ fn signs(read: &Extraction, total: Option<f64>) -> Vec<Sign> {
     let negative = |amount: &str| {
         amount.starts_with('-') && amount.bytes().any(|byte| matches!(byte, b'1'..=b'9'))
     };
-    let printed = crate::payment::invoice::printed_total(read);
+    let mut plain = read.clone();
+    let lines = read.text.split('\n').map(plain_minus);
+    plain.text = lines.collect::<Vec<_>>().join("\n");
+    let printed = crate::payment::invoice::printed_total(&plain);
     let known = data.and_then(|data| data.total.clone());
     let known = known
         .into_iter()
@@ -113,7 +122,7 @@ fn signs(read: &Extraction, total: Option<f64>) -> Vec<Sign> {
         found.push(Sign {
             kind: SignKind::NegativeTotal,
             page: Some(printed.evidence.page),
-            text: shortened(&printed.evidence.quote),
+            text: shortened(original(&read.text, &printed.evidence)),
         });
     } else if let Some(total) = known.into_iter().find(|total| negative(total)) {
         found.push(Sign {
@@ -123,6 +132,42 @@ fn signs(read: &Extraction, total: Option<f64>) -> Vec<Sign> {
         });
     }
     found
+}
+
+/// An amount with cents, but not a date.
+static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^0-9.,/])-?[0-9]{1,3}(?:[.,'\x20]?[0-9]{3})*[.,][0-9]{2}(?:[^0-9.,/]|$)")
+        .expect("amount in a row")
+});
+
+/// Other ways to print a negative amount: "($5.00)", "-$5.00" and "5,00-".
+static NEGATIVE: LazyLock<[(Regex, &str); 3]> = LazyLock::new(|| {
+    let rule = |pattern: &str| Regex::new(pattern).expect("negative amount");
+    [
+        (rule(r"\(\s*([$€£]?)\s*([0-9][0-9.,'\x20]*)\)"), "$1-$2"),
+        (rule(r"-\s*([$€£]|\b[A-Z]{3}\s)\s*([0-9])"), "$1-$2"),
+        (
+            rule(r"(^|[\s$€£])([0-9][0-9.,']*[.,][0-9]{2})\s?-(\s|$)"),
+            "$1-$2$3",
+        ),
+    ]
+});
+
+/// The line as the page prints it.
+fn original<'a>(text: &'a str, found: &'a crate::payment::Evidence) -> &'a str {
+    let page = text.split('\u{c}').nth(found.page as usize - 1);
+    let mut lines = page.into_iter().flat_map(str::lines);
+    lines
+        .find(|line| plain_minus(line).trim() == found.quote.trim())
+        .unwrap_or(&found.quote)
+}
+
+fn plain_minus(line: &str) -> String {
+    let mut line = line.replace('\u{2212}', "-");
+    for (pattern, plain) in &*NEGATIVE {
+        line = pattern.replace_all(&line, *plain).into_owned();
+    }
+    line
 }
 
 /// The title of a credit note on the first page. Later pages can list credit notes, for example in
@@ -145,7 +190,8 @@ fn heading(text: &str) -> Option<Sign> {
                 || spaced && crate::payment::invoice::credit_note_heading(&letters.concat())
         });
         // Below the title of an invoice, it can be an entry of a list.
-        let title = title.filter(|_| !invoice || (cells.len() == 1 && index < 30));
+        let entry = || index >= 30 || cells.iter().any(|cell| AMOUNT.is_match(cell));
+        let title = title.filter(|_| !invoice || !entry());
         if let Some(title) = title {
             return Some(Sign {
                 kind: SignKind::Heading,
@@ -177,8 +223,10 @@ fn check(doc: &Document, text: &PdfText) -> Option<Option<TypeCheck>> {
     }
     let signs = signs(read, doc.amount);
     Some(if !signs.is_empty() {
-        let new = doc.type_check == Some(TypeCheck::Waiting);
-        Some(TypeCheck::Asked { signs, new })
+        Some(TypeCheck::Asked {
+            signs,
+            export: false,
+        })
     } else if complete {
         None
     } else {
@@ -188,7 +236,10 @@ fn check(doc: &Document, text: &PdfText) -> Option<Option<TypeCheck>> {
 
 fn unsettled(doc: &Document) -> bool {
     let check = &doc.type_check;
-    matches!(check, Some(TypeCheck::Waiting | TypeCheck::Unread { .. }))
+    matches!(
+        check,
+        Some(TypeCheck::Waiting { .. } | TypeCheck::Unread { .. })
+    )
 }
 
 /// Check the documents whose text was read. Runs whenever text is saved, before the tagging rules
@@ -282,27 +333,63 @@ fn save(
     for doc in state.documents.iter_mut().filter(|doc| wanted(doc)) {
         if let Some(result) = results.remove(&doc.id) {
             let held = open(doc).is_some();
+            let wanted = export(doc).is_some_and(|export| *export);
             doc.type_check = result;
+            if let Some(export) = export(doc) {
+                *export = wanted;
+            }
             released += usize::from(held && open(doc).is_none());
         }
     }
     released
 }
 
-/// A person chose the type. Returns whether the automatic export may start only now.
-pub fn answer(doc: &mut Document, doc_type: &str) -> bool {
-    let new = matches!(
-        doc.type_check,
-        Some(TypeCheck::Waiting | TypeCheck::Asked { new: true, .. })
-    );
+fn export(doc: &mut Document) -> Option<&mut bool> {
+    match &mut doc.type_check {
+        Some(TypeCheck::Waiting { export } | TypeCheck::Asked { export, .. }) => Some(export),
+        _ => None,
+    }
+}
+
+/// Remembers that an automatic export came while the type was open. A destination that only takes
+/// credit notes has no record of that.
+pub fn export_waits(store: &crate::store::Store, id: &str) {
+    let missed = |doc: &Document| {
+        doc.id == id
+            && open(doc).is_some()
+            && matches!(
+                doc.type_check,
+                Some(TypeCheck::Waiting { export: false } | TypeCheck::Asked { export: false, .. })
+            )
+    };
+    if !store.read(|state| state.documents.iter().any(missed)) {
+        return;
+    }
+    let saved = store.update_documents(|state| {
+        let mut docs = state.documents.iter_mut();
+        if let Some(export) = docs.find(|doc| missed(doc)).and_then(export) {
+            *export = true;
+        }
+    });
+    if let Err(error) = saved {
+        eprintln!("Could not save that an export waits for the type: {error:#}");
+    }
+}
+
+/// A person chose the type. Returns whether an automatic export waited for the answer.
+pub fn answer(doc: &mut Document, doc_type: &str, destinations: &[Destination]) -> bool {
+    let waited = export(doc).is_some_and(|export| *export);
     doc.doc_type = doc_type.into();
     doc.type_check = Some(TypeCheck::Answered);
-    // The destination may not take this type.
-    if doc_type != "invoice" {
-        doc.exports
-            .retain(|_, export| export.status != crate::runner::BLOCKED);
-    }
-    new && doc.status == DocStatus::Accepted
+    // Nothing waits any more where the destination does not take this type.
+    doc.exports.retain(|id, export| {
+        let mut known = destinations.iter();
+        export.status != crate::runner::BLOCKED
+            || known
+                .find(|dest| dest.id == *id)
+                .is_none_or(|dest| crate::export::takes(dest, doc_type))
+    });
+    waited && doc.status == DocStatus::Accepted
 }
 
 #[cfg(test)]

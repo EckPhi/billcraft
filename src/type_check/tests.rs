@@ -43,6 +43,8 @@ fn a_heading_or_a_negative_total_is_a_sign() {
         "Credit note CN-7\nTotal: 5.00 EUR",
         // The number of the credited invoice can stand above the title.
         "Rechnung Nr. 4711\nGutschrift\nGesamtbetrag: 5,00 EUR",
+        "Rechnung Nr. 4711    Kunde 7\nGutschrift Nr. 12    Datum 01.12.2026\nTotal: 5.00 EUR",
+        "Rechnung Nr. 4711    Kunde 7\nGutschrift Nr. 12    Datum 01.12.26\nTotal: 5.00 EUR",
     ] {
         assert_eq!(kinds(text), [Heading], "{text}");
     }
@@ -51,6 +53,41 @@ fn a_heading_or_a_negative_total_is_a_sign() {
         (sign.page, sign.text.as_str()),
         (Some(1), "Gutschrift Nr. 12")
     );
+}
+
+#[test]
+fn every_usual_minus_makes_a_negative_total() {
+    for amount in [
+        "-5,00 EUR",
+        "5,00-",
+        "5,00- EUR",
+        "\u{2212}5,00 EUR",
+        "-$5.00",
+        "($5.00)",
+        "(5.00)",
+        "- EUR 5,00",
+        "EUR -5,00",
+        "1.234,50- EUR",
+    ] {
+        for label in ["Gesamtbetrag:", "Total   "] {
+            let text = format!("Rechnung 12\n{label} {amount}");
+            let found = signs(&read(&text), None);
+            assert_eq!(found.len(), 1, "{text}");
+            assert!(found[0].text.contains(amount), "{:?}", found[0]);
+        }
+    }
+    for amount in [
+        "5,00 EUR",
+        "$5.00",
+        "5,00 - 2 % Skonto",
+        "EUR 5,00 (netto 4,00)",
+    ] {
+        assert_eq!(
+            kinds(&format!("Rechnung 12\nTotal: {amount}")),
+            [],
+            "{amount}"
+        );
+    }
 }
 
 #[test]
@@ -229,6 +266,20 @@ async fn a_credit_note_waits_for_the_answer_whatever_its_way_in() {
 }
 
 #[tokio::test]
+async fn accepting_in_the_inbox_does_not_answer_the_question() {
+    let world = World::new();
+    world.add("doc", "email");
+    let pending = |state: &mut State| state.documents[0].status = DocStatus::Pending;
+    world.store.update_documents(pending).unwrap();
+    world.save("doc", &read(CREDIT));
+    assert_eq!(world.questions().await, [""; 0], "The Inbox shows it");
+    let accept = json!({"ids": ["doc"], "status": "accepted"});
+    world.ask("POST", "/api/documents/status", accept).await;
+    world.status("doc", BLOCKED).await;
+    assert_eq!(world.questions().await, ["doc"]);
+}
+
+#[tokio::test]
 async fn an_invoice_is_sent_once_its_text_is_read() {
     let world = World::new();
     world.add("doc", "local");
@@ -319,4 +370,69 @@ async fn older_and_collected_documents_are_only_checked_on_request() {
     world.ask("POST", "/api/documents/old/type", answer).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(world.doc("old").exports.is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_starts_no_export_that_nobody_asked_for() {
+    let world = World::new();
+    world.add("doc", "local");
+    world.save("doc", &read(CREDIT));
+    let answer = json!({"type": "invoice"});
+    world.ask("POST", "/api/documents/doc/type", answer).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(world.doc("doc").exports.is_empty());
+}
+
+#[tokio::test]
+async fn a_changed_type_keeps_the_exports_that_wait_for_something_else() {
+    let world = World::new();
+    let group = |requirement| {
+        world.store.update_documents(|state| {
+            state.tag_groups.clear();
+            let made = crate::tags::create_group(state, &world.org, "Project", requirement);
+            made.unwrap();
+        })
+    };
+    group(crate::model::Requirement::Error).unwrap();
+    world.add("doc", "plugin");
+    world.app.auto_export("doc".into());
+    world.status("doc", BLOCKED).await;
+    let edit = json!({"type": "refund"});
+    world.ask("PATCH", "/api/documents/doc", edit).await;
+    world.status("doc", BLOCKED).await;
+    group(crate::model::Requirement::Optional).unwrap();
+    crate::web::requeue_unblocked(&world.app);
+    world.status("doc", "completed").await;
+}
+
+#[tokio::test]
+async fn the_answer_decides_which_destination_gets_the_document() {
+    let world = World::new();
+    let types = |state: &mut State| {
+        let credit = world.out.with_file_name("credit");
+        crate::export::package::add_test_destination(
+            state,
+            json!({
+                "id": "credit", "org_id": world.org, "type": "filesystem", "enabled": true,
+                "document_types": ["refund"], "fields": {"directoryPath": credit},
+                "created_at": "2026-12-01T00:00:00Z"
+            }),
+        );
+        state.destinations[0].document_types = vec!["invoice".into()];
+    };
+    world.store.update(types);
+    world.add("doc", "local");
+    world.app.auto_export("doc".into());
+    world.status("doc", BLOCKED).await;
+    world.save("doc", &read(CREDIT));
+    let answer = json!({"type": "refund"});
+    world.ask("POST", "/api/documents/doc/type", answer).await;
+    for _ in 0..200 {
+        if world.doc("doc").exports.contains_key("credit") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let exports = world.doc("doc").exports;
+    assert!(exports.contains_key("credit") && !exports.contains_key("folder"));
 }

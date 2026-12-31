@@ -253,7 +253,7 @@ fn small_files_cannot_keep_the_parser_busy() {
     ] {
         assert!(parse(xml.as_bytes()).is_err());
     }
-    assert!(started.elapsed().as_secs() < 60);
+    assert!(started.elapsed().as_secs() < 20);
     // Some programs repeat the namespaces at every element.
     let mut xml = String::from_utf8(fixture("ubl-invoice")).unwrap();
     let many = "<x xmlns='a' xmlns:b='c'>1 &lt; 2<![CDATA[ <<< ]]></x>".repeat(20_000);
@@ -371,5 +371,5 @@ fn many_files_with_long_numbers_are_paired_quickly() {
     assert_eq!(found.len(), 102);
     let (found, problems) = intake(pdfs.chain(xmls).collect(), true);
     assert_eq!((found.len(), problems.len()), (400, 50));
-    assert!(started.elapsed().as_secs() < 60);
+    assert!(started.elapsed().as_secs() < 20);
 }
