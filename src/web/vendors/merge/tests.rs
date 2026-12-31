@@ -101,7 +101,7 @@ impl Merge {
     fn mapped(&self, vendor: &str) -> Vec<(String, String)> {
         let db = self.store.db.lock().unwrap();
         let targets = storage::vendor_targets(&db, &self.org, vendor).unwrap();
-        targets.into_iter().map(|(c, t)| (c, t.id)).collect()
+        targets.into_iter().map(|((_, c), t)| (c, t.id)).collect()
     }
 }
 
@@ -250,7 +250,7 @@ async fn different_erp_records_need_a_decision() {
         let (status, _) = world.merge(name.clone(), json!({})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(world.mapped("b").len(), 2);
-        let (status, _) = world.merge(name, json!({"One": choice})).await;
+        let (status, _) = world.merge(name, json!({"c/One": choice})).await;
         assert_eq!(status, StatusCode::OK);
         let expected = [("One", expected), ("Three", "V4"), ("Two", "V3")];
         assert_eq!(
@@ -259,6 +259,38 @@ async fn different_erp_records_need_a_decision() {
         );
         assert!(world.mapped("b").is_empty());
     }
+}
+
+#[tokio::test]
+async fn the_records_of_every_erp_connection_move() {
+    let world = Merge::new(|_, _| {});
+    world.map("1", "a", "V1");
+    world.map("1", "b", "V2");
+    {
+        let db = world.store.db.lock().unwrap();
+        let parked =
+            "INSERT INTO erp_parked_connections (org_id, id, package, origin, company, revision)
+             VALUES (?1, 'd', 'q', 'https://other.example', '1', 'r')";
+        db.execute(parked, [&world.org]).unwrap();
+        db.execute_batch(
+            "INSERT INTO erp_mappings (connection_id, company, kind, local_id, target_id, label)
+             VALUES ('d', '1', 'vendor', 'a', 'W1', 'W1'), ('d', '1', 'vendor', 'b', 'W2', 'W2')",
+        )
+        .unwrap();
+    }
+    let review = world.review().await;
+    let rows = review["erp"].as_array().unwrap();
+    let keys: Vec<_> = rows.iter().map(|row| (&row["key"], &row["erp"])).collect();
+    assert_eq!(
+        keys,
+        [(&json!("c/1"), &json!("p")), (&json!("d/1"), &json!("q"))]
+    );
+    let erp = json!({"c/1": "keep", "d/1": "duplicate"});
+    let (status, _) = world.merge(json!({"name": "keep"}), erp).await;
+    assert_eq!(status, StatusCode::OK);
+    let records = world.mapped("a").into_iter().map(|(_, id)| id);
+    assert_eq!(records.collect::<Vec<_>>(), ["V1", "W2"]);
+    assert!(world.mapped("b").is_empty());
 }
 
 #[tokio::test]

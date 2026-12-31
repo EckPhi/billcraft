@@ -78,6 +78,7 @@ struct AdapterRelease {
 /// The largest PDF that `attach_original` sends.
 pub const MAX_ORIGINAL: u64 = 25 * 1024 * 1024;
 const MAX_MATCHES: usize = 50;
+const MAX_COMPANIES: usize = 500;
 const MAX_CHANGES: usize = 500;
 const MAX_VENDORS: usize = 50;
 
@@ -786,6 +787,13 @@ impl Connection {
             }
             // The record can have another ID, because some ERPs identify a vendor by its name.
             (Request::UpdateVendor { .. }, Data::UpdateVendor(vendor)) => self.vendor(vendor),
+            (Request::ListCompanies, Data::ListCompanies(found)) => {
+                found.len() <= MAX_COMPANIES
+                    && unique(found.iter().map(|company| &company.id))
+                    && found
+                        .iter()
+                        .all(|company| valid_id(&company.id) && valid_id(&company.label))
+            }
             _ => false,
         };
         require(valid, HostError::InvalidResponse)?;

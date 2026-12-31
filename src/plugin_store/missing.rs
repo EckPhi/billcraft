@@ -103,9 +103,13 @@ pub fn missing(state: &State, db: &Connection, org: &str) -> rusqlite::Result<Ve
         let plugins = state.plugins.iter();
         plugins.filter(move |plugin| plugin.definition["kind"] == kind)
     };
-    if let Some(record) = crate::financial::storage::connection(db, org)? {
+    let current = crate::financial::storage::connection(db, org)?;
+    for record in crate::financial::storage::connections(db, org)? {
         if !of_kind(package::FINANCIAL_INTEGRATION).any(|p| p.definition["id"] == record.package) {
-            add(Kind::Erp, &record.package, None, true);
+            let needed = current
+                .as_ref()
+                .is_some_and(|current| current.id == record.id);
+            add(Kind::Erp, &record.package, None, needed);
         }
     }
     for id in crate::supplier::storage::activated(db, org)? {

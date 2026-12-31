@@ -29,7 +29,7 @@ fn adapter(version: &str, health: &str, asks: &str) -> (Value, Vec<u8>) {
          if i64.const {} local.get 2 i64.extend_i32_u i64.or return end",
         20000_u64 << 32
     );
-    // The operation's last letter tells `capabilities` from `health`.
+    // The operation's fourth letter from the end tells `capabilities` from the others.
     let module = wat::parse_str(format!(
         r#"(module
           (import "billcraft_financial_v1" "call" (func $call (param i32 i32 i32 i32) (result i32)))
@@ -37,7 +37,7 @@ fn adapter(version: &str, health: &str, asks: &str) -> (Value, Vec<u8>) {
           (data (i32.const 8192) "{}") (data (i32.const 12000) "{}") (data (i32.const 16000) "{}")
           (func (export "alloc") (param i32) (result i32) i32.const 0)
           (func (export "invoke") (param i32 i32) (result i64) (local i32)
-            local.get 1 i32.const 18 i32.sub i32.load8_u i32.const 115 i32.eq
+            local.get 1 i32.const 21 i32.sub i32.load8_u i32.const 116 i32.eq
             if {} i64.const {} return end
             {}
             i64.const {}))"#,
@@ -108,6 +108,17 @@ fn address(service: &str) -> String {
     let origin = format!("https://erp-{}.example.test", crate::model::new_id());
     test_service::register(&origin, service.parse().unwrap());
     origin
+}
+
+/// Whether the connection of this plugin is the current one, and its settings.
+fn connection_of(overview: &Value, package: &str) -> (bool, Value) {
+    let current = &overview["connection"];
+    if current["package"] == package {
+        return (true, current.clone());
+    }
+    let mut parked = overview["parked"].as_array().unwrap().iter();
+    let found = parked.find(|saved| saved["package"] == package);
+    (false, found.cloned().unwrap_or(Value::Null))
 }
 
 struct Fixture {
@@ -185,6 +196,42 @@ impl Fixture {
         let text = String::from_utf8(bytes.unwrap().to_vec()).unwrap();
         assert!(!text.contains("marker-"), "{method} {path}: {text}");
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    /// Installs a second ERP plugin and saves a connection for it, without turning it on.
+    async fn add_other_erp(&self, origin: &str) -> Value {
+        let (mut definition, module) = adapter("1.0.0", HEALTH, "health");
+        definition["id"] = json!("other-erp");
+        definition["name"] = json!("Other ERP");
+        let file = self.directory.path().join("packages/other.zip");
+        std::fs::write(file, test_archive(&definition, &module)).unwrap();
+        let body = json!({"source": self.source, "file": "other.zip"});
+        let (status, reply) = self.call("POST", "/api/plugins/install", body).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let body =
+            json!({"revision": null, "package": "other-erp", "origin": origin, "company": "1"});
+        let (status, reply) = self.call("PUT", PATH, body).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let (_, saved) = connection_of(&reply, "other-erp");
+        let body =
+            json!({"revision": saved["revision"], "credential": "marker-other:marker-secret"});
+        let (status, reply) = self
+            .call("PUT", "/api/erp-connection/credential", body)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        reply
+    }
+
+    /// Turns on the connection of this plugin. The person agreed to turn `off` off for it.
+    async fn turn_on(&self, package: &str, off: Value) -> (StatusCode, Value) {
+        let overview = self.overview().await;
+        let mut adapters = overview["adapters"].as_array().unwrap().iter();
+        let adapter = adapters.find(|adapter| adapter["id"] == package).unwrap();
+        let body = json!({
+            "enabled": true, "revision": connection_of(&overview, package).1["revision"],
+            "package_revision": adapter["package_revision"], "turns_off": off,
+        });
+        self.call("PUT", &format!("{PATH}/enabled"), body).await
     }
 
     async fn overview(&self) -> Value {
@@ -291,7 +338,7 @@ async fn a_connection_is_set_up_approved_and_tested() {
 async fn failed_tests_name_their_cause() {
     for (status, outcome, requests) in [
         (401, "credential_rejected", 1),
-        (403, "credential_rejected", 1),
+        (403, "not_allowed", 1),
         (404, "endpoint_missing", 1),
         (302, "unexpected_response", 1),
         (429, "rate_limited", 3),
@@ -619,6 +666,109 @@ async fn another_erp_gets_a_new_connection_without_the_credential() {
 }
 
 #[tokio::test]
+async fn each_erp_plugin_keeps_its_connection_and_only_one_is_on() {
+    let (first, second) = (Erp::answering(200).await, Erp::answering(200).await);
+    let fixture = Fixture::new().await;
+    let before = fixture.connect(&first.origin).await["connection"].clone();
+    let both = fixture.add_other_erp(&second.origin).await;
+    assert_eq!(
+        both["connection"], before,
+        "setting up another ERP changes nothing"
+    );
+    let other = connection_of(&both, "other-erp").1;
+    assert_eq!(
+        (&other["status"], &other["credential_saved"]),
+        (&json!("disabled"), &json!(true))
+    );
+    assert_eq!(fixture.credentials(), 2);
+
+    // An outdated page does not know what it would turn off.
+    for off in [Value::Null, other["id"].clone()] {
+        let (status, _) = fixture.turn_on("other-erp", off).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    assert_eq!(fixture.overview().await, both);
+    let (status, switched) = fixture.turn_on("other-erp", before["id"].clone()).await;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+    let (current, on) = connection_of(&switched, "other-erp");
+    assert_eq!(
+        (current, &on["id"], &on["status"]),
+        (true, &other["id"], &json!("enabled"))
+    );
+    let (current, off) = connection_of(&switched, "mock-erp");
+    assert!(!current);
+    for key in ["id", "origin", "company", "credential_saved"] {
+        assert_eq!(off[key], before[key], "{key}");
+    }
+    assert_eq!(off["status"], "disabled");
+    assert_ne!(off["revision"], before["revision"]);
+    assert_eq!(fixture.test().await.0, StatusCode::OK);
+    assert_eq!(first.requests(), 0);
+    assert!(second.requests() > 0);
+
+    // Its settings can change meanwhile, and its saved key still works for a trial.
+    let mut adapters = switched["adapters"].as_array().unwrap().iter();
+    let adapter = adapters
+        .find(|adapter| adapter["id"] == "mock-erp")
+        .unwrap();
+    let body = json!({
+        "package": "mock-erp", "package_revision": adapter["package_revision"],
+        "origin": first.origin, "company": "Example GmbH", "credential": null,
+    });
+    let (status, tried) = fixture.call("POST", &format!("{PATH}/try"), body).await;
+    assert_eq!(
+        (status, &tried["outcome"]),
+        (StatusCode::OK, &json!("connected"))
+    );
+    assert!(first.seen.lock().unwrap()[0].ends_with(SECRET));
+    let body = json!({"revision": off["revision"], "package": "mock-erp", "origin": first.origin, "company": "Next"});
+    let (status, changed) = fixture.call("PUT", PATH, body).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(
+        changed["connection"],
+        fixture.overview().await["connection"]
+    );
+    let off = connection_of(&changed, "mock-erp").1;
+    assert_eq!(
+        (&off["id"], &off["company"]),
+        (&before["id"], &json!("Next"))
+    );
+
+    // Uninstalling and removing one of them leaves the other alone.
+    let (status, _) = fixture
+        .call("DELETE", "/api/plugins/mock-erp", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fixture.credentials(), 1);
+    let now = fixture.overview().await;
+    assert_eq!(now["connection"]["status"], "enabled");
+    assert_eq!(
+        connection_of(&now, "mock-erp").1["status"],
+        "adapter_missing"
+    );
+    let body = json!({"revision": connection_of(&now, "mock-erp").1["revision"]});
+    let (status, left) = fixture.call("DELETE", PATH, body).await;
+    assert_eq!((status, &left["parked"]), (StatusCode::OK, &json!([])));
+    assert_eq!(left["connection"], now["connection"]);
+}
+
+#[tokio::test]
+async fn a_plugin_that_is_no_longer_valid_does_not_hold_up_a_switch() {
+    let fixture = Fixture::new().await;
+    fixture.connect("https://erp.example.test").await;
+    fixture.add_other_erp("https://other.example.test").await;
+    fixture.store.update(|state| {
+        let mut plugins = state.plugins.iter_mut();
+        let plugin = plugins.find(|plugin| plugin.definition["id"] == "mock-erp");
+        plugin.unwrap().definition["contractVersion"] = json!(99);
+    });
+    let overview = fixture.overview().await;
+    assert_eq!(overview["connection"]["status"], "adapter_missing");
+    let (status, reply) = fixture.turn_on("other-erp", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+#[tokio::test]
 async fn stale_and_invalid_settings_are_rejected() {
     let fixture = Fixture::new().await;
     for origin in [
@@ -831,4 +981,95 @@ async fn a_tried_connection_cannot_reveal_the_credential() {
     let (_, tried) = fixture.call("POST", &format!("{PATH}/try"), body).await;
     assert_eq!(tried["outcome"], "adapter_error");
     assert_eq!(tried["health"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_refused_company_is_not_a_rejected_credential() {
+    for (body, outcome) in [
+        (r#"{"error":"Text","code":"company"}"#, "company_refused"),
+        (r#"{"error":"Text","code":"other"}"#, "not_allowed"),
+        (r#"{"error":"company"}"#, "not_allowed"),
+        ("<html>company</html>", "not_allowed"),
+    ] {
+        let answer = move || (StatusCode::FORBIDDEN, body).into_response();
+        let erp = Erp::start(Arc::new(answer), Duration::ZERO).await;
+        let fixture = Fixture::new().await;
+        fixture.connect(&erp.origin).await;
+        let (_, tested) = fixture.test().await;
+        assert_eq!(tested["connection"]["last_test"]["outcome"], outcome);
+    }
+}
+
+/// An adapter that lists these companies after a request with the given endpoint, if any.
+fn company_adapter(found: &str, asks: &str) -> (Value, Vec<u8>) {
+    let reply =
+        format!(r#"{{"status":"ok","data":{{"operation":"list_companies","data":{found}}}}}"#);
+    let (mut definition, module) = adapter("1.0.0", &reply, asks);
+    definition["endpoints"][0]["operation"] = json!("list_companies");
+    (definition, module)
+}
+
+#[tokio::test]
+async fn the_companies_of_an_account_are_listed_before_anything_is_saved() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::without_adapter().await;
+    let path = format!("{PATH}/companies");
+    let two = r#"[{"id":"1","label":"First"},{"id":"3","label":"Third"}]"#;
+    fixture.publish(&company_adapter(two, "health"));
+    fixture.install().await;
+    let revision = fixture.overview().await["adapters"][0]["package_revision"].clone();
+    let body = |credential: Value| {
+        json!({"package": "mock-erp", "package_revision": revision, "origin": erp.origin,
+            "credential": credential})
+    };
+    let (status, _) = fixture.call("POST", &path, body(Value::Null)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(erp.requests(), 0);
+    let (status, found) = fixture.call("POST", &path, body(json!(SECRET))).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found, serde_json::from_str::<Value>(two).unwrap());
+    assert_eq!(fixture.overview().await["connection"], Value::Null);
+    assert_eq!(fixture.credentials(), 0);
+
+    let mut outdated = body(json!(SECRET));
+    outdated["package_revision"] = json!("other");
+    let (status, _) = fixture.call("POST", &path, outdated).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let refusing = Erp::answering(401).await;
+    let mut refused = body(json!(SECRET));
+    refused["origin"] = json!(refusing.origin);
+    let (_, failure) = fixture.call("POST", &path, refused).await;
+    assert_eq!(failure["outcome"], "credential_rejected");
+}
+
+#[tokio::test]
+async fn an_unusable_list_of_companies_is_refused() {
+    for (found, asks, outcome) in [
+        // No request proves that the ERP said this.
+        (r#"[{"id":"1","label":"First"}]"#, "", "unexpected_response"),
+        (
+            r#"[{"id":"1","label":"marker-secret"}]"#,
+            "health",
+            "adapter_error",
+        ),
+        (
+            r#"[{"id":"1","label":"First"},{"id":"1","label":"Again"}]"#,
+            "health",
+            "adapter_error",
+        ),
+        (r#"[{"id":"","label":"First"}]"#, "health", "adapter_error"),
+    ] {
+        let erp = Erp::answering(200).await;
+        let fixture = Fixture::without_adapter().await;
+        fixture.publish(&company_adapter(found, asks));
+        fixture.install().await;
+        let revision = fixture.overview().await["adapters"][0]["package_revision"].clone();
+        let body = json!({"package": "mock-erp", "package_revision": revision,
+            "origin": erp.origin, "credential": SECRET});
+        let (_, failure) = fixture
+            .call("POST", &format!("{PATH}/companies"), body)
+            .await;
+        assert_eq!(failure["outcome"], outcome, "{found}");
+    }
 }

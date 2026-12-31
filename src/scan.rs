@@ -263,6 +263,18 @@ pub(crate) fn image_to_pdf(bytes: &[u8]) -> Result<Vec<u8>> {
         encoder.write_all(&rgb)?;
     }
     let pixels = encoder.finish()?;
+    picture_page(width, height, "/DeviceRGB", "/FlateDecode", &pixels)
+}
+
+/// A PDF with one page that shows a picture. `color` and `filter` say how `pixels` are stored.
+pub(crate) fn picture_page(
+    width: u32,
+    height: u32,
+    color: &str,
+    filter: &str,
+    pixels: &[u8],
+) -> Result<Vec<u8>> {
+    use std::io::Write;
     let scale = 842.0 / f64::from(width.max(height));
     let (w, h) = (f64::from(width) * scale, f64::from(height) * scale);
     // A one-page PDF with a single image XObject and no user-controlled PDF syntax.
@@ -271,7 +283,7 @@ pub(crate) fn image_to_pdf(bytes: &[u8]) -> Result<Vec<u8>> {
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.4} {h:.4}] /Resources << /XObject << /Scan 4 0 R >> >> /Contents 5 0 R >>"),
-        format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>", pixels.len()),
+        format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {color} /BitsPerComponent 8 /Filter {filter} /Length {} >>", pixels.len()),
         format!("<< /Length {} >>", content.len()),
     ];
     let mut pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
@@ -283,7 +295,7 @@ pub(crate) fn image_to_pdf(bytes: &[u8]) -> Result<Vec<u8>> {
         if number >= 4 {
             pdf.extend_from_slice(b"stream\n");
             pdf.extend_from_slice(if number == 4 {
-                &pixels
+                pixels
             } else {
                 content.as_bytes()
             });

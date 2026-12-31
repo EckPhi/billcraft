@@ -1,7 +1,9 @@
 //! The included integration "Test invoices" makes random invoices whose values BillCraft knows. They
 //! arrive like real ones, but stay in BillCraft until a person allows more in the integration.
 mod content;
+mod file;
 mod page;
+mod xml;
 
 use crate::model::{
     file_metadata, new_id, DocStatus, Document, EmailMeta, Integration, State, Vendor,
@@ -12,6 +14,7 @@ use crate::store::{IntakeError, Store};
 use anyhow::{ensure, Context, Result};
 use chrono::Utc;
 use content::{Invoice, Language, Oddities, Random, Supplier};
+use file::Format;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -48,11 +51,41 @@ enum Content {
     Series,
 }
 
+/// The files in which the invoices arrive.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Files {
+    #[default]
+    Text,
+    Scan,
+    EInvoice,
+    Xml,
+    /// One after the other. A series has only one kind.
+    Mixed,
+}
+
+impl Files {
+    /// The kinds to take in turn.
+    fn formats(self, can_scan: bool) -> Vec<Format> {
+        match self {
+            Self::Text => vec![Format::Text],
+            Self::Scan => vec![Format::Scan],
+            Self::EInvoice => vec![Format::EInvoice],
+            Self::Xml => vec![Format::Xml],
+            Self::Mixed => Format::ALL
+                .into_iter()
+                .filter(|format| can_scan || *format != Format::Scan)
+                .collect(),
+        }
+    }
+}
+
 /// The configuration of the integration.
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     language: Languages,
+    files: Files,
     arrival: Arrival,
     content: Content,
     /// Single invoices in one run.
@@ -70,6 +103,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: Languages::Mixed,
+            files: Files::Text,
             arrival: Arrival::Inbox,
             content: Content::Single,
             count: 5,
@@ -207,6 +241,7 @@ pub fn delete_all(store: &Store, integration: &str) -> Result<usize> {
 
 struct Planned {
     invoice: Invoice,
+    format: Format,
     arrival: Arrival,
     /// Tells the second copy of an invoice from the first.
     edition: &'static str,
@@ -217,12 +252,22 @@ fn plan(
     random: &mut Random,
     today: chrono::NaiveDate,
     known: &HashSet<String>,
+    can_scan: bool,
 ) -> Vec<Planned> {
     let arrival = settings.arrival;
-    let first = |invoice| Planned {
-        invoice,
-        arrival,
-        edition: "1",
+    let formats = settings.files.formats(can_scan);
+    // A single invoice in a run is not always of the same kind.
+    let turn = random.next() as usize % formats.len();
+    let first = |mut invoice: Invoice, turn: usize| {
+        let format = formats[turn % formats.len()];
+        // The data of a credit note has no minus, and the page has to say the same.
+        invoice.negative &= !format.has_data();
+        Planned {
+            invoice,
+            format,
+            arrival,
+            edition: "1",
+        }
     };
     if settings.content == Content::Single {
         return (0..settings.count)
@@ -230,7 +275,10 @@ fn plan(
                 let language = settings.language(random);
                 // The third is one for sure, so that a small run has one as well.
                 let credit = settings.credit_notes && (index == 2 || random.one_in(6));
-                first(content::single(random, language, today, credit))
+                first(
+                    content::single(random, language, today, credit),
+                    turn + index as usize,
+                )
             })
             .collect();
     }
@@ -250,9 +298,13 @@ fn plan(
     let list = content::series(random, supplier, today, settings.months, odd);
     // Not the newest one, because that one may be expensive.
     let repeated = settings.twice.then(|| list[list.len() - 2].clone());
-    let mut planned: Vec<_> = list.into_iter().map(first).collect();
+    let mut planned: Vec<_> = list
+        .into_iter()
+        .map(|invoice| first(invoice, turn))
+        .collect();
     planned.extend(repeated.map(|invoice| Planned {
         invoice,
+        format: formats[turn],
         arrival: match arrival {
             Arrival::Inbox => Arrival::Accepted,
             Arrival::Accepted => Arrival::Inbox,
@@ -290,11 +342,11 @@ fn make(app: &App, integration: &Integration, run_id: &str, new: &mut usize) -> 
             .collect()
     });
     let today = org.date(Utc::now());
-    for planned in plan(&settings, &mut random, today, &known) {
+    for planned in plan(&settings, &mut random, today, &known, file::can_scan()) {
         if app.stopping() {
             return Ok(false);
         }
-        let pdf = page::render(&planned.invoice, planned.edition)?;
+        let pdf = file::render(&planned.invoice, planned.edition, planned.format)?;
         let doc = document(app, integration, &planned, run_id);
         let name = &planned.invoice.supplier.name;
         let number = &planned.invoice.number;
@@ -303,10 +355,18 @@ fn make(app: &App, integration: &Integration, run_id: &str, new: &mut usize) -> 
                 *new += 1;
                 app.item_log(
                     &integration.id,
-                    format!(
-                        "{number} from {name}, layout “{}”",
-                        planned.invoice.supplier.layout.name()
-                    ),
+                    match planned.format {
+                        Format::Xml => format!("{number} from {name}, XML file"),
+                        format => format!(
+                            "{number} from {name}, layout “{}”{}",
+                            planned.invoice.supplier.layout.name(),
+                            match format {
+                                Format::Scan => ", scan",
+                                Format::EInvoice => ", with e-invoice data",
+                                _ => "",
+                            }
+                        ),
+                    },
                 );
                 app.item_update(&integration.id, |item| item.new = *new);
                 // The choice may have changed while the invoice was saved.
@@ -338,8 +398,13 @@ fn document(app: &App, integration: &Integration, planned: &Planned, run_id: &st
     let (invoice, supplier) = (&planned.invoice, &planned.invoice.supplier);
     let german = supplier.language == Language::German;
     let file = format!(
-        "{}.pdf",
-        invoice.number.replace(|c: char| !c.is_alphanumeric(), "-")
+        "{}.{}",
+        invoice.number.replace(|c: char| !c.is_alphanumeric(), "-"),
+        if planned.format == Format::Xml {
+            "xml"
+        } else {
+            "pdf"
+        }
     );
     // The choice can change during the run, so read it now.
     let allowed = app
@@ -351,6 +416,7 @@ fn document(app: &App, integration: &Integration, planned: &Planned, run_id: &st
         json!({
             "expected": invoice.expected(),
             "layout": supplier.layout.name(),
+            "format": planned.format.name(),
             "export": allowed,
         }),
     );

@@ -243,7 +243,7 @@ impl Job {
             && !storage::has_draft_request(db, &self.id)?)
     }
 
-    pub fn view(&self, db: &Connection, available: bool) -> Result<View, Error> {
+    pub fn view(&self, state: &State, db: &Connection, available: bool) -> Result<View, Error> {
         let pending = self.phase.active();
         Ok(View {
             id: self.id.clone(),
@@ -268,13 +268,30 @@ impl Job {
                 .map(|version| version.record.id.clone()),
             attachment: self.attachment.as_ref().map(|record| record.id.clone()),
             url: self.url.clone(),
+            other_erp: self.other_erp(state, db)?,
         })
+    }
+
+    /// The ERP plugin of a transfer that did not go through the current connection. Empty if its
+    /// connection was replaced or removed.
+    fn other_erp(&self, state: &State, db: &Connection) -> Result<Option<String>, Error> {
+        let scope = self.scope();
+        if super::storage::is_current(db, &scope.organization, &scope.connection)? {
+            return Ok(None);
+        }
+        let parked = super::storage::parked(db, &scope.organization)?;
+        let found = parked.iter().find(|record| record.id == scope.connection);
+        Ok(Some(found.map_or_else(String::new, |record| {
+            service::plugin_name(state, &record.package)
+        })))
     }
 }
 
 #[derive(Serialize)]
 pub struct View {
     id: String,
+    /// Names the ERP if it is not the current one.
+    other_erp: Option<String>,
     /// Changes an existing draft instead of creating one.
     update: bool,
     working: bool,
@@ -378,7 +395,7 @@ pub fn start(store: &Store, org: &str, input: Start) -> Result<Vec<View>, Error>
             if let Some(id) = accepted {
                 let job = storage::by_id(&tx, org, &id)?
                     .ok_or(Error::NotFound("ERP transfer removed"))?;
-                views.push(job.view(&tx, available(state, &tx, &job)?)?);
+                views.push(job.view(state, &tx, available(state, &tx, &job)?)?);
                 continue;
             }
             let context = context(state, &tx, org, &candidate.revision)?;
@@ -401,7 +418,7 @@ pub fn start(store: &Store, org: &str, input: Start) -> Result<Vec<View>, Error>
             }
             let job = accept(&tx, candidate, Origin::Manual)?;
             storage::accept_preview(&tx, token, &job.id)?;
-            views.push(job.view(&tx, available(state, &tx, &job)?)?);
+            views.push(job.view(state, &tx, available(state, &tx, &job)?)?);
         }
         tx.commit()?;
         Ok(views)
@@ -446,7 +463,7 @@ fn invoice_job(
 pub fn status(store: &Store, org: &str, document: &str) -> Result<Option<View>, Error> {
     with_org(store, org, |state, db| {
         invoice_job(state, db, org, document)?
-            .map(|job| job.view(db, available(state, db, &job)?))
+            .map(|job| job.view(state, db, available(state, db, &job)?))
             .transpose()
     })
 }
@@ -498,7 +515,7 @@ pub fn act(store: &Store, org: &str, document: &str, input: ActionInput) -> Resu
             }
             _ => return Err(Error::Changed("This transfer no longer needs that action.")),
         }
-        job.view(db, enabled)
+        job.view(state, db, enabled)
     })?;
     store.erp_wanted.notify_one();
     Ok(view)

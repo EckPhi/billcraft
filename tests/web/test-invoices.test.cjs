@@ -26,7 +26,7 @@ test('new test invoices stay in BillCraft', () => {
 });
 
 test('saved settings come back unchanged, and only the settings of the choice show', () => {
-  const saved = { content: 'series', language: 'de', arrival: 'accepted', count: 7, credit_notes: false, months: 9, missing: true, twice: true, expensive: true, allow_export: true };
+  const saved = { content: 'series', language: 'de', files: 'scan', arrival: 'accepted', count: 7, credit_notes: false, months: 9, missing: true, twice: true, expensive: true, allow_export: true };
   const [els, collect] = context.testInvoicesForm(saved);
   assert.deepEqual({ ...collect().config }, saved);
   const [, make, single, series] = els;

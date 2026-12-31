@@ -58,6 +58,8 @@ pub struct Listing {
     /// `null` without a connection. Exclusions can be changed even then.
     revision: Option<String>,
     company: Option<String>,
+    /// The name of the ERP plugin.
+    erp: Option<String>,
     vendors: Vec<VendorRow>,
     tags: Vec<TagRow>,
 }
@@ -242,6 +244,9 @@ fn listing(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Listin
             })
             .collect(),
         revision: connection.as_ref().map(|record| record.revision.clone()),
+        erp: connection
+            .as_ref()
+            .map(|record| super::service::plugin_name(state, &record.package)),
         company: connection.map(|record| record.company),
     })
 }

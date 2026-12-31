@@ -67,6 +67,7 @@ fn compared(web: &Web, org: &str, id: &str) -> ApiResult {
             "id": doc.id, "deleted": doc.deleted_at.is_some(), "status": doc.status,
             "vendor": known["vendor"], "number": known["invoice_id"],
             "layout": doc.metadata["test_invoice"]["layout"],
+            "format": doc.metadata["test_invoice"]["format"],
             "state": state, "fields": fields,
         }));
     }

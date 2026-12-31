@@ -60,6 +60,9 @@ pub struct EInvoice {
     /// The invoice that a credit note corrects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credited_invoice: Option<String>,
+    /// First and last day that the invoice is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period: Option<(String, String)>,
     /// What is billed, for the preview. Long invoices are cut.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
@@ -284,6 +287,11 @@ fn date(raw: Option<String>) -> Option<String> {
         .map(|day| day.format("%Y-%m-%d").to_string())
 }
 
+/// Only with both days, in the right order.
+fn period(start: Option<String>, end: Option<String>) -> Option<(String, String)> {
+    date(start).zip(date(end)).filter(|(from, to)| from <= to)
+}
+
 fn currency(raw: Option<String>) -> Option<String> {
     raw.filter(|code| code.len() == 3 && code.bytes().all(|c| c.is_ascii_uppercase()))
 }
@@ -434,6 +442,13 @@ fn cii(root: Node) -> EInvoice {
             settlement,
             &["InvoiceReferencedDocument", "IssuerAssignedID"],
         ),
+        period: {
+            let day = |name: &str| {
+                let path = ["BillingSpecifiedPeriod", name, "DateTimeString"];
+                text(settlement, &path)
+            };
+            period(day("StartDateTime"), day("EndDateTime"))
+        },
         items: ["IncludedSupplyChainTradeLineItem", "IncludedCIILineItem"]
             .iter()
             .flat_map(|name| all(trade, &[name]))
@@ -518,6 +533,10 @@ fn ubl(root: Node, credit_note: bool) -> EInvoice {
         ),
         reference: here(&["PaymentMeans", "PaymentID"]),
         credited_invoice: here(&["BillingReference", "InvoiceDocumentReference", "ID"]),
+        period: period(
+            here(&["InvoicePeriod", "StartDate"]),
+            here(&["InvoicePeriod", "EndDate"]),
+        ),
         items: ["InvoiceLine", "CreditNoteLine"]
             .iter()
             .flat_map(|name| all(root, &[name]))
@@ -706,7 +725,10 @@ impl EInvoice {
     /// Puts the data before what was recognised on the pages.
     pub fn complete(&self, found: &mut crate::payment::invoice::DetailedSuggestions) {
         use crate::invoice_details::{AccountField, Field, Fields};
+        let (start, end) = self.period.clone().unzip();
         for (field, value) in [
+            (Field::ServiceStart, &start),
+            (Field::ServiceEnd, &end),
             (Field::Total, &self.total),
             (Field::Subtotal, &self.subtotal),
             (Field::OutstandingBalance, &self.payable),

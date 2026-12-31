@@ -10,7 +10,8 @@ use crate::financial::notify::{self, Changes};
 use crate::financial::overview;
 use crate::financial::preview::{self, PreviewInput};
 use crate::financial::service::{
-    self, CredentialInput, EnabledInput, Error, RevisionInput, SettingsInput, TrialInput,
+    self, CompaniesInput, CredentialInput, EnabledInput, Error, RevisionInput, SettingsInput,
+    TrialInput,
 };
 use crate::financial::sync;
 use crate::financial::vendors;
@@ -95,6 +96,16 @@ pub(super) async fn try_out(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     reply(service::try_out(&web.app.store, &org.id, input).await)
+}
+
+/// Lists the companies to choose from, before anything is saved.
+pub(super) async fn companies(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<CompaniesInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(service::companies(&web.app.store, &org.id, input).await)
 }
 
 pub(super) async fn remove(

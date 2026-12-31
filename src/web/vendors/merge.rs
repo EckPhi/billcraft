@@ -1,7 +1,8 @@
 //! Merges a duplicate into the vendor that stays. A person selects both vendors, reviews what
 //! differs, and confirms. Nothing in the Inbox is accepted or exported by it.
 use super::*;
-use crate::financial::storage::{self, Target};
+use crate::financial::service;
+use crate::financial::storage::{self, Place, Target};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -171,12 +172,16 @@ fn register_source(
     ))
 }
 
+/// Names the place in requests. Companies of different ERPs can have the same ID.
+fn place_key((connection, company): &Place) -> String {
+    format!("{connection}/{company}")
+}
+
 /// The vendors with their ERP records, as the person reviews them.
 struct Pair {
     keep: Vendor,
     duplicate: Vendor,
-    /// By company.
-    records: [BTreeMap<String, Target>; 2],
+    records: [BTreeMap<Place, Target>; 2],
 }
 
 impl Pair {
@@ -208,24 +213,28 @@ impl Pair {
     }
 
     /// Companies in which the vendors belong to different ERP records.
-    fn conflicts(&self) -> impl Iterator<Item = (&String, &Target, &Target)> {
+    fn conflicts(&self) -> impl Iterator<Item = (&Place, &Target, &Target)> {
         let [keep, duplicate] = &self.records;
-        keep.iter().filter_map(|(company, target)| {
-            let other = duplicate.get(company)?;
-            (other.id != target.id).then_some((company, target, other))
+        keep.iter().filter_map(|(place, target)| {
+            let other = duplicate.get(place)?;
+            (other.id != target.id).then_some((place, target, other))
         })
     }
 
     /// Whether a company has an ERP record for only one of the vendors.
     fn completes_mapping(&self) -> bool {
         let [keep, duplicate] = &self.records;
-        keep.keys().any(|company| !duplicate.contains_key(company))
-            || duplicate.keys().any(|company| !keep.contains_key(company))
+        keep.keys().any(|place| !duplicate.contains_key(place))
+            || duplicate.keys().any(|place| !keep.contains_key(place))
     }
 
     /// Changes with everything that the person reviews.
     fn version(&self) -> String {
-        let reviewed = json!([self.keep, self.duplicate, self.records]);
+        let records = self
+            .records
+            .each_ref()
+            .map(|records| records.iter().collect::<Vec<_>>());
+        let reviewed = json!([self.keep, self.duplicate, records]);
         crate::store::hex(&Sha256::digest(reviewed.to_string()))
     }
 }
@@ -247,10 +256,16 @@ pub(in crate::web) async fn review(
         let pending = docs.clone().filter(|doc| doc.status == DocStatus::Pending);
         let (rules, disabled) =
             crate::rules::move_vendor(&mut state.tagging_rules.clone(), &duplicate, &id);
+        let connections =
+            storage::connections(&db, &org.id).map_err(|error| storage_failure(error.into()))?;
         let erp: Vec<_> = pair
             .conflicts()
-            .map(|(company, keep, duplicate)| {
-                json!({"company": company, "keep": keep, "duplicate": duplicate})
+            .map(|(place, keep, duplicate)| {
+                let mut all = connections.iter();
+                let record = all.find(|record| record.id == place.0);
+                let name = record.map(|record| service::plugin_name(state, &record.package));
+                json!({"key": place_key(place), "erp": name, "company": place.1,
+                       "keep": keep, "duplicate": duplicate})
             })
             .collect();
         Ok(Json(json!({
@@ -271,14 +286,14 @@ pub(in crate::web) struct MergeInput {
     version: String,
     #[serde(default)]
     choices: BTreeMap<Field, Side>,
-    /// Which vendor's ERP record to keep, by company.
+    /// Which vendor's ERP record to keep, by the key from the review.
     #[serde(default)]
     erp: BTreeMap<String, Side>,
 }
 
 struct Merged {
     vendor: Vendor,
-    replace: Vec<String>,
+    replace: Vec<Place>,
     invoices: usize,
     rules: Vec<String>,
     disabled_rules: Vec<String>,
@@ -339,10 +354,10 @@ pub(in crate::web) async fn merge(
             ));
         }
         let mut replace = Vec::new();
-        for (company, ..) in pair.conflicts() {
-            match input.erp.get(company) {
+        for (place, ..) in pair.conflicts() {
+            match input.erp.get(&place_key(place)) {
                 Some(Side::Keep) => {}
-                Some(Side::Duplicate) => replace.push(company.clone()),
+                Some(Side::Duplicate) => replace.push(place.clone()),
                 None => return Err(bad("Choose which ERP record to keep")),
             }
         }
