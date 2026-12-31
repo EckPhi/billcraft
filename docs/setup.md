@@ -97,6 +97,19 @@ window always needs its server. `--no-local-web`, `BC_NO_LOCAL_WEB=1`, and the o
 native `--screenshot` flag now return an explanatory error. Use `--instance` for a
 remote-only window and browser screenshot tools for captures.
 
+### New versions
+
+BillCraft looks on GitHub for a new stable release shortly after it starts and then once a day. The desktop
+app shows **Version … available** in its window bar, with the release notes and a download link.
+A server shows it at the bottom of the sidebar, without a download. BillCraft never installs a new
+version by itself. The notice in the window bar is about the app, not about a server you connect to.
+
+A build of `main` already has the number of the next version. It therefore shows no notice when that version
+is released, only for the one after it. Docker images with a version tag, such as `2.13.0`, don't have this limit.
+
+To stop looking, turn off **Settings → Server → Check for new versions**. In the desktop app, choose
+**Local** first, because each server has its own setting.
+
 ### Linux desktop dependencies
 
 Source builds require CMake and a C++ compiler for the bundled ZXing QR decoder.

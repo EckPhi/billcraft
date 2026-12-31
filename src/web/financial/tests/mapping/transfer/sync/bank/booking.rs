@@ -978,6 +978,7 @@ async fn a_new_text_counts_before_the_rules_run_again() {
         pages: 1,
         ocr_pages: 1,
         ocr_text_pages: vec![],
+        e_invoice: None,
         unread_pages: 0,
         missing_tool: false,
         error: None,

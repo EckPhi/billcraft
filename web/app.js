@@ -88,6 +88,7 @@ function toast(msg, isError) {
 const uploadSummary = (r) => `${r.added} ${r.added === 1 ? "document" : "documents"} added` + (r.skipped ? `, ${r.skipped} skipped` : "")
   + (r.duplicates || []).slice(0, 3).map((d) => `. ${d.file} is already saved as ${d.name || d.id}${d.deleted ? ", in the trash" : ""}`).join("")
   + (r.failed?.length ? `. Could not save ${r.failed.join(", ")}. Upload again.` : "")
+  + (r.unreadable || []).map((f) => `. Could not read the e-invoice ${f.file}: ${f.error}`).join("")
   + (r.incomplete ? ". The upload broke off, so check that no file is missing." : "");
 const fail = (e) => toast(e.message || String(e), true);
 
@@ -739,6 +740,7 @@ function mainSidebar() {
     h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), "Recently Deleted", a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
     S.state?.credentialStorage?.unreadable.length || S.state?.credentialStorage?.status === "locked"
       ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, S.state.credentialStorage.unreadable.length ? "Some saved credentials cannot be read" : "Credentials cannot be saved") : null,
+    h("div", { class: "side-release" }, newerReleaseNotice(S.state?.newerRelease)),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
       S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: async () => { await api("POST", "/api/logout"); location.reload(); } }, "Sign out") : null));
 }
@@ -872,11 +874,11 @@ function invoicesView() {
     } catch (error) { fail(error); }
   };
 
-  const fileInput = h("input", { type: "file", accept: "application/pdf,.pdf", multiple: true, style: "display:none", onchange: async () => {
+  const fileInput = h("input", { type: "file", accept: "application/pdf,.pdf,text/xml,application/xml,.xml", multiple: true, style: "display:none", onchange: async () => {
     if (!fileInput.files.length) return;
     const fd = new FormData();
     for (const f of fileInput.files) fd.append("file", f, f.name);
-    try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r), Boolean(r.failed?.length || r.incomplete)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
+    try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r), Boolean(r.failed?.length || r.unreadable?.length || r.incomplete)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
   } });
 
   const search = inp(u.search, { placeholder: "Search invoices", "aria-label": "Search invoices", oninput: (e) => {
@@ -1030,8 +1032,9 @@ function pdfTextLabel(t) {
 
 function fieldSource(d, selected, label, org, title = "Invoice source") {
   if (!selected) return ""; // replaceChildren(null) would print "null"
-  const name = { manual: "Manual", ocr: "OCR", qr: "QR" }[selected.kind];
-  const evidence = selected.evidence || (selected.page ? { page: selected.page } : null);
+  const name = { manual: "Manual", ocr: "OCR", qr: "QR", e_invoice: "E-invoice" }[selected.kind];
+  // Invoice data is in a file and not at a place on a page.
+  const evidence = selected.kind === "e_invoice" ? null : selected.evidence || (selected.page ? { page: selected.page } : null);
   return h("span", { class: "invoice-source field-source", "aria-label": `Source for ${label}` },
     name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
     evidence ? h("button", { type: "button", class: "btn sm",
@@ -1040,12 +1043,25 @@ function fieldSource(d, selected, label, org, title = "Invoice source") {
 }
 
 function invoiceCandidateSource(candidate) {
-  return { kind: candidate.ocr ? "ocr" : "pdf_text", evidence: candidate.evidence };
+  return { kind: candidate.e_invoice ? "e_invoice" : candidate.ocr ? "ocr" : "pdf_text", evidence: candidate.evidence };
+}
+
+const candidateOrigin = (candidate) => candidate.e_invoice ? "e-invoice" : candidate.ocr ? "OCR" : "printed";
+
+/** The place on the page. Invoice data has none. */
+const candidatePlace = (candidate) => candidate.e_invoice ? {} : { evidence: candidate.evidence };
+
+/** What to know about the invoice data of a document before its values are used. */
+function eInvoiceNote(read) {
+  if (!read) return null;
+  if (read.error) return h("p", { class: "notice" }, `The e-invoice data of this document can't be read: ${read.error}`);
+  if (read.matches === false) return h("p", { class: "notice" }, "The e-invoice data has a number or a total that the PDF does not show. Check which one is right.");
+  return h("p", { class: "muted small" }, `This document has e-invoice data (${read.format}). Its values are suggested first.`);
 }
 
 function invoiceSourcePatch(source) {
   if (source?.kind === "manual") return { kind: "manual" };
-  if (source?.kind === "ocr" || source?.kind === "pdf_text") {
+  if (["ocr", "pdf_text", "e_invoice"].includes(source?.kind)) {
     return { kind: source.kind, page: source.evidence?.page ?? source.page };
   }
   return null;
@@ -1194,8 +1210,8 @@ function docPane(d, extra, review, sourceLabel) {
         selectedSources[name] = invoiceCandidateSource(suggestion);
         paintSource(name);
         retainDraft();
-      } }, `Use ${suggestion.ocr ? "OCR " : "printed "}value · ${suggestion.value}`);
-      sources[name].append(use, fieldSource(d, { evidence: suggestion.evidence }, label, org));
+      } }, `Use ${candidateOrigin(suggestion)} value · ${suggestion.value}`);
+      sources[name].append(use, fieldSource(d, candidatePlace(suggestion), label, org));
     }
     askForType();
   };
@@ -1568,8 +1584,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
             changed = true;
             button.disabled = true;
             rememberDraft();
-          } }, `Add ${entries.every(([key]) => row[key].ocr) ? "OCR" : "printed"} row · ${values.join(" · ")}`);
-          suggestions.append(h("div", { class: "invoice-source" }, button, fieldSource(d, { evidence: first.evidence }, firstLabel, sourceOrg)));
+          } }, `Add ${row[entries[0][0]].e_invoice ? "e-invoice" : entries.every(([key]) => row[key].ocr) ? "OCR" : "printed"} row · ${values.join(" · ")}`);
+          suggestions.append(h("div", { class: "invoice-source" }, button, fieldSource(d, candidatePlace(first), firstLabel, sourceOrg)));
         });
       },
       hasChanges: () => changed || (!saved && rows.size > 0),
@@ -1702,8 +1718,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
               scalarSources[key].paint();
             }
             rememberDraft();
-          } }, `Use ${candidate.ocr ? "OCR" : "printed"} value · ${candidate.value}`),
-          fieldSource(d, { evidence: candidate.evidence }, label, org));
+          } }, `Use ${candidateOrigin(candidate)} value · ${candidate.value}`),
+          fieldSource(d, candidatePlace(candidate), label, org));
         }
       }
       if (review && data.invoice_detail_suggestions?.several_periods) {
@@ -1890,6 +1906,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     const statuses = { disabled: "Hosted OCR is off. BillCraft can still read printed details and QR codes locally.", unavailable: "Hosted OCR credentials are missing. BillCraft can still read printed details and QR codes locally.", plugin_missing: "The plugin for hosted OCR is not installed. The analysis waits until you install it under Settings → Plugins.", setup_needed: "The provider for hosted OCR needs your attention. The analysis waits until its settings and key are complete under Settings → Plugins.", not_analyzed: "This document has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
     if (statuses[data.status]) nodes.push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
     if (data.error) nodes.push(h("p", { class: "notice" }, data.error));
+    if (data.e_invoice) nodes.push(eInvoiceNote(data.e_invoice));
     for (const evidence of data.invoice_detail_suggestions?.collection_notices || []) {
       nodes.push(h("div", { class: "notice" },
         h("p", {}, "The invoice mentions direct debit or prior payment. Check whether a transfer is required."),
@@ -2537,7 +2554,7 @@ function inboxPage() {
   const uploaded = pending.find((d) => d.id === inboxView.uploadedId);
   const showUploaded = uploaded && !visible.includes(uploaded);
   const main = h("main", { class: "main inbox" + (reviewing ? " inbox-review-open" : "") });
-  const scanInput = h("input", { type: "file", accept: "application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg", hidden: true, onchange: async () => {
+  const scanInput = h("input", { type: "file", accept: "application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg,text/xml,application/xml,.xml", hidden: true, onchange: async () => {
     const file = scanInput.files[0];
     if (!file) return;
     const org = currentOrg;
@@ -4576,8 +4593,9 @@ function serverSettings() {
   const schedOn = h("input", { type: "checkbox", role: "switch", checked: s.schedule.enabled, "aria-label": "Collect automatically" });
   const every = h("input", { type: "number", min: 1, max: 168, value: s.schedule.every_hours });
   const mode = sel(s.schedule.mode, [["smart", "Run all (skip ones that collected today)"], ["ready", "Only ready ones (never wait for a sign-in)"], ["force", "Every integration"]]);
+  const updatesOn = h("input", { type: "checkbox", role: "switch", checked: s.check_for_updates !== false, "aria-label": "Check for new versions" });
   const mail = mailServerForm(s.smtp);
-  const values = () => ({ mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() });
+  const values = () => ({ check_for_updates: updatesOn.checked, mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() });
   const saved = values();
   const changes = () => {
     const found = changesOf(saved, values());
@@ -4610,7 +4628,8 @@ function serverSettings() {
       rowItem("PDF text for tagging rules", pdfTextSummary(), h("span", { class: "badge " + (S.state.pdfTools ? "green" : "amber") }, S.state.pdfTools ? "Ready" : "Missing")),
       rowItem("Web interface password", S.state.passwordProtected ? "Protected with BC_PASSWORD" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
       credentialStorageRow(S.state.credentialStorage),
-      rowItem("Version", null, h("span", { class: "muted" }, S.state.version))), apiCredentialsSettings());
+      versionRow(S.state.version, S.state.newerRelease),
+      rowItem("Check for new versions", "Looks on GitHub once a day and tells you about a new stable version. BillCraft never installs it by itself.", updatesOn)), apiCredentialsSettings());
   content.headActions = saveBar(content, {
     save, changed: () => !isEmpty(changes()), testLabel: "Test mail server", kept: keptTest("mail", s.smtp), tested: () => mail.values().host, testable: () => !!mail.values().host,
     connection: () => (mail.values().host ? changes().smtp : null),
@@ -4618,6 +4637,28 @@ function serverSettings() {
   });
   mailTest.append(content.headActions.testRow);
   return content;
+}
+// The desktop app shows this in its own bar, for its own version.
+function newerReleaseNotice(release) {
+  return release && !release.desktop
+    ? h("button", { class: "btn sm", style: "margin:0 10px 8px;width:calc(100% - 20px)", onclick: () => newerReleaseDialog(release) }, `Version ${release.version} available`) : null;
+}
+// Replaces only the notice, so nothing that a person is editing is drawn again.
+function showNewerRelease() {
+  const place = $(".side-release"), notice = newerReleaseNotice(S.state?.newerRelease);
+  if (place && place.textContent !== (notice?.textContent || "")) place.replaceChildren(...(notice ? [notice] : []));
+}
+function newerReleaseDialog(release) {
+  const link = (href, label, className) => h("a", { class: `btn ${className}`, href, target: "_blank", rel: "noopener noreferrer" }, label);
+  modal(`BillCraft ${release.version} is available`, [
+    h("p", { style: "white-space:pre-wrap;max-height:50vh;overflow:auto" }, release.notes || "This release has no notes."),
+    h("p", { class: "muted small" }, release.desktop ? "Close BillCraft before you replace it with the new version." : "If BillCraft runs in Docker, update it the same way you installed it."),
+    h("div", { class: "row" }, release.download ? link(release.download, "Download", "primary") : null, link(release.page, "Open on GitHub", "")),
+  ], []);
+}
+function versionRow(version, release) {
+  return rowItem("Version", release ? `Version ${release.version} is available.` : null,
+    h("span", { class: "row" }, h("span", { class: "muted" }, version), release ? h("button", { class: "btn sm", onclick: () => newerReleaseDialog(release) }, "What’s new") : null));
 }
 function credentialStorageRow(storage) {
   if (!storage) return null;
@@ -6512,6 +6553,7 @@ async function poll() {
       changed = true;
     }
     if ($(".side-destinations")) await refreshDestinations();
+    showNewerRelease();
     if (loginVisible) return;
     const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt);
     // A question that is over (answered elsewhere, run stopped) closes its dialog.

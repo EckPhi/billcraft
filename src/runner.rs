@@ -1182,6 +1182,7 @@ mod tests {
                 pages: 1,
                 ocr_pages: 0,
                 ocr_text_pages: Vec::new(),
+                e_invoice: None,
                 unread_pages: 0,
                 missing_tool: false,
                 error: None,

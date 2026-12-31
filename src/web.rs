@@ -798,6 +798,7 @@ async fn state(State(web): S, headers: HeaderMap) -> ApiResult {
     s["browserFound"] = json!(crate::cdp::find_chrome().is_some());
     s["pdfTools"] = json!(crate::pdf_text::Tools::from_env().complete());
     s["version"] = json!(env!("BILLCRAFT_VERSION"));
+    s["newerRelease"] = json!(app.store.newer_release.get(&app.store));
     s["passwordProtected"] = json!(web.password.is_some());
     s["vnc"] = json!(app.vnc.get().is_some());
     s["docTypes"] = json!(DOC_TYPES);
@@ -1164,7 +1165,7 @@ async fn org_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
         .map_err(bad)?;
     web.app.store.supplier_results.forget_organization(&id);
     for f in files {
-        let _ = std::fs::remove_file(web.app.store.pdf_path(&f));
+        web.app.store.remove_files(&f);
     }
     for p in profiles {
         let _ = std::fs::remove_dir_all(web.app.store.profile_dir(&p));
@@ -1340,7 +1341,7 @@ async fn docs_purge(State(web): S, Json(b): Json<Ids>) -> ApiResult {
         })
         .map_err(storage_failure)?;
     for f in files {
-        let _ = std::fs::remove_file(web.app.store.pdf_path(&f));
+        web.app.store.remove_files(&f);
     }
     ok()
 }
@@ -2378,6 +2379,7 @@ async fn upload(
     };
     // The connection broke off, so later files may be missing.
     let mut incomplete = false;
+    let mut files = Vec::new();
     loop {
         let field = match mp.next_field().await {
             Ok(Some(field)) => field,
@@ -2393,10 +2395,23 @@ async fn upload(
             incomplete = true;
             break;
         };
-        if !bytes.starts_with(b"%PDF") {
-            skipped += 1;
-            continue;
-        }
+        files.push((name, bytes.to_vec()));
+    }
+    let received = files.len();
+    let (documents, problems) =
+        tokio::task::spawn_blocking(|| crate::einvoice::intake(files, false))
+            .await
+            .map_err(|_| bad("Could not read the files"))?;
+    let used = documents
+        .iter()
+        .map(|file| 1 + usize::from(file.xml.is_some()))
+        .sum::<usize>();
+    skipped += received - used - problems.len();
+    let unreadable: Vec<_> = problems
+        .into_iter()
+        .map(|(file, error)| json!({"file": file, "error": error}))
+        .collect();
+    for crate::einvoice::Intake { name, pdf, xml } in documents {
         let doc = Document {
             id: new_id(),
             org_id: org.id.clone(),
@@ -2424,7 +2439,7 @@ async fn upload(
             run_id: None,
             tags: Default::default(),
         };
-        match web.app.store.store_document(doc, &bytes) {
+        match web.app.store.store_with_xml(doc, &pdf, xml.as_deref()) {
             Ok(_) => added += 1,
             Err(IntakeError::Duplicate { id, deleted, .. }) => {
                 skipped += 1;
@@ -2455,7 +2470,7 @@ async fn upload(
         ));
     }
     Ok(Json(
-        json!({"added": added, "skipped": skipped, "duplicates": duplicates, "failed": failed, "incomplete": incomplete}),
+        json!({"added": added, "skipped": skipped, "duplicates": duplicates, "failed": failed, "unreadable": unreadable, "incomplete": incomplete}),
     ))
 }
 
@@ -2503,6 +2518,23 @@ async fn upload_scan(
                 }
                 pdf = Some(if bytes.starts_with(b"%PDF-") {
                     bytes
+                } else if !auto_export && crate::einvoice::claims(&bytes) {
+                    let name = field.file_name().unwrap_or("e-invoice.xml").to_owned();
+                    let (mut documents, problems) = tokio::task::spawn_blocking(|| {
+                        crate::einvoice::intake(vec![(name, bytes)], false)
+                    })
+                    .await
+                    .map_err(|_| bad("Could not read the e-invoice"))?;
+                    if let Some((_, error)) = problems.into_iter().next() {
+                        return Err(err(
+                            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                            format!("Could not read the e-invoice: {error}"),
+                        ));
+                    }
+                    documents
+                        .pop()
+                        .ok_or_else(|| bad("Could not read the e-invoice"))?
+                        .pdf
                 } else {
                     if auto_export
                         || !matches!(
@@ -2512,7 +2544,7 @@ async fn upload_scan(
                     {
                         return Err(err(
                             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                            "Send a PDF, or a PNG/JPEG for Inbox review",
+                            "Send a PDF, or a PNG/JPEG or an XML e-invoice for Inbox review",
                         ));
                     }
                     static IMAGE_SLOTS: tokio::sync::Semaphore =
@@ -4995,6 +5027,55 @@ mod tag_tests {
             reply["duplicates"],
             json!([{"file": "copy.pdf", "id": first, "name": "invoice.pdf", "deleted": false}])
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uploads_take_e_invoices_and_removal_takes_their_files() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router(app);
+        let xml = std::fs::read_to_string("tests/fixtures/einvoice/ubl-invoice.xml")?;
+        let part = |name: &str, content: &str| {
+            format!("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n{content}\r\n")
+        };
+        let body = part("a.xml", &xml)
+            + &part("a.pdf", "%PDF-1.7 one")
+            + &part("other.xml", &xml)
+            + &part("broken.xml", &xml[..xml.len() / 2])
+            + &part("note.txt", "text")
+            + "--b--\r\n";
+        let request = Request::post("/api/documents/upload")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .body(Body::from(body))?;
+        let reply = router.clone().oneshot(request).await?;
+        let reply: Value =
+            serde_json::from_slice(&axum::body::to_bytes(reply.into_body(), 1 << 20).await?)?;
+        assert_eq!((&reply["added"], &reply["skipped"]), (&json!(2), &json!(1)));
+        assert_eq!(reply["unreadable"][0]["file"], "broken.xml");
+
+        let scan = part("scan.xml", &xml.replace("INV-77", "INV-78")) + "--b--\r\n";
+        let request = Request::post("/api/documents/upload?mode=scan")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .body(Body::from(scan))?;
+        assert_eq!(
+            router.clone().oneshot(request).await?.status(),
+            StatusCode::OK
+        );
+
+        let files = || {
+            std::fs::read_dir(directory.path().join("documents"))
+                .unwrap()
+                .count()
+        };
+        assert_eq!(files(), 4);
+        let ids: Vec<_> = store.read(|s| s.documents.iter().map(|d| d.id.clone()).collect());
+        let request = Request::post("/api/documents/purge")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"ids": ids}).to_string()))?;
+        assert_eq!(router.oneshot(request).await?.status(), StatusCode::OK);
+        assert_eq!(files(), 0);
         Ok(())
     }
 
