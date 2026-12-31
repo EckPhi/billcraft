@@ -170,7 +170,7 @@ To update, run the installer of the new version. It offers to close BillCraft fi
   The installer offers the download page if it is missing.
 - Website integrations use Chrome, or Microsoft Edge if Chrome is not installed.
 - To read text in PDFs and scans, install
-  [Poppler and Tesseract](tagging.md#pdf-text-for-tagging-rules).
+  [Poppler and Tesseract](tagging.md#pdf-text-for-tagging-rules-and-search).
 
 The commands in this guide also work in a terminal, with
 `%LOCALAPPDATA%\Programs\BillCraft\billcraft.exe`. A terminal does not wait for BillCraft, because it is an app

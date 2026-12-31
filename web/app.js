@@ -983,7 +983,7 @@ function invoicesView() {
     try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r), Boolean(r.failed?.length || r.unreadable?.length || r.incomplete)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
   } });
 
-  const search = inp(u.search, { placeholder: "Search invoices", "aria-label": "Search invoices", oninput: (e) => {
+  const search = inp(u.search, { placeholder: "Search invoices", "aria-label": "Search invoices", title: "Search vendor, number, file name, note, email subject, amount and the text of the PDF", oninput: (e) => {
     clearTimeout(window.__st);
     const value = e.target.value;
     window.__st = setTimeout(() => setFilters({ search: value }, { replace: true }), 250);
@@ -1019,6 +1019,9 @@ function invoicesView() {
     body.append(h("div", { class: "empty" }, S.state.counts.invoices ? "No matching invoices." :
       [h("h3", {}, "No invoices found."), h("div", {}, "Add an integration and press Collect all, or import PDFs.")]));
   }
+  const searched = request.data?.pdf_search;
+  const gaps = searchGaps(searched);
+  if (gaps) body.append(h("div", { class: "muted small", style: "margin:10px 14px" }, gaps));
   let lastGroup = null;
   for (const d of list) {
     const group = groupKey(d);
@@ -1040,7 +1043,7 @@ function invoicesView() {
     const tagMark = missingTagsBadge(d);
     body.append(h("div", { class: "inv-row" + (u.selected === d.id ? " on" : ""), onclick: (e) => { if (e.target.type === "checkbox") return; u.selected = d.id; render(); } },
       h("input", { type: "checkbox", checked: u.checked.has(d.id), "aria-label": `Select ${d.vendor || "Unknown Vendor"} invoice ${d.invoice_id || d.metadata?.file_name || d.id}`, onchange: (e) => { e.target.checked ? u.checked.add(d.id) : u.checked.delete(d.id); render(); } }),
-      h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", expMark, tagMark, d.provider === "test" ? h("span", { class: "badge", title: "This invoice comes from the Test invoices integration" }, "Test") : null), h("div", { class: "sub" }, d.invoice_id || d.metadata?.file_name || "Unknown ID", tagNames(d))),
+      h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", expMark, tagMark, d.provider === "test" ? h("span", { class: "badge", title: "This invoice comes from the Test invoices integration" }, "Test") : null), h("div", { class: "sub" }, d.invoice_id || d.metadata?.file_name || "Unknown ID", tagNames(d)), searchExcerpt(searched?.excerpts?.[d.id])),
       h("div", { class: "r" }, h("div", { class: "amt" }, money(d)), h("div", { class: "sub" }, fmtDate(d.date)))));
   }
   const sourceNames = [
@@ -1069,6 +1072,24 @@ function invoicesView() {
       h("button", { class: "btn sm", disabled: offset + limit >= total, onclick: () => { u.invoiceOffset = offset + limit; render(); } }, "Next")) : null,
     body);
   return h("div", { class: "shell three" }, mainSidebar(), listCol, docPane(list.find((d) => d.id === u.selected)));
+}
+
+// Why an invoice is in the search results when only its PDF matches.
+function searchExcerpt(excerpt) {
+  if (!excerpt) return null;
+  return h("div", { class: "excerpt" }, "In the PDF: ", excerpt.before, h("mark", {}, excerpt.found), excerpt.after);
+}
+
+// What a search did not look at. Null if it saw everything.
+function searchGaps(searched) {
+  if (!searched) return null;
+  if (searched.fields_only) return "Enter at least 3 letters or digits to search inside the PDFs too.";
+  const { waiting, unread } = searched;
+  return [
+    waiting ? `${waiting === 1 ? "1 more invoice has a PDF that is" : `${waiting} more invoices have PDFs that are`} not read yet.` : null,
+    unread ? `${unread === 1 ? "1 more invoice has a PDF that" : `${unread} more invoices have PDFs that`} could not be read completely.` : null,
+    waiting || unread ? "Search finds them only by details such as vendor, number or amount." : null,
+  ].filter(Boolean).join(" ") || null;
 }
 
 // Filter the list by tags, by a group the invoices have no tag from, or to untagged invoices.

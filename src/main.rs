@@ -38,6 +38,7 @@ mod financial;
 mod iban_check;
 mod instances;
 mod invoice_details;
+mod invoice_search;
 mod mail_check;
 mod mcp;
 mod missed_mail;
