@@ -36,7 +36,9 @@ const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const STYLE: &str = include_str!("../web/style.css");
 const LOGO: &str = include_str!("../web/logo.svg");
-/// The app icons (256 px; full-size originals in assets/icons/original).
+/// The app icons (256 px; full-size originals in assets/icons/original). Browsers, windows and the
+/// ICNS file show an icon as it is, so its corners are round. Only "touch" is square, because
+/// phones cut the corners of a home screen icon themselves and fill transparent ones.
 pub const ICONS: &[(&str, &[u8])] = &[
     ("green", include_bytes!("../assets/icons/green.png")),
     ("grey-dark", include_bytes!("../assets/icons/grey-dark.png")),
@@ -52,6 +54,7 @@ pub const ICONS: &[(&str, &[u8])] = &[
         "purple-light",
         include_bytes!("../assets/icons/purple-light.png"),
     ),
+    ("touch", include_bytes!("../assets/icons/touch.png")),
 ];
 pub const MASK: &str = "********";
 
@@ -164,8 +167,10 @@ fn check_integration(
 }
 
 /// One of the app icons as PNG ("green", "grey-dark", ...); unknown names give the green one.
-/// The green icon with a banner, so that a test build is easy to tell from a normal installation.
+/// Orange icons with a banner that replace the green ones, so that a test build is easy to tell
+/// from a normal installation.
 const TEST_ICON: &[u8] = include_bytes!("../assets/icons/green-test.png");
+const TEST_TOUCH_ICON: &[u8] = include_bytes!("../assets/icons/touch-test.png");
 
 /// Whether this is a build of main, or an installation for testing that runs a normal release.
 fn is_test_app(version: &str, setting: Option<&str>) -> bool {
@@ -175,10 +180,10 @@ fn is_test_app(version: &str, setting: Option<&str>) -> bool {
 
 fn icon_bytes(name: &str, test_app: bool) -> &'static [u8] {
     let (name, bytes) = ICONS.iter().find(|(n, _)| *n == name).unwrap_or(&ICONS[0]);
-    if test_app && *name == ICONS[0].0 {
-        TEST_ICON
-    } else {
-        bytes
+    match *name {
+        "green" if test_app => TEST_ICON,
+        "touch" if test_app => TEST_TOUCH_ICON,
+        _ => bytes,
     }
 }
 
@@ -6830,6 +6835,8 @@ mod icon_tests {
         }
         assert_eq!(icon_bytes("green", true), TEST_ICON);
         assert_eq!(icon_bytes("green", false), ICONS[0].1);
+        assert_eq!(icon_bytes("touch", true), TEST_TOUCH_ICON);
+        assert_ne!(icon_bytes("touch", false), TEST_TOUCH_ICON);
         // An unknown name gives the default icon.
         assert_eq!(icon_bytes("missing", true), TEST_ICON);
         assert_eq!(
