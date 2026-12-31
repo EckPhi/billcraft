@@ -301,6 +301,7 @@ impl Books {
             return Reply::Unsupported;
         }
         Reply::Ok(match &call.request {
+            contract::Request::ListCompanies => return Reply::Unsupported,
             contract::Request::Capabilities => Data::Capabilities(vec![
                 Operation::UpsertInvoice,
                 Operation::LookupInvoiceWrite,

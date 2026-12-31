@@ -29,7 +29,7 @@ fn adapter(version: &str, health: &str, asks: &str) -> (Value, Vec<u8>) {
          if i64.const {} local.get 2 i64.extend_i32_u i64.or return end",
         20000_u64 << 32
     );
-    // The operation's last letter tells `capabilities` from `health`.
+    // The operation's fourth letter from the end tells `capabilities` from the others.
     let module = wat::parse_str(format!(
         r#"(module
           (import "billcraft_financial_v1" "call" (func $call (param i32 i32 i32 i32) (result i32)))
@@ -37,7 +37,7 @@ fn adapter(version: &str, health: &str, asks: &str) -> (Value, Vec<u8>) {
           (data (i32.const 8192) "{}") (data (i32.const 12000) "{}") (data (i32.const 16000) "{}")
           (func (export "alloc") (param i32) (result i32) i32.const 0)
           (func (export "invoke") (param i32 i32) (result i64) (local i32)
-            local.get 1 i32.const 18 i32.sub i32.load8_u i32.const 115 i32.eq
+            local.get 1 i32.const 21 i32.sub i32.load8_u i32.const 116 i32.eq
             if {} i64.const {} return end
             {}
             i64.const {}))"#,
@@ -338,7 +338,7 @@ async fn a_connection_is_set_up_approved_and_tested() {
 async fn failed_tests_name_their_cause() {
     for (status, outcome, requests) in [
         (401, "credential_rejected", 1),
-        (403, "credential_rejected", 1),
+        (403, "not_allowed", 1),
         (404, "endpoint_missing", 1),
         (302, "unexpected_response", 1),
         (429, "rate_limited", 3),
@@ -981,4 +981,95 @@ async fn a_tried_connection_cannot_reveal_the_credential() {
     let (_, tried) = fixture.call("POST", &format!("{PATH}/try"), body).await;
     assert_eq!(tried["outcome"], "adapter_error");
     assert_eq!(tried["health"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_refused_company_is_not_a_rejected_credential() {
+    for (body, outcome) in [
+        (r#"{"error":"Text","code":"company"}"#, "company_refused"),
+        (r#"{"error":"Text","code":"other"}"#, "not_allowed"),
+        (r#"{"error":"company"}"#, "not_allowed"),
+        ("<html>company</html>", "not_allowed"),
+    ] {
+        let answer = move || (StatusCode::FORBIDDEN, body).into_response();
+        let erp = Erp::start(Arc::new(answer), Duration::ZERO).await;
+        let fixture = Fixture::new().await;
+        fixture.connect(&erp.origin).await;
+        let (_, tested) = fixture.test().await;
+        assert_eq!(tested["connection"]["last_test"]["outcome"], outcome);
+    }
+}
+
+/// An adapter that lists these companies after a request with the given endpoint, if any.
+fn company_adapter(found: &str, asks: &str) -> (Value, Vec<u8>) {
+    let reply =
+        format!(r#"{{"status":"ok","data":{{"operation":"list_companies","data":{found}}}}}"#);
+    let (mut definition, module) = adapter("1.0.0", &reply, asks);
+    definition["endpoints"][0]["operation"] = json!("list_companies");
+    (definition, module)
+}
+
+#[tokio::test]
+async fn the_companies_of_an_account_are_listed_before_anything_is_saved() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::without_adapter().await;
+    let path = format!("{PATH}/companies");
+    let two = r#"[{"id":"1","label":"First"},{"id":"3","label":"Third"}]"#;
+    fixture.publish(&company_adapter(two, "health"));
+    fixture.install().await;
+    let revision = fixture.overview().await["adapters"][0]["package_revision"].clone();
+    let body = |credential: Value| {
+        json!({"package": "mock-erp", "package_revision": revision, "origin": erp.origin,
+            "credential": credential})
+    };
+    let (status, _) = fixture.call("POST", &path, body(Value::Null)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(erp.requests(), 0);
+    let (status, found) = fixture.call("POST", &path, body(json!(SECRET))).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found, serde_json::from_str::<Value>(two).unwrap());
+    assert_eq!(fixture.overview().await["connection"], Value::Null);
+    assert_eq!(fixture.credentials(), 0);
+
+    let mut outdated = body(json!(SECRET));
+    outdated["package_revision"] = json!("other");
+    let (status, _) = fixture.call("POST", &path, outdated).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let refusing = Erp::answering(401).await;
+    let mut refused = body(json!(SECRET));
+    refused["origin"] = json!(refusing.origin);
+    let (_, failure) = fixture.call("POST", &path, refused).await;
+    assert_eq!(failure["outcome"], "credential_rejected");
+}
+
+#[tokio::test]
+async fn an_unusable_list_of_companies_is_refused() {
+    for (found, asks, outcome) in [
+        // No request proves that the ERP said this.
+        (r#"[{"id":"1","label":"First"}]"#, "", "unexpected_response"),
+        (
+            r#"[{"id":"1","label":"marker-secret"}]"#,
+            "health",
+            "adapter_error",
+        ),
+        (
+            r#"[{"id":"1","label":"First"},{"id":"1","label":"Again"}]"#,
+            "health",
+            "adapter_error",
+        ),
+        (r#"[{"id":"","label":"First"}]"#, "health", "adapter_error"),
+    ] {
+        let erp = Erp::answering(200).await;
+        let fixture = Fixture::without_adapter().await;
+        fixture.publish(&company_adapter(found, asks));
+        fixture.install().await;
+        let revision = fixture.overview().await["adapters"][0]["package_revision"].clone();
+        let body = json!({"package": "mock-erp", "package_revision": revision,
+            "origin": erp.origin, "credential": SECRET});
+        let (_, failure) = fixture
+            .call("POST", &format!("{PATH}/companies"), body)
+            .await;
+        assert_eq!(failure["outcome"], outcome, "{found}");
+    }
 }

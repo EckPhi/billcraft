@@ -4192,6 +4192,7 @@ const ERP_OPERATIONS = {
   coverage: "Report bank data coverage", read_changes: "Wait for changes and requests", read_upload: "Fetch a PDF uploaded in the ERP",
   answer_requests: "Report the results of requests", send_overview: "Send the open work, if you turn it on",
   read_vendors: "Read linked vendors, if you turn on their sync", list_vendors: "List vendors without a link", update_vendor: "Change linked vendors, but not their bank details",
+  list_companies: "List the companies that the account can use, when you ask for them",
 };
 const ERP_STATUS = {
   approval_required: "The plugin changed. Review its requests and approve them again. Until then, BillCraft does not use the connection.",
@@ -4199,7 +4200,9 @@ const ERP_STATUS = {
 const ERP_OUTCOMES = {
   connected: "Connected.",
   not_verified: "The adapter answered without contacting the ERP, so the address and credential are not verified.",
-  credential_rejected: "The ERP rejected the credential, or the credential lacks permissions.",
+  credential_rejected: "The ERP rejected the credential.",
+  company_refused: "The credential works, but its account cannot use this company.",
+  not_allowed: "The ERP refused the request. Either the account cannot use this company, or it lacks a right.",
   unreachable: "Could not connect to the ERP. Check the address, the network and the certificate. The certificate must come from a public certificate authority.",
   timed_out: "The ERP did not answer in time.",
   rate_limited: "The ERP is limiting requests. Try again later.",
@@ -4210,7 +4213,17 @@ const ERP_OUTCOMES = {
 };
 const ERP_HEALTH = { ready: "Ready", degraded: "Working with problems", unavailable: "Unavailable" };
 
-function erpTestResult(test) {
+// What the known ERP plugins expect as the company.
+const ERP_COMPANY_HINTS = {
+  "odoo-community": "Odoo expects the number of the company, not its name.",
+  erpnext: "ERPNext expects the exact name of the company, not its abbreviation.",
+};
+
+function erpTestResult(saved, packageId, company) {
+  // Older versions stored every 403 as a rejected credential.
+  const test = saved.outcome === "credential_rejected" && saved.http_status === 403 ? { ...saved, outcome: "not_allowed" } : saved;
+  const wrongCompany = company?.trim() && ["company_refused", "not_allowed"].includes(test.outcome)
+    ? ` You entered “${company.trim()}”. ${ERP_COMPANY_HINTS[packageId] ?? "Check how the ERP identifies the company."}` : null;
   const supported = Object.keys(ERP_OPERATIONS).filter((id) => id !== "capabilities" && test.operations?.includes(id));
   const missing = Object.keys(ERP_OPERATIONS).filter((id) => id !== "capabilities" && !test.operations?.includes(id));
   const list = (ids) => ids.map((id) => ERP_OPERATIONS[id]).join(", ") || "None";
@@ -4218,7 +4231,7 @@ function erpTestResult(test) {
   const troubled = !!test.health && test.health.state !== "ready";
   return [
     h("p", { class: test.outcome === "connected" && !troubled ? null : "notice small" },
-      test.outcome === "connected" && troubled ? "The credential works, but the ERP reports a problem." : ERP_OUTCOMES[test.outcome], test.http_status ? ` (HTTP ${test.http_status})` : null),
+      test.outcome === "connected" && troubled ? "The credential works, but the ERP reports a problem." : ERP_OUTCOMES[test.outcome], test.http_status ? ` (HTTP ${test.http_status})` : null, wrongCompany),
     h("p", { class: "small muted" }, `Last tested ${fmtTime(test.tested_at)}`),
     test.health ? h("p", {}, `Health: ${ERP_HEALTH[test.health.state]} · ${test.health.provider_version}`)
       : test.operations && !test.operations.includes("health") ? h("p", {}, "Health: not supported by this adapter") : null,
@@ -4329,6 +4342,39 @@ function erpSetup(packageId, plugin) {
     const company = inp(kept.settings?.company ?? connection?.company, { "aria-label": "Company" });
     const keyLabel = adapter?.authorization === "token" ? "API key and secret" : "API key";
     const credential = h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel, value: kept.credential, placeholder: connection?.credential_saved ? "Saved. Enter a new one to replace it." : "" });
+    // Fills in the ID, so that nobody has to know it. Typing stays possible.
+    const companyChoice = h("div", { class: "setup-test" }), companyNote = h("p", { class: "small muted", role: "status" });
+    const asked = () => JSON.stringify([origin.value, credential.value]);
+    let picker = null, listed = [];
+    const dropChoices = () => { picker = null; companyChoice.replaceChildren(); };
+    const matchPicker = () => { if (picker) picker.value = listed.some(({ id }) => id === company.value.trim()) ? company.value.trim() : ""; };
+    const choices = (found) => {
+      listed = found;
+      picker = sel("", [["", "Choose a company"], ...found.map(({ id, label }) => [id, label === id ? label : `${label} (${id})`])], { "aria-label": "Companies in the ERP" });
+      picker.onchange = () => { if (picker.value) { company.value = picker.value; companyNote.textContent = ""; showLast(); } };
+      matchPicker();
+      companyChoice.replaceChildren(picker);
+    };
+    const loadCompanies = h("button", { class: "btn", type: "button", onclick: async () => {
+      if (org !== currentOrg) return;
+      const sent = asked();
+      loadCompanies.disabled = true; companyNote.textContent = "Loading companies…"; dropChoices();
+      try {
+        const found = await api("POST", "/api/erp-connection/companies", { package: packageId, package_revision: adapter.package_revision, origin: origin.value, credential: credential.value.trim() || null });
+        // The answer belongs to the address and key that it was asked with.
+        if (sent !== asked()) { companyNote.textContent = "The address or key changed. Load the companies again."; return; }
+        if (found.length === 1 && !company.value.trim()) { company.value = found[0].id; showLast(); }
+        companyNote.textContent = !found.length ? "The account cannot use any company. Give it access to one in the ERP."
+          : company.value.trim() && !found.some(({ id }) => id === company.value.trim()) ? `“${company.value.trim()}” is not one of these companies. Choose one.` : "";
+        if (found.length) choices(found);
+      } catch (error) {
+        if (sent !== asked()) { companyNote.textContent = "The address or key changed. Load the companies again."; return; }
+        const missing = error.data?.outcome === "endpoint_missing" || error.data?.http_status === 417;
+        companyNote.textContent = missing ? "The ERP does not offer this list. Check the address, and install or update the BillCraft module there. You can also enter the company yourself." : erpFailure(error);
+      }
+      finally { loadCompanies.disabled = false; wrap.saveForm?.update(); }
+    } }, "Load companies");
+    const canList = adapter?.endpoints?.some((endpoint) => endpoint.operation === "list_companies");
     const movedAddress = () => origin.value.trim().replace(/\/$/, "") !== connection.origin.replace(/\/$/, "");
     const edited = () => !connection || company.value.trim() !== connection.company || movedAddress();
     let links = () => undefined;
@@ -4344,7 +4390,12 @@ function erpSetup(packageId, plugin) {
       try {
         if (edited()) overview = await api("PUT", "/api/erp-connection", { revision: connection?.revision ?? null, package: packageId, origin: sent.origin, company: sent.company });
         if (sent.credential.trim()) overview = await api("PUT", "/api/erp-connection/credential", { revision: (overview ? erpConnectionOf(overview, packageId) : connection).revision, credential: sent.credential });
-        draw(overview, enabled && erpConnectionOf(overview, packageId).status !== "enabled" ? "Saved. Turn the connection on again to use it." : "Saved", rest(true));
+        const saved = erpConnectionOf(overview, packageId);
+        draw(overview, saved.status === "enabled" ? "Saved"
+          : !saved.credential_saved ? `Saved. Enter the ${keyLabel} next.`
+          : saved.status === "approval_required" ? "Saved, but the connection is not in use. Select Approve and turn on to use it."
+          : enabled ? "Saved. Turn the connection on again to use it."
+          : "Saved, but the connection is still off. Select Turn on to use it.", rest(true));
       } catch (error) {
         // The settings can be saved even if the credential was refused.
         if (overview) draw(overview, `The settings were saved, but not the ${keyLabel}: ${error.message}`, rest(false));
@@ -4366,9 +4417,10 @@ function erpSetup(packageId, plugin) {
     const lastTried = keptTest("erp", [connection, adapter?.package_revision]);
     const showLast = () => {
       const last = !changed() && (lastTried.details || connection?.last_test);
-      result.replaceChildren(...(last ? erpTestResult(last).filter(Boolean) : []));
+      result.replaceChildren(...(last ? erpTestResult(last, packageId, connection?.company).filter(Boolean) : []));
     };
-    origin.oninput = company.oninput = credential.oninput = showLast;
+    company.oninput = () => { matchPicker(); if (picker?.value) companyNote.textContent = ""; showLast(); };
+    origin.oninput = credential.oninput = () => { dropChoices(); companyNote.textContent = ""; showLast(); };
     showLast();
     const test = async () => {
       if (org !== currentOrg) throw new Error("The organization changed, so nothing was tested.");
@@ -4383,7 +4435,7 @@ function erpSetup(packageId, plugin) {
       const tried = await api("POST", "/api/erp-connection/try", { package: packageId, package_revision: adapter.package_revision, ...sent });
       if (JSON.stringify(sent) === JSON.stringify(values())) {
         if (!changed()) lastTried.details = tried;
-        result.replaceChildren(...erpTestResult(tried).filter(Boolean));
+        result.replaceChildren(...erpTestResult(tried, packageId, sent.company).filter(Boolean));
       }
       if (tried.outcome !== "connected") throw new Error("The test failed.");
       if (tried.health && tried.health.state !== "ready") throw new Error("The credential works, but the ERP reports a problem.");
@@ -4458,7 +4510,7 @@ function erpSetup(packageId, plugin) {
     };
     wrap.replaceChildren(...setupLayout({
       name: adapter?.name || packageId, website: plugin?.homepage, description: plugin?.definition?.description,
-      meta: ["ERP", adapter ? `Version ${displayVersion(adapter.version)}` : null],
+      meta: [`Organization: ${S.state?.organization || "this organization"}`, "ERP", adapter ? `Version ${displayVersion(adapter.version)}` : null],
       state: enabled ? ["On", "on"] : review ? ["Needs approval", "warn"] : connection ? ["Off", ""] : ["Not set up", ""],
       action: enabled || review ? button("Turn off", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "The connection is off")) : null,
       status,
@@ -4469,8 +4521,9 @@ function erpSetup(packageId, plugin) {
       : `${nameOf(saved)} is also set up in this organization, but off. Its settings stay. Only one ERP can be on at a time.`)),
     adapter ? setupSection("connection",
       field("ERP address", origin, "The address where you open the ERP, starting with https://."),
-      field("Company", company, "The company's ID or name, as the ERP identifies it."),
       field(keyLabel, secretField(credential), `${adapter.authorization === "token" ? "Enter it as key:secret, without “token”." : "Enter it without “Bearer”."} Use an ERP account with access to this company only.`),
+      field("Company", h("div", {}, h("div", { class: "row" }, company, canList ? loadCompanies : null), companyNote, companyChoice),
+        `${ERP_COMPANY_HINTS[packageId] ?? "The company's ID or name, as the ERP identifies it."}${canList ? " Load companies shows the ones that the account can use, and fills this in." : ""}`),
       h("div", { class: "row" },
         connection?.credential_saved ? button(`Remove ${keyLabel}`, send("PUT", "/credential", { revision: connection.revision, credential: null }, `The ${keyLabel} was removed and the connection is off`)) : null),
       bar.testRow, result) : null,

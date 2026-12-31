@@ -153,6 +153,8 @@ pub struct Observed {
     pub last_failure: Option<Failure>,
     pub retry_after: Option<Duration>,
     pub may_have_written: bool,
+    /// The ERP named the company as the reason for a 403.
+    pub company_refused: bool,
 }
 
 pub type Observations = Arc<Mutex<Observed>>;
@@ -451,9 +453,13 @@ impl Https {
                 Ok(response) => {
                     let status = response.status();
                     let delay = retry_after(response.headers());
+                    let company_refused = endpoint.operation == Operation::Health
+                        && status == StatusCode::FORBIDDEN
+                        && names_company(response).await;
                     self.observe(|seen| {
                         seen.last_failure = Some(Failure::Status(status.as_u16()));
                         seen.retry_after = delay;
+                        seen.company_refused = company_refused;
                         seen.may_have_written =
                             write && http_failure(status, write) == ProviderError::UncertainWrite;
                     });
@@ -502,6 +508,16 @@ impl Https {
         *self.received.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
         Ok(about.to_string())
     }
+}
+
+/// Whether the ERP refused the company. Only this fixed code is read, never the ERP's own text.
+async fn names_company(response: reqwest::Response) -> bool {
+    #[derive(Deserialize)]
+    struct Refusal {
+        code: String,
+    }
+    let body = read_body(response, 16 * 1024).await.unwrap_or_default();
+    serde_json::from_slice::<Refusal>(&body).is_ok_and(|refusal| refusal.code == "company")
 }
 
 fn http_failure(status: StatusCode, write: bool) -> ProviderError {
