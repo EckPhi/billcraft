@@ -155,8 +155,13 @@ fn add<'a>(parts: &mut Vec<Part<'a>>, more: Vec<Part<'a>>) {
         let mut rest = Vec::new();
         for word in part {
             let same: Vec<usize> = (0..old.len()).filter(|&at| old[at].covers(&word)).collect();
-            // One reading can split a text where the other one does not. A line or a photo is no text.
-            let mut texts = (same.iter()).filter(|&&at| old[at].size_ratio(&word) > 1. / 3.);
+            // One reading can split a text where the other one does not. A line or a photo is no text,
+            // and a text is not in two lines.
+            let texts = same.iter().map(|&at| &old[at]);
+            let top = texts.clone().map(|text| text.top).fold(f64::MIN, f64::max);
+            let bottom = texts.map(|text| text.bottom).fold(f64::MAX, f64::min);
+            let mut texts =
+                (same.iter()).filter(|&&at| bottom > top && old[at].size_ratio(&word) > 1. / 3.);
             if let Some(&first) = texts.next() {
                 let place = place_of[first];
                 for &at in texts {
@@ -721,5 +726,22 @@ mod tests {
         assert_eq!(read(&amount(61), &other), "?????");
         assert_eq!(read(&amount(90), &other), "22907");
         assert_eq!(read(&amount(61), &[]), "22907");
+    }
+
+    #[test]
+    fn a_tall_mark_does_not_join_two_lines() {
+        let first = [
+            sized(1, 100, 100, 40, 95, "Netto"),
+            sized(1, 900, 100, 40, 95, "600,00"),
+            sized(2, 100, 160, 40, 95, "Gesamt"),
+            sized(2, 900, 160, 40, 95, "720,00"),
+        ];
+        let mark = sized(1, 900, 100, 100, 20, "E");
+        let page = arrange(
+            &format!("{HEAD}{}", first.concat()),
+            &format!("{HEAD}{mark}"),
+        );
+        let words: Vec<_> = page.split_whitespace().collect();
+        assert_eq!(words, ["Netto", "600,00", "Gesamt", "720,00"]);
     }
 }
