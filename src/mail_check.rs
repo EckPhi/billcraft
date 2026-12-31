@@ -768,6 +768,15 @@ pub fn stop_auto_accept(doc: &mut Document) {
     crate::same_invoice::stop_auto_accept(doc);
 }
 
+/// A person works on an invoice that Auto Accept left in the Inbox, for example because of its price.
+/// Then a corrected value must not accept it before they are done.
+pub fn keep_for_person(doc: &mut Document) {
+    let check = doc.email.as_ref().and_then(|email| email.check.as_ref());
+    if check.is_some_and(|check| check.verdict == Verdict::Invoice && check.auto_accept) {
+        stop_auto_accept(doc);
+    }
+}
+
 /// The vendor's Auto Accept reaches a document in the Inbox. Returns whether it is accepted now.
 /// An email attachment has to be an invoice; one that is not checked yet waits for its text.
 /// With another IBAN than the vendor's, or if it is `held` for its price, a person has to look at it.

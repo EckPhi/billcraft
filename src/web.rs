@@ -2298,6 +2298,7 @@ async fn doc_patch(
                 )
             })?;
             s.documents[index] = draft;
+            crate::mail_check::keep_for_person(&mut s.documents[index]);
             if vendor_changed {
                 crate::mail_check::stop_auto_accept(&mut s.documents[index]);
                 crate::mail_check::remembered::check_again(&mut s.documents[index]);
@@ -2575,6 +2576,7 @@ fn change_doc_tags(
                 return Err(err(StatusCode::NOT_FOUND, "Not found"));
             };
             op(&catalog, d).map_err(bad)?;
+            crate::mail_check::keep_for_person(d);
             let mut v = json!(d);
             catalog.annotate(&mut v);
             Ok(Json(v))

@@ -679,6 +679,14 @@ mod intake {
         );
         settle_now(&mail.app);
         assert_eq!(mail.doc("7.pdf").status, DocStatus::Pending);
+        // While a person corrects it, it is not accepted.
+        mail.receive(&["8.pdf"]);
+        mail.save("8.pdf", read(8, "500,00"));
+        let path = format!("/api/documents/{}", mail.doc("8.pdf").id);
+        let (status, _) = mail.ask("PATCH", &path, json!({"amount": 50.0})).await;
+        assert_eq!(status, StatusCode::OK);
+        settle_now(&mail.app);
+        assert_eq!(mail.doc("8.pdf").status, DocStatus::Pending);
         // The reason can end, for example when the service period is read later.
         let off = json!({"price_notice": "off"});
         mail.ask("PATCH", "/api/vendors/acme", off).await;
