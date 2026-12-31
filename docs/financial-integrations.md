@@ -266,7 +266,7 @@ BillCraft then checks every linked record. A draft that changed after the backup
 
 ## ERPNext and Odoo Community
 
-Both adapters support the same operations, so neither ERP has an operation that the other lacks. Version 0.8.0 of both has no [vendor sync](#vendor-sync) yet. The ERPs differ in what the ERP itself can store or prove:
+Both adapters support the same operations, so neither ERP has an operation that the other lacks. The [vendor sync](#vendor-sync) needs version 0.9.0 of both. The ERPs differ in what the ERP itself can store or prove:
 
 | | ERPNext | Odoo Community |
 | --- | --- | --- |
