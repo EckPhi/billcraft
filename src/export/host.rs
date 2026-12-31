@@ -15,7 +15,30 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const MAX_RESPONSE: usize = 256 * 1024;
-const MAX_CALLS: usize = 8;
+/// Time for all additional requests of a delivery, so that enough is left for the document.
+const ADDITIONAL_TIME: Duration = Duration::from_secs(30);
+/// The same for a connection test, which has 10 seconds.
+const ADDITIONAL_TEST_TIME: Duration = Duration::from_secs(5);
+#[cfg(test)]
+thread_local! {
+    /// Shortens the time for additional requests of deliveries started from this test's thread.
+    pub static TEST_ADDITIONAL_TIME: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn additional_time(operation: Operation) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = TEST_ADDITIONAL_TIME.get() {
+        return limit;
+    }
+    match operation {
+        Operation::Test => ADDITIONAL_TEST_TIME,
+        _ => ADDITIONAL_TIME,
+    }
+}
+
+/// Values in a multipart request or a query.
+const MAX_VALUES: usize = 64;
 
 #[derive(Debug)]
 pub struct Denied(pub &'static str);
@@ -41,6 +64,9 @@ pub enum Request {
         #[serde(default)]
         json: Value,
         multipart: Option<Multipart>,
+        /// Only for lookups.
+        #[serde(default)]
+        query: BTreeMap<String, String>,
     },
 }
 
@@ -50,7 +76,24 @@ pub struct Multipart {
     field: String,
     filename: String,
     #[serde(default)]
-    fields: BTreeMap<String, String>,
+    fields: BTreeMap<String, Values>,
+}
+
+/// A form field, which a list repeats once for each value.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Values {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Values {
+    fn as_slice(&self) -> &[String] {
+        match self {
+            Self::One(value) => std::slice::from_ref(value),
+            Self::Many(values) => values,
+        }
+    }
 }
 
 pub struct Invocation {
@@ -63,7 +106,8 @@ pub struct Invocation {
     docs: Vec<Document>,
     contexts: HashMap<String, ExportContext>,
     runtime: tokio::runtime::Handle,
-    used: BTreeSet<String>,
+    /// How often each endpoint or operation was used.
+    used: BTreeMap<String, u8>,
     response_ids: BTreeMap<String, String>,
     /// The ID in the first successful reply: the record that later requests complete.
     created_id: Option<String>,
@@ -77,6 +121,8 @@ pub struct Invocation {
     record_uncertain: bool,
     redactions: Vec<String>,
     pub deadline: Instant,
+    /// What is left for additional requests.
+    additional_time: Duration,
 }
 
 impl Invocation {
@@ -159,7 +205,7 @@ impl Invocation {
             docs,
             contexts,
             runtime: tokio::runtime::Handle::current(),
-            used: BTreeSet::new(),
+            used: BTreeMap::new(),
             response_ids: BTreeMap::new(),
             created_id: None,
             accepted: false,
@@ -168,6 +214,7 @@ impl Invocation {
             record_uncertain: false,
             redactions,
             deadline: Instant::now(),
+            additional_time: additional_time(operation),
         }
     }
 
@@ -220,14 +267,18 @@ impl Invocation {
     }
 
     /// Tell the exporter why a host call failed. It can return the code as its own.
-    fn failed(&mut self, error: anyhow::Error, temporary: bool) -> Value {
+    /// `counts` is false for additional requests that never leave a record, such as a new tag.
+    fn failed(&mut self, error: anyhow::Error, temporary: bool, counts: bool) -> Value {
         let mut failure = Failure::from_error(error);
         let unanswered = failure.code == Some(FailureCode::PartialDelivery);
-        self.uncertain |= unanswered;
+        self.uncertain |= unanswered && counts;
         self.record_uncertain |= unanswered && !temporary;
-        // The reason for a later failure does not undo an earlier delivery.
-        if self.may_have_delivered() {
+        // The reason for a later failure does not undo an earlier delivery. Requests that never
+        // leave a record are none.
+        if self.delivered || self.record_uncertain {
             failure.code = Some(FailureCode::PartialDelivery);
+        } else if unanswered && !counts {
+            failure.code = Some(FailureCode::TemporaryFailure);
         }
         let text = self.redact(&failure.message.chars().take(1000).collect::<String>());
         match failure.code {
@@ -298,22 +349,26 @@ impl Invocation {
                     endpoint,
                     json,
                     multipart,
+                    query,
                 },
             ) => {
                 let Some(endpoint_spec) = endpoints.get(&endpoint) else {
                     return Err(Denied("Exporter endpoint is outside the configured grant").into());
                 };
-                if testing != (endpoint_spec.method == Method::Get)
+                let get = endpoint_spec.method == Method::Get;
+                if (testing && !get)
+                    || (!testing && get && !endpoint_spec.lookup)
+                    || (!query.is_empty() && !endpoint_spec.lookup)
                     || (!testing
                         && match endpoint_spec.body {
-                            Body::JsonPdfBatch | Body::Json => self.docs.is_empty(),
+                            Body::JsonPdfBatch | Body::Json | Body::None => self.docs.is_empty(),
                             _ => self.docs.len() != 1,
                         })
                 {
                     return Err(Denied("Exporter endpoint is denied for this operation").into());
                 }
-                self.claim(&endpoint)?;
-                return self.http(&endpoint, endpoint_spec, json, multipart);
+                self.claim_up_to(&endpoint, endpoint_spec.max_calls.unwrap_or(1))?;
+                return self.http(&endpoint, endpoint_spec, json, multipart, &query);
             }
             _ => return Err(Denied("Exporter attempted an undeclared capability").into()),
         };
@@ -324,12 +379,18 @@ impl Invocation {
                     json!({"reference": self.redact(&reference.chars().take(1000).collect::<String>())}),
                 )
             }
-            Err(error) => Ok(self.failed(error, false)),
+            Err(error) => Ok(self.failed(error, false, true)),
         }
     }
 
     fn claim(&mut self, operation: &str) -> Result<()> {
-        if self.used.len() >= MAX_CALLS || !self.used.insert(operation.to_owned()) {
+        self.claim_up_to(operation, 1)
+    }
+
+    fn claim_up_to(&mut self, operation: &str, limit: u8) -> Result<()> {
+        let calls = self.used.entry(operation.to_owned()).or_default();
+        *calls += 1;
+        if *calls > limit {
             return Err(Denied("Exporter host call budget exceeded").into());
         }
         Ok(())
@@ -379,12 +440,25 @@ impl Invocation {
         endpoint: &super::package::Endpoint,
         json: Value,
         multipart: Option<Multipart>,
+        query: &BTreeMap<String, String>,
     ) -> Result<Value> {
         let temporary = self.temporary_endpoints.contains(name);
+        let additional = endpoint.additional();
+        let counts = !(temporary && additional);
+        let started = Instant::now();
+        let mut deadline = self.deadline;
+        if additional {
+            if self.additional_time.is_zero() {
+                let text = "Additional requests took too long";
+                let error = Failure::new(FailureCode::ServiceUnavailable, text).into();
+                return Ok(self.failed(error, temporary, counts));
+            }
+            deadline = deadline.min(started + self.additional_time);
+        }
         let result = self.runtime.block_on(async {
             tokio::time::timeout_at(
-                self.deadline.into(),
-                self.request(endpoint, json, multipart),
+                deadline.into(),
+                self.request(endpoint, json, multipart, query),
             )
             .await
             .unwrap_or_else(|_| {
@@ -396,16 +470,19 @@ impl Invocation {
                 })
             })
         });
+        if additional {
+            self.additional_time = self.additional_time.saturating_sub(started.elapsed());
+        }
         let (status, text) = match result {
             Ok(response) => response,
-            Err(error) => return Ok(self.failed(error, temporary)),
+            Err(error) => return Ok(self.failed(error, temporary, counts)),
         };
         // A service can fail after it saved the document, and a gateway can lose its answer.
         let uncertain = matches!(status, 500 | 502 | 504 | 524) && endpoint.method == Method::Post;
-        self.uncertain |= uncertain;
+        self.uncertain |= uncertain && counts;
         self.record_uncertain |= uncertain && !temporary;
         if (200..300).contains(&status) && endpoint.method == Method::Post {
-            self.accepted = true;
+            self.accepted |= counts;
             self.delivered |= !temporary;
             if let Ok(value) = serde_json::from_str::<Value>(&text) {
                 if let Some(id) = value["id"].as_str().filter(|id| valid_segment(id)) {
@@ -424,6 +501,7 @@ impl Invocation {
         endpoint: &super::package::Endpoint,
         mut json: Value,
         multipart: Option<Multipart>,
+        query: &BTreeMap<String, String>,
     ) -> Result<(u16, String)> {
         let mut url = if let Some(url) = &endpoint.url {
             http_url(url)?
@@ -449,6 +527,14 @@ impl Invocation {
                 url.path().trim_end_matches('/'),
                 endpoint.suffix
             ));
+        }
+        if !query.is_empty() {
+            ensure!(
+                query.len() <= MAX_VALUES
+                    && query.iter().all(|(k, v)| k.len() <= 128 && v.len() <= 4096),
+                "Invalid exporter query"
+            );
+            url.query_pairs_mut().extend_pairs(query);
         }
         let userinfo = if !url.username().is_empty() || url.password().is_some() {
             let username = decode_userinfo(url.username());
@@ -524,7 +610,11 @@ impl Invocation {
             Body::Multipart => {
                 let data = multipart.context("Exporter did not provide multipart fields")?;
                 ensure!(
-                    data.fields.len() <= 32
+                    data.fields
+                        .values()
+                        .map(|values| values.as_slice().len())
+                        .sum::<usize>()
+                        <= MAX_VALUES
                         && !data.field.is_empty()
                         && data.field.len() <= 128
                         && !data.filename.is_empty()
@@ -537,8 +627,10 @@ impl Invocation {
                     .file_name(data.filename)
                     .mime_str("application/pdf")?;
                 let mut form = reqwest::multipart::Form::new().part(data.field, part);
-                for (key, value) in data.fields {
-                    form = form.text(key, value);
+                for (key, values) in &data.fields {
+                    for value in values.as_slice() {
+                        form = form.text(key.clone(), value.clone());
+                    }
                 }
                 request.multipart(form)
             }

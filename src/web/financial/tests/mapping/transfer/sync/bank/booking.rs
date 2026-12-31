@@ -8,6 +8,7 @@ mod attention;
 mod month;
 mod notifications;
 mod overview;
+mod records;
 
 const PREVIEW: &str = "/api/booking-exports/preview";
 const EXPORT: &str = "/api/booking-exports";

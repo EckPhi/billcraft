@@ -180,6 +180,32 @@ struct Builder<'a> {
     issues: Vec<Issue>,
 }
 
+/// Whether an open invoice is late.
+pub(crate) struct Lateness {
+    pub late: bool,
+    /// The bookings are known for long enough to say that it is still open.
+    pub proven: bool,
+}
+
+/// `covered` is the last day up to which all bookings since the invoice date are known.
+pub(crate) fn lateness(
+    org: &Organization,
+    due: Option<NaiveDate>,
+    covered: Option<NaiveDate>,
+    today: NaiveDate,
+) -> Lateness {
+    let grace = Duration::days(org.overdue_after_days.into());
+    let late = due.map(|due| due + grace).filter(|last| *last < today);
+    // It may have been paid on a day whose bookings are not known yet, or later. Banks and imports
+    // need some days.
+    let recent = today - Duration::days(7);
+    let needed = late.map_or(recent, |last| recent.max(last + Duration::days(1)));
+    Lateness {
+        late: late.is_some(),
+        proven: covered >= Some(needed),
+    }
+}
+
 impl Builder<'_> {
     fn add(&mut self, kind: Kind, subject: &str, facts: Value, detail: String) -> &mut Issue {
         let kind_name = json!(kind);
@@ -310,13 +336,7 @@ impl Builder<'_> {
                 }
                 Status::Unpaid | Status::Partial => {
                     counts.open += 1;
-                    let grace = Duration::days(self.org.overdue_after_days.into());
-                    let late = due.map(|due| due + grace).filter(|last| *last < today);
-                    // It may have been paid on a day whose bookings are not known yet, or later. Banks
-                    // and imports need some days.
-                    let recent = today - Duration::days(7);
-                    let needed = late.map_or(recent, |last| recent.max(last + Duration::days(1)));
-                    let proven = found.covered >= Some(needed);
+                    let Lateness { late, proven } = lateness(self.org, due, found.covered, today);
                     let partial = found.status == Status::Partial;
                     let note = if partial { "Partly paid" } else { "Unpaid" };
                     certain = !found.pending && proven && !(partial && found.covered.is_none());
@@ -339,7 +359,7 @@ impl Builder<'_> {
                             doubt = Some(Doubt::Coverage);
                             (Kind::PaymentUnknown, "It may be paid by now".into())
                         }
-                        _ if late.is_some() => (Kind::Overdue, note.into()),
+                        _ if late => (Kind::Overdue, note.into()),
                         _ if partial => (Kind::PartlyPaid, note.into()),
                         Some(_) => (Kind::NotDue, note.into()),
                         None => (Kind::NoDueDate, format!("{note}, without a due date")),
