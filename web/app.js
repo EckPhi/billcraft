@@ -3964,7 +3964,8 @@ function issueRow(issue, decide) {
     last?.applies && issue.state !== "open" ? h("div", { class: "d" }, `${issue.state === "ignored" ? "Ignored" : "Acknowledged"} ${fmtTime(last.at)}${last.reason ? `: ${last.reason}` : ""}`) : null,
     last && !last.applies ? h("div", { class: "d" }, `Open again, because something changed since ${fmtTime(last.at)}.`) : null),
   issue.url ? h("a", { href: issue.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
-  issue.kind === "erp_sync" ? link("Open ERP Sync", issue.document ? `#/open/${encodeURIComponent(currentOrg)}/erp_records/${encodeURIComponent(issue.document)}` : "#/settings/erp-sync") : null,
+  issue.kind === "erp_sync" ? link("Open ERP Sync", // The invoice itself may be gone.
+    `#/open/${encodeURIComponent(currentOrg)}/erp_records/${encodeURIComponent(issue.document || issue.id.slice(issue.kind.length + 1))}`) : null,
   issue.kind === "vendor_sync" ? link("Open vendors", "#/settings/erp-vendors") : null,
   target(),
   !can("editor") ? null : issue.state === "open" ? [h("button", { class: "btn sm", onclick: () => decide(issue, "acknowledged") }, "Acknowledge"), h("button", { class: "btn sm", onclick: ignore }, "Ignore…")]
@@ -4314,13 +4315,13 @@ function erpPicker(erp, pick) {
 const erpHash = (page, erp) => `#/settings/${page}${erp ? `/${encodeURIComponent(erp.id)}` : ""}`;
 
 // A page about the ERP in the address, with a choice if there are several. `next` leads on to the
-// following ERP without a new address, so an entry that a link asked for is still known.
+// following ERP without loading the page again, so an entry that a link asked for is still known.
 function erpPage(name, page, id) {
   const holder = h("div");
   const open = (erp) => {
     const order = [null, ...erpCopies()];
     const at = order.findIndex((other) => other?.id === erp?.id) + 1;
-    holder.replaceChildren(page(erp, erpPicker(erp, (other) => { location.hash = erpHash(name, other); }), at < order.length ? () => open(order[at]) : null));
+    holder.replaceChildren(page(erp, erpPicker(erp, (other) => { location.hash = erpHash(name, other); }), at < order.length ? () => { history.replaceState(null, "", erpHash(name, order[at])); open(order[at]); } : null));
   };
   open(erpCopies().find((erp) => erp.id === id) ?? null);
   return holder;
@@ -4558,7 +4559,7 @@ function erpSetup(packageId, plugin) {
     },
     connection?.status === "adapter_missing" ? h("div", { class: "row" }, pluginMissing("erp", packageId, "Install it again to use the connection. The settings stay.")) : null,
     connection && !enabled && ERP_STATUS[connection.status] ? h("p", { class: "notice" }, ERP_STATUS[connection.status]) : null,
-    copies && !enabled && !review ? h("p", { class: "notice" }, "The copies are paused. Turn them on again, or stop them. If a transfer to this ERP is still open, decide in the invoice details first, because BillCraft can stop the copies only after that.") : null,
+    copies && !enabled && !review ? h("p", { class: "notice" }, "The copies are paused. If you stopped them, a transfer to this ERP was still open. Turn the copies on again, wait for the transfer or decide about it in the invoice details, and then stop them.") : null,
     other.map((saved) => h("p", { class: "notice" }, isOn(saved) ? `${nameOf(saved)} is on in this organization. ${saved.copies ? "It gets copies of the invoices." : copies ? `It is the main ERP, and ${adapter?.name || packageId} gets copies of the invoices.`
       : `You can set up ${adapter?.name || packageId} without changing it. Then either use it for copies of the invoices, or switch to it, which turns ${nameOf(saved)} off.`}`
       : `${nameOf(saved)} is also set up in this organization, but off. Its settings stay.`)),

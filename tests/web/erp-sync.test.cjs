@@ -18,7 +18,7 @@ function harness(answer = () => null) {
   const context = vm.createContext({
     h, S: { ui: {} }, sel: (value, options, attrs) => h('select', { value, ...attrs }), currentOrg: 'org', location: {}, document: { querySelectorAll: () => [] }, TYPE_LABELS: {}, fmtDate: (value) => value,
     inp: (value, attrs) => h('input', { value, ...attrs }), field: (label, input) => h('div', {}, label, input),
-    queueMicrotask, toast() {}, setTimeout: () => 0, clearTimeout() {}, fail(error) { throw error; }, goToInvoices: (filters) => opened.push(copy(filters)),
+    queueMicrotask, toast() {}, history: { replaceState: (_state, _title, hash) => { context.location.hash = hash; } }, setTimeout: () => 0, clearTimeout() {}, fail(error) { throw error; }, goToInvoices: (filters) => opened.push(copy(filters)),
     confirmBox: (title, text, label, action) => confirms.push({ title, text, action }),
     api: async (method, path, body) => { calls.push({ method, path, body: copy(body) }); return copy(answer(method, path, body)); },
   });
@@ -147,5 +147,7 @@ test('with a second ERP, each page asks about the chosen one', async () => {
   const opened = pages();
   await settle();
   assert.equal(app.labelled(opened, 'ERP').value, 'c2');
+  // Otherwise choosing the main ERP would not change the address, and the page would stay as it is.
+  assert.equal(app.context.location.hash, '#/settings/erp-sync/c2');
   assert.equal(app.context.S.ui.opened, null);
 });
