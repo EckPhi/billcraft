@@ -375,6 +375,38 @@ async fn one_failing_invoice_does_not_spoil_the_others() {
 }
 
 #[tokio::test]
+async fn invoices_that_need_no_search_do_not_hide_an_outage() {
+    let world = world().await;
+    let _live = world.open().await;
+    world.allow_links(true).await;
+    for (id, date) in [("a", 9), ("no-vendor", 8), ("b", 7)] {
+        world.invoice(id, &[]);
+        world.edit(id, |doc| {
+            doc.date = format!("2026-12-0{date}");
+            if id == "no-vendor" {
+                doc.vendor_id = None;
+            }
+        });
+    }
+    // Everything fails, until the whole search is tried again.
+    let fail = (0..4 * TRIES).map(|_| plan(Operation::FindInvoices, 500, false));
+    world.books().plans.extend(fail);
+    let request = ErpRequest {
+        id: "list".into(),
+        kind: "find_unlinked".into(),
+        input: json!({}),
+    };
+    let change = batch(&[], &[], &[request]);
+    world.books().feed.batches.push(change);
+    wait_for(|| {
+        let db = world.fixture.store.db.lock().unwrap();
+        let later = "SELECT 1 FROM erp_requests WHERE id='list' AND attempts=1 AND result IS NULL";
+        db.query_row(later, [], |_| Ok(())).ok()
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn found_invoices_are_not_kept_or_sent_too_late() {
     let world = world().await;
     let _live = world.open().await;
@@ -388,7 +420,7 @@ async fn found_invoices_are_not_kept_or_sent_too_late() {
     world.find("sent", json!({})).await;
     wait_for(|| (kept() == 0).then_some(())).await;
 
-    // The ERP does not take the result, and the permission is withdrawn meanwhile.
+    // The ERP does not take the result, so it is made again later. The permission is withdrawn meanwhile.
     let refuse = (0..200).map(|_| plan(Operation::AnswerRequests, 500, false));
     world.books().plans.extend(refuse);
     let request = ErpRequest {
@@ -401,7 +433,12 @@ async fn found_invoices_are_not_kept_or_sent_too_late() {
         .feed
         .batches
         .push(batch(&[], &[], std::slice::from_ref(&request)));
-    wait_for(|| (kept() == 1).then_some(())).await;
+    wait_for(|| {
+        let db = world.fixture.store.db.lock().unwrap();
+        let again = "SELECT 1 FROM erp_requests WHERE id='late' AND attempts=1 AND result IS NULL";
+        db.query_row(again, [], |_| Ok(())).ok()
+    })
+    .await;
     world.allow_links(false).await;
     wait_for(|| {
         let db = world.fixture.store.db.lock().unwrap();

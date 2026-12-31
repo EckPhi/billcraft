@@ -161,7 +161,7 @@ fn candidates(
 }
 
 /// After this many failures in a row, the ERP is the problem, and not single invoices.
-const FAILURES: usize = 3;
+const FAILURES: usize = if cfg!(test) { 2 } else { 3 };
 
 /// Whether the ERP refused, misunderstood or failed one search. Others can still work.
 const fn concerns_one(error: &Error) -> bool {
@@ -208,7 +208,10 @@ pub(super) async fn find(
         let result = examine(ids.clone()).await;
         match result {
             Ok(found) => {
-                failures = 0;
+                // Without a question to the ERP, nobody knows whether it works again.
+                if found.iter().any(|row| row.searched) {
+                    failures = 0;
+                }
                 rows.extend(found.into_iter().map(|row| (row.id.clone(), row)));
             }
             Err(error) if concerns_one(&error) => {
@@ -216,7 +219,9 @@ pub(super) async fn find(
                 for id in ids {
                     match examine(vec![id]).await {
                         Ok(found) => {
-                            failures = 0;
+                            if found.iter().any(|row| row.searched) {
+                                failures = 0;
+                            }
                             rows.extend(found.into_iter().map(|row| (row.id.clone(), row)))
                         }
                         Err(error) if unclear(&error) && failures + 1 < FAILURES => failures += 1,

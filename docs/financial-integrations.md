@@ -301,7 +301,7 @@ New kinds of requests need no new operation. So an adapter passes `input` and ea
    "matches": [{"record": "ACC-3", "basis": "invoice_number", "linked": false}]}]}
 ```
 
-- `count` is the number of all accepted invoices without an ERP record. BillCraft searches the ERP for 50 of them at a time. Those with a match come first. `skip` counts in the current list, which gets shorter with each link. So subtract the invoices that were linked since the first part, or start again.
+- `count` is the number of all accepted invoices without an ERP record. BillCraft searches the ERP for 50 of them at a time. Those with a match come first. A part can have fewer entries if invoices changed during the search. `skip` counts in the current list, which gets shorter with each link. So subtract the invoices that were linked since the first part, or start again.
 - `matches` holds IDs only, so that the ERP can check what a person may see. Cancelled records are left out. `basis` is `invoice_number` or `document`. `linked` means that another invoice has this record.
 - `obstacle` explains why the search is not complete: `vendor` if the vendor has no usable ERP record, `blocked` if the invoice lacks other data or a tag from a required group, and `not_checked` if the ERP could not search.
 - The top-level `linked` holds those of the requested `records` that belong to a BillCraft invoice, because a link is not visible in the ERP.

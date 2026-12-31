@@ -81,7 +81,7 @@ pub(super) fn revoke(db: &Connection, org: &str) -> rusqlite::Result<()> {
 pub(super) fn forget_found(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE erp_requests SET result=NULL, attempts=0, due=0
-         WHERE kind=?2 AND result IS NOT NULL AND connection IN
+         WHERE kind=?2 AND (result IS NOT NULL OR answered=0) AND connection IN
          (SELECT id FROM erp_connections WHERE org_id=?1)",
         [org, unlinked::FIND],
     )?;
@@ -758,9 +758,25 @@ async fn answer(session: &Session<'_>, store: &Store, scope: &Scope) -> Result<(
         }
         let ids: Vec<_> = results.iter().map(|row| row.request.clone()).collect();
         let request = Request::AnswerRequests { results };
-        let Some((Data::AnswerRequests(()), _)) = session.ask(request, None).await? else {
-            return Err(Error::Erp(Outcome::AdapterError, None));
+        let error = match session.ask(request, None).await {
+            Ok(Some((Data::AnswerRequests(()), _))) => None,
+            Ok(_) => Some(Error::Erp(Outcome::AdapterError, None)),
+            Err(error) => Some(error),
         };
+        if let Some(error) = error {
+            // Invoices can be deleted or excluded until the ERP is back, so they are searched again.
+            with_org(store, &scope.organization, |_, db| {
+                for id in &ids {
+                    db.execute(
+                        "UPDATE erp_requests SET result=NULL, due=?5 + (10 << min(attempts, 6))
+                         WHERE connection=?1 AND company=?2 AND id=?3 AND kind=?4 AND result LIKE '%\"data\":{%'",
+                        params![scope.connection, scope.company, id, unlinked::FIND, transfer::now()],
+                    )?;
+                }
+                Ok(())
+            })?;
+            return Err(error);
+        }
         with_org(store, &scope.organization, |_, db| {
             for id in &ids {
                 // A list of invoices is not kept. If the ERP asks for it again, it is made again.
