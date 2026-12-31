@@ -172,7 +172,7 @@ pub fn configure(store: &Store, org: &str, input: &Input) -> Result<service::Ove
 struct Links<'a> {
     address: Option<&'a str>,
     org: &'a str,
-    /// Never leaves BillCraft, so an ID that is hashed with it cannot be guessed.
+    /// The ERP never gets it, so an ID that is hashed with it cannot be guessed.
     secret: &'a str,
 }
 

@@ -4241,7 +4241,10 @@ function erpSetup(packageId, plugin) {
   wrap.headActions = h("div");
   // What the person entered in the form on screen but has not saved.
   let unsaved = () => ({});
-  const draw = ({ connection: saved, adapters }, message, kept = {}) => {
+  // The browser reports a change when it removes a field that somebody is typing in. That must not save it.
+  let redrawing = false;
+  const draw = (...args) => { redrawing = true; try { build(...args); } finally { redrawing = false; } };
+  const build = ({ connection: saved, adapters }, message, kept = {}) => {
     if (org !== currentOrg) return;
     const adapter = adapters.find((a) => a.id === packageId);
     const connection = saved?.package === packageId ? saved : null;
@@ -4353,8 +4356,8 @@ function erpSetup(packageId, plugin) {
       "People who enter vendor bills in the ERP can send PDFs to this organization's Inbox. BillCraft fetches them and reports the result. Nothing is accepted without your review.", true) : null;
     if (uploads) uploads.input.onchange = (event) => send("PUT", "/requests", { revision: connection.revision, uploads: !connection.live.uploads },
       connection.live.uploads ? "Uploads from the ERP are off" : "Uploads from the ERP are on")(event);
-    const share = live && connection.live.overview ? erpOverviewSetting(connection.live.overview, (enabled, address, done) =>
-      send("PUT", "/overview", { revision: connection.revision, enabled, address }, done), kept?.links) : null;
+    const share = live && connection.live.overview ? erpOverviewSetting(connection.live.overview, (enabled, address, done) => (event) =>
+      redrawing ? undefined : send("PUT", "/overview", { revision: connection.revision, enabled, address }, done)(event), kept?.links) : null;
     links = () => share?.typed();
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
     const address = connection?.origin.replace(/\/$/, "") ?? "";
