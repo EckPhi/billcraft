@@ -753,6 +753,22 @@ async fn each_erp_plugin_keeps_its_connection_and_only_one_is_on() {
 }
 
 #[tokio::test]
+async fn a_plugin_that_is_no_longer_valid_does_not_hold_up_a_switch() {
+    let fixture = Fixture::new().await;
+    fixture.connect("https://erp.example.test").await;
+    fixture.add_other_erp("https://other.example.test").await;
+    fixture.store.update(|state| {
+        let mut plugins = state.plugins.iter_mut();
+        let plugin = plugins.find(|plugin| plugin.definition["id"] == "mock-erp");
+        plugin.unwrap().definition["contractVersion"] = json!(99);
+    });
+    let overview = fixture.overview().await;
+    assert_eq!(overview["connection"]["status"], "adapter_missing");
+    let (status, reply) = fixture.turn_on("other-erp", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+#[tokio::test]
 async fn stale_and_invalid_settings_are_rejected() {
     let fixture = Fixture::new().await;
     for origin in [

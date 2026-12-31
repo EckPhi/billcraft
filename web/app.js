@@ -4435,7 +4435,7 @@ function erpSetup(packageId, plugin) {
     // Without the plugin, unattended sync still queues invoices, so it must be possible to turn it off.
     const unattended = connection && (adapter || connection.unattended) ? checkbox("Send accepted invoices automatically", connection.unattended,
       !adapter && isCurrent ? "While this is on, accepted invoices wait for the plugin and can be sent once it is installed and approved. You need the plugin to turn this on again."
-        : !isCurrent ? "This applies again once this ERP is on. Until then, accepted invoices do not wait for it."
+        : !isCurrent && connection.unattended ? "This applies again once this ERP is on. Until then, accepted invoices do not wait for it."
         : connection.unattended || connection.can_sync_unattended ? "Unattended sync sends invoices accepted from now on as drafts, and updates drafts that nobody edited in the ERP. Possible duplicates wait for your review."
         : enabled ? "This plugin cannot update drafts and read them back, so you send drafts yourself." : "Available after you turn the connection on.", true) : null;
     if (unattended) {

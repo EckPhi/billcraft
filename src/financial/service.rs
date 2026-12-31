@@ -408,9 +408,11 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
                 return Err(Error::Invalid("Save the credential first"));
             }
             // Even while it is off, unattended sync collects invoices, which the switch forgets.
-            let used = other
-                .as_ref()
-                .filter(|other| other.approval.is_some() || other.unattended);
+            // Without a usable plugin, the page does not show a connection as on.
+            let used = other.as_ref().filter(|other| {
+                other.unattended
+                    || other.approval.is_some() && adapter(state, &other.package).is_some()
+            });
             if used.is_some_and(|used| input.turns_off.as_ref() != Some(&used.id)) {
                 return Err(Error::Changed(
                     "This organization uses another ERP connection. Reload the page and try again.",
