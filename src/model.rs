@@ -317,6 +317,9 @@ pub struct Vendor {
     pub register_source: Option<RegisterSource>,
     #[serde(default)]
     pub acceptance: Acceptance,
+    /// What a person said about PDFs from emails.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mail_decisions: Vec<crate::mail_check::remembered::Decision>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -331,6 +334,7 @@ impl Vendor {
             profile: VendorProfile::default(),
             register_source: None,
             acceptance: Acceptance::ManualReview,
+            mail_decisions: Vec::new(),
             created_at: Utc::now(),
         }
     }

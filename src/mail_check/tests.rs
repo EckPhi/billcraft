@@ -656,6 +656,135 @@ mod intake {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    const CONFIRMED: &str =
+        "Muster GmbH\n\nAuftragsbestätigung\n\nRechnungsnummer: 4711\nGesamtbetrag   119,00 EUR\n";
+    const REMINDER: &str =
+        "Muster GmbH\n\nMahnung\n\nRechnungsnummer: 4711\nGesamtbetrag   119,00 EUR\n";
+
+    impl Mail {
+        /// "It is an invoice". Returns whether it is remembered.
+        async fn confirm(&self, name: &str) -> bool {
+            let uri = format!("/api/documents/{}/is-invoice", self.doc(name).id);
+            let (status, body) = self.ask("POST", &uri, json!({})).await;
+            assert_eq!(status, StatusCode::OK);
+            body["remembered"] == true
+        }
+
+        fn arrives(&self, name: &str, text: &str) -> MailCheck {
+            self.receive(&[name]);
+            self.save(name, read(text));
+            self.check(name)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_decision_counts_for_the_next_document_of_the_same_kind() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        let first = mail.arrives("AB_1001.pdf", CONFIRMED);
+        assert_eq!(
+            (first.verdict, first.remembered),
+            (Verdict::Uncertain, None)
+        );
+        assert!(mail.confirm("AB_1001.pdf").await);
+        let next = mail.arrives("other name.pdf", &CONFIRMED.replace("4711", "4712"));
+        assert_eq!(next.verdict, Verdict::Invoice);
+        let words = next.remembered.unwrap();
+        assert!(
+            words.contains("AB_1001.pdf") && words.contains("same heading"),
+            "{words}"
+        );
+        assert_eq!(mail.doc("other name.pdf").status, DocStatus::Accepted);
+        assert_eq!(mail.exports(), 1);
+        // Something else on it needs a person again.
+        let other = CONFIRMED.replace("Rechnungsnummer: 4711\n", "");
+        assert_ne!(mail.arrives("c.pdf", &other).verdict, Verdict::Invoice);
+        // So does a page that could not be read.
+        mail.receive(&["d.pdf"]);
+        let unread = Extraction {
+            pages: 2,
+            unread_pages: 1,
+            ..read(CONFIRMED)
+        };
+        mail.save("d.pdf", unread);
+        assert_eq!(mail.check("d.pdf").verdict, Verdict::Uncertain);
+        assert_eq!(mail.exports(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_reminder_is_never_accepted_because_of_a_decision() {
+        let mut mail = Mail::new(Acceptance::AutoAccepted);
+        assert_eq!(
+            mail.arrives("M-1.pdf", REMINDER).verdict,
+            Verdict::NotInvoice
+        );
+        assert!(mail.confirm("M-1.pdf").await);
+        for name in ["Schreiben.pdf", "M-2.pdf"] {
+            let next = mail.arrives(name, REMINDER);
+            assert_eq!(
+                next.verdict,
+                Verdict::Uncertain,
+                "It moves to the invoices to review"
+            );
+            assert!(next.reason.contains("Mahnung") && next.remembered.is_some());
+            assert_eq!(mail.doc(name).status, DocStatus::Pending);
+        }
+        // A reminder that is not clear stays a question, however often a person confirms it.
+        let unclear = format!("Rechnung 4711\n{REMINDER}");
+        assert_eq!(mail.arrives("x.pdf", &unclear).verdict, Verdict::Uncertain);
+        mail.confirm("x.pdf").await;
+        assert_eq!(mail.arrives("y.pdf", &unclear).verdict, Verdict::Uncertain);
+        assert_eq!(mail.exports(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_file_name_without_its_numbers_can_match() {
+        let mail = Mail::new(Acceptance::ManualReview);
+        mail.arrives("Vertragsinfo_2026-11.pdf", TERMS);
+        mail.arrives("Scan 1.pdf", "");
+        assert!(mail.confirm("Vertragsinfo_2026-11.pdf").await);
+        assert!(
+            !mail.confirm("Scan 1.pdf").await,
+            "Every scan has this name"
+        );
+        let privacy = "Datenschutzerklärung\n\nWir speichern Daten.\n";
+        let next = mail.arrives("Vertragsinfo_2026-12.pdf", privacy);
+        assert_eq!(next.verdict, Verdict::Uncertain);
+        assert!(next.remembered.unwrap().contains("same file name"));
+        assert_eq!(
+            mail.arrives("Info.pdf", privacy).verdict,
+            Verdict::NotInvoice
+        );
+    }
+
+    #[tokio::test]
+    async fn a_decision_can_be_seen_and_removed_at_the_vendor() {
+        let mail = Mail::new(Acceptance::ManualReview);
+        mail.arrives("AB_1.pdf", CONFIRMED);
+        mail.confirm("AB_1.pdf").await;
+        mail.arrives("AB_2.pdf", CONFIRMED);
+        mail.confirm("AB_2.pdf").await;
+        let (_, vendors) = mail.ask("GET", "/api/vendors", Value::Null).await;
+        let decisions = vendors[0]["mail_decisions"].as_array().unwrap();
+        assert_eq!(
+            decisions.len(),
+            1,
+            "The same decision is kept once: {decisions:?}"
+        );
+        assert_eq!(decisions[0]["document"], "AB_2.pdf");
+        assert_eq!(decisions[0]["heading"], "auftragsbestätigung");
+        let uri = format!(
+            "/api/vendors/acme/mail-decisions/{}",
+            decisions[0]["id"].as_str().unwrap()
+        );
+        for expected in [StatusCode::OK, StatusCode::NOT_FOUND] {
+            assert_eq!(mail.ask("DELETE", &uri, Value::Null).await.0, expected);
+        }
+        assert_eq!(
+            mail.arrives("AB_3.pdf", CONFIRMED).verdict,
+            Verdict::Uncertain
+        );
+    }
+
     #[tokio::test]
     async fn a_decision_by_a_person_ends_auto_accept() {
         let mut mail = Mail::new(Acceptance::AutoAccepted);

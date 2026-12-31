@@ -367,6 +367,10 @@ fn router_with_credentials(
             patch(vendors::edit).delete(vendors::remove),
         )
         .route(
+            "/api/vendors/{id}/mail-decisions/{decision}",
+            axum::routing::delete(vendors::forget_decision),
+        )
+        .route(
             "/api/integrations",
             get(integrations).post(integration_create),
         )
@@ -1393,24 +1397,41 @@ async fn docs_status(State(web): S, Json(b): Json<StatusBody>) -> ApiResult {
 
 /// A person moves an email attachment to the invoices of the Inbox.
 async fn doc_is_invoice(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    use crate::mail_check::remembered::{remember, Traits};
     let org = org_for_write(&web, &headers)?;
-    let found = web
-        .app
-        .store
+    let open = |d: &Document| d.id == id && d.org_id == org.id && d.deleted_at.is_none();
+    let store = &web.app.store;
+    let doc = store.read(|s| s.documents.iter().find(|d| open(d)).cloned());
+    // Without its text, the file name is still something to recognize the next one by.
+    let kind = doc.as_ref().and_then(|doc| {
+        use crate::pdf_text::PdfText;
+        let text = match store.pdf_text(doc) {
+            Ok(PdfText::Read(text)) => Some(text),
+            Ok(PdfText::Pending) | Err(_) => None,
+        };
+        let subject = &doc.email.as_ref()?.subject;
+        Some(Traits::read(text.as_ref(), doc.file_name(), subject))
+    });
+    let remembered = store
         .update_documents(|s| {
-            s.documents
-                .iter_mut()
-                .find(|d| d.id == id && d.org_id == org.id && d.deleted_at.is_none())
-                .is_some_and(crate::mail_check::confirm_invoice)
+            let doc = s.documents.iter_mut().find(|d| open(d))?;
+            if !crate::mail_check::confirm_invoice(doc) {
+                return None;
+            }
+            let mut vendors = s.vendors.iter_mut();
+            let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id));
+            Some(vendor.zip(kind).is_some_and(|(vendor, kind)| {
+                remember(&mut vendor.mail_decisions, kind, doc.file_name())
+            }))
         })
-        .map_err(storage_failure)?;
-    if !found {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            "No email attachment in the Inbox with this ID",
-        ));
-    }
-    ok()
+        .map_err(storage_failure)?
+        .ok_or_else(|| {
+            err(
+                StatusCode::NOT_FOUND,
+                "No email attachment in the Inbox with this ID",
+            )
+        })?;
+    Ok(Json(json!({"ok": true, "remembered": remembered})))
 }
 
 #[derive(Deserialize)]

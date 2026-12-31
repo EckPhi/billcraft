@@ -195,6 +195,7 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .inbox-body:has(> .inbox-views) { grid-template-rows: auto minmax(0, 1fr); }
 .inbox-body:has(> .missed-mails) { grid-template-rows: auto minmax(0, 1fr); }
 .inbox-body:has(> .missed-mails):has(> .inbox-views) { grid-template-rows: auto auto minmax(0, 1fr); }
+.mail-decision { justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .missed-mails { margin-bottom: 12px; padding: 10px 14px; max-height: 45vh; overflow: auto; }
 .missed-mails summary { cursor: pointer; }
 .missed-mails .row { justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--border); }

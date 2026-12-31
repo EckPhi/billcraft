@@ -383,3 +383,21 @@ pub(super) async fn assign(
         .map_err(storage_failure)??;
     Ok(Json(json!({"vendor": vendor.as_ref().map(view)})))
 }
+
+/// The next documents of this kind are checked without the decision.
+pub(super) async fn forget_decision(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, decision)): Path<(String, String)>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let known = web.app.store.update(|state| {
+        let mut vendors = state.vendors.iter_mut();
+        let vendor = vendors.find(|vendor| vendor.id == id && vendor.org_id == org.id)?;
+        let before = vendor.mail_decisions.len();
+        vendor.mail_decisions.retain(|known| known.id != decision);
+        (vendor.mail_decisions.len() < before).then_some(())
+    });
+    known.ok_or_else(|| err(StatusCode::NOT_FOUND, "Decision not found"))?;
+    ok()
+}
