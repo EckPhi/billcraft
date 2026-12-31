@@ -894,7 +894,7 @@ The terms of a company register can require that its data is only passed on with
 
 `source` is the credit, `namespace` and `id` are the reference in the register, `retrievedAt` is the
 time of the lookup, and `nameChanged` says whether the name was edited in BillCraft since then. The
-field is missing for all other names, and in BillCraft versions before 2.13.0.
+field is missing for all other names, and in BillCraft versions before 2.14.0.
 
 Pass it on if the destination has a place for it, such as a note or description, and say there if the
 name was changed. Do not add it to the vendor name, because destinations match vendors by name. The

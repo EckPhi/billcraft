@@ -174,7 +174,7 @@ If a supplier's name comes from a company register, `supplier_source` has the cr
 `supplier_source_reference` its reference and `supplier_source_date` the date of the lookup.
 `supplier_name_changed` is `yes` if the name was edited in BillCraft since then, otherwise `no`. The report lists the
 same under **Sources of supplier names**. A new or removed credit alone does not lead to a correction, and packages
-from versions before 2.13.0 stay without these columns.
+from versions before 2.14.0 stay without these columns.
 
 Exporting an unchanged month again gives the same run ID and files. If an invoice, tag or payment of
 the month changed, the preview offers a **correction**. It adds the new files with
