@@ -122,6 +122,7 @@ async fn payment_routes_enforce_organization_and_bearer_boundaries() -> anyhow::
         ("POST", "payment/analyze"),
         ("PATCH", "payment-review"),
         ("GET", "payment/pages/1"),
+        ("GET", "payment/pages/1/boxes"),
     ] {
         let response = router
             .clone()
@@ -470,6 +471,19 @@ async fn inbox_image_upload_supports_local_qr_review_without_ocr() -> anyhow::Re
         .oneshot(req("GET", &format!("{payment}/pages/1"), &org, json!({})))
         .await?;
     assert_eq!(preview.status(), StatusCode::OK);
+    for (page, status) in [(1, StatusCode::OK), (99, StatusCode::NOT_FOUND)] {
+        let path = format!("{payment}/pages/{page}/boxes");
+        let response = router
+            .clone()
+            .oneshot(req("GET", &path, &org, json!({})))
+            .await?;
+        assert_eq!(response.status(), status);
+        if status == StatusCode::OK {
+            let read = body(response).await;
+            assert_eq!(read["page"], 1);
+            assert!(read["boxes"].is_array(), "{read}");
+        }
+    }
     let response = router
         .oneshot(req(
             "PATCH",

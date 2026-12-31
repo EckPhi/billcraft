@@ -3,7 +3,7 @@
 use super::plugin::Answer;
 use super::{layout, plugin, worker, Analysis, Setup};
 use crate::pdf_text::{has_text, ocr_page, RunError, Tools};
-use anyhow::{bail, ensure, Result};
+use anyhow::{anyhow, bail, ensure, Result};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
@@ -12,6 +12,8 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 const TIME: Duration = Duration::from_secs(200);
+/// For one page that a person looks at.
+const PAGE_TIME: Duration = Duration::from_secs(45);
 /// What Poppler may write for a PDF of 20 pages, in bytes. A page of text needs about 50 KiB.
 const MAX_OUTPUT: u64 = 16 << 20;
 const MAX_WORDS: usize = 100_000;
@@ -28,13 +30,13 @@ struct Page {
     area: f64,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
-struct Word {
-    text: String,
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(super) struct Word {
+    pub text: String,
     /// Numbers the lines of a page as the program saw them.
-    line: usize,
+    pub line: usize,
     /// Left, top, right and bottom as shares of the page.
-    region: [f64; 4],
+    pub region: [f64; 4],
 }
 
 /// What is missing on this computer, for the settings.
@@ -176,6 +178,105 @@ async fn read(pdf: &[u8], pages: u32, tools: &Tools) -> Result<(Vec<Page>, Vec<S
     }
     ensure!(total <= MAX_WORDS, "The PDF has too much text");
     Ok((found, unread))
+}
+
+/// The words of one page.
+pub(super) struct PageWords {
+    pub words: Vec<Word>,
+    /// Tesseract read some of them.
+    pub ocr: bool,
+    /// Why a scan has no words.
+    pub problem: Option<String>,
+}
+
+/// The words of one page for a person who picks values from it. A person checks each value, so unlike `read`, this keeps the text of a page that is partly
+/// an image.
+pub(super) async fn page_words(tools: &Tools, pdf: &[u8], page: u32) -> Result<PageWords> {
+    let started = Instant::now();
+    let left = || PAGE_TIME.saturating_sub(started.elapsed());
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("input.pdf");
+    tokio::fs::write(&input, pdf).await?;
+    let input = input.to_string_lossy();
+    let number = page.to_string();
+    let failed = |error, program: &str| match error {
+        RunError::Missing => format!("Install {program} to pick values from this page."),
+        RunError::Failed(message) => format!("{message}."),
+    };
+    let found = |words, ocr, problem| PageWords {
+        words,
+        ocr,
+        problem,
+    };
+
+    let args = [
+        "-bbox-layout",
+        "-enc",
+        "UTF-8",
+        "-f",
+        &number,
+        "-l",
+        &number,
+        &input,
+        "-",
+    ];
+    let text = tools
+        .run_up_to("pdftotext", &args, left(), MAX_OUTPUT)
+        .await
+        .map_err(|error| anyhow!(failed(error, "Poppler")))?;
+    let read = embedded(&String::from_utf8_lossy(&text)).pop();
+    let Some(Page {
+        mut words, area, ..
+    }) = read
+    else {
+        bail!("Poppler did not read the page");
+    };
+    ensure!(words.len() <= MAX_WORDS, "The page has too much text");
+    let text: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
+    let has_text = has_text(&text.join(" "));
+    if has_text {
+        let args = ["-list", "-f", &number, "-l", &number, input.as_ref()];
+        let images = tools
+            .run_up_to("pdfimages", &args, left(), MAX_OUTPUT)
+            .await
+            .map(|list| image_areas(&String::from_utf8_lossy(&list)))
+            .unwrap_or_default();
+        if images.get(&page).copied().unwrap_or(0.) < MIN_IMAGE_SHARE * area {
+            return Ok(found(words, false, None));
+        }
+    }
+    let recognized_words = match tools.ocr_languages(left()).await {
+        Some(languages) => ocr_page(
+            tools,
+            &input,
+            dir.path(),
+            page as usize,
+            &languages,
+            left(),
+            &["tsv"],
+        )
+        .await
+        .map(|output| recognized(&output)),
+        None => Err(RunError::Missing),
+    };
+    match recognized_words {
+        Ok(new) => {
+            ensure!(new.len() <= MAX_WORDS, "The page has too much text");
+            let before = words.clone();
+            if !add_from_images(&mut words, new) {
+                words = before;
+                return Ok(found(words, false, None));
+            }
+            let read = words.len() > before.len();
+            Ok(found(words, read, None))
+        }
+        // The text of the page is still useful without the text in its images.
+        Err(_) if has_text => Ok(found(words, false, None)),
+        Err(error) => {
+            let problem = failed(error, "Tesseract with its language data");
+            Ok(found(words, false, Some(problem)))
+        }
+    }
 }
 
 /// Adds the lines that only images contain. The PDF has the exact text of the others. Whether text
@@ -452,6 +553,50 @@ mod tests {
             .map(|word| word.text.as_str())
             .collect();
         assert_eq!(words, Vec::<&str>::new());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_scan_gives_words_to_pick_or_says_what_is_missing() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let install = |name: &str, script: &str| -> Result<()> {
+            let program = dir.path().join(name);
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
+            Ok(std::fs::set_permissions(
+                &program,
+                PermissionsExt::from_mode(0o755),
+            )?)
+        };
+        let tools = Tools {
+            dirs: vec![dir.path().into()],
+            search_path: false,
+            languages: "eng".into(),
+        };
+        assert!(page_words(&tools, b"%PDF-", 2).await.is_err());
+        install(
+            "pdftotext",
+            r#"echo '<page width="100" height="200"></page>'"#,
+        )?;
+        let read = page_words(&tools, b"%PDF-", 2).await?;
+        assert!(read.problem.unwrap().contains("Install Tesseract"));
+
+        install("pdftoppm", "for last; do :; done; touch \"$last.png\"")?;
+        let rows = [
+            "1\t1\t0\t0\t0\t0\t0\t0\t100\t200\t-1\t",
+            "4\t1\t1\t1\t1\t0\t10\t20\t50\t10\t-1\t",
+            "5\t1\t1\t1\t1\t1\t10\t20\t40\t10\t96\t17.12.2026",
+        ];
+        std::fs::write(dir.path().join("table"), rows.join("\n"))?;
+        install(
+            "tesseract",
+            r#"[ "$1" = --list-langs ] && printf 'List\neng\n' || cat "$(dirname "$0")/table""#,
+        )?;
+        let read = page_words(&tools, b"%PDF-", 2).await?;
+        assert_eq!((read.ocr, read.problem), (true, None));
+        assert_eq!(read.words[0].text, "17.12.2026");
+        assert_eq!(read.words[0].region, [0.1, 0.1, 0.5, 0.15]);
         Ok(())
     }
 

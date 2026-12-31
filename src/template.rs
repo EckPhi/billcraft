@@ -434,7 +434,7 @@ pub fn parse_date(raw: &str) -> Option<String> {
     for w in word.find_iter(&lower) {
         let w = w.as_str();
         if let Some(i) = months.iter().position(|m| {
-            w.starts_with(m[0]) || w == m[1] || (m[0] == "mar" && w.starts_with("mär"))
+            w.starts_with(m[0]) || w.starts_with(m[1]) || (m[0] == "mar" && w.starts_with("mär"))
         }) {
             month = Some(i as u32 + 1);
             break;
@@ -608,6 +608,10 @@ mod tests {
     fn dates() {
         assert_eq!(parse_date("01.03.2024").as_deref(), Some("2024-03-01"));
         assert_eq!(parse_date("Mar 5, 2024").as_deref(), Some("2024-03-05"));
+        assert_eq!(
+            parse_date("3. Oktober 2026").as_deref(),
+            Some("2026-10-03")
+        );
         assert_eq!(
             parse_date("2024-03-05T10:00:00Z").as_deref(),
             Some("2024-03-05")

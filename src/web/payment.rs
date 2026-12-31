@@ -572,12 +572,14 @@ pub(super) async fn patch_review(
         })?;
     Ok(Json(json!(result)))
 }
-pub(super) async fn source(
-    State(web): S,
-    headers: HeaderMap,
-    Path((id, page)): Path<(String, u32)>,
-) -> Result<Response, (StatusCode, Json<Value>)> {
-    let doc = document(&web, &headers, &id)?;
+/// The PDF of an invoice, if it has this page.
+async fn source_pdf(
+    web: &Web,
+    headers: &HeaderMap,
+    id: &str,
+    page: u32,
+) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
+    let doc = document(web, headers, id)?;
     let setup = config(&web, &doc.org_id)?;
     let job = web
         .app
@@ -630,14 +632,6 @@ pub(super) async fn source(
     if page == 0 || page > pages.max(local_pages) || page > 20 {
         return Err(err(StatusCode::NOT_FOUND, "Unknown source page"));
     }
-    // Rendering has its own global bound; no unbounded concurrent Poppler subprocesses.
-    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let _slot = SLOTS.try_acquire().map_err(|_| {
-        err(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Source viewer busy; try again",
-        )
-    })?;
     let path = web.app.store.pdf_path(&doc.pdf_file);
     let length = tokio::fs::metadata(&path)
         .await
@@ -646,9 +640,25 @@ pub(super) async fn source(
     if length > 20 << 20 {
         return Err(bad("PDF exceeds source preview limit"));
     }
-    let pdf = tokio::fs::read(path)
+    tokio::fs::read(path)
         .await
-        .map_err(|_| bad("Original PDF unavailable"))?;
+        .map_err(|_| bad("Original PDF unavailable"))
+}
+
+pub(super) async fn source(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, page)): Path<(String, u32)>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let pdf = source_pdf(&web, &headers, &id, page).await?;
+    // Rendering has its own global bound; no unbounded concurrent Poppler subprocesses.
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _slot = SLOTS.try_acquire().map_err(|_| {
+        err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Source viewer busy; try again",
+        )
+    })?;
     let bytes = crate::payment::qr::render_page(&pdf, page)
         .await
         .map_err(|_| bad("Cannot render source page; install Poppler"))?;
@@ -660,4 +670,20 @@ pub(super) async fn source(
         bytes,
     )
         .into_response())
+}
+
+/// The boxes around the values of a page, to pick a value for a field.
+pub(super) async fn boxes(
+    State(web): S,
+    headers: HeaderMap,
+    Path((id, page)): Path<(String, u32)>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let pdf = source_pdf(&web, &headers, &id, page).await?;
+    // Tesseract can need all processors for a page, so the next page waits.
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _slot = SLOT.acquire().await;
+    let boxes = crate::payment::boxes::read(&pdf, page)
+        .await
+        .map_err(|error| bad(&error.to_string()))?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(boxes)).into_response())
 }
