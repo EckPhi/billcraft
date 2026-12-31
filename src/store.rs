@@ -609,6 +609,8 @@ pub(crate) fn migrate(s: &mut State) {
             skip_before: s.settings.skip_before.clone(),
             timezone: String::new(),
             overdue_after_days: 0,
+            price_notice_percent: crate::price_notice::PERCENT,
+            price_notice_holds: false,
             export_pattern: s.settings.export_pattern.clone(),
             created_at: Utc::now(),
         });

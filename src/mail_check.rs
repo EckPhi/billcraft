@@ -770,8 +770,8 @@ pub fn stop_auto_accept(doc: &mut Document) {
 
 /// The vendor's Auto Accept reaches a document in the Inbox. Returns whether it is accepted now.
 /// An email attachment has to be an invoice; one that is not checked yet waits for its text.
-/// With another IBAN than the vendor's, a person has to look at it.
-pub fn auto_accept(doc: &mut Document, iban: Comparison) -> bool {
+/// With another IBAN than the vendor's, or if it is `held` for its price, a person has to look at it.
+pub fn auto_accept(doc: &mut Document, iban: Comparison, held: bool) -> bool {
     if let Some(email) = &mut doc.email {
         let check = email.check.get_or_insert_default();
         if check.verdict != Verdict::Invoice || iban == Comparison::Unknown {
@@ -780,7 +780,7 @@ pub fn auto_accept(doc: &mut Document, iban: Comparison) -> bool {
         }
         check.auto_accept = false;
     }
-    if iban != Comparison::Fine || crate::same_invoice::accept_later(doc) {
+    if iban != Comparison::Fine || held || crate::same_invoice::accept_later(doc) {
         return false;
     }
     doc.status = DocStatus::Accepted;
@@ -924,6 +924,7 @@ type Checks = std::collections::HashMap<String, Checked>;
 /// Returns the documents that are accepted now.
 fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
     let mut accepted = Vec::new();
+    let held = crate::price_notice::held(state, |doc| checks.contains_key(&doc.id));
     for doc in &mut state.documents {
         // A person may have decided in the meantime.
         if !unsettled(doc) {
@@ -952,7 +953,8 @@ fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
         let wanted = check.auto_accept && doc.deleted_at.is_none();
         let iban = vendor.map(|vendor| compare(&vendor.profile.iban, Some(&ibans)));
         check.ibans = Some(ibans);
-        if wanted && iban.is_some_and(|iban| auto_accept(doc, iban)) {
+        let held = held.contains(&doc.id);
+        if wanted && iban.is_some_and(|iban| auto_accept(doc, iban, held)) {
             accepted.push(doc.id.clone());
         }
     }

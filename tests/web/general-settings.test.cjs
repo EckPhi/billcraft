@@ -46,6 +46,16 @@ test('autosaving each year digit keeps the settings inputs in place', async () =
   assert.deepEqual(app.errors, []);
 });
 
+test('the price notice settings are saved, and the invoices load again', async () => {
+  const app = harness();
+  const percent = app.inputs.find((input) => input.attrs.max === 1000);
+  await percent.change('50');
+  const holds = app.inputs.find((input) => /Auto Accept waits/.test(input.attrs['aria-label']));
+  await holds.attrs.onchange({ target: { checked: true } });
+  assert.deepEqual(app.calls.map((call) => call.body), [{ price_notice_percent: 50 }, { price_notice_holds: true }]);
+  assert.deepEqual(app.refreshes.at(-1), ['orgs', 'state', 'docs']);
+});
+
 test('saving another organization field does not interrupt the next field', async () => {
   const app = harness();
   await app.inputs[0].change('Renamed');

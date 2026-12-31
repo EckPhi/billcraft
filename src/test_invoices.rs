@@ -448,6 +448,7 @@ fn document(app: &App, integration: &Integration, planned: &Planned, run_id: &st
         tags: Default::default(),
         type_check: None,
         same_invoice: None,
+        accepted_by_person: false,
     };
     match planned.arrival {
         Arrival::Inbox => {

@@ -1314,6 +1314,16 @@ fn apply_org(o: &mut Organization, v: &Value) -> Result<(), String> {
             .filter(|days| *days <= 365)
             .ok_or("Enter a number of days from 0 to 365")?;
     }
+    if let Some(percent) = v.get("price_notice_percent") {
+        o.price_notice_percent = percent
+            .as_u64()
+            .and_then(|percent| u16::try_from(percent).ok())
+            .filter(|percent| *percent == 0 || (5..=1000).contains(percent))
+            .ok_or("Enter 0 or a number from 5 to 1000 percent")?;
+    }
+    if let Some(holds) = v.get("price_notice_holds").and_then(Value::as_bool) {
+        o.price_notice_holds = holds;
+    }
     if let Some(p) = v.get("export_pattern") {
         o.export_pattern = serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
     }
@@ -1330,6 +1340,8 @@ async fn org_create(State(web): S, Json(v): Json<Value>) -> ApiResult {
         skip_before: String::new(),
         timezone: String::new(),
         overdue_after_days: 0,
+        price_notice_percent: crate::price_notice::PERCENT,
+        price_notice_holds: false,
         export_pattern: ExportPattern::default(),
         created_at: Utc::now(),
     };
@@ -1444,8 +1456,16 @@ async fn documents(
     credential: Option<Extension<Credential>>,
 ) -> ApiResult {
     let org = org_of(&web, &headers)?;
+    let today = org.date(Utc::now());
     Ok(Json(web.app.store.read(|s| {
         let catalog = crate::tags::Catalog::of(s);
+        // Programs get the values, and people also what BillCraft noticed.
+        let prices = match credential {
+            Some(_) => Default::default(),
+            None => crate::price_notice::notices(s, &org, |doc| {
+                doc.status == DocStatus::Pending || crate::price_notice::recent(doc, today)
+            }),
+        };
         json!(s
             .documents
             .iter()
@@ -1466,6 +1486,9 @@ async fn documents(
                     }
                 }
                 catalog.annotate(&mut v);
+                if let Some(price) = prices.get(&d.id) {
+                    v["price_notice"] = json!(price);
+                }
                 v
             })
             .collect::<Vec<_>>())
@@ -1632,6 +1655,7 @@ async fn docs_status(State(web): S, headers: HeaderMap, Json(b): Json<StatusBody
                     continue;
                 }
                 d.status = b.status.clone();
+                d.accepted_by_person = b.status == DocStatus::Accepted;
                 crate::mail_check::stop_auto_accept(d);
                 crate::same_invoice::stop_accept(d);
             }
@@ -2863,6 +2887,7 @@ async fn upload(
             tags: Default::default(),
             type_check: None,
             same_invoice: None,
+            accepted_by_person: false,
         };
         match web.app.store.store_with_xml(doc, &pdf, xml.as_deref()) {
             Ok(_) => added += 1,
@@ -4413,6 +4438,7 @@ async fn export_preview(
         tags: Default::default(),
         type_check: None,
         same_invoice: None,
+        accepted_by_person: false,
     });
     let classification = web
         .app

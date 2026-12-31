@@ -3,6 +3,7 @@ use crate::iban_check::Comparison;
 use crate::mail_check::{remembered::check_again, Verdict};
 use crate::missing_invoices::Rhythm;
 use crate::model::RegisterSource;
+use crate::price_notice::PriceNotice;
 
 pub(super) mod merge;
 
@@ -42,6 +43,7 @@ pub(super) struct VendorInput {
     domains: Option<Vec<String>>,
     sender_addresses: Option<Vec<String>>,
     rhythm: Option<Rhythm>,
+    price_notice: Option<PriceNotice>,
 }
 
 impl VendorInput {
@@ -113,6 +115,9 @@ impl VendorInput {
         }
         if let Some(rhythm) = self.rhythm {
             vendor.rhythm = rhythm;
+        }
+        if let Some(notice) = self.price_notice {
+            vendor.price_notice = notice;
         }
         vendor.settle_register_source();
         Ok(())
@@ -218,7 +223,7 @@ pub(super) async fn edit(
         } else {
             Default::default()
         };
-    let (accepted, waiting, other_iban, same_invoice) = web
+    let (accepted, waiting, other_iban, same_invoice, higher_price) = web
         .app
         .store
         .update_documents(|state| {
@@ -253,7 +258,15 @@ pub(super) async fn edit(
                 vendor.acceptance = acceptance.clone();
             }
             let (mut accepted, mut waiting, mut other_iban) = (Vec::new(), 0, 0);
-            let mut same_invoice = 0;
+            let (mut same_invoice, mut higher_price) = (0, 0);
+            let held = if input.acceptance == Some(Acceptance::AutoAccepted)
+                && vendor.price_notice == PriceNotice::On
+            {
+                let mine = |doc: &Document| doc.vendor_id.as_deref() == Some(id.as_str());
+                crate::price_notice::held(state, mine)
+            } else {
+                Default::default()
+            };
             if name_changed || input.acceptance.is_some() {
                 for doc in state.documents.iter_mut().filter(|doc| {
                     doc.org_id == org.id && doc.vendor_id.as_deref() == Some(id.as_str())
@@ -269,13 +282,20 @@ pub(super) async fn edit(
                                 let check = doc.email.as_ref().and_then(|e| e.check.as_ref());
                                 let invoice = doc.email.is_none()
                                     || check.is_some_and(|c| c.verdict == Verdict::Invoice);
-                                if crate::mail_check::auto_accept(doc, iban) {
+                                let held = held.contains(&doc.id);
+                                if crate::mail_check::auto_accept(doc, iban, held) {
                                     accepted.push(doc.id.clone());
                                 } else if doc.deleted_at.is_none()
                                     && invoice
                                     && iban == Comparison::Differs
                                 {
                                     other_iban += 1;
+                                } else if doc.deleted_at.is_none()
+                                    && invoice
+                                    && iban == Comparison::Fine
+                                    && held
+                                {
+                                    higher_price += 1;
                                 } else if doc.deleted_at.is_none()
                                     && invoice
                                     && crate::same_invoice::open(doc)
@@ -292,7 +312,7 @@ pub(super) async fn edit(
                 }
             }
             state.vendors[index] = vendor;
-            Ok((accepted, waiting, other_iban, same_invoice))
+            Ok((accepted, waiting, other_iban, same_invoice, higher_price))
         })
         .map_err(storage_failure)??;
     let count = accepted.len();
@@ -303,7 +323,7 @@ pub(super) async fn edit(
         web.app.store.rules_wanted.notify_one();
     }
     Ok(Json(
-        json!({"ok": true, "accepted": count, "waiting": waiting, "other_iban": other_iban, "same_invoice": same_invoice}),
+        json!({"ok": true, "accepted": count, "waiting": waiting, "other_iban": other_iban, "same_invoice": same_invoice, "higher_price": higher_price}),
     ))
 }
 

@@ -1193,6 +1193,12 @@ function typeCheckNote(d, beforeAnswer) {
       h("button", { type: "button", class: "btn sm", onclick: () => answer("invoice") }, "Invoice")));
 }
 
+/** The same as a box for the open invoice. */
+const priceNotice = (d) => {
+  const note = priceNote(d);
+  return note && h("div", { class: "notice", role: "group", "aria-label": "Higher than usual" }, h("b", {}, "Higher than usual"), h("p", { class: "small" }, note));
+};
+
 /** Shows a document beside the ones that seem to be the same invoice, and saves what a person decides. */
 function sameInvoiceNote(d, beforeAnswer) {
   if (d.deleted_at || !sameInvoiceIds(d).length) return null;
@@ -2133,7 +2139,7 @@ function docPane(d, extra, review, sourceLabel) {
             const done = holdForAnswer();
             retainDraft();
             return done;
-          }), typeQuestion, paymentNotices, vendorUpdate.element),
+          }), priceNotice(d), typeQuestion, paymentNotices, vendorUpdate.element),
           picker.element, detailEditor.parts.main, payment,
           h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
           creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id),
@@ -2161,6 +2167,7 @@ function docPane(d, extra, review, sourceLabel) {
       pdfTextLine(d),
       typeCheckNote(d, beforeAnswer),
       sameInvoiceNote(d, beforeAnswer),
+      priceNotice(d),
       paymentPanel(d, receiveInvoiceSuggestions, undefined, false, false),
       detailEditor.accounts,
       h("datalist", { id: "vendor-list" }, S.vendors.map((v) => h("option", { value: v.name }))),
@@ -3639,6 +3646,14 @@ const notAnInvoice = (d) => d.email?.check?.verdict === "not_invoice";
 const sameInvoiceIds = (d) => [...new Set([...(d.same_invoice?.with || []),
   ...S.docs.filter((other) => !other.deleted_at && other.same_invoice?.with?.includes(d.id)).map((other) => other.id)])];
 
+/** Says that an invoice costs much more than usual. The page with all invoices loads them without this. */
+function priceNote(d) {
+  const found = d.price_notice || S.docs.find((other) => other.id === d.id)?.price_notice;
+  if (!found) return null;
+  const amount = (value) => money({ amount: value, currency: found.currency });
+  return `${amount(found.total)} is ${found.percent} % higher than the last ${found.count} invoices of this vendor. Usual are ${amount(found.usual)}, so it is ${amount(found.difference)} more.`;
+}
+
 /** Why BillCraft is not sure about a PDF from an email. Nothing for invoices and other sources. */
 function mailCheckNote(d) {
   const check = d.email?.check;
@@ -3839,7 +3854,10 @@ function inboxPage() {
         const twice = !result?.same_invoice ? "" : result.same_invoice === 1
           ? ". 1 invoice stays in the Inbox, because it may have arrived twice"
           : `. ${result.same_invoice} invoices stay in the Inbox, because they may have arrived twice`;
-        toast(autoAccept ? `${name}: invoices are accepted automatically from now on${waiting}${held}${twice}` : `${name} will be ignored`);
+        const dear = !result?.higher_price ? "" : result.higher_price === 1
+          ? ". 1 invoice stays in the Inbox, because it is much higher than usual"
+          : `. ${result.higher_price} invoices stay in the Inbox, because they are much higher than usual`;
+        toast(autoAccept ? `${name}: invoices are accepted automatically from now on${waiting}${held}${twice}${dear}` : `${name} will be ignored`);
         await reload("docs", "vendors", "state");
         render();
       };
@@ -3867,6 +3885,7 @@ function inboxPage() {
           vendor || !d.email?.subject ? null : h("span", { class: "small" }, d.email.subject),
           h("span", { class: "small muted" }, [number, fmtDate(d.date), sources.get(d.id).label, !vendor && d.email?.from_address].filter(Boolean).join(" · ")),
           sameInvoiceIds(d).length ? h("span", { class: "small" }, "May be the same invoice as another document.") : null,
+          priceNote(d) ? h("span", { class: "small" }, priceNote(d)) : null,
           mailCheckNote(d)),
         d === docs[0] ? vendorActions : null,
         // An open invoice has these buttons in its form.
@@ -3924,7 +3943,7 @@ function itemText(it) {
 // Everything that needs a person. The server calculates it from current facts on every request.
 const ISSUE_KINDS = {
   overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
-  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], same_invoice: ["Same invoice twice?", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"], missing_invoice: ["Missing invoice", "amber"],
+  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], same_invoice: ["Same invoice twice?", "amber"], higher_price: ["Higher than usual", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"], missing_invoice: ["Missing invoice", "amber"],
   export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"],
 };
 const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
@@ -5886,6 +5905,9 @@ function generalSettings() {
   const name = inp(org.name), vat = inp(org.vat_number, { placeholder: "Enter your VAT number (optional)" }), skip = h("input", { type: "date", value: org.skip_before || "" });
   const zone = inp(org.timezone, { placeholder: "Time zone of the server", list: "time-zones" });
   const grace = h("input", { type: "number", min: 0, max: 365, value: org.overdue_after_days || 0 });
+  const higher = h("input", { type: "number", min: 0, max: 1000, value: org.price_notice_percent ?? 30 });
+  const holds = h("input", { type: "checkbox", role: "switch", checked: !!org.price_notice_holds, "aria-label": "Auto Accept waits for much higher invoices",
+    onchange: (e) => saveOrg("price_notice_holds", e.target.checked) });
   const theme = sel(S.settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { onchange: async (e) => { try { await api("PUT", "/api/settings", { theme: e.target.value }); await reload("settings"); } catch (error) { fail(error); } } });
   const vendorFilters = h("input", { type: "checkbox", role: "switch", checked: S.settings.show_vendor_filters !== false, "aria-label": "Show vendor invoice filters",
     onchange: async (e) => {
@@ -5895,14 +5917,16 @@ function generalSettings() {
       } catch (e) { fail(e); }
     } });
   // Keep the inputs mounted: native date controls can fire change for each year digit.
-  const saveOrg = async (key, value) => { try { await api("PATCH", `/api/orgs/${org.id}`, { [key]: value }); toast("Saved"); await reload("orgs", "state"); } catch (e) { fail(e); } };
-  for (const [key, el] of Object.entries({ name, vat_number: vat, skip_before: skip, timezone: zone, overdue_after_days: grace })) {
-    el.addEventListener("change", () => saveOrg(key, el === grace ? Number(el.value) : el.value));
+  const saveOrg = async (key, value) => { try { await api("PATCH", `/api/orgs/${org.id}`, { [key]: value }); toast("Saved"); await reload("orgs", "state", ...(key.startsWith("price_notice") ? ["docs"] : [])); } catch (e) { fail(e); } };
+  for (const [key, el] of Object.entries({ name, vat_number: vat, skip_before: skip, timezone: zone, overdue_after_days: grace, price_notice_percent: higher })) {
+    el.addEventListener("change", () => saveOrg(key, [grace, higher].includes(el) ? Number(el.value) : el.value));
   }
   return h("div", { class: "content", style: "max-width:820px" },
     h("div", { class: "section-title" }, icon("building"), "Organization"),
     h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("VAT Number", "It is used to detect if an invoice includes your VAT number.", vat),
       rowItem("Days until overdue", "An unpaid invoice counts as overdue this many days after its due date.", grace),
+      rowItem("Point out higher invoices", "From how many percent above the usual amount of a vendor. 0 turns it off.", higher),
+      rowItem("Auto Accept waits for much higher invoices", "They stay in the Inbox until somebody accepts them. Applies to invoices from emails.", holds),
       rowItem("Time zone", "It decides when a scheduled month ends. For example Europe/Vienna.", h("div", {}, zone, h("datalist", { id: "time-zones" }, (Intl.supportedValuesOf?.("timeZone") || []).map((value) => h("option", { value })))))),
     h("div", { class: "section-title" }, icon("download"), "Download Settings"),
     h("div", { class: "rows" }, rowItem("Skip documents before this date", "Documents older than this date will not be downloaded", skip)),
@@ -7914,6 +7938,8 @@ function mailDecisions(vendor) {
 const RHYTHMS = [["automatic", "Automatic, from the invoice dates"], ["monthly", "Every month"], ["two_months", "Every two months"], ["quarterly", "Every three months"],
   ["half_yearly", "Every six months"], ["yearly", "Every year"], ["off", "No warning"]];
 
+const PRICE_NOTICES = [["on", "Point out"], ["off", "Do not point out"]];
+
 function vendorForm({ vendor, detected, sender, assign } = {}) {
   const sourceOrg = currentOrg;
   const data = vendor || detected?.fields || {};
@@ -7931,6 +7957,8 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
       : inp(value, { ...attrs, type: key === "contact_email" ? "email" : "text" })];
   }));
   if (rhythm) inputs.rhythm = rhythm;
+  const price = vendor ? sel(vendor.price_notice || "on", PRICE_NOTICES, { "aria-label": "Much higher invoices" }) : null;
+  if (price) inputs.price_notice = price;
   const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
   const entered = () => {
@@ -7961,6 +7989,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
     } }, `Use sender address · ${sender}`) : null,
     inputField("domains", "Use one domain per line. Shared domain matches go to Inbox review."),
     rhythm ? field("Regular invoices", rhythm, "BillCraft lists an invoice under Open Issues when it does not arrive in time.") : null,
+    price ? field("Much higher invoices", price, "BillCraft compares each invoice with the earlier ones of the vendor.") : null,
     vendor ? mailDecisions(vendor) : null,
   ];
   modal(vendor ? "Edit vendor" : "Add vendor", body, [{
@@ -8001,7 +8030,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
 }
 
 const MERGE_LABELS = { name: "Name", contact_email: "Contact email", website: "Website", postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID",
-  bank: "Bank details", acceptance: "Email invoices", rhythm: "Regular invoices" };
+  bank: "Bank details", acceptance: "Email invoices", rhythm: "Regular invoices", price_notice: "Much higher invoices" };
 const ACCEPTANCE_LABELS = { manual_review: "Manual review", auto_accepted: "Auto accepted", ignored: "Ignored" };
 
 // What a merge does apart from the details that the person chooses.
@@ -8033,6 +8062,7 @@ function mergeVendors(vendor) {
       h("div", {}, h("div", { class: "merge-value" }, value || "Empty"), value === from ? null : h("div", { class: "muted small" }, from)))));
   const shown = (field, values) => field === "acceptance" ? ACCEPTANCE_LABELS[values[0]]
     : field === "rhythm" ? new Map(RHYTHMS).get(values[0] || "automatic")
+    : field === "price_notice" ? new Map(PRICE_NOTICES).get(values[0] || "on")
     : field === "bank" ? [printIban(values[0]), values[1]].filter(Boolean).join(" · ") : values[0];
   const draw = () => {
     const { keep, duplicate } = review;

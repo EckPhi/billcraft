@@ -49,6 +49,7 @@ mod pdf_text;
 mod people;
 mod plugin;
 mod plugin_store;
+mod price_notice;
 mod releases;
 mod rules;
 mod runner;

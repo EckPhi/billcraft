@@ -105,6 +105,28 @@ you don't keep goes to the trash, where you can restore it. BillCraft never dele
 - **Documents from before this version.** New documents are compared with them, but old ones are not compared with each
   other until one of them changes.
 
+## Invoices that are much higher than usual
+
+BillCraft compares the total of an invoice with the earlier accepted invoices of the same vendor in the same currency. If
+it is at least 30 % higher than usual, the Inbox and the invoice say so, with the usual amount and the difference. It is
+only a notice: the invoice can be accepted, exported and sent to the ERP as always.
+
+- **What is usual.** The middle amount of up to six of the latest invoices. It takes at least three. If the totals of a
+  vendor vary a lot, there is no notice.
+- **Several contracts.** If a vendor has contracts with different prices, BillCraft uses the one with the nearest price. If
+  the invoice has tags, for example for a building, it is compared with the invoices that have the same tags.
+- **Longer service periods.** A yearly statement is not compared with monthly invoices if its service period is known,
+  because you saved it or the PDF shows it.
+- **After an increase.** Once an invoice with the new price is accepted, the next ones with about the same price get no
+  notice.
+- **Left out.** Credit notes, documents that may be credit notes, and everything else that is not an invoice.
+- **Accepted without a person.** An invoice from a website or one that Auto Accept took is listed under **Open Issues**
+  as **Higher than usual**, for 90 days after its date or until you acknowledge or ignore it.
+
+Under **Settings → General** you choose from how many percent an invoice is pointed out (5 to 1000, or 0 to turn it off).
+There you can also let Auto Accept leave such invoices in the Inbox. This is off at first. It only works if BillCraft can
+read the total in the PDF. For one vendor, choose **Vendors → Edit → Much higher invoices → Do not point out**.
+
 ## E-invoices
 
 Some invoices carry their data in a form that a program can read. BillCraft reads ZUGFeRD and Factur-X, where the

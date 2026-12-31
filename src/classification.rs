@@ -109,6 +109,8 @@ impl ExportContext {
                     skip_before: String::new(),
                     timezone: String::new(),
                     overdue_after_days: 0,
+                    price_notice_percent: crate::price_notice::PERCENT,
+                    price_notice_holds: false,
                     export_pattern: ExportPattern::default(),
                     created_at: chrono::Utc::now(),
                 }),
