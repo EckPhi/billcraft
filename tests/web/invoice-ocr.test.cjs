@@ -13,7 +13,7 @@ function harness() {
       tag, attrs, children, value: attrs.value ?? '',
       addEventListener(event, listener) { this[event] = listener; },
       append(...items) { this.children.push(...items); },
-      replaceChildren(...children) { this.children = children; },
+      replaceChildren(...children) { assert.ok(!children.includes(null), "A browser prints null as text"); this.children = children; },
     };
     if (tag === 'input') inputs.push(node);
     nodes.push(node);

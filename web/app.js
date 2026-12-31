@@ -1029,7 +1029,7 @@ function pdfTextLabel(t) {
 }
 
 function fieldSource(d, selected, label, org, title = "Invoice source") {
-  if (!selected) return null;
+  if (!selected) return ""; // replaceChildren(null) would print "null"
   const name = { manual: "Manual", ocr: "OCR", qr: "QR" }[selected.kind];
   const evidence = selected.evidence || (selected.page ? { page: selected.page } : null);
   return h("span", { class: "invoice-source field-source", "aria-label": `Source for ${label}` },
@@ -1352,7 +1352,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     const indicator = h("div", { class: "invoice-source" });
     const suggestions = h("div", { class: "invoice-source" });
     const paint = () => indicator.replaceChildren(review ? fieldSource(d,
-      Object.hasOwn(selected, path) ? selected[path] : savedSources[path], label, sourceOrg) : null);
+      Object.hasOwn(selected, path) ? selected[path] : savedSources[path], label, sourceOrg) : "");
     const input = makeInput(label, kind, draft?.fields?.[name] ?? "", () => {
       // The dates of a period belong together, so a later suggestion must not replace only one.
       // Before the saved details arrive, the other date is still empty.
@@ -1393,7 +1393,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       const inputs = {};
       const slots = {};
       const paint = () => {
-        for (const [fieldName, label] of columns) slots[fieldName].replaceChildren(review ? fieldSource(d, origins[fieldName], label, sourceOrg) : null);
+        for (const [fieldName, label] of columns) slots[fieldName].replaceChildren(review ? fieldSource(d, origins[fieldName], label, sourceOrg) : "");
       };
       const controls = Object.fromEntries(columns.map(([fieldName, label, kind]) => {
           const evidence = slots[fieldName] = h("div", { class: "invoice-source" });
@@ -2017,7 +2017,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     }
     if (data.review.source) nodes.push(h("button", { class: "btn sm", onclick: () => paymentSource(d, data.review.source.evidence, sourceOrg) }, "Saved source evidence"));
     Object.keys(inputs).forEach(paintSource);
-    const evidenceNodes = nodes.splice(1);
+    const evidenceNodes = nodes.splice(1).filter(Boolean);
     const saveStatus = h("p", { class: "muted small", role: "status" });
     const save = h("button", { class: "btn sm primary", onclick: async () => {
       if (draft.busy) return;

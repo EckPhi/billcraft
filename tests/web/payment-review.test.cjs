@@ -5,7 +5,7 @@ const vm = require('node:vm');
 function harness(data) {
   const nodes=[], calls=[];
   const h=(tag,attrs={},...children)=>{
-    const node={tag,...attrs,children,value:attrs.value??'',append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},setAttribute(k,v){this[k]=v;}};
+    const node={tag,...attrs,children,value:attrs.value??'',append(...items){this.children.push(...items);},replaceChildren(...items){assert.ok(!items.includes(null),"A browser prints null as text");this.children=items;},setAttribute(k,v){this[k]=v;}};
     nodes.push(node); return node;
   };
   const context=vm.createContext({h,inp:(value,attrs={})=>h('input',{value,...attrs}),field:(label,input)=>h('label',{},label,input),sel:(value)=>({value}),Map,atob,TextDecoder,currentOrg:'org',S:{},icon:()=>'',modal:()=>{},toast:()=>{},fail:()=>{},setTimeout:()=>{},
