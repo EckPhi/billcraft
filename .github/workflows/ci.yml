@@ -75,6 +75,22 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install cmake poppler
 
+      - name: Install PDF tools on Windows
+        if: runner.os == 'Windows'
+        env:
+          POPPLER_VERSION: "25.07.0"
+          POPPLER_SHA256: 435e6265738470b7ae6498b8a298a4025bacb9349656207ef54d0f069687ce57
+        run: |
+          archive="$(cygpath "$RUNNER_TEMP")/poppler.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/oschwartz10612/poppler-windows/releases/download/v${POPPLER_VERSION}-0/Release-${POPPLER_VERSION}-0.zip" \
+            --output "$archive"
+          printf '%s  %s\n' "$POPPLER_SHA256" "$archive" | sha256sum --check
+          unzip -q "$archive" -d "$(cygpath "$RUNNER_TEMP")"
+          tools="$RUNNER_TEMP\\poppler-${POPPLER_VERSION}\\Library\\bin"
+          "$tools/pdftotext.exe" -v
+          echo "$tools" >> "$GITHUB_PATH"
+
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:

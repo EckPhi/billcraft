@@ -1478,7 +1478,9 @@ async fn a_saved_ocr_key_belongs_to_one_organization_and_address() -> anyhow::Re
     // The PDFs that were already read stay so.
     assert_eq!(store.org(&org).payment_ocr.fingerprint(), fingerprint);
     for entry in std::fs::read_dir(dir.path())?.flatten() {
-        if entry.path().is_file() {
+        // SQLite's index of the write-ahead log has no contents. Windows locks it.
+        let index = entry.path().to_string_lossy().ends_with("-shm");
+        if entry.path().is_file() && !index {
             let data = std::fs::read(entry.path())?;
             assert!(!data.windows(7).any(|part| part == b"find-me"));
         }

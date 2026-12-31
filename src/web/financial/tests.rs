@@ -333,7 +333,13 @@ async fn an_unreachable_erp_is_not_a_rejected_credential() {
     fixture.connect(&address(&service)).await;
     let (_, tested) = fixture.test().await;
     let result = &tested["connection"]["last_test"];
-    assert_eq!(result["outcome"], "unreachable");
+    // Windows tries a refused connection again for two seconds, longer than the limit in tests.
+    let outcome = if cfg!(windows) {
+        "timed_out"
+    } else {
+        "unreachable"
+    };
+    assert_eq!(result["outcome"], outcome);
     assert_eq!(result["http_status"], Value::Null);
 }
 

@@ -115,6 +115,10 @@ fn found(dir: &Path, text: &str) -> Vec<String> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();
+        // SQLite's index of the write-ahead log has no contents. Windows locks it.
+        if path.to_string_lossy().ends_with("-shm") {
+            continue;
+        }
         if path.is_dir() {
             files.extend(found(&path, text));
         } else if std::fs::read(&path)
