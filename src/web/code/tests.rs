@@ -195,6 +195,17 @@ async fn only_an_invoice_that_nobody_questions_gets_a_code() {
     let same = serde_json::from_value(json!({"with": ["other"]})).unwrap();
     fixture.edit(|doc| (doc.type_check, doc.same_invoice) = (None, Some(same)));
     assert!(fixture.refused().await.contains("same invoice"));
+    // The question is only saved in the later document.
+    let mut later = fixture.store.read(|state| state.documents[0].clone());
+    later.id = "other".into();
+    later.same_invoice = serde_json::from_value(json!({"with": ["mine"]})).unwrap();
+    fixture.edit(|doc| doc.same_invoice = None);
+    fixture.store.update(|state| state.documents.push(later));
+    assert!(fixture.refused().await.contains("same invoice"));
+    fixture
+        .store
+        .update(|state| state.documents[1].deleted_at = Some(Utc::now()));
+    assert_eq!(fixture.code().await["problems"], json!([]));
     fixture.edit(|doc| (doc.status, doc.same_invoice) = (DocStatus::Ignored, None));
     assert!(fixture.refused().await.contains("ignored"));
     fixture.edit(|doc| (doc.status, doc.payment_review) = (DocStatus::Pending, None));

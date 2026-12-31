@@ -8,7 +8,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
     let store = &web.app.store;
     let none = |problems: Vec<String>| Ok(Json(json!({"problems": problems})));
     let due = due::due(store, &doc.org_id, &doc).map_err(financial::refused)?;
-    if let Some(problem) = unsuitable(&doc).or(due.stop.map(str::to_owned)) {
+    if let Some(problem) = unsuitable(store, &doc).or(due.stop.map(str::to_owned)) {
         return none(vec![problem]);
     }
     let empty = BTreeMap::new();
@@ -126,7 +126,7 @@ fn collected(web: &Web, doc: &Document) -> Result<bool, (StatusCode, Json<Value>
 }
 
 /// Why nobody should pay the document, whatever its payment details are.
-fn unsuitable(doc: &Document) -> Option<String> {
+fn unsuitable(store: &crate::store::Store, doc: &Document) -> Option<String> {
     match &*doc.doc_type {
         "invoice" => {}
         "refund" => return Some("This is a credit note, so there is nothing to pay.".into()),
@@ -136,7 +136,20 @@ fn unsuitable(doc: &Document) -> Option<String> {
         return Some("The document is ignored.".into());
     }
     let question = crate::type_check::open(doc).map(|open| open.reason());
-    let reason = question.or_else(|| crate::same_invoice::hold(doc))?;
+    // The question is saved in one of the documents, but the other one could be paid already.
+    let named = || {
+        let asks = |other: &Document| {
+            other.org_id == doc.org_id
+                && other.deleted_at.is_none()
+                && crate::same_invoice::others(other).is_some_and(|with| with.contains(&doc.id))
+        };
+        store
+            .read(|state| state.documents.iter().any(asks))
+            .then_some(crate::same_invoice::REASON)
+    };
+    let reason = question
+        .or_else(|| crate::same_invoice::hold(doc))
+        .or_else(named)?;
     Some(format!("{}.", reason.trim_end_matches('.')))
 }
 
