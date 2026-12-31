@@ -33,13 +33,24 @@ The optional `authorization` field in the manifest names the scheme in the `Auth
 
 ### Connection settings
 
-Each organization can connect one ERP. Open the ERP plugin from **Settings → Plugins** and enter the ERP address, company and credential. The page lists the requests that the adapter can make. Turning the connection on approves them for this installation of the package. After an update or a new installation, the connection is unusable until someone approves it again.
+An organization can set up several ERP plugins, and one of them can be on. Open the ERP plugin from **Settings → Plugins** and enter the ERP address, company and credential. The page lists the requests that the adapter can make. Turning the connection on approves them for this installation of the package. After an update or a new installation, the connection is unusable until someone approves it again.
 
-- Another ERP address or adapter counts as a new ERP. The connection gets a new ID, is disabled, and loses its credential and mappings. Changing only the company keeps the ID and credential, but disables the connection.
+- Each ERP plugin keeps its own connection. Setting up a second one changes nothing for the first. Turning one on turns the other off, after a confirmation. The one that is off keeps its credential, mappings, linked invoices, bank data and options, so you can switch back. See [Switch between ERPs](#switch-between-erps).
+- Another ERP address counts as a new ERP. The connection gets a new ID, is disabled, and loses its credential and mappings. Changing only the company keeps the ID and credential, but disables the connection.
 - BillCraft never returns the credential. It is stored in the instance database, which only the account running BillCraft can read, and [encrypted](setup.md#encrypt-saved-credentials) if BillCraft has a key. Browsers can only replace or remove it, and API tokens cannot use the connection.
 - Before each attempt, BillCraft checks that the connection is still enabled and unchanged, and only then reads the credential. Disabling a connection therefore also stops retries.
 - Uninstalling the adapter disables the connection and deletes its credential. The address, company and connection ID remain in case the adapter is installed again. Deleting the organization or the connection removes everything.
 - Portable backups with invoices contain the address, adapter, company and mappings, but never the credential. See [Backups](#backups).
+
+### Switch between ERPs
+
+Open the page of the ERP plugin that you want to use and select **Turn on**. The confirmation names the ERP that this turns off.
+
+- Mappings, ERP Sync, ERP Vendors, ERP Bank Data and the status in the invoice details always show the ERP that was turned on last. Nothing is sent to another one or read from it.
+- An invoice that was sent to one ERP has no ERP record in the other one, so you can send it there, too. After you switch back, BillCraft still knows the record, and does not send the invoice again. Until you send it to the new ERP, its details show the last transfer to the previous one, with its name.
+- A transfer that is not finished holds up the switch, so that BillCraft always learns its result. Wait for it, or cancel or resolve it in the invoice details.
+- Invoices that wait for the unattended sync leave the queue. Those, and invoices that you accept while an ERP is off, are not sent there by themselves after you switch back. Use the [review of existing invoices](#existing-invoices).
+- After you switch back, start the [vendor sync](#vendor-sync) of each vendor again, because its details can have changed meanwhile.
 
 ### Mappings and preview
 
@@ -47,7 +58,7 @@ Each organization can connect one ERP. Open the ERP plugin from **Settings → P
 
 - BillCraft never chooses a record itself. If the ERP links one record to a tag, the page suggests it. If several match, it lists them. Until someone chooses, the tag counts as not mapped.
 - If a tag's group is deleted, its mapping needs a new confirmation.
-- Mappings belong to one connection and company. Another company starts without mappings, and the previous ones return with the previous company. Another ERP address or adapter deletes them. Reinstalling the same adapter keeps them.
+- Mappings belong to one connection and company. Another company starts without mappings, and the previous ones return with the previous company. Another ERP address deletes them. Another ERP plugin has its own. Reinstalling the same adapter keeps them.
 - Merging two vendors moves the mapping. If they belong to different ERP records, a person chooses one. Invoices that were already sent stay linked to their ERP invoice.
 - A mapping is also the link for the [vendor sync](#vendor-sync). If the ERP renames or merges a vendor and names the new record, the mapping follows.
 - **Exclude** keeps every invoice with that tag out of the ERP. It is saved with the tag, so backups contain it. A tag that excludes invoices cannot be deleted.
@@ -111,7 +122,7 @@ These rules decide who may change what:
 
 ### Unattended sync
 
-**Send accepted invoices automatically** on the setup page of the ERP plugin turns on unattended sync for an enabled connection. It needs an adapter that can create drafts, update them and read them back. It is off by default and after a change of the ERP or company.
+**Send accepted invoices automatically** on the setup page of the ERP plugin turns on unattended sync for an enabled connection. It needs an adapter that can create drafts, update them and read them back. It is off by default, and off again after a change of the ERP address or company.
 
 - BillCraft sends invoices that are accepted from then on. As with automatic exports, they wait until tagging rules have read the PDF text. Older invoices need the backfill.
 - It updates drafts that nobody edited in the ERP. This includes drafts that were sent before.
@@ -159,7 +170,7 @@ If one booking pays an invoice minus a credit note, the credit note is assigned 
 
 **Bookings.** The page lists the bookings of a month, including incoming ones, and what the ERP matched them with. The list is only for reading and helps to explain a payment status. Match bookings in the ERP. Bookings without an invoice, such as bank fees or a missing receipt, are also handled there, so BillCraft does not ask for a decision about them.
 
-Removing an account deletes its bookings and confirmations from BillCraft. Another ERP address or adapter deletes all of them. Another company starts without accounts, and the previous ones return with the previous company.
+Removing an account deletes its bookings and confirmations from BillCraft. Another ERP address deletes all of them. Another ERP plugin has its own. Another company starts without accounts, and the previous ones return with the previous company.
 
 ### Live connection
 

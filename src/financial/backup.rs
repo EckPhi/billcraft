@@ -18,6 +18,9 @@ pub(crate) struct Entry {
     package: String,
     origin: String,
     company: String,
+    /// Not the current connection of the organization.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    parked: bool,
     companies: Vec<Company>,
     transfers: Vec<Saved>,
 }
@@ -45,22 +48,23 @@ struct Mapping {
 pub(crate) fn save(db: &Connection, state: &State) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for org in &state.organizations {
-        let Some(record) = storage::connection(db, &org.id)? else {
-            continue;
-        };
-        let mut companies = Vec::new();
-        for company in link::storage::companies(db, &org.id, &record.id)? {
-            companies.push(save_company(db, &org.id, record.clone(), company)?);
+        // The current one comes last. Versions that know only one connection keep that one.
+        for record in storage::connections(db, &org.id)? {
+            let mut companies = Vec::new();
+            for company in link::storage::companies(db, &org.id, &record.id)? {
+                companies.push(save_company(db, &org.id, record.clone(), company)?);
+            }
+            entries.push(Entry {
+                companies,
+                parked: !storage::is_current(db, &org.id, &record.id)?,
+                transfers: transfer::unfinished(db, &scope(&org.id, &record))?,
+                org: org.id.clone(),
+                id: record.id,
+                package: record.package,
+                origin: record.origin,
+                company: record.company,
+            });
         }
-        entries.push(Entry {
-            companies,
-            transfers: transfer::unfinished(db, &scope(&org.id, &record))?,
-            org: org.id.clone(),
-            id: record.id,
-            package: record.package,
-            origin: record.origin,
-            company: record.company,
-        });
     }
     Ok(entries)
 }
@@ -116,9 +120,13 @@ pub(crate) fn restore(db: &mut Connection, state: &State, entries: Vec<Entry>) -
             last_test: None,
             unattended: false,
         };
-        storage::save(db, &entry.org, &record)?;
         let current = scope(&entry.org, &record);
         let tx = db.transaction()?;
+        if entry.parked {
+            storage::park(&tx, &entry.org, &record)?;
+        } else {
+            storage::save(&tx, &entry.org, &record)?;
+        }
         for saved in entry.companies {
             record.company = saved.company;
             let scope = scope(&entry.org, &record);

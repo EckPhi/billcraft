@@ -1,7 +1,7 @@
 //! ERP connections and their credentials. They stay out of the application state, so listings
 //! and portable backups never contain them.
 use crate::secrets::{erp_place, Vault};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,6 +18,15 @@ pub const SCHEMA: &str = "
         last_test TEXT,
         -- Send accepted invoices and changes without a person.
         unattended INTEGER NOT NULL DEFAULT 0
+    );
+    -- Connections of the organization's other ERP plugins. They are off and nothing uses them, but they
+    -- keep their settings, credential and everything saved under their ID for a switch back.
+    CREATE TABLE IF NOT EXISTS erp_parked_connections (
+        id TEXT PRIMARY KEY NOT NULL, org_id TEXT NOT NULL,
+        package TEXT NOT NULL, origin TEXT NOT NULL, company TEXT NOT NULL,
+        approval TEXT, revision TEXT NOT NULL, last_test TEXT,
+        unattended INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (org_id, package)
     );
     CREATE TABLE IF NOT EXISTS erp_credentials (
         connection_id TEXT PRIMARY KEY NOT NULL, secret TEXT NOT NULL
@@ -69,47 +78,59 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+const TABLES: [&str; 2] = ["erp_connections", "erp_parked_connections"];
+const COLUMNS: &str = "id, package, origin, company, approval, revision, last_test, unattended";
+
+fn record(row: &Row<'_>) -> rusqlite::Result<Record> {
+    Ok(Record {
+        id: row.get(0)?,
+        package: row.get(1)?,
+        origin: row.get(2)?,
+        company: row.get(3)?,
+        approval: row.get(4)?,
+        revision: row.get(5)?,
+        last_test: row.get(6)?,
+        unattended: row.get(7)?,
+    })
+}
+
+/// The organization's current connection. Only this one can be on, and everything that calls the ERP
+/// or shows its data uses it.
 pub fn connection(db: &Connection, org: &str) -> rusqlite::Result<Option<Record>> {
     db.query_row(
-        "SELECT id, package, origin, company, approval, revision, last_test, unattended
-         FROM erp_connections WHERE org_id = ?1",
+        &format!("SELECT {COLUMNS} FROM erp_connections WHERE org_id = ?1"),
         [org],
-        |row| {
-            Ok(Record {
-                id: row.get(0)?,
-                package: row.get(1)?,
-                origin: row.get(2)?,
-                company: row.get(3)?,
-                approval: row.get(4)?,
-                revision: row.get(5)?,
-                last_test: row.get(6)?,
-                unattended: row.get(7)?,
-            })
-        },
+        record,
     )
     .optional()
 }
 
-/// Saves the organization's connection. The credential, mappings and bank data of another connection
-/// ID are deleted.
-pub fn save(db: &mut Connection, org: &str, record: &Record) -> rusqlite::Result<()> {
-    let tx = db.transaction()?;
-    super::bank::storage::forget(&tx, org, Some(&record.id))?;
-    super::live::forget(&tx, org, Some(&record.id))?;
-    tx.execute(
-        "DELETE FROM erp_credentials WHERE connection_id IN
-         (SELECT id FROM erp_connections WHERE org_id = ?1 AND id <> ?2)",
-        params![org, record.id],
-    )?;
-    tx.execute(
-        "DELETE FROM erp_mappings WHERE connection_id IN
-         (SELECT id FROM erp_connections WHERE org_id = ?1 AND id <> ?2)",
-        params![org, record.id],
-    )?;
-    tx.execute(
-        "INSERT OR REPLACE INTO erp_connections
-         (org_id, id, package, origin, company, approval, revision, last_test, unattended)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+/// The connections of the organization's other ERP plugins.
+pub fn parked(db: &Connection, org: &str) -> rusqlite::Result<Vec<Record>> {
+    db.prepare(&format!(
+        "SELECT {COLUMNS} FROM erp_parked_connections WHERE org_id = ?1 ORDER BY package"
+    ))?
+    .query_map([org], record)?
+    .collect()
+}
+
+/// The current connection and the parked ones.
+pub fn connections(db: &Connection, org: &str) -> rusqlite::Result<Vec<Record>> {
+    let mut all = parked(db, org)?;
+    all.extend(connection(db, org)?);
+    Ok(all)
+}
+
+pub fn is_current(db: &Connection, org: &str, id: &str) -> rusqlite::Result<bool> {
+    Ok(connection(db, org)?.is_some_and(|current| current.id == id))
+}
+
+fn insert(db: &Connection, table: &str, org: &str, record: &Record) -> rusqlite::Result<()> {
+    db.execute(
+        &format!(
+            "INSERT OR REPLACE INTO {table} (org_id, {COLUMNS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+        ),
         params![
             org,
             record.id,
@@ -122,13 +143,57 @@ pub fn save(db: &mut Connection, org: &str, record: &Record) -> rusqlite::Result
             record.unattended
         ],
     )?;
-    tx.commit()
+    Ok(())
+}
+
+/// Saves the connection of an ERP plugin. Another connection of the same plugin is deleted with
+/// everything saved under its ID. Connections of other plugins stay as they are, so a new one is only
+/// current if there is none yet. Call it in a transaction.
+pub fn save(db: &Connection, org: &str, record: &Record) -> rusqlite::Result<()> {
+    let current = connection(db, org)?;
+    for old in connections(db, org)? {
+        if old.package == record.package && old.id != record.id {
+            remove_connection(db, org, &old.id)?;
+        }
+    }
+    let other = current.is_some_and(|current| current.package != record.package);
+    if other {
+        return park(db, org, record);
+    }
+    db.execute(
+        "DELETE FROM erp_parked_connections WHERE id = ?1",
+        [&record.id],
+    )?;
+    insert(db, "erp_connections", org, record)
+}
+
+/// Saves a connection that is not the current one, and turned off. Call it in a transaction.
+pub fn park(db: &Connection, org: &str, record: &Record) -> rusqlite::Result<()> {
+    let off = Record {
+        approval: None,
+        ..record.clone()
+    };
+    insert(db, "erp_parked_connections", org, &off)
+}
+
+/// Makes this connection the current one, and parks the one that was. Call it in a transaction.
+pub fn switch(db: &Connection, org: &str, record: &Record) -> rusqlite::Result<()> {
+    if let Some(mut before) = connection(db, org)?.filter(|before| before.id != record.id) {
+        // Work that still runs for it must notice that it is off.
+        before.revision = crate::model::new_id();
+        db.execute("DELETE FROM erp_connections WHERE org_id = ?1", [org])?;
+        park(db, org, &before)?;
+    }
+    db.execute(
+        "DELETE FROM erp_parked_connections WHERE id = ?1",
+        [&record.id],
+    )?;
+    insert(db, "erp_connections", org, record)
 }
 
 /// Saves a changed credential together with the connection.
 pub fn save_credential(
     db: &mut Connection,
-    org: &str,
     record: &Record,
     vault: &Vault,
     secret: Option<&str>,
@@ -148,10 +213,19 @@ pub fn save_credential(
             [&record.id],
         )?,
     };
-    tx.execute(
-        "UPDATE erp_connections SET approval = ?2, revision = ?3, last_test = ?4 WHERE org_id = ?1",
-        params![org, record.approval, record.revision, record.last_test],
-    )?;
+    for table in TABLES {
+        tx.execute(
+            &format!(
+                "UPDATE {table} SET approval = ?2, revision = ?3, last_test = ?4 WHERE id = ?1"
+            ),
+            params![
+                record.id,
+                record.approval,
+                record.revision,
+                record.last_test
+            ],
+        )?;
+    }
     Ok(tx.commit()?)
 }
 
@@ -176,21 +250,38 @@ pub fn has_credential(db: &Connection, vault: &Vault, connection: &str) -> rusql
     Ok(credential(db, vault, connection)?.is_some())
 }
 
-/// Removes the organization's connection, credential, mappings and bank data. The caller provides the transaction.
+pub fn set_unattended(db: &Connection, id: &str, unattended: bool) -> rusqlite::Result<()> {
+    for table in TABLES {
+        db.execute(
+            &format!("UPDATE {table} SET unattended = ?2 WHERE id = ?1"),
+            params![id, unattended],
+        )?;
+    }
+    Ok(())
+}
+
+/// Removes one connection with its credential, mappings, bank data and requests. Call it in a
+/// transaction.
+pub fn remove_connection(db: &Connection, org: &str, id: &str) -> rusqlite::Result<()> {
+    super::bank::storage::forget(db, org, id)?;
+    super::live::forget(db, id)?;
+    for table in ["erp_credentials", "erp_mappings"] {
+        db.execute(
+            &format!("DELETE FROM {table} WHERE connection_id = ?1"),
+            [id],
+        )?;
+    }
+    for table in TABLES {
+        db.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
+    }
+    Ok(())
+}
+
+/// Removes all connections of the organization. The caller provides the transaction.
 pub fn remove(tx: &rusqlite::Transaction<'_>, org: &str) -> rusqlite::Result<()> {
-    super::bank::storage::forget(tx, org, None)?;
-    super::live::forget(tx, org, None)?;
-    tx.execute(
-        "DELETE FROM erp_credentials WHERE connection_id IN
-         (SELECT id FROM erp_connections WHERE org_id = ?1)",
-        [org],
-    )?;
-    tx.execute(
-        "DELETE FROM erp_mappings WHERE connection_id IN
-         (SELECT id FROM erp_connections WHERE org_id = ?1)",
-        [org],
-    )?;
-    tx.execute("DELETE FROM erp_connections WHERE org_id = ?1", [org])?;
+    for record in connections(tx, org)? {
+        remove_connection(tx, org, &record.id)?;
+    }
     Ok(())
 }
 
@@ -294,56 +385,66 @@ pub fn save_mapping(
     Ok(())
 }
 
-/// The ERP record of a vendor in each company that the organization's connection was used for.
+/// A company in the ERP of one connection.
+pub type Place = (String, String);
+
+/// The ERP record of a vendor in each company that one of the organization's connections was used for.
 pub fn vendor_targets(
     db: &Connection,
     org: &str,
     vendor: &str,
-) -> rusqlite::Result<BTreeMap<String, Target>> {
-    db.prepare(
-        "SELECT company, target_id, label, detail FROM erp_mappings
-         WHERE connection_id IN (SELECT id FROM erp_connections WHERE org_id = ?1)
-             AND kind = 'vendor' AND local_id = ?2",
-    )?
-    .query_map([org, vendor], |row| {
-        Ok((
-            row.get(0)?,
-            Target {
-                id: row.get(1)?,
-                label: row.get(2)?,
-                detail: row.get(3)?,
-                group: None,
-            },
-        ))
-    })?
-    .collect()
+) -> rusqlite::Result<BTreeMap<Place, Target>> {
+    let mut found = BTreeMap::new();
+    for connection in connections(db, org)? {
+        let mut query = db.prepare(
+            "SELECT company, target_id, label, detail FROM erp_mappings
+             WHERE connection_id = ?1 AND kind = 'vendor' AND local_id = ?2",
+        )?;
+        let rows = query.query_map([&connection.id, vendor], |row| {
+            Ok((
+                (connection.id.clone(), row.get(0)?),
+                Target {
+                    id: row.get(1)?,
+                    label: row.get(2)?,
+                    detail: row.get(3)?,
+                    group: None,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (place, target) = row?;
+            found.insert(place, target);
+        }
+    }
+    Ok(found)
 }
 
 /// Moves the mappings of a merged vendor. If both vendors have one for a company, the duplicate's only
-/// counts for the companies in `replace`. Call it in a transaction.
+/// counts for the places in `replace`. Call it in a transaction.
 pub fn move_vendor(
     db: &Connection,
     org: &str,
     from: &str,
     to: &str,
-    replace: &[String],
+    replace: &[Place],
 ) -> rusqlite::Result<()> {
-    const MINE: &str = "connection_id IN (SELECT id FROM erp_connections WHERE org_id = ?1)
-         AND kind = 'vendor' AND local_id = ?2";
-    for company in replace {
+    const MINE: &str = "connection_id = ?1 AND kind = 'vendor' AND local_id = ?2";
+    for (connection, company) in replace {
         db.execute(
             &format!("DELETE FROM erp_mappings WHERE {MINE} AND company = ?3"),
-            [org, to, company],
+            [connection, to, company],
         )?;
     }
-    db.execute(
-        &format!("UPDATE OR IGNORE erp_mappings SET local_id = ?3 WHERE {MINE}"),
-        [org, from, to],
-    )?;
-    db.execute(
-        &format!("DELETE FROM erp_mappings WHERE {MINE}"),
-        [org, from],
-    )?;
+    for connection in connections(db, org)? {
+        db.execute(
+            &format!("UPDATE OR IGNORE erp_mappings SET local_id = ?3 WHERE {MINE}"),
+            [&connection.id, from, to],
+        )?;
+        db.execute(
+            &format!("DELETE FROM erp_mappings WHERE {MINE}"),
+            [&connection.id, from],
+        )?;
+    }
     Ok(())
 }
 
@@ -351,16 +452,22 @@ pub fn move_vendor(
 /// connection ID and mappings stay, because the ERP is still the same one if the adapter returns.
 /// Call it in a transaction.
 pub fn forget_package(db: &Connection, package: &str) -> rusqlite::Result<()> {
-    db.execute(
-        "DELETE FROM erp_credentials WHERE connection_id IN
-         (SELECT id FROM erp_connections WHERE package = ?1)",
-        [package],
-    )?;
-    db.execute(
-        "UPDATE erp_connections SET approval = NULL, last_test = NULL,
-             revision = lower(hex(randomblob(16)))
-         WHERE package = ?1",
-        [package],
-    )?;
+    for table in TABLES {
+        db.execute(
+            &format!(
+                "DELETE FROM erp_credentials WHERE connection_id IN
+                 (SELECT id FROM {table} WHERE package = ?1)"
+            ),
+            [package],
+        )?;
+        db.execute(
+            &format!(
+                "UPDATE {table} SET approval = NULL, last_test = NULL,
+                     revision = lower(hex(randomblob(16)))
+                 WHERE package = ?1"
+            ),
+            [package],
+        )?;
+    }
     Ok(())
 }

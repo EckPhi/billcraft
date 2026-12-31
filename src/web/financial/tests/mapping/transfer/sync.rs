@@ -1200,3 +1200,107 @@ async fn a_check_requested_during_another_check_still_runs() {
         assert_eq!(world.count(Operation::ReadInvoice), reads + 1);
     }
 }
+
+#[tokio::test]
+async fn a_switch_to_another_erp_and_back_keeps_everything_and_sends_nothing_twice() {
+    let world = World::new().await;
+    let _worker = worker(&world.fixture);
+    let linked = world.sent("first", &[]).await;
+    world.unattended(true).await;
+    let origin = address(&world.service);
+    let before = world.fixture.overview().await["connection"].clone();
+    world.fixture.add_other_erp(&origin).await;
+    let (code, reply) = world
+        .fixture
+        .turn_on("other-erp", before["id"].clone())
+        .await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    assert_eq!(reply["connection"]["unattended"], false);
+    // The other ERP starts without mappings and links, and nothing reaches the first one.
+    assert_eq!(world.listing().await["vendors"][0]["target"], Value::Null);
+    let (_, link) = world
+        .fixture
+        .call("GET", "/api/erp-links/first", Value::Null)
+        .await;
+    assert_eq!(link, Value::Null);
+    let transfer = status(&world.fixture, "first", |_| true).await;
+    assert_eq!(transfer["other_erp"], "Mock ERP");
+    settle().await;
+    let calls = world.books().seen.len();
+    world.edit("first", |doc| doc.amount = Some(5.0));
+    world.invoice("meanwhile", &[]);
+    save_pdf(&world.fixture, "meanwhile", b"%PDF-1.7 meanwhile");
+    settle().await;
+    assert_eq!(world.books().seen.len(), calls);
+
+    // A backup has both, and restores which one was in use.
+    let restored = restored_overview(&world);
+    assert_eq!(restored["connection"]["package"], "other-erp");
+    assert_eq!(restored["parked"][0]["id"], before["id"]);
+
+    let other = world.fixture.overview().await["connection"]["id"].clone();
+    let (code, reply) = world.fixture.turn_on("mock-erp", other).await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    assert_eq!(reply["connection"]["id"], before["id"]);
+    assert_eq!(reply["connection"]["unattended"], true);
+    assert_eq!(world.listing().await["vendors"][0]["target"]["id"], "V1");
+    // The change reaches the same draft, and the invoice from the time between waits for a person.
+    let link = world.is("first", "in_sync").await;
+    assert_eq!(link["record"], linked["record"]);
+    wait_for(|| (world.erp_total("first") == "5").then_some(())).await;
+    let backfill = start_backfill(&world, Value::Null).await;
+    let rows = backfill["rows"].as_array().unwrap();
+    assert_eq!((rows.len(), &rows[0]["document"]), (1, &json!("meanwhile")));
+    assert_eq!(world.books().drafts.len(), 1);
+
+    // While it is off, unattended sync still collects invoices, so a switch must be confirmed.
+    world.fixture.disable().await;
+    let (code, _) = world.fixture.turn_on("other-erp", Value::Null).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    let id = before["id"].clone();
+    let (code, _) = world.fixture.turn_on("other-erp", id.clone()).await;
+    assert_eq!(code, StatusCode::OK);
+    // The only connection that is left is the current one again, and stays off.
+    let revision = world.fixture.revision().await;
+    let (code, left) = world.fixture.call("DELETE", PATH, revision).await;
+    assert_eq!(code, StatusCode::OK, "{left}");
+    assert_eq!(
+        (&left["connection"]["id"], &left["connection"]["status"]),
+        (&id, &json!("disabled"))
+    );
+    assert_eq!(left["parked"], json!([]));
+    assert_eq!(
+        world.link("first", |_| true).await["record"],
+        linked["record"]
+    );
+}
+
+fn restored_overview(world: &World) -> Value {
+    let file = backup(world, true, true);
+    let path = world.fixture.directory.path().join("both");
+    crate::archive::restore(file.path(), &path).unwrap();
+    let store = Store::open(&path).unwrap();
+    json!(service::overview(&store, &world.fixture.org).ok().unwrap())
+}
+
+#[tokio::test]
+async fn an_unfinished_transfer_holds_up_the_switch() {
+    let world = World::new().await;
+    let token = a_ready_invoice(&world, "waiting").await;
+    enqueue(&world.fixture, &token).await;
+    let before = world.fixture.overview().await["connection"].clone();
+    let both = world.fixture.add_other_erp(&address(&world.service)).await;
+    let (code, reply) = world
+        .fixture
+        .turn_on("other-erp", before["id"].clone())
+        .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(world.fixture.overview().await, both);
+    let _worker = worker(&world.fixture);
+    world.is("waiting", "in_sync").await;
+    let (code, reply) = world
+        .fixture
+        .turn_on("other-erp", before["id"].clone())
+        .await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+}

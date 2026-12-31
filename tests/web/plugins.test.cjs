@@ -515,10 +515,13 @@ test('the list shows whether providers and ERP plugins are set up', async () => 
     { id: 'p2', name: 'New register', kind: 'supplier-data-provider', version: '1', definition: wasm },
     { id: 'e1', name: 'First ERP', kind: 'financial-integration', version: '1', definition: { id: 'first', ...wasm } },
     { id: 'e2', name: 'Second ERP', kind: 'financial-integration', version: '1', definition: { id: 'second', ...wasm } },
+    { id: 'e3', name: 'Third ERP', kind: 'financial-integration', version: '1', definition: { id: 'third', ...wasm } },
   ];
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  vm.runInContext(source.slice(source.indexOf('const erpConnectionOf ='), source.indexOf('// The setup page of an ERP plugin.')), app.context);
   const { api } = app.context;
   app.context.api = async (method, path, body) => path === '/api/supplier-providers' ? [{ id: 'p1', active: true }, { id: 'p2', active: false, credential_source: null }]
-    : path === '/api/erp-connection' ? { connection: { package: 'second', status: 'approval_required' }, adapters: [] } : api(method, path, body);
+    : path === '/api/erp-connection' ? { connection: { package: 'second', status: 'approval_required' }, parked: [{ package: 'third', status: 'disabled' }], adapters: [] } : api(method, path, body);
   const tree = app.context.pluginsPage();
   await app.settle();
   const row = (name) => nodes(tree).find((node) => node.attrs.class === 'rowi plugin-row' && text(node).includes(name));
@@ -527,6 +530,7 @@ test('the list shows whether providers and ERP plugins are set up', async () => 
   assert.match(text(row('New register')), /Not set up Set up/);
   assert.match(text(row('First ERP')), /Not set up Set up/);
   assert.match(text(row('Second ERP')), /Needs approval Settings/);
+  assert.match(text(row('Third ERP')), /Off Settings/);
   assert.equal(link('First ERP').attrs.href, '#/settings/plugin/e1');
 });
 
