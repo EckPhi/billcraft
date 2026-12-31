@@ -4553,7 +4553,7 @@ function erpSetup(packageId, plugin) {
     wrap.replaceChildren(...setupLayout({
       name: adapter?.name || packageId, website: plugin?.homepage, description: plugin?.definition?.description,
       meta: [`Organization: ${S.state?.organization || "this organization"}`, "ERP", adapter ? `Version ${displayVersion(adapter.version)}` : null],
-      state: enabled ? [copies ? "On for copies" : "On", "on"] : review ? ["Needs approval", "warn"] : connection ? ["Off", ""] : ["Not set up", ""],
+      state: enabled ? [copies ? "On as second ERP" : "On", "on"] : review ? ["Needs approval", "warn"] : connection ? ["Off", ""] : ["Not set up", ""],
       action: enabled || review || copies ? button(enabled || review ? "Turn off" : "Stop copies", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "The connection is off")) : null,
       status,
     },

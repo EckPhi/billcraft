@@ -390,7 +390,7 @@ test('a second plugin can get copies next to the main one', async () => {
   await page.confirmations[0]();
   assert.deepEqual(page.calls.at(-1), { method: 'PUT', path: '/api/erp-connection/enabled',
     body: { enabled: true, revision: 'r1', package_revision: 'package-1', copies: true } });
-  assert.match(page.text(), /On for copies/);
+  assert.match(page.text(), /On as second ERP/);
   assert.match(page.text(), /Other ERP is on in this organization\. It is the main ERP, and ERP gets copies/);
   const links = page.nodes().map((node) => node.attrs?.href);
   assert.ok(links.includes('#/settings/erp-mappings/c1') && links.includes('#/settings/erp-sync/c1'));
