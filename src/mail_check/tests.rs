@@ -65,6 +65,37 @@ fn unreadable_text_is_never_called_not_an_invoice() {
         ..read("Allgemeine Geschäftsbedingungen\n1. Geltungsbereich")
     };
     assert_eq!(judge(&text, "", "").0, Verdict::Uncertain);
+    // The missing first page may say what the numbers on the second one are about.
+    for page in [
+        "\u{c}Rechnungsnummer: 12\nGesamtbetrag 5,00 EUR",
+        "\u{c}Rechnung\nRechnungsnummer: 12\nGesamtbetrag 5,00 EUR",
+    ] {
+        let text = Extraction {
+            text: page.into(),
+            ..text.clone()
+        };
+        assert_eq!(judge(&text, "", "").0, Verdict::Uncertain, "{page}");
+    }
+}
+
+#[test]
+fn a_file_name_that_says_invoice_keeps_the_document_in_review() {
+    let order = read("Order confirmation\nTotal 5.00 EUR");
+    assert_eq!(judge(&order, "order.pdf", "").0, Verdict::NotInvoice);
+    assert_eq!(judge(&order, "Invoice.pdf", "").0, Verdict::Uncertain);
+}
+
+#[test]
+fn a_huge_line_does_not_hold_up_the_other_documents() {
+    for line in [
+        "Rechnungsnummer ".repeat(60_000),
+        "a ".repeat(400_000),
+        "1,0 ".repeat(200_000),
+    ] {
+        let start = std::time::Instant::now();
+        judge(&read(&line), "", "");
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
 }
 
 #[test]

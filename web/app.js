@@ -6470,24 +6470,34 @@ function showLogin() {
 
 let pollTimer = null;
 const waitsForMailCheck = (d) => !d.deleted_at && d.status === "pending" && d.email?.check?.verdict === "waiting";
+let mailChecksChanged = false;
 /** The check of an email attachment ends some seconds after the run. An open review stays as it is. */
 async function refreshMailChecks() {
   const waiting = S.docs.filter(waitsForMailCheck).length;
-  await reload("docs");
-  if (S.docs.filter(waitsForMailCheck).length === waiting || inboxView.reviewing) return;
-  if (document.activeElement?.tagName !== "SELECT" && !$(".modal-back") && !$(".menu")) render();
+  if (waiting) await reload("docs");
+  mailChecksChanged ||= S.docs.filter(waitsForMailCheck).length !== waiting;
+  // Draw on a later poll if a person is using the page now.
+  if (!mailChecksChanged || inboxView.reviewing || document.activeElement?.tagName === "SELECT" || $(".modal-back") || $(".menu")) return;
+  mailChecksChanged = false;
+  render();
 }
 async function poll() {
   clearTimeout(pollTimer);
   if (loginVisible) return;
   try {
     const wasRunning = S.state?.running;
+    const accepted = S.state?.counts?.invoices;
     await reload("state", "run");
     const [a, section] = parts();
-    const changed = wasRunning !== S.state.running;
+    let changed = wasRunning !== S.state.running;
     if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); toast("Collecting finished"); }
     else if (S.state.running) await reload("docs", "integrations");
-    else if (a === "inbox" && S.docs.some(waitsForMailCheck)) await refreshMailChecks();
+    else if (a === "inbox") await refreshMailChecks();
+    else if ((!a || a === "invoices") && !S.ui.selected && accepted !== S.state.counts?.invoices) {
+      // Auto Accept takes an invoice from an email some seconds after the run.
+      await reload("docs");
+      changed = true;
+    }
     if ($(".side-destinations")) await refreshDestinations();
     if (loginVisible) return;
     const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt);

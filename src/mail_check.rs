@@ -44,6 +44,7 @@ enum Other {
     DeliveryNote,
     Reminder,
     Statement,
+    PaymentAdvice,
     ProForma,
 }
 
@@ -56,6 +57,7 @@ impl Other {
             Self::DeliveryNote => "a delivery note",
             Self::Reminder => "a payment reminder",
             Self::Statement => "an account statement",
+            Self::PaymentAdvice => "a payment advice",
             Self::ProForma => "a pro forma invoice",
         }
     }
@@ -66,7 +68,8 @@ const TAIL: &str = r"(?:\s*\([^()]{1,30}\))?
     (?:[\s-]*(?:nr\.?|nummer|no\.?|number|\#))?\s*:?
     (?:\s*[a-z]{0,6}[\s-]?[a-z0-9/_.-]*[0-9][a-z0-9/_.-]*)?
     (?:\s+(?:vom|dated|of|from|date)\s+[0-9a-z].{0,20})?
-    (?:\s+(?:für|for|zu|zur|to)\s+.{1,60})?$";
+    (?:\s+(?:für|for|zu|zur|to)\s+.{1,60})?
+    (?:[\s,|-]+(?:seite|page|blatt)\s*[0-9]{1,3}(?:\s*(?:von|of|/)\s*[0-9]{1,3})?)?$";
 
 fn heading_pattern(words: &str) -> Regex {
     Regex::new(&format!("(?ix)^(?:{words}){TAIL}")).expect("document heading")
@@ -98,7 +101,7 @@ static OTHERS: LazyLock<Vec<(Other, Regex)>> = LazyLock::new(|| {
         (
             Other::OrderConfirmation,
             r"(?:ihre\s+|unsere\s+|your\s+)?(?:auftrags|bestell|buchungs|reservierungs)-?bestätigung
-              |bestellung|(?:order|booking)\s+confirmation|purchase\s+order",
+              |bestellung|(?:order|booking)\s+confirmation|(?:purchase|sales)\s+order",
         ),
         (
             Other::Quote,
@@ -110,16 +113,20 @@ static OTHERS: LazyLock<Vec<(Other, Regex)>> = LazyLock::new(|| {
         ),
         (
             Other::Reminder,
-            r"(?:(?:[1-4]\.|erste|zweite|dritte|letzte|first|second|third|final)\s+)?
-              (?:mahnung|zahlungserinnerung|(?:payment\s+)?reminder|overdue\s+notice|dunning\s+letter)",
+            r"(?:(?:[1-4]\.|erste|zweite|dritte|letzte|letztmalige|first|second|third|final)\s+)?
+              (?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder|overdue\s+notice|dunning\s+letter)",
         ),
         (
             Other::Statement,
             r"konto-?auszug|saldenliste|offene\s+posten|(?:account\s+|bank\s+)?statement(?:\s+of\s+account)?",
         ),
         (
+            Other::PaymentAdvice,
+            r"zahlungs-?avis|überweisungs-?avis|avis|remittance(?:\s+advice)?|payment\s+advice",
+        ),
+        (
             Other::ProForma,
-            r"pro-?\s?forma[\s-]*(?:rechnung|invoice)",
+            r"pro-?\s?forma(?:[\s-]*(?:rechnung|invoice))?",
         ),
     ]
     .into_iter()
@@ -156,6 +163,33 @@ static VAT_ID: LazyLock<Regex> = LazyLock::new(|| {
 });
 static IBAN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[A-Z]{2}[0-9]{2}(?:\s?[A-Z0-9]{4}){3,7}").expect("IBAN"));
+/// "Bill to", "Invoice to" and "Bill of materials" are no heading of an invoice.
+static ADDRESSED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:invoice|bill|receipt)\s+(?:to|of|from|for)\b(?:\s*[^0-9\s]|\s*$)")
+        .expect("invoice address label")
+});
+/// A number that a label announces: "Invoice number: 12", "Purchase order: 45".
+static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:nummer|number)\b.*[0-9]|:\s*[a-z0-9/_.-]*[0-9]").expect("reference")
+});
+static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[^0-9a-z]{0,3}-?[0-9][0-9.,'\x20]*[.,][0-9]{2}(?:\s*(?:€|EUR|USD|GBP|CHF))?$")
+        .expect("amount")
+});
+/// A column or label for how the order is paid, above its value.
+static PAYMENT_COLUMN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:zahlungs?-?(?:art|weise|methode|mittel|bedingung)|zahlart|bezahlart|payment\s+(?:method|type|terms)|paid\s+by)")
+        .expect("payment column")
+});
+static PRO_FORMA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bpro-?\s?forma\b|proforma").expect("pro forma"));
+/// A line that starts like another document, but is no clean heading.
+static OTHER_START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:(?:[1-4]\.|letzte|final)\s+)?(?:mahnung|zahlungserinnerung|zahlungsaufforderung|zahlungsavis|remittance|payment\s+(?:reminder|advice)|reminder|auftragsbestätigung|bestellbestätigung|order\s+confirmation|bestellübersicht|order\s+summary|angebot|kostenvoranschlag|quot(?:e|ation)|kontoauszug|(?:account\s+)?statement)\b[^:]*$",
+    )
+    .expect("start of another document")
+});
 static PAYMENT_METHOD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:zahlung|zahlart|bezahl|payment|paid by|:$)").expect("payment method")
 });
@@ -192,6 +226,8 @@ fn heading(cell: &str) -> Option<Heading> {
             .find(cell)
             .is_some_and(|label| label.end() == cell.len());
         !label
+            && !ADDRESSED.is_match(cell)
+            && !REFERENCE.is_match(cell)
             && (BILLED.is_match(cell)
                 || !compound.ends_with("ab")
                     && !["be", "ver", "an", "um", "hoch"].contains(&compound.as_str()))
@@ -209,7 +245,25 @@ fn heading(cell: &str) -> Option<Heading> {
             });
         }
     }
-    other
+    other.filter(|_| !REFERENCE.is_match(cell))
+}
+
+/// A document says what it is near the top of a page, below the letterhead and the address.
+const TITLE_LINES: usize = 30;
+
+fn cells(line: &str) -> impl Iterator<Item = &str> {
+    line.split("  ")
+        .map(str::trim)
+        .filter(|cell| !cell.is_empty())
+}
+
+/// No printed line is this long. The rest only costs time.
+fn shortened(line: &str) -> &str {
+    let end = line
+        .char_indices()
+        .nth(500)
+        .map_or(line.len(), |(end, _)| end);
+    &line[..end]
 }
 
 /// Page and line of a heading, in reading order.
@@ -217,10 +271,14 @@ type Place = (usize, usize);
 
 #[derive(Default)]
 struct Facts {
-    invoice: Option<(Place, String)>,
+    /// The first possible invoice heading of each page.
+    invoices: Vec<(Place, String)>,
     other: Option<(Place, Other, String)>,
     number: Option<Place>,
     total: Option<Place>,
+    /// The first page starts like another document, without a clean heading.
+    other_start: bool,
+    pro_forma: bool,
     vat_id: bool,
     iban: bool,
 }
@@ -229,27 +287,53 @@ impl Facts {
     fn read(text: &str) -> Self {
         let mut facts = Self::default();
         for (page, text) in text.split('\u{c}').enumerate() {
-            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(shortened)
+                .collect();
             for (index, line) in lines.iter().enumerate() {
                 let place = (page, index);
                 let line = line.replace('\t', "  ");
-                let mut previous = "";
-                for cell in line.split("  ").map(str::trim).filter(|c| !c.is_empty()) {
+                let cells: Vec<&str> = cells(&line).collect();
+                // "Invoice 4711   2026-10-01   100.00" is a row of a list.
+                let row = cells.len() > 1 && cells[1..].iter().any(|cell| AMOUNT.is_match(cell));
+                let above = index.checked_sub(1).map_or("", |above| lines[above]);
+                facts.other_start |=
+                    page == 0 && index < TITLE_LINES && OTHER_START.is_match(cells[0]);
+                facts.pro_forma |= PRO_FORMA.is_match(&line);
+                for (column, cell) in cells.iter().enumerate().filter(|_| !row) {
                     match heading(cell) {
-                        // "Payment method   Invoice" is no heading.
-                        Some(Heading::Invoice) if PAYMENT_METHOD.is_match(previous) => {}
-                        Some(Heading::Invoice) if facts.invoice.is_none() => {
+                        Some(Heading::Invoice) => {
+                            // "Payment method   Invoice" is no heading, nor is a value below it.
+                            let paid = column > 0 && PAYMENT_METHOD.is_match(cells[column - 1])
+                                || PAYMENT_COLUMN.is_match(above);
+                            if paid
+                                || facts
+                                    .invoices
+                                    .last()
+                                    .is_some_and(|(known, _)| known.0 == page)
+                            {
+                                continue;
+                            }
                             if cell.chars().any(|c| c.is_ascii_digit()) {
                                 facts.number.get_or_insert(place);
                             }
-                            facts.invoice = Some((place, cell.to_owned()));
+                            facts.invoices.push((place, (*cell).to_owned()));
                         }
-                        Some(Heading::Other(kind)) if facts.other.is_none() => {
-                            facts.other = Some((place, kind, cell.to_owned()));
+                        Some(Heading::Other(kind))
+                            if facts.other.is_none() && index < TITLE_LINES =>
+                        {
+                            // Links in a footer.
+                            let link = cells.len() > 1
+                                && cell.chars().count() < 17
+                                && kind == Other::Terms;
+                            if !link {
+                                facts.other = Some((place, kind, (*cell).to_owned()));
+                            }
                         }
                         _ => {}
                     }
-                    previous = cell;
                 }
                 if facts.number.is_none() && numbered(&line, lines.get(index + 1).copied()) {
                     facts.number = Some(place);
@@ -278,7 +362,7 @@ fn numbered(line: &str, next: Option<&str>) -> bool {
             before.trim().is_empty() || before.ends_with(' ')
         };
         // A sentence that wraps after the word is no column.
-        let alone = line.split("  ").map(str::trim).any(|cell| {
+        let alone = cells(line).any(|cell| {
             NUMBER_LABEL.find(cell).is_some_and(|m| {
                 m.start() == 0 && cell[m.end()..].trim_matches([' ', ':']).is_empty()
             })
@@ -370,13 +454,16 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
     };
     let (file, subject) = (named(file_name), named(subject));
     let names_other = |name| matches!(name, Some(Heading::Other(_)));
+    let unread = text.unread_pages > 0;
     // Reminders and statements list invoices on the same page.
-    let listed = matches!(
-        (&facts.invoice, &facts.other),
-        (Some((place, _)), Some((other, Other::Reminder | Other::Statement, _)))
-            if other < place && other.0 == place.0
-    );
-    if let Some((place, title)) = facts.invoice.as_ref().filter(|_| !listed) {
+    let listed = |place: &Place| {
+        matches!(
+            &facts.other,
+            Some((other, Other::Reminder | Other::Statement | Other::PaymentAdvice, _))
+                if other < place && other.0 == place.0
+        )
+    };
+    if let Some((place, title)) = facts.invoices.iter().find(|(place, _)| !listed(place)) {
         let title = quoted(title);
         let Some(printed) = printed else {
             return uncertain(format!(
@@ -384,15 +471,28 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
             ));
         };
         return match &facts.other {
+            _ if facts.pro_forma => {
+                uncertain("It calls itself an invoice and also a pro forma invoice.".into())
+            }
+            _ if unread && place.0 > 0 => uncertain(format!(
+                "Page {} is headed {title}, but not every page could be read.",
+                place.0 + 1
+            )),
             // An invoice can name its order or delivery, and carry the terms.
-            Some((other, kind, other_title)) if other < place && *kind != Other::Terms => {
+            Some((other, kind, other_title))
+                if other < place
+                    && *kind != Other::Terms
+                    && !(matches!(
+                        kind,
+                        Other::OrderConfirmation | Other::Quote | Other::DeliveryNote
+                    ) && other.0 == place.0
+                        && facts.number.is_some_and(|number| number != *place)
+                        && facts.total.is_some()) =>
+            {
                 uncertain(format!(
                     "It is headed {} and also {title}, so it may contain an invoice.",
                     quoted(other_title)
                 ))
-            }
-            Some((_, Other::ProForma, _)) => {
-                uncertain("It calls itself an invoice and also a pro forma invoice.".into())
             }
             _ if facts.number.is_none() && names_other(file) => uncertain(format!(
                 "It is headed {title}, but the file name suggests another document."
@@ -403,7 +503,12 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
             ),
         };
     }
-    if let Some(((page, _), kind, title)) = &facts.other {
+    // Words below the invoice number or the total are a label, such as "Offene Posten   0,00".
+    let title = facts.other.as_ref().filter(|(place, ..)| {
+        let above = |fact: Option<Place>| fact.is_some_and(|fact| fact < *place);
+        !above(facts.number) && !above(facts.total)
+    });
+    if let Some(((page, _), kind, title)) = title {
         let is = format!(
             "It is headed {}, so it looks like {}",
             quoted(title),
@@ -411,12 +516,12 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
         );
         // Reminders and statements name the invoices they are about.
         let expected = match kind {
-            Other::Reminder | Other::Statement => true,
+            Other::Reminder | Other::Statement | Other::PaymentAdvice => true,
             Other::OrderConfirmation | Other::Quote => facts.number.is_none(),
             Other::Terms | Other::DeliveryNote => printed.is_none(),
             Other::ProForma => false,
         };
-        return if text.unread_pages > 0 {
+        return if unread {
             uncertain(format!("{is}, but not every page could be read."))
         } else if *page > 0 {
             uncertain(format!(
@@ -424,6 +529,8 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
                 page + 1,
                 kind.name()
             ))
+        } else if file == Some(Heading::Invoice) {
+            uncertain(format!("{is}, but the file name says invoice."))
         } else if expected {
             (Verdict::NotInvoice, format!("{is}."))
         } else {
@@ -432,6 +539,15 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
                 None => format!("{is}."),
             })
         };
+    }
+    if unread || facts.pro_forma || facts.other_start {
+        return uncertain(match printed {
+            _ if unread => {
+                "Not every page could be read, and the rest does not say what it is.".into()
+            }
+            Some(printed) => format!("It prints {printed}, but may be another kind of document."),
+            None => "It prints neither an invoice number nor a total.".into(),
+        });
     }
     match (printed, file) {
         (Some(printed), _)
@@ -459,7 +575,7 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
             )
         }
         (Some(printed), _) => uncertain(format!("It prints {printed}, but no heading says what it is.")),
-        (None, Some(Heading::Other(kind))) if text.unread_pages == 0 => (
+        (None, Some(Heading::Other(kind))) => (
             Verdict::NotInvoice,
             format!(
                 "The file name suggests {}, and the PDF prints neither an invoice number nor a total.",
@@ -532,12 +648,14 @@ pub fn settle_now(app: &crate::runner::App) {
             }
         };
         let complete = matches!(text.status, TextStatus::Extracted | TextStatus::Empty);
-        let (verdict, reason) = judge(&text, doc.file_name(), &email.subject);
-        let fingerprint = (!complete).then(|| crate::rules::text_fingerprint(&PdfText::Read(text)));
+        let text = PdfText::Read(text);
+        let fingerprint = (!complete).then(|| crate::rules::text_fingerprint(&text));
         let known = email.check.as_ref();
         if fingerprint.is_some() && known.is_some_and(|check| check.text == fingerprint) {
             continue;
         }
+        let PdfText::Read(text) = &text else { continue };
+        let (verdict, reason) = judge(text, doc.file_name(), &email.subject);
         checks.insert(doc.id, (verdict, reason, fingerprint));
     }
     if checks.is_empty() {

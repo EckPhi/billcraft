@@ -1,0 +1,4 @@
+Rechnungsnummer: 881
+Gesamtbetrag    45,00 EUR
+Offene Posten    0,00
+www.example.com    AGB    Impressum

@@ -1,0 +1,4 @@
+Muster GmbH
+Rechnung 4711   01.10.2026   100,00
+Rechnung 4712   02.10.2026    50,00
+Summe                        150,00

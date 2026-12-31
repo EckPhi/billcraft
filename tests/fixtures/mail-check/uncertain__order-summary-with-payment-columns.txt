@@ -1,0 +1,4 @@
+Ihre Bestelldaten
+Zahlungsart    Versandart
+Rechnung       DHL
+Gesamtbetrag   59,00 EUR

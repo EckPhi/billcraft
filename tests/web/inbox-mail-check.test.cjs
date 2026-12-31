@@ -68,3 +68,25 @@ test('vendor actions confirm when the view hides PDFs of the vendor', async () =
   await app.confirmations[1].confirm();
   assert.match(app.notices.at(-1), /accepted automatically from now on.*1 PDF stays in the Inbox/);
 });
+
+test('a finished check is drawn once the page is free again', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  let draws = 0;
+  let verdict = 'waiting';
+  const ctx = vm.createContext({
+    S: { docs: [mail('a', 'waiting')] }, inboxView: { reviewing: false }, $: () => null,
+    document: { activeElement: { tagName: 'SELECT' } },
+    async reload() { ctx.S.docs = [mail('a', verdict)]; }, render() { draws += 1; },
+  });
+  vm.runInContext(source.slice(source.indexOf('const waitsForMailCheck'), source.indexOf('async function poll(')), ctx);
+  await ctx.refreshMailChecks();
+  verdict = 'invoice';
+  await ctx.refreshMailChecks();
+  assert.equal(draws, 0);
+  ctx.document.activeElement = null;
+  await ctx.refreshMailChecks();
+  await ctx.refreshMailChecks();
+  assert.equal(draws, 1);
+});
