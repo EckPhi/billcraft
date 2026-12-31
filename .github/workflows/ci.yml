@@ -89,7 +89,8 @@ jobs:
           7z x -y -bso0 "-o$RUNNER_TEMP" "$(cygpath -w "$archive")"
           tools="$RUNNER_TEMP\\poppler-${POPPLER_VERSION}\\Library\\bin"
           "$tools/pdftotext.exe" -v
-          echo "$tools" >> "$GITHUB_PATH"
+          # Git for Windows has another pdftotext in PATH, which cannot do everything.
+          echo "BC_PDF_TOOLS_DIR=$tools" >> "$GITHUB_ENV"
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -106,7 +107,8 @@ jobs:
         run: cargo test --release --config 'profile.release.package.billcraft.opt-level=0'
 
       - name: Test headless CLI and API
-        if: ${{ !cancelled() }}
+        # A server runs on Linux. Without this build, the Windows job takes 10 minutes less.
+        if: runner.os != 'Windows'
         run: cargo test --no-default-features
 
       - name: Test plugin browser execution on Windows
@@ -115,7 +117,9 @@ jobs:
         run: |
           export CHROME_PATH="$PROGRAMFILES/Google/Chrome/Application/chrome.exe"
           test -f "$CHROME_PATH"
-          cargo test --no-default-features -- --ignored --test-threads=1 --skip financial::tests::external_adapter_conformance
+          # The build from "Run tests"
+          cargo test --release --config 'profile.release.package.billcraft.opt-level=0' --bin billcraft -- \
+            --ignored --test-threads=1 --skip financial::tests::external_adapter_conformance
 
       - name: Test the build for package tests
         if: runner.os == 'Linux'

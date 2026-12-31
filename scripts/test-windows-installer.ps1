@@ -26,6 +26,7 @@ Install
 foreach ($file in 'billcraft.exe', 'billcraft-cosign.exe', 'Cosign-LICENSE.txt', 'Noto-Sans-LICENSE.txt') {
     if (-not (Test-Path "$app\$file")) { throw "$file was not installed" }
 }
+if ((Get-Item "$app\billcraft.exe").VersionInfo.ProductName -ne 'BillCraft') { throw 'The app has no version and icon' }
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'BillCraft.lnk'
 if (-not (Test-Path $shortcut)) { throw 'The Start menu has no BillCraft' }
 
