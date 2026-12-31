@@ -9,12 +9,12 @@ jobs:
   icon:
     runs-on: windows-2025
     steps:
-      - shell: pwsh
+      - shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        run: mkdir dl && gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18351254772/zip > dl/setup.exe && file dl/setup.exe
+      - shell: pwsh
         run: |
-          gh run download 53018021272 -R $env:GITHUB_REPOSITORY -n BillCraft-Windows-x86_64.exe -D dl
-          Get-ChildItem -Recurse dl
           Start-Process (Get-ChildItem dl -Recurse -Filter *.exe).FullName '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           Add-Type 'using System; using System.Runtime.InteropServices; public class U { [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l); }'
